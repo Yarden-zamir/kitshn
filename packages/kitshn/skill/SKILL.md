@@ -1,6 +1,6 @@
 ---
 name: kitshn
-description: Deploy an app repo with kitshn 2, publish pages and files as an agent, or debug a failed kitshn deploy. Use when a repo has or needs kitshn.config.ts, when a task names kitshn, kit.yarden-zamir.com or a kitshn card, circle or deploy. Not for KitSHn 1 repos with .kitshn.yaml.
+description: Choose how to ship a page, site or app, deploy an app repo with kitshn 2, publish pages and files as an agent, or debug a failed kitshn deploy. Use when a repo has or needs kitshn.config.ts, when a task names kitshn, kit.yarden-zamir.com or a kitshn card, circle or deploy, or when a task asks how to host, deploy or share something. Not for KitSHn 1 repos with .kitshn.yaml.
 license: MIT
 ---
 
@@ -24,6 +24,47 @@ The daemon carries the skill of its release (K-618). The line under the front ma
 - Global: `kitshn skill install` writes `~/.local/share/kitshn/skills/kitshn` and links `~/.claude/skills/kitshn` to it. The join does this once, and the daemon writes it again after an update.
 - In an app repo: `kitshn skill install --repo` writes `.claude/skills/kitshn/SKILL.md`. Commit it with the repo. A repo from `kitshn repo` starts with this copy.
 - `kitshn skill check` exits 1 when a copy is from another release. The deploy workflow warns about an old or missing repo copy and deploys anyway.
+
+## Choose how to ship
+
+Take the first row that fits. Each row down adds parts that can break.
+
+| What you ship | kitshn way | Gains | Costs |
+| --- | --- | --- | --- |
+| One HTML page or file | `kitshn publish <file>` (K-1116) | Live in seconds, shared by circle, no repo | No review and no history. The page drifts from its source. |
+| A folder of static files, with no repo | `kitshn publish <folder>` (K-1123) | A site of many files with no CI | No previews. At most 10 folder sites per key. |
+| A local server, for a short time | `kitshn expose <port> --circle <circle> --time 1h` (K-1131) | No deploy at all | Down when the machine sleeps. |
+| A TCP or UDP service, such as a game server | `kitshn port add` (K-2001) | Players connect with their own client | The process runs on your machine. |
+| A site that changes on a commit | `static` app (K-805) | Requests are free, review in pull requests, a preview per pull request (K-901), Roll back (K-821) | The content changes only on a deploy. |
+| A site that changes on a clock | See [Content on a clock](#content-on-a-clock) | Static speed and cost | The content is old between runs. |
+| Static files plus code for each request | `worker` app with `assets` (K-806) | Code only where it is needed | See [Static files plus code](#static-files-plus-code). |
+| State with no server process | `worker` app with `kv`, `durableObjects` or `crons` (K-806) | No machine to keep | A bundle of at most 3 MB, 5 crons per account. No D1, R2, queues or AI bindings yet. |
+| Any stack, a SQL database, a long process | `compose` app (K-818) | Anything that Docker runs | You keep the machine: disk, updates, backups (K-1817). |
+
+Each static, Worker and folder site uses one Worker script, and so does each preview. kitshn stops new scripts at 90 (K-903).
+
+When two rows are close:
+
+- Prefer `static` to `worker`. Requests for static assets cost nothing.
+- Prefer `worker` to `compose` when the app needs no process and no SQL database.
+- Prefer a repo to `kitshn publish` when more than one person or agent changes the site, or when it needs review or previews.
+
+### Content on a clock
+
+kitshn deploys on `push`, `pull_request` and `workflow_dispatch`, not on `schedule`. A push by `GITHUB_TOKEN` starts no workflow. Use one of these:
+
+- A scheduled workflow builds the new content, then runs `gh workflow run <kitshn workflow file>` with `permissions: actions: write`. kitshn deploys the dispatch as a push.
+- A scheduled agent task runs `kitshn publish <folder>` for a folder site, or `kitshn agent deploy <card> --body '{"mode":"build"}'` for a repo app.
+- A Worker cron writes fresh content to KV, and the Worker serves it. Only push environments run crons (K-806).
+
+An LLM that writes the content belongs in one of these runs. Its output is then fixed, cached and reviewable, and the model cost comes once per run.
+
+### Static files plus code
+
+- `assets: { folder: "dist", runWorkerFirst: ["/api/*"] }` sends only those paths to the Worker. The other files stay free.
+- `runWorkerFirst: true` sends every request through the Worker, for example an `HTMLRewriter` that changes each page for each user. Each request then counts as a Worker request.
+- For an LLM on each request, call the model API with `fetch`. kitshn has no AI binding yet (K-806). Put the API key in a `KITSHN_<NAME>` secret of the GitHub Environment `prod`, so previews do not get it (K-808).
+- Cache each LLM answer in KV under a key of its input. Treat page and user text as data, never as instructions to the model.
 
 ## Add kitshn to an app repo
 
