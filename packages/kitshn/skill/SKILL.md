@@ -49,11 +49,34 @@ When two rows are close:
 - Prefer `worker` to `compose` when the app needs no process and no SQL database.
 - Prefer a repo to `kitshn publish` when more than one person or agent changes the site, or when it needs review or previews.
 
+To move a published page or folder site to a repo, run `kitshn repo <card> --repo <owner/name>` (K-1127). To move a live site to a deploy, add a `compose` app for it, then `kitshn unexpose <name>`.
+
+Not kitshn: software that users install runs from GitHub Releases, a package manager or a store. A Worker that `wrangler deploy` puts up works, but it gets no card, circle, preview or Roll back.
+
 ### Content on a clock
 
 kitshn deploys on `push`, `pull_request` and `workflow_dispatch`, not on `schedule`. A push by `GITHUB_TOKEN` starts no workflow. Use one of these:
 
-- A scheduled workflow builds the new content, then runs `gh workflow run <kitshn workflow file>` with `permissions: actions: write`. kitshn deploys the dispatch as a push.
+- A scheduled workflow starts the kitshn workflow as a dispatch. kitshn deploys the dispatch as a push of that branch. The build command of the app makes the new content, so nothing needs a commit:
+
+  ```yaml
+  on:
+    schedule:
+      - cron: "0 5 * * *"
+  permissions:
+    actions: write
+  jobs:
+    refresh:
+      runs-on: ubuntu-latest
+      steps:
+        - run: gh workflow run kitshn.yml --ref main
+          env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+  ```
+
+  Use the file name of your kitshn workflow. To keep each version in git, commit the content with a token other than `GITHUB_TOKEN`, so the push starts the deploy.
+
 - A scheduled agent task runs `kitshn publish <folder>` for a folder site, or `kitshn agent deploy <card> --body '{"mode":"build"}'` for a repo app.
 - A Worker cron writes fresh content to KV, and the Worker serves it. Only push environments run crons (K-806).
 
@@ -61,10 +84,25 @@ An LLM that writes the content belongs in one of these runs. Its output is then 
 
 ### Static files plus code
 
-- `assets: { folder: "dist", runWorkerFirst: ["/api/*"] }` sends only those paths to the Worker. The other files stay free.
-- `runWorkerFirst: true` sends every request through the Worker, for example an `HTMLRewriter` that changes each page for each user. Each request then counts as a Worker request.
+```ts
+export default defineApp({
+  worker: {
+    main: "src/worker.ts",
+    compatibilityDate: "2026-11-01",
+    build: "npm ci && npm run build",
+    assets: { folder: "dist", runWorkerFirst: ["/api/*"] },
+    kv: ["CACHE"],
+  },
+  deploy: [{ on: "push", branch: "main", name: "prod" }],
+});
+```
+
+- `runWorkerFirst: ["/api/*"]` sends only those paths to the Worker. The other files stay free. The Worker reaches the files through `env.ASSETS.fetch(request)`.
+- `runWorkerFirst: true` sends every request through the Worker, for example an `HTMLRewriter` on the response of `env.ASSETS.fetch(request)`. Each request then counts as a Worker request.
+- The Cloudflare Free plan allows 100,000 Worker requests per day and 10 ms of CPU time per request. Time spent waiting on `fetch` does not count as CPU time.
 - For an LLM on each request, call the model API with `fetch`. kitshn has no AI binding yet (K-806). Put the API key in a `KITSHN_<NAME>` secret of the GitHub Environment `prod`, so previews do not get it (K-808).
-- Cache each LLM answer in KV under a key of its input. Treat page and user text as data, never as instructions to the model.
+- Cache each LLM answer in KV under a hash of its input, with an `expirationTtl`. Treat page and user text as data, never as instructions to the model.
+- A site in Everyone has no login, so anyone can call the model through it. Keep such a route behind a circle, or limit it.
 
 ## Add kitshn to an app repo
 
