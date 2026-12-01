@@ -10,6 +10,7 @@
     "capture": "node scripts/capture.ts"
   },
   "dependencies": {
+    "@kitshn/core": "workspace:*",
     "@kitshn/local": "workspace:*",
     "effect": "4.0.6",
     "jose": "6.2.14",

@@ -34,10 +34,11 @@ coordinator thread ── briefs ──► one Opus agent per area (own worktree
 **kitshn v3:**
 - Target branch during the rewrite is **`v3`** (branched from `origin/main`). Old kitshn 2 code stays on `main` as reference and receives bug fixes only.
 - Clean area boundaries keep parallel Opus subagents out of each other's files:
-  - `packages/edge/src/core/` (pure graph, `effectiveAudience`, Access compiler, `OpRegistry`)
-  - `packages/edge/src/do/` (SQLite DO schema, migrations, importer)
-  - `packages/edge/src/worker/` (HTTP router, `/op`, `/mcp`, WS, reconciler, edge plugins)
-  - `packages/edge/src/ui/` (React 19 Rooms map, primitives, standalone `/ask/<askId>` entry)
+  - `packages/core/` (pure 4-noun graph, `effectiveAudience`, Access compiler, K-105, `OpRegistry`)
+  - `packages/edge/src/v3/db/` (SQLite DO schema, migrations, store)
+  - `packages/edge/src/v3/migrate/` (in-place v2 → v3 DO importer & audience diff)
+  - `packages/edge/src/v3/kernel/` (HTTP router, `/op`, `/op/passkey/*`, `/mcp`, WS, reconciler, edge plugins)
+  - `packages/ui/` (React 19 Rooms map, primitives, standalone `/ask/<askId>` entry)
   - `packages/daemon/` (Bun daemon, `/connect`, local socket, machine plugins)
   - `packages/kitshn/` (CLI & recipe package)
 
@@ -79,7 +80,7 @@ coordinator thread ── briefs ──► one Opus agent per area (own worktree
 - Split long stateful test sessions to prevent flakes; wait on explicit sync signals instead of fixed sleeps.
 
 **kitshn v3:**
-- **Tier 1 (fast unit + property tests):** `packages/edge/src/core/*.test.ts` — includes the property test proving `effectiveAudience`, Access compiler, daemon grant tables, doors, and K-105 never disagree.
+- **Tier 1 (fast unit + property tests):** `packages/core/src/*.test.ts` — includes the property test proving `effectiveAudience`, Access compiler, daemon grant tables, doors, and K-105 never disagree.
 - **Tier 2 (`workerd` DO & Worker route tests + Bun daemon tests):** `packages/edge/test/*.test.ts` and `packages/daemon/src/*.test.ts`. Every test sets up its own inputs cleanly (no hidden shared state).
 - **Tier 3 (Playwright UI captures + staging smoke test):** Desktop + mobile, light + dark against `pnpm dev --demo`, plus one real-Worker end-to-end deploy & request test before declaring cutover ready.
 

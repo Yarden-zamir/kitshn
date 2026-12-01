@@ -250,6 +250,9 @@ importers:
 
   packages/edge:
     dependencies:
+      '@kitshn/core':
+        specifier: workspace:*
+        version: link:../core
       '@kitshn/local':
         specifier: workspace:*
         version: link:../local
