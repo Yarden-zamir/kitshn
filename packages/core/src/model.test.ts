@@ -138,33 +138,7 @@ describe("inheritance", () => {
     expect(ids(effectiveWires(graph, onRoom("proj")))).toEqual(["onProj", "onWork"]);
     expect(ids(effectiveWires(graph, onRoom("work")))).toEqual(["onWork"]);
     expect(ids(effectiveWires(graph, onCard("doc")))).toEqual(["onWork"]);
-    // The world has no full-control Wire on admin, so Private gets nothing from it.
     expect(ids(effectiveWires(graph, onRoom("private")))).toEqual([]);
-  });
-
-  it("gives the Private room and its cards the full-control Wires of admin", () => {
-    const owned = buildGraph(
-      world(
-        [
-          wire("own", onCard("admin"), "alice", { level: "control" }),
-          wire("homeOwn", onRoom("home"), "team", { level: "control", endsAt: 50 }),
-          wire("look", onCard("admin"), "bob"),
-          wire("scoped", onCard("admin"), "bob", { level: "control", ops: ["a.x"] }),
-          wire("asked", onCard("admin"), "bob", { level: "control", asks: "alice" }),
-          wire("mine", onCard("secret"), "ci"),
-        ],
-        { cards: [card("secret", "private")] },
-      ),
-    );
-    expect(ids(effectiveWires(owned, onRoom("private")))).toEqual(["homeOwn", "own"]);
-    expect(ids(effectiveWires(owned, onCard("secret")))).toEqual(["homeOwn", "mine", "own"]);
-    expect(ids(effectiveWires(owned, onCard("doc")))).toEqual([]);
-    // The admin card in Private keeps each of its Wires once.
-    const moved = buildGraph({
-      ...world([wire("own", onCard("admin"), "alice", { level: "control" })]),
-      cards: [card("admin", "private", { kind: "admin" })],
-    });
-    expect(ids(effectiveWires(moved, onCard("admin")))).toEqual(["own"]);
   });
 
   it("makes cards public through a public Room above them", () => {

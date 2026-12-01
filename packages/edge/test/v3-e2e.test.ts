@@ -321,3 +321,78 @@ describe("first-owner bootstrap", () => {
     expect((await stateOf("dev")).cards.map((card) => card.id)).toEqual(["admin"]);
   });
 });
+
+describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () => {
+  it("locks down, and shows the mode to every person", async () => {
+    await state("dev");
+    expect((await op("owner", "pause.set", { paused: true, lockdown: true })).status).toBe(200);
+    expect((await state("partner")).pauseMode).toBe("lockdown");
+    expect((await op("partner", "pause.set", { paused: false })).status).toBe(403);
+    expect((await op("owner", "pause.set", { paused: false })).status).toBe(200);
+    expect((await state("owner")).pauseMode).toBe("off");
+  });
+
+  it("lets the owner move a card out of Private, and keeps the layout for owners", async () => {
+    await state("dev");
+    const created = await op("owner", "card.create", {
+      kind: "file",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      body: { hostname: null, name: "draft.txt" },
+    });
+    const cardId = (created.body.data as { cardId: string }).cardId;
+    expect((await op("partner", "card.move", { cardId, toRoomId: "family" })).status).toBe(403);
+    expect((await op("owner", "card.move", { cardId, toRoomId: "dev" })).status).toBe(200);
+    const layout = (who: Who) =>
+      send(who, "/api/layout", { method: "PUT", body: JSON.stringify({ scope: "map", body: {} }) });
+    expect((await layout("partner")).status).toBe(403);
+    expect((await layout("owner")).status).toBe(200);
+  });
+
+  it("serves an Ask with the names, reason and window that /ask/<askId> shows", async () => {
+    await state("dev");
+    const ask = await (await send("owner", "/api/asks/ask-groceries-public")).json();
+    expect(ask).toMatchObject({
+      callerName: "Groceries agent",
+      callerVerifier: "token",
+      cardId: "groceries",
+      roomName: "Family",
+      reason: "Share the shopping list with the family for the weekend.",
+      requestedDuration: "1h",
+      approverName: "Owner",
+      chosenDuration: null,
+    });
+  });
+
+  it("serves the parity routes through the production Worker", async () => {
+    const key = await seedWithMachine();
+    const machines = async () =>
+      (
+        (await (await send("owner", "/api/machines")).json()) as {
+          machines: { id: string; online: boolean }[];
+        }
+      ).machines;
+    expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: false })]);
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: true })]);
+    daemon.socket.close();
+    expect((await send("partner", "/api/machines")).status).toBe(403);
+
+    const library = (await (await send("partner", "/api/library")).json()) as {
+      items: { id: string; url: string }[];
+    };
+    expect(library.items).toEqual([
+      expect.objectContaining({ id: "photos", url: "https://photos.example.com" }),
+    ]);
+    expect((await send("owner", "/api/changes")).status).toBe(200);
+    expect((await send("partner", "/api/changes")).status).toBe(403);
+    expect((await send("partner", "/api/jobs")).status).toBe(200);
+    const feed = (await (await send("owner", "/api/notifications")).json()) as { events: { kind: string }[] };
+    expect(feed.events.filter((event) => event.kind === "ask")).toHaveLength(2);
+    expect(await (await send("partner", "/api/push")).json()).toEqual({ vapidPublicKey: null, devices: [] });
+    // The reconciler is off in this Worker, so a sign-out has no application to end.
+    const signOut = await send("owner", "/api/sessions/sign-out-all", { method: "POST" });
+    expect(await signOut.json()).toEqual({ ok: true, data: { revoked: [], left: [] } });
+  });
+});

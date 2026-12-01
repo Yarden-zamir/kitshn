@@ -1,7 +1,7 @@
 // WP2.2: the single Cloudflare reconciler (docs/v3/architecture.md section 1.1). It is the sole writer of DNS, tunnel
 // ingress, Worker routes and Access. It diffs the plan against `cf_objects` and makes the fewest calls that close the
 // gap, so a run with nothing to do makes no call and no SQLite write.
-import { PRIVATE_ROOM_ID, adminCard, isFullControl, type Card, type Graph } from "@kitshn/core/client";
+import type { Graph } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../migrate/import.ts";
@@ -487,26 +487,21 @@ function adopt(store: CfObjectStore, row: Row) {
 }
 
 /** The part of an expired Wire that says which cards it reached. */
-export type ExpiredWire = Pick<Wire, "targetKind" | "targetId" | "level" | "ops" | "asks">;
+export type ExpiredWire = Pick<Wire, "targetKind" | "targetId" | "ops" | "asks">;
 
-/**
- * The cards whose Access an expired Wire fed: only Wires that `compileAccess` lets through give a session. A
- * full-control Wire that reached the admin card also reached every card in Private (`effectiveWires`).
- */
+/** The cards whose Access an expired Wire fed: only Wires that `compileAccess` lets through give a session. */
 export function cardsReachedBy(graph: Graph, expired: readonly ExpiredWire[]): string[] {
   const cards = new Set<string>();
-  const admin = adminCard(graph);
   for (const wire of expired) {
     if (wire.ops !== null || wire.asks !== null) continue;
-    const reaches = (card: Card) => {
+    for (const card of graph.cards.values()) {
       const room = graph.rooms.get(card.roomId);
-      return wire.targetKind === "card"
-        ? card.id === wire.targetId
-        : card.roomId === wire.targetId || room?.parentRoomId === wire.targetId;
-    };
-    const reachesPrivate = admin !== null && isFullControl(wire) && reaches(admin);
-    for (const card of graph.cards.values())
-      if (reaches(card) || (reachesPrivate && card.roomId === PRIVATE_ROOM_ID)) cards.add(card.id);
+      const reached =
+        wire.targetKind === "card"
+          ? card.id === wire.targetId
+          : card.roomId === wire.targetId || room?.parentRoomId === wire.targetId;
+      if (reached) cards.add(card.id);
+    }
   }
   return [...cards].sort();
 }

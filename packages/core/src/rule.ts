@@ -7,6 +7,7 @@ import {
   atLeast,
   cardTarget,
   effectiveWires,
+  getCard,
   getLeaf,
   getWire,
   leavesOf,
@@ -77,6 +78,31 @@ function audiences(graph: Graph, now: number) {
   };
 }
 
+/** The Private room and every card in it. */
+const inPrivate = (graph: Graph, target: Target) =>
+  target.targetKind === "room"
+    ? target.targetId === PRIVATE_ROOM_ID
+    : getCard(graph, target.targetId).roomId === PRIVATE_ROOM_ID;
+
+/**
+ * Private holds no Wires, so full `control` on admin (no op list, no Ask) covers every requirement on Private and its
+ * cards: an owner can always move, edit, wire or undo what is there. Like `ops` and `asks` Wires, this path lives in
+ * the rule only; Access, grant tables and doors still read the audience, so a Private card stays closed to visitors.
+ */
+function ownsPrivate(
+  graph: Graph,
+  audienceOf: (target: Target) => Audience,
+  request: CallRequest,
+  target: Target,
+): boolean {
+  const admin = adminCard(graph);
+  if (admin === null || !inPrivate(graph, target)) return false;
+  const full: Requirement = { ...cardTarget(admin.id), level: "control", op: null };
+  return audienceOf(full).grants.some(
+    (grant) => grant.leafId === request.caller && grant.asks === null && covers(grant, full, request.passkey),
+  );
+}
+
 /** Run, Ask or Refuse for one call. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
   getLeaf(graph, request.caller);
@@ -91,6 +117,7 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
       (grant) => grant.leafId === request.caller && covers(grant, requirement, request.passkey),
     );
     if (mine.some((grant) => grant.asks === null)) continue;
+    if (ownsPrivate(graph, audienceOf, request, requirement)) continue;
     // Guardrail 3: an approver set that holds only the caller can never answer, so it does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
       (approver) => [...leavesOf(graph, approver)].some((leaf) => leaf !== request.caller),

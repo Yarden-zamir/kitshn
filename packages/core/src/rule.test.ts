@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compileAccess } from "./compile.ts";
 import { buildGraph, type Level, type Wire } from "./model.ts";
 import {
   evaluateAnswer,
@@ -375,5 +376,26 @@ describe("kernelRequirements", () => {
     expect(run("alice", { op: "card.set_public", input: { cardId: C("secret"), public: true } })).toBe("run");
     // An ops-scoped Wire on admin is not full control, so it does not reach Private.
     expect(run("bob", out)).toBe("refuse");
+  });
+
+  it("keeps the passkey need of the admin Wire, and a direct Wire on a Private card still counts", () => {
+    const owned = buildGraph(
+      world(
+        [
+          wire("own", onCard("admin"), "alice", { level: "control", needsPasskey: true }),
+          wire("direct", onCard("secret"), "bob", { level: "use" }),
+        ],
+        { cards: [card("secret", "private")] },
+      ),
+    );
+    const edit = [need(onCard("secret"), "control", "card.set_data")];
+    const run = (caller: string, passkey: boolean, requirements = edit) =>
+      evaluateRule(owned, { caller: M(caller), passkey, requirements }, 0);
+    expect(run("alice", false)).toMatchObject({ verdict: "refuse", passkeyHelps: true });
+    expect(run("alice", true).verdict).toBe("run");
+    expect(run("bob", false, [need(onCard("secret"), "use")]).verdict).toBe("run");
+    expect(run("bob", false).verdict).toBe("refuse");
+    // Access reads the audience, so the owner gets no visitor reach into Private.
+    expect(compileAccess(owned, C("secret"), 0).allow.map((entry) => entry.leafId)).toEqual(["bob"]);
   });
 });

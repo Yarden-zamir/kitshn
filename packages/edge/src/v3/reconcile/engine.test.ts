@@ -1,7 +1,6 @@
-import { PRIVATE_ROOM_ID, buildGraph, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { ACCESS_KIND } from "../migrate/import.ts";
-import { BACKOFF_BASE_MS, cardsReachedBy, reconcile, revokeSessionsForExpiredWires } from "./engine.ts";
+import { BACKOFF_BASE_MS, reconcile, revokeSessionsForExpiredWires } from "./engine.ts";
 import type { Exposure } from "./plan.ts";
 import { FakeCloudflare, HOUR, MemoryStore, T0, exposure, plan, wire, world } from "./testkit.ts";
 
@@ -223,36 +222,5 @@ describe("revokeSessionsForExpiredWires (K-409)", () => {
       now,
     });
     expect(cf.take()).toEqual([]);
-  });
-});
-
-describe("cardsReachedBy", () => {
-  it("reaches the cards in Private through an expired full-control Wire on admin", () => {
-    const card = (id: string, roomId: string, kind = "file") => ({
-      id: id as CardId,
-      kind,
-      placeId: null,
-      roomId: roomId as RoomId,
-      public: false,
-      body: null,
-    });
-    const base = world([]);
-    const graph = buildGraph({
-      rooms: [
-        ...base.rooms.values(),
-        { id: PRIVATE_ROOM_ID, parentRoomId: null, name: "Private", public: false },
-      ],
-      cards: [...base.cards.values(), card("admin", "work", "admin"), card("secret", PRIVATE_ROOM_ID)],
-      members: [...base.members.values()],
-      wires: [],
-    });
-    const owner = wire("o", { card: "admin" }, "alice", { level: "control", endsAt: T0 });
-    expect(cardsReachedBy(graph, [owner])).toEqual(["admin", "secret"]);
-    expect(cardsReachedBy(graph, [{ ...owner, level: "view" }])).toEqual(["admin"]);
-    expect(cardsReachedBy(graph, [wire("w", { room: "work" }, "alice", { level: "control" })])).toEqual([
-      "admin",
-      "secret",
-      "site",
-    ]);
   });
 });

@@ -301,37 +301,9 @@ export function inheritanceChain(graph: Graph, target: Target): readonly Target[
   return [target, ...roomChain(getCard(graph, target.targetId).roomId)];
 }
 
-/** A Wire that gives its Member everything on its target: `control`, every op, no Ask. */
-export const isFullControl = (wire: {
-  readonly level: Level;
-  readonly ops: readonly string[] | null;
-  readonly asks: string | null;
-}) => wire.level === "control" && wire.ops === null && wire.asks === null;
-
-const storedWires = (graph: Graph, target: Target) => graph.wiresOn.get(targetKey(target)) ?? [];
-
-/**
- * The Private room holds no Wires of its own, so the full-control Wires of the admin card stand in for them: an owner
- * always controls what is in Private. Timed and passkey Wires keep their end and their passkey need.
- */
-function privateWires(graph: Graph): readonly Wire[] {
-  const admin = adminCard(graph);
-  if (admin === null) return [];
-  return inheritanceChain(graph, cardTarget(admin.id))
-    .filter((link) => !(link.targetKind === "room" && link.targetId === PRIVATE_ROOM_ID))
-    .flatMap((link) => storedWires(graph, link))
-    .filter(isFullControl);
-}
-
 /** Additive-only inheritance: the Wires on the target and on every Room above it. */
 export function effectiveWires(graph: Graph, target: Target): readonly Wire[] {
-  const wires = inheritanceChain(graph, target).flatMap((link) =>
-    link.targetKind === "room" && link.targetId === PRIVATE_ROOM_ID
-      ? [...storedWires(graph, link), ...privateWires(graph)]
-      : storedWires(graph, link),
-  );
-  // The admin card in Private would get its own Wires twice.
-  return [...new Set(wires)];
+  return inheritanceChain(graph, target).flatMap((link) => graph.wiresOn.get(targetKey(link)) ?? []);
 }
 
 /** `public` is additive too: a public Room makes its Folders and cards public. */
