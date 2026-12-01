@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { filesPlugin, type Bucket } from "./files.ts";
+import { createRegistry } from "./registry.ts";
+import { callPlugin, cardId, cardsOf } from "./testkit.ts";
+
+/** A fake R2 bucket that reads each stream to its end, as R2 does. */
+function fakeBucket() {
+  const objects = new Map<string, { text: string; contentType: string }>();
+  const bucket: Bucket = {
+    async put(key, body, options) {
+      objects.set(key, {
+        text: await new Response(body).text(),
+        contentType: options.httpMetadata.contentType,
+      });
+      return null;
+    },
+    async delete(keys) {
+      for (const key of typeof keys === "string" ? [keys] : keys) objects.delete(key);
+    },
+    // One object per page, so the delete walks the cursor.
+    async list({ prefix, cursor }) {
+      const keys = [...objects.keys()].filter((key) => key.startsWith(prefix)).sort();
+      const start = cursor === undefined ? 0 : Number(cursor);
+      const truncated = start + 1 < keys.length;
+      return {
+        objects: keys.slice(start, start + 1).map((key) => ({ key })),
+        truncated,
+        ...(truncated ? { cursor: String(start + 1) } : {}),
+      };
+    },
+  };
+  return { objects, bucket };
+}
+
+const cards = cardsOf(
+  { id: "f1", kind: "file", body: { hostname: null, name: "report.pdf" } },
+  { id: "s1", kind: "site", body: { hostname: "docs.example.com" } },
+);
+const body = (text: string) => new Response(text).body!;
+
+describe("files", () => {
+  it("streams a publish into R2 under a stable name, and a second publish replaces it in place", async () => {
+    const { objects, bucket } = fakeBucket();
+    const files = filesPlugin({ bucket, cards });
+    const input = { cardId: "f1", path: null, contentType: "application/pdf" };
+    expect(await callPlugin(files, "files.publish", input, { body: body("v1") })).toEqual({
+      key: "files/f1/report.pdf",
+    });
+    await callPlugin(files, "files.publish", input, { body: body("v2") });
+    expect([...objects]).toEqual([["files/f1/report.pdf", { text: "v2", contentType: "application/pdf" }]]);
+  });
+
+  it("publishes site paths, refuses paths that leave the card, and needs a body", async () => {
+    const { objects, bucket } = fakeBucket();
+    const files = filesPlugin({ bucket, cards });
+    const publish = (path: string | null, text: string | null) =>
+      callPlugin(
+        files,
+        "files.publish",
+        { cardId: "s1", path, contentType: "text/html" },
+        text === null ? {} : { body: body(text) },
+      );
+    await publish("index.html", "<h1>hi</h1>");
+    await publish("a/b.css", "b{}");
+    expect([...objects.keys()]).toEqual(["files/s1/index.html", "files/s1/a/b.css"]);
+    for (const bad of ["../f1/report.pdf", "/abs", "a//b", "a\\b", ""])
+      await expect(publish(bad, "x")).rejects.toMatchObject({ code: "invalid" });
+    await expect(publish(null, "x")).rejects.toMatchObject({ code: "invalid" });
+    await expect(publish("x.html", null)).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("deletes one path, or every object of the card across pages", async () => {
+    const { objects, bucket } = fakeBucket();
+    const files = filesPlugin({ bucket, cards });
+    for (const path of ["a.html", "b.html", "c.html"])
+      await callPlugin(
+        files,
+        "files.publish",
+        { cardId: "s1", path, contentType: "text/html" },
+        { body: body(path) },
+      );
+    await callPlugin(
+      files,
+      "files.publish",
+      { cardId: "f1", path: null, contentType: "a/b" },
+      { body: body("f") },
+    );
+    await callPlugin(files, "files.delete", { cardId: "s1", path: "a.html" });
+    expect([...objects.keys()]).toEqual(["files/s1/b.html", "files/s1/c.html", "files/f1/report.pdf"]);
+    await callPlugin(files, "files.delete", { cardId: "s1", path: null });
+    expect([...objects.keys()]).toEqual(["files/f1/report.pdf"]);
+  });
+
+  it("exposes a site with a hostname as an r2 exposure of its prefix", () => {
+    const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
+    expect(
+      registry.exposuresOf({ id: cardId("s1"), kind: "site", body: { hostname: "docs.example.com" } }),
+    ).toEqual([
+      { hostname: "docs.example.com", target: { kind: "r2", prefix: "files/s1/" }, offlineFallback: false },
+    ]);
+    expect(registry.exposuresOf({ id: cardId("f1"), kind: "file", body: { hostname: null } })).toEqual([]);
+  });
+});
