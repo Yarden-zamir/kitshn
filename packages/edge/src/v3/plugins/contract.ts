@@ -1,0 +1,206 @@
+// The plugin contract of kitshn v3 (docs/v3/architecture.md section 1.2): eight optional capabilities. Built-in edge
+// plugins implement it as plain modules; machine and remote plugins speak the same shapes over their transports.
+import { kernelOps, type CardId, type Level, type MemberId, type OpError, type Target } from "@kitshn/core";
+import { Schema } from "effect";
+import type { JobKind } from "../db/schema.ts";
+import type { Identity } from "../kernel/router.ts";
+
+/** The schema of a card id, taken from the kernel ops so that plugin and kernel ids never differ. */
+export const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
+
+/** An expected op failure with the code of the `/op` answer. Anything else that a handler throws is a bug. */
+export class PluginError extends Error {
+  readonly code: OpError["code"];
+  constructor(code: OpError["code"], message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// ── 8. Identity verifier ─────────────────────────────────────────────────────
+
+/** What a verifier proved. `preview`: the call comes from a pull request run, so stores apply their preview rules. */
+export type VerifiedIdentity = Identity & { readonly preview: boolean };
+
+/** Capability 8 (edge plugins only). Returns null for a request that carries no valid credential of this verifier. */
+export interface IdentityVerifier {
+  verify(request: Request): Promise<VerifiedIdentity | null>;
+}
+
+// ── 1. Cards ─────────────────────────────────────────────────────────────────
+
+/** A card as a plugin reads it. `body` is the opaque data blob of the card; the plugin decodes it. */
+export interface PluginCard {
+  readonly id: CardId;
+  readonly kind: string;
+  readonly body: unknown;
+}
+
+/** The cards that a plugin reads. The kernel gives each plugin one, backed by the Durable Object. */
+export interface CardReader {
+  get(id: CardId): PluginCard | null;
+}
+
+export type CardStatus = "ok" | "working" | "down" | "unknown";
+export interface CardFact {
+  readonly label: string;
+  readonly value: string;
+}
+
+export interface CardKind {
+  readonly kind: string;
+  readonly title: string;
+  readonly icon: string;
+  /** The status and facts that the map shows, from the card's data blob. */
+  summarize?(body: unknown): { readonly status: CardStatus; readonly facts: readonly CardFact[] };
+}
+
+/** The card with this id, of one of these kinds, with its data decoded. A wrong kind is invalid input. */
+export function readCard<T>(
+  cards: CardReader,
+  id: CardId,
+  kinds: readonly string[],
+  data: Schema.Decoder<T>,
+): { readonly card: PluginCard; readonly data: T } {
+  const card = cards.get(id);
+  if (card === null) throw new PluginError("not-found", `No card ${id}.`);
+  if (!kinds.includes(card.kind))
+    throw new PluginError("invalid", `Card ${id} is a ${card.kind}, not a ${kinds.join(" or ")}.`);
+  // A body that does not decode is a kitshn bug or a bad import, so it throws as an internal error.
+  return { card, data: Schema.decodeUnknownSync(data)(card.body) };
+}
+
+// ── 2. Operations ────────────────────────────────────────────────────────────
+
+/** The caller of a plugin op: the leaf that a verifier proved and that the one rule checked. */
+export interface PluginCaller {
+  readonly memberId: MemberId;
+  readonly preview: boolean;
+}
+
+export interface OpContext {
+  readonly caller: PluginCaller;
+  readonly now: number;
+  /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */
+  readonly body: ReadableStream<Uint8Array> | null;
+}
+
+/** One `(target, level)` that an op needs. The registry adds the op name to make a core `Requirement`. */
+export type Need = Target & { readonly level: Level };
+
+/**
+ * The methods use method syntax on purpose: it lets a handler of a narrow input sit in a record of `PluginOp`. The
+ * registry decodes the input with `input` before it calls `requires` or `run`, so the narrow type holds.
+ */
+interface OpBase<I extends Schema.Top> {
+  readonly input: I;
+  /** The targets and levels that the one rule checks before `run`. At least one. */
+  requires(input: I["Type"]): readonly Need[];
+  /** `bytes`: the call carries a raw body in `OpContext.body`, such as an upload. */
+  readonly body?: "bytes";
+  /** The kernel records a `jobs` row for each call of this op. */
+  readonly job?: JobKind;
+}
+
+export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {
+  readonly mode: "call";
+  readonly output: O;
+  run(context: OpContext, input: I["Type"]): Promise<O["Type"]>;
+}
+
+export interface StreamOp<I extends Schema.Top> extends OpBase<I> {
+  readonly mode: "stream";
+  run(context: OpContext, input: I["Type"]): Promise<ReadableStream<Uint8Array>>;
+}
+
+export type PluginOp = CallOp<Schema.Top, Schema.Top> | StreamOp<Schema.Top>;
+
+export const callOp = <I extends Schema.Top, O extends Schema.Top>(op: Omit<CallOp<I, O>, "mode">) =>
+  ({ mode: "call", ...op }) as CallOp<I, O>;
+
+export const streamOp = <I extends Schema.Top>(op: Omit<StreamOp<I>, "mode">) =>
+  ({ mode: "stream", ...op }) as StreamOp<I>;
+
+// ── 3. Exposures ─────────────────────────────────────────────────────────────
+
+export const EXPOSURE_KINDS = ["tunnel", "worker", "r2", "external"] as const;
+export type ExposureKind = (typeof EXPOSURE_KINDS)[number];
+
+export type ExposureTarget =
+  | { readonly kind: "tunnel"; readonly placeId: CardId; readonly service: string }
+  | { readonly kind: "worker"; readonly script: string }
+  | { readonly kind: "r2"; readonly prefix: string }
+  | { readonly kind: "external"; readonly cname: string };
+
+/** A desired `hostname → target`. The Cloudflare reconciler is its only writer. */
+export interface Exposure {
+  readonly hostname: string;
+  readonly target: ExposureTarget;
+  /** K-1108: serve the offline page while the target is down. */
+  readonly offlineFallback: boolean;
+}
+
+export interface Exposures {
+  readonly kinds: readonly ExposureKind[];
+  desired(card: PluginCard): readonly Exposure[];
+}
+
+// ── 4. Visitor check and link ────────────────────────────────────────────────
+
+export interface VisitorLink {
+  /** `grants-changed`: the audience of one of the plugin's cards changed. */
+  grantsChanged?(cardId: CardId): Promise<void>;
+  /** Whether this leaf reaches the card now. */
+  check(cardId: CardId, memberId: MemberId): Promise<boolean>;
+  /** Proxies a visitor request to the workload of the card. */
+  link?(cardId: CardId, request: Request): Promise<Response>;
+  /** Labels that the plugin attests for a caller, such as an agent name. */
+  attestedLabels?(memberId: MemberId): Promise<Readonly<Record<string, string>>>;
+}
+
+// ── 5. State blob ────────────────────────────────────────────────────────────
+
+/** Opaque desired state per place or Room in `plugin_kv`. kitshn stores it and never reads it. */
+export interface StateBlob {
+  readonly scope: "place" | "room";
+  readonly maxBytes: number;
+}
+
+// ── 6. Recipe fields ─────────────────────────────────────────────────────────
+
+/** A field of `defineApp`: a typed helper for built-ins, `{ kind, config }` for custom plugins. */
+export interface RecipeField {
+  readonly field: string;
+  readonly config: Schema.Top;
+}
+
+// ── 7. Backup hook ───────────────────────────────────────────────────────────
+
+/** A command as an argument list. */
+export type Command = readonly string[];
+
+/** K-1816: without `dump`, the engine takes a two-pass backup with `quiesce`/`resume` or `stop`/`start`. */
+export interface BackupHook {
+  readonly paths: readonly string[];
+  readonly quiesce?: Command;
+  readonly resume?: Command;
+  readonly stop?: Command;
+  readonly start?: Command;
+  readonly dump?: Command;
+}
+
+// ── The plugin ───────────────────────────────────────────────────────────────
+
+/** A plugin: its kind (the namespace of its ops) and any of the eight capabilities. */
+export interface Plugin {
+  readonly kind: string;
+  readonly cards?: readonly CardKind[];
+  /** Keyed by the short op name; the registry names each op `<kind>.<short>`. */
+  readonly ops?: Readonly<Record<string, PluginOp>>;
+  readonly exposures?: Exposures;
+  readonly visitorLink?: VisitorLink;
+  readonly stateBlob?: StateBlob;
+  readonly recipe?: RecipeField;
+  backup?(card: PluginCard): BackupHook | null;
+  readonly verifier?: IdentityVerifier;
+}
