@@ -156,7 +156,7 @@ describe("live Asks", () => {
       await userEvent.click(
         within(toast.closest(".toast") as HTMLElement).getByRole("button", { name: "Review" }),
       );
-      expect(await screen.findByRole("dialog", { name: "Inbox · 2" })).toBeTruthy();
+      expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

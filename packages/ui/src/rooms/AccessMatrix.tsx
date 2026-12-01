@@ -78,7 +78,8 @@ export interface AccessMatrixProps {
   /** The tier under a dragged Member. */
   readonly dropTier: Level | null;
   readonly highlightMember: MemberId | null;
-  readonly onClose: () => void;
+  /** Absent when a panel around the matrix has its own Close. */
+  readonly onClose?: () => void;
   readonly style?: CSSProperties;
 }
 
@@ -128,9 +129,11 @@ export function AccessMatrix(props: AccessMatrixProps) {
       <header className="matrix-head">
         <span className="tag plain">{kind}</span>
         <strong className="clip">{name}</strong>
-        <Button size="sm" icon aria-label="Close access" onClick={props.onClose}>
-          ✕
-        </Button>
+        {props.onClose && (
+          <Button size="sm" icon aria-label="Close access" onClick={props.onClose}>
+            ✕
+          </Button>
+        )}
       </header>
 
       <div className="matrix-public">

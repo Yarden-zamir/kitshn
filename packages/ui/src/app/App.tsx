@@ -279,7 +279,6 @@ function CardPanel({ card, graph, snapshot, now, store, source, onClose }: CardP
           runCall={store.runCall}
           dropTier={null}
           highlightMember={null}
-          onClose={onClose}
         />
         {logs && <LiveStreamViewer key={card.id} source={logs} label={`Logs of ${face.title}`} />}
         {FILE_KINDS.has(card.kind) && (

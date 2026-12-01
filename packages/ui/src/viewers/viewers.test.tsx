@@ -85,7 +85,7 @@ describe("Inbox", () => {
     const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId })];
     const { source } = fakeSource(asks);
     render(<InboxPanel asks={asks} source={source} onClose={() => {}} />);
-    expect(screen.getByRole("dialog", { name: "Inbox · 2" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
     expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
   });

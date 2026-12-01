@@ -117,6 +117,8 @@ const MATRIX_W = 336;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
+/** On a phone the snapped room title sits below the Who button. */
+const PHONE_TOP = 52;
 
 const PHONE = `(max-width: ${MOBILE_BREAKPOINT}px)`;
 const subscribePhone = (onChange: () => void) => {
@@ -237,7 +239,7 @@ export function RoomsMap(props: RoomsMapProps) {
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!phone || !snapBox || !element) return;
-    setView(mobileSnapView(snapBox, element.clientWidth));
+    setView(mobileSnapView(snapBox, element.clientWidth, PHONE_TOP));
   }, [phone, snapBox?.room.id, snapBox?.x, snapBox?.y, snapBox?.width]);
   const step = (delta: number) => setSnap((current) => (current + delta + boxes.length) % boxes.length);
 

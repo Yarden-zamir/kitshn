@@ -16,7 +16,7 @@ export interface InboxPanelProps {
 export function InboxPanel({ asks, source, onClose }: InboxPanelProps) {
   const first = asks[0];
   return (
-    <OverlayPanel heading={`Inbox · ${asks.length}`} onClose={onClose}>
+    <OverlayPanel heading="Inbox" onClose={onClose}>
       {first ? (
         <div className="inbox">
           <AskApp askId={first.id} source={source} />
