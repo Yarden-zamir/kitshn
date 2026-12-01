@@ -90,7 +90,8 @@ body {
   padding: 0;
   background: var(--canvas);
   color: var(--ink);
-  font: 15px/1.4 var(--sans);
+  /* 10% over the 15px of the 08-kitshn-rooms prototype: every rem and em grows with it. */
+  font: 16.5px/1.4 var(--sans);
 }
 button,
 input {

@@ -1,14 +1,17 @@
 import type { Card, Level, Room } from "@kitshn/core/client";
-import type { PointerEvent } from "react";
+import type { PointerEvent, ReactNode } from "react";
 import { cx } from "../primitives/cx.ts";
 import { Dot } from "../primitives/Dot.tsx";
+import { Icon } from "../primitives/Icons.tsx";
 import type { MenuAnchor } from "../primitives/Menu.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { activityLabel, activityTone, type Activity } from "./activity.ts";
 import { CELL_H, CELL_W, cellOrigin, spanPx, type GridRect } from "./grid.ts";
-import { cardFace } from "./face.ts";
+import { cardFace, type CardIcon } from "./face.ts";
 
 export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
+/** The machine card kind: its wide tile renders as a dark rack. */
+const MACHINE_KIND = "place";
 
 interface TileProps {
   readonly rect: GridRect;
@@ -26,17 +29,114 @@ const place = (rect: GridRect, pushedTo: TileProps["pushedTo"]) => {
   return { left: x, top: y, width: spanPx(rect.w, CELL_W), height: spanPx(rect.h, CELL_H) };
 };
 
-const wirePill = (count: number) =>
+/** A card icon: the ink glyph of its kind, or the icon text that a plugin names. */
+export const glyph = (icon: CardIcon) =>
+  icon.kind === "glyph" ? <Icon name={icon.name} /> : <span className="glyph-text">{icon.text}</span>;
+
+export const wirePill = (count: number) =>
   count > 0 && (
     <span className="wire-pill" aria-label={`${count} direct ${count === 1 ? "Wire" : "Wires"}`}>
-      ⚡{count}
+      <Icon name="bolt" />
+      {count}
     </span>
   );
 
+const reachMark = (reach: Level | null | undefined) =>
+  reach && <span className={cx("tier-mark", `tier-${reach}`)}>{LEVEL_MARK[reach]}</span>;
+
+/** The mini browser chrome of a wide card: three dots and its address, like a launcher widget. */
+const chromeBar = (host: string) => (
+  <span className="tile-bar" aria-hidden="true">
+    <i />
+    <i />
+    <i />
+    <span className="tile-host">{host}</span>
+  </span>
+);
+
+const jobTag = (activity: Activity, withText: boolean) => (
+  <span className="tile-job">
+    <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
+    {withText && activity.text !== null && <span className="mono clip">{activity.text}</span>}
+  </span>
+);
+
+export interface TileFaceProps {
+  readonly card: Card;
+  readonly w: number;
+  readonly h: number;
+  readonly activity: Activity | undefined;
+  /** Tier, public and Wire marks. The drag ghost shows none. */
+  readonly marks?: ReactNode;
+}
+
+/** The inside of a card tile by footprint (`1×1`, `2×1`, `2×2`). The drag ghost shows the same face. */
+export function TileFace({ card, w, h, activity, marks }: TileFaceProps) {
+  const face = cardFace(card);
+  const icon = (
+    <span className="tile-icon" aria-hidden="true">
+      {glyph(face.icon)}
+    </span>
+  );
+  const status = <Dot state={face.status} label={`${face.title} is ${face.status}`} />;
+  const kindTag = <span className="kind-tag">{card.kind}</span>;
+  if (w === 1)
+    return (
+      <>
+        <span className="tile-badges">
+          {marks}
+          {status}
+        </span>
+        {icon}
+        <span className="tile-name">{face.title}</span>
+        {activity && jobTag(activity, false)}
+      </>
+    );
+  if (h === 1)
+    return (
+      <>
+        {card.kind !== MACHINE_KIND && chromeBar(face.address ?? card.kind)}
+        <span className="tile-body">
+          {icon}
+          <span className="tile-text">
+            <span className="tile-name clip">{face.title}</span>
+            {activity ? jobTag(activity, true) : <span className="tile-sub">{face.address ?? kindTag}</span>}
+          </span>
+          <span className="tile-marks">
+            {marks}
+            {status}
+          </span>
+        </span>
+      </>
+    );
+  return (
+    <>
+      {chromeBar(face.address ?? card.kind)}
+      <span className="tile-art" aria-hidden="true">
+        <span className="art-icon">{glyph(face.icon)}</span>
+        <span className="art-lines">
+          <i />
+          <i />
+          <i />
+        </span>
+      </span>
+      {activity && <span className="art-job">{jobTag(activity, true)}</span>}
+      <span className="tile-titlebar">
+        <span className="tile-name clip">{face.title}</span>
+        {kindTag}
+        {marks}
+        {status}
+      </span>
+    </>
+  );
+}
+
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
-  /** Bloom: false renders the card muted and grayscale (no Wire, not public). */
+  /** Bloom: false renders the artwork grayscale (no Wire, not public). */
   readonly lit: boolean;
+  /** The card turned lit just now: a one-shot bloom. */
+  readonly bloomed: boolean;
   readonly selected: boolean;
   readonly lifted: boolean;
   readonly landed: boolean;
@@ -50,10 +150,8 @@ export interface RoomCardProps extends TileProps {
 }
 
 export function RoomCard(props: RoomCardProps) {
-  const { card, rect } = props;
+  const { card, rect, activity } = props;
   const face = cardFace(card);
-  const size = `s${rect.w}x${rect.h}`;
-  const { activity } = props;
   const style = place(rect, props.pushedTo);
   const below = (element: Element) => {
     const box = element.getBoundingClientRect();
@@ -75,14 +173,16 @@ export function RoomCard(props: RoomCardProps) {
         data-card={card.id}
         className={cx(
           "tile",
-          size,
+          `s${rect.w}x${rect.h}`,
+          card.kind === MACHINE_KIND && "machine",
           props.lit ? "lit" : "muted",
+          (face.status === "offline" || face.status === "stopped") && "down",
           props.selected && "selected",
           props.dim && "dim",
           props.pushedTo && "pushed",
           props.target && "folder-target",
           props.lifted && "lifted",
-          props.landed && "landed",
+          props.bloomed ? "bloomed" : props.landed && "landed",
         )}
         style={style}
         onPointerDown={props.onPointerDown}
@@ -99,24 +199,19 @@ export function RoomCard(props: RoomCardProps) {
           }
         }}
       >
-        <span className="tile-icon" aria-hidden="true">
-          {face.icon}
-        </span>
-        <span className="tile-name clip">{face.title}</span>
-        {activity ? (
-          <span className="tile-job">
-            <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
-            {rect.w > 1 && activity.text !== null && <span className="mono clip">{activity.text}</span>}
-          </span>
-        ) : (
-          rect.w === 2 && face.address !== null && <span className="tile-host mono clip">{face.address}</span>
-        )}
-        <span className="tile-badges">
-          {props.reach && <span className="tier-mark">{LEVEL_MARK[props.reach]}</span>}
-          {card.public && <span className="tier-mark public">PUBLIC</span>}
-          {wirePill(props.directWires)}
-          <Dot state={face.status} label={`${face.title} is ${face.status}`} />
-        </span>
+        <TileFace
+          card={card}
+          w={rect.w}
+          h={rect.h}
+          activity={activity}
+          marks={
+            <>
+              {reachMark(props.reach)}
+              {card.public && <span className="tier-mark public">PUBLIC</span>}
+              {wirePill(props.directWires)}
+            </>
+          }
+        />
         <span className="knob" aria-hidden="true" onPointerDown={props.onResizeStart} />
       </div>
       {/* A sibling, not a child: a button inside the tile button would be a nested control. */}
@@ -139,13 +234,23 @@ export interface FolderTileProps extends TileProps {
   readonly room: Room;
   readonly cards: readonly Card[];
   readonly open: boolean;
+  readonly lifted: boolean;
   readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
   readonly onOpen: () => void;
 }
 
-/** A Folder (a child Room) in its parent's grid: a preview of its cards and its direct-Wire pill. */
+/** A Folder (a child Room) in its parent's grid: a 2×2 preview of its cards, a count and its direct-Wire pill. */
 export function FolderTile(props: FolderTileProps) {
   const { room, cards, rect } = props;
+  const icons = cards.slice(0, 4).map((card) => cardFace(card).icon);
+  const mini = (
+    <span className="folder-mini" aria-hidden="true">
+      {[0, 1, 2, 3].map((index) => {
+        const icon = icons[index];
+        return <span key={index}>{icon && glyph(icon)}</span>;
+      })}
+    </span>
+  );
   return (
     <div
       role="button"
@@ -160,6 +265,7 @@ export function FolderTile(props: FolderTileProps) {
         props.dim && "dim",
         props.pushedTo && "pushed",
         props.target && "folder-target",
+        props.lifted && "lifted",
       )}
       style={place(rect, props.pushedTo)}
       onPointerDown={props.onPointerDown}
@@ -167,17 +273,32 @@ export function FolderTile(props: FolderTileProps) {
         if (event.key === "Enter") props.onOpen();
       }}
     >
-      <span className="folder-mini" aria-hidden="true">
-        {cards.slice(0, 4).map((card) => (
-          <span key={card.id}>{cardFace(card).icon}</span>
-        ))}
-      </span>
-      <span className="tile-name clip">{room.name}</span>
-      <span className="tile-badges">
-        {props.reach && <span className="tier-mark">{LEVEL_MARK[props.reach]}</span>}
+      <span className="tile-badges start">
+        {reachMark(props.reach)}
         {wirePill(props.directWires)}
-        <span className="count">{cards.length}</span>
       </span>
+      <span className="tile-badges">
+        <span className="folder-count">{cards.length}</span>
+      </span>
+      {rect.w === 1 ? (
+        <>
+          {mini}
+          <span className="tile-name">{room.name}</span>
+        </>
+      ) : (
+        <span className="tile-body">
+          {mini}
+          <span className="tile-text">
+            <span className="tile-name clip">{room.name}</span>
+            <span className="tile-sub">
+              {cards
+                .slice(0, 3)
+                .map((card) => cardFace(card).title)
+                .join(" · ")}
+            </span>
+          </span>
+        </span>
+      )}
     </div>
   );
 }

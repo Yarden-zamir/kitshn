@@ -19,12 +19,21 @@ body,
   background: var(--surface);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow);
 }
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: 4px;
   font-weight: 800;
   font-size: 1.12rem;
   letter-spacing: -0.02em;
+}
+.logo {
+  width: 1.65rem;
+  height: 1.65rem;
+  flex: none;
 }
 .live {
   display: inline-flex;
@@ -46,9 +55,9 @@ body,
   border-radius: var(--r-room);
 }
 .top-search {
-  width: 14rem;
-  min-height: 1.68rem;
-  padding: 2px 8px;
+  flex: 1;
+  min-width: 8rem;
+  max-width: 18rem;
 }
 .badge {
   min-width: 1.2rem;
@@ -98,10 +107,14 @@ body,
     padding: 6px;
     gap: 6px;
   }
+  .topbar {
+    gap: 5px;
+    padding: 5px 7px;
+  }
   .top-search {
     order: 10;
     flex: 1 1 100%;
-    width: auto;
+    max-width: none;
   }
 }
 

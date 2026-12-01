@@ -28,10 +28,12 @@ import {
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
+import { Icon } from "../primitives/Icons.tsx";
 import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import type { Activity } from "./activity.ts";
-import { AccessMatrix, MEMBER_ICON, tierCounts } from "./AccessMatrix.tsx";
+import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall } from "./apply.ts";
+import { useArrivals } from "./arrivals.ts";
 import { commitSlots, parseDrop, resolveCardDrop, roomDrop, type DropGrid, type DropIntent } from "./drop.ts";
 import { FolderWindow } from "./FolderWindow.tsx";
 import { MoveTo } from "./MoveTo.tsx";
@@ -55,6 +57,7 @@ import {
   toSpan,
   zoomAt,
   type Cell,
+  type Edge,
   type GridRect,
   type Layout,
   type Span,
@@ -76,7 +79,7 @@ import {
   type Highlight,
   type RoomBox,
 } from "./model.ts";
-import { FolderTile, RoomCard } from "./RoomCard.tsx";
+import { FolderTile, RoomCard, TileFace } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
@@ -119,8 +122,14 @@ type Drag = Press & DragKind;
 const SLOP = 5;
 /** A horizontal swipe longer than this steps to the next room on a phone. */
 const SWIPE = 52;
-const LAND_MS = 260;
-const MATRIX_W = 336;
+/** The length of the one-shot `landed`, `bloomed` and `born` keyframes in rooms.css. */
+const LAND_MS = 340;
+const BLOOM_MS = 440;
+const MATRIX_W = 376;
+/** The widest drag ghost card, in screen pixels. */
+const GHOST_MAX_W = 220;
+/** The accent of each top-level room, in turn. Private has none: it stays flush. */
+const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
@@ -153,6 +162,25 @@ function roomAt(point: Point): RoomId | null {
   if (value === null) return null;
   const spot = parseDrop(value);
   return spot.kind === "room" ? spot.roomId : null;
+}
+
+/** The blue bar in the gap at the card edge that a drop pushes aside. */
+function edgeBar({ rect, zone }: { readonly rect: GridRect; readonly zone: Edge }): CSSProperties {
+  const { x, y } = cellOrigin(rect);
+  const w = spanPx(rect.w, CELL_W);
+  const h = spanPx(rect.h, CELL_H);
+  const bar = 5;
+  const mid = (GAP - bar) / 2;
+  switch (zone) {
+    case "left":
+      return { left: x - GAP + mid, top: y + 4, width: bar, height: h - 8 };
+    case "right":
+      return { left: x + w + mid, top: y + 4, width: bar, height: h - 8 };
+    case "top":
+      return { left: x + 4, top: y - GAP + mid, width: w - 8, height: bar };
+    case "bottom":
+      return { left: x + 4, top: y + h + mid, width: w - 8, height: bar };
+  }
 }
 
 const clampInt = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(value)));
@@ -215,6 +243,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const [who, setWho] = useState<MemberId | null>(null);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
   const [landed, setLanded] = useState<CardId | null>(null);
+  const [landedRoom, setLandedRoom] = useState<RoomId | null>(null);
   const [snap, setSnap] = useState(0);
   const phone = usePhone();
 
@@ -224,6 +253,23 @@ export function RoomsMap(props: RoomsMapProps) {
   };
 
   const boxes = layoutRooms(graph, layout);
+  /** The accent of each top-level room in turn. Private takes none: its lit cards bloom in the app accent. */
+  const accents = new Map(
+    boxes
+      .filter((box) => !box.isPrivate)
+      .map((box, index) => [box.room.id, `var(${ROOM_COLORS[index % ROOM_COLORS.length]})`]),
+  );
+  /** The `--rc` style of a room, a Folder (its parent's accent) or a card's room. */
+  const accentStyle = (roomId: RoomId): CSSProperties =>
+    ({ "--rc": accents.get(graph.rooms.get(roomId)?.parentRoomId ?? roomId) }) as CSSProperties;
+  const bornRooms = useArrivals(
+    boxes.map((box) => box.room.id),
+    LAND_MS,
+  );
+  const bloomed = useArrivals(
+    [...graph.cards.keys()].filter((id) => isLit(graph, id, now)),
+    BLOOM_MS,
+  );
   const highlight: Highlight | null =
     who !== null && graph.members.has(who)
       ? memberReach(graph, who, now)
@@ -324,6 +370,10 @@ export function RoomsMap(props: RoomsMapProps) {
     setLanded(cardId);
     setTimeout(() => setLanded((current) => (current === cardId ? null : current)), LAND_MS);
   };
+  const landRoom = (roomId: RoomId) => {
+    setLandedRoom(roomId);
+    setTimeout(() => setLandedRoom((current) => (current === roomId ? null : current)), LAND_MS);
+  };
 
   const roomName = (roomId: RoomId) => graph.rooms.get(roomId)?.name ?? roomId;
   const canSum = (from: RoomId, to: RoomId) =>
@@ -374,6 +424,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const dropCard = (card: Card, intent: DropIntent, summing: boolean) => {
     land(card.id);
+    if ("roomId" in intent && intent.roomId !== card.roomId) landRoom(intent.roomId);
     switch (intent.kind) {
       case "slot": {
         const grid = grids.get(intent.roomId);
@@ -561,8 +612,14 @@ export function RoomsMap(props: RoomsMapProps) {
         if (current.intent) dropCard(current.card, current.intent, current.sum);
         return;
       case "folder":
-        if (current.over)
+        if (current.over) {
+          landRoom(current.over);
           void store.run("room.move", { roomId: current.roomId, toParentRoomId: current.over });
+        }
+        return;
+      case "room":
+      case "window":
+        landRoom(current.roomId);
         return;
       case "member":
         if (current.over) wireMember(current.memberId, current.over);
@@ -570,10 +627,7 @@ export function RoomsMap(props: RoomsMapProps) {
       case "card-size": {
         const grid = grids.get(current.roomId);
         const preview = current.preview;
-        if (grid && preview)
-          props.onLayout((layout) =>
-            commitSlots(layout, grid.items, { kind: "slot", roomId: current.roomId, ...preview }),
-          );
+        if (grid && preview) props.onLayout((layout) => commitSlots(layout, grid.items, preview));
         return;
       }
       default:
@@ -640,6 +694,7 @@ export function RoomsMap(props: RoomsMapProps) {
           }
           directWires={directWires(graph, roomTarget(item.room.id)).length}
           open={openFolder === item.room.id}
+          lifted={drag?.kind === "folder" && drag.moved && drag.roomId === item.room.id}
           onPointerDown={(event) => press(event, { kind: "folder", roomId: item.room.id, over: null })}
           onOpen={() => setOpenFolder(openFolder === item.room.id ? null : item.room.id)}
         />
@@ -661,6 +716,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         directWires={directWires(graph, cardTarget(card.id)).length}
         lit={isLit(graph, card.id, now)}
+        bloomed={bloomed.has(card.id)}
         selected={selected === card.id}
         lifted={drag?.kind === "card" && drag.moved && drag.card.id === card.id}
         landed={landed === card.id}
@@ -687,16 +743,20 @@ export function RoomsMap(props: RoomsMapProps) {
   const slotGhost = (preview: SizePreview | null) => {
     if (!preview || drag?.kind !== "card") return null;
     const { x, y } = cellOrigin(preview.slot);
+    const edge = drag.intent?.kind === "slot" ? drag.intent.edge : null;
     return (
-      <div
-        className="slot-ghost"
-        style={{
-          left: x,
-          top: y,
-          width: spanPx(preview.slot.w, CELL_W),
-          height: spanPx(preview.slot.h, CELL_H),
-        }}
-      />
+      <>
+        <div
+          className="slot-ghost"
+          style={{
+            left: x,
+            top: y,
+            width: spanPx(preview.slot.w, CELL_W),
+            height: spanPx(preview.slot.h, CELL_H),
+          }}
+        />
+        {edge && <div key={`${edge.rect.id}-${edge.zone}`} className="edge-bar" style={edgeBar(edge)} />}
+      </>
     );
   };
 
@@ -789,6 +849,22 @@ export function RoomsMap(props: RoomsMapProps) {
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
 
+  /** What a card drop does, in words, for the pill under the drag ghost. */
+  const ghostText = (card: Card, intent: DropIntent | null, summing: boolean) => {
+    const title = cardFace(card).title;
+    if (intent === null) return `${title}: drop on a Room`;
+    switch (intent.kind) {
+      case "folder-new":
+        return `Group with ${cardFace(intent.target).title} in a new folder`;
+      case "into-folder":
+        return `Into folder ${intent.folder.name}`;
+      case "slot":
+        if (summing) return `⌘ Sum Wires of ${roomName(card.roomId)} and ${roomName(intent.roomId)}`;
+        if (intent.roomId === card.roomId) return intent.edge ? "Push aside" : `Move ${title}`;
+        return intent.roomId === PRIVATE_ROOM_ID ? "Make private" : `Move to ${roomName(intent.roomId)}`;
+    }
+  };
+
   const ghostCard = drag?.kind === "card" && drag.moved ? drag.card : null;
   // The live bloom of the ghost: grayscale over Private (which clears direct Wires), full color over a Room.
   const ghostOverPrivate =
@@ -869,6 +945,8 @@ export function RoomsMap(props: RoomsMapProps) {
               className={cx(
                 "room",
                 box.isPrivate && "private",
+                bornRooms.has(box.room.id) && "born",
+                landedRoom === box.room.id && drag?.kind !== "room" && "landed",
                 overRoom(box.room.id) && "over",
                 summing(box.room.id) && "sum",
                 highlight !== null && (lit ? "lit" : "dim"),
@@ -876,7 +954,15 @@ export function RoomsMap(props: RoomsMapProps) {
                 fileOver === box.room.id && "over",
                 drag?.kind === "room" && drag.roomId === box.room.id && "moving",
               )}
-              style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
+              style={
+                {
+                  left: box.x,
+                  top: box.y,
+                  width: box.width,
+                  height: box.height,
+                  ...accentStyle(box.room.id),
+                } as CSSProperties
+              }
               data-drop={roomDrop(box.room.id)}
               aria-label={`Room ${box.room.name}`}
             >
@@ -922,10 +1008,17 @@ export function RoomsMap(props: RoomsMapProps) {
                 )}
                 <div className="room-actions">
                   {!box.isPrivate && (
-                    <Button size="sm" onClick={() => toggleMatrix(box.room.id)}>
+                    <Button
+                      size="sm"
+                      pressed={matrixRoomId === box.room.id}
+                      onClick={() => toggleMatrix(box.room.id)}
+                    >
                       {tierCounts(direct)}
                     </Button>
                   )}
+                  <Button size="sm" icon aria-label={`Focus ${box.room.name}`} onClick={() => focusRoom(box)}>
+                    <Icon name="search" />
+                  </Button>
                   <Menu label={`Room ${box.room.name} actions`} items={items} />
                 </div>
               </header>
@@ -961,12 +1054,15 @@ export function RoomsMap(props: RoomsMapProps) {
         {folder && folderParent && windowPlace && folderPack && (
           <FolderWindow
             folder={folder}
+            accent={accentStyle(folder.id)}
             parentName={folderParent.room.name}
             place={windowPlace}
             rows={folderPack.rows}
             cardCount={folderPack.cardCount}
             directWires={directWires(graph, roomTarget(folder.id)).length}
             over={overRoom(folder.id) || fileOver === folder.id}
+            moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
+            landed={landedRoom === folder.id}
             dim={
               highlight !== null &&
               !folderPack.items.some((item) => item.kind === "card" && highlight.cards.has(item.card.id))
@@ -1018,16 +1114,16 @@ export function RoomsMap(props: RoomsMapProps) {
 
       {!phone && (
         <div className="map-tools" role="group" aria-label="Zoom">
+          <span className="zoom mono">{Math.round(view.s * 100)}%</span>
           <Button size="sm" icon aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
             −
-          </Button>
-          <Button size="sm" onClick={fit}>
-            Fit
           </Button>
           <Button size="sm" icon aria-label="Zoom in" onClick={() => zoomBy(1.2)}>
             +
           </Button>
-          <span className="zoom mono">{Math.round(view.s * 100)}%</span>
+          <Button size="sm" onClick={fit}>
+            Fit
+          </Button>
         </div>
       )}
 
@@ -1050,31 +1146,54 @@ export function RoomsMap(props: RoomsMapProps) {
 
       {ghostCard && drag?.kind === "card" && (
         <div
-          className={cx("ghost", ghostOverPrivate && !ghostCard.public && "priv", ghostSum && "sum")}
-          style={
-            {
-              left: drag.pointer.x,
-              top: drag.pointer.y,
-              "--tilt": `${drag.tilt.toFixed(1)}deg`,
-            } as CSSProperties
-          }
+          className={cx(
+            "ghost",
+            ghostOverPrivate && !ghostCard.public && "priv",
+            ghostSum && "sum",
+            drag.intent?.kind === "folder-new" && "group",
+          )}
+          style={{
+            left: drag.pointer.x,
+            top: drag.pointer.y,
+            ...accentStyle(drag.intent && "roomId" in drag.intent ? drag.intent.roomId : drag.card.roomId),
+          }}
+          aria-hidden="true"
         >
-          <span aria-hidden="true">{cardFace(ghostCard).icon}</span>
-          <span className="clip">{cardFace(ghostCard).title}</span>
-          {ghostSum && <span className="tag green">SUM</span>}
+          <div
+            className={cx("tile ghost-card", `s${drag.span.w}x${drag.span.h}`)}
+            style={
+              {
+                width: spanPx(drag.span.w, CELL_W),
+                height: spanPx(drag.span.h, CELL_H),
+                "--tilt": `${drag.tilt.toFixed(1)}deg`,
+                "--fit": Math.min(1, GHOST_MAX_W / spanPx(drag.span.w, CELL_W)),
+              } as CSSProperties
+            }
+          >
+            <TileFace card={ghostCard} w={drag.span.w} h={drag.span.h} activity={undefined} />
+          </div>
+          <span className="ghost-pill">{ghostText(drag.card, drag.intent, ghostSum)}</span>
         </div>
       )}
       {drag?.kind === "member" && drag.moved && (
-        <div className="ghost member" style={{ left: drag.pointer.x, top: drag.pointer.y } as CSSProperties}>
+        <div className="ghost" style={{ left: drag.pointer.x, top: drag.pointer.y }} aria-hidden="true">
           {(() => {
             const member = graph.members.get(drag.memberId);
-            return member ? `${MEMBER_ICON(member)} ${member.name}` : drag.memberId;
+            return (
+              <span className="ghost-pill">
+                {member && <Icon name={memberIcon(member)} />}
+                {member ? `${member.name}: drop on a Room, card or tier` : drag.memberId}
+              </span>
+            );
           })()}
         </div>
       )}
       {drag?.kind === "folder" && drag.moved && (
-        <div className="ghost" style={{ left: drag.pointer.x, top: drag.pointer.y } as CSSProperties}>
-          📁 {roomName(drag.roomId)}
+        <div className="ghost" style={{ left: drag.pointer.x, top: drag.pointer.y }} aria-hidden="true">
+          <span className="ghost-pill">
+            <Icon name="folder" />
+            {drag.over ? `Move ${roomName(drag.roomId)} into ${roomName(drag.over)}` : roomName(drag.roomId)}
+          </span>
         </div>
       )}
       {cardMenu && menuCard && (

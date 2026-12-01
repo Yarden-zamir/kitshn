@@ -1,8 +1,10 @@
 import type { Room } from "@kitshn/core/client";
-import type { PointerEvent, ReactNode } from "react";
+import type { CSSProperties, PointerEvent, ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
+import { Icon } from "../primitives/Icons.tsx";
 import { roomDrop } from "./drop.ts";
+import { wirePill } from "./RoomCard.tsx";
 import { PAD, gridHeight, gridWidth, type WindowPlace } from "./grid.ts";
 
 /** The head bar of a Folder window, in world units. */
@@ -10,6 +12,8 @@ export const WIN_HEAD = 44;
 
 export interface FolderWindowProps {
   readonly folder: Room;
+  /** The `--rc` accent of the parent room, for the card icons. */
+  readonly accent: CSSProperties;
   readonly parentName: string;
   readonly place: WindowPlace;
   /** Rows that the cards need; the window grows to show them all. */
@@ -18,6 +22,9 @@ export interface FolderWindowProps {
   readonly directWires: number;
   readonly over: boolean;
   readonly dim: boolean;
+  /** Lifted while its head or knob drags; a one-shot settle on release. */
+  readonly moving: boolean;
+  readonly landed: boolean;
   readonly onHeadDown: (event: PointerEvent<HTMLElement>) => void;
   readonly onResizeStart: (event: PointerEvent<HTMLElement>) => void;
   readonly onAccess: () => void;
@@ -32,8 +39,15 @@ export function FolderWindow(props: FolderWindowProps) {
   const rows = Math.max(place.rows, props.rows);
   return (
     <section
-      className={cx("room window", props.over && "over", props.dim && "dim")}
+      className={cx(
+        "room window",
+        props.over && "over",
+        props.dim && "dim",
+        props.moving && "moving",
+        props.landed && !props.moving && "landed",
+      )}
       style={{
+        ...props.accent,
         left: place.x,
         top: place.y,
         width: PAD * 2 + gridWidth(place.cols),
@@ -48,12 +62,13 @@ export function FolderWindow(props: FolderWindowProps) {
           if (!(event.target as Element).closest("button")) props.onHeadDown(event);
         }}
       >
+        <Icon name="folder" />
         <span className="win-title">
           <strong className="clip">{folder.name}</strong>
           <span className="muted clip">in {props.parentName}</span>
         </span>
         <span className="count">{props.cardCount}</span>
-        {props.directWires > 0 && <span className="wire-pill">⚡{props.directWires}</span>}
+        {wirePill(props.directWires)}
         <Button size="sm" onClick={props.onAccess}>
           Access
         </Button>
