@@ -7,7 +7,7 @@ export interface Recorded {
   readonly query: URLSearchParams;
   readonly headers: IncomingMessage["headers"];
   readonly body: Buffer;
-  /** The JSON input: from the body, or from the `input` query parameter of a byte upload. */
+  /** The JSON input: from the body, or from the `x-kitshn-input` header of a byte upload. */
   readonly input: unknown;
 }
 
@@ -38,7 +38,8 @@ export async function fakeKitshn(answer: (call: Recorded) => Reply): Promise<Fak
     request.on("end", () => {
       const url = new URL(request.url ?? "/", "http://fake");
       const body = Buffer.concat(chunks);
-      const json = url.searchParams.get("input") ?? body.toString("utf8");
+      const header = request.headers["x-kitshn-input"];
+      const json = typeof header === "string" ? header : body.toString("utf8");
       const call: Recorded = {
         path: url.pathname,
         query: url.searchParams,

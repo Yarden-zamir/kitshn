@@ -15,7 +15,7 @@ export interface CallOptions {
   readonly passkey?: boolean;
   /**
    * The raw body of an op with `body: "bytes"`, such as `files.publish`. A Blob carries its length, which R2 needs, and
-   * a file Blob streams from disk. The JSON input then goes in the `input` query parameter.
+   * a file Blob streams from disk. The JSON input then goes in the `x-kitshn-input` header.
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
@@ -27,6 +27,19 @@ export interface OpClient {
   readonly server: string;
   call<K extends OpName>(name: K, input: unknown, options?: CallOptions): Promise<OpAnswer<OpOutput<K>>>;
   call(name: string, input: unknown, options?: CallOptions): Promise<OpAnswer>;
+}
+
+/** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */
+export const INPUT_HEADER = "x-kitshn-input";
+
+/** A header value takes ASCII only, so every other character of the JSON becomes its `\\u` escape. */
+function asciiJson(json: string): string {
+  let ascii = "";
+  for (let index = 0; index < json.length; index++) {
+    const code = json.charCodeAt(index);
+    ascii += code < 0x7f ? json[index] : `\\u${code.toString(16).padStart(4, "0")}`;
+  }
+  return ascii;
 }
 
 export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
@@ -59,12 +72,13 @@ export function opClient(
   async function call(name: string, input: unknown, options: CallOptions = {}): Promise<OpAnswer> {
     const url = new URL(opPath(name, options.passkey), server);
     const json = JSON.stringify(input);
-    if (options.body !== undefined) url.searchParams.set("input", json);
     const response = await fetcher(url, {
       method: "POST",
       headers: {
         ...(await headers()),
-        "content-type": options.body === undefined ? "application/json" : "application/octet-stream",
+        ...(options.body === undefined
+          ? { "content-type": "application/json" }
+          : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
       },
       body: options.body ?? json,
       signal: options.signal ?? null,

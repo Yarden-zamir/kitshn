@@ -51,9 +51,9 @@ describe("opClient", () => {
     expect(await new Response(answer.stream).text()).toBe("line 1\nline 2\n");
   });
 
-  it("sends a byte body with the input in the query", async () => {
+  it("sends a byte body with its input in the x-kitshn-input header", async () => {
     const client = await clientFor(run({ key: "files/f/a.txt" }));
-    const input = { cardId: "f", path: null, contentType: "text/plain" };
+    const input = { cardId: "f", path: "café/🍲.txt", contentType: "text/plain" };
     await client.call("files.publish", input, { body: new Blob(["hello"]) });
     const [call] = server.calls;
     expect(call?.input).toEqual(input);
