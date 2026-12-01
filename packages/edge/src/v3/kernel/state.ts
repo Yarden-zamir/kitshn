@@ -35,6 +35,8 @@ export interface V3State {
   /** `pauseMode !== "off"`, kept for readers that know only Pause. */
   readonly paused: boolean;
   readonly pauseMode: PauseMode;
+  /** The viewer is an owner of admin: the UI offers admin-only actions, such as the layout write, only then. */
+  readonly admin: boolean;
   /** The pending Asks that this viewer can answer. */
   readonly pendingAsksCount: number;
 }
@@ -140,6 +142,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     uiLayout,
     paused: pauseMode !== "off",
     pauseMode,
+    admin,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
   };
 }

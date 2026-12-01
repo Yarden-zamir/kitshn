@@ -610,6 +610,24 @@ describe("live WebSocket", () => {
     ana.socket.close();
     bob.socket.close();
   });
+
+  it("pushes each state of a job with its card and kind", async () => {
+    const object = await seed();
+    const bob = await listen(object, "bob");
+    const deployed = await op(object, "ana", "cf-app.deploy", {
+      cardId: "worker",
+      module: "export default {}",
+      compatibilityDate: "2026-10-20",
+    });
+    expect(deployed.body.ok).toBe(true);
+    await until(() => bob.events.length === 2);
+    const job = { type: "job.updated", cardId: "worker", kind: "deploy", progress: null };
+    expect(bob.events).toEqual([
+      { ...job, jobId: expect.any(String), state: "running" },
+      { ...job, jobId: expect.any(String), state: "succeeded" },
+    ]);
+    bob.socket.close();
+  });
 });
 
 describe("plugin ops", () => {
@@ -740,6 +758,7 @@ describe("demo seed and /api/state", () => {
         "cards",
         "memberEdges",
         "members",
+        "admin",
         "paused",
         "pauseMode",
         "pendingAsksCount",
@@ -763,6 +782,7 @@ describe("demo seed and /api/state", () => {
     expect(state.memberEdges).toHaveLength(2);
     expect(state.pendingAsksCount).toBe(2);
     expect(state.paused).toBe(false);
+    expect(state.admin).toBe(true);
   });
 
   it("serves the map to people only, and refuses a second seed", async () => {

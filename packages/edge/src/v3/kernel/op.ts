@@ -318,7 +318,9 @@ async function withJob<T>(
   };
   const save = (next: store.Job) => {
     store.putJob(storage.sql, next);
-    publish([{ event: { type: "job.updated", jobId: next.id, state: next.state }, to: "all" }]);
+    const { id: jobId, state, cardId, kind, progress } = next;
+    const line = typeof progress === "string" ? progress : null;
+    publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: "all" }]);
   };
   save(job);
   try {
