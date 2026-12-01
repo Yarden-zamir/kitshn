@@ -1,0 +1,141 @@
+// The `/op` client of the CLI (docs/v3/architecture.md section 6.1): the same endpoint as the UI and `/mcp`, so the
+// CLI has exact agent parity and no route of its own. Type-only import of the core.
+import type { OpError, OpName, OpOutput } from "@kitshn/core/client";
+import { fail } from "../cli-error.ts";
+
+/** The answer of one op: its output, a byte stream, an Ask to wait on, or an error. */
+export type OpAnswer<T = unknown> =
+  | { readonly ok: true; readonly data: T }
+  | { readonly ok: true; readonly stream: ReadableStream<Uint8Array> }
+  | { readonly ok: false; readonly askId: string }
+  | { readonly ok: false; readonly error: OpError };
+
+export interface CallOptions {
+  /** Route through the passkey Access app (K-1723). */
+  readonly passkey?: boolean;
+  /**
+   * The raw body of an op with `body: "bytes"`, such as `files.publish`. A Blob carries its length, which R2 needs, and
+   * a file Blob streams from disk. The JSON input then goes in the `x-kitshn-input` header.
+   */
+  readonly body?: Blob;
+  readonly signal?: AbortSignal;
+}
+
+export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
+
+export interface OpClient {
+  readonly server: string;
+  call<K extends OpName>(name: K, input: unknown, options?: CallOptions): Promise<OpAnswer<OpOutput<K>>>;
+  call(name: string, input: unknown, options?: CallOptions): Promise<OpAnswer>;
+}
+
+/** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */
+export const INPUT_HEADER = "x-kitshn-input";
+
+/** A header value takes ASCII only, so every other character of the JSON becomes its `\\u` escape. */
+function asciiJson(json: string): string {
+  let ascii = "";
+  for (let index = 0; index < json.length; index++) {
+    const code = json.charCodeAt(index);
+    ascii += code < 0x7f ? json[index] : `\\u${code.toString(16).padStart(4, "0")}`;
+  }
+  return ascii;
+}
+
+export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
+
+/** The mobile Approval page of an Ask (`/ask/<askId>`). */
+export const askLink = (server: string, askId: string) =>
+  new URL(`/ask/${encodeURIComponent(askId)}`, server).href;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Checks the outer shape only. The Worker owns the output schema, so `data` passes as is. */
+function toAnswer(value: unknown): OpAnswer | null {
+  if (!isRecord(value)) return null;
+  if (value["ok"] === true) return "data" in value ? { ok: true, data: value["data"] } : null;
+  if (value["ok"] !== false) return null;
+  if (typeof value["askId"] === "string") return { ok: false, askId: value["askId"] };
+  const error = value["error"];
+  if (isRecord(error) && typeof error["code"] === "string" && typeof error["message"] === "string")
+    return { ok: false, error: error as unknown as OpError };
+  return null;
+}
+
+/** A client of the kitshn at `server`. `headers` gives the credentials of each call. */
+export function opClient(
+  server: string,
+  headers: () => Promise<Readonly<Record<string, string>>>,
+  fetcher: Fetch = fetch,
+): OpClient {
+  async function call(name: string, input: unknown, options: CallOptions = {}): Promise<OpAnswer> {
+    const url = new URL(opPath(name, options.passkey), server);
+    const json = JSON.stringify(input);
+    const response = await fetcher(url, {
+      method: "POST",
+      headers: {
+        ...(await headers()),
+        ...(options.body === undefined
+          ? { "content-type": "application/json" }
+          : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
+      },
+      body: options.body ?? json,
+      signal: options.signal ?? null,
+    });
+    const type = response.headers.get("content-type") ?? "";
+    // A stream op answers with its bytes; every other answer, a failed stream op too, is an op result.
+    if (!type.startsWith("application/json")) {
+      if (response.ok && response.body !== null) return { ok: true, stream: response.body };
+      const text = await response.text().catch(() => "");
+      return fail(
+        `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
+      );
+    }
+    const answer = toAnswer(await response.json().catch(() => null));
+    if (answer === null) return fail(`${name}: the answer is not an op result (HTTP ${response.status}).`);
+    return answer;
+  }
+  return { server, call } as OpClient;
+}
+
+/** The service token of `KITSHN_TOKEN=<client id>:<secret>` or of the two Access variables (K-1778). */
+function serviceToken(env: Readonly<Record<string, string | undefined>>) {
+  const token = env["KITSHN_TOKEN"] ?? "";
+  const colon = token.indexOf(":");
+  const id = colon > 0 ? token.slice(0, colon) : env["CF_ACCESS_CLIENT_ID"];
+  const secret = colon > 0 ? token.slice(colon + 1) : env["CF_ACCESS_CLIENT_SECRET"];
+  return id && secret ? { "cf-access-client-id": id, "cf-access-client-secret": secret } : null;
+}
+
+/**
+ * The credentials of the CLI: a service token, else the GitHub Actions OIDC token of the repo (the `github` verifier).
+ * The OIDC token lasts about 5 minutes, so a long deploy asks for a new one every 4.
+ */
+export function credentials(
+  server: string,
+  env: Readonly<Record<string, string | undefined>>,
+  fetcher: Fetch = fetch,
+): () => Promise<Readonly<Record<string, string>>> {
+  const token = serviceToken(env);
+  if (token !== null) return async () => token;
+  const url = env["ACTIONS_ID_TOKEN_REQUEST_URL"];
+  const requestToken = env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
+  if (!url || !requestToken)
+    return fail(
+      "set KITSHN_TOKEN=<client id>:<secret> to a token, or run in GitHub Actions with `permissions: id-token: write`.",
+    );
+  let cached: { readonly value: string; readonly until: number } | null = null;
+  return async () => {
+    if (cached === null || cached.until <= Date.now()) {
+      const request = new URL(url);
+      request.searchParams.set("audience", new URL(server).origin);
+      const response = await fetcher(request, { headers: { authorization: `bearer ${requestToken}` } });
+      const body: unknown = await response.json().catch(() => null);
+      const value = isRecord(body) ? body["value"] : undefined;
+      if (typeof value !== "string") return fail(`GitHub gave no OIDC token (HTTP ${response.status}).`);
+      cached = { value, until: Date.now() + 4 * 60_000 };
+    }
+    return { authorization: `Bearer ${cached.value}` };
+  };
+}

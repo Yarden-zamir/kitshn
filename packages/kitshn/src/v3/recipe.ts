@@ -1,0 +1,239 @@
+// The v3 recipe (docs/v3/architecture.md section 1.2, capabilities 6 and 7). Each app has exactly one plugin field: a
+// typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one. The CLI reads `kitshn.config.ts`
+// without running it, as in kitshn 2 (K-802), so a recipe holds values only.
+import { kernelOps, opNames } from "@kitshn/core";
+import { Schema } from "effect";
+import { AppKey, deployOrder } from "../recipe.ts";
+
+/** The card ids of the kernel, so a recipe and the Worker never disagree on what an id is. */
+const CardId = kernelOps["card.move"].input.fields.cardId;
+
+const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
+const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
+const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
+/** Lowercase labels, as Cloudflare DNS takes them. The same rule as the daemon plugins. */
+const Hostname = Schema.String.check(
+  Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
+);
+/** A relative path that stays inside the repo. */
+const RepoPath = Text.check(
+  Schema.makeFilter((path) =>
+    path.startsWith("/") || path.split("/").includes("..") ? "the path must be inside the repo" : undefined,
+  ),
+);
+/** A store key is an environment variable name, because `stores.inject` hands keys to workloads as variables. */
+const StoreKey = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/));
+/** The same rule as the plugin registry of the Worker. */
+const PluginKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
+
+/**
+ * Capability 7. Without `dump`, the backup engine takes a two-pass backup with `quiesce`/`resume` or `stop`/`start`
+ * (K-1816). `service`: the Compose service that runs `dump`.
+ */
+const Backup = Schema.Struct({
+  paths: Schema.Array(Text).check(Schema.isMaxLength(64)),
+  dump: Schema.optionalKey(Command),
+  quiesce: Schema.optionalKey(Command),
+  resume: Schema.optionalKey(Command),
+  stop: Schema.optionalKey(Command),
+  start: Schema.optionalKey(Command),
+  service: Schema.optionalKey(Text),
+});
+export type Backup = typeof Backup.Type;
+
+/** The plugin fields of an app. Exactly one of them is set; `validateRecipe` checks it. */
+const pluginFields = {
+  /** A Docker Compose app on a machine. Without `port`, it serves `$KITSHN_SOCKET_DIR/app.sock` (K-607). */
+  compose: Schema.Struct({ file: RepoPath, hostname: Hostname, port: Schema.optionalKey(Port) }),
+  /** A Worker on the Cloudflare edge: `main` is the built module. */
+  "cf-app": Schema.Struct({
+    main: RepoPath,
+    compatibilityDate: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+  }),
+  /** Every file under `output`, except dot files (K-805), to a `site` card of the `files` plugin. */
+  site: Schema.Struct({ output: RepoPath }),
+  /** One file to a `file` card of the `files` plugin. */
+  file: Schema.Struct({ path: RepoPath }),
+  /** A game port: DNS records, nftables doors and a relay. */
+  ports: Schema.Struct({
+    hostname: Hostname,
+    port: Port,
+    protocol: Schema.Literals(["tcp", "udp"]),
+    srv: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/))),
+  }),
+  /** A custom plugin: kitshn passes `config` to `<kind>.deploy` and never reads it. */
+  plugin: Schema.Struct({ kind: PluginKind, config: Schema.Unknown }),
+};
+export type PluginField = keyof typeof pluginFields;
+export const PLUGIN_FIELDS = Object.keys(pluginFields) as PluginField[];
+export type BuiltInField = Exclude<PluginField, "plugin">;
+
+/** The plugin and deploy op of each built-in field, and which app options that op takes. */
+export const FIELD_TARGETS: Record<
+  BuiltInField,
+  { readonly kind: string; readonly deploy: string; readonly env: boolean; readonly backup: boolean }
+> = {
+  compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true },
+  // Known limit: `cf-app.deploy` takes no bindings yet, so a Worker gets no store values. Revisit with its bindings.
+  "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: false, backup: false },
+  site: { kind: "files", deploy: "files.publish", env: false, backup: false },
+  file: { kind: "files", deploy: "files.publish", env: false, backup: false },
+  ports: { kind: "ports", deploy: "ports.set", env: false, backup: true },
+};
+
+/** A reference to a `secret-store` or `value-store` card. Without `keys`, the app takes every key. */
+const StoreRef = Schema.Struct({
+  kind: Schema.Literals(["secret-store", "value-store"]),
+  keys: Schema.optionalKey(Schema.Array(StoreKey).check(Schema.isMinLength(1), Schema.isUnique())),
+});
+
+const optionalPluginFields = Object.fromEntries(
+  PLUGIN_FIELDS.map((field) => [field, Schema.optionalKey(pluginFields[field])]),
+) as { readonly [K in PluginField]: Schema.optionalKey<(typeof pluginFields)[K]> };
+
+const App = Schema.Struct({
+  ...optionalPluginFields,
+  /** The card that the app deploys to. Without it, the card id is the app key. */
+  card: Schema.optionalKey(CardId),
+  /** K-820: the apps that deploy first. */
+  needs: Schema.optionalKey(
+    Schema.Struct({ apps: Schema.optionalKey(Schema.Array(AppKey).check(Schema.isMaxLength(9))) }),
+  ),
+  /** The stores that the app takes values from, by store card id. */
+  stores: Schema.optionalKey(Schema.Record(CardId, StoreRef)),
+  /**
+   * A pull request run: `stores` swaps a store for another store card, or `null` leaves it out. A store with no entry
+   * still gives its preview values (the `stores` plugin decides per key).
+   */
+  previews: Schema.optionalKey(
+    Schema.Struct({ stores: Schema.optionalKey(Schema.Record(CardId, Schema.NullOr(CardId))) }),
+  ),
+  backup: Schema.optionalKey(Backup),
+});
+/** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
+export type App = typeof App.Encoded;
+export type Apps = { readonly [key: string]: App };
+
+const AppsSchema = Schema.Record(AppKey, App).check(Schema.isMinProperties(1), Schema.isMaxProperties(10));
+
+/** The recipe of a repo with one app; its key is `app` (K-804). */
+export const defineApp = <const T extends App>(app: T): T => app;
+/** The recipe of a repo with several apps, by key. */
+export const defineApps = <const T extends Apps>(apps: T): T => apps;
+
+export interface RecipeIssue {
+  /** Dot path, such as `web.compose.file`. Empty for the whole recipe. */
+  readonly path: string;
+  readonly message: string;
+}
+
+const standard = Schema.toStandardSchemaV1(AppsSchema, {
+  parseOptions: { errors: "all", onExcessProperty: "error" },
+});
+
+const pathText = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined) =>
+  (path ?? []).map((part) => String(typeof part === "object" ? part.key : part)).join(".");
+
+/** The plugin field of an app. It throws on an app that `validateRecipe` did not accept. */
+export function pluginFieldOf(app: App): PluginField {
+  const [field, ...rest] = PLUGIN_FIELDS.filter((name) => app[name] !== undefined);
+  if (field === undefined || rest.length > 0) throw new Error("An app needs exactly one plugin field.");
+  return field;
+}
+
+/** The card that an app deploys to. */
+export const cardOf = (key: string, app: App): string => app.card ?? key;
+
+/** The plugin kind of an app, for its ops such as `<kind>.logs`. */
+export function pluginKindOf(app: App): string {
+  const field = pluginFieldOf(app);
+  if (field !== "plugin") return FIELD_TARGETS[field].kind;
+  if (app.plugin === undefined) throw new Error("unreachable: pluginFieldOf found the plugin field");
+  return app.plugin.kind;
+}
+
+const COMPOSE_PROJECT = /^[a-z0-9][a-z0-9_-]*$/;
+
+/** The kinds that a custom plugin cannot take: the kernel's op namespaces and the built-in plugins. */
+const TAKEN_KINDS: ReadonlySet<string> = new Set([
+  ...opNames.map((name) => name.split(".")[0]!),
+  ...Object.values(FIELD_TARGETS).map((target) => target.kind),
+  "stores",
+]);
+
+function backupIssues(field: PluginField, backup: Backup, issue: (path: string, message: string) => void) {
+  if ((backup.quiesce === undefined) !== (backup.resume === undefined))
+    issue("backup", "Set quiesce and resume together.");
+  if ((backup.stop === undefined) !== (backup.start === undefined))
+    issue("backup", "Set stop and start together.");
+  if (field === "compose") {
+    // `compose.deploy` takes only a dump: the daemon backs up every named volume and the data folder itself.
+    if (backup.paths.length > 0)
+      issue("backup.paths", "Compose backs up every named volume and the data folder; list no paths.");
+    for (const name of ["quiesce", "resume", "stop", "start"] as const)
+      if (backup[name] !== undefined) issue(`backup.${name}`, "Compose takes only a dump command.");
+    if ((backup.dump === undefined) !== (backup.service === undefined))
+      issue("backup", "Set dump and service together: the dump runs in that Compose service.");
+    return;
+  }
+  if (backup.service !== undefined) issue("backup.service", "Only a Compose app names a service.");
+  // `ports.set` takes one world folder.
+  if (field === "ports" && backup.paths.length !== 1)
+    issue("backup.paths", "A port backs up one world folder: list exactly one path.");
+  if (field === "plugin" && backup.paths.length === 0)
+    issue("backup.paths", "List at least one path to back up.");
+}
+
+function appIssues(key: string, app: App): RecipeIssue[] {
+  const issues: RecipeIssue[] = [];
+  const issue = (path: string, message: string) =>
+    issues.push({ path: path === "" ? key : `${key}.${path}`, message });
+
+  const fields = PLUGIN_FIELDS.filter((name) => app[name] !== undefined);
+  const [field] = fields;
+  if (field === undefined || fields.length > 1) {
+    issue("", `Set exactly one of ${PLUGIN_FIELDS.join(", ")}; this app sets ${fields.length}.`);
+    return issues;
+  }
+  const target = field === "plugin" ? { env: true, backup: true } : FIELD_TARGETS[field];
+  // Docker takes only lowercase project names, and the daemon names the project after the card.
+  if (field === "compose" && !COMPOSE_PROJECT.test(cardOf(key, app)))
+    issue("card", `A Compose card id is lowercase letters, digits, - and _; ${cardOf(key, app)} is not.`);
+  if (app.plugin !== undefined && TAKEN_KINDS.has(app.plugin.kind))
+    issue("plugin.kind", `"${app.plugin.kind}" is a built-in kind: use its typed field.`);
+
+  const stores = app.stores ?? {};
+  if (Object.keys(stores).length > 0 && !target.env) issue("stores", `A ${field} app takes no store values.`);
+  for (const [store, replacement] of Object.entries(app.previews?.stores ?? {})) {
+    if (!Object.hasOwn(stores, store))
+      issue(`previews.stores.${store}`, `${store} is not one of the stores of this app.`);
+    else if (replacement === store)
+      issue(`previews.stores.${store}`, "A preview store must differ from the store it replaces.");
+  }
+
+  if (app.backup === undefined) return issues;
+  if (!target.backup) issue("backup", `A ${field} app has no backup: only machine apps do.`);
+  else backupIssues(field, app.backup, issue);
+  return issues;
+}
+
+/** Every rule that a recipe breaks. An empty list means that the CLI can deploy it. Pure. */
+export function validateRecipe(input: unknown): RecipeIssue[] {
+  const result = standard["~standard"].validate(input);
+  if (result instanceof Promise) throw new Error("The recipe schema must validate synchronously.");
+  if (result.issues !== undefined)
+    return result.issues.map((issue) => ({ path: pathText(issue.path), message: issue.message }));
+  const apps: Apps = result.value;
+  const issues = Object.entries(apps).flatMap(([key, app]) => appIssues(key, app));
+  const owners = new Map<string, string>();
+  for (const [key, app] of Object.entries(apps)) {
+    const card = cardOf(key, app);
+    const other = owners.get(card);
+    if (other !== undefined)
+      issues.push({ path: key, message: `The apps ${other} and ${key} deploy to the card ${card}.` });
+    owners.set(card, key);
+  }
+  const order = deployOrder(apps);
+  if ("error" in order) issues.push({ path: "", message: order.error });
+  return issues;
+}
