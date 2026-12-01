@@ -1,0 +1,179 @@
+// Builders and a seeded random graph for the tests. Not exported from the package.
+import {
+  ADMIN_KIND,
+  LEVELS,
+  PLACE_KIND,
+  VERIFIERS,
+  cardTarget,
+  roomTarget,
+  type Card,
+  type CardId,
+  type GraphInput,
+  type LeafMember,
+  type Member,
+  type MemberId,
+  type Room,
+  type RoomId,
+  type SetMember,
+  type Target,
+  type Verifier,
+  type Wire,
+  type WireId,
+} from "./model.ts";
+
+export const R = (id: string) => id as RoomId;
+export const C = (id: string) => id as CardId;
+export const W = (id: string) => id as WireId;
+export const M = (id: string) => id as MemberId;
+export const onRoom = (id: string) => roomTarget(R(id));
+export const onCard = (id: string) => cardTarget(C(id));
+
+export const room = (id: string, parent: string | null = null, isPublic = false): Room => ({
+  id: R(id),
+  parentRoomId: parent === null ? null : R(parent),
+  name: id,
+  public: isPublic,
+});
+
+export const card = (
+  id: string,
+  roomId: string,
+  more: { kind?: string; placeId?: string; public?: boolean } = {},
+): Card => ({
+  id: C(id),
+  kind: more.kind ?? "file",
+  placeId: more.placeId === undefined ? null : C(more.placeId),
+  roomId: R(roomId),
+  public: more.public ?? false,
+  body: null,
+});
+
+export const leaf = (id: string, verifier: Verifier): LeafMember => ({
+  kind: "leaf",
+  id: M(id),
+  name: id,
+  verifier,
+  externalId: `${verifier}:${id}`,
+});
+
+export const set = (id: string, ...memberIds: string[]): SetMember => ({
+  kind: "set",
+  id: M(id),
+  name: id,
+  memberIds: memberIds.map(M),
+});
+
+export type WireOptions = Partial<Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">> & {
+  asks?: string;
+};
+
+export const wire = (id: string, target: Target, who: string, options: WireOptions = {}): Wire => ({
+  ...target,
+  id: W(id),
+  who: M(who),
+  level: options.level ?? "view",
+  ops: options.ops ?? null,
+  needsPasskey: options.needsPasskey ?? false,
+  asks: options.asks === undefined ? null : M(options.asks),
+  endsAt: options.endsAt ?? null,
+});
+
+/**
+ * A small world: a top-level Room `home` with the admin card, a Room `work` with the Folder `proj`, an empty
+ * `private` Room, and the leaves alice and bob (persons), ci (token), gh (repo) and box (place).
+ */
+export function world(wires: readonly Wire[] = [], more: Partial<GraphInput> = {}): GraphInput {
+  return {
+    rooms: [room("home"), room("work"), room("proj", "work"), room("private"), ...(more.rooms ?? [])],
+    cards: [
+      card("admin", "home", { kind: ADMIN_KIND }),
+      card("box", "home", { kind: PLACE_KIND }),
+      card("app", "proj", { placeId: "box" }),
+      card("doc", "work"),
+      ...(more.cards ?? []),
+    ],
+    members: [
+      leaf("alice", "person"),
+      leaf("bob", "person"),
+      leaf("ci", "token"),
+      leaf("gh", "repo"),
+      leaf("box", "place"),
+      set("team", "alice", "bob"),
+      ...(more.members ?? []),
+    ],
+    wires,
+  };
+}
+
+/** mulberry32: a tiny seeded PRNG, so a failing seed reproduces. */
+export function random(seed: number) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (min: number, max: number) => min + Math.floor(next() * (max - min + 1));
+  const chance = (p: number) => next() < p;
+  const pick = <T>(items: readonly T[]): T => {
+    const item = items[int(0, items.length - 1)];
+    if (item === undefined) throw new Error("pick from an empty list");
+    return item;
+  };
+  return { int, chance, pick };
+}
+
+export const RANDOM_OPS = ["a.x", "a.y", "b.z"] as const;
+export const RANDOM_NOW = 1_000_000;
+
+/** A valid random graph: Folders, nested acyclic sets, public flags, timed, scoped, passkey and ask Wires. */
+export function randomGraph(seed: number): GraphInput {
+  const rng = random(seed);
+  const rooms: Room[] = [];
+  const topCount = rng.int(1, 3);
+  for (let i = 0; i < topCount; i++) rooms.push(room(`r${i}`, null, rng.chance(0.1)));
+  const folderCount = rng.int(0, 3);
+  for (let i = 0; i < folderCount; i++)
+    rooms.push(room(`f${i}`, `r${rng.int(0, topCount - 1)}`, rng.chance(0.1)));
+
+  const members: Member[] = [];
+  const leafCount = rng.int(1, 6);
+  for (let i = 0; i < leafCount; i++) members.push(leaf(`l${i}`, rng.pick(VERIFIERS)));
+  // A set refers only to Members made before it, so the sets stay acyclic.
+  const setCount = rng.int(0, 3);
+  for (let i = 0; i < setCount; i++) {
+    const refs = members.filter(() => rng.chance(0.4)).map((member) => member.id);
+    members.push(set(`s${i}`, ...refs));
+  }
+
+  const roomIds = rooms.map((r) => r.id);
+  const cards: Card[] = [card("admin", rng.pick(roomIds), { kind: ADMIN_KIND })];
+  const placeCount = rng.int(0, 2);
+  for (let i = 0; i < placeCount; i++) cards.push(card(`p${i}`, rng.pick(roomIds), { kind: PLACE_KIND }));
+  const cardCount = rng.int(1, 5);
+  for (let i = 0; i < cardCount; i++)
+    cards.push(
+      card(`c${i}`, rng.pick(roomIds), {
+        public: rng.chance(0.1),
+        ...(placeCount > 0 && rng.chance(0.5) ? { placeId: `p${rng.int(0, placeCount - 1)}` } : {}),
+      }),
+    );
+
+  const targets: Target[] = [...rooms.map((r) => roomTarget(r.id)), ...cards.map((c) => cardTarget(c.id))];
+  const memberIds = members.map((member) => member.id);
+  const wires: Wire[] = [];
+  const wireCount = rng.int(0, 12);
+  for (let i = 0; i < wireCount; i++)
+    wires.push(
+      wire(`w${i}`, rng.pick(targets), rng.pick(memberIds), {
+        level: rng.pick(LEVELS),
+        ops: rng.chance(0.6) ? null : [...new Set([rng.pick(RANDOM_OPS), rng.pick(RANDOM_OPS)])],
+        needsPasskey: rng.chance(0.3),
+        ...(rng.chance(0.3) ? { asks: rng.pick(memberIds) } : {}),
+        endsAt: rng.chance(0.6) ? null : RANDOM_NOW + rng.int(-500, 500),
+      }),
+    );
+  return { rooms, cards, members, wires };
+}
