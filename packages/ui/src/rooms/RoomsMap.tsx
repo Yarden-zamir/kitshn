@@ -465,7 +465,8 @@ export function RoomsMap(props: RoomsMapProps) {
     const current = dragRef.current;
     setDrag(null);
     if (!current) return;
-    if (current.moved) justDragged.current = true;
+    // A room drag ends on its tab, which then fires a click that must not toggle the Access Matrix.
+    justDragged.current = current.moved && current.kind === "room";
     if (!current.moved) {
       if (current.kind === "card") setSelected((id) => (id === current.card.id ? null : current.card.id));
       if (current.kind === "folder") setOpenFolder((id) => (id === current.roomId ? null : current.roomId));
