@@ -1,4 +1,5 @@
-/* The Rooms map. Grid sizes match src/rooms/grid.ts (cells 112 × 88, gap 10, pad 12). */
+/* The Rooms map, after prototypes/main-screen/ks-shell.html (08-kitshn-rooms). Grid sizes match src/rooms/grid.ts
+   (cells 112 × 88, gap 10, pad 12): about 10% over the prototype cells, so card text is 10% over its px sizes too. */
 .map {
   touch-action: none;
   cursor: grab;
@@ -15,16 +16,23 @@
 }
 
 /* --- rooms --------------------------------------------------------------------------------------------- */
+/* `--rc` is the accent of the room (RoomsMap.tsx): a 14% tint and a 40% inner ring under the hard shadow. */
 .room {
   position: absolute;
   z-index: 1;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--rc, var(--info)) 14%, var(--surface));
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
-  box-shadow: var(--shadow);
+  box-shadow:
+    inset 0 0 0 3px color-mix(in srgb, var(--rc, var(--info)) 40%, transparent),
+    var(--shadow);
   transition:
-    box-shadow 160ms ease,
-    opacity 160ms ease;
+    left 300ms var(--spring),
+    top 300ms var(--spring),
+    width 240ms var(--spring),
+    height 240ms var(--spring),
+    box-shadow 180ms ease,
+    opacity 180ms ease;
 }
 /* An invisible halo around the room, so its actions and resize knob show as the pointer comes near. */
 .room::before {
@@ -33,49 +41,63 @@
   inset: -34px -22px -22px;
   z-index: -1;
 }
-.room.private {
-  z-index: 0;
-  background: color-mix(in srgb, var(--canvas) 60%, var(--raised));
-  border-style: dashed;
-  border-color: var(--muted);
-  box-shadow: none;
-}
 .room.moving {
   z-index: 6;
   transition: none;
-  box-shadow: var(--shadow-up);
+  box-shadow:
+    inset 0 0 0 3px var(--rc, var(--info)),
+    7px 8px 0 0 var(--shadow-ink);
 }
 .room.selected,
 .room.lit,
 .room.over {
   z-index: 3;
   box-shadow:
+    inset 0 0 0 4px var(--rc, var(--accent)),
     0 0 0 4px var(--accent),
     var(--shadow-up);
 }
-.room.private.over {
+.room.sum {
+  box-shadow:
+    inset 0 0 0 4px var(--green),
+    0 0 0 5px var(--green),
+    var(--shadow-up);
+}
+.room.dim {
+  opacity: 0.28;
+}
+.room.born {
+  animation: born 340ms var(--spring);
+}
+.room.landed {
+  animation: room-pulse 320ms var(--spring);
+}
+
+/* Flush Private: calm paper, a dashed muted border, no shadow and no ring. */
+.room.private {
+  z-index: 0;
+  background: color-mix(in srgb, var(--canvas) 78%, var(--raised));
+  border: var(--bw) dashed var(--muted);
+  box-shadow: none;
+}
+.room.private.over,
+.room.private.lit {
   border-style: solid;
   border-color: var(--border);
   box-shadow: 0 0 0 4px var(--accent);
 }
-.room.sum {
-  box-shadow:
-    0 0 0 4px var(--green),
-    var(--shadow-up);
-}
-.room.dim {
-  opacity: 0.32;
-}
 
+/* The floating title tab straddles the top border; the actions show as the pointer comes near. */
 .room-head {
   position: absolute;
   left: 12px;
   right: 12px;
-  top: -16px;
-  height: 32px;
+  top: -15px;
+  height: 30px;
+  z-index: 12;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   pointer-events: none;
 }
 .room-head > * {
@@ -86,36 +108,58 @@
   align-items: center;
   gap: 6px;
   max-width: 62%;
-  height: 32px;
-  padding: 2px 10px 2px 8px;
-  font-size: 0.88rem;
+  height: 30px;
+  padding: 2px 10px;
+  font-size: 0.85rem;
   font-weight: 800;
   letter-spacing: -0.01em;
   color: var(--ink);
   background: var(--surface);
   border: var(--bw) solid var(--border);
-  border-left: 6px solid var(--violet);
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow-sm);
   cursor: grab;
   touch-action: none;
+  transition:
+    transform 140ms var(--spring),
+    box-shadow 140ms var(--spring);
 }
-.room.private .room-tab {
-  border-left-color: var(--muted);
-  background: var(--raised);
+.room-tab:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow);
+}
+.room-tab:active {
+  cursor: grabbing;
+}
+/* A swatch of the room accent, so the tab names its color. */
+.room-tab::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  background: var(--rc, var(--info));
+  border: var(--bw) solid var(--border);
+  border-radius: 2px;
+}
+.room.private .room-tab::before {
+  background: var(--stone);
+  border-style: dashed;
 }
 .room.selected .room-tab {
   background: var(--accent);
   color: var(--accent-fg);
 }
+.room.selected .room-tab .count {
+  color: inherit;
+}
 .room-note {
   font-size: 0.7rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--muted);
   white-space: nowrap;
 }
 .room-rename {
-  height: 32px;
+  height: 30px;
   min-width: 12rem;
   font-weight: 800;
 }
@@ -125,16 +169,19 @@
   gap: 4px;
   margin-left: auto;
   opacity: 0;
-  transform: translateY(3px);
+  transform: translateY(3px) scale(0.94);
+  pointer-events: none;
   transition:
-    opacity 150ms ease,
-    transform 180ms var(--spring);
+    opacity 160ms ease,
+    transform 200ms var(--spring);
 }
 .room:hover .room-actions,
 .room:focus-within .room-actions,
-.room.selected .room-actions {
+.room.selected .room-actions,
+.room.lit .room-actions {
   opacity: 1;
   transform: none;
+  pointer-events: auto;
 }
 .room-grid {
   position: absolute;
@@ -151,164 +198,395 @@
   border: var(--bw) dashed var(--hairline);
   border-radius: var(--r-card);
 }
+
+/* --- drag feedback --------------------------------------------------------------------------------------- */
 .slot-ghost {
   position: absolute;
+  z-index: 2;
   border: 2px dashed var(--ink);
   border-radius: var(--r-card);
-  background: var(--tint);
+  background: color-mix(in srgb, var(--accent) 42%, transparent);
   pointer-events: none;
+  transition:
+    left 140ms var(--spring),
+    top 140ms var(--spring),
+    width 140ms var(--spring),
+    height 140ms var(--spring);
+}
+.edge-bar {
+  position: absolute;
+  z-index: 18;
+  background: var(--info);
+  border: var(--bw) solid var(--border);
+  border-radius: 3px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 38%, transparent);
+  pointer-events: none;
+  animation: born 150ms var(--spring);
 }
 
-/* Resize knobs: the only round shapes besides status LEDs. */
+/* Resize knobs: the only round shapes besides status LEDs. They show near the corner. */
 .knob {
   position: absolute;
-  right: -6px;
-  bottom: -6px;
+  right: 3px;
+  bottom: 3px;
+  z-index: 15;
   width: 12px;
   height: 12px;
-  background: var(--accent);
+  background: var(--surface);
   border: var(--bw) solid var(--border);
   border-radius: 50%;
+  box-shadow: 1.5px 1.5px 0 0 var(--shadow-ink);
   cursor: nwse-resize;
   touch-action: none;
   opacity: 0;
-  transition: opacity 150ms ease;
+  transform: scale(0.55);
+  transition:
+    transform 180ms var(--spring),
+    background 120ms,
+    opacity 140ms ease;
+}
+.room-knob {
+  right: -8px;
+  bottom: -8px;
+  width: 17px;
+  height: 17px;
 }
 .room:hover > .room-knob,
 .tile:hover > .knob,
 .tile.selected > .knob {
   opacity: 1;
+  transform: none;
+}
+.knob:hover {
+  transform: scale(1.22);
+  background: var(--accent);
 }
 
-/* --- tiles ----------------------------------------------------------------------------------------------- */
+/* --- launcher cards (.lw) -------------------------------------------------------------------------------- */
 .tile {
   position: absolute;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: 1fr auto;
-  align-items: center;
-  gap: 2px 8px;
-  padding: 8px 10px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   color: var(--ink);
   background: var(--surface);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow);
   cursor: grab;
   touch-action: none;
   transition:
-    left 160ms ease,
-    top 160ms ease,
-    width 160ms ease,
-    height 160ms ease,
-    opacity 160ms ease,
-    background 220ms ease,
-    box-shadow 160ms ease;
+    left 280ms var(--spring),
+    top 280ms var(--spring),
+    width 220ms var(--spring),
+    height 220ms var(--spring),
+    transform 160ms var(--spring),
+    box-shadow 160ms var(--spring),
+    opacity 140ms;
 }
 .tile:hover {
-  box-shadow: var(--shadow);
+  z-index: 8;
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 0 var(--shadow-ink);
 }
-.tile-icon {
-  font-size: 1.5rem;
-  line-height: 1;
-  transition: filter 220ms ease;
-}
-.tile-name {
-  font-size: 0.86rem;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-}
-.tile-host {
-  grid-column: 1 / -1;
-  font-size: 0.72rem;
-  color: var(--muted);
-}
-.tile-badges {
-  position: absolute;
-  top: 6px;
-  right: 7px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.tile.s1x1 {
-  grid-template-columns: 1fr;
-  justify-items: center;
-  align-content: center;
-  text-align: center;
-  padding-top: 18px;
-}
-.tile.s1x1 .tile-name {
-  max-width: 100%;
-}
-.tile.s2x2 .tile-icon {
-  font-size: 2.4rem;
-}
-/* Bloom: no Wire and not public renders muted and grayscale; a Wire or `public` brings full color back. */
-.tile.muted {
-  background: var(--raised);
-  border-color: var(--muted);
+.tile.down {
   border-style: dashed;
-  box-shadow: none;
-}
-.tile.muted .tile-icon,
-.tile.muted .folder-mini {
-  filter: grayscale(1) opacity(0.7);
 }
 .tile.selected {
-  box-shadow:
-    0 0 0 3px var(--accent),
-    var(--shadow-sm);
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
 }
 .tile.pushed {
   box-shadow:
     0 0 0 3px var(--info),
-    var(--shadow-sm);
-}
-.tile.folder-target {
-  outline: 3px dashed var(--ink);
-  outline-offset: 3px;
-  background: var(--tint);
+    var(--shadow);
 }
 .tile.lifted {
-  opacity: 0.35;
+  opacity: 0.18;
+  border-style: dashed;
+  box-shadow: none;
 }
 .tile.dim {
   opacity: 0.28;
 }
 .tile.landed {
-  animation: tile-land 220ms var(--spring) 1;
+  animation: card-land 340ms var(--spring);
 }
-@keyframes tile-land {
-  from {
-    transform: scale(1.05);
-  }
-  to {
-    transform: none;
-  }
+.tile.bloomed {
+  animation: card-bloom 440ms var(--spring);
 }
-.tile.folder {
-  background: var(--tint);
+/* A drop on the center of this card groups both into a new Folder (or into this Folder). */
+.tile.folder-target {
+  z-index: 16;
+  transform: scale(1.06);
+  box-shadow:
+    0 0 0 5px var(--accent),
+    var(--shadow-up);
 }
+.tile.folder-target::after {
+  content: "Group";
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  translate: -50% 0;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffffff;
+  background: #19191b;
+  border-radius: var(--r-tag);
+}
+.tile.folder.folder-target::after {
+  content: "Add to folder";
+}
+
+.tile .icon,
+.glyph-text {
+  display: block;
+}
+/* The icon block: the ink glyph on a chip in the accent of its room, so the bloom has color to bring back. */
+.tile-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  font-size: 20px;
+  line-height: 1;
+  color: #19191b;
+  background: color-mix(in srgb, var(--rc, var(--accent)) 70%, #ffffff);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+/* Bloom: no Wire and not public draws the artwork calm and gray; a Wire or `public` brings the color back. */
+.tile-icon,
+.tile-art,
 .folder-mini {
-  display: grid;
-  grid-template-columns: repeat(2, 1.1rem);
-  gap: 2px;
-  font-size: 0.9rem;
-  line-height: 1.1rem;
-  text-align: center;
+  transition: filter 260ms ease;
 }
-.count {
+.tile.muted .tile-icon,
+.tile.muted .tile-art,
+.room.private .folder-mini,
+.ghost.priv .tile-icon,
+.ghost.priv .tile-art {
+  filter: grayscale(1) opacity(0.75);
+}
+
+/* The mini browser chrome of a wide card. */
+.tile-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 15px;
+  padding: 0 8px;
+  flex: none;
+  background: var(--raised);
+  border-bottom: var(--bw) solid var(--border);
+}
+.tile-bar i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.tile-host {
+  margin-left: auto;
+  max-width: 72%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
-  font-size: 0.72rem;
-  font-weight: 600;
+  font-size: 10px;
   color: var(--muted);
 }
+.tile-name {
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.tile-badges {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.tile-badges.start {
+  right: auto;
+  left: 6px;
+}
+.tile-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+.tile-job {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--muted);
+}
+.kind-tag {
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--muted);
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-tag);
+}
+
+/* 1×1: an icon over its name. */
+.tile.s1x1 {
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 6px;
+  text-align: center;
+}
+.tile.s1x1 .tile-icon {
+  width: 38px;
+  height: 38px;
+  font-size: 22px;
+}
+.tile.s1x1 .tile-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 12px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* 2×1: chrome bar, then icon, title and address or kind. */
+.tile-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+}
+.tile-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+}
+.tile-text .tile-name {
+  max-width: 100%;
+  font-size: 14px;
+}
+.tile-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+.tile.s2x1 .tile-icon {
+  width: 32px;
+  height: 32px;
+  font-size: 19px;
+}
+.tile.machine.s2x1 {
+  color: #f4f4ef;
+  background: #19191b;
+}
+.tile.machine.s2x1 .tile-sub,
+.tile.machine.s2x1 .kind-tag {
+  color: #a3a3aa;
+  background: transparent;
+}
+
+/* 2×2: chrome bar, artwork, title bar. */
+.tile-art {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  overflow: hidden;
+  background: var(--tint);
+}
+.art-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  font-size: 26px;
+  color: #19191b;
+  background: color-mix(in srgb, var(--rc, var(--accent)) 70%, #ffffff);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+.art-lines {
+  flex: 1;
+  display: grid;
+  gap: 6px;
+}
+.art-lines i {
+  display: block;
+  height: 7px;
+  width: 90%;
+  background: var(--ink);
+  border-radius: 3px;
+}
+.art-lines i:nth-child(2) {
+  height: 5px;
+  width: 64%;
+  opacity: 0.4;
+}
+.art-lines i:nth-child(3) {
+  height: 11px;
+  width: 78%;
+  background: var(--green);
+  border: var(--bw) solid var(--border);
+}
+.art-job {
+  position: absolute;
+  left: 6px;
+  top: 21px;
+}
+.tile-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 8px 5px;
+  font-size: 13.5px;
+  background: var(--surface);
+  border-top: var(--bw) solid var(--border);
+}
+.tile-titlebar .tile-name {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Marks: the tier of the highlighted Member, PUBLIC, and the direct-Wire pill. */
 .wire-pill,
 .tier-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   padding: 0 4px;
   font-family: var(--mono);
-  font-size: 0.64rem;
+  font-size: 10.5px;
   font-weight: 600;
   line-height: 1.35;
   color: #19191b;
@@ -318,17 +596,84 @@
 .wire-pill {
   background: var(--accent);
 }
+.wire-pill .icon {
+  width: 9px;
+  height: 9px;
+}
+.tier-control {
+  --sc: var(--pink);
+}
+.tier-use {
+  --sc: var(--warning);
+}
+.tier-view {
+  --sc: var(--info);
+}
 .tier-mark {
-  background: var(--info);
+  background: var(--sc, var(--info));
 }
 .tier-mark.public {
   background: var(--green);
 }
 
+/* --- folder tiles (.lf) ---------------------------------------------------------------------------------- */
+.tile.folder {
+  background: var(--tint);
+  box-shadow:
+    3px 3px 0 0 var(--surface),
+    4.5px 4.5px 0 0 var(--border);
+}
+.tile.folder:hover {
+  box-shadow:
+    4px 4px 0 0 var(--surface),
+    5.5px 5.5px 0 0 var(--border);
+}
+.room.private .tile.folder {
+  background: var(--raised);
+}
+.folder-mini {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  place-items: center;
+  gap: 2px;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  padding: 3px;
+  font-size: 14px;
+  line-height: 1;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.folder-count {
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+.room.private .folder-count {
+  color: var(--muted);
+  background: var(--surface);
+}
+
 /* --- Folder window --------------------------------------------------------------------------------------- */
 .room.window {
   z-index: 5;
+  background: var(--tint);
   box-shadow: var(--shadow-up);
+  animation: born 220ms var(--spring);
+}
+.room.window.moving {
+  box-shadow: 7px 8px 0 0 var(--shadow-ink);
+}
+.room.window.over {
+  box-shadow:
+    0 0 0 5px var(--accent),
+    var(--shadow-up);
 }
 .room.window::before {
   display: none;
@@ -342,9 +687,9 @@
   align-items: center;
   gap: 6px;
   padding: 0 8px 0 12px;
-  background: var(--raised);
+  background: var(--surface);
   border-bottom: var(--bw) solid var(--border);
-  border-radius: var(--r-room) var(--r-room) 0 0;
+  border-radius: 10px 10px 0 0;
   cursor: grab;
   touch-action: none;
 }
@@ -362,44 +707,68 @@
 }
 .room.window > .room-knob {
   opacity: 1;
+  transform: none;
 }
 
-/* --- drag ghost ------------------------------------------------------------------------------------------ */
+/* --- drag ghost: the lifted card, tilted by its speed, with a pill that says what the drop does ------------ */
 .ghost {
   position: fixed;
   z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+  transform: translate(14px, -10px);
+}
+.tile.ghost-card {
+  position: relative;
+  z-index: 0;
+  flex: none;
+  transform-origin: 0 0;
+  transform: rotate(var(--tilt, -2deg)) scale(calc(var(--fit, 1) * 1.05));
+  box-shadow: 8px 9px 0 0 var(--shadow-ink);
+  transition:
+    transform 120ms var(--spring),
+    filter 220ms ease;
+  animation: lift-pop 200ms var(--spring);
+}
+/* Above the tilted card, which paints over its flow siblings. */
+.ghost-pill {
+  position: relative;
+  z-index: 1;
+  margin-top: 4px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  max-width: 16rem;
-  padding: 7px 11px;
+  gap: 6px;
+  max-width: 23rem;
+  padding: 3px 10px;
+  font-size: 0.75rem;
   font-weight: 800;
-  color: var(--ink);
-  background: var(--surface);
+  line-height: 1.3;
+  color: var(--accent-fg);
+  background: var(--accent);
   border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-up);
-  pointer-events: none;
-  transform: translate(-30%, -70%) rotate(var(--tilt, -2deg));
-  transition:
-    filter 200ms ease,
-    background 200ms ease;
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
 }
-.ghost.priv {
+.ghost.sum .ghost-pill {
+  background: var(--green);
+}
+.ghost.group .ghost-pill {
+  color: #ffffff;
+  background: #19191b;
+}
+.ghost.priv .ghost-pill {
+  color: var(--ink);
   background: var(--raised);
-  filter: grayscale(1);
-}
-.ghost.sum {
-  box-shadow:
-    0 0 0 3px var(--green),
-    var(--shadow-up);
 }
 
-/* --- Who drawer ------------------------------------------------------------------------------------------ */
+/* --- Who: a floating button that opens the drawer -------------------------------------------------------- */
 .who-dock {
   position: absolute;
-  left: 12px;
-  top: 12px;
+  left: 10px;
+  top: 10px;
   bottom: 64px;
   z-index: 30;
   pointer-events: none;
@@ -416,15 +785,17 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
   box-shadow: var(--shadow);
+  animation: born 240ms var(--spring);
+  transform-origin: 0 0;
 }
 .who-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 7px 8px 7px 12px;
   background: var(--raised);
   border-bottom: var(--bw) solid var(--border);
-  border-radius: var(--r-room) var(--r-room) 0 0;
+  border-radius: 10px 10px 0 0;
 }
 .who-head .label {
   flex: 1;
@@ -446,24 +817,28 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 2rem;
-  padding: 3px 7px;
-  font-size: 0.84rem;
+  min-height: 1.9rem;
+  padding: 3px 8px;
+  font-size: 0.8rem;
   font-weight: 700;
   text-align: left;
   border: var(--bw) solid transparent;
   border-radius: var(--r-ctl);
   cursor: grab;
   touch-action: none;
+  transition:
+    background 120ms,
+    transform 140ms var(--spring),
+    box-shadow 140ms var(--spring);
 }
 .who-member:hover {
   background: var(--raised);
-  border-color: var(--hairline);
 }
 .who-member[aria-pressed="true"] {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--border);
+  box-shadow: var(--shadow-sm);
 }
 .who-member[aria-pressed="true"] .count {
   color: inherit;
@@ -478,40 +853,64 @@
   color: var(--muted);
   border-top: var(--bw) solid var(--hairline);
 }
+.count {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+}
 
-/* --- Access Matrix --------------------------------------------------------------------------------------- */
+/* --- Access Matrix (.sk-matrix) -------------------------------------------------------------------------- */
 .matrix {
   position: absolute;
   z-index: 40;
-  width: 336px;
+  width: 376px;
   max-height: calc(100% - 16px);
   overflow: auto;
-  display: grid;
-  gap: 8px;
-  padding: 10px;
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border: var(--bw) solid var(--border);
-  border-radius: var(--r-room);
-  box-shadow: var(--shadow);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-up);
+  animation: born 200ms var(--spring);
+  transform-origin: 0 0;
 }
 .panel-body .matrix {
   position: static;
   width: auto;
   max-height: none;
   box-shadow: none;
+  animation: none;
 }
 .matrix-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 7px 8px 7px 10px;
+  font-size: 0.82rem;
+  background: var(--raised);
+  border-bottom: var(--bw) solid var(--border);
 }
 .matrix-head strong {
   flex: 1;
+  min-width: 0;
   font-weight: 800;
+}
+.matrix-count {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+  white-space: nowrap;
 }
 .matrix-public {
   display: grid;
   gap: 2px;
+  padding: 8px 10px;
+  border-bottom: var(--bw) solid var(--hairline);
 }
 .matrix-note,
 .matrix-rollup {
@@ -519,96 +918,151 @@
   font-size: 0.74rem;
   color: var(--muted);
 }
+.matrix > .matrix-note,
+.matrix > .wire-editor,
+.matrix > .matrix-alert {
+  margin: 8px 10px;
+}
 .matrix-rollup {
+  padding: 6px 10px;
   font-weight: 700;
   color: var(--ink);
-  padding: 4px 8px;
-  background: var(--raised);
-  border-radius: var(--r-ctl);
+  background: var(--tint);
+  border-bottom: var(--bw) solid var(--hairline);
 }
 .tier {
   display: grid;
-  grid-template-columns: 3.1rem 1fr auto;
-  align-items: start;
-  gap: 6px;
-  padding: 6px;
-  border: var(--bw) solid var(--hairline);
-  border-radius: var(--r-card);
+  grid-template-columns: 68px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: var(--bw) solid var(--hairline);
+  border-left: 4px solid var(--sc);
+  transition: background 140ms;
 }
 .tier.hit {
-  background: var(--tint);
+  background: color-mix(in srgb, var(--sc) 24%, var(--surface));
 }
 .tier.over {
-  border-color: var(--border);
-  box-shadow: 0 0 0 3px var(--accent);
+  background: var(--accent);
 }
 .tier-key {
-  padding: 2px 0;
-  font-family: var(--mono);
-  font-size: 0.68rem;
-  font-weight: 600;
-  text-align: center;
-  color: #19191b;
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-tag);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  color: var(--muted);
 }
-.tier-control .tier-key {
-  background: var(--violet);
-}
-.tier-use .tier-key {
-  background: var(--info);
-}
-.tier-view .tier-key {
-  background: var(--green);
+.tier.over .tier-key {
+  color: var(--accent-fg);
 }
 .tier-chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
   min-width: 0;
+  min-height: 26px;
 }
 .tier-none {
-  font-size: 0.74rem;
-  padding: 3px 0;
+  font-size: 0.72rem;
 }
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: 100%;
+  height: 26px;
   padding: 2px 7px;
   font-size: 0.76rem;
   font-weight: 700;
+  white-space: nowrap;
   color: var(--ink);
-  background: var(--surface);
+  background: var(--raised);
   border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
+  border-radius: var(--r-tag);
+  transition:
+    transform 140ms var(--spring),
+    background 120ms,
+    box-shadow 140ms var(--spring);
 }
+button.chip:hover,
 .chip[aria-pressed="true"] {
-  background: var(--accent);
   color: var(--accent-fg);
+  background: var(--accent);
+  transform: translate(-1px, -1px);
+  box-shadow: 1.5px 1.5px 0 0 var(--shadow-ink);
 }
 .chip.inherited {
   border-style: dashed;
   border-color: var(--muted);
-  background: var(--raised);
+  background: transparent;
 }
 .chip.ended {
   text-decoration: line-through;
 }
 .chip-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   padding: 0 3px;
   font-family: var(--mono);
   font-size: 0.62rem;
   font-weight: 600;
   white-space: nowrap;
   color: var(--ink);
-  background: var(--raised);
+  background: var(--surface);
   border-radius: var(--r-tag);
 }
-.chip[aria-pressed="true"] .chip-tag {
+.chip-key {
+  display: inline-flex;
+}
+.chip[aria-pressed="true"] .chip-tag,
+button.chip:hover .chip-tag {
   color: #19191b;
   background: #ffffff99;
+}
+.tier-plus {
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  box-shadow: 1.5px 1.5px 0 0 var(--shadow-ink);
+  transition:
+    transform 140ms var(--spring),
+    background 120ms,
+    box-shadow 140ms;
+}
+.tier-plus:hover,
+.tier-plus[aria-expanded="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow-sm);
+}
+.tier-plus:active {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+.matrix-foot {
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--raised);
+  border-top: var(--bw) solid var(--hairline);
 }
 .matrix-add,
 .matrix-wire,
@@ -640,36 +1094,35 @@
   border-radius: var(--r-ctl);
 }
 
-/* --- tools and phone pager ------------------------------------------------------------------------------- */
+/* --- map controls (top right) and phone pager ------------------------------------------------------------ */
 .map-tools {
   position: absolute;
-  left: 12px;
-  bottom: 12px;
-  z-index: 20;
+  right: 10px;
+  top: 10px;
+  z-index: 25;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-  box-shadow: var(--shadow-sm);
+  gap: 5px;
 }
 .zoom {
   min-width: 3rem;
+  padding: 2px 6px;
   text-align: center;
   color: var(--muted);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
 }
 .pager {
   position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: calc(10px + env(safe-area-inset-bottom));
-  z-index: 20;
+  left: 8px;
+  right: 8px;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  z-index: 30;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px;
+  gap: 5px;
+  padding: 5px 7px;
   background: var(--surface);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
@@ -682,7 +1135,7 @@
   align-items: baseline;
   justify-content: center;
   gap: 8px;
-  font-size: 0.95rem;
+  font-size: 0.9rem;
 }
 .pager-title strong {
   font-weight: 800;
@@ -694,6 +1147,7 @@
   .tile.selected > .knob {
     opacity: 1;
     transform: none;
+    pointer-events: auto;
   }
 }
 @media (max-width: 720px) {
@@ -711,10 +1165,10 @@
   }
 }
 
-/* --- card menu opener and job badge ---------------------------------------------------------------------- */
+/* --- card menu opener ------------------------------------------------------------------------------------ */
 .tile-more {
   position: absolute;
-  z-index: 2;
+  z-index: 9;
   width: 1.5rem;
   height: 1.2rem;
   font-size: 0.8rem;
@@ -727,8 +1181,8 @@
   opacity: 0;
   transition:
     opacity 150ms ease,
-    left 160ms ease,
-    top 160ms ease;
+    left 280ms var(--spring),
+    top 280ms var(--spring);
 }
 .tile:hover + .tile-more,
 .tile:focus-visible + .tile-more,
@@ -737,18 +1191,77 @@
 .tile-more.shown {
   opacity: 1;
 }
-.tile-job {
-  grid-column: 1 / -1;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  font-size: 0.68rem;
-  color: var(--muted);
-}
 @media (hover: none) {
   .tile-more {
     opacity: 1;
+  }
+}
+
+/* --- one-shot springs (zero loops) ----------------------------------------------------------------------- */
+@keyframes born {
+  from {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes lift-pop {
+  from {
+    transform: rotate(0deg) scale(calc(var(--fit, 1) * 0.95));
+  }
+  to {
+    transform: rotate(var(--tilt, -2deg)) scale(calc(var(--fit, 1) * 1.05));
+  }
+}
+@keyframes card-land {
+  0% {
+    transform: scale(1.07) rotate(-1.5deg);
+  }
+  55% {
+    transform: scale(0.97) rotate(0.4deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes card-bloom {
+  0% {
+    transform: scale(1.07);
+    box-shadow:
+      0 0 0 6px var(--accent),
+      var(--shadow-up);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: var(--shadow);
+  }
+}
+@keyframes room-pulse {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.012);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .room,
+  .tile,
+  .tile-more,
+  .knob,
+  .slot-ghost,
+  .edge-bar,
+  .ghost-card,
+  .matrix,
+  .who {
+    transition: none !important;
+    animation: none !important;
   }
 }
 

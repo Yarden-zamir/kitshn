@@ -4,7 +4,8 @@
 import type { Graph, Member, MemberId, RoomId } from "@kitshn/core/client";
 import type { PointerEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
-import { MEMBER_ICON } from "./AccessMatrix.tsx";
+import { Icon } from "../primitives/Icons.tsx";
+import { memberIcon } from "./AccessMatrix.tsx";
 import type { Highlight } from "./model.ts";
 
 type Section = "people" | "agents" | "machines" | "sets";
@@ -60,15 +61,15 @@ export function WhoDrawer(props: WhoDrawerProps) {
   if (!props.open)
     return (
       <Button
-        size="sm"
-        className="who-toggle"
+        className="who-fab"
         pressed={activeMember !== undefined}
         aria-expanded={false}
         onClick={props.onToggle}
       >
+        <Icon name={activeMember ? memberIcon(activeMember) : "people"} />
         {activeMember
-          ? `${MEMBER_ICON(activeMember)} ${activeMember.name} · ${reachedRooms(graph, props.reach(activeMember.id))} rooms`
-          : "👥 Who ▸"}
+          ? `${activeMember.name} · ${reachedRooms(graph, props.reach(activeMember.id))} rooms`
+          : "Who ▸"}
       </Button>
     );
 
@@ -119,7 +120,7 @@ export function WhoDrawer(props: WhoDrawerProps) {
                     if (event.detail === 0) props.onHighlight(member.id === active ? null : member.id);
                   }}
                 >
-                  <span aria-hidden="true">{MEMBER_ICON(member)}</span>
+                  <Icon name={memberIcon(member)} />
                   <span className="clip">{member.name}</span>
                   <span className="count">{reachedRooms(graph, props.reach(member.id))}</span>
                 </button>

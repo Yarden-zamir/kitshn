@@ -18,6 +18,7 @@ import {
   edgeInsertCell,
   hitRect,
   type Cell,
+  type Edge,
   type GridRect,
   toSpan,
   type Layout,
@@ -33,6 +34,8 @@ export type DropIntent =
       readonly roomId: RoomId;
       readonly slot: GridRect;
       readonly pushed: ReadonlyMap<string, Cell>;
+      /** The card edge under the pointer that pushes it aside, for the edge bar. */
+      readonly edge: { readonly rect: GridRect; readonly zone: Edge } | null;
     }
   /** Center of a card in a top-level room: make a Folder that holds both cards. */
   | { readonly kind: "folder-new"; readonly roomId: RoomId; readonly target: Card; readonly slot: GridRect }
@@ -55,19 +58,19 @@ export function resolveCardDrop(grid: DropGrid, card: Card, span: Span, lx: numb
     if (item.kind === "folder") return { kind: "into-folder", folder: item.room };
     return { kind: "folder-new", roomId: grid.room.id, target: item.card, slot: item.rect };
   }
-  const cell =
-    hit === null || hit.zone === "center"
-      ? cellAt(lx, ly, grid.cols, span.w)
-      : edgeInsertCell(hit.rect, hit.zone, span.w, grid.cols);
+  const edge = hit === null || hit.zone === "center" ? null : { rect: hit.rect, zone: hit.zone };
+  const cell = edge
+    ? edgeInsertCell(edge.rect, edge.zone, span.w, grid.cols)
+    : cellAt(lx, ly, grid.cols, span.w);
   const push = computePushLayout(rects, grid.cols, { id: key, ...cell, w: span.w, h: span.h });
-  return { kind: "slot", roomId: grid.room.id, slot: push.slot, pushed: push.pushed };
+  return { kind: "slot", roomId: grid.room.id, slot: push.slot, pushed: push.pushed, edge };
 }
 
 /** Saves the whole room as it shows after a slot drop, so the next pack cannot reshuffle it. */
 export function commitSlots(
   layout: Layout,
   items: readonly GridItem[],
-  intent: Extract<DropIntent, { kind: "slot" }>,
+  intent: Pick<Extract<DropIntent, { kind: "slot" }>, "slot" | "pushed">,
 ): Layout {
   const slots: Record<string, Slot> = { ...layout.slots };
   for (const { rect } of items) {

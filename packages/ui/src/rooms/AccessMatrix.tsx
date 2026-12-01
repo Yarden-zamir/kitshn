@@ -16,6 +16,7 @@ import {
 import { useState, type CSSProperties } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
+import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { resultNotice } from "../lib/op.ts";
 import { Switch } from "../primitives/Toggle.tsx";
 import { localRefusal } from "./apply.ts";
@@ -31,10 +32,13 @@ const MINUTE = 60_000;
 /** Strongest tier first, as the matrix shows them. */
 const TIERS: readonly Level[] = [...LEVELS].reverse();
 
-export const MEMBER_ICON = (member: Member) =>
+export const memberIcon = (member: Member): IconName =>
   member.kind === "set"
-    ? "👥"
-    : ({ person: "👤", token: "🎟", repo: "📦", place: "🖥" } as const)[member.verifier];
+    ? "people"
+    : ({ person: "person", token: "token", repo: "branch", place: "machine" } as const)[member.verifier];
+
+/** The icon of each tier, next to its mark. */
+export const TIER_ICON: Record<Level, IconName> = { control: "admin", use: "bolt", view: "eye" };
 
 /** `44m`, `2h 5m`, `3d`: the time left on a timed Wire. */
 export function timeLeft(endsAt: number, now: number): string {
@@ -120,6 +124,9 @@ export function AccessMatrix(props: AccessMatrixProps) {
       <header className="matrix-head">
         <span className="tag plain">{kind}</span>
         <strong className="clip">{name}</strong>
+        <span className="matrix-count">
+          {direct.length} {direct.length === 1 ? "grant" : "grants"}
+        </span>
         {props.onClose && (
           <Button size="sm" icon aria-label="Close access" onClick={props.onClose}>
             ✕
@@ -167,7 +174,10 @@ export function AccessMatrix(props: AccessMatrixProps) {
               className={cx("tier", `tier-${level}`, props.dropTier === level && "over", hit && "hit")}
               data-drop={tierDrop(target, level)}
             >
-              <span className="tier-key">{LEVEL_MARK[level]}</span>
+              <span className="tier-key">
+                <Icon name={TIER_ICON[level]} />
+                <span>{LEVEL_MARK[level]}</span>
+              </span>
               <div className="tier-chips">
                 {own.length + via.length === 0 && <span className="muted tier-none">None</span>}
                 {own.map((wire) => (
@@ -181,24 +191,40 @@ export function AccessMatrix(props: AccessMatrixProps) {
                       setSelected(wire.id === selected ? null : wire.id);
                     }}
                   >
-                    <span aria-hidden="true">{MEMBER_ICON(getMember(graph, wire.who))}</span>
+                    <Icon name={memberIcon(getMember(graph, wire.who))} />
                     <span className="clip">{memberName(wire.who)}</span>
                     {wire.ops !== null && <span className="chip-tag">{wire.ops.length} ops</span>}
-                    {wire.endsAt !== null && <span className="chip-tag">⏱ {timeLeft(wire.endsAt, now)}</span>}
-                    {wire.asks !== null && <span className="chip-tag">asks {memberName(wire.asks)}</span>}
-                    {wire.needsPasskey && <span aria-label="Needs passkey">🔑</span>}
+                    {wire.endsAt !== null && (
+                      <span className="chip-tag">
+                        <Icon name="clock" />
+                        <span className="sr-only">ends in </span>
+                        {timeLeft(wire.endsAt, now)}
+                      </span>
+                    )}
+                    {wire.asks !== null && (
+                      <span className="chip-tag">
+                        <Icon name="bell" />
+                        {`asks ${memberName(wire.asks)}`}
+                      </span>
+                    )}
+                    {wire.needsPasskey && (
+                      <span className="chip-key" role="img" aria-label="Needs passkey">
+                        <Icon name="key" />
+                      </span>
+                    )}
                   </button>
                 ))}
                 {via.map((wire) => (
                   <span key={wire.id} className="chip inherited">
+                    <Icon name={memberIcon(getMember(graph, wire.who))} />
                     <span className="clip">{memberName(wire.who)}</span>
                     <span className="chip-tag">via {targetName(graph, wire)}</span>
                   </span>
                 ))}
               </div>
-              <Button
-                size="sm"
-                icon
+              <button
+                type="button"
+                className="tier-plus"
                 aria-label={`Add a Member at ${LEVEL_MARK[level]}`}
                 aria-expanded={adding === level}
                 onClick={() => {
@@ -207,7 +233,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
                 }}
               >
                 ＋
-              </Button>
+              </button>
             </div>
           );
         })
@@ -221,7 +247,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
           wire={selectedWire}
           level={selectedWire?.level ?? adding ?? "view"}
           now={now}
-          memberIcon={(id) => MEMBER_ICON(getMember(graph, id))}
+          memberIcon={(id) => memberIcon(getMember(graph, id))}
           onSend={(call) => void send(call)}
           onClose={closeEditor}
         />
@@ -231,6 +257,9 @@ export function AccessMatrix(props: AccessMatrixProps) {
         <p className="matrix-alert" role="alert">
           {alert}
         </p>
+      )}
+      {!isPrivate && (
+        <p className="matrix-foot">One Member can hold several tiers. Click a chip to edit it.</p>
       )}
     </div>
   );

@@ -1,4 +1,11 @@
 /* Shared control styles for src/primitives. Values come from tokens.css only. */
+.icon {
+  display: inline-block;
+  flex: none;
+  width: 1.05em;
+  height: 1.05em;
+  vertical-align: -0.15em;
+}
 .btn {
   display: inline-flex;
   align-items: center;

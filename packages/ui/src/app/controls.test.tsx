@@ -35,7 +35,7 @@ describe("New Room and Room controls", () => {
   it("makes a public top-level Room from the topbar dialog", async () => {
     const { call } = renderApp();
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "+ New Room" }));
+    await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
     const form = await dialog("New Room");
     await userEvent.type(within(form).getByLabelText("Name"), "Garden");
     await userEvent.click(within(form).getByRole("switch", { name: /Public/ }));
@@ -61,7 +61,7 @@ describe("New Room and Room controls", () => {
 describe("Member editor", () => {
   const openWho = async () => {
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "👥 Who ▸" }));
+    await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
     return screen.getByRole("complementary", { name: "Who" });
   };
 
@@ -386,9 +386,9 @@ it("renders no native title and no <select> in the new dialogs and editors", asy
   expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   await dialog("Command palette");
-  await userEvent.click(screen.getByRole("button", { name: "👥 Who ▸" }));
+  await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
   await userEvent.click(screen.getByRole("button", { name: "+ Member" }));
   await dialog("New Member");
-  await userEvent.click(screen.getByRole("button", { name: "+ New Room" }));
+  await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
   expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
 });

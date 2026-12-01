@@ -38,7 +38,7 @@ describe("Rooms map", () => {
   it("renders no native title and no <select>, with every panel open", async () => {
     renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
-    await userEvent.click(screen.getByRole("button", { name: "👥 Who ▸" }));
+    await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
     await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
     fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
     expect(screen.getByRole("dialog", { name: "Access for Home lab" })).toBeTruthy();
@@ -135,7 +135,7 @@ describe("Who drawer", () => {
     renderApp();
     await room("Games");
     expect(screen.queryByRole("complementary", { name: "Who" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "👥 Who ▸" }));
+    await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
     const sam = within(screen.getByRole("complementary", { name: "Who" })).getByRole("button", {
       name: /sam/,
     });

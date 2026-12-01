@@ -13,6 +13,7 @@ import {
 } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
+import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { wireSetInput } from "./apply.ts";
@@ -80,7 +81,7 @@ export interface WireEditorProps {
   /** The level of a new Wire: the tier whose `＋` opened the editor. */
   readonly level: Level;
   readonly now: number;
-  readonly memberIcon: (id: MemberId) => string;
+  readonly memberIcon: (id: MemberId) => IconName;
   readonly onSend: (call: Call) => void;
   readonly onClose: () => void;
 }
@@ -146,14 +147,14 @@ export function WireEditor(props: WireEditorProps) {
           <div className="pick" role="group" aria-label="Who">
             {members.map((member) => (
               <Button key={member.id} size="sm" pressed={member.id === who} onClick={() => setWho(member.id)}>
-                <span aria-hidden="true">{props.memberIcon(member.id)}</span> {member.name}
+                <Icon name={props.memberIcon(member.id)} /> {member.name}
               </Button>
             ))}
           </div>
         </>
       ) : (
         <strong className="wire-who">
-          <span aria-hidden="true">{props.memberIcon(wire.who)}</span> {memberName(wire.who)}
+          <Icon name={props.memberIcon(wire.who)} /> {memberName(wire.who)}
         </strong>
       )}
 

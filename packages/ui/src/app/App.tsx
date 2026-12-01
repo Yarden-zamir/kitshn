@@ -17,9 +17,9 @@ import type { AskView } from "../ask/model.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dot, type DotState } from "../primitives/Dot.tsx";
+import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
-import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
@@ -64,11 +64,12 @@ const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }
   closed: { dot: "offline", text: "Offline" },
 };
 
-const THEME_OPTIONS = [
-  { value: "system", label: "Auto" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-] as const satisfies readonly { value: Theme; label: string }[];
+/** The theme button turns Auto → Light → Dark → Auto. */
+const THEMES = {
+  system: { label: "Auto", icon: "auto", next: "light" },
+  light: { label: "Light", icon: "sun", next: "dark" },
+  dark: { label: "Dark", icon: "moon", next: "system" },
+} as const satisfies Record<Theme, { label: string; icon: IconName; next: Theme }>;
 
 /** Card kinds that hold a file, so their panel shows the upload viewer. */
 const FILE_KINDS = new Set(["file", "site"]);
@@ -308,7 +309,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   return (
     <div className="shell">
       <header className="topbar">
-        <span className="brand">kitshn</span>
+        <span className="brand">
+          <Logo />
+          kitshn
+        </span>
         <span className="live">
           <Dot state={status.dot} label={status.text} />
           <span aria-hidden="true">{status.text}</span>
@@ -324,15 +328,21 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
-        <span className="grow" />
-        <Button size="sm" disabled={ready === null} onClick={() => setNewRoom(true)}>
-          + New Room
-        </Button>
         <Tooltip content="Find a Room, card, Member or action (⌘K).">
-          <Button size="sm" aria-keyshortcuts="Meta+K Control+K" onClick={() => setPaletteOpen(true)}>
-            ⌘K
+          <Button
+            size="sm"
+            icon
+            aria-label="Find"
+            aria-keyshortcuts="Meta+K Control+K"
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Icon name="search" />
           </Button>
         </Tooltip>
+        <span className="grow" />
+        <Button size="sm" variant="primary" disabled={ready === null} onClick={() => setNewRoom(true)}>
+          + Room
+        </Button>
         <Button
           ref={panelButton}
           size="sm"
@@ -364,7 +374,16 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
           <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
         </Tooltip>
-        <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={changeTheme} />
+        <Tooltip content={`Theme: ${THEMES[theme].label}. Click for ${THEMES[THEMES[theme].next].label}.`}>
+          <Button
+            size="sm"
+            icon
+            aria-label={`Theme: ${THEMES[theme].label}`}
+            onClick={() => changeTheme(THEMES[theme].next)}
+          >
+            <Icon name={THEMES[theme].icon} />
+          </Button>
+        </Tooltip>
         <a className="btn sm" href={demo ? "?" : "?demo=1"} aria-pressed={demo}>
           Demo
         </a>
