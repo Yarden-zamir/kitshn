@@ -1,0 +1,340 @@
+// The `?demo=1` graph and a fake Worker, so the Rooms app runs with no backend. Ops go through the same
+// `applyCall` and K-105 check as the optimistic UI.
+import {
+  GraphError,
+  buildGraph,
+  type Card,
+  type CardId,
+  type ChangeId,
+  type GraphInput,
+  type Member,
+  type MemberId,
+  type OpOutput,
+  type OpName,
+  type OpResult,
+  type Room,
+  type RoomId,
+  type Wire,
+  type WireId,
+} from "@kitshn/core/client";
+import { demoAsks, demoSource } from "../ask/demo.ts";
+import type { StreamLine, StreamSource } from "../viewers/LiveStreamViewer.tsx";
+import { applyCall, k105Refusal } from "./apply.ts";
+import { PRIVATE_ROOM_ID } from "./model.ts";
+import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
+
+const MINUTE = 60_000;
+const LATENCY_MS = 220;
+/** The demo announces one Ask this long after the map opens, to show the live toast. */
+export const DEMO_ASK_DELAY_MS = 2500;
+
+const room = (id: string, name: string, parent: string | null = null, isPublic = false): Room => ({
+  id: id as RoomId,
+  parentRoomId: parent as RoomId | null,
+  name,
+  public: isPublic,
+});
+
+const card = (
+  id: string,
+  kind: string,
+  roomId: string,
+  body: Record<string, string>,
+  extra: Partial<Pick<Card, "public" | "placeId">> = {},
+): Card => ({
+  id: id as CardId,
+  kind,
+  roomId: roomId as RoomId,
+  public: extra.public ?? false,
+  placeId: extra.placeId ?? null,
+  body,
+});
+
+const person = (id: string, name: string): Member => ({
+  kind: "leaf",
+  id: id as MemberId,
+  name,
+  verifier: "person",
+  externalId: `${id}@example.com`,
+});
+const leaf = (id: string, name: string, verifier: "token" | "repo" | "place"): Member => ({
+  kind: "leaf",
+  id: id as MemberId,
+  name,
+  verifier,
+  externalId: id,
+});
+const set = (id: string, name: string, memberIds: readonly string[]): Member => ({
+  kind: "set",
+  id: id as MemberId,
+  name,
+  memberIds: memberIds as MemberId[],
+});
+
+type WireSpec = Partial<Pick<Wire, "ops" | "needsPasskey" | "asks" | "endsAt">>;
+const wire = (
+  id: string,
+  target: `room:${string}` | `card:${string}`,
+  who: string,
+  level: Wire["level"],
+  spec: WireSpec = {},
+): Wire => {
+  const [kind, targetId] = target.split(":") as ["room" | "card", string];
+  const common = {
+    id: id as WireId,
+    who: who as MemberId,
+    level,
+    ops: spec.ops ?? null,
+    needsPasskey: spec.needsPasskey ?? false,
+    asks: spec.asks ?? null,
+    endsAt: spec.endsAt ?? null,
+  };
+  return kind === "room"
+    ? { ...common, targetKind: "room", targetId: targetId as RoomId }
+    : { ...common, targetKind: "card", targetId: targetId as CardId };
+};
+
+export function demoGraph(now: number): GraphInput {
+  return {
+    rooms: [
+      room(PRIVATE_ROOM_ID, "Private"),
+      room("owner", "Owner"),
+      room("home-lab", "Home lab"),
+      room("media", "Media", "home-lab"),
+      room("sites", "Sites"),
+      room("previews", "Previews", "sites"),
+      room("games", "Games"),
+      room("machines", "Machines"),
+    ],
+    cards: [
+      card("admin", "admin", "owner", { title: "admin", status: "online" }),
+      card("studio", "place", "machines", {
+        title: "studio",
+        status: "online",
+        address: "studio.example.com",
+      }),
+      card("pi", "place", "machines", { title: "pi", status: "offline" }),
+      card(
+        "riffle",
+        "compose-app",
+        "home-lab",
+        { title: "riffle", status: "online", address: "riffle.example.com" },
+        { placeId: "studio" as CardId },
+      ),
+      card("secrets", "secret-store", "home-lab", { title: "secrets" }),
+      card(
+        "jellyfin",
+        "compose-app",
+        "media",
+        { title: "jellyfin", status: "online" },
+        { placeId: "studio" as CardId },
+      ),
+      card(
+        "photos",
+        "compose-app",
+        "media",
+        { title: "photos", status: "stopped" },
+        { placeId: "pi" as CardId },
+      ),
+      card(
+        "trek-site",
+        "site",
+        "sites",
+        { title: "trek-site", status: "online", address: "trek.example.com" },
+        { public: true },
+      ),
+      card("docs", "cf-app", "sites", { title: "docs", status: "online", address: "docs.example.com" }),
+      card("pr-412", "cf-app", "previews", { title: "pr-412", status: "online" }),
+      card("pr-415", "cf-app", "previews", { title: "pr-415", status: "unknown" }),
+      card(
+        "minecraft",
+        "port",
+        "games",
+        { title: "minecraft", status: "online", address: "mc.example.com:25565" },
+        { placeId: "studio" as CardId },
+      ),
+      card("notes", "file", PRIVATE_ROOM_ID, { title: "notes.html", status: "online" }),
+      card("vite", "local-port", PRIVATE_ROOM_ID, { title: "localhost:5173", status: "offline" }),
+      card("trip-video", "file", PRIVATE_ROOM_ID, { title: "trip.mp4", status: "online" }),
+    ],
+    members: [
+      person("you", "you"),
+      person("dana", "dana"),
+      person("sam", "sam"),
+      leaf("claude-laptop", "claude-laptop", "token"),
+      leaf("t3-studio", "t3 on studio", "place"),
+      leaf("riffle-repo", "example/riffle", "repo"),
+      set("family", "family", ["dana", "sam"]),
+      set("agents", "agents", ["claude-laptop", "t3-studio"]),
+    ],
+    wires: [
+      wire("w-owner", "room:owner", "you", "control"),
+      wire("w-home-you", "room:home-lab", "you", "control"),
+      wire("w-home-family", "room:home-lab", "family", "use"),
+      wire("w-home-claude", "room:home-lab", "claude-laptop", "use", {
+        ops: ["compose.deploy", "compose.logs"],
+        asks: "you" as MemberId,
+      }),
+      wire("w-media-dana", "room:media", "dana", "control"),
+      wire("w-sites-you", "room:sites", "you", "control"),
+      wire("w-sites-dana", "room:sites", "dana", "view"),
+      wire("w-previews-repo", "room:previews", "riffle-repo", "use"),
+      wire("w-games-family", "room:games", "family", "use", { endsAt: now + 3 * 60 * MINUTE }),
+      wire("w-mc-sam", "card:minecraft", "sam", "control", { endsAt: now + 45 * MINUTE }),
+      wire("w-machines-you", "room:machines", "you", "control", { needsPasskey: true }),
+      wire("w-machines-t3", "room:machines", "t3-studio", "control", {
+        ops: ["exec.run"],
+        endsAt: now + 50 * MINUTE,
+      }),
+      wire("w-video-dana", "card:trip-video", "dana", "view", { endsAt: now + 24 * 60 * MINUTE }),
+    ],
+  };
+}
+
+const DEPLOY_LOG: readonly [StreamLine["tone"], string][] = [
+  ["plain", "compose.deploy riffle on studio"],
+  ["plain", "pull ghcr.io/example/riffle:sha-4f2c1d9"],
+  ["plain", "layer 1/4 done"],
+  ["plain", "layer 2/4 done"],
+  ["plain", "layer 3/4 done"],
+  ["plain", "layer 4/4 done"],
+  ["plain", "create container riffle-web-1"],
+  ["warn", "env FEED_LIMIT changed: 100 → 200"],
+  ["plain", "start riffle-web-1"],
+  ["plain", "health check 1: 200 OK in 41 ms"],
+  ["plain", "route riffle.example.com → unix:/run/kitshn/riffle.sock"],
+  ["plain", "deploy done in 18.4 s"],
+];
+const LOG_STEP_MS = 600;
+
+/** A deploy log that plays once and ends. */
+export const demoLogs: StreamSource = (onLine, onEnd) => {
+  let step = 0;
+  const timer = setInterval(() => {
+    const entry = DEPLOY_LOG[step];
+    if (!entry) {
+      clearInterval(timer);
+      onEnd("done");
+      return;
+    }
+    onLine({ at: Date.now(), tone: entry[0], text: entry[1] });
+    step += 1;
+  }, LOG_STEP_MS);
+  return () => clearInterval(timer);
+};
+
+type Failure = Extract<OpResult<OpName>, { error: unknown }>["error"];
+const refuse = (code: Failure["code"], message: string) => ({ ok: false, error: { code, message } }) as const;
+
+/** The output that the Worker would send for `call`. */
+function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean): OpOutput<OpName> {
+  switch (call.name) {
+    case "room.create":
+      return { roomId: newId as RoomId, changeId };
+    case "wire.set":
+      return { wireId: call.input.wireId ?? (newId as WireId), changeId };
+    case "member.set":
+      return { memberId: call.input.memberId ?? (newId as MemberId), changeId };
+    case "pause.set":
+      return { paused };
+    case "ask.answer":
+      return { wireId: null };
+    case "ask.cancel":
+      return {};
+    default:
+      return { changeId };
+  }
+}
+
+export interface DemoOptions {
+  readonly latencyMs?: number;
+  /** false: no Ask arrives on its own (tests). */
+  readonly liveAsk?: boolean;
+}
+
+export function demoRoomsSource({ latencyMs = LATENCY_MS, liveAsk = true }: DemoOptions = {}): RoomsSource {
+  let snapshot: RoomsSnapshot = { graph: demoGraph(Date.now()), paused: false };
+  const history = new Map<ChangeId, RoomsSnapshot>();
+  const listeners = new Set<(event: LiveEvent) => void>();
+  let ids = 0;
+  const wait = () => new Promise((resolve) => setTimeout(resolve, latencyMs));
+  const emit = (event: LiveEvent) => {
+    for (const listener of listeners) listener(event);
+  };
+  const commit = (next: RoomsSnapshot): ChangeId => {
+    ids += 1;
+    const changeId = `change-${ids}` as ChangeId;
+    history.set(changeId, snapshot);
+    snapshot = next;
+    emit({ type: "graph.changed", changeId });
+    return changeId;
+  };
+
+  const run = (call: Call): OpResult<OpName> => {
+    if (call.name === "change.undo") {
+      const before = history.get(call.input.changeId);
+      if (!before) return refuse("not-found", `No change ${call.input.changeId}.`);
+      history.delete(call.input.changeId);
+      return { ok: true, data: { changeId: commit({ ...before, paused: snapshot.paused }) } };
+    }
+    if (call.name === "pause.set") {
+      snapshot = { ...snapshot, paused: call.input.paused };
+      emit({ type: "graph.changed", changeId: null });
+      return { ok: true, data: { paused: snapshot.paused } };
+    }
+    if (snapshot.paused) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    if (
+      call.name === "wire.set" &&
+      call.input.targetKind === "room" &&
+      call.input.targetId === PRIVATE_ROOM_ID
+    )
+      return refuse("invalid", "The Private room holds no Wires.");
+    const k105 = k105Refusal(snapshot, call, Date.now());
+    if (k105 !== null) return refuse("k105", k105);
+    ids += 1;
+    const newId = `demo-${ids}`;
+    const next = applyCall(snapshot, call, newId);
+    try {
+      buildGraph(next.graph);
+    } catch (error) {
+      if (error instanceof GraphError) return refuse("invalid", error.message);
+      throw error;
+    }
+    return { ok: true, data: outputOf(call, newId, commit(next), snapshot.paused) };
+  };
+
+  return {
+    load: async () => snapshot,
+    async call(name, input) {
+      await wait();
+      return run({ name, input } as Call) as OpResult<typeof name>;
+    },
+    subscribe(onEvent, onStatus) {
+      listeners.add(onEvent);
+      onStatus("open");
+      const timer = liveAsk
+        ? setTimeout(() => onEvent({ type: "ask.created", askId: "ask-deploy" }), DEMO_ASK_DELAY_MS)
+        : null;
+      return () => {
+        listeners.delete(onEvent);
+        if (timer !== null) clearTimeout(timer);
+      };
+    },
+    asks: demoSource(),
+    inbox: async () => demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
+    logs: () => demoLogs,
+    async rename(roomId, name) {
+      await wait();
+      commit({
+        ...snapshot,
+        graph: {
+          ...snapshot.graph,
+          rooms: snapshot.graph.rooms.map((each) => (each.id === roomId ? { ...each, name } : each)),
+        },
+      });
+    },
+    async upload() {
+      await wait();
+    },
+  };
+}

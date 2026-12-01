@@ -1,0 +1,153 @@
+/* The reusable viewers: address pill, live stream, file upload, Inbox and Ask toast. */
+.address {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 3px 4px 3px 9px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.address a {
+  min-width: 0;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+.address a:hover {
+  text-decoration: underline;
+}
+
+.stream {
+  display: grid;
+  gap: 6px;
+}
+.stream-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.stream-search {
+  flex: 1 1 8rem;
+  min-height: 1.68rem;
+  padding: 2px 8px;
+}
+.stream-count {
+  color: var(--muted);
+}
+.stream-lines {
+  height: 14rem;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.stream-line {
+  display: flex;
+  gap: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: var(--r-tag);
+}
+.stream-line.warn {
+  background: color-mix(in srgb, var(--warning) 28%, transparent);
+}
+.stream-line.error {
+  background: color-mix(in srgb, var(--coral) 30%, transparent);
+}
+.stream-at {
+  flex: none;
+  color: var(--muted);
+}
+.stream-empty {
+  color: var(--muted);
+}
+.stream mark {
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-radius: var(--r-tag);
+}
+
+.files {
+  display: grid;
+  gap: 8px;
+}
+.drop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--raised);
+  border: 2px dashed var(--border);
+  border-radius: var(--r-card);
+}
+.drop.over {
+  color: var(--ink);
+  background: var(--tint);
+  border-style: solid;
+}
+.file-card {
+  display: grid;
+  gap: 8px;
+}
+.file-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.file-preview {
+  max-width: 100%;
+  max-height: 16rem;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.file-text {
+  max-height: 12rem;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  font-size: 0.74rem;
+  white-space: pre-wrap;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+
+/* The Inbox embeds the /ask Approval flow inside an overlay panel instead of a full phone screen. */
+.inbox .ask {
+  min-height: 0;
+  max-width: none;
+  padding: 0;
+}
+.inbox .ask-map {
+  display: none;
+}
+.inbox .ask-bar {
+  position: static;
+  margin: 0;
+  padding: 10px 0 0;
+  background: none;
+}
+
+.ask-toasts {
+  position: fixed;
+  z-index: 95;
+  right: 16px;
+  bottom: 16px;
+  width: min(24rem, calc(100vw - 32px));
+}
+@media (max-width: 720px) {
+  .ask-toasts {
+    right: 16px;
+    bottom: 76px;
+  }
+}

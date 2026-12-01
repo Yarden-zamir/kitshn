@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import {
+  CELL_H,
+  CELL_W,
+  EMPTY_LAYOUT,
+  GAP,
+  HEAD,
+  computePushLayout,
+  decodeLayout,
+  hitZone,
+  mobileSnapView,
+  packGrid,
+  snapSpan,
+  spanPx,
+  type GridRect,
+} from "./grid.ts";
+
+const overlap = (a: GridRect, b: GridRect) =>
+  a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
+const noOverlaps = (rects: readonly GridRect[]) =>
+  rects.every((a, i) => rects.every((b, j) => i === j || !overlap(a, b)));
+
+describe("logical grid", () => {
+  const card: GridRect = { id: "a", col: 0, row: 0, w: 2, h: 1 };
+  const w = spanPx(2, CELL_W);
+  const h = spanPx(1, CELL_H);
+
+  it("treats the inner 48% as the Folder target and the outer 26% as push-aside edges", () => {
+    expect(hitZone(card, w * 0.5, h * 0.5)).toBe("center");
+    expect(hitZone(card, w * 0.27, h * 0.27)).toBe("center");
+    expect(hitZone(card, w * 0.2, h * 0.5)).toBe("left");
+    expect(hitZone(card, w * 0.9, h * 0.5)).toBe("right");
+    expect(hitZone(card, w * 0.5, h * 0.1)).toBe("top");
+    expect(hitZone(card, w * 0.5, h * 0.9)).toBe("bottom");
+    expect(hitZone(card, w + GAP, h * 0.5)).toBeNull();
+  });
+
+  it("pushes only the colliding cards aside, into free slots", () => {
+    const rects: GridRect[] = [
+      { id: "a", col: 0, row: 0, w: 2, h: 1 },
+      { id: "b", col: 2, row: 0, w: 2, h: 1 },
+      { id: "c", col: 0, row: 1, w: 1, h: 1 },
+    ];
+    const push = computePushLayout(rects, 4, { id: "c", col: 0, row: 0, w: 1, h: 1 });
+    expect(push.slot).toMatchObject({ col: 0, row: 0 });
+    expect(push.pushed.has("a")).toBe(true);
+    expect(push.pushed.has("b")).toBe(false);
+    const after = rects
+      .filter((rect) => rect.id !== "c")
+      .map((rect) => ({ ...rect, ...push.pushed.get(rect.id) }));
+    expect(noOverlaps([push.slot, ...after])).toBe(true);
+  });
+
+  it("clamps a moving card inside the columns", () => {
+    const push = computePushLayout([], 4, { id: "x", col: 9, row: -2, w: 2, h: 1 });
+    expect(push.slot).toMatchObject({ col: 2, row: 0 });
+  });
+
+  it("snaps a corner resize to 1×1, 2×1 or 2×2 only", () => {
+    const stepX = CELL_W + GAP;
+    const stepY = CELL_H + GAP;
+    expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 4)).toEqual({ w: 2, h: 1 });
+    expect(snapSpan(stepX, stepY, { w: 2, h: 1 }, 4)).toEqual({ w: 2, h: 2 });
+    expect(snapSpan(-stepX, stepY * 3, { w: 2, h: 2 }, 4)).toEqual({ w: 1, h: 1 });
+    expect(snapSpan(stepX * 5, stepY * 5, { w: 1, h: 1 }, 4)).toEqual({ w: 2, h: 2 });
+    expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 1)).toEqual({ w: 1, h: 1 });
+  });
+
+  it("keeps valid saved slots and packs the rest without overlap", () => {
+    const { rects } = packGrid(
+      [
+        { id: "saved", saved: { col: 1, row: 1, w: 2, h: 1 }, span: { w: 1, h: 1 } },
+        { id: "clash", saved: { col: 2, row: 1, w: 1, h: 1 }, span: { w: 1, h: 1 } },
+        { id: "outside", saved: { col: 2, row: 0, w: 2, h: 1 }, span: { w: 1, h: 1 } },
+        { id: "wide", saved: undefined, span: { w: 2, h: 2 } },
+        { id: "too-wide", saved: undefined, span: { w: 2, h: 1 } },
+      ],
+      3,
+    );
+    expect(rects.find((rect) => rect.id === "saved")).toMatchObject({ col: 1, row: 1 });
+    expect(rects).toHaveLength(5);
+    expect(noOverlaps(rects)).toBe(true);
+    expect(rects.every((rect) => rect.col + rect.w <= 3)).toBe(true);
+  });
+
+  it("snaps a room to the full phone width with its title under the top edge", () => {
+    const box = { x: 500, y: 300, width: 500, height: 400 };
+    const view = mobileSnapView(box, 390, 12);
+    expect(view.x + box.x * view.s).toBeCloseTo((390 - box.width * view.s) / 2);
+    expect(view.y + (box.y - HEAD) * view.s).toBeCloseTo(12);
+    expect(box.width * view.s).toBeLessThanOrEqual(390);
+  });
+});
+
+describe("ui_layout", () => {
+  it("reads a stored body, drops bad entries and normalizes spans", () => {
+    const layout = decodeLayout({
+      version: 1,
+      rooms: { a: { x: 10, y: 20, cols: 99 }, bad: { x: "1", y: 2, cols: 3 } },
+      slots: { "card:x": { col: 1, row: 0, w: 1, h: 2 }, "card:y": { col: -1, row: 0, w: 1, h: 1 } },
+      windows: { f: { x: 0, y: 0, cols: 0, rows: 1 } },
+    });
+    expect(layout.rooms).toEqual({ a: { x: 10, y: 20, cols: 8 } });
+    expect(layout.slots).toEqual({ "card:x": { col: 1, row: 0, w: 1, h: 1 } });
+    expect(layout.windows).toEqual({});
+  });
+
+  it("reads an unknown version or a broken body as empty", () => {
+    expect(decodeLayout({ version: 2, rooms: {} })).toBe(EMPTY_LAYOUT);
+    expect(decodeLayout("nope")).toBe(EMPTY_LAYOUT);
+  });
+});

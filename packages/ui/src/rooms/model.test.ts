@@ -1,0 +1,171 @@
+import {
+  buildGraph,
+  cardTarget,
+  roomTarget,
+  type CardId,
+  type MemberId,
+  type RoomId,
+  type WireId,
+} from "@kitshn/core/client";
+import { describe, expect, it } from "vitest";
+import { applyCall, k105Refusal, newWireCall } from "./apply.ts";
+import { demoGraph } from "./demo.ts";
+import { parseDrop, resolveCardDrop, tierDrop } from "./drop.ts";
+import { EMPTY_LAYOUT } from "./grid.ts";
+import { PRIVATE_ROOM_ID, isLit, layoutRooms, memberReach, packRoom, rollup, sumWires } from "./model.ts";
+import type { RoomsSnapshot } from "./source.ts";
+
+const NOW = Date.UTC(2026, 11, 1, 12);
+const snapshot = (): RoomsSnapshot => ({ graph: demoGraph(NOW), paused: false });
+const graph = () => buildGraph(snapshot().graph);
+const card = (id: string) => id as CardId;
+const room = (id: string) => id as RoomId;
+
+describe("rooms view model", () => {
+  it("blooms a card once a Wire or `public` reaches it", () => {
+    const g = graph();
+    expect(isLit(g, card("notes"), NOW)).toBe(false);
+    expect(isLit(g, card("trip-video"), NOW)).toBe(true);
+    expect(isLit(g, card("trek-site"), NOW)).toBe(true);
+    expect(isLit(g, card("trip-video"), NOW + 25 * 3_600_000)).toBe(false);
+  });
+
+  it("finds where a Member reaches through its sets, with the best level", () => {
+    const reach = memberReach(graph(), "dana" as MemberId, NOW);
+    expect(reach.cards.get(card("jellyfin"))).toBe("control");
+    expect(reach.cards.get(card("riffle"))).toBe("use");
+    expect(reach.cards.get(card("docs"))).toBe("view");
+    expect(reach.cards.has(card("studio"))).toBe(false);
+    expect(reach.rooms.has(room("media"))).toBe(true);
+  });
+
+  it("rolls up the direct Wires on cards and Folders inside a room", () => {
+    expect(rollup(graph(), room("home-lab"))).toEqual({ wires: 1, targets: 1 });
+    expect(rollup(graph(), room("machines"))).toEqual({ wires: 0, targets: 0 });
+  });
+
+  it("sums the active Wires of two rooms once each", () => {
+    const wires = sumWires(graph(), room("sites"), room("home-lab"), NOW);
+    expect(wires.map((wire) => `${wire.who}:${wire.level}`).sort()).toEqual([
+      "claude-laptop:use",
+      "dana:view",
+      "family:use",
+      "you:control",
+    ]);
+  });
+
+  it("puts Private first and never overlaps rooms, even when one grows", () => {
+    const g = graph();
+    const boxes = layoutRooms(g, EMPTY_LAYOUT);
+    expect(boxes[0]?.room.id).toBe(PRIVATE_ROOM_ID);
+    const grown = layoutRooms(g, {
+      ...EMPTY_LAYOUT,
+      rooms: Object.fromEntries(boxes.map((box) => [box.room.id, { x: box.x, y: box.y, cols: 2 }])),
+    });
+    for (const a of grown)
+      for (const b of grown)
+        if (a !== b)
+          expect(
+            a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height,
+          ).toBe(false);
+  });
+});
+
+describe("card drops", () => {
+  const g = graph();
+  const lab = packRoom(g, g.rooms.get(room("home-lab"))!, EMPTY_LAYOUT, null);
+  const grid = { room: g.rooms.get(room("home-lab"))!, ...lab };
+  const notes = g.cards.get(card("notes"))!;
+  const center = (id: string) => {
+    const rect = grid.items.find((item) => item.rect.id === id)!.rect;
+    return [rect.col * 122 + 56, rect.row * 98 + 44] as const;
+  };
+
+  it("makes a Folder on the center of a card, and enters a Folder on the center of its tile", () => {
+    expect(resolveCardDrop(grid, notes, { w: 1, h: 1 }, ...center("card:secrets"))).toMatchObject({
+      kind: "folder-new",
+      target: { id: "secrets" },
+    });
+    expect(resolveCardDrop(grid, notes, { w: 1, h: 1 }, ...center("room:media"))).toMatchObject({
+      kind: "into-folder",
+      folder: { id: "media" },
+    });
+  });
+
+  it("never nests a Folder inside a Folder: the center of a card there is a slot", () => {
+    const media = packRoom(g, g.rooms.get(room("media"))!, EMPTY_LAYOUT, 3);
+    const intent = resolveCardDrop(
+      { room: g.rooms.get(room("media"))!, ...media },
+      notes,
+      { w: 1, h: 1 },
+      56,
+      44,
+    );
+    expect(intent.kind).toBe("slot");
+  });
+
+  it("pushes aside on an edge", () => {
+    const [x, y] = center("card:secrets");
+    const intent = resolveCardDrop(grid, notes, { w: 1, h: 1 }, x - 50, y);
+    expect(intent.kind).toBe("slot");
+    if (intent.kind === "slot") expect(intent.pushed.size).toBeGreaterThan(0);
+  });
+
+  it("round-trips a tier drop and rejects a value it never wrote", () => {
+    expect(parseDrop(tierDrop(roomTarget(room("sites")), "use"))).toEqual({
+      kind: "tier",
+      target: roomTarget(room("sites")),
+      level: "use",
+    });
+    expect(() => parseDrop("tier|room:x|admin")).toThrow();
+  });
+});
+
+describe("applyCall and K-105", () => {
+  it("clears the direct Wires of a card that enters Private", () => {
+    const next = applyCall(
+      snapshot(),
+      { name: "card.move", input: { cardId: card("minecraft"), toRoomId: PRIVATE_ROOM_ID } },
+      "x",
+    );
+    expect(next.graph.wires.some((wire) => wire.targetId === "minecraft")).toBe(false);
+    const shared = applyCall(
+      snapshot(),
+      { name: "card.move", input: { cardId: card("trip-video"), toRoomId: room("sites") } },
+      "x",
+    );
+    expect(shared.graph.wires.some((wire) => wire.targetId === "trip-video")).toBe(true);
+  });
+
+  it("replaces a Wire by id and adds a new one with the given id", () => {
+    const base = snapshot();
+    const added = applyCall(base, newWireCall(cardTarget(card("docs")), "sam" as MemberId, "view"), "w-new");
+    expect(added.graph.wires.find((wire) => wire.id === "w-new")).toMatchObject({
+      who: "sam",
+      level: "view",
+    });
+    const owner = base.graph.wires.find((wire) => wire.id === "w-owner")!;
+    const changed = applyCall(
+      base,
+      { name: "wire.set", input: { ...owner, wireId: owner.id, level: "use" } },
+      "x",
+    );
+    expect(changed.graph.wires.filter((wire) => wire.id === owner.id)).toEqual([{ ...owner, level: "use" }]);
+  });
+
+  it("refuses the edit that locks the owner out, and only that one", () => {
+    const owner = { name: "wire.delete", input: { wireId: "w-owner" as WireId } } as const;
+    expect(k105Refusal(snapshot(), owner, NOW)).toMatch(/K-105/);
+    const timed = snapshot().graph.wires.find((wire) => wire.id === "w-owner")!;
+    expect(
+      k105Refusal(
+        snapshot(),
+        { name: "wire.set", input: { ...timed, wireId: timed.id, endsAt: NOW + 60_000 } },
+        NOW,
+      ),
+    ).toMatch(/K-105/);
+    expect(
+      k105Refusal(snapshot(), { name: "wire.delete", input: { wireId: "w-sites-dana" as WireId } }, NOW),
+    ).toBeNull();
+  });
+});

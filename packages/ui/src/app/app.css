@@ -45,25 +45,56 @@ body,
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
 }
-.map-empty {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  translate: -50% -50%;
-  margin: 0;
+.top-search {
+  width: 14rem;
+  min-height: 1.68rem;
+  padding: 2px 8px;
 }
-.gallery {
-  display: grid;
-  gap: 14px;
+.badge {
+  min-width: 1.2rem;
+  padding: 0 4px;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--canvas);
+  background: var(--ink);
+  border-radius: var(--r-tag);
 }
-.gallery-row {
+.stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
-.gallery .toasts,
-.gallery .toast {
-  position: static;
-  translate: none;
+.stage > .map {
+  flex: 1;
+}
+.map-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-weight: 700;
+}
+.card-panel {
+  display: grid;
+  gap: 10px;
+}
+.card-panel-row,
+.move-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 720px) {
+  .shell {
+    padding: 6px;
+    gap: 6px;
+  }
+  .top-search {
+    order: 10;
+    flex: 1 1 100%;
+    width: auto;
+  }
 }
