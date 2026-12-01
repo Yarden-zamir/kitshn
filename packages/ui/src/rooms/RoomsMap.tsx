@@ -58,7 +58,6 @@ import {
 import {
   DEFAULT_WINDOW,
   PRIVATE_ROOM_ID,
-  cardFace,
   directWires,
   isLit,
   layoutRooms,
@@ -72,6 +71,7 @@ import {
   type RoomBox,
 } from "./model.ts";
 import { FolderTile, RoomCard } from "./RoomCard.tsx";
+import { cardFace } from "./face.ts";
 import type { RoomsSnapshot, RoomsSource } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { WhoDrawer } from "./WhoDrawer.tsx";

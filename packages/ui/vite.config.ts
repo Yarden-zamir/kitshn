@@ -34,9 +34,22 @@ const compiler = {
   },
 };
 
+/** `pnpm --filter @kitshn/edge dev:v3`: the v3 Worker that serves the kernel routes in development. */
+const WORKER = "http://127.0.0.1:8787";
+
 export default defineConfig({
   plugins: [react(), babel({ presets: [compiler] }), askRoute(), bundleGuard()],
   appType: "mpa",
+  // The kernel routes of packages/edge/src/v3/kernel/router.ts (`isKernelPath`). `/ask/<askId>` stays here.
+  server: {
+    proxy: {
+      "/api": WORKER,
+      "/op": WORKER,
+      "/asks": WORKER,
+      "/mcp": WORKER,
+      "/ws": { target: WORKER, ws: true },
+    },
+  },
   build: {
     rolldownOptions: {
       input: { index: page("index.html"), ask: page("ask.html") },

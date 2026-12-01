@@ -2,7 +2,7 @@
 // window, auto-advance, revoke), and the bottom-right toast announces a new Ask on desktop.
 import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
-import type { AskView } from "../ask/model.ts";
+import { targetName, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Toast } from "../primitives/Toast.tsx";
@@ -28,7 +28,7 @@ export function InboxPanel({ asks, source, onClose }: InboxPanelProps) {
   );
 }
 
-export const askLine = (ask: AskView) => `${ask.caller.name} asks ${ask.op} on ${ask.card.name}`;
+export const askLine = (ask: AskView) => `${ask.caller.name} asks ${ask.op} on ${targetName(ask)}`;
 
 export function AskToast({
   ask,

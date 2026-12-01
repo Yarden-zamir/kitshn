@@ -1,10 +1,12 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
 import type { CardId, GraphInput, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
-import { httpSource, type AskSource } from "../ask/source.ts";
+import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
+import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord } from "../lib/kernel.ts";
 import { callOp } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
+import { decodeLayout, type Layout } from "./grid.ts";
 
 /** One op call. The union keeps `name` and `input` in step. */
 export type Call = { readonly [K in OpName]: { readonly name: K; readonly input: OpInput<K> } }[OpName];
@@ -12,17 +14,22 @@ export type Call = { readonly [K in OpName]: { readonly name: K; readonly input:
 export interface RoomsSnapshot {
   readonly graph: GraphInput;
   readonly paused: boolean;
+  /** The `ui_layout` body of the map scope. */
+  readonly layout: Layout;
 }
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
 export type LiveEvent =
   | { readonly type: "graph.changed"; readonly changeId: string | null }
+  | { readonly type: "layout.changed"; readonly scope: string }
   | { readonly type: "ask.created"; readonly askId: string }
   | { readonly type: "ask.answered"; readonly askId: string; readonly state: "approved" | "denied" }
   | { readonly type: "job.updated"; readonly jobId: string; readonly state: string };
 
 export interface RoomsSource {
   readonly load: () => Promise<RoomsSnapshot>;
+  /** Stores the map arrangement. It never changes access. */
+  readonly saveLayout: (layout: Layout) => Promise<void>;
   readonly call: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
   /** Calls `onEvent` for each live event and `onStatus` when the socket opens or drops. Returns the unsubscribe. */
   readonly subscribe: (
@@ -40,33 +47,33 @@ export interface RoomsSource {
   readonly upload: ((cardId: CardId, file: File) => Promise<void>) | null;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const EVENT_TYPES = ["graph.changed", "ask.created", "ask.answered", "job.updated"] as const;
+const EVENT_TYPES = [
+  "graph.changed",
+  "layout.changed",
+  "ask.created",
+  "ask.answered",
+  "job.updated",
+] as const;
 
 export const isLiveEvent = (value: unknown): value is LiveEvent =>
   isRecord(value) && EVENT_TYPES.some((type) => type === value.type);
 
-async function getJson(path: string): Promise<unknown> {
-  const response = await fetch(path, { credentials: "same-origin" });
-  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
-  return response.json();
+/** The Rooms snapshot of a `GET /api/state` body. */
+export function snapshotOf(body: unknown): RoomsSnapshot {
+  const state = decodeState(body);
+  return { graph: graphOf(state), paused: state.paused, layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]) };
 }
 
-/**
- * The kernel has no graph read route yet (WP2.1 pushes ids only), so this reads `GET /api/graph` and expects
- * a `RoomsSnapshot`. Revisit when the kernel defines the graph read path for tabs.
- */
 export const httpRoomsSource: RoomsSource = {
-  async load() {
-    const body = await getJson("/api/graph");
-    if (!isRecord(body) || !isRecord(body.graph) || typeof body.paused !== "boolean")
-      throw new Error("/api/graph: the answer is not a graph snapshot");
-    const graph = body.graph;
-    for (const noun of ["rooms", "cards", "wires", "members"] as const)
-      if (!Array.isArray(graph[noun])) throw new Error(`/api/graph: the graph has no ${noun} list`);
-    return body as unknown as RoomsSnapshot;
+  load: async () => snapshotOf(await getJson("/api/state")),
+  async saveLayout(layout) {
+    const response = await fetch("/api/layout", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scope: LAYOUT_SCOPE, body: layout }),
+    });
+    if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
   },
   call: (name, input) => callOp(name, input),
   subscribe(onEvent, onStatus) {
@@ -80,13 +87,7 @@ export const httpRoomsSource: RoomsSource = {
     return connection.close;
   },
   asks: httpSource,
-  // Limit: the kernel Ask view (packages/edge/src/v3/kernel/asks.ts) does not have the `AskView` shape yet,
-  // as with `httpSource`. Revisit when the kernel and the Approval UI agree on one Ask read shape.
-  async inbox() {
-    const body = await getJson("/api/asks/pending");
-    if (!isRecord(body) || !Array.isArray(body.asks)) throw new Error("/api/asks/pending: no asks list");
-    return body.asks as AskView[];
-  },
+  inbox: pendingAskViews,
   logs: () => null,
   rename: null,
   upload: null,

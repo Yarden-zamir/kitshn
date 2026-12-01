@@ -2,6 +2,7 @@
 // and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
 import type { ChangeId, OpInput, OpName, OpResult } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useState } from "react";
+import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall } from "./apply.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -49,7 +50,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
   };
   const handle = useEffectEvent((event: LiveEvent) => {
-    if (event.type === "graph.changed") void reload();
+    if (event.type === "graph.changed" || (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE))
+      void reload();
     onEvent(event);
   });
 

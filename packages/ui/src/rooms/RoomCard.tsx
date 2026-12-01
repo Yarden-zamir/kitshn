@@ -3,7 +3,7 @@ import type { PointerEvent } from "react";
 import { cx } from "../primitives/cx.ts";
 import { Dot } from "../primitives/Dot.tsx";
 import { CELL_H, CELL_W, cellOrigin, spanPx, type GridRect } from "./grid.ts";
-import { cardFace } from "./model.ts";
+import { cardFace } from "./face.ts";
 
 export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
 
