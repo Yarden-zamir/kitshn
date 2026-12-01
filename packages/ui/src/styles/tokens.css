@@ -1,0 +1,158 @@
+/* Reconciled tick3d tokens (.claude/skills/kitshn-ui/SKILL.md). The HTML pages load the two fonts. */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #fbfbf9;
+  --dots: #19191b18;
+  --surface: #ffffff;
+  --raised: #f4f4f2;
+  --tint: #fff7d1;
+  --ink: #19191b;
+  --muted: #6b6b70;
+  --border: #19191b;
+  --hairline: #19191b22;
+  --shadow-ink: #19191b;
+
+  --accent: #ffd23f;
+  --accent-fg: #19191b;
+  --focus: #ffd23f99;
+
+  --green: #6ee7a0;
+  --info: #5cc8ff;
+  --warning: #ffad4d;
+  --pink: #ff9fb2;
+  --coral: #ff7a6b;
+  --violet: #c4b5fd;
+  --stone: #c8c8c3;
+
+  /* Strict corner-radius grammar. 50% only for LEDs and resize knobs. */
+  --r-room: 12px;
+  --r-card: 8px;
+  --r-ctl: 5px;
+  --r-tag: 4px;
+
+  --bw: 1.5px;
+  --shadow: 3px 3px 0 0 var(--shadow-ink);
+  --shadow-sm: 2px 2px 0 0 var(--shadow-ink);
+  --shadow-up: 5px 5px 0 0 var(--shadow-ink);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --sans: "Bricolage Grotesque", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --canvas: #141417;
+    --dots: #ffffff14;
+    --surface: #1e1e23;
+    --raised: #27272e;
+    --tint: #2f2a19;
+    --ink: #f4f4ef;
+    --muted: #a1a1aa;
+    --border: #3c3c46;
+    --hairline: #ffffff1c;
+    --shadow-ink: #070709;
+    --green: #4ade80;
+    --pink: #ff8aa3;
+    --violet: #b79eff;
+    --stone: #52525b;
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #141417;
+  --dots: #ffffff14;
+  --surface: #1e1e23;
+  --raised: #27272e;
+  --tint: #2f2a19;
+  --ink: #f4f4ef;
+  --muted: #a1a1aa;
+  --border: #3c3c46;
+  --hairline: #ffffff1c;
+  --shadow-ink: #070709;
+  --green: #4ade80;
+  --pink: #ff8aa3;
+  --violet: #b79eff;
+  --stone: #52525b;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font: 15px/1.4 var(--sans);
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--focus);
+}
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 0.82em;
+}
+.muted {
+  color: var(--muted);
+}
+.label {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.dots {
+  background-color: var(--canvas);
+  background-image: radial-gradient(var(--dots) 1.2px, transparent 1.2px);
+  background-size: 18px 18px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}
