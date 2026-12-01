@@ -590,7 +590,9 @@ export function startProxy(machine: MachineToken, repository: string, folder: st
   // K-607: `sun_path` holds 104 bytes on macOS and 108 on Linux, with the closing NUL.
   const limit = process.platform === "darwin" ? 103 : 107;
   if (Buffer.byteLength(socket) > limit)
-    throw new Error(`the socket path ${socket} is longer than ${limit} bytes; use a shorter data folder (K-607)`);
+    throw new Error(
+      `the socket path ${socket} is longer than ${limit} bytes; use a shorter data folder (K-607)`,
+    );
   rmSync(socket, { force: true });
   const secret = crypto.randomUUID();
   const base = new URL(`/connect/backups/${encodeURIComponent(repository)}`, machine.server);
