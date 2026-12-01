@@ -3,20 +3,28 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
   PENDING_ASKS_PER_CALLER,
+  cfObjectsOfKind,
   getCard,
   getMember,
+  getPluginKv,
   getRoom,
   getValue,
   getWire,
   putCard,
+  putJob,
   putMember,
+  putMeta,
   putRoom,
   putWire,
+  type Job,
   type Wire,
 } from "../src/v3/db/store.ts";
 import { buildGraph, checkK105, opNames, validateGraph } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
-import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import { generateVapidJwk } from "../src/worker/push.ts";
+import type { AskView } from "../src/v3/kernel/asks.ts";
+import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import { VAPID_META_KEY } from "../src/v3/kernel/parity.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
@@ -728,7 +736,17 @@ describe("demo seed and /api/state", () => {
     expect(response.status).toBe(200);
     const state = (await response.json()) as V3State;
     expect(Object.keys(state).sort()).toEqual(
-      ["cards", "memberEdges", "members", "paused", "pendingAsksCount", "rooms", "uiLayout", "wires"].sort(),
+      [
+        "cards",
+        "memberEdges",
+        "members",
+        "paused",
+        "pauseMode",
+        "pendingAsksCount",
+        "rooms",
+        "uiLayout",
+        "wires",
+      ].sort(),
     );
     const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
     expect(validateGraph(input)).toEqual([]);
@@ -765,5 +783,309 @@ describe("demo seed and /api/state", () => {
     );
     const resent = await op(object, agent, "card.set_public", { cardId: "groceries", public: true });
     expect(resent.body.ok).toBe(true);
+  });
+});
+
+describe("Lockdown (K-1504)", () => {
+  it("closes public cards behind Access, keeps ops lowered, and shows the mode in /api/state", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "card.set_public", { cardId: "app", public: true })).body.ok).toBe(true);
+    await settled(object);
+    const policies = () =>
+      inDb(object, (sql) =>
+        cfObjectsOfKind(sql, "access_policy")
+          .filter((row) => row.key.startsWith("app:") && row.desired !== null)
+          .map((row) => row.key),
+      );
+    expect(await policies()).toEqual(["app:bypass"]);
+
+    const bad = await op(object, "ana", "pause.set", { paused: false, lockdown: true });
+    expect([bad.status, bad.body.error?.code]).toEqual([400, "invalid"]);
+    expect((await op(object, "ana", "pause.set", { paused: true, lockdown: true })).body).toEqual({
+      ok: true,
+      data: { paused: true },
+    });
+    const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
+    expect([state.paused, state.pauseMode]).toEqual([true, "lockdown"]);
+    expect((await op(object, "ana", "card.set_public", { cardId: "site", public: true })).status).toBe(423);
+    await settled(object);
+    expect(await policies()).toEqual(["app:people"]);
+
+    expect((await op(object, "ana", "pause.set", { paused: false })).body.ok).toBe(true);
+    await settled(object);
+    expect(await policies()).toEqual(["app:bypass"]);
+    const after = (await (await request(object, "ana", "/api/state")).json()) as V3State;
+    expect([after.paused, after.pauseMode]).toEqual([false, "off"]);
+  });
+});
+
+describe("admin and the Private room", () => {
+  it("lets an owner of admin move a card out of Private, and nobody else", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(sql, { id: "secret", kind: "file", placeId: null, roomId: "private", public: false, body: {} }),
+    );
+    const move = { cardId: "secret", toRoomId: "lab" };
+    expect(
+      (await op(object, "bob", "card.move", move, { passkeyRoute: true, passkeyApp: true })).body.error?.code,
+    ).toBe("refused");
+    expect((await op(object, "ana", "card.move", { cardId: "secret", toRoomId: "team" })).body.ok).toBe(true);
+    expect((await inDb(object, (sql) => getCard(sql, "secret")))?.roomId).toBe("team");
+  });
+
+  it("lets only an owner of admin write the shared layout", async () => {
+    const object = await seed();
+    const put = (who: Who) =>
+      request(object, who, "/api/layout", {
+        method: "PUT",
+        body: JSON.stringify({ scope: "map", body: {} }),
+      });
+    expect((await put("bob")).status).toBe(403);
+    expect((await put("ana")).status).toBe(200);
+  });
+});
+
+describe("rich askView", () => {
+  it("names the caller, target and approver, and keeps the reason, the windows and who answered", async () => {
+    const object = await seed();
+    const asked = await request(object, "agent", "/op/card.set_public", {
+      method: "POST",
+      body: JSON.stringify({ cardId: "app", public: true }),
+      headers: {
+        [ASK_REASON_HEADER]: encodeURIComponent("Share the build — for the review"),
+        [ASK_DURATION_HEADER]: "1h",
+      },
+    });
+    const { askId } = (await asked.json()) as OpAnswer;
+    const view = async (who: Who) =>
+      (await (await request(object, who, `/api/asks/${askId}`)).json()) as AskView;
+    expect(await view("ana")).toMatchObject({
+      callerName: "agent",
+      callerVerifier: "token",
+      cardId: "app",
+      cardName: "app.txt",
+      roomId: "team",
+      roomName: "team",
+      reason: "Share the build — for the review",
+      requestedDuration: "1h",
+      approverName: "ana",
+      answeredBy: null,
+      chosenDuration: null,
+      state: "pending",
+    });
+    const pending = (await (await request(object, "ana", "/api/asks/pending")).json()) as { asks: AskView[] };
+    expect(pending.asks.map((ask) => ask.callerName)).toEqual(["agent"]);
+    const approve = { askId, answer: "approve", duration: "15m", targetScope: "card", opScope: "op" };
+    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(true);
+    expect(await view("agent")).toMatchObject({
+      state: "approved",
+      answeredBy: "ana",
+      answeredByName: "ana",
+      chosenDuration: "15m",
+    });
+
+    const badDuration = await request(object, "agent", "/op/card.set_public", {
+      method: "POST",
+      body: JSON.stringify({ cardId: "site", public: true }),
+      headers: { [ASK_DURATION_HEADER]: "2h" },
+    });
+    expect(badDuration.status).toBe(400);
+  });
+});
+
+describe("parity routes", () => {
+  const getJson = async <T>(object: string, who: Who, path: string) => {
+    const response = await request(object, who, path);
+    return { status: response.status, body: (await response.json()) as T };
+  };
+  const send = async (object: string, who: Who, method: string, path: string, body?: unknown) => {
+    const response = await request(object, who, path, {
+      method,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, body: (await response.json()) as OpAnswer };
+  };
+  const job = (id: string, cardId: string, state: Job["state"], createdAt = Date.now()): Job => ({
+    id,
+    placeId: null,
+    cardId,
+    kind: "deploy",
+    caller: "ana",
+    state,
+    progress: null,
+    summary: null,
+    createdAt,
+  });
+
+  it("GET /api/changes: the newest first, by card, for owners of admin only", async () => {
+    const object = await seed();
+    await op(object, "ana", "card.set_public", { cardId: "app", public: true });
+    await op(object, "ana", "card.set_public", { cardId: "worker", public: true });
+    const all = await getJson<{
+      changes: { id: string; summary: string; memberName: string }[];
+      next: string | null;
+    }>(object, "ana", "/api/changes");
+    expect(all.body.changes.map((change) => change.summary)).toEqual([
+      "card.set_public worker true",
+      "card.set_public app true",
+    ]);
+    expect(all.body.changes[0]?.memberName).toBe("ana");
+    const byCard = await getJson<{ changes: { summary: string }[] }>(
+      object,
+      "ana",
+      "/api/changes?cardId=app",
+    );
+    expect(byCard.body.changes.map((change) => change.summary)).toEqual(["card.set_public app true"]);
+    const page = await getJson<{ changes: { id: string }[]; next: string | null }>(
+      object,
+      "ana",
+      "/api/changes?limit=1",
+    );
+    expect(page.body.next).toBe(all.body.changes[0]?.id);
+    const before = await getJson<{ changes: { summary: string }[] }>(
+      object,
+      "ana",
+      `/api/changes?before=${page.body.next}`,
+    );
+    expect(before.body.changes.map((change) => change.summary)).toEqual(["card.set_public app true"]);
+    expect((await request(object, "ana", "/api/changes?limit=0")).status).toBe(400);
+    expect((await request(object, "bob", "/api/changes")).status).toBe(403);
+  });
+
+  it("GET /api/jobs: only jobs on cards that the viewer reaches", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putJob(sql, job("j-app", "app", "succeeded"));
+      putJob(sql, job("j-site", "site", "failed"));
+    });
+    const ids = async (who: Who) =>
+      (await getJson<{ jobs: { id: string }[] }>(object, who, "/api/jobs")).body.jobs
+        .map((each) => each.id)
+        .sort();
+    expect(await ids("ana")).toEqual(["j-app", "j-site"]);
+    expect(await ids("bob")).toEqual(["j-site"]);
+    expect(await ids("stranger")).toEqual([]);
+  });
+
+  it("GET /api/notifications and POST /api/notifications/mute", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => putJob(sql, job("j-site", "site", "failed")));
+    await op(object, "agent", "card.set_public", { cardId: "app", public: true });
+    type Feed = { events: { kind: string; muted: boolean }[]; mutes: Record<string, unknown> };
+    const feed = async () => (await getJson<Feed>(object, "ana", "/api/notifications")).body;
+    // The newest first: the Ask came after the failed job.
+    expect((await feed()).events.map((event) => [event.kind, event.muted])).toEqual([
+      ["ask", false],
+      ["job", false],
+    ]);
+    expect(
+      (await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: "forever" })).body,
+    ).toEqual({
+      ok: true,
+      data: { mutes: { ask: "forever" } },
+    });
+    const muted = await feed();
+    expect(muted.mutes).toEqual({ ask: "forever" });
+    expect(muted.events.find((event) => event.kind === "ask")?.muted).toBe(true);
+    expect(
+      (await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: 1 })).status,
+    ).toBe(400);
+    expect(
+      (await send(object, "ana", "POST", "/api/notifications/mute", { kind: "nope", until: null })).status,
+    ).toBe(400);
+    await send(object, "ana", "POST", "/api/notifications/mute", { kind: "ask", until: null });
+    expect((await feed()).mutes).toEqual({});
+    // bob does not answer the Ask, but he reaches `site` in lab, where the job failed.
+    expect(
+      (await getJson<Feed>(object, "bob", "/api/notifications")).body.events.map((event) => event.kind),
+    ).toEqual(["job"]);
+  });
+
+  it("GET /api/push, POST /api/push/subscribe and DELETE /api/push/:id", async () => {
+    const object = await seed();
+    type Devices = { vapidPublicKey: string | null; devices: { id: string; endpoint: string }[] };
+    const devices = async (who: Who = "ana") => (await getJson<Devices>(object, who, "/api/push")).body;
+    expect(await devices()).toEqual({ vapidPublicKey: null, devices: [] });
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => putMeta(sql, VAPID_META_KEY, jwk));
+    expect((await devices()).vapidPublicKey).toEqual(expect.any(String));
+
+    const subscription = {
+      endpoint: "https://push.example.com/abc",
+      keys: { p256dh: "p-key", auth: "a-key" },
+    };
+    const created = await send(object, "ana", "POST", "/api/push/subscribe", subscription);
+    expect(created.status).toBe(201);
+    const id = String(created.body.data?.id);
+    await send(object, "ana", "POST", "/api/push/subscribe", { ...subscription, label: "Phone" });
+    expect((await devices()).devices).toMatchObject([
+      { id, endpoint: subscription.endpoint, label: "Phone" },
+    ]);
+    expect((await devices("bob")).devices).toEqual([]);
+    expect(
+      (await send(object, "ana", "POST", "/api/push/subscribe", { ...subscription, endpoint: "http://x" }))
+        .status,
+    ).toBe(400);
+    expect((await send(object, "bob", "DELETE", `/api/push/${id}`)).status).toBe(404);
+    expect((await send(object, "ana", "DELETE", `/api/push/${id}`)).body).toEqual({ ok: true, data: { id } });
+    expect((await devices()).devices).toEqual([]);
+  });
+
+  it("POST /api/sessions/sign-out-all ends the sessions of every kitshn app (K-110)", async () => {
+    const object = await seed();
+    await op(object, "ana", "wire.set", { ...timedWire(Date.now() + HOUR), endsAt: null });
+    await settled(object);
+    await cfTake(object);
+    expect((await send(object, "bob", "POST", "/api/sessions/sign-out-all")).status).toBe(403);
+    const signedOut = await send(object, "ana", "POST", "/api/sessions/sign-out-all");
+    expect(signedOut.body).toEqual({ ok: true, data: { revoked: ["app:app.example.com"], left: [] } });
+    expect(await cfTake(object)).toEqual(["revoke"]);
+  });
+
+  it("GET /api/machines and POST /api/machines/join-token, for owners of admin only", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "vps",
+        kind: "place",
+        placeId: null,
+        roomId: "team",
+        public: false,
+        body: { name: "vps-1" },
+      }),
+    );
+    const listed = await getJson<{ machines: unknown[] }>(object, "ana", "/api/machines");
+    expect(listed.body.machines).toEqual([
+      { id: "vps", name: "vps-1", roomId: "team", online: false, version: null },
+    ]);
+    expect((await request(object, "bob", "/api/machines")).status).toBe(403);
+
+    expect((await send(object, "bob", "POST", "/api/machines/join-token", {})).status).toBe(403);
+    const minted = await send(object, "ana", "POST", "/api/machines/join-token", { name: "laptop" });
+    expect(minted.status).toBe(201);
+    const token = String(minted.body.data?.token);
+    expect(token).toMatch(/^kjt_[0-9a-f]{64}$/);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+    const hash = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    // Only the hash stays; the token itself is nowhere in the store.
+    expect(await inDb(object, (sql) => getPluginKv(sql, "join", hash) !== null)).toBe(true);
+    expect(await inDb(object, (sql) => getPluginKv(sql, "join", token))).toBeNull();
+
+    await op(object, "ana", "pause.set", { paused: true });
+    expect((await send(object, "ana", "POST", "/api/machines/join-token", {})).status).toBe(423);
+  });
+
+  it("GET /api/library lists the files and sites that the viewer reaches", async () => {
+    const object = await seed();
+    type Library = { items: { id: string; url: string | null; name: string }[] };
+    const ana = (await getJson<Library>(object, "ana", "/api/library")).body.items;
+    expect(ana.map((item) => [item.id, item.url, item.name]).sort()).toEqual([
+      ["app", "https://app.example.com", "app.txt"],
+      ["site", null, "site.txt"],
+    ]);
+    expect((await getJson<Library>(object, "bob", "/api/library")).body.items.map((item) => item.id)).toEqual(
+      ["site"],
+    );
+    expect((await request(object, "ana", "/api/library/nope")).status).toBe(404);
   });
 });

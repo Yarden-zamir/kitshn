@@ -96,7 +96,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
 
 **Enforcement invariants:**
 - **Passkey routing (K-1723):** Cloudflare Access JWTs do not reliably indicate passkey vs. OTP login. Passkey-gated `/op` calls route through a dedicated passkey Access app (`/op/passkey/*`) unless `amr` is verified reliable with independent MFA.
-- **Cloudflare Access boundary:** Only Wires with **`ops == null && asks == null && level >= view`** for `person`/`token` leaves (plus `public: boolean` → Bypass) compile into Cloudflare Access, daemon grant tables, or link reach. Scoped `ops` and `asks` Wires are enforced solely by the kernel `/op` middleware.
+- **Cloudflare Access boundary:** Only Wires with **`ops == null && asks == null && level >= view`** for `person`/`token` leaves (plus `public: boolean` → Bypass) compile into Cloudflare Access, daemon grant tables, or link reach. Scoped `ops` and `asks` Wires are enforced solely by the kernel `/op` middleware. So is the admin path into `Private`: full `control` on `admin` covers every requirement on `Private` and its cards, but gives no visitor reach. Lockdown (a Pause mode) drops every Bypass, so public cards ask for an Access login too.
 - **Kernel mutation gates (no magical hardcodes):**
   - `card.move` (Room A → Room B): requires `control` on the card **and** `control` on destination Room B.
   - `room.move` (Folder reparent): requires `control` on the Folder and destination Room.
@@ -107,7 +107,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
   1. Tokens, repos, and machines on a `needsPasskey: true` Wire get nothing from it.
   2. No approval chains (answering an Ask never triggers another Ask).
   3. No literal self-approval (`approverLeaf !== callerLeaf`; your phone token can still approve your laptop/agent).
-- **K-105 lockout guard:** Runs on every Member set edit and Wire edit; timed Wires, `ops`-scoped Wires, and `asks` Wires do not count toward keeping `admin` reachable.
+- **Lockout guard (K-105):** Runs on every Member set edit and Wire edit; timed Wires, `ops`-scoped Wires, and `asks` Wires do not count toward keeping `admin` reachable.
 
 ### 2.3 Requests & Approvals (`Asks`)
 - **One-shot call (K-1714 re-send):** Approves `(op, target, argsHash)` once, bound to the hash of the exact text shown to the approver. Secret outputs and upload bodies are never stored in `asks`. The rule re-checks at execution time.
@@ -146,7 +146,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
 Real SQLite tables (not one opaque JSON blob) so foreign keys, depth ≤ 1 constraints, cycle checks, and an `ends_at` index live in SQLite:
 
 ```sql
-meta          -- schema version, global settings, pause state
+meta          -- schema version, global settings, pause_mode (off | pause | lockdown)
 rooms         -- id, parent_room_id (depth <= 1), name, public
 cards         -- id, kind, place_id, room_id, public, body (exposures, plugin data)
 members       -- id, kind (leaf|set), verifier, external_id, body

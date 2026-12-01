@@ -12,6 +12,7 @@ import {
 import { planDesired, type Exposure } from "../reconcile/plan.ts";
 import { placeMachines } from "./connect.ts";
 import { serviceTokenIdOf } from "./graph.ts";
+import { pauseModeOf } from "./op.ts";
 
 export interface CloudflareConfig {
   readonly client: CfApiClient;
@@ -101,6 +102,7 @@ export async function reconcileCloudflare(input: {
     now,
     edgeScript: config.edgeScript,
     serviceTokenId: serviceTokenIds(sql, graph),
+    pauseMode: pauseModeOf(sql),
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 tokens with no Access service token: ${plan.missingTokens.join(", ")}`);

@@ -1,6 +1,6 @@
 // The Worker side of the kernel: it verifies the caller, applies the passkey route (K-1723), and forwards the
 // request to the one Durable Object with the verified identity in a header that it alone sets.
-import { VERIFIERS, type Verifier } from "@kitshn/core";
+import { VERIFIERS, type OpError, type Verifier } from "@kitshn/core";
 import { Schema } from "effect";
 import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
 import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
@@ -63,6 +63,19 @@ export const ASKS_PREFIX = "/api/asks/";
 export const ASKS_ALIAS_PREFIX = "/asks/";
 /** The daemon WebSocket (connect.ts). */
 export const CONNECT_PATH = "/connect";
+/** The operational routes of parity.ts: each root and every path below it. */
+export const PARITY_ROOTS = [
+  "/api/changes",
+  "/api/jobs",
+  "/api/notifications",
+  "/api/push",
+  "/api/sessions",
+  "/api/machines",
+  "/api/library",
+] as const;
+
+export const isParityPath = (path: string) =>
+  PARITY_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
 
 export const isKernelPath = (path: string) =>
   path.startsWith("/op/") ||
@@ -72,7 +85,12 @@ export const isKernelPath = (path: string) =>
   path === STATE_PATH ||
   path === LAYOUT_PATH ||
   path.startsWith(ASKS_PREFIX) ||
-  path.startsWith(ASKS_ALIAS_PREFIX);
+  path.startsWith(ASKS_ALIAS_PREFIX) ||
+  isParityPath(path);
+
+/** The error answer of every kernel route. */
+export const error = (status: number, code: OpError["code"], message: string) =>
+  Response.json({ ok: false, error: { code, message } }, { status });
 
 const refuse = (status: number, code: "refused" | "passkey", message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });

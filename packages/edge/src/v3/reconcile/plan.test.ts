@@ -28,6 +28,16 @@ describe("planDesired", () => {
     ).toEqual([["bypass", [{ everyone: {} }]]]);
   });
 
+  it("closes a public card behind its Wires in lockdown (K-1504)", () => {
+    const { objects } = plan(
+      world([wire("w", { room: "work" }, "alice")], { publicSite: true }),
+      [exposure()],
+      T0,
+      "lockdown",
+    );
+    expect(ofKind(objects, "access_policy").map((policy) => policy.body.decision)).toEqual(["allow"]);
+  });
+
   it("splits people, passkey people and tokens, and leaves out a token with no service token id", () => {
     const graph = world([
       wire("a", { room: "work" }, "alice"),
@@ -70,6 +80,7 @@ describe("planDesired", () => {
       now: T0,
       edgeScript: EDGE_SCRIPT,
       serviceTokenId: () => null,
+      pauseMode: "off",
     });
     expect(unknown.missingTokens).toEqual(["client-ci"]);
     expect(ofKind(unknown.objects, "access_policy").map((policy) => policy.key)).not.toContain("site:tokens");

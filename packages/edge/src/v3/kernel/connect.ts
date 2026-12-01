@@ -189,6 +189,16 @@ export class ConnectBridge {
     private readonly config: ConnectConfig,
   ) {}
 
+  /** Whether a daemon of the place is connected now (past the challenge), and the version that it reported. */
+  status(placeId: CardId): { readonly online: boolean; readonly version: string | null } {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const attachment = attachmentOf(socket);
+      if (attachment !== null && attachment.phase !== "challenged")
+        return { online: true, version: attachment.version };
+    }
+    return { online: false, version: null };
+  }
+
   /** Upgrades a daemon request. `clientId` is the Access service token that the Worker verified. */
   open(request: Request, graph: Graph, clientId: string): Response {
     if (request.headers.get("upgrade") !== "websocket")

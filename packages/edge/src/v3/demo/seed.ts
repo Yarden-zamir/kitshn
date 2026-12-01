@@ -103,11 +103,19 @@ const wires = (now: number) => [
 
 /** The two calls of the agent that wait for the owner. */
 const ASKS = [
-  { id: "ask-groceries-public", op: "card.set_public", input: { cardId: "groceries", public: true } },
+  {
+    id: "ask-groceries-public",
+    op: "card.set_public",
+    input: { cardId: "groceries", public: true },
+    reason: "Share the shopping list with the family for the weekend.",
+    requestedDuration: "1h",
+  },
   {
     id: "ask-recipes-folder",
     op: "room.create",
     input: { name: "Recipes", parentRoomId: "family", public: false },
+    reason: null,
+    requestedDuration: "once",
   },
 ] as const;
 
@@ -116,10 +124,10 @@ const ASKS = [
  * real data. One transaction: a seed that fails its own checks (graph, K-105, Asks) writes nothing.
  */
 export async function seedDemoV3(storage: Storage, now: number): Promise<void> {
-  const calls = ASKS.map(({ id, op, input }) => {
+  const calls = ASKS.map(({ id, op, input, reason, requestedDuration }) => {
     // Decoding brands the ids, as `/op` does, so the hash matches the agent's real re-send (K-1714).
     const call = { op, input: decodeOpInput(op, input) } as KernelCall;
-    return { id, call, text: askText(op, call.input) };
+    return { id, call, text: askText(op, call.input), reason, requestedDuration };
   });
   const hashes = await Promise.all(calls.map(({ text }) => argsHash(text)));
   const sql = storage.sql;
@@ -137,7 +145,7 @@ export async function seedDemoV3(storage: Storage, now: number): Promise<void> {
     const k105 = checkK105(graph, now);
     if (!k105.ok) throw new Error(`The demo seed fails K-105: ${k105.reason}`);
     const caller = "groceries-agent" as MemberId;
-    calls.forEach(({ id, call, text }, index) => {
+    calls.forEach(({ id, call, text, reason, requestedDuration }, index) => {
       const requirements = kernelRequirements(graph, call);
       const verdict = evaluateRule(graph, { caller, passkey: false, requirements }, now);
       if (verdict.verdict !== "ask")
@@ -152,6 +160,9 @@ export async function seedDemoV3(storage: Storage, now: number): Promise<void> {
         requirements,
         pending: verdict.pending.map(({ requirement }) => ({ requirement, needsPasskey: false })),
         usedAt: null,
+        reason,
+        requestedDuration,
+        answer: null,
       };
       const created = store.createAsk(
         sql,

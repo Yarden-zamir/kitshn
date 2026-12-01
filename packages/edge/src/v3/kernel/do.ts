@@ -1,5 +1,5 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
-import { isOpName, leavesOf, type MemberId, type OpError } from "@kitshn/core";
+import { ASK_DURATIONS, isOpName, leavesOf, type MemberId, type OpError } from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
@@ -12,7 +12,8 @@ import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { handleMcp, mcpTools } from "./mcp.ts";
-import { runOp, type AnyOpResult, type Caller, type OpOutcome } from "./op.ts";
+import { NO_ASK_HINT, runOp, type AnyOpResult, type AskHint, type Caller, type OpOutcome } from "./op.ts";
+import { parityRoute } from "./parity.ts";
 import {
   ASKS_ALIAS_PREFIX,
   ASKS_PREFIX,
@@ -22,8 +23,10 @@ import {
   LAYOUT_PATH,
   PASSKEY_PREFIX,
   STATE_PATH,
+  error,
+  isParityPath,
 } from "./router.ts";
-import { LAYOUT_MAX_CHARS, LayoutWrite, canReadState, readState } from "./state.ts";
+import { LAYOUT_MAX_CHARS, LayoutWrite, canReadState, isAdmin, readState } from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -33,6 +36,31 @@ export const TAB_TAG = "kitshn:tab";
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
+/** Why the caller asks, URI-encoded, if the call makes an Ask. The approver sees it as the caller's own words. */
+export const ASK_REASON_HEADER = "x-kitshn-ask-reason";
+/** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
+export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
+export const ASK_REASON_MAX_CHARS = 500;
+
+/** The Ask hint of an `/op` request, or a message that says what is wrong with its headers. */
+function askHint(request: Request): AskHint | string {
+  const rawReason = request.headers.get(ASK_REASON_HEADER);
+  let reason: string | null = null;
+  if (rawReason !== null) {
+    try {
+      reason = decodeURIComponent(rawReason).trim() || null;
+    } catch {
+      return `${ASK_REASON_HEADER} is not URI-encoded text.`;
+    }
+    if (reason !== null && reason.length > ASK_REASON_MAX_CHARS)
+      return `${ASK_REASON_HEADER} holds at most ${ASK_REASON_MAX_CHARS} characters.`;
+  }
+  const rawDuration = request.headers.get(ASK_DURATION_HEADER);
+  const requestedDuration =
+    rawDuration === null ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
+  if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
+  return { reason, requestedDuration };
+}
 
 const STATUS: Record<OpError["code"], number> = {
   invalid: 400,
@@ -46,9 +74,6 @@ const STATUS: Record<OpError["code"], number> = {
 
 const statusOf = (result: AnyOpResult) =>
   result.ok ? 200 : "askId" in result ? 202 : STATUS[result.error.code];
-
-const error = (status: number, code: OpError["code"], message: string) =>
-  Response.json({ ok: false, error: { code, message } }, { status });
 
 async function readJson(request: Request): Promise<Option.Option<unknown>> {
   try {
@@ -159,7 +184,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const memberId = findLeaf(graph, forwarded.value.verifier, forwarded.value.externalId);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
-    const caller: Caller = { memberId, passkey: forwarded.value.passkey, preview: forwarded.value.preview };
+    const hint = url.pathname.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
+    if (typeof hint === "string") return error(400, "invalid", hint);
+    const caller: Caller = {
+      memberId,
+      passkey: forwarded.value.passkey,
+      preview: forwarded.value.preview,
+      ask: hint,
+    };
     // `@kitshn/ui` reads an Ask at `/asks/<askId>`; it is the same route as `/api/asks/<askId>`.
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
@@ -206,11 +238,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return Response.json(readState(sql, graph, memberId, now));
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
+      // The layout is one shared map arrangement, so only an owner of admin writes it.
+      if (!isAdmin(graph, memberId, now))
+        return error(403, "refused", "Only an owner of admin arranges the shared map.");
       return this.putLayout(request);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
-      return Response.json({ asks: asks.map((ask) => askView(ask, now)) });
+      return Response.json({ asks: asks.map((ask) => askView(ask, graph, now)) });
     }
     if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
       const ask = store.getAsk(sql, path.slice(ASKS_PREFIX.length));
@@ -220,8 +255,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (ask.caller !== memberId && !leavesOf(graph, ask.approver as MemberId).has(memberId))
       )
         return error(404, "not-found", "No such Ask.");
-      return Response.json(askView(ask, now));
+      return Response.json(askView(ask, graph, now));
     }
+    if (isParityPath(path))
+      return parityRoute(request, path, {
+        sql,
+        graph,
+        viewer: memberId,
+        now,
+        machineStatus: (placeId) => this.bridge()?.status(placeId) ?? { online: false, version: null },
+        cloudflare: this.cloudflare()?.client ?? null,
+      });
     return error(404, "not-found", "No such kernel route.");
   }
 

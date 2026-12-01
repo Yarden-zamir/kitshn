@@ -68,6 +68,25 @@ export const memberName = (body: store.Json, id: string): string => {
   return typeof name === "string" ? name : id;
 };
 
+/** The name of a Member in the graph, or its id when it is gone. */
+export const nameOf = (graph: Graph, id: string): string => graph.members.get(id as MemberId)?.name ?? id;
+
+/**
+ * The title that a card shows: its body `title` (plugin capability 1), else its body `name` (files, places), else
+ * its id.
+ */
+export function cardTitle(card: Card): string {
+  const body = card.body;
+  const text = (key: "title" | "name") => {
+    const value =
+      typeof body === "object" && body !== null && key in body
+        ? (body as Record<string, unknown>)[key]
+        : null;
+    return typeof value === "string" && value !== "" ? value : null;
+  };
+  return text("title") ?? text("name") ?? card.id;
+}
+
 /** The Access service token id that a `token` leaf keeps in its member body (K-402), or null. */
 export const serviceTokenIdOf = (body: store.Json): string | null => {
   const id =

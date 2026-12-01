@@ -8,6 +8,7 @@ import {
   PRIVATE_ROOM_ID,
   ADMIN_KIND,
   CARD_BODY_MAX_CHARS,
+  PAUSE_MODES,
   PLACE_KIND,
   asTarget,
   cardTarget,
@@ -27,6 +28,7 @@ import {
   validateGraph,
   adminCard,
   type AnswerRequest,
+  type AskDuration,
   type AskId,
   type CardId,
   type ChangeId,
@@ -39,6 +41,7 @@ import {
   type OpName,
   type OpOutput,
   type OpResult,
+  type PauseMode,
   type Refuse,
   type Requirement,
   type RoomId,
@@ -58,6 +61,7 @@ import {
   encodeSpec,
   markUsed,
   pluginAskText,
+  recordAnswer,
   unusedApproval,
   type AskSpec,
 } from "./asks.ts";
@@ -65,7 +69,17 @@ import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./
 import type { Broadcast } from "./events.ts";
 import { loadGraph, serviceTokenIdOf } from "./graph.ts";
 
-export const PAUSE_KEY = "v3_paused";
+/** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
+export const PAUSE_MODE_KEY = "pause_mode";
+
+/** The Pause state. A stored value that is not a `PauseMode` throws, so a bad row never reads as `off`. */
+export function pauseModeOf(sql: SqlStorage): PauseMode {
+  const stored = store.getMeta(sql, PAUSE_MODE_KEY);
+  if (stored === null) return "off";
+  const mode = PAUSE_MODES.find((each) => each === stored);
+  if (mode === undefined) throw new Error(`meta ${PAUSE_MODE_KEY} holds "${stored}", which is no pause mode`);
+  return mode;
+}
 
 /** The leaf that a verifier proved, and whether the request came through `/op/passkey/*` (K-1723). */
 export interface Caller {
@@ -73,7 +87,17 @@ export interface Caller {
   readonly passkey: boolean;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
   readonly preview: boolean;
+  /** What a new Ask of this request tells the approver. */
+  readonly ask: AskHint;
 }
+
+/** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
+export interface AskHint {
+  readonly reason: string | null;
+  readonly requestedDuration: AskDuration;
+}
+
+export const NO_ASK_HINT: AskHint = { reason: null, requestedDuration: "once" };
 
 /** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
@@ -109,7 +133,8 @@ export class OpFailure extends Error {
 
 const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
 
-const isPaused = (sql: SqlStorage) => store.getMeta(sql, PAUSE_KEY) === "1";
+/** Lockdown is a pause too: it also closes public cards. */
+const isPaused = (sql: SqlStorage) => pauseModeOf(sql) !== "off";
 
 /** K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. */
 const allowedWhilePaused = (call: AnyCall) =>
@@ -362,6 +387,9 @@ function createAsk(
       needsPasskey: needsPasskey(graph, caller, requirement, now),
     })),
     usedAt: null,
+    reason: caller.ask.reason,
+    requestedDuration: caller.ask.requestedDuration,
+    answer: null,
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
@@ -441,8 +469,11 @@ function answer(
       throw new OpFailure("refused", "Refused: not-approver.");
     if (caller.memberId === askCaller)
       throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
-    if (store.decideAsk(sql, askId, "denied") === null)
-      throw new OpFailure("invalid", "The Ask is no longer pending.");
+    storage.transactionSync(() => {
+      if (store.decideAsk(sql, askId, "denied") === null)
+        throw new OpFailure("invalid", "The Ask is no longer pending.");
+      recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+    });
     return { result: { ok: true, data: { wireId: null } }, events: [notify("denied")] };
   }
 
@@ -476,6 +507,7 @@ function answer(
   const wireIds = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null)
       throw new OpFailure("invalid", "The Ask is no longer pending.");
+    recordAnswer(sql, askId, { by: caller.memberId, duration: input.duration });
     if (grants.length === 0) return [];
     const writer = new Writer(sql);
     const ids = grants.map(({ shape, entry }) => {
@@ -773,9 +805,12 @@ function execute(
     }
     case "member.set":
       return memberSet(sql, writer, graph, call.input, done);
-    case "pause.set":
-      store.putMeta(sql, PAUSE_KEY, call.input.paused ? "1" : "0");
-      return { paused: call.input.paused };
+    case "pause.set": {
+      const { paused, lockdown = false } = call.input;
+      if (lockdown && !paused) throw invalid("Lockdown is a pause: send paused: true with it.");
+      store.putMeta(sql, PAUSE_MODE_KEY, lockdown ? "lockdown" : paused ? "pause" : "off");
+      return { paused };
+    }
     case "change.undo":
       return undo(sql, graph, caller, call.input.changeId, now);
     case "ask.answer":

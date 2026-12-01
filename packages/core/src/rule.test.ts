@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { compileAccess } from "./compile.ts";
 import { buildGraph, type Level, type Wire } from "./model.ts";
 import {
   evaluateAnswer,
   evaluateRule,
   kernelRequirements,
   type AnswerRequest,
+  type KernelCall,
   type Requirement,
 } from "./rule.ts";
-import { C, M, R, W, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
+import { C, M, R, W, card, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
 
 const need = (
   target: ReturnType<typeof onCard>,
@@ -346,5 +348,54 @@ describe("kernelRequirements", () => {
         }),
       ),
     ).toEqual(["room:sub:control:room.move", "card:admin:control:room.move"]);
+  });
+
+  it("lets an owner move, edit and wire cards in Private through full control on admin", () => {
+    const owned = buildGraph(
+      world(
+        [
+          wire("own", onCard("admin"), "alice", { level: "control" }),
+          wire("work", onRoom("work"), "alice", { level: "control" }),
+          wire("bobWork", onRoom("work"), "bob", { level: "control" }),
+          wire("bobAdmin", onCard("admin"), "bob", { level: "control", ops: ["card.move"] }),
+        ],
+        { cards: [card("secret", "private")] },
+      ),
+    );
+    const run = (caller: string, call: KernelCall) =>
+      evaluateRule(
+        owned,
+        { caller: M(caller), passkey: false, requirements: kernelRequirements(owned, call) },
+        0,
+      ).verdict;
+    const out: KernelCall = { op: "card.move", input: { cardId: C("secret"), toRoomId: R("work") } };
+    expect(run("alice", out)).toBe("run");
+    expect(run("alice", { op: "card.set_data", input: { cardId: C("secret"), data: { title: "x" } } })).toBe(
+      "run",
+    );
+    expect(run("alice", { op: "card.set_public", input: { cardId: C("secret"), public: true } })).toBe("run");
+    // An ops-scoped Wire on admin is not full control, so it does not reach Private.
+    expect(run("bob", out)).toBe("refuse");
+  });
+
+  it("keeps the passkey need of the admin Wire, and a direct Wire on a Private card still counts", () => {
+    const owned = buildGraph(
+      world(
+        [
+          wire("own", onCard("admin"), "alice", { level: "control", needsPasskey: true }),
+          wire("direct", onCard("secret"), "bob", { level: "use" }),
+        ],
+        { cards: [card("secret", "private")] },
+      ),
+    );
+    const edit = [need(onCard("secret"), "control", "card.set_data")];
+    const run = (caller: string, passkey: boolean, requirements = edit) =>
+      evaluateRule(owned, { caller: M(caller), passkey, requirements }, 0);
+    expect(run("alice", false)).toMatchObject({ verdict: "refuse", passkeyHelps: true });
+    expect(run("alice", true).verdict).toBe("run");
+    expect(run("bob", false, [need(onCard("secret"), "use")]).verdict).toBe("run");
+    expect(run("bob", false).verdict).toBe("refuse");
+    // Access reads the audience, so the owner gets no visitor reach into Private.
+    expect(compileAccess(owned, C("secret"), 0).allow.map((entry) => entry.leafId)).toEqual(["bob"]);
   });
 });

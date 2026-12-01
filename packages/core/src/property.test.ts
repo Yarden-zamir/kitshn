@@ -1,11 +1,13 @@
 // Property test: on random graphs, the rule, the Access compiler, the daemon grant tables, the doors and K-105 agree
-// with each other and with a naive oracle that reads the raw Wires without the audience engine.
+// with each other and with a naive oracle that reads the raw Wires without the audience engine. The rule alone adds
+// the admin path into Private.
 import { describe, expect, it } from "vitest";
 import { effectiveAudience } from "./audience.ts";
 import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
 import {
   LEVELS,
+  PRIVATE_ROOM_ID,
   atLeast,
   buildGraph,
   cardTarget,
@@ -55,23 +57,39 @@ function oracle(input: GraphInput) {
         (need.op === null ? w.ops === null : w.ops === null || w.ops.includes(need.op)) &&
         (!w.needsPasskey || (passkey && isPerson(leaf))),
     );
+  /** What the Wires alone give: Access, grant tables and doors follow this. */
+  const audienceVerdict = (leaf: MemberId, need: Requirement, passkey: boolean, now: number) => {
+    const wires = covering(leaf, need, passkey, now);
+    if (wires.some((w) => w.asks === null)) return "run";
+    const askable = wires.some(
+      (w) => w.asks !== null && leaves(w.asks).some((approver) => approver !== leaf),
+    );
+    return askable ? "ask" : "refuse";
+  };
+  const admin = input.cards.find((card) => card.kind === "admin");
+  if (!admin) throw new Error("random graphs always have an admin card");
+  const inPrivate = (target: Target) =>
+    target.targetKind === "room"
+      ? target.targetId === PRIVATE_ROOM_ID
+      : input.cards.find((c) => c.id === target.targetId)?.roomId === PRIVATE_ROOM_ID;
   return {
     isPerson,
     isReach: (leaf: MemberId) => verifierOf(leaf) === "person" || verifierOf(leaf) === "token",
+    audienceVerdict,
+    /** The rule: the audience, and full `control` on admin for Private and its cards. */
     verdict(leaf: MemberId, need: Requirement, passkey: boolean, now: number) {
-      const wires = covering(leaf, need, passkey, now);
-      if (wires.some((w) => w.asks === null)) return "run";
-      const askable = wires.some(
-        (w) => w.asks !== null && leaves(w.asks).some((approver) => approver !== leaf),
-      );
-      return askable ? "ask" : "refuse";
+      const plain = audienceVerdict(leaf, need, passkey, now);
+      const full: Requirement = { ...cardTarget(admin.id), level: "control", op: null };
+      const ownsAdmin = covering(leaf, full, passkey, now).some((w) => w.asks === null);
+      return plain !== "run" && inPrivate(need) && ownsAdmin ? "run" : plain;
     },
+    inPrivate,
   };
 }
 
 describe("property: every consumer of the audience agrees", () => {
   it(`holds on ${SEEDS} random graphs`, () => {
-    const seen = { run: 0, ask: 0, refuse: 0, k105ok: 0, k105fail: 0, bypass: 0, access: 0 };
+    const seen = { run: 0, ask: 0, refuse: 0, k105ok: 0, k105fail: 0, bypass: 0, access: 0, privateRun: 0 };
     // Plain comparisons in the loops: thousands of `expect` calls make the test slow.
     const failures: string[] = [];
     const same = (got: unknown, want: unknown, where: string) => {
@@ -108,15 +126,18 @@ describe("property: every consumer of the audience agrees", () => {
                     `${at} ${JSON.stringify({ need, leaf, passkey, now })}`,
                   );
                   seen[got]++;
+                  if (
+                    truth.inPrivate(target) &&
+                    got === "run" &&
+                    truth.audienceVerdict(leaf, need, passkey, now) !== "run"
+                  )
+                    seen.privateRun++;
                 }
 
         for (const card of input.cards) {
+          // The admin path into Private is the rule's alone, so the projections follow the Wires (check 1 ties both).
           const runs = (leaf: MemberId, level: Level, passkey: boolean) =>
-            evaluateRule(
-              graph,
-              { caller: leaf, passkey, requirements: [{ ...cardTarget(card.id), level, op: null }] },
-              now,
-            ).verdict === "run";
+            truth.audienceVerdict(leaf, { ...cardTarget(card.id), level, op: null }, passkey, now) === "run";
           const access = compileAccess(graph, card.id, now);
           const daemon = daemonGrants(graph, card.id, now);
           const doors = doorProjection(graph, card.id, now);
