@@ -2,6 +2,9 @@
 // request to the one Durable Object with the verified identity in a header that it alone sets.
 import { VERIFIERS, type Verifier } from "@kitshn/core";
 import { Schema } from "effect";
+import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
+import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
+import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
 
 export const CALLER_HEADER = "x-kitshn-v3-caller";
 export const PASSKEY_PREFIX = "/op/passkey/";
@@ -14,18 +17,55 @@ export interface Identity {
   readonly passkeyApp: boolean;
 }
 
-/** An identity verifier: the edge plugins `cf-access` and `github` (WP2.3) implement it. */
-export type Verify = (request: Request) => Promise<Identity | null>;
+/** An identity verifier with the preview flag of the call: `createV3Verifier` chains the edge plugins. */
+export type Verify = (request: Request) => Promise<VerifiedIdentity | null>;
+
+export interface V3VerifierConfig {
+  readonly access: CfAccessConfig;
+  /** null: no GitHub owner is trusted yet, so no repo leaf can sign in. */
+  readonly github: GithubVerifyConfig | null;
+}
+
+/**
+ * The default verifier chain: `cf-access` (person and token), then `github` (repo, with the preview actor gate).
+ * Known limit: the Worker has no `isAllowedRun` of its own, because allowed runs live in the Durable Object. Pass one
+ * in `github` until the Worker reads them. Revisit when `github.rerun_on_allow` runs end to end.
+ */
+export function createV3Verifier(config: V3VerifierConfig): Verify {
+  const access = cfAccessPlugin(config.access).verifier;
+  if (access === undefined) throw new Error("The cf-access plugin has no verifier");
+  const chain: IdentityVerifier[] = [
+    access,
+    ...(config.github === null ? [] : [githubVerifier(config.github)]),
+  ];
+  return async (request) => {
+    for (const verifier of chain) {
+      const identity = await verifier.verify(request);
+      if (identity !== null) return identity;
+    }
+    return null;
+  };
+}
 
 /** The identity that the Durable Object trusts: the Worker is the only way in. */
 export const ForwardedCaller = Schema.Struct({
   verifier: Schema.Literals(VERIFIERS),
   externalId: Schema.String,
   passkey: Schema.Boolean,
+  /** A pull request run (section 2.4): plugin ops get it in their caller and apply their preview rules. */
+  preview: Schema.Boolean,
 });
 
+export const STATE_PATH = "/api/state";
+export const LAYOUT_PATH = "/api/layout";
+
 export const isKernelPath = (path: string) =>
-  path.startsWith("/op/") || path === "/mcp" || path === "/ws" || path.startsWith("/api/asks/");
+  path.startsWith("/op/") ||
+  path === "/mcp" ||
+  path === "/ws" ||
+  path === STATE_PATH ||
+  path === LAYOUT_PATH ||
+  path.startsWith("/api/asks/");
 
 const refuse = (status: number, code: "refused" | "passkey", message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });
@@ -48,6 +88,7 @@ export async function routeKernel(
     verifier: identity.verifier,
     externalId: identity.externalId,
     passkey: passkeyRoute,
+    preview: identity.preview,
   };
   const headers = new Headers(request.headers);
   headers.set(CALLER_HEADER, JSON.stringify(caller));

@@ -5,6 +5,7 @@ import {
   PENDING_ASKS_PER_CALLER,
   getCard,
   getRoom,
+  getValue,
   getWire,
   putCard,
   putMember,
@@ -12,10 +13,13 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { opNames } from "@kitshn/core";
+import { buildGraph, checkK105, opNames, validateGraph } from "@kitshn/core";
+import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
+import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import type { V3State } from "../src/v3/kernel/state.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
-/** WP2.1: the v3 kernel through the Worker, in a real SQLite Durable Object. */
+/** WP2.1 and WP2.4: the v3 kernel through the Worker, in a real SQLite Durable Object, with plugins on fakes. */
 
 const testEnv = env as unknown as TestEnv;
 const HOUR = 60 * 60 * 1000;
@@ -24,9 +28,12 @@ const people = {
   ana: { verifier: "person", externalId: "ana@example.com" },
   bob: { verifier: "person", externalId: "bob@example.com" },
   agent: { verifier: "token", externalId: "agent.access" },
+  ci: { verifier: "repo", externalId: "example/app" },
   stranger: { verifier: "person", externalId: "eve@example.com" },
 } as const;
-type Who = keyof typeof people;
+type Identity = { verifier: string; externalId: string; preview?: boolean };
+type Who = keyof typeof people | Identity;
+const identityOf = (who: Who): Identity => (typeof who === "string" ? people[who] : who);
 
 const wire = (id: string, fields: Partial<Wire>): Wire => ({
   id,
@@ -42,8 +49,9 @@ const wire = (id: string, fields: Partial<Wire>): Wire => ({
 });
 
 /**
- * A fresh map: ana owns `admin` and controls `team`; the agent controls `team` after ana answers; bob controls
- * `lab` with a passkey. `app` sits in `team`, `site` in `lab`.
+ * A fresh map: ana owns `admin` and controls `team`; the agent controls `team` after ana answers; the ci repo controls
+ * `team`; bob controls `lab` with a passkey. `team` holds the file `app` (exposed at app.example.com), the secret store
+ * `vault` and the Worker `worker`; `lab` holds the file `site`.
  */
 async function seed() {
   const name = crypto.randomUUID();
@@ -52,13 +60,39 @@ async function seed() {
     for (const id of ["owner", "team", "lab"])
       putRoom(sql, { id, parentRoomId: null, name: id, public: false });
     putCard(sql, { id: "admin", kind: "admin", placeId: null, roomId: "owner", public: false, body: {} });
-    putCard(sql, { id: "app", kind: "file", placeId: null, roomId: "team", public: false, body: {} });
-    putCard(sql, { id: "site", kind: "file", placeId: null, roomId: "lab", public: false, body: {} });
+    const file = (id: string, roomId: string, hostname: string | null) =>
+      putCard(sql, {
+        id,
+        kind: "file",
+        placeId: null,
+        roomId,
+        public: false,
+        body: { hostname, name: `${id}.txt` },
+      });
+    file("app", "team", "app.example.com");
+    file("site", "lab", null);
+    putCard(sql, {
+      id: "vault",
+      kind: "secret-store",
+      placeId: null,
+      roomId: "team",
+      public: false,
+      body: {},
+    });
+    putCard(sql, {
+      id: "worker",
+      kind: "cf-app",
+      placeId: null,
+      roomId: "team",
+      public: false,
+      body: { script: "worker", hostnames: [] },
+    });
     for (const [id, { verifier, externalId }] of Object.entries(people))
       putMember(sql, { id, kind: "leaf", verifier, externalId, body: { name: id } });
     putWire(sql, wire("w-owner", { targetKind: "card", targetId: "admin" }));
     putWire(sql, wire("w-team", {}));
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
+    putWire(sql, wire("w-ci", { who: "ci" }));
     putWire(sql, wire("w-lab", { targetId: "lab", who: "bob", needsPasskey: true }));
   });
   return name;
@@ -72,7 +106,7 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
       ...init,
       headers: {
         [TEST_OBJECT_HEADER]: object,
-        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...people[who], passkeyApp }),
+        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...identityOf(who), passkeyApp }),
         ...init.headers,
       },
     }),
@@ -128,6 +162,14 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 const alarmAt = (object: string) => runInDurableObject(stub(object), (_, state) => state.storage.getAlarm());
+
+/** The Cloudflare calls that the object made since the last `take`, as labels such as `put access_app`. */
+const cfTake = (object: string) => runInDurableObject(stub(object), (instance) => instance.cf.take());
+const cfCalls = (object: string) =>
+  runInDurableObject(stub(object), (instance) => instance.cf.calls.map((call) => call.op));
+
+/** Waits until the alarm ran every reconciler run that the writes asked for. */
+const settled = (object: string) => until(async () => (await alarmAt(object)) === null);
 
 describe("/op: Run, Ask, Refuse", () => {
   it("runs an op that a Wire covers and records the change", async () => {
@@ -329,12 +371,33 @@ describe("/mcp", () => {
       })
     ).json()) as { result?: Record<string, unknown>; error?: { code: number } };
 
-  it("lists every kernel op as a tool with an object input schema", async () => {
+  it("lists every kernel op and plugin call op as a tool with an object input schema", async () => {
     const object = await seed();
     const { result } = await rpc(object, "agent", { id: 1, method: "tools/list" });
     const tools = result?.tools as { name: string; inputSchema: { type: string } }[];
-    expect(tools.map((tool) => tool.name).sort()).toEqual([...opNames].sort());
+    const names = tools.map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining([...opNames, "stores.read", "stores.set", "cf-app.deploy"]));
+    // A raw body needs HTTP, so the upload is not a tool.
+    expect(names).not.toContain("files.publish");
     for (const tool of tools) expect(tool.inputSchema.type).toBe("object");
+  });
+
+  it("calls a plugin op through the same rule as /op", async () => {
+    const object = await seed();
+    const call = (who: Who, name: string, args: object) =>
+      rpc(object, who, { id: 3, method: "tools/call", params: { name, arguments: args } });
+    await op(object, "ana", "stores.set", { cardId: "vault", key: "TOKEN", value: "abc", preview: false });
+    const read = await call("ana", "stores.read", { cardId: "vault", key: "TOKEN" });
+    expect(read.result).toMatchObject({
+      isError: false,
+      structuredContent: { ok: true, data: { value: "abc" } },
+    });
+    const refused = await call("bob", "stores.read", { cardId: "vault", key: "TOKEN" });
+    expect(refused.result).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "refused" } },
+    });
+    expect((await call("ana", "files.publish", {})).error?.code).toBe(-32602);
   });
 
   it("calls ops through the same rule as /op", async () => {
@@ -363,29 +426,36 @@ describe("alarm", () => {
     String((await op(object, "ana", "wire.set", timedWire(endsAt))).body.data?.wireId);
 
   // Miniflare runs a due alarm by itself, so these tests wait for its effects instead of calling it.
-  it("keeps the earliest due time and expires timed Wires through the K-409 hook", async () => {
+  it("keeps the earliest due time and ends Access sessions before a timed Wire goes (K-409)", async () => {
     const object = await seed();
     const soon = Date.now() + HOUR;
     const soonId = await setTimed(object, soon);
     await setTimed(object, soon + HOUR);
-    expect(await alarmAt(object)).toBe(soon);
+    // Each write runs the reconciler in the alarm first; then the alarm waits for the earliest end.
+    await until(async () => (await alarmAt(object)) === soon);
+    await cfTake(object);
     const pastId = await setTimed(object, Date.now() - 1000);
     await until(async () => (await inDb(object, (sql) => getWire(sql, pastId))) === null);
-    expect(await runInDurableObject(stub(object), (instance) => instance.revoked)).toEqual([pastId]);
+    // `team` holds the exposed card `app`, so its Access application ends its sessions.
+    expect(await cfTake(object)).toContain("revoke");
     expect(await inDb(object, (sql) => getWire(sql, soonId))).not.toBeNull();
     await until(async () => (await alarmAt(object)) === soon);
   });
 
-  it("keeps expired Wires and retries when the K-409 hook fails, without throwing", async () => {
+  it("keeps expired Wires and retries when revoking fails, without throwing", async () => {
     const object = await seed();
+    // A first run makes the Access app of `app`; an app that a run only now makes has no session to end.
+    const later = Date.now() + HOUR;
+    await setTimed(object, later);
+    await until(async () => (await alarmAt(object)) === later);
     await runInDurableObject(stub(object), (instance) => {
-      instance.failRevoke = true;
+      instance.cf.fail((call) => call.op === "revoke", 500);
     });
     const before = Date.now();
     const pastId = await setTimed(object, before - 1000);
+    await until(async () => (await cfCalls(object)).includes("revoke"));
     await until(async () => ((await alarmAt(object)) ?? 0) > before + 30_000);
     expect(await inDb(object, (sql) => getWire(sql, pastId))).not.toBeNull();
-    expect(await runInDurableObject(stub(object), (instance) => instance.revoked)).toEqual([]);
   });
 });
 
@@ -420,5 +490,169 @@ describe("live WebSocket", () => {
     ]);
     ana.socket.close();
     bob.socket.close();
+  });
+});
+
+describe("plugin ops", () => {
+  const set = (object: string, who: Who, value: string) =>
+    op(object, who, "stores.set", { cardId: "vault", key: "API_KEY", value, preview: false });
+
+  it("seals stores.set with AES-256-GCM and opens it on stores.read, through the one rule", async () => {
+    const current = await seed();
+    expect((await set(current, "ana", "s3cret")).body).toEqual({ ok: true, data: {} });
+    const row = await inDb(current, (sql) => getValue(sql, "vault", "API_KEY"));
+    expect(row?.encrypted).toBe(true);
+    expect(row?.value.startsWith("v1.")).toBe(true);
+    expect(row?.value).not.toContain("s3cret");
+    const read = await op(current, "ana", "stores.read", { cardId: "vault", key: "API_KEY" });
+    expect(read.body).toEqual({ ok: true, data: { value: "s3cret" } });
+    expect((await set(current, "bob", "other")).body.error?.code).toBe("refused");
+    // The map snapshot never carries a store value.
+    const state = await (await request(current, "ana", "/api/state")).text();
+    expect(state).not.toContain("s3cret");
+    expect(state).not.toContain(row?.value ?? "-");
+  });
+
+  it("passes the preview flag to the plugin and stops plugin ops during a pause", async () => {
+    const current = await seed();
+    expect((await set(current, "ci", "from-main")).body.ok).toBe(true);
+    const preview = await set(current, { ...people.ci, preview: true }, "from-a-pull-request");
+    expect([preview.status, preview.body.error?.code]).toEqual([403, "refused"]);
+    await op(current, "ana", "pause.set", { paused: true });
+    const paused = await op(current, "ana", "stores.read", { cardId: "vault", key: "API_KEY" });
+    expect([paused.status, paused.body.error?.code]).toEqual([423, "paused"]);
+  });
+
+  it("asks for a plugin op without showing its input, and runs the approved re-send once (K-1714)", async () => {
+    const current = await seed();
+    const asked = await set(current, "agent", "hunter2");
+    expect(asked.status).toBe(202);
+    const view = (await (await request(current, "ana", `/api/asks/${asked.body.askId}`)).json()) as {
+      op: string;
+      text: string;
+    };
+    expect(view.op).toBe("stores.set");
+    expect(view.text).toBe("stores.set control on card:vault");
+    const once = {
+      askId: asked.body.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect((await op(current, "ana", "ask.answer", once)).body.ok).toBe(true);
+    expect((await set(current, "agent", "hunter2")).body.ok).toBe(true);
+    expect((await set(current, "agent", "hunter2")).status).toBe(202);
+    const asks = await inDb(current, (sql) => sql.exec<{ spec: string }>("SELECT spec FROM asks").toArray());
+    expect(JSON.stringify(asks)).not.toContain("hunter2");
+  });
+
+  it("streams a raw body into files.publish and records a job for cf-app.deploy", async () => {
+    const current = await seed();
+    const upload = (headers: Record<string, string>) =>
+      request(current, "ana", "/op/files.publish", { method: "POST", body: "hello", headers });
+    const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
+    expect((await upload({})).status).toBe(400);
+    const published = await upload({ [INPUT_HEADER]: input });
+    expect(await published.json()).toEqual({ ok: true, data: { key: "files/app/app.txt" } });
+    expect(
+      await runInDurableObject(stub(current), (instance) => instance.bucket.objects.get("files/app/app.txt")),
+    ).toEqual({ text: "hello", contentType: "text/plain" });
+
+    const deployed = await op(current, "ana", "cf-app.deploy", {
+      cardId: "worker",
+      module: "export default {}",
+      compatibilityDate: "2026-10-20",
+    });
+    expect(deployed.body).toEqual({ ok: true, data: { script: "worker" } });
+    const jobs = await inDb(current, (sql) =>
+      sql.exec("SELECT kind, card_id, caller, state FROM jobs").toArray(),
+    );
+    expect(jobs).toEqual([{ kind: "deploy", card_id: "worker", caller: "ana", state: "succeeded" }]);
+  });
+});
+
+describe("Cloudflare reconciler", () => {
+  it("runs after a Wire edit and not after a layout edit", async () => {
+    const object = await seed();
+    const changed = await op(object, "ana", "wire.set", {
+      ...timedWire(Date.now() + HOUR),
+      endsAt: null,
+    });
+    expect(changed.body.ok).toBe(true);
+    await until(async () => (await cfCalls(object)).length > 0);
+    await settled(object);
+    expect(await cfTake(object)).toEqual(
+      expect.arrayContaining(["put access_policy", "put access_app", "put dns", "put worker_route"]),
+    );
+
+    const layout = await request(object, "ana", "/api/layout", {
+      method: "PUT",
+      body: JSON.stringify({ scope: "map", body: { team: { x: 1, y: 2 } } }),
+    });
+    expect(layout.status).toBe(200);
+    expect(await alarmAt(object)).toBeNull();
+    expect(await cfTake(object)).toEqual([]);
+    const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
+    expect(state.uiLayout).toEqual({ map: { team: { x: 1, y: 2 } } });
+    expect(
+      (await request(object, "ana", "/api/layout", { method: "PUT", body: JSON.stringify({ scope: "" }) }))
+        .status,
+    ).toBe(400);
+  });
+});
+
+describe("demo seed and /api/state", () => {
+  const owner = { verifier: "person", externalId: DEMO_OWNER_EMAIL };
+
+  async function demo() {
+    const name = crypto.randomUUID();
+    await runInDurableObject(stub(name), (_, state) => seedDemoV3(state.storage, Date.now()));
+    return name;
+  }
+
+  it("seeds a valid map that passes K-105, with a timed Wire, an asks Wire and two pending Asks", async () => {
+    const object = await demo();
+    const response = await request(object, owner, "/api/state");
+    expect(response.status).toBe(200);
+    const state = (await response.json()) as V3State;
+    expect(Object.keys(state).sort()).toEqual(
+      ["cards", "memberEdges", "members", "paused", "pendingAsksCount", "rooms", "uiLayout", "wires"].sort(),
+    );
+    const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
+    expect(validateGraph(input)).toEqual([]);
+    expect(checkK105(buildGraph(input), Date.now()).ok).toBe(true);
+    expect(state.rooms.map((room) => room.name).sort()).toEqual([
+      "Databases",
+      "Dev",
+      "Family",
+      "Private",
+      "Prod",
+    ]);
+    expect(state.wires.some((each) => each.endsAt !== null)).toBe(true);
+    expect(state.wires.some((each) => each.asks === "owner")).toBe(true);
+    expect(state.memberEdges).toHaveLength(2);
+    expect(state.pendingAsksCount).toBe(2);
+    expect(state.paused).toBe(false);
+  });
+
+  it("serves the map to people only, and refuses a second seed", async () => {
+    const object = await demo();
+    const agent = { verifier: "token", externalId: "groceries-agent.access" };
+    expect((await request(object, agent, "/api/state")).status).toBe(403);
+    await expect(
+      runInDurableObject(stub(object), (_, state) => seedDemoV3(state.storage, Date.now())),
+    ).rejects.toThrow("empty store");
+  });
+
+  it("seeds Asks whose approved re-send runs (K-1714)", async () => {
+    const object = await demo();
+    const agent = { verifier: "token", externalId: "groceries-agent.access" };
+    const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, owner, "ask.answer", { askId: "ask-groceries-public", ...once })).body.ok).toBe(
+      true,
+    );
+    const resent = await op(object, agent, "card.set_public", { cardId: "groceries", public: true });
+    expect(resent.body.ok).toBe(true);
   });
 });
