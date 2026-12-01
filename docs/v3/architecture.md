@@ -107,7 +107,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
   1. Tokens, repos, and machines on a `needsPasskey: true` Wire get nothing from it.
   2. No approval chains (answering an Ask never triggers another Ask).
   3. No literal self-approval (`approverLeaf !== callerLeaf`; your phone token can still approve your laptop/agent).
-- **K-105 lockout guard:** Runs on every Member set edit and Wire edit; timed Wires, `ops`-scoped Wires, and `asks` Wires do not count toward keeping `admin` reachable.
+- **Lockout guard (K-105):** Runs on every Member set edit and Wire edit; timed Wires, `ops`-scoped Wires, and `asks` Wires do not count toward keeping `admin` reachable.
 
 ### 2.3 Requests & Approvals (`Asks`)
 - **One-shot call (K-1714 re-send):** Approves `(op, target, argsHash)` once, bound to the hash of the exact text shown to the approver. Secret outputs and upload bodies are never stored in `asks`. The rule re-checks at execution time.
