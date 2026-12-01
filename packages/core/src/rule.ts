@@ -169,15 +169,25 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     if (!card) throw new Error("The graph has no admin card");
     return control(cardTarget(card.id));
   };
+  const isPrivate = (roomId: string) => roomId === "private";
   switch (call.op) {
     case "card.move":
-      return [control(cardTarget(call.input.cardId)), control(roomTarget(call.input.toRoomId))];
+      return isPrivate(call.input.toRoomId)
+        ? [control(cardTarget(call.input.cardId))]
+        : [control(cardTarget(call.input.cardId)), control(roomTarget(call.input.toRoomId))];
     case "card.set_public":
       return [control(cardTarget(call.input.cardId))];
     case "room.create":
-      return [call.input.parentRoomId === null ? admin() : control(roomTarget(call.input.parentRoomId))];
+      return [
+        call.input.parentRoomId === null || isPrivate(call.input.parentRoomId)
+          ? admin()
+          : control(roomTarget(call.input.parentRoomId)),
+      ];
     case "room.move":
-      return [control(roomTarget(call.input.roomId)), control(roomTarget(call.input.toParentRoomId))];
+      return [
+        control(roomTarget(call.input.roomId)),
+        isPrivate(call.input.toParentRoomId) ? admin() : control(roomTarget(call.input.toParentRoomId)),
+      ];
     case "room.turn_into_room":
       return [control(roomTarget(call.input.roomId)), admin()];
     case "wire.set": {

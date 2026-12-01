@@ -297,4 +297,28 @@ describe("kernelRequirements", () => {
       evaluateRule(scoped, { caller: M("ci"), passkey: false, requirements: setPublic }, 0).verdict,
     ).toBe("refuse");
   });
+
+  it("moving a card into Private only needs control on the card, and folders in Private need admin", () => {
+    expect(
+      targets(
+        kernelRequirements(graph, { op: "card.move", input: { cardId: C("doc"), toRoomId: R("private") } }),
+      ),
+    ).toEqual(["card:doc:control:card.move"]);
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "room.create",
+          input: { name: "Vault", parentRoomId: R("private"), public: false },
+        }),
+      ),
+    ).toEqual(["card:admin:control:room.create"]);
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "room.move",
+          input: { roomId: R("sub"), toParentRoomId: R("private") },
+        }),
+      ),
+    ).toEqual(["room:sub:control:room.move", "card:admin:control:room.move"]);
+  });
 });
