@@ -43,7 +43,7 @@ export default defineConfig({
         test: {
           name: "workers",
           include: ["test/**/*.test.ts"],
-          exclude: ["test/deploy-worker.test.ts", "test/v3-db.test.ts", "test/v3-migrate.test.ts"],
+          exclude: ["test/deploy-worker.test.ts", "test/v3-*.test.ts"],
         },
       },
       {
@@ -73,6 +73,20 @@ export default defineConfig({
           }),
         ],
         test: { name: "v3-migrate", include: ["test/v3-migrate.test.ts"] },
+      },
+      {
+        // WP2.1: the v3 kernel (router, Durable Object, alarm, WebSocket) with a stand-in identity verifier.
+        plugins: [
+          cloudflareTest({
+            main: "./test/v3-kernel-worker.ts",
+            miniflare: {
+              // Known limit: a copy of the date in wrangler.jsonc. Revisit when the v3 Worker gets its own config.
+              compatibilityDate: "2026-10-20",
+              durableObjects: { KITSHN_V3: { className: "TestKitshnV3", useSQLite: true } },
+            },
+          }),
+        ],
+        test: { name: "v3-kernel", include: ["test/v3-kernel.test.ts"] },
       },
       {
         // K-806: Worker deploys through the deploy steps, against a fake of the Cloudflare API, so this project
