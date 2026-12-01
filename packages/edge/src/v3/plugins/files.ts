@@ -17,10 +17,7 @@ export interface Bucket {
     options: { readonly httpMetadata: { readonly contentType: string } },
   ): Promise<unknown>;
   delete(keys: string | string[]): Promise<void>;
-  list(options: {
-    readonly prefix: string;
-    readonly cursor?: string;
-  }): Promise<{
+  list(options: { readonly prefix: string; readonly cursor?: string }): Promise<{
     readonly objects: readonly { readonly key: string }[];
     readonly truncated: boolean;
     readonly cursor?: string;
@@ -72,15 +69,17 @@ export function filesPlugin(config: FilesConfig): Plugin {
     return `${cardPrefix(cardId)}${checkPath(path)}`;
   }
 
+  /** Lists every key first, so a delete never moves the list under its own cursor. */
   async function deleteAll(prefix: string) {
+    const keys: string[] = [];
     let cursor: string | undefined;
     do {
       const page = await bucket.list({ prefix, ...(cursor === undefined ? {} : { cursor }) });
-      const keys = page.objects.map((object) => object.key);
-      for (let start = 0; start < keys.length; start += DELETE_BATCH)
-        await bucket.delete(keys.slice(start, start + DELETE_BATCH));
+      keys.push(...page.objects.map((object) => object.key));
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
+    for (let start = 0; start < keys.length; start += DELETE_BATCH)
+      await bucket.delete(keys.slice(start, start + DELETE_BATCH));
   }
 
   const card = (kind: string, title: string, icon: string) => ({
