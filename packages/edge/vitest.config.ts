@@ -40,7 +40,25 @@ export default defineConfig({
             },
           }),
         ],
-        test: { name: "workers", include: ["test/**/*.test.ts"], exclude: ["test/deploy-worker.test.ts"] },
+        test: {
+          name: "workers",
+          include: ["test/**/*.test.ts"],
+          exclude: ["test/deploy-worker.test.ts", "test/v3-db.test.ts"],
+        },
+      },
+      {
+        // WP1.3: the v3 schema in its own SQLite Durable Object, without the v2 tables of the Kitshn class.
+        plugins: [
+          cloudflareTest({
+            main: "./test/v3-db-worker.ts",
+            miniflare: {
+              // Known limit: a copy of the date in wrangler.jsonc. Revisit when the v3 Worker gets its own config.
+              compatibilityDate: "2026-10-20",
+              durableObjects: { V3_DB: { className: "V3Db", useSQLite: true } },
+            },
+          }),
+        ],
+        test: { name: "v3-db", include: ["test/v3-db.test.ts"] },
       },
       {
         // K-806: Worker deploys through the deploy steps, against a fake of the Cloudflare API, so this project
