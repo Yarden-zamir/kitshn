@@ -79,10 +79,34 @@ function sameStack(head: string) {
 function sources(skipPr: string | undefined, skipStack = false): Array<Source> {
   const main = { name: "origin/main", definitions: definitions(docsAt("origin/main")) };
   const prs = JSON.parse(
-    run("gh", ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefOid"]),
-  ) as Array<{ readonly number: number; readonly headRefOid: string }>;
+    run("gh", [
+      "pr",
+      "list",
+      "--state",
+      "open",
+      "--limit",
+      "200",
+      "--json",
+      "number,headRefOid,headRefName,baseRefName",
+    ]),
+  ) as Array<{
+    readonly number: number;
+    readonly headRefOid: string;
+    readonly headRefName: string;
+    readonly baseRefName: string;
+  }>;
+  // Only PRs that merge toward main share its numbers: a base of main, or of a stack that ends on main. A PR into a
+  // separate line such as `v3` keeps its own numbers.
+  const baseOf = new Map(prs.map((pr) => [pr.headRefName, pr.baseRefName]));
+  const towardMain = (base: string, seen = new Set<string>()): boolean => {
+    if (base === "main") return true;
+    const next = baseOf.get(base);
+    if (next === undefined || seen.has(base)) return false;
+    return towardMain(next, seen.add(base));
+  };
   const open = prs
     .filter((pr) => String(pr.number) !== skipPr)
+    .filter((pr) => towardMain(pr.baseRefName))
     .flatMap((pr) => {
       // GitHub serves a PR head by its SHA, also from a fork. A head that does not fetch defines nothing.
       const fetched = spawnSync("git", ["fetch", "--quiet", "origin", pr.headRefOid]).status === 0;
