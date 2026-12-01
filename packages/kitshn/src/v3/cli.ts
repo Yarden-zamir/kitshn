@@ -241,7 +241,8 @@ async function deploy(client: OpClient, io: CliIo, dir: string, only: string | n
   if ("error" in ordered) return fail(ordered.error);
   const preview = io.env["GITHUB_EVENT_NAME"] === "pull_request";
   const results = new Map<string, AppResult>();
-  let asked = false;
+  /** An app waits for an Ask: it is not a failure, so the run exits 3 unless another app failed. */
+  let failed = false;
   for (const key of ordered.order) {
     if (only !== null && key !== only) continue;
     const app = apps[key]!;
@@ -260,13 +261,13 @@ async function deploy(client: OpClient, io: CliIo, dir: string, only: string | n
       results.set(key, "done");
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
-      asked ||= error instanceof AskedError;
+      failed ||= !(error instanceof AskedError);
       io.err(`kitshn: ${label}${error.message}`);
       results.set(key, "failed");
     }
   }
-  const failed = [...results.values()].some((result) => result !== "done");
-  return !failed ? EXIT.ok : asked ? EXIT.asked : EXIT.failed;
+  if (failed) return EXIT.failed;
+  return [...results.values()].every((result) => result === "done") ? EXIT.ok : EXIT.asked;
 }
 
 // ── logs ─────────────────────────────────────────────────────────────────────
