@@ -248,6 +248,7 @@ describe("logs for agent keys (K-1810)", () => {
       },
       { _tag: "circle", id: "keys-view", after: circle("keys-view", "agent-v.access", 2200, "view") },
       { _tag: "place", id: "app-keys", after: { x: 2100, y: 2000 } },
+      { _tag: "membership", id: "app-keys", after: ["keys-control", "keys-view"] },
     ];
     const applied = await send("/api/apply", {
       method: "POST",

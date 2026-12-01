@@ -88,6 +88,10 @@ export const Edit_ = Schema.Union([
   Schema.TaggedStruct("circle", { id: Schema.String, after: Schema.NullOr(Circle) }),
   Schema.TaggedStruct("actor", { id: Schema.String, after: Schema.NullOr(Actor) }),
   Schema.TaggedStruct("place", { id: Schema.String, after: Schema.NullOr(Point) }),
+  Schema.TaggedStruct("membership", {
+    id: Schema.String,
+    after: Schema.NullOr(Schema.Array(Id).check(Schema.isMaxLength(200))),
+  }),
   Schema.TaggedStruct("cardEnd", { id: Schema.String, after: Schema.NullOr(Time) }),
   Schema.TaggedStruct("shareSetting", {
     resourceId: Schema.String,

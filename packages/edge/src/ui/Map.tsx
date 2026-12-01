@@ -1,6 +1,13 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { type Change, type Edit, type ShareDiff, applyChanges, shareDiff } from "../core/changes.ts";
+import {
+  type Change,
+  type Edit,
+  type ShareDiff,
+  applyChanges,
+  resolveEdits,
+  shareDiff,
+} from "../core/changes.ts";
 import {
   type Circle,
   type Point,
@@ -8,7 +15,6 @@ import {
   type State,
   circleAloneKey,
   circlesHolding,
-  insideCircle,
   memberLabel,
   type CardKind,
 } from "../core/model.ts";
@@ -20,7 +26,7 @@ import { RightStickers } from "./ActorRights.tsx";
 import { type KindInfo, LEVEL_COLORS, LEVEL_TILTS, MEMBER_ICONS, kindInfo } from "./kinds.ts";
 import { KeySticker, MachineLive, PresenceSticker, QueuedSticker } from "./Machines.tsx";
 import { type MenuTarget, untilText } from "./actions.ts";
-import { type DropTarget, dropHover, landingPoints, shareLines } from "./drop.ts";
+import { type DropTarget, dropHover, dropPlan, shareLines } from "./drop.ts";
 import { memberKind } from "./members.ts";
 import type { DrawnWire } from "../core/organize.ts";
 import { USER_STACK, headAngle, stacksOf } from "../core/place.ts";
@@ -293,6 +299,12 @@ export function MapView(props: Props) {
   const [cardHeights, setCardHeights] = useState<ReadonlyMap<string, number>>(new Map());
   const openKey = openIds.join(",");
 
+  /** Visual hit-test for the legacy circle shapes on the Commit 1 map (replaced by Rooms in Commit 2). */
+  const visualCirclesAt = (at: Point): ReadonlyArray<string> =>
+    [...state.circles.values()]
+      .filter((circle) => Math.hypot(at.x - circle.x, at.y - circle.y) <= circle.r)
+      .map((circle) => circle.id);
+
   /**
    * What a drop at this point lands on, from what is on screen: a drawn card to stack onto (K-522), the tray (K-509)
    * or the map. `grabbed` is the card under the grab point, which a drop never stacks onto, so a nudge stays a move.
@@ -310,11 +322,15 @@ export function MapView(props: Props) {
     if (top?.closest(".overlay-panel, header.bar")) return { _tag: "away" };
     const title = top?.closest<HTMLElement>(".world .head[data-head]")?.dataset["head"];
     if (title) return { _tag: "title", id: title };
+    const mapTarget = (): DropTarget => ({
+      _tag: "map",
+      circles: visualCirclesAt(toWorld(clientX, clientY)),
+    });
     const id = top?.closest<HTMLElement>(".world [data-card]")?.dataset["card"];
-    if (!id || id === grabbed) return { _tag: "map" };
+    if (!id || id === grabbed) return mapTarget();
     // A stack by group (K-508) keeps its cards; a drop there moves instead.
     const stack = stackOf(id);
-    return stack && !stack[0].startsWith(USER_STACK) ? { _tag: "map" } : { _tag: "card", id };
+    return stack && !stack[0].startsWith(USER_STACK) ? mapTarget() : { _tag: "card", id };
   };
 
   const preview = (changes: Array<Change>, pointer: Point) => {
@@ -417,10 +433,11 @@ export function MapView(props: Props) {
       const origin = state.circles.get(head.dataset["head"] ?? "");
       if (!origin) return;
       props.onSelect({ cards: new Set(), circle: origin.id });
-      // K-504: the head carries the cards inside the circle; the modifier moves the circle alone.
+      // K-504: the head carries the cards held by the circle; the modifier moves the circle alone.
       const carry = new Map<string, Point>();
       if (!event[ALONE_KEY.property]) {
-        for (const [id, place] of state.places) if (insideCircle(place, origin)) carry.set(id, place);
+        for (const [id, place] of state.places)
+          if (circlesHolding(state, id).some((circle) => circle.id === origin.id)) carry.set(id, place);
       }
       setDrag({ type: "circle", start: world, origin, carry, moved: false });
       return;
@@ -550,17 +567,23 @@ export function MapView(props: Props) {
       const dy = world.y - drag.start.y;
       if (Math.abs(dx) + Math.abs(dy) > 4 / view.s) drag.moved = true;
       if (!drag.moved) return;
-      const moves = [...drag.origins].map(([id, origin]): [string, Point] => [
-        id,
-        { x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) },
-      ]);
-      preview(placeChanges(landingPoints(state, new Map(moves))), pointer);
+      const moves = new Map(
+        [...drag.origins].map(([id, origin]): [string, Point] => [
+          id,
+          { x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) },
+        ]),
+      );
       const target = dropTargetAt(event.clientX, event.clientY, new Set(drag.origins.keys()), null);
       const onGrabbed = target._tag === "card" && target.id === drag.under;
       // Once the pointer leaves the card it was grabbed over, that card is a target like any other.
       if (!onGrabbed) drag.under = null;
-      const over: DropTarget = onGrabbed ? { _tag: "map" } : target;
-      setHover({ target: over, ...dropHover(state, new Map(moves), over) });
+      const over: DropTarget = onGrabbed ? { _tag: "map", circles: visualCirclesAt(world) } : target;
+      const planned = dropPlan(state, moves, over, "hover");
+      preview(
+        planned && !("refused" in planned) ? resolveEdits(state, planned.edits) : placeChanges(moves),
+        pointer,
+      );
+      setHover({ target: over, ...dropHover(state, moves, over) });
       return;
     }
     if (drag.type === "circle") {
@@ -1008,8 +1031,7 @@ export function CircleView(props: {
   const counts = new Map<CardKind, { readonly count: number; readonly info: KindInfo }>();
   if (props.zoomedOut) {
     for (const resource of props.state.resources.values()) {
-      const place = props.state.places.get(resource.id);
-      if (place && insideCircle(place, circle))
+      if (circlesHolding(props.state, resource.id).some((held) => held.id === circle.id))
         counts.set(resource.kind, {
           count: (counts.get(resource.kind)?.count ?? 0) + 1,
           info: kindInfo(resource),

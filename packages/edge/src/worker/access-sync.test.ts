@@ -37,6 +37,7 @@ function start(): State {
     circles: new Map(s.circles.map((circle) => [circle.id, circle])),
     resources: new Map(s.resources.map((resource) => [resource.id, resource])),
     places: new Map(s.places),
+    memberships: new Map(s.memberships),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -235,13 +236,10 @@ describe("Access sync (K-406, K-408)", () => {
     try {
       const cf = fakeCloudflare();
       const state = start();
-      const place = (x: number) =>
-        applyChanges(
-          state,
-          resolveEdits(state, [{ _tag: "place", id: "kitshn-admin", after: { x, y: 9000 } }]),
-        );
+      const unshared = () =>
+        applyChanges(state, resolveEdits(state, [{ _tag: "membership", id: "kitshn-admin", after: null }]));
       // A: the admin card in no circle, so its application has no policy.
-      const narrow = desiredAccess(place(9000), 0);
+      const narrow = desiredAccess(unshared(), 0);
       await syncAccess(narrow, cf.store, cf.api, "a");
       // B: the owner widens it into Owner; Cloudflare stores the write but answers 504.
       const wide = desiredAccess(state, 0);
@@ -275,10 +273,7 @@ describe("Access sync (K-406, K-408)", () => {
       const cf = fakeCloudflare();
       const state = start();
       const narrow = desiredAccess(
-        applyChanges(
-          state,
-          resolveEdits(state, [{ _tag: "place", id: "kitshn-admin", after: { x: 9000, y: 9000 } }]),
-        ),
+        applyChanges(state, resolveEdits(state, [{ _tag: "membership", id: "kitshn-admin", after: null }])),
         0,
       );
       await syncAccess(narrow, cf.store, cf.api, "a");
@@ -330,10 +325,7 @@ describe("Access sync (K-406, K-408)", () => {
       expect(cf.rows.get("app:kitshn-admin:kit.example.com")).toMatchObject({ cfId: "", body: "" });
       // The owner takes the card out of every circle: kitshn finds the application by name and ends its sessions.
       const narrow = desiredAccess(
-        applyChanges(
-          state,
-          resolveEdits(state, [{ _tag: "place", id: "kitshn-admin", after: { x: 9000, y: 9000 } }]),
-        ),
+        applyChanges(state, resolveEdits(state, [{ _tag: "membership", id: "kitshn-admin", after: null }])),
         0,
       );
       vi.setSystemTime(1_000_000 + RETRY_AFTER_MS);
@@ -353,7 +345,7 @@ describe("Access sync (K-406, K-408)", () => {
       const state = start();
       const away = applyChanges(
         state,
-        resolveEdits(state, [{ _tag: "place", id: "kitshn-admin", after: { x: 9000, y: 9000 } }]),
+        resolveEdits(state, [{ _tag: "membership", id: "kitshn-admin", after: null }]),
       );
       await syncAccess(desiredAccess(away, 0), cf.store, cf.api, "a");
       const wide = desiredAccess(state, 0);
@@ -397,6 +389,7 @@ describe("Access sync (K-406, K-408)", () => {
       state,
       resolveEdits(state, [
         { _tag: "circle", id: "others", after: { ...owner, id: "others", name: "Others" } },
+        { _tag: "membership", id: "kitshn-admin", after: ["owner", "others"] },
       ]),
     );
     const refusing: Api = async (method, path, body) => {
@@ -408,7 +401,7 @@ describe("Access sync (K-406, K-408)", () => {
     // The owner then takes the card out of every circle, which lowers access: it is written at once.
     const away = applyChanges(
       state,
-      resolveEdits(state, [{ _tag: "place", id: "kitshn-admin", after: { x: 9000, y: 9000 } }]),
+      resolveEdits(state, [{ _tag: "membership", id: "kitshn-admin", after: null }]),
     );
     cf.calls.length = 0;
     await syncAccess(desiredAccess(away, 0), cf.store, cf.api, "a");
@@ -447,7 +440,7 @@ describe("Access sync (K-406, K-408)", () => {
       // The admin card leaves every circle: its application loses the Owner policy, which lowers access.
       const away = applyChanges(
         state,
-        resolveEdits(state, [{ _tag: "place", id: "kitshn-admin", after: { x: 9000, y: 9000 } }]),
+        resolveEdits(state, [{ _tag: "membership", id: "kitshn-admin", after: null }]),
       );
       const desired = desiredAccess(away, 0);
       let refuse = true;
@@ -569,6 +562,7 @@ describe("Access sync (K-406, K-408)", () => {
       ...state,
       resources: new Map([...state.resources, ["two", card]]),
       places: new Map([...state.places, ["two", state.places.get("kitshn-admin")!]]),
+      memberships: new Map([...state.memberships, ["two", ["owner"]]]),
     };
     const domain = { _tag: "domain" as const, domain: "x.com" };
     const withX = applyChanges(
@@ -613,6 +607,7 @@ describe("Access sync (K-406, K-408)", () => {
         ...state.places,
         ...cards.map((card) => [card.id, state.places.get("kitshn-admin")!] as const),
       ]),
+      memberships: new Map([...state.memberships, ...cards.map((card) => [card.id, ["owner"]] as const)]),
     };
     const domain = { _tag: "domain" as const, domain: "x.com" };
     const withX = applyChanges(
@@ -636,6 +631,61 @@ describe("Access sync (K-406, K-408)", () => {
     });
   });
 
+  it("updates an Access app's policies when only card membership changes, without moving its place (K-204)", async () => {
+    const cf = fakeCloudflare();
+    const state = start();
+    const guest: Circle = {
+      ...state.circles.get("owner")!,
+      id: "guest",
+      name: "Guest",
+      needsPasskey: false,
+      members: [chip(login("g@x.com"))],
+      x: 5000,
+      y: 5000,
+      r: 100,
+    };
+    const appCard: Resource = {
+      id: "site-a",
+      kind: "site.static",
+      name: "site-a",
+      addresses: ["site-a.example.com"],
+      status: "running",
+      group: null,
+      machine: null,
+    };
+    const initial: State = {
+      ...state,
+      circles: new Map([...state.circles, [guest.id, guest]]),
+      resources: new Map([...state.resources, [appCard.id, appCard]]),
+      places: new Map([...state.places, [appCard.id, { x: 0, y: 0 }]]),
+      memberships: new Map([...state.memberships, [appCard.id, ["owner"]]]),
+    };
+    await syncAccess(desiredAccess(initial, 0), cf.store, cf.api, "a");
+    const appKey = "app:site-a:site-a.example.com";
+    const beforePolicies = JSON.parse(cf.rows.get(appKey)!.body).policies as Array<{ id: string }>;
+    expect(beforePolicies).toHaveLength(1);
+    // Only a membership edit (place is untouched) adds Guest and updates the Access app policies.
+    const edited = applyChanges(
+      initial,
+      resolveEdits(initial, [{ _tag: "membership", id: appCard.id, after: ["owner", "guest"] }]),
+    );
+    expect(edited.places.get(appCard.id)).toEqual({ x: 0, y: 0 });
+    cf.calls.length = 0;
+    await syncAccess(desiredAccess(edited, 0), cf.store, cf.api, "a");
+    const guestPolicyId = cf.rows.get("policy:guest:people")!.cfId;
+    const afterPolicies = JSON.parse(cf.rows.get(appKey)!.body).policies as Array<{ id: string }>;
+    expect(afterPolicies.map((p) => p.id)).toContain(guestPolicyId);
+    expect(cf.calls.some((call) => call.startsWith("PUT /apps/"))).toBe(true);
+    // Pure layout move (place only) changes no Access policy.
+    const moved = applyChanges(
+      edited,
+      resolveEdits(edited, [{ _tag: "place", id: appCard.id, after: { x: 9999, y: 9999 } }]),
+    );
+    cf.calls.length = 0;
+    await syncAccess(desiredAccess(moved, 0), cf.store, cf.api, "a");
+    expect(cf.calls).toEqual([]);
+  });
+
   it("writes the application before it ends sessions and deletes the policy that it dropped (K-409, K-410)", async () => {
     const cf = fakeCloudflare();
     const state = start();
@@ -645,7 +695,7 @@ describe("Access sync (K-406, K-408)", () => {
       state,
       resolveEdits(state, [
         { _tag: "circle", id: "b", after: b },
-        { _tag: "place", id: "kitshn-admin", after: { x: 5000, y: 5000 } },
+        { _tag: "membership", id: "kitshn-admin", after: ["b"] },
       ]),
     );
     await syncAccess(desiredAccess(inB, 0), cf.store, cf.api, "a");
@@ -653,7 +703,7 @@ describe("Access sync (K-406, K-408)", () => {
     const policy = cf.rows.get("policy:b:people")!.cfId;
     const out = applyChanges(
       inB,
-      resolveEdits(inB, [{ _tag: "place", id: "kitshn-admin", after: { x: 9000, y: 9000 } }]),
+      resolveEdits(inB, [{ _tag: "membership", id: "kitshn-admin", after: null }]),
     );
     cf.calls.length = 0;
     await syncAccess(desiredAccess(out, 0), cf.store, cf.api, "a");
@@ -718,7 +768,7 @@ describe("Access sync (K-406, K-408)", () => {
       state,
       resolveEdits(state, [
         { _tag: "circle", id: "others", after: { ...owner, id: "others", name: "Others", x: 5000 } },
-        { _tag: "place", id: "kitshn-admin", after: { x: 5000, y: 40 } },
+        { _tag: "membership", id: "kitshn-admin", after: ["others"] },
       ]),
     );
     const failing: Api = async (method, path, body) => {
@@ -834,6 +884,7 @@ describe("daily compare and sessions (K-408, K-409, K-110)", () => {
       state,
       resolveEdits(state, [
         { _tag: "circle", id: "b", after: { ...owner, id: "b", name: "B", x: 0, y: 0, r: 100 } },
+        { _tag: "membership", id: "kitshn-admin", after: ["owner", "b"] },
       ]),
     );
     await syncAccess(desiredAccess(two, 0), cf.store, cf.api, "a");
@@ -875,6 +926,7 @@ describe("daily compare and sessions (K-408, K-409, K-110)", () => {
       state,
       resolveEdits(state, [
         { _tag: "circle", id: "b", after: { ...owner, id: "b", name: "B", x: 0, y: 0, r: 100 } },
+        { _tag: "membership", id: "kitshn-admin", after: ["owner", "b"] },
       ]),
     );
     await syncAccess(desiredAccess(two, 0), cf.store, cf.api, "a");

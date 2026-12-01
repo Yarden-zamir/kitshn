@@ -84,7 +84,12 @@ async function assetHash(content: string, path: string) {
  */
 export async function uploadFolder(
   target:
-    { readonly folder: string; readonly at: { x: number; y: number } | null } | { readonly card: string },
+    | {
+        readonly folder: string;
+        readonly at: { x: number; y: number } | null;
+        readonly circles?: ReadonlyArray<string>;
+      }
+    | { readonly card: string },
   { files, skipped }: FolderFiles,
   progress: (text: string) => void,
 ): Promise<{ card: string; address: string; updated: boolean } | { error: string }> {
@@ -116,7 +121,11 @@ export async function uploadFolder(
     "/api/sites/plan",
     "card" in target
       ? { card: target.card }
-      : { folder: target.folder, ...(target.at ? { x: target.at.x, y: target.at.y } : {}) },
+      : {
+          folder: target.folder,
+          ...(target.at ? { x: target.at.x, y: target.at.y } : {}),
+          ...(target.circles?.length ? { circles: target.circles } : {}),
+        },
   );
   if ("error" in plan) return plan;
   const sent = await sendPlanned(plan.deployId, manifest, content, bytesOf, special, onProgress);

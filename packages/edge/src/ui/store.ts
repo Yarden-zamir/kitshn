@@ -292,6 +292,7 @@ export function upload(
   file: File,
   at: { readonly x: number; readonly y: number } | null = null,
   onProgress: (fraction: number) => void = () => undefined,
+  circles: ReadonlyArray<string> = [],
 ): Promise<{ id: string; address: string; revision: number } | { error: string }> {
   const lower = file.name.toLowerCase();
   const extension = [".html", ".htm"].find((ending) => lower.endsWith(ending));
@@ -305,6 +306,7 @@ export function upload(
       xhr.setRequestHeader("x-kitshn-x", String(Math.round(at.x)));
       xhr.setRequestHeader("x-kitshn-y", String(Math.round(at.y)));
     }
+    if (circles.length > 0) xhr.setRequestHeader("x-kitshn-circles", circles.join(","));
     xhr.upload.onprogress = (event) => event.lengthComputable && onProgress(event.loaded / event.total);
     xhr.onerror = () => resolve({ error: `kitshn is not reachable for ${file.name}.` });
     xhr.onload = () => {
@@ -366,6 +368,7 @@ export function toState(snapshot: Snapshot): State {
     circles: new Map(snapshot.circles.map((circle) => [circle.id, circle])),
     resources: new Map(snapshot.resources.map((resource) => [resource.id, resource])),
     places: new Map(Object.entries(snapshot.places)),
+    memberships: new Map(Object.entries(snapshot.memberships)),
     shareSettings: new Map(Object.entries(snapshot.shareSettings)),
     ends: new Map(Object.entries(snapshot.ends)),
     stacks: new Map(snapshot.stacks.map((stack) => [stack.id, stack])),

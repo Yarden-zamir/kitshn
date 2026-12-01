@@ -7,8 +7,8 @@ import {
   type Resource,
   type State,
   circlesHolding,
-  insideCircle,
   levelName,
+  normalizeMembership,
   stackTitle,
 } from "../core/model.ts";
 import { placeInside } from "../core/place.ts";
@@ -16,14 +16,15 @@ import { leaveStacks, refusal, stackOntoEdits } from "./actions.ts";
 import { joinPlan, machineMember } from "./members.ts";
 
 /**
- * Where a drag of cards ends: on a card (K-522), on the title of a circle (K-539), over the tray (K-509), on the map,
- * or away: over the side panel or the toolbar, where a card would land out of sight, so nothing changes.
+ * Where a drag of cards ends: on a card (K-522), on the title of a circle (K-539), over the tray (K-509), on the map
+ * (with optional explicit target circles under K-204), or away: over the side panel or the toolbar, where a card would
+ * land out of sight, so nothing changes.
  */
 export type DropTarget =
   | { readonly _tag: "card"; readonly id: string }
   | { readonly _tag: "title"; readonly id: string }
   | { readonly _tag: "tray" }
-  | { readonly _tag: "map" }
+  | { readonly _tag: "map"; readonly circles?: ReadonlyArray<string> }
   | { readonly _tag: "away" };
 
 /**
@@ -145,13 +146,15 @@ export function dropHover(
  * K-509: several cards from the tray fan out from the pointer, each in exactly the circles at the pointer, so none
  * falls out of a circle or into a neighbour. A card from the map keeps its own offset, as a group move does.
  */
-export function landingPoints(state: State, moves: ReadonlyMap<string, Point>): ReadonlyMap<string, Point> {
+export function landingPoints(
+  state: State,
+  moves: ReadonlyMap<string, Point>,
+  circles?: ReadonlyArray<string>,
+): ReadonlyMap<string, Point> {
   const fresh = [...moves.keys()].filter((id) => !state.places.has(id));
   const anchor = moves.get(fresh[0] ?? "");
   if (!anchor || fresh.length < 2) return moves;
-  const wanted = new Set(
-    [...state.circles.values()].filter((circle) => insideCircle(anchor, circle)).map((circle) => circle.id),
-  );
+  const wanted = new Set(circles ?? []);
   return new Map(
     [...moves].map(([id, point]): [string, Point] => [
       id,
@@ -162,7 +165,8 @@ export function landingPoints(state: State, moves: ReadonlyMap<string, Point>): 
 
 /**
  * K-509, K-522: what a drop of cards does. Cards from the map and from the tray take the same path: onto a card
- * they stack with it, over the tray they leave every circle, elsewhere each lands at its point in `moves`.
+ * they stack with it, over the tray they leave every circle, elsewhere each lands at its point in `moves` with
+ * `target.circles` (when provided) as its explicit circle membership (K-204).
  */
 export function dropPlan(
   state: State,
@@ -178,7 +182,7 @@ export function dropPlan(
   if (target._tag === "card")
     return withShareNote(state, ids, stackOntoEdits(state, ids, target.id, newStackId));
   if (target._tag === "tray") {
-    const placed = ids.filter((id) => state.places.has(id));
+    const placed = ids.filter((id) => state.places.has(id) || (state.memberships.get(id)?.length ?? 0) > 0);
     if (placed.length === 0) return null;
     const edits: Array<Edit> = [
       ...placed.map((id): Edit => ({ _tag: "place", id, after: null })),
@@ -186,13 +190,20 @@ export function dropPlan(
     ];
     return checked(state, edits, `Moved ${names(placed)} to the tray.`);
   }
-  const landing = landingPoints(state, moves);
+  const landing = landingPoints(state, moves, target.circles);
+  const nextCircles = target.circles !== undefined ? normalizeMembership(target.circles) : null;
   const edits = ids.flatMap((id): Array<Edit> => {
+    const out: Array<Edit> = [];
     const after = landing.get(id);
     const before = state.places.get(id);
-    return after && (!before || before.x !== after.x || before.y !== after.y)
-      ? [{ _tag: "place", id, after }]
-      : [];
+    if (after && (!before || before.x !== after.x || before.y !== after.y))
+      out.push({ _tag: "place", id, after });
+    if (nextCircles !== null) {
+      const prevCircles = normalizeMembership(state.memberships.get(id) ?? []);
+      if (prevCircles.join(",") !== nextCircles.join(","))
+        out.push({ _tag: "membership", id, after: nextCircles.length > 0 ? nextCircles : null });
+    }
+    return out;
   });
   if (edits.length === 0) return null;
   // A move on the map shows its share changes; a card that comes from the tray says that it is on the map now.
@@ -222,7 +233,10 @@ function titlePlan(
     .filter((stack) => stack.members.some((id) => machines.includes(id)))
     .flatMap((stack) => stack.members);
   const others = new Map([...moves].filter(([id]) => !machines.includes(id) && !stuck.includes(id)));
-  const shared = others.size > 0 ? dropPlan(state, others, { _tag: "map" }, newStackId) : null;
+  const shared =
+    others.size > 0
+      ? dropPlan(state, others, { _tag: "map", circles: circle ? [circle.id] : [] }, newStackId)
+      : null;
   // The drop is one revision, so a refusal of the other cards refuses the join too, and it says why.
   if (shared && "refused" in shared) return shared;
   const joining = circle ? machines.filter((id) => !machineMember(circle, id)) : [];

@@ -262,8 +262,13 @@ export const stackTitle = (state: State, stack: Stack) =>
 export interface State {
   readonly circles: ReadonlyMap<string, Circle>;
   readonly resources: ReadonlyMap<string, Resource>;
-  /** Card centres. A resource without a place sits in the tray (K-509). */
+  /** Card layout coordinates. A resource without a place sits in the tray / Private zone (K-509). */
   readonly places: ReadonlyMap<string, Point>;
+  /**
+   * K-204: the circles that hold each card, sorted and deduplicated.
+   * A card absent from this map (or with an empty list) is in no circle (private).
+   */
+  readonly memberships: ReadonlyMap<string, ReadonlyArray<string>>;
   readonly shareSettings: ReadonlyMap<string, ShareSetting>;
   /** K-212: the end time of a timed card, by card id. At its end, every share of the card ends. */
   readonly ends: ReadonlyMap<string, Time>;
@@ -326,14 +331,43 @@ export const CIRCLE_ALONE_KEY = {
 export const circleAloneKey = (platform: string) =>
   CIRCLE_ALONE_KEY[platform.startsWith("Mac") || platform.startsWith("iP") ? "mac" : "other"];
 
+/** Canonical sorted, deduplicated circle id list for a card membership (K-204). */
+export const normalizeMembership = (circleIds: Iterable<string>): ReadonlyArray<string> =>
+  [...new Set(circleIds)].sort();
+
+/**
+ * Legacy geometry check kept ONLY for Migration 50 (`membershipsFromGeometry`) and historical Migration 44
+ * (`migrateMembers`). Nothing at runtime reads geometry to decide access (K-204).
+ */
 export const insideCircle = (point: Point, circle: Circle) =>
   Math.hypot(point.x - circle.x, point.y - circle.y) < circle.r;
 
-/** K-204: a card is shared with every circle that it sits inside. */
+/**
+ * Migration 50 helper: computes explicit card-to-circle memberships from legacy circle/place geometry,
+ * preserving every existing share card by card.
+ */
+export function membershipsFromGeometry(
+  circles: ReadonlyMap<string, Circle>,
+  places: ReadonlyMap<string, Point>,
+): Map<string, ReadonlyArray<string>> {
+  const result = new Map<string, ReadonlyArray<string>>();
+  for (const [id, point] of places) {
+    const held = normalizeMembership(
+      [...circles.values()].filter((circle) => insideCircle(point, circle)).map((circle) => circle.id),
+    );
+    if (held.length > 0) result.set(id, held);
+  }
+  return result;
+}
+
+/** K-204: a card is shared with every circle in its explicit membership set. */
 export function circlesHolding(state: State, resourceId: string): Array<Circle> {
-  const place = state.places.get(resourceId);
-  if (!place) return [];
-  return [...state.circles.values()].filter((circle) => insideCircle(place, circle));
+  const ids = state.memberships.get(resourceId);
+  if (!ids || ids.length === 0) return [];
+  return ids.flatMap((id) => {
+    const circle = state.circles.get(id);
+    return circle ? [circle] : [];
+  });
 }
 
 /** The level that one circle gives on one resource (K-205, K-206), or null for none. */

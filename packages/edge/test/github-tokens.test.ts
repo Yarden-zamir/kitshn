@@ -51,6 +51,11 @@ async function setup(rights: Partial<Record<string, RightMode>>) {
     insertActors(sql, agents.members);
     sql.exec("INSERT OR REPLACE INTO resources (id, body) VALUES (?, ?)", group.id, JSON.stringify(group));
     sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, 5000, 5000)", group.id);
+    sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+      group.id,
+      JSON.stringify(["agents"]),
+    );
     sql.exec("DELETE FROM proposals");
     sql.exec("DELETE FROM github_tokens");
   });

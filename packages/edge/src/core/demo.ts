@@ -144,7 +144,16 @@ export function demo() {
     y: 600,
     r: 200,
   };
-  return { resources, places, circles: [her, qlik, agents], actors: [herActor, botActor] };
+  const memberships: Array<readonly [string, ReadonlyArray<string>]> = [
+    ["mac", ["owner"]],
+    ["vps", ["owner"]],
+    ["riffle", ["her", "owner"]],
+    ["riffle-pr-41", ["her", "owner"]],
+    ["riffle-pr-42", ["her", "owner"]],
+    ["tick3d", ["everyone"]],
+    ["kitshn-repo", ["everyone"]],
+  ];
+  return { resources, places, memberships, circles: [her, qlik, agents], actors: [herActor, botActor] };
 }
 
 /** K-1303: the Usage view of the local demo, so captures show each level without a Cloudflare account. */

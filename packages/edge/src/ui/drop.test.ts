@@ -63,6 +63,7 @@ function state(): State {
     resources: new Map(resources.map((resource) => [resource.id, resource])),
     // "map" lies outside every circle; "tray" has no place.
     places: new Map([...s.places, ["riffle", { x: -400, y: 50 }], ["map", { x: 2000, y: 2000 }]]),
+    memberships: new Map([...s.memberships, ["riffle", ["her"]]]),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -97,9 +98,12 @@ describe("dropPlan", () => {
     expect(circlesHolding(next, id).map((circle) => circle.id)).toEqual(["her"]);
   });
 
-  it.each(["map", "tray"])("puts a %s card at its point, in exactly the circles there", (id) => {
+  it.each(["map", "tray"])("puts a %s card at its point, in exactly the target circles", (id) => {
     const base = state();
-    const next = after(base, dropPlan(base, new Map([[id, point]]), { _tag: "map" }, "s-new"));
+    const next = after(
+      base,
+      dropPlan(base, new Map([[id, point]]), { _tag: "map", circles: ["her"] }, "s-new"),
+    );
     expect(next.places.get(id)).toEqual(point);
     expect(circlesHolding(next, id).map((circle) => circle.id)).toEqual(["her"]);
   });
@@ -117,7 +121,7 @@ describe("dropPlan", () => {
     const moves = new Map(
       cards.map((id, index) => [id, { x: her.x + (index % 2) * 30, y: her.y + index * 90 }]),
     );
-    const next = after(withTray, dropPlan(withTray, moves, { _tag: "map" }, "s-new"));
+    const next = after(withTray, dropPlan(withTray, moves, { _tag: "map", circles: ["her"] }, "s-new"));
     for (const id of cards) expect(circlesHolding(next, id).map((circle) => circle.id)).toEqual(["her"]);
   });
 
@@ -225,10 +229,9 @@ describe("dropPlan", () => {
       expect(hoverText(base, "win", everyone)[0]).toMatch(/public/);
       expect(dropHover(base, new Map([["win", point]]), everyone).joins).toBe(false);
       const paused: State = { ...base, paused: "keep-public" };
-      const plan = dropPlan(paused, new Map([["win", point]]), { _tag: "map" }, "s-new");
-      expect(hoverText(paused, "win", { _tag: "map" })[0]).toBe(
-        plan && "refused" in plan ? plan.refused : "?",
-      );
+      const target = { _tag: "map", circles: ["her"] } as const;
+      const plan = dropPlan(paused, new Map([["win", point]]), target, "s-new");
+      expect(hoverText(paused, "win", target)[0]).toBe(plan && "refused" in plan ? plan.refused : "?");
     });
 
     it("never says a circle gives what Access does not give, and uses the kind's word for a level", () => {
@@ -247,11 +250,13 @@ describe("dropPlan", () => {
         circles,
         resources: new Map([...base.resources, ["thread", thread]]),
       };
-      const text = (at: { x: number; y: number }) =>
-        dropHover(with3, new Map([["thread", at]]), { _tag: "map" }).lines.map((line) => line.text);
-      expect(text({ x: 3000, y: 0 })[0]).toMatch(/has ended/);
-      expect(text({ x: 3000, y: 900 })[0]).toMatch(/lets no one in/);
-      expect(text({ x: her.x, y: her.y })[0]).toBe("+ Her can send thread");
+      const text = (circles: ReadonlyArray<string>) =>
+        dropHover(with3, new Map([["thread", point]]), { _tag: "map", circles }).lines.map(
+          (line) => line.text,
+        );
+      expect(text(["ended"])[0]).toMatch(/has ended/);
+      expect(text(["nobody"])[0]).toMatch(/lets no one in/);
+      expect(text(["her"])[0]).toBe("+ Her can send thread");
     });
 
     it("leaves a stack with a machine at home, and keeps the join in the toast of a mixed drag", () => {
@@ -292,7 +297,7 @@ describe("dropPlan", () => {
 
     it("says that a machine in the body of a circle is shared, not a member", () => {
       const base = withMachine(start);
-      const plan = dropPlan(base, new Map([["win", point]]), { _tag: "map" }, "s-new");
+      const plan = dropPlan(base, new Map([["win", point]]), { _tag: "map", circles: ["her"] }, "s-new");
       expect(after(base, plan).circles.get("her")?.members).toEqual(her.members);
       expect(plan && "note" in plan ? plan.note : "").toMatch(/not a member/);
     });

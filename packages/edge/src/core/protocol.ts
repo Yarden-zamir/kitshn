@@ -119,6 +119,8 @@ export interface Snapshot {
   readonly actors: ReadonlyArray<Actor>;
   readonly resources: ReadonlyArray<Resource>;
   readonly places: Readonly<Record<string, Point>>;
+  /** K-204: explicit circle ids per card. */
+  readonly memberships: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly shareSettings: Readonly<Record<string, ShareSetting>>;
   /** K-212: the end time of each timed card. */
   readonly ends: Readonly<Record<string, number>>;

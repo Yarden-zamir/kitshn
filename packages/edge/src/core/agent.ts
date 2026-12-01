@@ -2,7 +2,6 @@ import type { Change } from "./changes.ts";
 import type { Command } from "./machine.ts";
 import {
   ADMIN_RESOURCE_ID,
-  CIRCLE_ALONE_KEY,
   type Circle,
   type Directory,
   EVERYONE_CIRCLE_ID,
@@ -18,6 +17,7 @@ import {
   isPublicCircle,
   isPerson,
   memberActor,
+  normalizeMembership,
   shareKey,
   type CardKind,
 } from "./model.ts";
@@ -382,7 +382,8 @@ export function agentRefusal(
   const own = circlesOf(state, visitor, now, attested);
   const publishes = agentHas(state, visitor, "shares", now, attested, approved);
   for (const edit of changes) {
-    if (edit._tag !== "place") return `An agent may only move cards; it cannot change a ${edit._tag}.`;
+    if (edit._tag !== "place" && edit._tag !== "membership")
+      return `An agent may only move cards; it cannot change a ${edit._tag}.`;
     if (!controlled.has(edit.id))
       return `This agent has no control on the card "${state.resources.get(edit.id)?.name ?? edit.id}".`;
     const kind = state.resources.get(edit.id)?.kind;
@@ -400,17 +401,16 @@ export function agentRefusal(
       const keeps = holding.some(
         (circle) => own.has(circle.id) && levelIn(side, edit.id, circle) === "control",
       );
-      if (side === after && holding.some(isEveryoneCircle) && !keeps)
-        return publishRefusal(state, visitor, now, attested);
+      if (side === after && holding.some(isEveryoneCircle) && !keeps) return publishRefusal();
     }
   }
   return null;
 }
 
 /**
- * K-1778: whether "shares" reaches these changes beyond the rule above: each one moves a card that the caller manages,
- * other than the admin card (K-104). So "shares" puts the caller's own cards into any circle or Everyone, and an edit of
- * a circle, a member, a level, a stack, the chip effects or the pause stays with the Owner.
+ * K-1778: whether "shares" reaches these changes beyond the rule above: each one moves or re-shares a card that
+ * the caller manages, other than the admin card (K-104). So "shares" puts the caller's own cards into any circle
+ * or Everyone, and an edit of a circle, a member, a level, a stack, the chip effects or the pause stays with the Owner.
  */
 export function sharesReach(
   state: State,
@@ -421,28 +421,51 @@ export function sharesReach(
 ) {
   const controlled = cardsControlledBy(state, visitor, now, attested);
   return changes.every(
-    (change) => change._tag === "place" && change.id !== ADMIN_RESOURCE_ID && controlled.has(change.id),
+    (change) =>
+      (change._tag === "place" || change._tag === "membership") &&
+      change.id !== ADMIN_RESOURCE_ID &&
+      controlled.has(change.id),
   );
 }
 
 /** K-718: why a published card would leave every agent circle of the key. */
-function publishRefusal(state: State, visitor: Visitor, now: number, attested: Attested | null) {
-  const everyone = [...state.circles.values()].find(isEveryoneCircle);
-  const overlaps = controlCircles(state, visitor, now, attested).some(
-    (circle) =>
-      everyone !== undefined &&
-      Math.hypot(circle.x - everyone.x, circle.y - everyone.y) < circle.r + everyone.r,
-  );
-  return overlaps
-    ? "Publish into the overlap of an agent circle and Everyone, so the key keeps managing the card."
-    : `No agent circle of this agent overlaps Everyone. Ask the owner to ${CIRCLE_ALONE_KEY.mac.label}-drag (on a Mac, iPad or iPhone) or ${CIRCLE_ALONE_KEY.other.label}-drag (on other systems) the head of the Agents circle, which moves the circle alone, so it overlaps Everyone and its cards stay in place.`;
+function publishRefusal() {
+  return "Keep an agent circle with control on the card alongside Everyone, so the agent keeps managing the card.";
 }
 
 /**
- * K-1116: where a page or a file that an agent key publishes lands: in the tray without a circle, else inside exactly
- * `circleId`, which must be one of its agent circles at `control`. With `publish`, in the overlap of that circle (or
- * its first agent circle) and Everyone, which needs "shares" (K-718). It keeps clear of the cards on the map.
- * A string names why not.
+ * K-1116: the explicit circles that a page, file or folder site published by an agent lands in:
+ * null for private/tray, `[home.id]` for an agent circle, or `[home.id, everyone.id]` with `publish` (needs "shares").
+ * Returns a string reason on refusal.
+ */
+export function agentUploadCircles(
+  state: State,
+  visitor: Visitor,
+  circleId: string | null,
+  publish: boolean,
+  now: number,
+  attested: Attested | null,
+  approved: ReadonlyArray<Effect> = [],
+): ReadonlyArray<string> | null | string {
+  if (circleId === null && !publish) return null;
+  const homes = controlCircles(state, visitor, now, attested);
+  const home =
+    circleId === null ? homes[0] : homes.find((circle) => circle.id === circleId || circle.name === circleId);
+  if (!home)
+    return circleId === null
+      ? "This agent has no agent circle with control to publish from (K-718)."
+      : `"${circleId}" is not an agent circle of this agent with control (K-718).`;
+  if (!publish) return [home.id];
+  if (!agentHas(state, visitor, "shares", now, attested, approved))
+    return 'This agent may not publish: "shares" is not automatic for it. The owner sets it (K-718).';
+  const everyone = [...state.circles.values()].find(isEveryoneCircle);
+  if (!everyone) return "The map has no Everyone circle.";
+  return normalizeMembership([home.id, everyone.id]);
+}
+
+/**
+ * K-1116: layout point for an agent upload (`null` for tray, or a point near its circle).
+ * Under explicit membership (K-204), layout placement never blocks a valid share.
  */
 export function agentUploadPlace(
   state: State,
@@ -453,36 +476,19 @@ export function agentUploadPlace(
   attested: Attested | null,
   approved: ReadonlyArray<Effect> = [],
 ): Point | null | string {
-  if (circleId === null && !publish) return null;
-  const homes = controlCircles(state, visitor, now, attested);
-  const home =
-    circleId === null ? homes[0] : homes.find((circle) => circle.id === circleId || circle.name === circleId);
-  if (!home)
-    return circleId === null
-      ? "This agent has no agent circle with control to publish from (K-718)."
-      : `"${circleId}" is not an agent circle of this agent with control (K-718).`;
+  const circles = agentUploadCircles(state, visitor, circleId, publish, now, attested, approved);
+  if (circles === null || typeof circles === "string") return circles;
+  const anchor = state.circles.get(circles[0] ?? "");
   const taken = [...state.places.values()];
-  if (!publish)
-    return (
-      placeInside(state, home, new Set([home.id]), taken) ??
-      `kitshn finds no free spot inside "${home.name}". ${FREE_A_SPOT}`
-    );
-  if (!agentHas(state, visitor, "shares", now, attested, approved))
-    return 'This agent may not publish: "shares" is not automatic for it. The owner sets it (K-718).';
-  const everyone = [...state.circles.values()].find(isEveryoneCircle);
-  if (!everyone) return "The map has no Everyone circle.";
-  const wanted = new Set([home.id, everyone.id]);
-  const spot = placeInside(state, home, wanted, taken);
-  if (spot) return spot;
-  // An overlap that only cards fill is full, not missing; the owner frees a spot there.
-  return placeInside(state, home, wanted)
-    ? `The overlap of "${home.name}" and Everyone has no free spot for a card. ${FREE_A_SPOT}`
-    : publishRefusal(state, visitor, now, attested);
+  if (!anchor) return { x: 0, y: 0 };
+  return (
+    placeInside(state, anchor, new Set(circles), taken) ??
+    placeInside(state, anchor, new Set([anchor.id]), taken) ?? {
+      x: Math.round(anchor.x),
+      y: Math.round(anchor.y),
+    }
+  );
 }
-
-/** K-1116: what the owner does when the cards of the map fill the spot that an upload needs. */
-const FREE_A_SPOT =
-  "Ask the owner to move or remove a card there, or to make the circle bigger (K-505), then publish again.";
 
 /** A pull request environment is always `pr-<n>` (K-807). */
 export const isPreview = (environment: string) => /^pr-\d+$/.test(environment);

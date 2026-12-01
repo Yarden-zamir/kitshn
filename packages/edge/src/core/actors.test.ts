@@ -11,6 +11,7 @@ import {
   type State,
   actorIdOf,
   machineActorId,
+  membershipsFromGeometry,
   shareKey,
 } from "./model.ts";
 import { agentMayCommand, cardsControlledBy, circlesOf, rightMode } from "./agent.ts";
@@ -155,24 +156,28 @@ const legacyKeyRights = (on: Partial<Record<"addsApps" | "publishes", true>>) =>
   );
 
 /** The state after migration 44 and the move of its rights to effects (migration 46). */
-const stateOf = (migration: ActorMigration): State => ({
-  circles: new Map(
+const stateOf = (migration: ActorMigration): State => {
+  const circles = new Map(
     migrateRights(
       migration.circles,
       new Map(migration.actors.map((actor) => [actor.id, actor])),
       () => false,
       0,
     ).circles.map((each) => [each.id, each]),
-  ),
-  resources: new Map([admin, site, machineCard, strictSite].map((each) => [each.id, each])),
-  places,
-  shareSettings: new Map([...settings, ...migration.shareSettings]),
-  ends: new Map(),
-  stacks: new Map(),
-  paused: null,
-  machines,
-  actors: new Map(migration.actors.map((actor) => [actor.id, actor])),
-});
+  );
+  return {
+    circles,
+    resources: new Map([admin, site, machineCard, strictSite].map((each) => [each.id, each])),
+    places,
+    memberships: membershipsFromGeometry(circles, places),
+    shareSettings: new Map([...settings, ...migration.shareSettings]),
+    ends: new Map(),
+    stacks: new Map(),
+    paused: null,
+    machines,
+    actors: new Map(migration.actors.map((actor) => [actor.id, actor])),
+  };
+};
 
 const byId = (circles: ReadonlyArray<Circle>, id: string) => circles.find((each) => each.id === id)!;
 const yardenId = actorIdOf(login("yarden@example.com"));
@@ -400,6 +405,10 @@ describe("the migration of members into actors (K-1778, migration 44)", () => {
       places: new Map([
         [admin.id, { x: 0, y: 0 }],
         [winCard.id, { x: 3000, y: 0 }],
+      ]),
+      memberships: new Map([
+        [admin.id, ["owner"]],
+        [winCard.id, ["machines"]],
       ]),
       shareSettings: new Map(),
     };

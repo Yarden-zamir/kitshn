@@ -16,11 +16,11 @@ import {
   type Time,
   circlesHolding,
   credentialKey,
-  insideCircle,
   isPerson,
   isPublicCircle,
   levelRank,
   memberActor,
+  normalizeMembership,
   shareKey,
   shareLevel,
   stackTitle,
@@ -34,6 +34,8 @@ export type Edit =
   /** K-1778: an actor and its credentials. Its rights sit on its chips in circles. */
   | { readonly _tag: "actor"; readonly id: string; readonly after: Actor | null }
   | { readonly _tag: "place"; readonly id: string; readonly after: Point | null }
+  /** K-204: the circles that hold one card, or null / empty for private. */
+  | { readonly _tag: "membership"; readonly id: string; readonly after: ReadonlyArray<string> | null }
   | {
       readonly _tag: "shareSetting";
       readonly resourceId: string;
@@ -78,6 +80,12 @@ export type Change =
       readonly id: string;
       readonly before: Point | null;
       readonly after: Point | null;
+    }
+  | {
+      readonly _tag: "membership";
+      readonly id: string;
+      readonly before: ReadonlyArray<string> | null;
+      readonly after: ReadonlyArray<string> | null;
     }
   | {
       readonly _tag: "shareSetting";
@@ -188,6 +196,10 @@ const current = (state: State, change: Pick<Change, "_tag" | "id">) => {
       return state.actors.get(change.id) ?? null;
     case "place":
       return state.places.get(change.id) ?? null;
+    case "membership": {
+      const list = state.memberships.get(change.id);
+      return list && list.length > 0 ? list : null;
+    }
     case "shareSetting":
       return state.shareSettings.get(change.id) ?? null;
     case "pause":
@@ -214,6 +226,16 @@ const current = (state: State, change: Pick<Change, "_tag" | "id">) => {
 export function resolveEdits(state: State, edits: ReadonlyArray<Edit>): Array<Change> {
   const seen = new Set<string>();
   const changes: Array<Change> = [];
+  const nextCircles = new Set(state.circles.keys());
+  const deletedCircles = new Set<string>();
+  for (const edit of edits) {
+    if (edit._tag !== "circle") continue;
+    if (edit.after) nextCircles.add(edit.id);
+    else {
+      nextCircles.delete(edit.id);
+      if (state.circles.has(edit.id)) deletedCircles.add(edit.id);
+    }
+  }
   for (const edit of edits) {
     const id =
       edit._tag === "shareSetting"
@@ -234,23 +256,56 @@ export function resolveEdits(state: State, edits: ReadonlyArray<Edit>): Array<Ch
       const missing = edit.after.members.find((id) => !state.resources.has(id));
       if (missing) throw new RuleError(`No card "${missing}" exists.`);
     }
-    if ((edit._tag === "place" || edit._tag === "cardEnd") && !state.resources.has(edit.id)) {
+    if (
+      (edit._tag === "place" || edit._tag === "membership" || edit._tag === "cardEnd") &&
+      !state.resources.has(edit.id)
+    ) {
       throw new RuleError(`No card "${edit.id}" exists.`);
     }
     if (edit._tag === "shareSetting" && edit.after) {
       if (!state.resources.has(edit.resourceId)) throw new RuleError(`No card "${edit.resourceId}" exists.`);
-      if (!state.circles.has(edit.circleId)) throw new RuleError(`No circle "${edit.circleId}" exists.`);
+      if (!nextCircles.has(edit.circleId)) throw new RuleError(`No circle "${edit.circleId}" exists.`);
+    }
+    let after: unknown = edit.after;
+    if (edit._tag === "membership") {
+      const normalized = edit.after ? normalizeMembership(edit.after) : [];
+      const missing = normalized.find((circleId) => !nextCircles.has(circleId));
+      if (missing) throw new RuleError(`No circle "${missing}" exists.`);
+      after = normalized.length > 0 ? normalized : null;
     }
     const before = current(state, { _tag: edit._tag, id });
-    if (deepEqual(before, edit.after)) continue;
-    changes.push({ _tag: edit._tag, id, before, after: edit.after } as Change);
+    if (deepEqual(before, after)) continue;
+    changes.push({ _tag: edit._tag, id, before, after } as Change);
+  }
+  const membershipEdited = new Set(
+    changes.flatMap((change) => (change._tag === "membership" ? [change.id] : [])),
+  );
+  // K-509: moving a card to the tray clears its circle memberships too.
+  const trayClears: Array<Change> = [];
+  for (const change of changes) {
+    if (change._tag !== "place" || change.after !== null || membershipEdited.has(change.id)) continue;
+    const before = state.memberships.get(change.id) ?? null;
+    if (before && before.length > 0) {
+      membershipEdited.add(change.id);
+      trayClears.push({ _tag: "membership", id: change.id, before, after: null });
+    }
+  }
+  changes.push(...trayClears);
+  // Deleting a circle removes it from every card's membership in the same revision so Undo brings them back.
+  if (deletedCircles.size > 0) {
+    for (const [cardId, before] of state.memberships) {
+      if (membershipEdited.has(cardId) || !before.some((id) => deletedCircles.has(id))) continue;
+      const kept = before.filter((id) => !deletedCircles.has(id));
+      membershipEdited.add(cardId);
+      changes.push({ _tag: "membership", id: cardId, before, after: kept.length > 0 ? kept : null });
+    }
   }
   return withStackMates(state, changes);
 }
 
 /**
- * K-521: a stack moves as one, so a change that moves one of its cards also moves the others of the stack
- * after the change. Edits and undo both go through this.
+ * K-521: a stack moves and shares as one, so a change that moves or re-shares one of its cards also updates
+ * the others of the stack after the change. Edits and undo both go through this.
  */
 export function withStackMates(state: State, changes: ReadonlyArray<Change>): Array<Change> {
   const stacks = new Map(state.stacks);
@@ -260,25 +315,37 @@ export function withStackMates(state: State, changes: ReadonlyArray<Change>): Ar
     else stacks.delete(change.id);
   }
   const placed = new Set(changes.flatMap((change) => (change._tag === "place" ? [change.id] : [])));
+  const membered = new Set(changes.flatMap((change) => (change._tag === "membership" ? [change.id] : [])));
   const mates: Array<Change> = [];
   for (const change of changes) {
-    if (change._tag !== "place") continue;
-    // A card that goes back to the tray leaves its stack, as a deleted card does; the stack stays put.
-    if (change.after === null) {
-      for (const left of stacksWithout(stacks.values(), change.id)) {
-        mates.push({ _tag: "stack", id: left.id, before: stacks.get(left.id) ?? null, after: left.after });
-        if (left.after) stacks.set(left.id, left.after);
-        else stacks.delete(left.id);
+    if (change._tag === "place") {
+      // A card that goes back to the tray leaves its stack, as a deleted card does; the stack stays put.
+      if (change.after === null) {
+        for (const left of stacksWithout(stacks.values(), change.id)) {
+          mates.push({ _tag: "stack", id: left.id, before: stacks.get(left.id) ?? null, after: left.after });
+          if (left.after) stacks.set(left.id, left.after);
+          else stacks.delete(left.id);
+        }
+        continue;
       }
-      continue;
-    }
-    const stack = [...stacks.values()].find((candidate) => candidate.members.includes(change.id));
-    for (const mate of stack?.members ?? []) {
-      if (placed.has(mate)) continue;
-      placed.add(mate);
-      const before = state.places.get(mate) ?? null;
-      if (!deepEqual(before, change.after))
-        mates.push({ _tag: "place", id: mate, before, after: change.after });
+      const stack = [...stacks.values()].find((candidate) => candidate.members.includes(change.id));
+      for (const mate of stack?.members ?? []) {
+        if (placed.has(mate)) continue;
+        placed.add(mate);
+        const before = state.places.get(mate) ?? null;
+        if (!deepEqual(before, change.after))
+          mates.push({ _tag: "place", id: mate, before, after: change.after });
+      }
+    } else if (change._tag === "membership") {
+      const stack = [...stacks.values()].find((candidate) => candidate.members.includes(change.id));
+      for (const mate of stack?.members ?? []) {
+        if (membered.has(mate)) continue;
+        membered.add(mate);
+        const before = state.memberships.get(mate) ?? null;
+        const normBefore = before && before.length > 0 ? before : null;
+        if (!deepEqual(normBefore, change.after))
+          mates.push({ _tag: "membership", id: mate, before: normBefore, after: change.after });
+      }
     }
   }
   return [...changes, ...mates];
@@ -304,6 +371,9 @@ export function forgetProviderChanges(
   if (cards.length === 0) throw new RuleError(`The machine has no such card of the provider ${provider}.`);
   const edits: Array<Edit> = cards.flatMap((card) => [
     ...(state.places.has(card.id) ? [{ _tag: "place", id: card.id, after: null } as const] : []),
+    ...((state.memberships.get(card.id)?.length ?? 0) > 0
+      ? [{ _tag: "membership", id: card.id, after: null } as const]
+      : []),
     // K-212: the end time goes with the card, and its undo brings it back.
     ...(state.ends.has(card.id) ? [{ _tag: "cardEnd", id: card.id, after: null } as const] : []),
     ...[...state.shareSettings.keys()]
@@ -337,6 +407,9 @@ export function removeAppChanges(state: State, id: string): Array<Change> {
   if (!isAppCard(card)) throw new RuleError(`${resource.name} is not an app that a deploy made (K-909).`);
   const edits: Array<Edit> = [
     ...(state.places.has(id) ? [{ _tag: "place", id, after: null } as const] : []),
+    ...((state.memberships.get(id)?.length ?? 0) > 0
+      ? [{ _tag: "membership", id, after: null } as const]
+      : []),
     // K-212: the end time goes with the card, and its undo brings it back.
     ...(state.ends.has(id) ? [{ _tag: "cardEnd", id, after: null } as const] : []),
     ...[...state.shareSettings.keys()]
@@ -451,7 +524,13 @@ export const targetOf = (change: Change | Forget): RevisionTarget =>
         id: change.id,
         members: [change.before?.members ?? null, change.after?.members ?? null],
       }
-    : { _tag: change._tag, id: change.id };
+    : change._tag === "membership"
+      ? {
+          _tag: "membership",
+          id: change.id,
+          members: [change.before, change.after],
+        }
+      : { _tag: change._tag, id: change.id };
 
 /** A big revision (the setup) sends at most this many items, so the snapshot stays small. */
 const MAX_REVISION_ITEMS = 30;
@@ -472,7 +551,7 @@ export function revisionTargets(changes: ReadonlyArray<RevisionTarget>): {
       ? "pause"
       : tags.has("circle") || tags.has("actor")
         ? "circle"
-        : tags.has("shareSetting")
+        : tags.has("shareSetting") || tags.has("membership")
           ? "share"
           : tags.has("stack")
             ? "stack"
@@ -483,7 +562,11 @@ export function revisionTargets(changes: ReadonlyArray<RevisionTarget>): {
   const add = (item: Item) => items.set(`${item.kind}:${item.id}`, item);
   for (const change of changes) {
     if (change._tag === "circle") add({ kind: "circle", id: change.id });
-    else if (
+    else if (change._tag === "membership") {
+      add({ kind: "card", id: change.id });
+      for (const circleId of (change.members ?? []).flatMap((list) => list ?? []))
+        add({ kind: "circle", id: circleId });
+    } else if (
       change._tag === "place" ||
       change._tag === "app" ||
       change._tag === "providerCard" ||
@@ -505,7 +588,7 @@ export function revisionTargets(changes: ReadonlyArray<RevisionTarget>): {
   return { kind, items: [...items.values()].slice(0, MAX_REVISION_ITEMS) };
 }
 
-/** K-1507: whether a change is part of an item: a card's place, shares, app and stack membership; a circle and its shares. */
+/** K-1507: whether a change is part of an item: a card's place, memberships, shares, app and stack; a circle and its shares. */
 export function touches(change: Change, item: Item): boolean {
   if (item.kind === "circle")
     return (
@@ -514,6 +597,7 @@ export function touches(change: Change, item: Item): boolean {
     );
   switch (change._tag) {
     case "place":
+    case "membership":
     case "app":
     case "providerCard":
     case "address":
@@ -535,8 +619,8 @@ export function touches(change: Change, item: Item): boolean {
 }
 
 /**
- * K-1507: the part of a revision for one item. A circle that the revision dragged by its head (K-504) takes
- * the cards that moved with it.
+ * K-1507: the part of a revision for one item. A circle that the revision dragged with its cards takes the cards
+ * that moved with it in that revision.
  */
 export function itemParts(changes: ReadonlyArray<Change>, item: Item): Array<Change> {
   const dragged =
@@ -549,30 +633,41 @@ export function itemParts(changes: ReadonlyArray<Change>, item: Item): Array<Cha
         change.after !== null &&
         (change.before.x !== change.after.x || change.before.y !== change.after.y),
     );
-  // K-504: the cards that moved with the circle are the ones that sat inside it before the drag.
-  const circleBefore = changes.flatMap((change) =>
-    change._tag === "circle" && change.id === item.id && change.before ? [change.before] : [],
-  )[0];
-  const inside = (change: Change) =>
+  const circleEdit = dragged
+    ? changes.find(
+        (change) => change._tag === "circle" && change.id === item.id && change.before && change.after,
+      )
+    : undefined;
+  const dx =
+    circleEdit && circleEdit._tag === "circle" && circleEdit.before && circleEdit.after
+      ? circleEdit.after.x - circleEdit.before.x
+      : 0;
+  const dy =
+    circleEdit && circleEdit._tag === "circle" && circleEdit.before && circleEdit.after
+      ? circleEdit.after.y - circleEdit.before.y
+      : 0;
+  const carried = (change: Change) =>
+    dragged &&
     change._tag === "place" &&
     change.before !== null &&
-    circleBefore !== undefined &&
-    insideCircle(change.before, circleBefore);
-  return changes.filter((change) => touches(change, item) || (dragged && inside(change)));
+    change.after !== null &&
+    change.after.x - change.before.x === dx &&
+    change.after.y - change.before.y === dy;
+  return changes.filter((change) => touches(change, item) || carried(change));
 }
 
 /**
- * K-1506: what changes touch. `changed` holds the circles that they change, also through a share setting;
- * `all` adds every circle that holds or held one of their cards, at any point that the changes or `state`
- * give it. `pool` holds every circle shape to test, also shapes that no longer exist.
+ * K-1506: what changes touch. `changed` holds the circles that they change, also through a share setting or
+ * membership; `all` adds every circle that holds or held one of their cards.
  */
 function footprint(changes: ReadonlyArray<Change | Forget>, state: State, pool: ReadonlyArray<Circle>) {
   const cards = new Set<string>();
   const changed = new Set<string>();
-  const points: Array<Point> = [];
+  const all = new Set<string>();
   for (const change of changes) {
     if (
       change._tag === "place" ||
+      change._tag === "membership" ||
       change._tag === "app" ||
       change._tag === "providerCard" ||
       change._tag === "address" ||
@@ -581,8 +676,9 @@ function footprint(changes: ReadonlyArray<Change | Forget>, state: State, pool: 
       change._tag === "forget"
     )
       cards.add(change.id);
-    if (change._tag === "place")
-      points.push(...[change.before, change.after].filter((point) => point !== null));
+    if (change._tag === "membership") {
+      for (const id of [...(change.before ?? []), ...(change.after ?? [])]) all.add(id);
+    }
     if (change._tag === "circle") changed.add(change.id);
     // K-1778: an actor change reaches every circle that names the actor.
     if (change._tag === "actor")
@@ -597,12 +693,10 @@ function footprint(changes: ReadonlyArray<Change | Forget>, state: State, pool: 
       changed.add(circle);
     }
   }
+  for (const circleId of changed) all.add(circleId);
   for (const card of cards) {
-    const place = state.places.get(card);
-    if (place) points.push(place);
+    for (const circleId of state.memberships.get(card) ?? []) all.add(circleId);
   }
-  const all = new Set(changed);
-  for (const circle of pool) if (points.some((point) => insideCircle(point, circle))) all.add(circle.id);
   return { cards, changed, all };
 }
 
@@ -720,7 +814,9 @@ export function undoTarget(
   );
   const missing = changes
     .flatMap((change) =>
-      (change._tag === "place" && change.before) || change._tag === "address" || change._tag === "autoUpdate"
+      ((change._tag === "place" || change._tag === "membership") && change.before) ||
+      change._tag === "address" ||
+      change._tag === "autoUpdate"
         ? [change.id]
         : change._tag === "shareSetting" && change.before
           ? [change.id.split("/")[0] ?? ""]
@@ -744,6 +840,7 @@ export function applyChanges(state: State, changes: ReadonlyArray<Change>): Stat
   const actors = new Map(state.actors);
   const resources = new Map(state.resources);
   const places = new Map(state.places);
+  const memberships = new Map(state.memberships);
   const shareSettings = new Map(state.shareSettings);
   const stacks = new Map(state.stacks);
   const ends = new Map(state.ends);
@@ -755,6 +852,12 @@ export function applyChanges(state: State, changes: ReadonlyArray<Change>): Stat
     if (change._tag === "circle") put(circles, change.id, change.after);
     else if (change._tag === "actor") put(actors, change.id, change.after);
     else if (change._tag === "place") put(places, change.id, change.after);
+    else if (change._tag === "membership")
+      put(
+        memberships,
+        change.id,
+        change.after && change.after.length > 0 ? normalizeMembership(change.after) : null,
+      );
     else if (change._tag === "shareSetting") put(shareSettings, change.id, change.after);
     else if (change._tag === "stack") put(stacks, change.id, change.after);
     else if (change._tag === "cardEnd") put(ends, change.id, change.after);
@@ -771,7 +874,19 @@ export function applyChanges(state: State, changes: ReadonlyArray<Change>): Stat
       machines.set(change.id, withAutoUpdate(machine, change.after));
     } else paused = change.after;
   }
-  return { ...state, circles, actors, resources, places, shareSettings, stacks, ends, machines, paused };
+  return {
+    ...state,
+    circles,
+    actors,
+    resources,
+    places,
+    memberships,
+    shareSettings,
+    stacks,
+    ends,
+    machines,
+    paused,
+  };
 }
 
 /**
@@ -782,7 +897,16 @@ export function ruleViolation(state: State): string | null {
   if (!state.circles.has(OWNER_CIRCLE_ID)) return "The Owner circle cannot be deleted.";
   const actorProblem = actorViolation(state);
   if (actorProblem) return actorProblem;
-  // K-521: a card is in one stack at most, and the cards of a stack share one point.
+  // K-204: every card membership names existing cards and circles.
+  for (const [cardId, circleIds] of state.memberships) {
+    if (!state.resources.has(cardId))
+      return `The membership for "${cardId}" names a card that no longer exists.`;
+    for (const circleId of circleIds) {
+      if (!state.circles.has(circleId))
+        return `The card "${state.resources.get(cardId)?.name ?? cardId}" names a circle "${circleId}" that does not exist.`;
+    }
+  }
+  // K-521: a card is in one stack at most, and the cards of a stack share the same circles.
   const stacked = new Set<string>();
   for (const stack of state.stacks.values()) {
     for (const id of stack.members) {
@@ -791,8 +915,11 @@ export function ruleViolation(state: State): string | null {
       if (stacked.has(id)) return `The card "${state.resources.get(id)?.name ?? id}" is in two stacks.`;
       stacked.add(id);
     }
-    const points = new Set(stack.members.map((id) => JSON.stringify(state.places.get(id) ?? null)));
-    if (points.size > 1) return `The cards of the stack "${stackTitle(state, stack)}" must share one place.`;
+    const sets = new Set(
+      stack.members.map((id) => normalizeMembership(state.memberships.get(id) ?? []).join(",")),
+    );
+    if (sets.size > 1)
+      return `The cards of the stack "${stackTitle(state, stack)}" must share the same circles.`;
   }
   // K-719: the Owner circle's share of an owner-control card has no override and no end date.
   for (const [key, setting] of state.shareSettings) {
@@ -1111,7 +1238,10 @@ export function refuseRaiseWhilePaused(before: State, after: State): void {
       throw new RuleError("While paused, access only goes down: a share would end later.");
   // K-212: an end that goes with its card off the map (the expiry, End now) lowers access.
   for (const id of new Set([...before.ends.keys(), ...after.ends.keys()]))
-    if (ends(after.ends.get(id)) > ends(before.ends.get(id)) && after.places.has(id))
+    if (
+      ends(after.ends.get(id)) > ends(before.ends.get(id)) &&
+      (after.places.has(id) || (after.memberships.get(id)?.length ?? 0) > 0)
+    )
       throw new RuleError("While paused, access only goes down: a card would end later.");
   // K-1778: an actor that gains a credential or loses a condition lets in more.
   for (const actor of after.actors.values()) {
@@ -1166,7 +1296,9 @@ export function refuseRaiseWhilePaused(before: State, after: State): void {
 export function prepareUndo(state: State, original: ReadonlyArray<Change>, now: number): Array<Change> {
   const reversed = invert(original);
   const placed = new Set(
-    reversed.flatMap((change) => (change._tag === "place" && change.after !== null ? [change.id] : [])),
+    reversed.flatMap((change) =>
+      (change._tag === "place" || change._tag === "membership") && change.after !== null ? [change.id] : [],
+    ),
   );
   const inverted = reversed.map((change) => withoutPastEnd(change, now, placed));
   const conflict = conflictOf(state, inverted);
@@ -1179,10 +1311,30 @@ export function prepareUndo(state: State, original: ReadonlyArray<Change>, now: 
   // A card that joined a stack since then takes its stack along (K-521).
   const changes = refuseResume(withStackMates(state, inverted));
   const after = applyChanges(state, changes);
-  const own = new Set(inverted.flatMap((change) => (change._tag === "place" ? [change.id] : [])));
-  const goingPublic = shareDiff(state, after).find(
-    (diff) => !own.has(diff.resource.id) && diff.to && !diff.from && isPublicCircle(diff.circle),
+  const own = new Set(
+    inverted.flatMap((change) =>
+      change._tag === "place" || change._tag === "membership" ? [change.id] : [],
+    ),
   );
+  const goingPublic =
+    shareDiff(state, after).find(
+      (diff) => !own.has(diff.resource.id) && diff.to && !diff.from && isPublicCircle(diff.circle),
+    ) ??
+    (() => {
+      for (const circle of after.circles.values()) {
+        const prev = state.circles.get(circle.id);
+        if (!isPublicCircle(circle) || (prev && isPublicCircle(prev))) continue;
+        for (const resource of after.resources.values()) {
+          if (
+            !own.has(resource.id) &&
+            circlesHolding(after, resource.id).some((each) => each.id === circle.id) &&
+            shareLevel(after, resource, circle) !== null
+          )
+            return { resource, circle };
+        }
+      }
+      return undefined;
+    })();
   if (goingPublic) {
     const { resource, circle } = goingPublic;
     const stacked = [...state.stacks.values()].some((stack) => stack.members.includes(resource.id));

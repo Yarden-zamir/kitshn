@@ -436,6 +436,10 @@ it("runs each gated row through the owner code: it fails only where the owner fa
       JSON.stringify(card),
     );
     state.storage.sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('vps', ?, ?)", owner.x, owner.y);
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES ('vps', ?)",
+      JSON.stringify([owner.id]),
+    );
     return owner;
   });
   await evictDurableObject(stub);
@@ -602,6 +606,10 @@ it.each([
         "INSERT OR REPLACE INTO places (id, x, y) VALUES ('vps', ?, ?)",
         owner.x,
         owner.y,
+      );
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO memberships (id, body) VALUES ('vps', ?)",
+        JSON.stringify([owner.id]),
       );
     });
     await evictDurableObject(stub);
@@ -790,6 +798,11 @@ const placeMachineCards = async (spot: "agents" | "owner") => {
        SELECT id, ?, ? FROM resources WHERE json_extract(body, '$.machine') = 'vps'`,
       x,
       y,
+    );
+    state.storage.sql.exec(
+      `INSERT OR REPLACE INTO memberships (id, body)
+       SELECT id, ? FROM resources WHERE json_extract(body, '$.machine') = 'vps'`,
+      JSON.stringify([spot === "agents" ? "agents" : owner.id]),
     );
   });
   await evictDurableObject(stub);
@@ -1104,6 +1117,10 @@ it("lets a token raise access only by its shares: automatic runs, ask and defaul
     await setup({}, null, atAdmin, [chip]);
     await runInDurableObject(stub, (_, state) => {
       insertActors(state.storage.sql, [added]);
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO memberships (id, body) VALUES ('kitshn-admin', ?)",
+        JSON.stringify(["agents", OWNER_CIRCLE_ID]),
+      );
       state.storage.sql.exec("DELETE FROM proposals");
     });
     await evictDurableObject(stub);
@@ -1138,6 +1155,12 @@ it("lets a token raise access only by its shares: automatic runs, ask and defaul
       resume.status === 403,
     ]);
   }
+  await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES ('kitshn-admin', ?)",
+      JSON.stringify([OWNER_CIRCLE_ID]),
+    );
+  });
   expect(outcomes).toEqual([
     ["automatic", 200, { outcome: "done", members: 1, asks: [] }, true, true],
     ...(["ask", "default"] as const).map((mode) => [
@@ -1264,6 +1287,10 @@ it("lets an agent key with shares automatic move its own card into another circl
       JSON.stringify(card),
     );
     state.storage.sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('key-card', 5000, 5000)");
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES ('key-card', ?)",
+      JSON.stringify(["agents"]),
+    );
     return JSON.parse(
       state.storage.sql.exec<{ body: string }>("SELECT body FROM circles WHERE id = ?", OWNER_CIRCLE_ID).one()
         .body,
@@ -1277,7 +1304,7 @@ it("lets an agent key with shares automatic move its own card into another circl
   );
   const renamed = { ...(JSON.parse(agents.body) as Circle), name: "Mine" };
   const rename = await apply([{ _tag: "circle", id: "agents", after: renamed }]);
-  const share = await apply([{ _tag: "place", id: "key-card", after: { x: owner.x, y: owner.y } }]);
+  const share = await apply([{ _tag: "membership", id: "key-card", after: [owner.id] }]);
   expect([rename.status, share.status]).toEqual([403, 200]);
 });
 

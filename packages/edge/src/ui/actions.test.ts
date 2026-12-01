@@ -86,6 +86,13 @@ function context(version = "0123456789ab"): ActionContext {
       ["a", { x: -500, y: 0 }],
       ["b", { x: -500, y: 0 }],
     ]),
+    memberships: new Map([
+      ...s.memberships,
+      ["riffle", [OWNER_CIRCLE_ID]],
+      ["vps", [OWNER_CIRCLE_ID]],
+      ["a", ["her"]],
+      ["b", ["her"]],
+    ]),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map([["s1", { id: "s1", name: "Docs", members: ["a", "b"] }]]),
@@ -353,7 +360,7 @@ describe("a stacked card leaves a circle (K-527)", () => {
     expect(items(loose).every((item) => "run" in item)).toBe(true);
   });
 
-  it("moves only the card out of its stack, or the whole stack", () => {
+  it("unshares only the card out of its stack, or the whole stack", () => {
     const { state } = context();
     const a = state.resources.get("a");
     const her = state.circles.get("her");
@@ -362,24 +369,29 @@ describe("a stacked card leaves a circle (K-527)", () => {
       const plan = reshareEdits(state, a, her, false, part);
       if ("refused" in plan) throw new Error(plan.refused);
       const after = applyChanges(state, resolveEdits(state, plan.edits));
-      return { stack: after.stacks.get("s1") ?? null, b: after.places.get("b"), a: after.places.get("a") };
+      return {
+        stack: after.stacks.get("s1") ?? null,
+        b: after.memberships.get("b") ?? [],
+        a: after.memberships.get("a") ?? [],
+      };
     };
-    // The card leaves alone: a stack left with one card goes, and the other card stays where it was.
+    // The card leaves alone: a stack left with one card goes, and the other card stays in Her.
     const card = moved("card");
     expect(card.stack).toBeNull();
-    expect(card.b).toEqual({ x: -500, y: 0 });
-    expect(card.a).not.toEqual({ x: -500, y: 0 });
-    // Undo of "This card" puts the card back on its stack and brings the stack back.
+    expect(card.b).toEqual(["her"]);
+    expect(card.a).toEqual([]);
+    // Undo of "This card" puts the card back into Her and brings the stack back.
     const plan = reshareEdits(state, a, her, false, "card");
     if ("refused" in plan) throw new Error(plan.refused);
     const changes = resolveEdits(state, plan.edits);
     const undone = applyChanges(applyChanges(state, changes), invert(changes));
     expect(undone.stacks.get("s1")?.members).toEqual(["a", "b"]);
-    expect(undone.places.get("a")).toEqual({ x: -500, y: 0 });
+    expect(undone.memberships.get("a")).toEqual(["her"]);
     // The stack leaves together, as before.
     const stack = moved("stack");
     expect(stack.stack?.members).toEqual(["a", "b"]);
-    expect(stack.b).toEqual(stack.a);
+    expect(stack.a).toEqual([]);
+    expect(stack.b).toEqual([]);
   });
 });
 
@@ -490,22 +502,19 @@ describe("refused actions", () => {
     );
     expect(unshare.find((item) => item.id === `unshare:${OWNER_CIRCLE_ID}`)?.refused).toMatch(/admin/);
     expect(runnable(paletteEntries(ctx, handlers))).not.toContain("🔐 kitshn admin · Unshare from…: Owner");
-    // A card in Everyone only cannot also be in Her: the two circles do not overlap.
-    const loose = {
-      ...ctx,
-      state: { ...ctx.state, places: new Map([...ctx.state.places, ["loose", { x: 700, y: 0 }]]) },
-    };
-    const share = items(find(actionsFor(loose, handlers, { _tag: "card", id: "loose" }), "share"));
-    expect(share.find((item) => item.id === "share:her")?.refused).toMatch(/No spot/);
+    // While paused, sharing with a new circle is refused (K-1504: access only goes down).
+    const paused = { ...ctx, state: { ...ctx.state, paused: "lockdown" as const } };
+    const share = items(find(actionsFor(paused, handlers, { _tag: "card", id: "riffle" }), "share"));
+    expect(share.find((item) => item.id === "share:her")?.refused).toMatch(/only goes down/);
     expect(calls).toEqual([]);
   });
 
   it("shows Add to stack refused when the stack's circles break a rule (K-105)", () => {
     const ctx = context();
-    // The stack lies outside every circle, so the admin card that joins it would leave the Owner circle.
+    // The stack holds Her (not Owner), so adding the admin card to it would move admin out of Owner.
     const state: State = {
       ...ctx.state,
-      places: new Map([...ctx.state.places, ["a", { x: 5000, y: 0 }], ["b", { x: 5000, y: 0 }]]),
+      memberships: new Map([...ctx.state.memberships, ["a", []], ["b", []]]),
     };
     const groups = actionsFor({ ...ctx, state }, recorder().handlers, {
       _tag: "card",

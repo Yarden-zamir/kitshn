@@ -23,6 +23,7 @@ import {
   type State,
   circlesHolding,
   isPublicCircle,
+  normalizeMembership,
   shareKey,
   stackTitle,
   levelName,
@@ -258,7 +259,7 @@ export function refusal(state: State, edits: ReadonlyArray<Edit>): string | null
 export type StackPart = "card" | "stack";
 
 /**
- * K-511: the edit that shares or unshares a card without a drag, or why no spot on the map fits. With `part`
+ * K-511: the edit that shares or unshares a card without a drag (K-204 explicit membership). With `part`
  * "card", a stacked card also leaves its stack (K-527), and a stack left with one card goes.
  */
 export function reshareEdits(
@@ -271,14 +272,17 @@ export function reshareEdits(
   const wanted = new Set(circlesHolding(state, resource.id).map((held) => held.id));
   if (share) wanted.add(circle.id);
   else wanted.delete(circle.id);
-  const to = placeInside(state, state.places.get(resource.id) ?? { x: circle.x, y: circle.y }, wanted);
-  if (!to)
-    return {
-      refused: `No spot on the map is inside exactly those circles. Move "${circle.name}" so it overlaps the others, or drag the card.`,
-    };
+  const ids = normalizeMembership([...wanted]);
   // A stacked card takes its stack along (K-521); resolveEdits adds its mates. A card that leaves its stack
   // in the same change moves alone, because the mates follow the stack as it is after the change.
-  const edits: Array<Edit> = [{ _tag: "place", id: resource.id, after: to }];
+  const edits: Array<Edit> = [{ _tag: "membership", id: resource.id, after: ids.length > 0 ? ids : null }];
+  if (!state.places.has(resource.id) && ids.length > 0) {
+    const to = placeInside(state, { x: circle.x, y: circle.y }, wanted) ?? {
+      x: Math.round(circle.x),
+      y: Math.round(circle.y),
+    };
+    edits.unshift({ _tag: "place", id: resource.id, after: to });
+  }
   const stack = part === "card" ? ownStack(state, resource.id) : undefined;
   if (stack) {
     const rest = stack.members.filter((id) => id !== resource.id);
@@ -312,8 +316,13 @@ export function stackOntoEdits(
   const into = [...state.stacks.values()].find((stack) => stack.members.includes(target));
   const moving = ids.filter((id) => id !== target && !into?.members.includes(id));
   if (moving.length === 0) return null;
+  const targetCircles = normalizeMembership(state.memberships.get(target) ?? []);
+  const membershipAfter = targetCircles.length > 0 ? targetCircles : null;
   const edits: Array<Edit> = [
-    ...moving.map((id): Edit => ({ _tag: "place", id, after: place })),
+    ...moving.flatMap((id): Array<Edit> => [
+      { _tag: "place", id, after: place },
+      { _tag: "membership", id, after: membershipAfter },
+    ]),
     ...leaveStacks(state, moving, into),
   ];
   const targetName = state.resources.get(target)?.name;

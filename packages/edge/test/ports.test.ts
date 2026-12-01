@@ -51,6 +51,10 @@ async function setup() {
     sql.exec("INSERT OR REPLACE INTO resources (id, body) VALUES ('card1', ?)", JSON.stringify(card));
     sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('card1', 9000, 9000)");
     sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES ('card1', ?)",
+      JSON.stringify(["friends"]),
+    );
+    sql.exec(
       `INSERT OR REPLACE INTO port_cards (card_id, machine_id, name, ports, door_ms, srv, relay_id, v4, v6)
        VALUES ('card1', 'vps', 'mc', '[{"port":25565,"proto":"tcp"}]', 3600000, 'minecraft', NULL, '198.51.100.7', NULL)`,
     );
@@ -318,19 +322,24 @@ it("opens the ports of a port card in Everyone to all and gates them again after
   };
   const everyone = state.circles.find((circle) => circle.id === "everyone");
   if (!everyone) throw new Error("The seed has no Everyone circle.");
-  const place = (after: { x: number; y: number }) =>
+  const share = (circles: ReadonlyArray<string>, after: { x: number; y: number }) =>
     send("/api/apply", {
       method: "POST",
       headers: owner,
-      body: JSON.stringify({ edits: [{ _tag: "place", id: "card1", after }] }),
+      body: JSON.stringify({
+        edits: [
+          { _tag: "place", id: "card1", after },
+          { _tag: "membership", id: "card1", after: circles },
+        ],
+      }),
     });
 
-  expect((await place({ x: everyone.x, y: everyone.y })).status).toBe(200);
+  expect((await share(["everyone"], { x: everyone.x, y: everyone.y })).status).toBe(200);
   expect((await doorJobs(stub)).at(-1)?.plan).toMatchObject({ ports: [], doors: [] });
   // After a restart, a commit sends no plan that equals the last one.
   await evictDurableObject(stub);
   const before = (await doorJobs(stub)).length;
-  expect((await place({ x: everyone.x + 1, y: everyone.y })).status).toBe(200);
+  expect((await share(["everyone"], { x: everyone.x + 1, y: everyone.y })).status).toBe(200);
   expect(await doorJobs(stub)).toHaveLength(before);
   // The connect page needs no login and offers no door.
   const view = (await portCard(stub, {
@@ -343,7 +352,7 @@ it("opens the ports of a port card in Everyone to all and gates them again after
   };
   expect(view).toMatchObject({ decision: "allow", openToAll: true });
 
-  expect((await place({ x: 9000, y: 9000 })).status).toBe(200);
+  expect((await share(["friends"], { x: 9000, y: 9000 })).status).toBe(200);
   expect((await doorJobs(stub)).at(-1)?.plan.ports).toEqual([{ port: 25565, proto: "tcp" }]);
   const opened = await portCard(stub, {
     name: "mc",
@@ -354,7 +363,7 @@ it("opens the ports of a port card in Everyone to all and gates them again after
   expect((await doorJobs(stub)).at(-1)?.plan.doors.map((door) => door.address)).toEqual(["203.0.113.9"]);
 
   // Shared again, then a pause gates the ports, and the connect page asks for a login (K-1504).
-  expect((await place({ x: everyone.x, y: everyone.y })).status).toBe(200);
+  expect((await share(["everyone"], { x: everyone.x, y: everyone.y })).status).toBe(200);
   expect((await doorJobs(stub)).at(-1)?.plan.ports).toEqual([]);
   const paused = await send("/api/apply", {
     method: "POST",

@@ -407,6 +407,9 @@ export const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
     "CREATE INDEX dns_objects_retry ON dns_objects (retry_at) WHERE error IS NOT NULL",
     "CREATE INDEX route_objects_retry ON route_objects (retry_at) WHERE error IS NOT NULL",
   ],
+  // 50: explicit card circle membership (K-204). Its code step (`migrateMemberships`) computes each card's circle ids
+  // from legacy `places` and `circles` geometry once, in the transaction of the migration, so zero shares change.
+  ["CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)"],
 ];
 
 /** K-819: the migration after which the Durable Object derives the repo ids of older deploy rows. */
@@ -417,6 +420,8 @@ export const AGENTS_MIGRATION = 42;
 export const ACTORS_MIGRATION = 44;
 /** K-1730: the migration of the effects; a database or an import from before it runs `migrateRights`. */
 export const EFFECTS_MIGRATION = 46;
+/** K-204: the migration of explicit card circle memberships; a database or an import from before it runs `migrateMemberships`. */
+export const MEMBERSHIP_MIGRATION = 50;
 
 /**
  * Runs the migrations after `from`, up to `to` (K-1833 stops at the schema of an export). Returns the new version.

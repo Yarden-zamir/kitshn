@@ -21,7 +21,6 @@ import {
   type Point,
   ADMIN_RESOURCE_ID,
   circlesHolding,
-  insideCircle,
   isPublicCircle,
   memberLabel,
   pauseReach,
@@ -555,7 +554,11 @@ export function App() {
    */
   const confirmPublic = async (at: Point, what: string | undefined) => {
     const circles = [...(state?.circles.values() ?? [])];
-    const wanted = new Set(circles.filter((circle) => insideCircle(at, circle)).map((circle) => circle.id));
+    const wanted = new Set(
+      circles
+        .filter((circle) => Math.hypot(at.x - circle.x, at.y - circle.y) <= circle.r)
+        .map((circle) => circle.id),
+    );
     const publicHere = circles.filter((circle) => wanted.has(circle.id) && isPublicCircle(circle));
     if (publicHere.length === 0) return wanted;
     const where = publicHere.map((circle) => circle.name).join(", ");
@@ -591,8 +594,11 @@ export function App() {
       const point = spot && at ? (placeInside(state, spot, wanted) ?? at) : null;
       const step = `${index + 1} of ${fitting.length}: ${file.name}`;
       setProgress(`Uploading ${step}`);
-      const result = await upload(file, point, (fraction) =>
-        setProgress(`Uploading ${step} · ${Math.round(fraction * 100)}%`),
+      const result = await upload(
+        file,
+        point,
+        (fraction) => setProgress(`Uploading ${step} · ${Math.round(fraction * 100)}%`),
+        [...wanted],
       );
       if ("error" in result) errors.push(result.error);
       else added.push(result);
@@ -1605,7 +1611,7 @@ export function App() {
         : null;
       const prefix = folders.length > 1 ? `${index + 1} of ${folders.length}, ${folder}: ` : "";
       const result = await uploadFolder(
-        "card" in target ? { card: target.card.id } : { folder, at: spot },
+        "card" in target ? { card: target.card.id } : { folder, at: spot, circles: [...wanted] },
         files,
         (text) => setProgress(`${prefix}${text}`),
       );

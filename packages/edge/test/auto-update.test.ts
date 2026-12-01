@@ -60,6 +60,11 @@ async function setup() {
       owner.x,
       owner.y,
     );
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+      card.id,
+      JSON.stringify([owner.id]),
+    );
   });
   await evictDurableObject(stub);
   return stub;
