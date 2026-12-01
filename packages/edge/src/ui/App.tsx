@@ -123,6 +123,7 @@ import {
   type StackPart,
   stackChoice,
   stackOntoEdits,
+  sumCirclesEdits,
 } from "./actions.ts";
 import type { Rect } from "./popover.ts";
 import { AddSite } from "./Add.tsx";
@@ -1625,6 +1626,19 @@ export function App() {
           }),
         ),
     reshare: (resource, circle, share, part) => void reshare(resource, circle, share, part),
+    sumCircles: (resource, addCircleIds, roomTitle) => {
+      const plan = sumCirclesEdits(state, resource, addCircleIds);
+      if ("refused" in plan) {
+        showToast({ text: plan.refused, error: true, undo: null });
+        return;
+      }
+      void commit(
+        plan.edits,
+        shareDiff(state, applyChanges(state, resolveEdits(state, plan.edits))),
+        `Combined ${resource.name} with ${roomTitle}.`,
+      );
+    },
+    uploadToRoom: (circleIds) => uploadTo(circleIds.length > 0 ? { x: 0, y: 0 } : null, circleIds),
     setLevel: (resource, circle, level) =>
       void applyEdits([levelEdit(state, resource, circle, level)]).then(
         (result) => result.ok || showToast({ text: result.error, error: true, undo: null }),
@@ -1755,6 +1769,12 @@ export function App() {
           flash={groupFlash.size > 0 ? new Set([...flash, ...groupFlash]) : flash}
           pullRequests={pullRequests}
           onCommit={(edits, diffs, done) => void commit(edits, diffs, done)}
+          onError={(message) => showToast({ text: message, error: true, undo: null })}
+          onOpenAddress={handlers.openAddress}
+          onJoinMachineToCircle={(machineId, circle) => {
+            const machine = state.resources.get(machineId);
+            if (machine) void joinCircle(machine, circle);
+          }}
           onRenameStack={(stackId, name) => void stacks.rename(stackId, name)}
           onUnstack={(stackId) => void stacks.unstack(stackId)}
           onNewCircleFor={(ids) => void newCircleFor(ids)}

@@ -30,6 +30,7 @@ import {
   paletteEntries,
   type PaletteEntry,
   reshareEdits,
+  sumCirclesEdits,
 } from "./actions.ts";
 import { applyChanges, invert, resolveEdits } from "../core/changes.ts";
 
@@ -175,6 +176,7 @@ describe("card actions", () => {
       "copy",
       "add-redirect",
       "share",
+      "sum-circles",
       "unshare",
       "select-kind",
       "add-to-stack",
@@ -639,5 +641,41 @@ describe("port cards (K-534)", () => {
     run(remove);
     expect(calls).toEqual([["removePortCard", portCard]]);
     expect(ids(actionsFor(base, handlers, { _tag: "card", id: "riffle" }))).not.toContain("remove-port card");
+  });
+
+  it("exposes Sum circles with… parity and multi-circle room context menus (K-511, K-523)", () => {
+    const { handlers, calls } = recorder();
+    const ctx = context();
+    const riffle = ctx.state.resources.get("riffle");
+    expect(riffle).toBeDefined();
+
+    // sumCirclesEdits keeps existing circles and adds the target room's circles.
+    const plan = sumCirclesEdits(ctx.state, riffle!, ["her"]);
+    expect("edits" in plan).toBe(true);
+    if ("edits" in plan) {
+      const next = applyChanges(ctx.state, resolveEdits(ctx.state, plan.edits));
+      expect(next.memberships.get("riffle")).toEqual(["her", OWNER_CIRCLE_ID]);
+    }
+
+    // Menu and palette expose "Sum circles with…".
+    const groups = actionsFor(ctx, handlers, { _tag: "card", id: "riffle" });
+    const sum = find(groups, "sum-circles");
+    expect(sum.label).toBe("Sum circles with…");
+    const herItem = items(sum).find((item) => item.id === "sum:her");
+    expect(herItem).toBeDefined();
+    run(herItem!);
+    expect(calls.some((call) => call[0] === "sumCircles")).toBe(true);
+
+    // Multi-circle room context menu lists upload + each circle's editor + Fit.
+    const roomGroups = actionsFor(ctx, handlers, {
+      _tag: "room",
+      signature: `her,${OWNER_CIRCLE_ID}`,
+      circleIds: ["her", OWNER_CIRCLE_ID],
+      title: "Her + Owner",
+    });
+    expect(ids(roomGroups)).toContain("room-upload");
+    expect(ids(roomGroups)).toContain("room-circle:her");
+    expect(ids(roomGroups)).toContain(`room-circle:${OWNER_CIRCLE_ID}`);
+    expect(ids(roomGroups)).toContain("fit");
   });
 });

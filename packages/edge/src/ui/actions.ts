@@ -30,6 +30,7 @@ import {
   levelsOf,
 } from "../core/model.ts";
 import { USER_STACK, circleForCards, placeInside } from "../core/place.ts";
+import { deriveRooms } from "../core/rooms.ts";
 import type { MachineView, Snapshot } from "../core/protocol.ts";
 import { commandsFor } from "../core/providers.ts";
 import { kindInfo } from "./kinds.ts";
@@ -69,6 +70,12 @@ export type MenuTarget =
   | { readonly _tag: "card"; readonly id: string }
   | { readonly _tag: "stack"; readonly id: string }
   | { readonly _tag: "circle"; readonly id: string }
+  | {
+      readonly _tag: "room";
+      readonly signature: string;
+      readonly circleIds: ReadonlyArray<string>;
+      readonly title: string;
+    }
   | { readonly _tag: "map"; readonly at: Point }
   /** K-526: the "+" of the toolbar. */
   | { readonly _tag: "add" };
@@ -108,6 +115,9 @@ export interface ActionHandlers {
   readonly copyRepoCommand: (resource: Resource) => void;
   /** `part` says whether a stacked card leaves alone (and leaves its stack) or takes its stack along. */
   readonly reshare: (resource: Resource, circle: Circle, share: boolean, part: StackPart) => void;
+  /** K-511, K-523: keyboard/menu parity for ⌘+Drag = Sum (adds a room's circles to the card's existing circles). */
+  readonly sumCircles?: (resource: Resource, addCircleIds: ReadonlyArray<string>, roomTitle: string) => void;
+  readonly uploadToRoom?: (circleIds: ReadonlyArray<string>) => void;
   readonly setLevel: (resource: Resource, circle: Circle, level: Level | null) => void;
   readonly place: (resource: Resource) => void;
   readonly toTray: (resource: Resource) => void;
@@ -292,6 +302,32 @@ export function reshareEdits(
   return refused ? { refused } : { edits };
 }
 
+/**
+ * K-511, K-523: edits that add `addCircleIds` to a card's existing circles (union of circles,
+ * matching ⌘+Drag = Sum). A stacked card takes its stack along via `resolveEdits`.
+ */
+export function sumCirclesEdits(
+  state: State,
+  resource: Resource,
+  addCircleIds: ReadonlyArray<string>,
+): { readonly edits: Array<Edit> } | { readonly refused: string } {
+  const before = normalizeMembership(state.memberships.get(resource.id) ?? []);
+  const after = normalizeMembership([...before, ...addCircleIds.filter((id) => state.circles.has(id))]);
+  if (after.join(",") === before.join(","))
+    return { refused: `${resource.name} already has all of these circles.` };
+  const edits: Array<Edit> = [{ _tag: "membership", id: resource.id, after }];
+  if (!state.places.has(resource.id)) {
+    const first = state.circles.get(after[0] ?? "");
+    edits.unshift({
+      _tag: "place",
+      id: resource.id,
+      after: first ? { x: Math.round(first.x), y: Math.round(first.y) } : { x: 0, y: 0 },
+    });
+  }
+  const refused = refusal(state, edits);
+  return refused ? { refused } : { edits };
+}
+
 /** The edits that take `moving` out of their stacks, except `keep`; a stack left with one card goes (K-521). */
 export function leaveStacks(state: State, moving: ReadonlyArray<string>, keep?: Stack): Array<Edit> {
   return [...state.stacks.values()].flatMap((stack): Array<Edit> => {
@@ -406,6 +442,9 @@ function shareActions(state: State, h: ActionHandlers, resource: Resource): Arra
   const others = circles.filter((circle) => !holding.has(circle.id));
   const held = circles.filter((circle) => holding.has(circle.id));
   const refused = newCircleRefusal(state, [resource.id]);
+  const rooms = deriveRooms(state).filter(
+    (room) => !room.isPrivate && room.circleIds.some((id) => !holding.has(id)),
+  );
   return [
     {
       id: "share",
@@ -431,6 +470,26 @@ function shareActions(state: State, h: ActionHandlers, resource: Resource): Arra
         },
       ],
     },
+    ...(h.sumCircles && rooms.length > 0
+      ? [
+          {
+            id: "sum-circles",
+            label: "Sum circles with…",
+            keywords: "combine merge room cmd drag sum",
+            tip: `Keep ${resource.name}'s current circles and add every circle of another room (same as ⌘+Drag).`,
+            items: rooms.map((room) => {
+              const plan = sumCirclesEdits(state, resource, room.circleIds);
+              return {
+                id: `sum:${room.signature}`,
+                label: room.title,
+                tip: `Combine ${resource.name} with ${room.title}: keeps current circles and adds ${room.title}.`,
+                ...("refused" in plan ? { refused: plan.refused } : {}),
+                run: () => h.sumCircles?.(resource, room.circleIds, room.title),
+              };
+            }),
+          },
+        ]
+      : []),
     ...(held.length > 0
       ? [
           {
@@ -1233,6 +1292,39 @@ export function mapActions(ctx: ActionContext, h: ActionHandlers, at: Point | nu
   ];
 }
 
+/** Context menu for a multi-circle (combination) room or Private zone (K-523). */
+export function roomActions(
+  ctx: ActionContext,
+  h: ActionHandlers,
+  room: Extract<MenuTarget, { _tag: "room" }>,
+): ActionGroups {
+  const circles = room.circleIds.flatMap((id) => ctx.state.circles.get(id) ?? []);
+  return [
+    [
+      ...(h.uploadToRoom
+        ? [
+            {
+              id: "room-upload",
+              label: `Upload files into ${room.title}…`,
+              tip:
+                circles.length === 0
+                  ? "Upload pages or files into Private."
+                  : `Upload pages or files directly into ${room.title}.`,
+              run: () => h.uploadToRoom?.(room.circleIds),
+            },
+          ]
+        : []),
+      ...circles.map((circle) => ({
+        id: `room-circle:${circle.id}`,
+        label: `Edit ${circle.name} (${circle.level})`,
+        tip: `Open ${circle.name} in the side panel to edit its members, level, passkey, and rights.`,
+        run: () => h.editCircle(circle.id),
+      })),
+    ],
+    [{ id: "fit", label: "Fit all rooms", tip: "Fit every room in the view.", run: h.fit }],
+  ].filter((group) => group.length > 0);
+}
+
 /** The groups for a menu target, or null when its item is gone. */
 export function actionsFor(ctx: ActionContext, h: ActionHandlers, target: MenuTarget): ActionGroups | null {
   switch (target._tag) {
@@ -1248,6 +1340,8 @@ export function actionsFor(ctx: ActionContext, h: ActionHandlers, target: MenuTa
       const circle = ctx.state.circles.get(target.id);
       return circle ? circleActions(ctx, h, circle) : null;
     }
+    case "room":
+      return roomActions(ctx, h, target);
     case "map":
       return mapActions(ctx, h, target.at);
     case "add":

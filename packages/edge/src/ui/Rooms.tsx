@@ -1,6 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { type Edit, type ShareDiff, applyChanges, resolveEdits, shareDiff } from "../core/changes.ts";
-import { type CardKind, type Point, type State } from "../core/model.ts";
+import {
+  type Edit,
+  type ShareDiff,
+  applyChanges,
+  lockoutReason,
+  resolveEdits,
+  shareDiff,
+} from "../core/changes.ts";
+import {
+  type CardKind,
+  type Circle,
+  type Level,
+  type Point,
+  type State,
+  normalizeMembership,
+} from "../core/model.ts";
 import {
   PRIVATE_ROOM_KEY,
   ROOM_GRID,
@@ -23,11 +37,12 @@ import { reachOf } from "../core/reach.ts";
 import { parseSiteInput } from "../core/sites.ts";
 import { openToAll } from "../core/library.ts";
 import { type Box } from "../core/place.ts";
-import { type MenuTarget, untilText } from "./actions.ts";
+import { AccessMatrixPopover, memberKey, roomAccessBadge } from "./AccessMatrix.tsx";
+import { type MenuTarget, NEW_CIRCLE, refusal, untilText } from "./actions.ts";
 import { MoreButton } from "./controls.tsx";
 import { type DropTarget, dropHover } from "./drop.ts";
 import { ItemIcon } from "./ItemIcon.tsx";
-import { LEVEL_COLORS, kindInfo } from "./kinds.ts";
+import { CIRCLE_COLORS, LEVEL_COLORS, MEMBER_ICONS, kindInfo } from "./kinds.ts";
 import { type Fingers, type View, ZOOM, fitView, pinchView } from "./layout.ts";
 import { ACCESS_TIPS, type Selection } from "./Map.tsx";
 import { CardPreview } from "./Peek.tsx";
@@ -36,6 +51,7 @@ import { HOLD_MS, type Press, fingerDown, startPress, stepPress } from "./press.
 import { ProgressSticker } from "./Progress.tsx";
 import { ReachLayer, useShareClock } from "./Reach.tsx";
 import { whenText } from "./time.ts";
+import { WhoDrawer, type WhoEntry, collectWhoEntries, whoRoomLevel } from "./WhoDrawer.tsx";
 
 const px = (value: number) => `${Math.round(value)}px`;
 
@@ -99,6 +115,13 @@ type DragState =
       readonly startClient: Point;
       pointer: Point;
       moved: boolean;
+    }
+  | {
+      readonly type: "who";
+      readonly entry: WhoEntry;
+      readonly startClient: Point;
+      pointer: Point;
+      moved: boolean;
     };
 
 export interface RoomsProps {
@@ -129,6 +152,9 @@ export interface RoomsProps {
   readonly onDropSite: (text: string) => void;
   readonly onUploadToRoom: (circles: ReadonlyArray<string>) => void;
   readonly onCommit: (edits: Array<Edit>, diffs: Array<ShareDiff>, done?: string) => void;
+  readonly onError: (message: string) => void;
+  readonly onOpenAddress: (address: string) => void;
+  readonly onJoinMachineToCircle: (machineId: string, circle: Circle) => void;
   readonly onRenameStack: (stackId: string, name: string) => void;
   readonly onUnstack: (stackId: string) => void;
   readonly onNewCircleFor: (ids: ReadonlyArray<string>) => void;
@@ -146,6 +172,18 @@ export function RoomsView(props: RoomsProps) {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [openWin, setOpenWin] = useState<OpenStackWindow | null>(null);
   const [renameDraft, setRenameDraft] = useState<string>("");
+  const [renamingRoom, setRenamingRoom] = useState<{
+    readonly signature: string;
+    readonly circleId: string;
+    readonly value: string;
+  } | null>(null);
+  const [openMatrices, setOpenMatrices] = useState<ReadonlySet<string>>(new Set());
+  const [whoOpen, setWhoOpen] = useState(false);
+  const [highlightWho, setHighlightWho] = useState<string | null>(null);
+  const [overMatrixTarget, setOverMatrixTarget] = useState<{
+    readonly roomSig: string;
+    readonly level: Level;
+  } | null>(null);
   const [overRoomSig, setOverRoomSig] = useState<string | null>(null);
   const [overCardId, setOverCardId] = useState<string | null>(null);
   const [overStackWin, setOverStackWin] = useState<boolean>(false);
@@ -155,6 +193,8 @@ export function RoomsView(props: RoomsProps) {
   } | null>(null);
   const [glide, setGlide] = useState(false);
   const glideTimer = useRef<number | null>(null);
+  const proxRaf = useRef<number>(0);
+  const proxPt = useRef<Point | null>(null);
 
   const fingers = useRef(new Map<number, Point>());
   const hold = useRef<{ press: Press; readonly target: MenuTarget; timer: number | null } | null>(null);
@@ -171,8 +211,10 @@ export function RoomsView(props: RoomsProps) {
       rightRelease.current = null;
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && openWin) {
-        setOpenWin(null);
+      if (event.key === "Escape") {
+        if (renamingRoom) setRenamingRoom(null);
+        else if (openWin) setOpenWin(null);
+        else if (openMatrices.size > 0) setOpenMatrices(new Set());
       }
     };
     addEventListener("pointerdown", forget, true);
@@ -183,10 +225,58 @@ export function RoomsView(props: RoomsProps) {
       removeEventListener("blur", forget);
       removeEventListener("keydown", onKey);
     };
-  }, [openWin]);
+  }, [openWin, openMatrices, renamingRoom]);
+
+  // Proximity-reveal hover zones: room top-third (+ outside halo) reveals actions; bottom-right corner halo reveals resize knob.
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const applyProximity = () => {
+      proxRaf.current = 0;
+      if (!proxPt.current || drag !== null) return;
+      const { x: cx, y: cy } = proxPt.current;
+      const PAD = 22;
+      const TOP_PAD = 34;
+      const RSZ_ROOM_R = 38;
+      for (const roomEl of vp.querySelectorAll<HTMLElement>(".lroom")) {
+        const rect = roomEl.getBoundingClientRect();
+        const inTop =
+          cx >= rect.left - PAD &&
+          cx <= rect.right + PAD &&
+          cy >= rect.top - TOP_PAD &&
+          cy <= rect.top + Math.max(48, rect.height * 0.36);
+        const inRsz = Math.hypot(cx - rect.right, cy - rect.bottom) <= RSZ_ROOM_R;
+        roomEl.classList.toggle("hot-top", inTop);
+        roomEl.classList.toggle("hot-rsz", inRsz);
+      }
+      const fpop = vp.querySelector<HTMLElement>(".fpop");
+      if (fpop) {
+        const rect = fpop.getBoundingClientRect();
+        fpop.classList.toggle("hot-rsz", Math.hypot(cx - rect.right, cy - rect.bottom) <= 36);
+      }
+    };
+    const onMove = (event: PointerEvent) => {
+      if (drag !== null) return;
+      proxPt.current = { x: event.clientX, y: event.clientY };
+      if (!proxRaf.current) proxRaf.current = requestAnimationFrame(applyProximity);
+    };
+    const onLeave = () => {
+      proxPt.current = null;
+      for (const el of vp.querySelectorAll(".hot-top, .hot-rsz")) el.classList.remove("hot-top", "hot-rsz");
+    };
+    vp.addEventListener("pointermove", onMove);
+    vp.addEventListener("pointerleave", onLeave);
+    return () => {
+      vp.removeEventListener("pointermove", onMove);
+      vp.removeEventListener("pointerleave", onLeave);
+      if (proxRaf.current) cancelAnimationFrame(proxRaf.current);
+      proxRaf.current = 0;
+    };
+  }, [drag]);
 
   const rooms = useMemo(() => deriveRooms(state, props.hidden), [state, props.hidden]);
   const roomBySig = useMemo(() => new Map(rooms.map((room) => [room.signature, room])), [rooms]);
+  const whoEntries = useMemo(() => collectWhoEntries(state), [state]);
 
   // Keep open stack window synced with current state; close if the stack disappeared.
   const activeStack = useMemo(() => {
@@ -240,7 +330,112 @@ export function RoomsView(props: RoomsProps) {
     if (stackId) return { _tag: "stack", id: stackId };
     const circleId = element?.closest<HTMLElement>("[data-room-circle]")?.dataset["roomCircle"];
     if (circleId) return { _tag: "circle", id: circleId };
+    const roomSig = element?.closest<HTMLElement>("[data-room-sig]")?.dataset["roomSig"];
+    if (roomSig) {
+      const room = roomBySig.get(roomSig);
+      if (room) {
+        return {
+          _tag: "room",
+          signature: room.signature,
+          circleIds: room.circleIds,
+          title: room.title,
+        };
+      }
+    }
     return { _tag: "map", at };
+  };
+
+  const toggleMatrix = (signature: string) => {
+    setOpenMatrices((prev) => {
+      const next = new Set(prev);
+      if (next.has(signature)) next.delete(signature);
+      else next.add(signature);
+      return next;
+    });
+  };
+
+  /** Drops a dragged `WhoEntry` onto a room (and optional explicit tier row inside an Access Matrix). */
+  const dropWhoIntoRoom = (entry: WhoEntry, room: Room, wantedTier: Level | null) => {
+    if (room.isPrivate) {
+      props.onError("Private holds unshared cards. Drop into a shared room instead.");
+      return;
+    }
+    const targetCircle =
+      (wantedTier ? room.circles.find((circle) => circle.level === wantedTier) : room.circles[0]) ?? null;
+
+    if (entry.machineId && targetCircle) {
+      props.onJoinMachineToCircle(entry.machineId, targetCircle);
+      return;
+    }
+
+    if (targetCircle) {
+      if (targetCircle.members.some((member) => memberKey(member) === entry.key)) {
+        props.onError(`${entry.label} is already in ${targetCircle.name}.`);
+        return;
+      }
+      const nextCircle: Circle = { ...targetCircle, members: [...targetCircle.members, entry.member] };
+      const lockout = lockoutReason(targetCircle, nextCircle, state);
+      if (lockout) {
+        props.onError(lockout);
+        return;
+      }
+      const edits: Array<Edit> = [{ _tag: "circle", id: targetCircle.id, after: nextCircle }];
+      const reason = refusal(state, edits);
+      if (reason) {
+        props.onError(reason);
+        return;
+      }
+      const diffs = shareDiff(state, applyChanges(state, resolveEdits(state, edits)));
+      props.onCommit(edits, diffs, `Added ${entry.label} to ${targetCircle.name}.`);
+      return;
+    }
+
+    // Room has no circle at `wantedTier` yet: create one for this room's cards in one atomic revision.
+    const tier: Level = wantedTier ?? "view";
+    const newId = `c-${crypto.randomUUID().slice(0, 8)}`;
+    const newCircle: Circle = {
+      ...NEW_CIRCLE,
+      id: newId,
+      name: `${room.title} · ${tier}`,
+      color: CIRCLE_COLORS[state.circles.size % CIRCLE_COLORS.length] ?? "#6C5CE7",
+      level: tier,
+      members: [entry.member],
+      x: Math.round(room.x + room.width / 2),
+      y: Math.round(room.y + room.height / 2),
+      r: 220,
+    };
+    const cardsInRoom = [...state.resources.values()].filter((resource) => {
+      const held = normalizeMembership(state.memberships.get(resource.id) ?? []);
+      return held.join(",") === room.circleIds.join(",");
+    });
+    const edits: Array<Edit> = [
+      { _tag: "circle", id: newId, after: newCircle },
+      ...cardsInRoom.map((resource): Edit => ({
+        _tag: "membership",
+        id: resource.id,
+        after: normalizeMembership([...(state.memberships.get(resource.id) ?? []), newId]),
+      })),
+    ];
+    const reason = refusal(state, edits);
+    if (reason) {
+      props.onError(reason);
+      return;
+    }
+    const diffs = shareDiff(state, applyChanges(state, resolveEdits(state, edits)));
+    props.onCommit(edits, diffs, `Added ${entry.label} at ${tier} to ${room.title}.`);
+  };
+
+  const commitRoomRename = () => {
+    if (!renamingRoom) return;
+    const circle = state.circles.get(renamingRoom.circleId);
+    const nextName = renamingRoom.value.trim().slice(0, 80);
+    setRenamingRoom(null);
+    if (!circle || !nextName || nextName === circle.name) return;
+    props.onCommit(
+      [{ _tag: "circle", id: circle.id, after: { ...circle, name: nextName } }],
+      [],
+      `Renamed ${circle.name} to ${nextName}.`,
+    );
   };
 
   const openMenuAt = (target: MenuTarget, at: Point) =>
@@ -375,9 +570,16 @@ export function RoomsView(props: RoomsProps) {
     if (openWin && !target.closest(".fpop, .menu, .dialog, .toast")) {
       setOpenWin(null);
     }
+    // Click outside an open Access Matrix popover closes it cleanly (keep open when using Who drawer).
+    if (
+      openMatrices.size > 0 &&
+      !target.closest(".sk-matrix, [data-act='roomsock'], .pier, .who-fab, .menu, .dialog")
+    ) {
+      setOpenMatrices(new Set());
+    }
 
     // Ignore clicks on buttons, inputs, or overlay controls.
-    if (target.closest("button, input, textarea, .rooms-ctl")) return;
+    if (target.closest("button, input, textarea, .rooms-ctl, .pier, .who-fab, .sk-matrix")) return;
 
     endPress();
     try {
@@ -647,6 +849,27 @@ export function RoomsView(props: RoomsProps) {
       }
       return;
     }
+    if (drag.type === "who") {
+      const dist = Math.hypot(event.clientX - drag.startClient.x, event.clientY - drag.startClient.y);
+      if (!drag.moved && dist < 5) return;
+      const pointer = { x: event.clientX, y: event.clientY };
+      setDrag({ ...drag, moved: true, pointer });
+      const els = document.elementsFromPoint(event.clientX, event.clientY);
+      const matrixEl = els.find((el) => el instanceof HTMLElement && el.dataset["dropMatrix"]) as
+        HTMLElement | undefined;
+      if (matrixEl?.dataset["dropMatrix"]) {
+        const [sig = "", lv = ""] = matrixEl.dataset["dropMatrix"].split(":");
+        setOverMatrixTarget({ roomSig: sig, level: lv as Level });
+        setOverRoomSig(sig);
+        return;
+      }
+      setOverMatrixTarget(null);
+      const roomEl = els.find((el) => el instanceof HTMLElement && el.dataset["roomSig"]) as
+        HTMLElement | undefined;
+      setOverRoomSig(roomEl?.dataset["roomSig"] ?? null);
+      return;
+    }
+
     if (drag.type === "cards") {
       const dist = Math.hypot(event.clientX - drag.startClient.x, event.clientY - drag.startClient.y);
       if (!drag.moved && dist < 5) return;
@@ -686,6 +909,7 @@ export function RoomsView(props: RoomsProps) {
     setOverRoomSig(null);
     setOverCardId(null);
     setOverStackWin(false);
+    setOverMatrixTarget(null);
     setHoverLabel(null);
   };
 
@@ -705,6 +929,24 @@ export function RoomsView(props: RoomsProps) {
     const finished = drag;
     setDrag(null);
     clearDragFeedback();
+
+    if (finished.type === "who") {
+      if (!finished.moved) return;
+      const els = document.elementsFromPoint(event.clientX, event.clientY);
+      const matrixEl = els.find((el) => el instanceof HTMLElement && el.dataset["dropMatrix"]) as
+        HTMLElement | undefined;
+      if (matrixEl?.dataset["dropMatrix"]) {
+        const [sig = "", lv = ""] = matrixEl.dataset["dropMatrix"].split(":");
+        const room = roomBySig.get(sig);
+        if (room) dropWhoIntoRoom(finished.entry, room, lv as Level);
+        return;
+      }
+      const roomEl = els.find((el) => el instanceof HTMLElement && el.dataset["roomSig"]) as
+        HTMLElement | undefined;
+      const room = roomEl?.dataset["roomSig"] ? roomBySig.get(roomEl.dataset["roomSig"]) : undefined;
+      if (room) dropWhoIntoRoom(finished.entry, room, null);
+      return;
+    }
 
     if (finished.type === "box") {
       const left = Math.min(finished.start.x, finished.end.x);
@@ -948,6 +1190,57 @@ export function RoomsView(props: RoomsProps) {
     }
     const target = targetAt(event.target as Element, toWorld(event.clientX, event.clientY));
     openMenuAt(target, { x: event.clientX, y: event.clientY });
+  };
+
+  /** Double-click actions: room title = inline rename, room background = focus, empty canvas = Fit, card = open/select, stack = open window. */
+  const onDoubleClick = (event: MouseEvent) => {
+    const target = event.target as HTMLElement;
+    if (target.closest("button, input, textarea, .sk-matrix, .pier, .who-fab, .fpop, .rooms-ctl")) return;
+
+    const cardEl = target.closest<HTMLElement>(".world [data-card]");
+    if (cardEl) {
+      const id = cardEl.dataset["card"] ?? "";
+      const resource = state.resources.get(id);
+      if (resource?.addresses[0]) props.onOpenAddress(resource.addresses[0]);
+      else if (resource) props.onSelect({ cards: new Set([resource.id]), circle: null });
+      return;
+    }
+
+    const stackEl = target.closest<HTMLElement>(".world [data-stack-key]");
+    if (stackEl) {
+      const stackKey = stackEl.dataset["stackKey"] ?? "";
+      const roomSig = stackEl.closest<HTMLElement>("[data-room-sig]")?.dataset["roomSig"] ?? "";
+      const room = roomBySig.get(roomSig);
+      const item = room?.items.find((each) => each.kind === "stack" && each.stackKey === stackKey);
+      if (room && item?.kind === "stack") openStackPopup(room, item, stackEl);
+      return;
+    }
+
+    const tabEl = target.closest<HTMLElement>("[data-drag-room]");
+    if (tabEl) {
+      const sig = tabEl.dataset["dragRoom"] ?? "";
+      const room = roomBySig.get(sig);
+      if (room && room.circles.length === 1 && room.circles[0]) {
+        setRenamingRoom({
+          signature: room.signature,
+          circleId: room.circles[0].id,
+          value: room.circles[0].name,
+        });
+      } else if (room) {
+        focusRoom(room);
+      }
+      return;
+    }
+
+    const roomEl = target.closest<HTMLElement>("[data-room-sig]");
+    if (roomEl) {
+      const room = roomBySig.get(roomEl.dataset["roomSig"] ?? "");
+      if (room) focusRoom(room);
+      return;
+    }
+
+    triggerGlide();
+    props.onFit();
   };
 
   const onDragOver = (event: DragEvent) => {
@@ -1241,6 +1534,7 @@ export function RoomsView(props: RoomsProps) {
       }}
       onWheel={onWheel}
       onContextMenu={onContextMenu}
+      onDblClick={onDoubleClick}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onNativeDrop}
@@ -1263,10 +1557,15 @@ export function RoomsView(props: RoomsProps) {
           const flashRoom = room.circleIds.some((id) => props.flash.has(`circle:${id}`));
           const over = overRoomSig === room.signature;
           const singleCircle = room.circles.length === 1 ? room.circles[0] : null;
+          const matrixOpen = !room.isPrivate && openMatrices.has(room.signature);
+          const whoTier = highlightWho ? whoRoomLevel(room, highlightWho) : null;
+          const whoLit = highlightWho !== null && whoTier !== null;
+          const whoDim = highlightWho !== null && !whoLit;
+          const isRenaming = renamingRoom?.signature === room.signature;
           return (
             <article
               key={room.signature}
-              class={`lroom${room.isPrivate ? " private-flush" : ""}${moving ? " moving" : ""}${selectedCircle ? " sel" : ""}${over ? " over-target" : ""}${flashRoom ? " flash" : ""}`}
+              class={`lroom${room.isPrivate ? " private-flush" : ""}${moving ? " moving" : ""}${selectedCircle ? " sel" : ""}${whoLit ? " lit" : ""}${whoDim ? " dim" : ""}${matrixOpen ? " has-overlay" : ""}${over ? " over-target" : ""}${flashRoom ? " flash" : ""}`}
               data-room-sig={room.signature}
               data-room-circle={singleCircle?.id}
               style={{
@@ -1283,32 +1582,51 @@ export function RoomsView(props: RoomsProps) {
                   data-drag-room={room.signature}
                   data-tip={
                     room.isPrivate
-                      ? "Private zone: cards here are in no circle. Drag to move the zone."
-                      : `${room.title}: drag to move room. Click to inspect ${singleCircle ? "circle" : "shared circles"}.`
+                      ? "Private zone: cards here are in no circle. Drag to move, double-click to focus."
+                      : `${room.title}: drag to move, double-click to ${singleCircle ? "rename" : "focus"}, right-click for actions.`
                   }
                 >
                   <span>{room.isPrivate ? "🔒" : room.circles.length > 1 ? "🧩" : "🏠"}</span>
-                  <span class="clip">{room.title}</span>
+                  {isRenaming ? (
+                    <input
+                      class="field lrh-rename"
+                      aria-label="Room name"
+                      value={renamingRoom.value}
+                      autoFocus
+                      onInput={(event) =>
+                        setRenamingRoom((prev) =>
+                          prev ? { ...prev, value: (event.target as HTMLInputElement).value } : null,
+                        )
+                      }
+                      onBlur={commitRoomRename}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") commitRoomRename();
+                        if (event.key === "Escape") setRenamingRoom(null);
+                      }}
+                    />
+                  ) : (
+                    <span class="clip">{room.title}</span>
+                  )}
                   <span class="lrh-count">{room.cardCount}</span>
                   {room.isPrivate ? <span class="lrh-priv-note">· private</span> : null}
                 </div>
                 <div class="lrh-actions">
                   {!room.isPrivate ? (
-                    <div class="lrh-circles">
-                      {room.circles.slice(0, 2).map((circle) => (
-                        <span
-                          key={circle.id}
-                          class="lrh-tag"
-                          style={{ background: LEVEL_COLORS[circle.level] }}
-                          data-tip={`${circle.name}: ${circle.level} (${circle.members.length} members)`}
-                        >
-                          {circle.level}
-                        </span>
-                      ))}
-                      {room.circles.length > 2 ? (
-                        <span class="lrh-tag">+{room.circles.length - 2}</span>
-                      ) : null}
-                    </div>
+                    <button
+                      type="button"
+                      class="btn sm"
+                      data-act="roomsock"
+                      aria-pressed={matrixOpen}
+                      data-tip={`Open Access Matrix for ${room.title}.`}
+                      onClick={() => toggleMatrix(room.signature)}
+                    >
+                      {roomAccessBadge(room)}
+                    </button>
+                  ) : null}
+                  {whoTier ? (
+                    <span class="lrh-tag" style={{ background: LEVEL_COLORS[whoTier] }}>
+                      {whoTier}
+                    </span>
                   ) : null}
                   <button
                     type="button"
@@ -1328,17 +1646,37 @@ export function RoomsView(props: RoomsProps) {
                   >
                     🔍
                   </button>
-                  {singleCircle ? (
-                    <MoreButton
-                      name={singleCircle.name}
-                      onOpen={(anchor) =>
-                        props.onMenu({ target: { _tag: "circle", id: singleCircle.id }, anchor })
-                      }
-                    />
-                  ) : null}
+                  <MoreButton
+                    name={room.title}
+                    onOpen={(anchor) =>
+                      props.onMenu({
+                        target: singleCircle
+                          ? { _tag: "circle", id: singleCircle.id }
+                          : {
+                              _tag: "room",
+                              signature: room.signature,
+                              circleIds: room.circleIds,
+                              title: room.title,
+                            },
+                        anchor,
+                      })
+                    }
+                  />
                 </div>
               </header>
               <div class="lbody">
+                {matrixOpen ? (
+                  <AccessMatrixPopover
+                    room={room}
+                    state={state}
+                    highlightKey={highlightWho}
+                    dropTier={overMatrixTarget?.roomSig === room.signature ? overMatrixTarget.level : null}
+                    onSelectCircle={(circleId) => props.onSelect({ cards: new Set(), circle: circleId })}
+                    onCommit={props.onCommit}
+                    onError={props.onError}
+                    onClose={() => toggleMatrix(room.signature)}
+                  />
+                ) : null}
                 <div
                   class="lgrid-wrap"
                   data-grid-room={room.signature}
@@ -1460,6 +1798,41 @@ export function RoomsView(props: RoomsProps) {
             );
           })()
         : null}
+
+      {/* Collapsible Who drawer (top-left of canvas, collapsed by default) */}
+      <WhoDrawer
+        open={whoOpen}
+        entries={whoEntries}
+        rooms={rooms}
+        highlightKey={highlightWho}
+        onToggleOpen={() => setWhoOpen((prev) => !prev)}
+        onHighlight={setHighlightWho}
+        onDragStart={(entry, event) => {
+          try {
+            viewportRef.current?.setPointerCapture(event.pointerId);
+          } catch {
+            // Uncapturable pointer still drags inside the viewport.
+          }
+          setDrag({
+            type: "who",
+            entry,
+            startClient: { x: event.clientX, y: event.clientY },
+            pointer: { x: event.clientX, y: event.clientY },
+            moved: false,
+          });
+        }}
+      />
+
+      {drag?.type === "who" && drag.moved ? (
+        <div class="who-ghost" style={{ left: px(drag.pointer.x), top: px(drag.pointer.y) }}>
+          {MEMBER_ICONS[drag.entry.kind]} {drag.entry.label} →{" "}
+          {overMatrixTarget
+            ? `${roomBySig.get(overMatrixTarget.roomSig)?.title ?? "room"} (${overMatrixTarget.level})`
+            : overRoomSig
+              ? (roomBySig.get(overRoomSig)?.title ?? "room")
+              : "Drop on a room"}
+        </div>
+      ) : null}
 
       <div class={`rooms-ctl${props.panelOpen ? " beside-panel" : ""}`}>
         <button
