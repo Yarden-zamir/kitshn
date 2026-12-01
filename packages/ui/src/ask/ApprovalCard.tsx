@@ -9,6 +9,7 @@ import {
   countdown,
   initialChoice,
   statusAt,
+  targetName,
   wirePreview,
   type AskAnswer,
   type AskStatus,
@@ -44,6 +45,8 @@ function wireText(duration: Duration, wire: WireState, now: number): string {
   switch (wire.kind) {
     case "none":
       return duration === "once" ? "once" : "no Wire came back";
+    case "unknown":
+      return "the chosen window is not shown here";
     case "sending":
       return "the Wire starts after Undo";
     case "revoked":
@@ -124,12 +127,14 @@ export function ApprovalCard({
         <section className="ask-who">
           <div className="ask-route">
             <strong className="clip">{ask.caller.name}</strong>
-            <Tag>{ask.caller.verifier}</Tag>
+            {ask.caller.verifier !== null && <Tag>{ask.caller.verifier}</Tag>}
             <span aria-hidden="true">→</span>
             <span className="sr-only">wants to act on</span>
-            <strong className="clip">{ask.card.name}</strong>
+            <strong className="clip">{targetName(ask)}</strong>
           </div>
-          <div className="muted ask-room">in Room {ask.room.name}</div>
+          {ask.card !== null && ask.room !== null && (
+            <div className="muted ask-room">in Room {ask.room.name}</div>
+          )}
         </section>
 
         <section className="ask-op">
@@ -157,7 +162,7 @@ export function ApprovalCard({
               label="Target scope"
               options={TARGET_OPTIONS}
               value={choice.targetScope}
-              disabled={!open || once}
+              disabled={!open || once || ask.card === null}
               onChange={(targetScope) => setChoice({ ...choice, targetScope })}
             />
             <Segmented

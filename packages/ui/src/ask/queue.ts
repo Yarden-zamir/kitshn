@@ -11,7 +11,7 @@ export type QueueAction =
   | { readonly type: "loaded"; readonly asks: readonly AskView[]; readonly askId: AskId }
   /** Our answer landed. Moves on to the next pending Ask, if any (auto-advance). */
   | { readonly type: "answered"; readonly id: AskId; readonly state: AskState; readonly now: number }
-  /** Another tab or approver changed an Ask. Never moves the screen. */
+  /** Another tab or approver changed an Ask. Never moves the screen. An answered Ask keeps its local state. */
   | { readonly type: "live"; readonly ask: AskView }
   | { readonly type: "revoked"; readonly id: AskId }
   | { readonly type: "go"; readonly index: number };
@@ -43,11 +43,11 @@ export function queueReducer(queue: Queue, action: QueueAction): Queue {
       return { asks, index: at === queue.index ? nextPending(asks, at, action.now) : queue.index };
     }
     case "live": {
-      const known = queue.asks.some((ask) => ask.id === action.ask.id);
-      return {
-        ...queue,
-        asks: known ? withState(queue.asks, action.ask.id, action.ask.state) : [...queue.asks, action.ask],
-      };
+      const known = queue.asks.find((ask) => ask.id === action.ask.id);
+      if (known === undefined) return { ...queue, asks: [...queue.asks, action.ask] };
+      // An answer is final, and the local one knows the chosen window and the Wire, which the kernel view lacks.
+      if (known.state.status !== "pending") return queue;
+      return { ...queue, asks: withState(queue.asks, action.ask.id, action.ask.state) };
     }
     case "revoked": {
       const ask = queue.asks.find((item) => item.id === action.id);

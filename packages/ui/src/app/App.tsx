@@ -21,8 +21,9 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
-import { EMPTY_LAYOUT, decodeLayout, type Layout } from "../rooms/grid.ts";
-import { PRIVATE_ROOM_ID, cardFace } from "../rooms/model.ts";
+import { useSyncedLayout } from "../rooms/layout.ts";
+import { cardFace } from "../rooms/face.ts";
+import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
 import { RoomsMap } from "../rooms/RoomsMap.tsx";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
@@ -48,20 +49,6 @@ const THEME_OPTIONS = [
 const FILE_KINDS = new Set(["file", "site"]);
 const CLOCK_MS = 30_000;
 
-/**
- * The `ui_layout` body lives in this browser until the OpRegistry has a layout op. Limit: the arrangement does
- * not follow the owner to another device. Revisit when the kernel stores `ui_layout`.
- */
-const layoutKey = (demo: boolean) => (demo ? "kitshn-layout-demo" : "kitshn-layout");
-function readLayout(demo: boolean): Layout {
-  try {
-    const stored = localStorage.getItem(layoutKey(demo));
-    return stored === null ? EMPTY_LAYOUT : decodeLayout(JSON.parse(stored));
-  } catch {
-    return EMPTY_LAYOUT;
-  }
-}
-
 function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
   try {
     return buildGraph(input);
@@ -73,7 +60,6 @@ function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
 
 export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
   const [theme, setTheme] = useState<Theme>(readTheme);
-  const [layout, setLayout] = useState<Layout>(() => readLayout(demo));
   const [search, setSearch] = useState("");
   const [asks, setAsks] = useState<readonly AskView[]>([]);
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -95,19 +81,16 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (event.type === "ask.answered") void loadInbox(null);
   };
   const store = useRooms(source, onEvent);
+  const [layout, setLayout] = useSyncedLayout(
+    store.snapshot?.layout ?? null,
+    source.saveLayout,
+    store.setNotice,
+  );
 
   useEffect(() => {
     void loadInbox(null);
     // Loads once per source; later changes arrive as live events.
   }, [source]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(layoutKey(demo), JSON.stringify(layout));
-    } catch {
-      // A full or blocked storage only loses the arrangement, which is visual.
-    }
-  }, [demo, layout]);
 
   const snapshot = store.snapshot;
   const graph = snapshot === null ? null : graphOf(snapshot.graph);
@@ -168,7 +151,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       {store.load.status === "failed" ? (
         <main className="map dots map-message">
           <p>Could not load the map: {store.load.message}</p>
-          <Button onClick={() => void store.reload()}>Retry</Button>
+          <div className="map-actions">
+            <Button onClick={() => void store.reload()}>Retry</Button>
+            {!demo && (
+              <a className="btn" href="?demo=1">
+                Open Demo
+              </a>
+            )}
+          </div>
         </main>
       ) : graph instanceof GraphError ? (
         <main className="map dots map-message">

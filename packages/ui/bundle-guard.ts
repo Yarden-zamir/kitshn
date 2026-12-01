@@ -7,11 +7,10 @@ import type { Plugin, Rollup } from "vite";
 const MAIN_APP_ONLY = ["/src/app/", "/src/main.tsx"];
 const EFFECT = "/node_modules/effect/";
 /**
- * The ask app code (everything except the shared `vendor` chunk with React) must stay under this gzip size.
- * Limit: React 19 itself is about 60 KB gzip, so the 10 KB target of docs/v3/architecture.md section 6.2
- * holds only for our own code. Revisit if the ask route moves off React or the vendor chunk changes.
+ * The ask app code (everything except the shared `vendor` chunk with React) must stay under this gzip size: the
+ * 15 KB of route-own code of docs/v3/architecture.md section 6.2. React 19 itself is about 60 KB gzip in `vendor`.
  */
-const ASK_APP_BUDGET = 10 * 1024;
+const ASK_APP_BUDGET = 15 * 1024;
 
 type Chunk = Rollup.OutputChunk;
 

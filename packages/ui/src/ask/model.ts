@@ -22,9 +22,13 @@ export const DURATIONS: Record<
 };
 export const DURATION_ORDER = Object.keys(DURATIONS) as Duration[];
 
-/** The Wire of an approval. `none`: a `once` approval. `sending`: still inside the Undo window. */
+/**
+ * The Wire of an approval. `none`: a `once` approval. `sending`: still inside the Undo window. `unknown`: answered
+ * on another load of the page, and the kernel Ask view does not say which window the approver chose.
+ */
 export type WireState =
   | { readonly kind: "none" }
+  | { readonly kind: "unknown" }
   | { readonly kind: "sending" }
   | { readonly kind: "active"; readonly id: WireId; readonly endsAt: number | null }
   | { readonly kind: "revoked" };
@@ -48,9 +52,12 @@ export type AskStatus = AskState["status"];
 
 export interface AskView {
   readonly id: AskId;
-  readonly caller: { readonly id: MemberId; readonly name: string; readonly verifier: Verifier };
-  readonly card: { readonly id: CardId; readonly name: string };
-  readonly room: { readonly id: RoomId; readonly name: string };
+  /** `verifier` is null when this viewer does not see the caller Member. */
+  readonly caller: { readonly id: MemberId; readonly name: string; readonly verifier: Verifier | null };
+  /** null: the Ask acts on a whole Room. */
+  readonly card: { readonly id: CardId; readonly name: string } | null;
+  /** null: this viewer does not see the Room of the card. */
+  readonly room: { readonly id: RoomId; readonly name: string } | null;
   /** The namespaced op, such as `compose.deploy`. */
   readonly op: string;
   /** The level that the op needs. */
@@ -72,10 +79,19 @@ export interface Choice {
   readonly opScope: OpScope;
 }
 
+/** The choice that the strips start at. An Ask on a Room has no card scope. */
+export const defaultChoice = (ask: Pick<AskView, "card" | "requested">): Choice => ({
+  duration: ask.requested,
+  targetScope: ask.card === null ? "room" : "card",
+  opScope: "op",
+});
+
 export const initialChoice = (ask: AskView): Choice =>
-  ask.state.status === "approved"
-    ? ask.state.choice
-    : { duration: ask.requested, targetScope: "card", opScope: "op" };
+  ask.state.status === "approved" ? ask.state.choice : defaultChoice(ask);
+
+/** The name of what the Ask acts on, for one line of text. */
+export const targetName = (ask: AskView): string =>
+  ask.card?.name ?? (ask.room === null ? "an unknown Room" : `Room ${ask.room.name}`);
 
 /** The status at `now`: a pending Ask past its expiry shows as expired before the server says so. */
 export const statusAt = (ask: AskView, now: number): AskStatus =>
@@ -85,7 +101,12 @@ export const statusAt = (ask: AskView, now: number): AskStatus =>
 export function wirePreview(ask: AskView, choice: Choice): string {
   if (choice.duration === "once") return "Runs this call only. No Wire.";
   const what = choice.opScope === "op" ? ask.op : `full ${ask.level}`;
-  const where = choice.targetScope === "card" ? ask.card.name : `Room ${ask.room.name}`;
+  const where =
+    choice.targetScope === "card"
+      ? targetName(ask)
+      : ask.room === null
+        ? `the Room of ${targetName(ask)}`
+        : `Room ${ask.room.name}`;
   const span = choice.duration === "forever" ? "forever" : `for ${DURATIONS[choice.duration].label}`;
   return `${ask.caller.name} gets ${what} on ${where} ${span}`;
 }

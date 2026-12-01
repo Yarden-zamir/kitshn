@@ -76,6 +76,12 @@ body,
   gap: 10px;
   font-weight: 700;
 }
+.map-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
 .card-panel {
   display: grid;
   gap: 10px;

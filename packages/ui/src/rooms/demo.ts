@@ -20,6 +20,7 @@ import {
 import { demoAsks, demoSource } from "../ask/demo.ts";
 import type { StreamLine, StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import { applyCall, k105Refusal } from "./apply.ts";
+import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
@@ -246,6 +247,17 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
   }
 }
 
+/** The demo has no Worker, so its map arrangement lives in this browser. */
+const LAYOUT_KEY = "kitshn-layout-demo";
+function readDemoLayout(): Layout {
+  try {
+    const stored = localStorage.getItem(LAYOUT_KEY);
+    return stored === null ? EMPTY_LAYOUT : decodeLayout(JSON.parse(stored));
+  } catch {
+    return EMPTY_LAYOUT;
+  }
+}
+
 export interface DemoOptions {
   readonly latencyMs?: number;
   /** false: no Ask arrives on its own (tests). */
@@ -253,7 +265,9 @@ export interface DemoOptions {
 }
 
 export function demoRoomsSource({ latencyMs = LATENCY_MS, liveAsk = true }: DemoOptions = {}): RoomsSource {
-  let snapshot: RoomsSnapshot = { graph: demoGraph(Date.now()), paused: false };
+  // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
+  let snapshot: RoomsSnapshot = { graph: demoGraph(Date.now()), paused: false, layout: EMPTY_LAYOUT };
+  let layout = readDemoLayout();
   const history = new Map<ChangeId, RoomsSnapshot>();
   const listeners = new Set<(event: LiveEvent) => void>();
   let ids = 0;
@@ -304,7 +318,15 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, liveAsk = true }: Demo
   };
 
   return {
-    load: async () => snapshot,
+    load: async () => ({ ...snapshot, layout }),
+    async saveLayout(next) {
+      layout = next;
+      try {
+        localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
+      } catch {
+        // A full or blocked storage only loses the arrangement, which is visual.
+      }
+    },
     async call(name, input) {
       await wait();
       return run({ name, input } as Call) as OpResult<typeof name>;
