@@ -108,7 +108,14 @@ export function ApprovalCard({
           ›
         </Button>
         <Tag tone={STATUS[status].tone}>{STATUS[status].text}</Tag>
-        <a className="btn sm ask-map" href="/">
+        <a
+          className="btn sm ask-map"
+          href={
+            typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1"
+              ? "/?demo=1"
+              : "/"
+          }
+        >
           Map ↗
         </a>
       </header>
