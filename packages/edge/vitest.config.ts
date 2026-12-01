@@ -89,6 +89,27 @@ export default defineConfig({
         test: { name: "v3-kernel", include: ["test/v3-kernel.test.ts"] },
       },
       {
+        // WP5.2A: the production v3 Worker with its own config, the localhost demo, real Access tokens and `/connect`.
+        plugins: [
+          cloudflareTest({
+            wrangler: { configPath: "./wrangler.v3.jsonc" },
+            miniflare: {
+              bindings: {
+                KITSHN_HOST: "kit.example.com",
+                KITSHN_ZONE: "example.com",
+                KITSHN_VERSION: "3.0.1",
+                ACCESS_TEAM_DOMAIN: "team.example.com",
+                ACCESS_ADMIN_AUD: "admin-aud",
+                ACCESS_CONNECT_AUD: "connect-aud",
+                DEV_IDENTITY: "owner@example.com",
+                DEV_DEMO: "1",
+              },
+            },
+          }),
+        ],
+        test: { name: "v3-e2e", include: ["test/v3-e2e.test.ts"] },
+      },
+      {
         // K-806: Worker deploys through the deploy steps, against a fake of the Cloudflare API, so this project
         // has an API token and a trusted GitHub owner, which the other tests must not have.
         plugins: [

@@ -58,14 +58,21 @@ export const ForwardedCaller = Schema.Struct({
 
 export const STATE_PATH = "/api/state";
 export const LAYOUT_PATH = "/api/layout";
+export const ASKS_PREFIX = "/api/asks/";
+/** The Ask route that `@kitshn/ui` reads (`ask/source.ts`); the Durable Object serves it as `ASKS_PREFIX`. */
+export const ASKS_ALIAS_PREFIX = "/asks/";
+/** The daemon WebSocket (connect.ts). */
+export const CONNECT_PATH = "/connect";
 
 export const isKernelPath = (path: string) =>
   path.startsWith("/op/") ||
   path === "/mcp" ||
   path === "/ws" ||
+  path === CONNECT_PATH ||
   path === STATE_PATH ||
   path === LAYOUT_PATH ||
-  path.startsWith("/api/asks/");
+  path.startsWith(ASKS_PREFIX) ||
+  path.startsWith(ASKS_ALIAS_PREFIX);
 
 const refuse = (status: number, code: "refused" | "passkey", message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });
