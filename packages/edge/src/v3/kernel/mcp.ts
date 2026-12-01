@@ -1,7 +1,9 @@
-// The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the OpRegistry, and a tool
-// call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch (pillar 3).
-import { isOpName, kernelOps, opNames, type OpName } from "@kitshn/core";
+// The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the kernel OpRegistry and the
+// plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
+// (pillar 3).
+import { kernelOps, opNames } from "@kitshn/core";
 import { Option, Schema } from "effect";
+import type { Registry } from "../plugins/registry.ts";
 import type { OpOutcome } from "./op.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -14,12 +16,30 @@ const JsonRpcRequest = Schema.Struct({
 });
 const CallParams = Schema.Struct({ name: Schema.String, arguments: Schema.optionalKey(Schema.Unknown) });
 
-/** One tool per op, with the JSON Schema of the op's input. MCP wants an object at the root, also for unions. */
-export const mcpTools = opNames.map((name) => {
-  const document = Schema.toJsonSchemaDocument(kernelOps[name].input);
+export interface McpTool {
+  readonly name: string;
+  readonly inputSchema: object;
+}
+
+/** A tool with the JSON Schema of the op's input. MCP wants an object at the root, also for unions. */
+function tool(name: string, input: Schema.Top): McpTool {
+  const document = Schema.toJsonSchemaDocument(input);
   const definitions = Object.keys(document.definitions).length > 0 ? { $defs: document.definitions } : {};
   return { name, inputSchema: { type: "object", ...document.schema, ...definitions } };
-});
+}
+
+export const kernelTools: readonly McpTool[] = opNames.map((name) => tool(name, kernelOps[name].input));
+
+/**
+ * The kernel tools and every plugin `call` op. Ops with a raw body or a byte stream need HTTP (`/op/<name>`), so
+ * JSON-RPC does not offer them.
+ */
+export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
+  ...kernelTools,
+  ...[...(registry?.ops.values() ?? [])]
+    .filter(({ op }) => op.mode === "call" && op.body !== "bytes")
+    .map(({ name, op }) => tool(name, op.input)),
+];
 
 type Id = string | number | null;
 const failure = (id: Id, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
@@ -31,7 +51,8 @@ const success = (id: Id, result: object) => ({ jsonrpc: "2.0", id, result });
  */
 export async function handleMcp(
   body: unknown,
-  call: (name: OpName, input: unknown) => Promise<OpOutcome>,
+  tools: readonly McpTool[],
+  call: (name: string, input: unknown) => Promise<OpOutcome>,
 ): Promise<object | null> {
   const request = Schema.decodeUnknownOption(JsonRpcRequest)(body);
   if (Option.isNone(request)) return failure(null, -32600, "Invalid JSON-RPC request.");
@@ -48,12 +69,12 @@ export async function handleMcp(
     case "ping":
       return success(id, {});
     case "tools/list":
-      return success(id, { tools: mcpTools });
+      return success(id, { tools });
     case "tools/call": {
       const decoded = Schema.decodeUnknownOption(CallParams)(params);
       if (Option.isNone(decoded)) return failure(id, -32602, "tools/call needs a tool name.");
       const name = decoded.value.name;
-      if (!isOpName(name)) return failure(id, -32602, `Unknown tool ${name}.`);
+      if (!tools.some((each) => each.name === name)) return failure(id, -32602, `Unknown tool ${name}.`);
       const { result } = await call(name, decoded.value.arguments ?? {});
       return success(id, {
         content: [{ type: "text", text: JSON.stringify(result) }],
