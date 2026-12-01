@@ -56,7 +56,7 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
   };
   useEffect(() => {
     void reload();
-    // The parent keys this editor by card, so the list loads once per card.
+    // The card panel is keyed by card, so the list loads once per card.
   }, []);
 
   /** Runs one store change, then lists the keys again. A refusal shows its reason. */
@@ -79,13 +79,14 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
   const reveal = (key: string) =>
     void change(async () => {
       const value = await stores.read(card.id, key);
-      setRevealed(new Map(revealed).set(key, value));
+      setRevealed((current) => new Map(current).set(key, value));
     });
-  const hide = (key: string) => {
-    const next = new Map(revealed);
-    next.delete(key);
-    setRevealed(next);
-  };
+  const hide = (key: string) =>
+    setRevealed((current) => {
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
   const copy = (list: StoreList, key: string) =>
     void change(async () => {
       const value = valueOf(list, key) ?? (await stores.read(card.id, key));

@@ -333,6 +333,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           {inboxOpen && <InboxPanel asks={asks} source={source.asks} onClose={() => setInboxOpen(false)} />}
           {card && (
             <CardPanel
+              // One panel per card: its matrix, editors and log stream start fresh for another card.
+              key={card.id}
               card={card}
               graph={ready}
               snapshot={snapshot}
@@ -421,7 +423,6 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
           onMove={(toRoomId) => void store.run("card.move", { cardId: card.id, toRoomId })}
         />
         <AccessMatrix
-          key={card.id}
           graph={graph}
           snapshot={snapshot}
           target={cardTarget(card.id)}
@@ -430,10 +431,8 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
           dropTier={null}
           highlightMember={null}
         />
-        {logs && <LiveStreamViewer key={card.id} source={logs} label={`Logs of ${face.title}`} />}
-        {isStoreCard(card) && (
-          <StoreEditor key={card.id} card={card} stores={source.stores} run={store.run} />
-        )}
+        {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
+        {logs && <LiveStreamViewer source={logs} label={`Logs of ${face.title}`} />}
         {FILE_KINDS.has(card.kind) && <FileViewer onUpload={(file) => source.upload(card.id, file)} />}
       </div>
     </OverlayPanel>
