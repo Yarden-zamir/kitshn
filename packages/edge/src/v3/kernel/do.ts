@@ -24,7 +24,8 @@ const STATUS: Record<OpError["code"], number> = {
   internal: 500,
 };
 
-const statusOf = (result: OpResult<OpName>) => (result.ok ? 200 : "askId" in result ? 202 : STATUS[result.error.code]);
+const statusOf = (result: OpResult<OpName>) =>
+  result.ok ? 200 : "askId" in result ? 202 : STATUS[result.error.code];
 
 const error = (status: number, code: OpError["code"], message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });
@@ -73,7 +74,8 @@ export class KitshnV3 extends DurableObject {
       return answer === null ? new Response(null, { status: 202 }) : Response.json(answer);
     }
     if (path === "/ws") {
-      if (request.headers.get("upgrade") !== "websocket") return error(426, "invalid", "Expected a WebSocket.");
+      if (request.headers.get("upgrade") !== "websocket")
+        return error(426, "invalid", "Expected a WebSocket.");
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
       this.ctx.acceptWebSocket(server, [memberId]);
       return new Response(null, { status: 101, webSocket: client });
@@ -88,7 +90,10 @@ export class KitshnV3 extends DurableObject {
     if (path.startsWith("/api/asks/") && request.method === "GET") {
       const ask = store.getAsk(sql, path.slice("/api/asks/".length));
       // An Ask that the viewer neither made nor can answer reads as missing, so its existence does not leak.
-      if (ask === null || (ask.caller !== memberId && !leavesOf(graph, ask.approver as MemberId).has(memberId)))
+      if (
+        ask === null ||
+        (ask.caller !== memberId && !leavesOf(graph, ask.approver as MemberId).has(memberId))
+      )
         return error(404, "not-found", "No such Ask.");
       return Response.json(askView(ask, now));
     }
@@ -107,7 +112,9 @@ export class KitshnV3 extends DurableObject {
   publish(broadcasts: readonly Broadcast[]): void {
     for (const { event, to } of broadcasts) {
       const sockets =
-        to === "all" ? this.ctx.getWebSockets() : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
+        to === "all"
+          ? this.ctx.getWebSockets()
+          : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
       for (const socket of sockets) {
         try {
@@ -153,7 +160,8 @@ export class KitshnV3 extends DurableObject {
             for (const wire of expired) {
               // A Wire that `wire.set` gave a later end while sessions were revoked stays.
               const current = store.getWire(sql, wire.id);
-              if (current !== null && current.endsAt !== null && current.endsAt <= now) store.deleteWire(sql, wire.id);
+              if (current !== null && current.endsAt !== null && current.endsAt <= now)
+                store.deleteWire(sql, wire.id);
             }
           });
           this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -173,6 +181,7 @@ export class KitshnV3 extends DurableObject {
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
-    socket.close(code, reason);
+    // 1005 and 1006 only report how a socket closed; they cannot be sent back.
+    socket.close(code === 1005 || code === 1006 ? 1000 : code, reason);
   }
 }

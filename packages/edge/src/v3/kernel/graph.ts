@@ -99,9 +99,7 @@ export function loadGraph(sql: SqlStorage): Graph {
     rooms: rooms.map(toRoom),
     cards: cards.map(toCard),
     wires: wires.map(toWire),
-    members: members.map((row) =>
-      toMember(row, row.kind === "set" ? store.membersOf(sql, row.id) : []),
-    ),
+    members: members.map((row) => toMember(row, row.kind === "set" ? store.membersOf(sql, row.id) : [])),
   });
 }
 

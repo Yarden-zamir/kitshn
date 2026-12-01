@@ -141,8 +141,14 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
   if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
 
   const requirements =
-    call.op === "change.undo" ? undoRequirements(sql, graph, call.input.changeId) : kernelRequirements(graph, call);
-  const verdict = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
+    call.op === "change.undo"
+      ? undoRequirements(sql, graph, call.input.changeId)
+      : kernelRequirements(graph, call);
+  const verdict = evaluateRule(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey, requirements },
+    now,
+  );
   if (verdict.verdict === "refuse") throw refusal(verdict, name);
 
   let approval: store.Ask | null = null;
@@ -151,7 +157,14 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
     approval = unusedApproval(sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
     if (approval === null) {
       if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
-      return createAsk(storage, graph, caller, call.op, { text, hash, requirements, pending: verdict.pending }, now);
+      return createAsk(
+        storage,
+        graph,
+        caller,
+        call.op,
+        { text, hash, requirements, pending: verdict.pending },
+        now,
+      );
     }
   }
 
@@ -167,7 +180,8 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
 
 function refusal(verdict: Refuse, name: string): OpFailure {
   if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
-  if (verdict.passkeyHelps) return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
+  if (verdict.passkeyHelps)
+    return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
   const needs = verdict.missing.map(({ requirement }) => `${requirement.level} on ${targetKey(requirement)}`);
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.`);
 }
@@ -237,7 +251,10 @@ function createAsk(
     ),
   );
   if (created.kind === "capped")
-    throw new OpFailure("refused", `You have ${store.PENDING_ASKS_PER_CALLER} pending Asks. Wait for an answer.`);
+    throw new OpFailure(
+      "refused",
+      `You have ${store.PENDING_ASKS_PER_CALLER} pending Asks. Wait for an answer.`,
+    );
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
@@ -289,9 +306,12 @@ function answer(
   });
 
   if (input.answer === "deny") {
-    if (!leavesOf(graph, approverId).has(caller.memberId)) throw new OpFailure("refused", "Refused: not-approver.");
-    if (caller.memberId === askCaller) throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
-    if (store.decideAsk(sql, askId, "denied") === null) throw new OpFailure("invalid", "The Ask is no longer pending.");
+    if (!leavesOf(graph, approverId).has(caller.memberId))
+      throw new OpFailure("refused", "Refused: not-approver.");
+    if (caller.memberId === askCaller)
+      throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
+    if (store.decideAsk(sql, askId, "denied") === null)
+      throw new OpFailure("invalid", "The Ask is no longer pending.");
     return { result: { ok: true, data: { wireId: null } }, events: [notify("denied")] };
   }
 
@@ -357,9 +377,13 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId): O
   const ask = store.getAsk(sql, askId);
   if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
   if (ask.caller !== caller.memberId) throw new OpFailure("refused", "Only the caller cancels an Ask.");
-  if (store.decideAsk(sql, askId, "denied") === null) throw new OpFailure("invalid", "The Ask is no longer pending.");
+  if (store.decideAsk(sql, askId, "denied") === null)
+    throw new OpFailure("invalid", "The Ask is no longer pending.");
   const to = [...leavesOf(graph, ask.approver as MemberId), caller.memberId];
-  return { result: { ok: true, data: {} }, events: [{ event: { type: "ask.answered", askId, state: "denied" }, to }] };
+  return {
+    result: { ok: true, data: {} },
+    events: [{ event: { type: "ask.answered", askId, state: "denied" }, to }],
+  };
 }
 
 // ── Undo ────────────────────────────────────────────────────────────────────
@@ -443,7 +467,10 @@ function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeI
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
   if (touchedLater(sql, change))
-    throw new OpFailure("invalid", `A later change touches the same rows, so change ${changeId} cannot be undone.`);
+    throw new OpFailure(
+      "invalid",
+      `A later change touches the same rows, so change ${changeId} cannot be undone.`,
+    );
   const writer = new Writer(sql);
   for (const entry of [...change.patch].reverse()) {
     if (entry.before === null && hasDependents(graph, entry))
@@ -469,7 +496,13 @@ function commit(
 ): ChangeId {
   const k105 = checkK105(loadGraph(sql), now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
-  const id = store.addChange(sql, { at: now, member: caller, summary, patch: encodePatch(writer.patch), undoes });
+  const id = store.addChange(sql, {
+    at: now,
+    member: caller,
+    summary,
+    patch: encodePatch(writer.patch),
+    undoes,
+  });
   return String(id) as ChangeId;
 }
 
@@ -486,7 +519,13 @@ function topLevelRoom(graph: Graph, id: RoomId) {
   return room;
 }
 
-function execute(sql: SqlStorage, graph: Graph, caller: MemberId, call: AnyCall, now: number): OpOutput<OpName> {
+function execute(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: MemberId,
+  call: AnyCall,
+  now: number,
+): OpOutput<OpName> {
   const writer = new Writer(sql);
   const done = (summary: string) => commit(sql, writer, caller, summary, now, null);
   switch (call.op) {
@@ -500,7 +539,10 @@ function execute(sql: SqlStorage, graph: Graph, caller: MemberId, call: AnyCall,
     }
     case "card.set_public": {
       const { cardId } = call.input;
-      writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), public: call.input.public });
+      writer.card(cardId, {
+        ...found(store.getCard(sql, cardId), "card", cardId),
+        public: call.input.public,
+      });
       return { changeId: done(`card.set_public ${cardId} ${call.input.public}`) };
     }
     case "room.create": {
@@ -517,12 +559,16 @@ function execute(sql: SqlStorage, graph: Graph, caller: MemberId, call: AnyCall,
       topLevelRoom(graph, toParentRoomId);
       if ([...graph.rooms.values()].some((room) => room.parentRoomId === roomId))
         throw invalid(`Room ${roomId} has folders, so it cannot become a folder.`);
-      writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), parentRoomId: toParentRoomId });
+      writer.room(roomId, {
+        ...found(store.getRoom(sql, roomId), "room", roomId),
+        parentRoomId: toParentRoomId,
+      });
       return { changeId: done(`room.move ${roomId} into ${toParentRoomId}`) };
     }
     case "room.turn_into_room": {
       const { roomId } = call.input;
-      if (getRoom(graph, roomId).parentRoomId === null) throw invalid(`Room ${roomId} is already a top-level room.`);
+      if (getRoom(graph, roomId).parentRoomId === null)
+        throw invalid(`Room ${roomId} is already a top-level room.`);
       writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), parentRoomId: null });
       return { changeId: done(`room.turn_into_room ${roomId}`) };
     }
@@ -572,12 +618,19 @@ function memberSet(
 ): OpOutput<"member.set"> {
   const memberId = input.memberId ?? (crypto.randomUUID() as MemberId);
   const existing = graph.members.get(memberId);
-  if (input.memberId !== null && existing === undefined) throw new OpFailure("not-found", `No member ${memberId}.`);
+  if (input.memberId !== null && existing === undefined)
+    throw new OpFailure("not-found", `No member ${memberId}.`);
   if (existing !== undefined && existing.kind !== input.kind)
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const next: Member =
     input.kind === "leaf"
-      ? { kind: "leaf", id: memberId, name: input.name, verifier: input.verifier, externalId: input.externalId }
+      ? {
+          kind: "leaf",
+          id: memberId,
+          name: input.name,
+          verifier: input.verifier,
+          externalId: input.externalId,
+        }
       : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
   if (
     next.kind === "leaf" &&

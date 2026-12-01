@@ -133,7 +133,9 @@ export interface StoredChange {
  * the `changes` table itself. Revisit when `store.ts` gains `getChange`.
  */
 export function readChange(sql: SqlStorage, id: number): StoredChange | null {
-  const [row] = sql.exec<{ id: number; patch: string }>("SELECT id, patch FROM changes WHERE id = ?", id).toArray();
+  const [row] = sql
+    .exec<{ id: number; patch: string }>("SELECT id, patch FROM changes WHERE id = ?", id)
+    .toArray();
   if (row === undefined) return null;
   return { id: row.id, patch: Schema.decodeUnknownSync(Patch)(JSON.parse(row.patch)) };
 }
@@ -144,5 +146,7 @@ export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
   return sql
     .exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id", change.id)
     .toArray()
-    .some((row) => Schema.decodeUnknownSync(Patch)(JSON.parse(row.patch)).some((entry) => keys.has(rowKey(entry))));
+    .some((row) =>
+      Schema.decodeUnknownSync(Patch)(JSON.parse(row.patch)).some((entry) => keys.has(rowKey(entry))),
+    );
 }
