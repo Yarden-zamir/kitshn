@@ -1,0 +1,172 @@
+/* The standalone /ask/<askId> route: one phone screen, controls in the thumb zone. */
+body {
+  min-height: 100dvh;
+}
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 100dvh;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 10px 12px 0;
+}
+.ask-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+.ask-count {
+  color: var(--ink);
+  min-width: 5.6rem;
+  text-align: center;
+}
+.ask-map {
+  margin-left: auto;
+}
+.ask-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+}
+.ask-route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 1.12rem;
+  min-width: 0;
+}
+.ask-route strong {
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  min-width: 0;
+}
+.ask-room {
+  font-size: 0.82rem;
+}
+.ask-op {
+  display: grid;
+  gap: 6px;
+}
+.ask-op-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ask-op-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.ask-cmd {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 7.5rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.45;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.ask-reason {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.ask-strips {
+  display: grid;
+  gap: 6px;
+}
+.ask-strips .seg {
+  display: flex;
+}
+.ask-scope {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.ask-hint {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 600;
+}
+.ask-preview {
+  margin: 2px 0 0;
+  padding: 6px 9px;
+  color: var(--ink);
+  background: var(--tint);
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-ctl);
+}
+.stamp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #19191b;
+  border: 2px solid var(--border);
+  border-radius: var(--r-ctl);
+  transform: rotate(-1.5deg);
+  box-shadow: var(--shadow-sm);
+}
+.stamp strong {
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.stamp.approved {
+  background: var(--green);
+}
+.stamp.denied {
+  background: var(--coral);
+}
+.stamp.expired {
+  background: var(--stone);
+}
+.ask-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  margin: 0 -12px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  background: var(--canvas);
+  border-top: var(--bw) solid var(--hairline);
+}
+.ask-bar .btn {
+  min-height: 3.1rem;
+  font-size: 1rem;
+}
+.ask-deny {
+  flex: 35 1 0;
+}
+.ask-approve {
+  flex: 65 1 0;
+}
+.ask-revoke {
+  flex: 1;
+}
+.ask-note {
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 24px 16px;
+  font-weight: 700;
+}
+body:has(.ask-bar) .toasts {
+  bottom: calc(76px + env(safe-area-inset-bottom));
+}

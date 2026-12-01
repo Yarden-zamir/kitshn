@@ -1,0 +1,69 @@
+html,
+body,
+#root {
+  height: 100%;
+}
+.shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+.brand {
+  font-weight: 800;
+  font-size: 1.12rem;
+  letter-spacing: -0.02em;
+}
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+.grow {
+  flex: 1;
+}
+.map {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+}
+.map-empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  margin: 0;
+}
+.gallery {
+  display: grid;
+  gap: 14px;
+}
+.gallery-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gallery .toasts,
+.gallery .toast {
+  position: static;
+  translate: none;
+}
