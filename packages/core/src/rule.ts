@@ -1,6 +1,6 @@
 // The one rule (docs/v3/architecture.md section 2.2): Run, Ask or Refuse. It reads only `effectiveAudience`.
 // There is no branch for agents or humans: every caller is a leaf Member.
-import { effectiveAudience, type Audience, type Grant } from "./audience.ts";
+import { effectiveAudience, isActive, type Audience, type Grant } from "./audience.ts";
 import {
   adminCard,
   asTarget,
@@ -53,9 +53,13 @@ export type Refuse =
   | { readonly verdict: "refuse"; readonly reason: "not-approver" | "self-approval" }
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" };
 
+/** `op: null` is the full level, which only an `ops: null` Wire covers. */
+const opsCover = (ops: readonly string[] | null, op: string | null) =>
+  op === null ? ops === null : ops === null || ops.includes(op);
+
 export const covers = (grant: Grant, requirement: Requirement, passkey: boolean) =>
   atLeast(grant.level, requirement.level) &&
-  (requirement.op === null ? grant.ops === null : grant.ops === null || grant.ops.includes(requirement.op)) &&
+  opsCover(grant.ops, requirement.op) &&
   (!grant.needsPasskey || passkey);
 
 /** An audience cache for one evaluation, so a call with many requirements on one target reads it once. */
@@ -65,7 +69,7 @@ function audiences(graph: Graph, now: number) {
     const key = targetKey(target);
     const cached = cache.get(key);
     if (cached) return cached;
-    const audience = effectiveAudience(graph, target, now);
+    const audience = effectiveAudience(graph, asTarget(target), now);
     cache.set(key, audience);
     return audience;
   };
@@ -106,11 +110,7 @@ function conferringWires(graph: Graph, requirement: Requirement, now: number): W
   return effectiveWires(graph, requirement)
     .filter(
       (wire) =>
-        (wire.endsAt === null || now < wire.endsAt) &&
-        atLeast(wire.level, requirement.level) &&
-        (requirement.op === null
-          ? wire.ops === null
-          : wire.ops === null || wire.ops.includes(requirement.op)),
+        isActive(wire, now) && atLeast(wire.level, requirement.level) && opsCover(wire.ops, requirement.op),
     )
     .map((wire) => wire.id);
 }
