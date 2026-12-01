@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
@@ -52,13 +52,13 @@ describe("Rooms map", () => {
     const moveTo = screen.getByRole("group", { name: "Move to" });
     await userEvent.click(within(moveTo).getByRole("button", { name: "Games" }));
     expect(call).toHaveBeenCalledWith("card.move", { cardId: "notes", toRoomId: "games" });
-    expect(
-      within(await room("Games"))
-        .getByRole("button", { name: /^notes\.html/ })
-        .classList.contains("lit"),
-    ).toBe(true);
-    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(within(await room("Private")).getByRole("button", { name: /^notes\.html/ })).toBeTruthy();
+    const moved = await within(await room("Games")).findByRole("button", { name: /^notes\.html/ });
+    expect(moved.classList.contains("lit")).toBe(true);
+    // Undo turns on once the Worker answers with the change id.
+    const undo = screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
+    await waitFor(() => expect(undo.disabled).toBe(false));
+    await userEvent.click(undo);
+    expect(await within(await room("Private")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
   });
 
   it("refuses every change while paused, and says so", async () => {
@@ -72,7 +72,7 @@ describe("Rooms map", () => {
     );
     expect(call).toHaveBeenLastCalledWith("card.move", { cardId: "notes", toRoomId: "games" });
     expect(await screen.findByText(/kitshn is paused/)).toBeTruthy();
-    expect(within(await room("Private")).getByRole("button", { name: /^notes\.html/ })).toBeTruthy();
+    expect(await within(await room("Private")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
   });
 });
 
