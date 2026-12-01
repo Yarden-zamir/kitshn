@@ -1,5 +1,6 @@
 // The collapsible Who drawer: every Member, by kind. A click highlights where the Member reaches (through
-// `effectiveAudience`); a drag onto a Room, a card or an Access Matrix tier wires the Member there.
+// `effectiveAudience`); a drag onto a Room, a card or an Access Matrix tier wires the Member there. `+ Member` and
+// `Edit` (of the highlighted Member) open the Member editor.
 import type { Graph, Member, MemberId, RoomId } from "@kitshn/core/client";
 import type { PointerEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -46,6 +47,8 @@ export interface WhoDrawerProps {
   readonly reach: (memberId: MemberId) => Highlight;
   readonly onToggle: () => void;
   readonly onHighlight: (memberId: MemberId | null) => void;
+  /** Opens the Member editor: null for a new Member. */
+  readonly onEdit: (memberId: MemberId | null) => void;
   /** A pointer press on a Member: the map turns it into a drag, or into a highlight click on release. */
   readonly onPress: (memberId: MemberId, event: PointerEvent<HTMLElement>) => void;
 }
@@ -74,10 +77,22 @@ export function WhoDrawer(props: WhoDrawerProps) {
     <aside className="who" aria-label="Who" onPointerDown={(event) => event.stopPropagation()}>
       <header className="who-head">
         <span className="label">Who</span>
-        {active !== null && (
-          <Button size="sm" onClick={() => props.onHighlight(null)}>
-            Clear
-          </Button>
+        <Button size="sm" onClick={() => props.onEdit(null)}>
+          + Member
+        </Button>
+        {activeMember && (
+          <>
+            <Button
+              size="sm"
+              aria-label={`Edit ${activeMember.name}`}
+              onClick={() => props.onEdit(activeMember.id)}
+            >
+              Edit
+            </Button>
+            <Button size="sm" onClick={() => props.onHighlight(null)}>
+              Clear
+            </Button>
+          </>
         )}
         <Button size="sm" icon aria-label="Collapse Who" aria-expanded onClick={props.onToggle}>
           ◂

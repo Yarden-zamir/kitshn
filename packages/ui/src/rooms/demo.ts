@@ -18,7 +18,16 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { demoAsks, demoSource } from "../ask/demo.ts";
+import { PluginOpRefused } from "../lib/op.ts";
 import type { StreamLine, StreamSource } from "../viewers/LiveStreamViewer.tsx";
+import {
+  SECRET_STORE,
+  VALUE_STORE,
+  allowsPreview,
+  isStoreCard,
+  storeData,
+  type StoresSource,
+} from "../viewers/stores.ts";
 import { applyCall, k105Refusal } from "./apply.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
@@ -145,6 +154,7 @@ export function demoGraph(now: number): GraphInput {
         { public: true },
       ),
       card("docs", "cf-app", "sites", { title: "docs", status: "online", address: "docs.example.com" }),
+      card("config", "value-store", "sites", { title: "config" }),
       card("pr-412", "cf-app", "previews", { title: "pr-412", status: "online" }),
       card("pr-415", "cf-app", "previews", { title: "pr-415", status: "unknown" }),
       card(
@@ -236,6 +246,8 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
       return { wireId: call.input.wireId ?? (newId as WireId), changeId };
     case "member.set":
       return { memberId: call.input.memberId ?? (newId as MemberId), changeId };
+    case "card.create":
+      return { cardId: newId as CardId, changeId };
     case "pause.set":
       return { paused };
     case "ask.answer":
@@ -258,13 +270,41 @@ function readDemoLayout(): Layout {
   }
 }
 
-export interface DemoOptions {
-  readonly latencyMs?: number;
-  /** false: no Ask arrives on its own (tests). */
-  readonly liveAsk?: boolean;
+/** The demo starts one deploy job on riffle this long after the map opens, to show the live job badge. */
+export const DEMO_JOB_DELAY_MS = 1200;
+
+/** A deploy job on riffle: one `job.updated` per log line, then success. */
+function demoJob(emit: (event: LiveEvent) => void): () => void {
+  const job = { type: "job.updated", jobId: "job-deploy", cardId: "riffle", kind: "deploy" } as const;
+  let step = -1;
+  const timer = setInterval(() => {
+    step += 1;
+    const line = DEPLOY_LOG[step];
+    if (step === 0) emit({ ...job, state: "queued" });
+    else if (line) emit({ ...job, state: "running", progress: line[1] });
+    else {
+      clearInterval(timer);
+      emit({ ...job, state: "succeeded", progress: DEPLOY_LOG.at(-1)?.[1] ?? "done" });
+    }
+  }, LOG_STEP_MS);
+  return () => clearInterval(timer);
 }
 
-export function demoRoomsSource({ latencyMs = LATENCY_MS, liveAsk = true }: DemoOptions = {}): RoomsSource {
+const DEMO_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  secrets: { DATABASE_URL: "postgres://riffle:hunter2@db:5432/riffle", SESSION_KEY: "s3cr3t-session-key" },
+  config: { FEED_LIMIT: "200", LOG_LEVEL: "info" },
+};
+const DEMO_PREVIEW_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  config: { LOG_LEVEL: "debug" },
+};
+
+export interface DemoOptions {
+  readonly latencyMs?: number;
+  /** false: no Ask or job arrives on its own (tests). */
+  readonly live?: boolean;
+}
+
+export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOptions = {}): RoomsSource {
   // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
   let snapshot: RoomsSnapshot = { graph: demoGraph(Date.now()), paused: false, layout: EMPTY_LAYOUT };
   let layout = readDemoLayout();
@@ -282,6 +322,62 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, liveAsk = true }: Demo
     snapshot = next;
     emit({ type: "graph.changed", changeId });
     return changeId;
+  };
+
+  const values = new Map(
+    Object.entries(DEMO_VALUES).map(([id, rows]) => [id, new Map(Object.entries(rows))]),
+  );
+  const previews = new Map(
+    Object.entries(DEMO_PREVIEW_VALUES).map(([id, rows]) => [id, new Map(Object.entries(rows))]),
+  );
+  /** The rows of a store card, as the `stores` plugin checks it: a missing card or a pause refuses. */
+  const storeRows = (cardId: CardId) => {
+    if (snapshot.paused) throw new PluginOpRefused("kitshn is paused. Resume to use a store.");
+    const found = snapshot.graph.cards.find((each) => each.id === cardId);
+    if (!found || !isStoreCard(found)) throw new PluginOpRefused(`No store card ${cardId}.`);
+    const rows = values.get(cardId) ?? new Map<string, string>();
+    const overrides = previews.get(cardId) ?? new Map<string, string>();
+    values.set(cardId, rows);
+    previews.set(cardId, overrides);
+    return { card: found, rows, overrides };
+  };
+  const stores: StoresSource = {
+    async list(cardId) {
+      await wait();
+      const { card: found, rows, overrides } = storeRows(cardId);
+      const data = storeData(found);
+      const keys = [...rows.keys()].sort().map((key) => ({
+        key,
+        allowInPreviews: allowsPreview(data, key),
+        previewOverride: overrides.has(key),
+      }));
+      return found.kind === SECRET_STORE
+        ? { kind: SECRET_STORE, keys }
+        : {
+            kind: VALUE_STORE,
+            keys,
+            values: Object.fromEntries(rows),
+            previewValues: Object.fromEntries(overrides),
+          };
+    },
+    async read(cardId, key) {
+      await wait();
+      const value = storeRows(cardId).rows.get(key);
+      if (value === undefined) throw new PluginOpRefused(`${cardId} has no key ${key}.`);
+      return value;
+    },
+    async set(cardId, key, value, preview) {
+      await wait();
+      const { rows, overrides } = storeRows(cardId);
+      if (preview && !rows.has(key)) throw new PluginOpRefused(`${cardId} has no key ${key} to override.`);
+      (preview ? overrides : rows).set(key, value);
+    },
+    async delete(cardId, key, preview) {
+      await wait();
+      const { rows, overrides } = storeRows(cardId);
+      overrides.delete(key);
+      if (!preview) rows.delete(key);
+    },
   };
 
   const run = (call: Call): OpResult<OpName> => {
@@ -334,28 +430,23 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, liveAsk = true }: Demo
     subscribe(onEvent, onStatus) {
       listeners.add(onEvent);
       onStatus("open");
-      const timer = liveAsk
-        ? setTimeout(() => onEvent({ type: "ask.created", askId: "ask-deploy" }), DEMO_ASK_DELAY_MS)
-        : null;
+      if (!live) return () => listeners.delete(onEvent);
+      const ask = setTimeout(() => onEvent({ type: "ask.created", askId: "ask-deploy" }), DEMO_ASK_DELAY_MS);
+      let stopJob = () => {};
+      const job = setTimeout(() => (stopJob = demoJob(onEvent)), DEMO_JOB_DELAY_MS);
       return () => {
         listeners.delete(onEvent);
-        if (timer !== null) clearTimeout(timer);
+        clearTimeout(ask);
+        clearTimeout(job);
+        stopJob();
       };
     },
     asks: demoSource(),
     inbox: async () => demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
     logs: () => demoLogs,
-    async rename(roomId, name) {
-      await wait();
-      commit({
-        ...snapshot,
-        graph: {
-          ...snapshot.graph,
-          rooms: snapshot.graph.rooms.map((each) => (each.id === roomId ? { ...each, name } : each)),
-        },
-      });
-    },
+    stores,
     async upload() {
+      // The demo keeps no bytes: the card shows the upload state, and the panel previews the file locally.
       await wait();
     },
   };

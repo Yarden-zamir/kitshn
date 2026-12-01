@@ -1,6 +1,7 @@
 // The view model of the Rooms map: the core graph laid out on the logical grid. Permissions come only from
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
+  PRIVATE_ROOM_ID,
   cardTarget,
   effectiveAudience,
   effectiveWires,
@@ -36,11 +37,7 @@ import {
   type Span,
 } from "./grid.ts";
 
-/**
- * The id of the flush Private room. The core rule (packages/core/src/rule.ts) and the kernel schema use the
- * same literal but the core does not export it. Revisit when `@kitshn/core/client` exports it.
- */
-export const PRIVATE_ROOM_ID = "private" as RoomId;
+export { PRIVATE_ROOM_ID };
 
 const defaultSpan = (card: Card): Span =>
   card.kind === "place" || cardFace(card).address !== null ? { w: 2, h: 1 } : { w: 1, h: 1 };

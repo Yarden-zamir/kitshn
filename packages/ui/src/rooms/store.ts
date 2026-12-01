@@ -3,6 +3,7 @@
 import type { ChangeId, OpInput, OpName, OpResult } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
+import { resultNotice } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall } from "./apply.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -20,13 +21,6 @@ const changeIdOf = (data: unknown): ChangeId | null =>
 
 /** The id that the optimistic view gives to a room or Wire that a call creates. Pure, so React may replay it. */
 const optimisticId = (call: Call) => `optimistic-${call.name}`;
-
-/** The text that the map shows for a call that did not run. */
-export function resultNotice(result: OpResult<OpName>): string | null {
-  if (result.ok) return null;
-  if ("askId" in result) return "This change waits for an approval. It runs once someone approves the Ask.";
-  return result.error.message;
-}
 
 export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => void) {
   const [snapshot, setSnapshot] = useState<RoomsSnapshot | null>(null);

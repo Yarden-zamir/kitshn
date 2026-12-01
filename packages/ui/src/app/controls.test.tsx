@@ -1,0 +1,387 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { demoRoomsSource } from "../rooms/demo.ts";
+import type { LiveEvent, RoomsSource } from "../rooms/source.ts";
+import { App } from "./App.tsx";
+
+beforeEach(() => localStorage.clear());
+afterEach(() => vi.restoreAllMocks());
+
+/** The demo source with no timed events, and a hook to push live events into the app. */
+function renderApp() {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  let push: (event: LiveEvent) => void = () => {
+    throw new Error("The app did not subscribe");
+  };
+  const live: RoomsSource = {
+    ...source,
+    subscribe(onEvent, onStatus) {
+      push = onEvent;
+      return source.subscribe(onEvent, onStatus);
+    },
+  };
+  const call = vi.spyOn(live, "call");
+  const upload = vi.spyOn(live, "upload");
+  render(<App demo source={live} />);
+  return { call, upload, push: (event: LiveEvent) => act(() => push(event)) };
+}
+
+const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
+const tile = (name: RegExp) => screen.getByRole("button", { name });
+const dialog = (name: string | RegExp) => screen.findByRole("dialog", { name });
+
+describe("New Room and Room controls", () => {
+  it("makes a public top-level Room from the topbar dialog", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    await userEvent.click(screen.getByRole("button", { name: "+ New Room" }));
+    const form = await dialog("New Room");
+    await userEvent.type(within(form).getByLabelText("Name"), "Garden");
+    await userEvent.click(within(form).getByRole("switch", { name: /Public/ }));
+    await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
+    expect(call).toHaveBeenCalledWith("room.create", { name: "Garden", parentRoomId: null, public: true });
+    expect(await room("Garden")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "New Room" })).toBeNull();
+  });
+
+  it("renames a Room through room.rename", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    await userEvent.click(screen.getByRole("button", { name: "Room Games actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const input = screen.getByRole("textbox", { name: "Rename Games" });
+    await userEvent.clear(input);
+    await userEvent.type(input, "Play{Enter}");
+    expect(call).toHaveBeenCalledWith("room.rename", { roomId: "games", name: "Play" });
+    expect(await room("Play")).toBeTruthy();
+  });
+});
+
+describe("Member editor", () => {
+  const openWho = async () => {
+    await room("Games");
+    await userEvent.click(screen.getByRole("button", { name: "👥 Who ▸" }));
+    return screen.getByRole("complementary", { name: "Who" });
+  };
+
+  it("adds a token leaf with its Access service token id", async () => {
+    const { call } = renderApp();
+    const who = await openWho();
+    await userEvent.click(within(who).getByRole("button", { name: "+ Member" }));
+    const form = await dialog("New Member");
+    await userEvent.click(within(form).getByRole("button", { name: "Token" }));
+    await userEvent.type(within(form).getByLabelText("Name"), "ci-bot");
+    await userEvent.type(within(form).getByLabelText("Service token client id"), "abc.access");
+    await userEvent.type(within(form).getByLabelText(/Access service token id/), "tok-1");
+    await userEvent.click(within(form).getByRole("button", { name: "Add Member" }));
+    expect(call).toHaveBeenCalledWith("member.set", {
+      memberId: null,
+      name: "ci-bot",
+      kind: "leaf",
+      verifier: "token",
+      externalId: "abc.access",
+      serviceTokenId: "tok-1",
+    });
+    expect(await within(who).findByRole("button", { name: /ci-bot/ })).toBeTruthy();
+  });
+
+  it("makes a set, then blocks the cycle when its member set is edited", async () => {
+    const { call } = renderApp();
+    const who = await openWho();
+    await userEvent.click(within(who).getByRole("button", { name: "+ Member" }));
+    const form = await dialog("New Member");
+    await userEvent.click(within(form).getByRole("button", { name: "Set" }));
+    await userEvent.type(within(form).getByLabelText("Name"), "everyone");
+    await userEvent.click(within(form).getByRole("checkbox", { name: "family" }));
+    await userEvent.click(within(form).getByRole("checkbox", { name: "you" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Add Member" }));
+    expect(call).toHaveBeenCalledWith(
+      "member.set",
+      expect.objectContaining({ kind: "set", name: "everyone", memberIds: ["family", "you"] }),
+    );
+
+    const family = await within(who).findByRole("button", { name: /^family/ });
+    family.focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(within(who).getByRole("button", { name: "Edit family" }));
+    const edit = await dialog("Edit family");
+    const cycle = within(edit).getByRole("checkbox", {
+      name: "everyone · holds this set",
+    }) as HTMLInputElement;
+    expect(cycle.disabled).toBe(true);
+    expect((within(edit).getByRole("checkbox", { name: "dana" }) as HTMLInputElement).checked).toBe(true);
+  });
+});
+
+describe("Wire editor", () => {
+  const gamesMatrix = async () => {
+    await userEvent.click(await screen.findByRole("button", { name: "Games 1" }));
+    return screen.getByRole("dialog", { name: "Access for Games" });
+  };
+
+  it("adds a timed, ops-scoped, asks Wire with a passkey", async () => {
+    const { call } = renderApp();
+    const matrix = await gamesMatrix();
+    await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at USE" }));
+    const editor = within(matrix).getByRole("group", { name: "New Wire" });
+    await userEvent.click(
+      within(within(editor).getByRole("group", { name: "Who" })).getByRole("button", { name: /dana/ }),
+    );
+    await userEvent.click(within(editor).getByRole("button", { name: "1h" }));
+    await userEvent.click(within(editor).getByRole("button", { name: "+ exec.run" }));
+    await userEvent.type(within(editor).getByRole("textbox", { name: "Add an op" }), "compose.logs{Enter}");
+    await userEvent.click(
+      within(within(editor).getByRole("group", { name: "Asks" })).getByRole("button", { name: "you" }),
+    );
+    await userEvent.click(within(editor).getByRole("checkbox", { name: "Needs a passkey" }));
+    const before = Date.now();
+    await userEvent.click(within(editor).getByRole("button", { name: "Add Wire" }));
+    const [, input] = call.mock.calls.find(([name]) => name === "wire.set")!;
+    expect(input).toMatchObject({
+      wireId: null,
+      targetKind: "room",
+      targetId: "games",
+      who: "dana",
+      level: "use",
+      ops: ["exec.run", "compose.logs"],
+      asks: "you",
+      needsPasskey: true,
+    });
+    const endsAt = (input as { endsAt: number }).endsAt;
+    expect(endsAt - before).toBeGreaterThanOrEqual(60 * 60_000 - 1000);
+    expect(endsAt - before).toBeLessThanOrEqual(60 * 60_000 + 5000);
+  });
+
+  it("offers no passkey to a token, and rejects a bad op name", async () => {
+    renderApp();
+    const matrix = await gamesMatrix();
+    await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at VIEW" }));
+    const editor = within(matrix).getByRole("group", { name: "New Wire" });
+    await userEvent.click(
+      within(within(editor).getByRole("group", { name: "Who" })).getByRole("button", {
+        name: /claude-laptop/,
+      }),
+    );
+    expect(
+      (within(editor).getByRole("checkbox", { name: "Needs a passkey" }) as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(within(editor).getByText("Only a person can prove a passkey.")).toBeTruthy();
+    await userEvent.type(within(editor).getByRole("textbox", { name: "Add an op" }), "Bad Op");
+    expect(within(editor).getByText("An op name looks like compose.logs.")).toBeTruthy();
+  });
+
+  it("makes a timed Wire permanent and ends another now", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^minecraft/), { key: "Enter" });
+    const matrix = screen.getByRole("dialog", { name: "Access for minecraft" });
+    await userEvent.click(within(matrix).getByRole("button", { name: /sam/ }));
+    await userEvent.click(within(matrix).getByRole("button", { name: "Make permanent" }));
+    expect(call).toHaveBeenLastCalledWith(
+      "wire.set",
+      expect.objectContaining({ wireId: "w-mc-sam", endsAt: null }),
+    );
+
+    const games = await gamesMatrix();
+    await userEvent.click(within(games).getByRole("button", { name: /family/ }));
+    const before = Date.now();
+    await userEvent.click(within(games).getByRole("button", { name: "End now" }));
+    const input = call.mock.lastCall?.[1] as { wireId: string; endsAt: number };
+    expect(input.wireId).toBe("w-games-family");
+    expect(input.endsAt).toBeGreaterThanOrEqual(before);
+    expect(input.endsAt).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe("Store editor", () => {
+  it("masks secret values until Reveal and turns previews off for the store and a key", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^secrets/), { key: "Enter" });
+    const store = await screen.findByRole("region", { name: "Secrets of secrets" });
+    const row = await within(store).findByRole("listitem", { name: "DATABASE_URL" });
+    expect(within(row).getByText("••••••••")).toBeTruthy();
+    expect(within(row).queryByText(/postgres:/)).toBeNull();
+    await userEvent.click(within(row).getByRole("button", { name: "Reveal" }));
+    expect(await within(row).findByText(/postgres:\/\/riffle/)).toBeTruthy();
+
+    await userEvent.click(within(store).getByRole("switch", { name: "Allow in previews" }));
+    expect(call).toHaveBeenCalledWith("card.set_data", {
+      cardId: "secrets",
+      data: { allowInPreviews: false },
+    });
+    await waitFor(() =>
+      expect((within(row).getByRole("checkbox", { name: "Previews" }) as HTMLInputElement).checked).toBe(
+        false,
+      ),
+    );
+    await userEvent.click(within(row).getByRole("checkbox", { name: "Previews" }));
+    expect(call).toHaveBeenCalledWith("card.set_data", {
+      cardId: "secrets",
+      data: { keys: { DATABASE_URL: { allowInPreviews: true } } },
+    });
+  });
+
+  it("shows plain values and preview values of a value store, and adds and deletes keys", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^config/), { key: "Enter" });
+    const store = await screen.findByRole("region", { name: "Values of config" });
+    const level = await within(store).findByRole("listitem", { name: "LOG_LEVEL" });
+    expect(within(level).getByText("info")).toBeTruthy();
+    expect(within(level).getByText("Preview value: debug")).toBeTruthy();
+    expect(within(level).queryByRole("button", { name: "Reveal" })).toBeNull();
+
+    const add = within(store).getByRole("form", { name: "Add a key" });
+    await userEvent.type(within(add).getByLabelText("Key"), "bad key");
+    expect(within(add).getByText("A key is a variable name, like API_TOKEN.")).toBeTruthy();
+    await userEvent.clear(within(add).getByLabelText("Key"));
+    await userEvent.type(within(add).getByLabelText("Key"), "REGION");
+    await userEvent.type(within(add).getByLabelText("Value"), "eu");
+    await userEvent.click(within(add).getByRole("button", { name: "Add key" }));
+    const region = await within(store).findByRole("listitem", { name: "REGION" });
+    expect(within(region).getByText("eu")).toBeTruthy();
+
+    await userEvent.click(within(region).getByRole("button", { name: "Edit" }));
+    await userEvent.click(within(region).getByRole("button", { name: "Delete key" }));
+    await waitFor(() => expect(within(store).queryByRole("listitem", { name: "REGION" })).toBeNull());
+  });
+});
+
+describe("card menu", () => {
+  it("opens on right-click with Open, Access Matrix, Move to…, public and Copy address", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
+    const menu = screen.getByRole("menu", { name: "riffle actions" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Open", "Access Matrix", "Move to…", "Make public", "Copy address"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Make public" }));
+    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "riffle", public: true });
+
+    await userEvent.click(screen.getByRole("button", { name: "Actions for riffle" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    const move = await dialog("Move riffle to…");
+    await userEvent.click(within(move).getByRole("button", { name: "Games" }));
+    expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" });
+
+    fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Access Matrix" }));
+    expect(await dialog("Access for riffle")).toBeTruthy();
+  });
+
+  it("disables Copy address for a card with no address", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.contextMenu(tile(/^secrets/), { clientX: 40, clientY: 40 });
+    expect((screen.getByRole("menuitem", { name: "Copy address" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("⌘K palette", () => {
+  it("opens with ⌘K, filters Rooms, cards, Members and actions, and runs the highlighted one", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await dialog("Command palette");
+    const find = within(palette).getByRole("combobox");
+    expect(document.activeElement).toBe(find);
+    await userEvent.type(find, "new room");
+    expect(
+      within(palette)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["New RoomAction"]);
+    await userEvent.keyboard("{Enter}");
+    expect(await dialog("New Room")).toBeTruthy();
+  });
+
+  it("moves with the arrow keys and highlights a Member", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const palette = await dialog("Command palette");
+    await userEvent.type(within(palette).getByRole("combobox"), "sam");
+    const options = within(palette).getAllByRole("option");
+    expect(options.map((option) => option.getAttribute("aria-selected"))).toEqual(["true"]);
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect((await room("Games")).classList.contains("lit")).toBe(true);
+    expect((await room("Machines")).classList.contains("dim")).toBe(true);
+  });
+});
+
+describe("live jobs and file drop", () => {
+  it("shows a job.updated badge on its card, and a card-less job in the topbar", async () => {
+    const { push } = renderApp();
+    await room("Games");
+    push({
+      type: "job.updated",
+      jobId: "j1",
+      state: "running",
+      cardId: "riffle",
+      kind: "deploy",
+      progress: "layer 2/4",
+    });
+    const riffle = tile(/^riffle/);
+    expect(riffle.getAttribute("aria-label")).toMatch(/deploy · running$/);
+    expect(within(riffle).getByText("deploy · running").className).toContain("info");
+    expect(within(riffle).getByText("layer 2/4")).toBeTruthy();
+    push({
+      type: "job.updated",
+      jobId: "j1",
+      state: "failed",
+      cardId: "riffle",
+      kind: "deploy",
+      progress: "pull failed",
+    });
+    expect(within(tile(/^riffle/)).getByText("deploy · failed").className).toContain("coral");
+
+    push({ type: "job.updated", jobId: "j2", state: "queued" });
+    expect(screen.getByText("1 job running")).toBeTruthy();
+  });
+
+  it("makes a file card from a file dropped on a Room and uploads it", async () => {
+    const { call, upload } = renderApp();
+    const games = await room("Games");
+    // happy-dom has no hit testing: the drop point is over the Games room.
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [games] });
+    onTestFinished(() => {
+      Reflect.deleteProperty(document, "elementsFromPoint");
+    });
+    const file = new File(["hello"], "hello.txt", { type: "text/plain" });
+    fireEvent.drop(games, { dataTransfer: { types: ["Files"], files: [file] } });
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("card.create", {
+        kind: "file",
+        roomId: "games",
+        placeId: null,
+        body: { hostname: null, title: "hello.txt", name: "hello.txt" },
+      }),
+    );
+    await waitFor(() => expect(upload).toHaveBeenCalledWith(expect.any(String), file));
+    expect(await within(games).findByRole("button", { name: /^hello\.txt/ })).toBeTruthy();
+  });
+});
+
+it("renders no native title and no <select> in the new dialogs and editors", async () => {
+  renderApp();
+  await room("Games");
+  await userEvent.click(screen.getByRole("button", { name: "Games 1" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add a Member at USE" }));
+  fireEvent.keyDown(tile(/^secrets/), { key: "Enter" });
+  await screen.findByRole("listitem", { name: "DATABASE_URL" });
+  fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
+  expect(screen.getByRole("menu")).toBeTruthy();
+  expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  await dialog("Command palette");
+  await userEvent.click(screen.getByRole("button", { name: "👥 Who ▸" }));
+  await userEvent.click(screen.getByRole("button", { name: "+ Member" }));
+  await dialog("New Member");
+  await userEvent.click(screen.getByRole("button", { name: "+ New Room" }));
+  expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
+});

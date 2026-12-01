@@ -1,16 +1,21 @@
 // The pure effect of an op on a snapshot. It drives the optimistic UI (`useOptimistic`) and the demo backend,
 // so both show the same result. The Worker stays the source of truth: the map reloads after each op.
 import {
+  GraphError,
   buildGraph,
   checkK105,
+  type CardId,
   type K105Result,
   type Level,
+  type Member,
   type MemberId,
+  type OpInput,
   type RoomId,
   type Target,
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
+import { isRecord } from "../lib/kernel.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
@@ -75,12 +80,45 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       return withGraph({ wires: graph.wires.filter((wire) => wire.id !== call.input.wireId) });
     case "pause.set":
       return { ...snapshot, paused: call.input.paused };
-    // Member edits, new cards, card data, Room names and publicity, Ask answers and Undo: the reload shows them.
-    case "member.set":
-    case "card.create":
-    case "card.set_data":
     case "room.rename":
-    case "room.set_public":
+    case "room.set_public": {
+      const { roomId, ...patch } = call.input;
+      return withGraph({
+        rooms: graph.rooms.map((room) => (room.id === roomId ? { ...room, ...patch } : room)),
+      });
+    }
+    case "card.create": {
+      const { kind, roomId, placeId, body } = call.input;
+      return withGraph({
+        cards: [...graph.cards, { id: newId as CardId, kind, roomId, placeId, public: false, body }],
+      });
+    }
+    case "card.set_data": {
+      const { cardId, data } = call.input;
+      return withGraph({
+        cards: graph.cards.map((card) =>
+          card.id === cardId
+            ? { ...card, body: { ...(isRecord(card.body) ? card.body : {}), ...data } }
+            : card,
+        ),
+      });
+    }
+    case "member.set": {
+      const { memberId, ...fields } = call.input;
+      const id = memberId ?? (newId as MemberId);
+      // `serviceTokenId` lives in the kernel only: the graph has no field for it.
+      const member: Member =
+        fields.kind === "leaf"
+          ? { kind: "leaf", id, name: fields.name, verifier: fields.verifier, externalId: fields.externalId }
+          : { kind: "set", id, name: fields.name, memberIds: fields.memberIds };
+      const known = graph.members.some((each) => each.id === id);
+      return withGraph({
+        members: known
+          ? graph.members.map((each) => (each.id === id ? member : each))
+          : [...graph.members, member],
+      });
+    }
+    // Ask answers and Undo: the reload shows them.
     case "ask.answer":
     case "ask.cancel":
     case "change.undo":
@@ -102,14 +140,33 @@ export function k105Refusal(snapshot: RoomsSnapshot, call: Call, now: number): s
   return after.ok ? null : K105_TEXT[after.reason];
 }
 
-/** A new permanent, full-level Wire for `who` on `target`. */
-export function newWireCall(target: Target, who: MemberId, level: Level): Call {
-  const base = { wireId: null, who, level, ops: null, needsPasskey: false, asks: null, endsAt: null };
-  return {
-    name: "wire.set",
-    input:
-      target.targetKind === "room"
-        ? { ...base, targetKind: "room", targetId: target.targetId }
-        : { ...base, targetKind: "card", targetId: target.targetId },
-  };
+/** The `wire.set` input of `fields` on `target`. `wireId: null` makes a new Wire. */
+export function wireSetInput(
+  target: Target,
+  wireId: WireId | null,
+  fields: Omit<Wire, "id" | "targetKind" | "targetId">,
+): OpInput<"wire.set"> {
+  return target.targetKind === "room"
+    ? { ...fields, wireId, targetKind: "room", targetId: target.targetId }
+    : { ...fields, wireId, targetKind: "card", targetId: target.targetId };
 }
+
+/**
+ * Why the Worker would refuse `call` before it runs: a graph that it breaks (such as a Member set cycle) or K-105.
+ * null when the local checks pass; the Worker still has the last word.
+ */
+export function localRefusal(snapshot: RoomsSnapshot, call: Call, now: number): string | null {
+  try {
+    return k105Refusal(snapshot, call, now);
+  } catch (error) {
+    if (error instanceof GraphError)
+      return `This change breaks the map: ${error.issues.map((each) => each.issue).join(", ")}.`;
+    throw error;
+  }
+}
+
+/** A new permanent, full-level Wire for `who` on `target`. */
+export const newWireCall = (target: Target, who: MemberId, level: Level): Call => ({
+  name: "wire.set",
+  input: wireSetInput(target, null, { who, level, ops: null, needsPasskey: false, asks: null, endsAt: null }),
+});

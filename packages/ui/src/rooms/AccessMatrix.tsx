@@ -10,31 +10,26 @@ import {
   type Level,
   type Member,
   type MemberId,
-  type OpInput,
   type Target,
   type Wire,
 } from "@kitshn/core/client";
 import { useState, type CSSProperties } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
-import { Segmented } from "../primitives/Segmented.tsx";
+import { resultNotice } from "../lib/op.ts";
 import { Switch } from "../primitives/Toggle.tsx";
-import { k105Refusal, newWireCall } from "./apply.ts";
+import { localRefusal } from "./apply.ts";
 import { tierDrop } from "./drop.ts";
 import { cardFace } from "./face.ts";
 import { PRIVATE_ROOM_ID, directWires, rollup } from "./model.ts";
 import { LEVEL_MARK } from "./RoomCard.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
-import { resultNotice, type useRooms } from "./store.ts";
+import type { useRooms } from "./store.ts";
+import { WireEditor } from "./WireEditor.tsx";
 
 const MINUTE = 60_000;
 /** Strongest tier first, as the matrix shows them. */
 const TIERS: readonly Level[] = [...LEVELS].reverse();
-const LEVEL_OPTIONS = LEVELS.map((level) => ({ value: level, label: LEVEL_MARK[level] }));
-const EXTEND = [
-  { label: "+15m", ms: 15 * MINUTE },
-  { label: "+1h", ms: 60 * MINUTE },
-] as const;
 
 export const MEMBER_ICON = (member: Member) =>
   member.kind === "set"
@@ -64,11 +59,6 @@ export function targetName(graph: Graph, target: Target): string {
   const card = graph.cards.get(target.targetId);
   return card ? cardFace(card).title : target.targetId;
 }
-
-const wireInput = (wire: Wire, patch: Partial<Pick<Wire, "level" | "endsAt">>): OpInput<"wire.set"> => {
-  const { id, ...rest } = wire;
-  return { ...rest, ...patch, wireId: id };
-};
 
 export interface AccessMatrixProps {
   readonly graph: Graph;
@@ -104,7 +94,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
 
   const send = async (call: Call) => {
-    const refusal = k105Refusal(props.snapshot, call, Date.now());
+    const refusal = localRefusal(props.snapshot, call, Date.now());
     if (refusal !== null) {
       setAlert(refusal);
       return;
@@ -114,9 +104,9 @@ export function AccessMatrix(props: AccessMatrixProps) {
     setAlert(resultNotice(result));
   };
 
-  const add = (level: Level, who: MemberId) => {
+  const closeEditor = () => {
     setAdding(null);
-    void send(newWireCall(target, who, level));
+    setSelected(null);
   };
 
   return (
@@ -141,19 +131,15 @@ export function AccessMatrix(props: AccessMatrixProps) {
         <Switch
           label="Public · anyone can view"
           checked={ownPublic || inheritedPublic}
-          disabled={!card || inheritedPublic || isPrivate}
+          disabled={inheritedPublic || isPrivate}
           onChange={(event) => {
-            if (card)
-              void send({
-                name: "card.set_public",
-                input: { cardId: card.id, public: event.target.checked },
-              });
+            const isOn = event.target.checked;
+            if (card) void send({ name: "card.set_public", input: { cardId: card.id, public: isOn } });
+            else if (room) void send({ name: "room.set_public", input: { roomId: room.id, public: isOn } });
           }}
         />
         {inheritedPublic && <p className="matrix-note">Public through its Room.</p>}
-        {room && !inheritedPublic && (
-          <p className="matrix-note">A Room gets public only when it is made: no op changes it yet.</p>
-        )}
+        {isPrivate && <p className="matrix-note">The Private room stays private.</p>}
       </div>
 
       {inside && (
@@ -190,7 +176,10 @@ export function AccessMatrix(props: AccessMatrixProps) {
                     type="button"
                     className={cx("chip", !isActive(wire, now) && "ended")}
                     aria-pressed={wire.id === selected}
-                    onClick={() => setSelected(wire.id === selected ? null : wire.id)}
+                    onClick={() => {
+                      setAdding(null);
+                      setSelected(wire.id === selected ? null : wire.id);
+                    }}
                   >
                     <span aria-hidden="true">{MEMBER_ICON(getMember(graph, wire.who))}</span>
                     <span className="clip">{memberName(wire.who)}</span>
@@ -212,7 +201,10 @@ export function AccessMatrix(props: AccessMatrixProps) {
                 icon
                 aria-label={`Add a Member at ${LEVEL_MARK[level]}`}
                 aria-expanded={adding === level}
-                onClick={() => setAdding(adding === level ? null : level)}
+                onClick={() => {
+                  setSelected(null);
+                  setAdding(adding === level ? null : level);
+                }}
               >
                 ＋
               </Button>
@@ -221,59 +213,18 @@ export function AccessMatrix(props: AccessMatrixProps) {
         })
       )}
 
-      {adding !== null && (
-        <div className="matrix-add" role="group" aria-label={`Add at ${LEVEL_MARK[adding]}`}>
-          {[...graph.members.values()]
-            .filter((member) => !direct.some((wire) => wire.who === member.id && wire.level === adding))
-            .map((member) => (
-              <Button key={member.id} size="sm" onClick={() => add(adding, member.id)}>
-                <span aria-hidden="true">{MEMBER_ICON(member)}</span> {member.name}
-              </Button>
-            ))}
-        </div>
-      )}
-
-      {selectedWire && (
-        <div className="matrix-wire" aria-label={`Wire of ${memberName(selectedWire.who)}`}>
-          <Segmented
-            label="Level"
-            options={LEVEL_OPTIONS}
-            value={selectedWire.level}
-            onChange={(level) => void send({ name: "wire.set", input: wireInput(selectedWire, { level }) })}
-          />
-          {selectedWire.ops !== null && (
-            <span className="mono matrix-ops">{selectedWire.ops.join(", ")}</span>
-          )}
-          <span className="matrix-actions">
-            {selectedWire.endsAt !== null &&
-              EXTEND.map(({ label, ms }) => (
-                <Button
-                  key={label}
-                  size="sm"
-                  onClick={() =>
-                    void send({
-                      name: "wire.set",
-                      input: wireInput(selectedWire, {
-                        endsAt: Math.max(now, selectedWire.endsAt ?? now) + ms,
-                      }),
-                    })
-                  }
-                >
-                  {label}
-                </Button>
-              ))}
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() => {
-                setSelected(null);
-                void send({ name: "wire.delete", input: { wireId: selectedWire.id } });
-              }}
-            >
-              Revoke
-            </Button>
-          </span>
-        </div>
+      {(adding !== null || selectedWire !== null) && (
+        <WireEditor
+          key={selectedWire?.id ?? `new-${adding}`}
+          graph={graph}
+          target={target}
+          wire={selectedWire}
+          level={selectedWire?.level ?? adding ?? "view"}
+          now={now}
+          memberIcon={(id) => MEMBER_ICON(getMember(graph, id))}
+          onSend={(call) => void send(call)}
+          onClose={closeEditor}
+        />
       )}
 
       {alert !== null && (

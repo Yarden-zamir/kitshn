@@ -151,3 +151,72 @@
     bottom: 76px;
   }
 }
+
+/* --- secret and value stores ----------------------------------------------------------------------------- */
+.store {
+  display: grid;
+  gap: 8px;
+}
+.store-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.store-keys {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.store-row {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 8px;
+  padding: 7px 9px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.store-key {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.store-value {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.store-actions,
+.store-preview {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.store-edit {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.store-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.store-notice {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+@media (max-width: 720px) {
+  .store-add {
+    grid-template-columns: 1fr;
+  }
+}

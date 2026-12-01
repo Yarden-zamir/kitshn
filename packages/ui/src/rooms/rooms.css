@@ -710,3 +710,113 @@
     max-height: 70%;
   }
 }
+
+/* --- card menu opener and job badge ---------------------------------------------------------------------- */
+.tile-more {
+  position: absolute;
+  z-index: 2;
+  width: 1.5rem;
+  height: 1.2rem;
+  font-size: 0.8rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  opacity: 0;
+  transition:
+    opacity 150ms ease,
+    left 160ms ease,
+    top 160ms ease;
+}
+.tile:hover + .tile-more,
+.tile:focus-visible + .tile-more,
+.tile-more:hover,
+.tile-more:focus-visible,
+.tile-more.shown {
+  opacity: 1;
+}
+.tile-job {
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+@media (hover: none) {
+  .tile-more {
+    opacity: 1;
+  }
+}
+
+/* --- Wire editor ----------------------------------------------------------------------------------------- */
+.wire-editor {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.wire-editor .seg {
+  justify-self: start;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.wire-who {
+  font-weight: 800;
+}
+.pick,
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.op-chip {
+  padding-right: 3px;
+}
+.chip-x {
+  padding: 0 4px;
+  font-size: 0.7rem;
+  color: var(--ink);
+  border-radius: var(--r-tag);
+}
+.chip-x:hover {
+  background: var(--coral);
+  color: #19191b;
+}
+.op-input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  min-height: 1.68rem;
+  font-family: var(--mono);
+}
+
+/* --- dialogs: New Room, Member editor -------------------------------------------------------------------- */
+.form {
+  display: grid;
+  gap: 10px;
+}
+.form > .seg {
+  justify-self: start;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.member-picks {
+  display: grid;
+  gap: 6px;
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.member-picks .toggle:has(input:disabled) {
+  color: var(--muted);
+  cursor: not-allowed;
+}
