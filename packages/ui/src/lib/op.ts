@@ -19,7 +19,7 @@ export class OpTransportError extends Error {
   }
 }
 
-export const opPath = (name: OpName, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
+export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -35,15 +35,19 @@ function isOpResult(value: unknown): value is OpResult<OpName> {
   );
 }
 
-export async function callOp<K extends OpName>(
-  name: K,
-  input: OpInput<K>,
-  opts: CallOpOptions = {},
-): Promise<OpResult<K>> {
+/** A plugin op, `<plugin>.<op>` (docs/v3/architecture.md section 1.2). The core types only the kernel ops. */
+export type PluginOpName = `${string}.${string}`;
+/** The answer of a plugin op: `OpResult` with an output that the client decodes itself. */
+export type PluginOpResult =
+  Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
+
+/** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
+export const INPUT_HEADER = "x-kitshn-input";
+
+async function post(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
   const response = await fetch(opPath(name, opts.passkey), {
+    ...init,
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
     credentials: "same-origin",
     keepalive: opts.keepalive ?? false,
     signal: opts.signal ?? null,
@@ -59,5 +63,47 @@ export async function callOp<K extends OpName>(
       response.status,
       `${name}: the answer is not an op result (HTTP ${response.status})`,
     );
-  return body as OpResult<K>;
+  return body as PluginOpResult;
+}
+
+const json = (input: unknown): RequestInit => ({
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(input),
+});
+
+export async function callOp<K extends OpName>(
+  name: K,
+  input: OpInput<K>,
+  opts: CallOpOptions = {},
+): Promise<OpResult<K>> {
+  return (await post(name, json(input), opts)) as OpResult<K>;
+}
+
+/** Calls a plugin op. `bytes` sends a raw body, with the input in `INPUT_HEADER` (a `body: "bytes"` op). */
+export function callPluginOp(
+  name: PluginOpName,
+  input: unknown,
+  bytes: Blob | null = null,
+): Promise<PluginOpResult> {
+  const init: RequestInit =
+    bytes === null ? json(input) : { headers: { [INPUT_HEADER]: JSON.stringify(input) }, body: bytes };
+  return post(name, init, {});
+}
+
+/** A plugin op that did not run: its refusal, or the Ask that it waits on. */
+export class PluginOpRefused extends Error {}
+
+const refusalText = (result: Exclude<PluginOpResult, { readonly ok: true }>) =>
+  "askId" in result
+    ? "This change waits for an approval. It runs once someone approves the Ask."
+    : result.error.message;
+
+/** The text for people of a call that did not run, or null when it ran. */
+export const resultNotice = (result: PluginOpResult): string | null =>
+  result.ok ? null : refusalText(result);
+
+/** The output of a plugin op that ran. A refusal or an Ask throws `PluginOpRefused` with its text. */
+export function pluginData(result: PluginOpResult): unknown {
+  if (result.ok) return result.data;
+  throw new PluginOpRefused(refusalText(result));
 }

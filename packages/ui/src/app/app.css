@@ -104,3 +104,42 @@ body,
     width: auto;
   }
 }
+
+/* --- ⌘K palette ------------------------------------------------------------------------------------------ */
+.palette {
+  display: grid;
+  gap: 8px;
+}
+.palette-list {
+  display: grid;
+  gap: 2px;
+  max-height: min(22rem, 55vh);
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.palette-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+.palette-option[aria-selected="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-color: var(--border);
+}
+.palette-none {
+  padding: 6px 9px;
+}
+.palette-hint {
+  margin: 0;
+  font-size: 0.72rem;
+}

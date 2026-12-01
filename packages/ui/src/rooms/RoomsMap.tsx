@@ -15,20 +15,26 @@ import {
 import {
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
+  type Ref,
 } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
-import { Menu, type MenuItem } from "../primitives/Menu.tsx";
+import { Dialog } from "../primitives/Dialog.tsx";
+import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
+import type { Activity } from "./activity.ts";
 import { AccessMatrix, MEMBER_ICON, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall } from "./apply.ts";
 import { commitSlots, parseDrop, resolveCardDrop, roomDrop, type DropGrid, type DropIntent } from "./drop.ts";
 import { FolderWindow } from "./FolderWindow.tsx";
+import { MoveTo } from "./MoveTo.tsx";
 import {
   CELL_H,
   CELL_W,
@@ -71,8 +77,9 @@ import {
   type RoomBox,
 } from "./model.ts";
 import { FolderTile, RoomCard } from "./RoomCard.tsx";
+import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
-import type { RoomsSnapshot, RoomsSource } from "./source.ts";
+import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import { WhoDrawer } from "./WhoDrawer.tsx";
 
@@ -119,6 +126,8 @@ const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
 /** On a phone the snapped room title sits below the Who button. */
 const PHONE_TOP = 52;
+/** A touch press that stays this long on a card opens its menu instead of a drag. */
+const LONG_PRESS_MS = 500;
 
 const PHONE = `(max-width: ${MOBILE_BREAKPOINT}px)`;
 const subscribePhone = (onChange: () => void) => {
@@ -161,9 +170,26 @@ export interface RoomsMapProps {
   readonly search: string;
   readonly now: number;
   readonly store: Pick<ReturnType<typeof useRooms>, "run" | "runCall" | "setNotice">;
-  readonly rename: RoomsSource["rename"];
+  /** The job or upload that runs on each card. */
+  readonly activity: ReadonlyMap<CardId, Activity>;
   readonly onOpenCard: (cardId: CardId) => void;
+  /** Opens the Member editor: null for a new Member. */
+  readonly onEditMember: (memberId: MemberId | null) => void;
+  /** Files dropped on a Room or Folder window. */
+  readonly onDropFiles: (roomId: RoomId, files: readonly File[]) => void;
+  readonly ref?: Ref<RoomsMapHandle>;
 }
+
+/** What the command palette asks of the map. */
+export interface RoomsMapHandle {
+  readonly fit: () => void;
+  /** Shows a Room; a Folder opens in its parent. */
+  readonly focusRoom: (roomId: RoomId) => void;
+  /** Highlights where a Member reaches, as a click in the Who drawer does. */
+  readonly highlight: (memberId: MemberId) => void;
+}
+
+const hasFiles = (event: ReactDragEvent) => event.dataTransfer.types.includes("Files");
 
 export function RoomsMap(props: RoomsMapProps) {
   const { graph, layout, now, store } = props;
@@ -175,7 +201,14 @@ export function RoomsMap(props: RoomsMapProps) {
   const fitted = useRef(false);
   const [selected, setSelected] = useState<CardId | null>(null);
   const [openFolder, setOpenFolder] = useState<RoomId | null>(null);
-  const [matrix, setMatrix] = useState<RoomId | null>(null);
+  /** The target of the floating Access Matrix: a Room, a Folder, or a card from its menu. */
+  const [matrix, setMatrix] = useState<Target | null>(null);
+  const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
+    null,
+  );
+  const [moving, setMoving] = useState<CardId | null>(null);
+  const [fileOver, setFileOver] = useState<RoomId | null>(null);
+  const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [whoOpen, setWhoOpen] = useState(false);
   const [who, setWho] = useState<MemberId | null>(null);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
@@ -242,6 +275,26 @@ export function RoomsMap(props: RoomsMapProps) {
     setView(mobileSnapView(snapBox, element.clientWidth, PHONE_TOP));
   }, [phone, snapBox?.room.id, snapBox?.x, snapBox?.y, snapBox?.width]);
   const step = (delta: number) => setSnap((current) => (current + delta + boxes.length) % boxes.length);
+
+  /** The matrix room toggle: a Room tab or tier count opens the matrix of that Room, or closes it. */
+  const matrixRoomId = matrix?.targetKind === "room" ? matrix.targetId : null;
+  const toggleMatrix = (roomId: RoomId) => setMatrix(matrixRoomId === roomId ? null : roomTarget(roomId));
+
+  useImperativeHandle(props.ref, () => ({
+    fit,
+    focusRoom(roomId) {
+      const room = graph.rooms.get(roomId);
+      if (!room) return;
+      const top = room.parentRoomId ?? room.id;
+      const index = boxes.findIndex((box) => box.room.id === top);
+      const box = boxes[index];
+      if (!box) return;
+      if (phone) setSnap(index);
+      else focusRoom(box);
+      if (room.parentRoomId !== null) setOpenFolder(room.id);
+    },
+    highlight: setWho,
+  }));
 
   const onWheel = useEffectEvent((event: WheelEvent) => {
     if (phone) return;
@@ -355,11 +408,27 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // --- drag ------------------------------------------------------------------------------------------------
 
+  const cancelLongPress = () => {
+    if (longPress.current !== null) clearTimeout(longPress.current);
+    longPress.current = null;
+  };
+  useEffect(() => cancelLongPress, []);
+
   const press = (event: ReactPointerEvent<HTMLElement>, kind: DragKind) => {
     if (event.button !== 0) return;
     event.stopPropagation();
     const start = { x: event.clientX, y: event.clientY };
     setDrag({ ...kind, start, pointer: start, moved: false });
+    cancelLongPress();
+    if (kind.kind !== "card" || event.pointerType !== "touch") return;
+    // Touch long-press: a press that stays put opens the card menu instead of a drag.
+    const cardId = kind.card.id;
+    longPress.current = setTimeout(() => {
+      longPress.current = null;
+      if (dragRef.current?.moved) return;
+      setDrag(null);
+      setCardMenu({ cardId, anchor: start });
+    }, LONG_PRESS_MS);
   };
 
   const gridPoint = (roomId: RoomId, point: Point) => {
@@ -376,6 +445,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const sx = pointer.x - current.start.x;
     const sy = pointer.y - current.start.y;
     if (!current.moved && Math.hypot(sx, sy) < SLOP) return;
+    cancelLongPress();
     const dx = sx / view.s;
     const dy = sy / view.s;
     const moved = { pointer, moved: true } as const;
@@ -464,6 +534,7 @@ export function RoomsMap(props: RoomsMapProps) {
   });
 
   const onUp = useEffectEvent(() => {
+    cancelLongPress();
     const current = dragRef.current;
     setDrag(null);
     if (!current) return;
@@ -521,7 +592,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [dragging]);
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || renaming) return;
+    if (event.key !== "Escape" || renaming || moving !== null) return;
     if (matrix !== null) setMatrix(null);
     else if (openFolder !== null) setOpenFolder(null);
     else if (who !== null) setWho(null);
@@ -589,6 +660,8 @@ export function RoomsMap(props: RoomsMapProps) {
         selected={selected === card.id}
         lifted={drag?.kind === "card" && drag.moved && drag.card.id === card.id}
         landed={landed === card.id}
+        activity={props.activity.get(card.id)}
+        onMenu={(anchor) => setCardMenu({ cardId: card.id, anchor })}
         onPointerDown={(event) =>
           press(event, {
             kind: "card",
@@ -638,27 +711,35 @@ export function RoomsMap(props: RoomsMapProps) {
     drag.intent.roomId === roomId &&
     canSum(drag.card.roomId, roomId);
 
-  const startRename = (roomId: RoomId) => {
-    if (props.rename) setRenaming({ roomId, value: roomName(roomId) });
-  };
+  const startRename = (roomId: RoomId) => setRenaming({ roomId, value: roomName(roomId) });
   const commitRename = () => {
-    if (!renaming || !props.rename) return;
-    const name = renaming.value.trim();
+    if (!renaming) return;
+    const name = renaming.value.trim().slice(0, 80);
     setRenaming(null);
     if (name !== "" && name !== roomName(renaming.roomId))
-      void props.rename(renaming.roomId, name.slice(0, 80));
+      void store.run("room.rename", { roomId: renaming.roomId, name });
   };
 
-  const matrixRoom = matrix === null ? undefined : graph.rooms.get(matrix);
+  /** The Room box (or Folder window) that holds the matrix target, for its place on the canvas. */
+  const matrixRoomOf = (target: Target): RoomId | undefined =>
+    target.targetKind === "room" ? target.targetId : graph.cards.get(target.targetId)?.roomId;
+  const matrixHome = matrix === null ? undefined : matrixRoomOf(matrix);
+  const matrixValid =
+    matrix !== null &&
+    (matrix.targetKind === "room" ? graph.rooms.has(matrix.targetId) : graph.cards.has(matrix.targetId));
   const matrixStyle = (): CSSProperties => {
     const element = viewport.current;
-    if (!matrixRoom || !element) return {};
-    const box = boxes.find((each) => each.room.id === matrixRoom.id);
+    if (matrixHome === undefined || !element) return {};
+    const box = boxes.find((each) => each.room.id === matrixHome);
+    // A Folder: its open window, else its parent Room.
+    const parent = boxes.find((each) => each.room.id === graph.rooms.get(matrixHome)?.parentRoomId);
     const anchor = box
       ? { x: box.x + box.width, y: box.y - HEAD }
-      : windowPlace
+      : windowPlace && folder?.id === matrixHome
         ? { x: windowPlace.x + PAD * 2 + gridWidth(windowPlace.cols), y: windowPlace.y }
-        : { x: 0, y: 0 };
+        : parent
+          ? { x: parent.x + parent.width, y: parent.y - HEAD }
+          : { x: 0, y: 0 };
     const left = Math.max(8, Math.min(element.clientWidth - MATRIX_W - 8, view.x + anchor.x * view.s + 10));
     const top = Math.max(8, Math.min(element.clientHeight - 120, view.y + anchor.y * view.s));
     return phone ? {} : { left, top };
@@ -668,6 +749,41 @@ export function RoomsMap(props: RoomsMapProps) {
     const spot = parseDrop(drag.over);
     return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
   };
+
+  const copyAddress = (address: string) => {
+    const url = addressUrl(address);
+    if (!navigator.clipboard) {
+      store.setNotice("This browser gives no clipboard to the page.");
+      return;
+    }
+    navigator.clipboard.writeText(url).then(
+      () => store.setNotice(`Copied ${url}.`),
+      (error: unknown) => store.setNotice(`Could not copy ${url}: ${String(error)}`),
+    );
+  };
+  const cardItems = (card: Card): MenuItem[] => {
+    const address = cardFace(card).address;
+    return [
+      { id: "open", label: "Open", onSelect: () => props.onOpenCard(card.id) },
+      { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
+      { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
+      {
+        id: "public",
+        label: card.public ? "Turn public off" : "Make public",
+        onSelect: () => void store.run("card.set_public", { cardId: card.id, public: !card.public }),
+      },
+      {
+        id: "copy",
+        label: "Copy address",
+        disabled: address === null,
+        onSelect: () => {
+          if (address !== null) copyAddress(address);
+        },
+      },
+    ];
+  };
+  const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
+  const movingCard = moving === null ? undefined : graph.cards.get(moving);
 
   const ghostCard = drag?.kind === "card" && drag.moved ? drag.card : null;
   // The live bloom of the ghost: grayscale over Private (which clears direct Wires), full color over a Room.
@@ -693,6 +809,24 @@ export function RoomsMap(props: RoomsMapProps) {
         const start = { x: event.clientX, y: event.clientY };
         setDrag({ kind: "pan", origin: view, start, pointer: start, moved: false });
       }}
+      onDragOver={(event) => {
+        if (!hasFiles(event)) return;
+        const roomId = roomAt({ x: event.clientX, y: event.clientY });
+        // Only a Room takes files: the drop elsewhere is not allowed, so the browser shows that.
+        if (roomId !== null) event.preventDefault();
+        setFileOver(roomId);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileOver(null);
+      }}
+      onDrop={(event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        setFileOver(null);
+        const roomId = roomAt({ x: event.clientX, y: event.clientY });
+        const files = [...event.dataTransfer.files];
+        if (roomId !== null && files.length > 0) props.onDropFiles(roomId, files);
+      }}
       onDoubleClick={(event) => {
         const target = event.target as Element;
         if (target.closest("[data-card], [data-folder], button, input, .matrix, .who, .window")) return;
@@ -711,10 +845,8 @@ export function RoomsMap(props: RoomsMapProps) {
           const items: MenuItem[] = [
             ...(box.isPrivate
               ? []
-              : [{ id: "access", label: "Access", onSelect: () => setMatrix(box.room.id) }]),
-            ...(props.rename
-              ? [{ id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) }]
-              : []),
+              : [{ id: "access", label: "Access", onSelect: () => setMatrix(roomTarget(box.room.id)) }]),
+            { id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) },
             { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
             {
               id: "folder",
@@ -736,7 +868,8 @@ export function RoomsMap(props: RoomsMapProps) {
                 overRoom(box.room.id) && "over",
                 summing(box.room.id) && "sum",
                 highlight !== null && (lit ? "lit" : "dim"),
-                matrix === box.room.id && "selected",
+                matrixRoomId === box.room.id && "selected",
+                fileOver === box.room.id && "over",
                 drag?.kind === "room" && drag.roomId === box.room.id && "moving",
               )}
               style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
@@ -762,7 +895,7 @@ export function RoomsMap(props: RoomsMapProps) {
                   <button
                     type="button"
                     className="room-tab"
-                    aria-expanded={box.isPrivate ? undefined : matrix === box.room.id}
+                    aria-expanded={box.isPrivate ? undefined : matrixRoomId === box.room.id}
                     onPointerDown={(event) =>
                       press(event, { kind: "room", roomId: box.room.id, origin: { x: box.x, y: box.y } })
                     }
@@ -771,7 +904,7 @@ export function RoomsMap(props: RoomsMapProps) {
                         justDragged.current = false;
                         return;
                       }
-                      if (!box.isPrivate) setMatrix(matrix === box.room.id ? null : box.room.id);
+                      if (!box.isPrivate) toggleMatrix(box.room.id);
                     }}
                     onDoubleClick={(event) => {
                       event.stopPropagation();
@@ -785,7 +918,7 @@ export function RoomsMap(props: RoomsMapProps) {
                 )}
                 <div className="room-actions">
                   {!box.isPrivate && (
-                    <Button size="sm" onClick={() => setMatrix(matrix === box.room.id ? null : box.room.id)}>
+                    <Button size="sm" onClick={() => toggleMatrix(box.room.id)}>
                       {tierCounts(direct)}
                     </Button>
                   )}
@@ -829,7 +962,7 @@ export function RoomsMap(props: RoomsMapProps) {
             rows={folderPack.rows}
             cardCount={folderPack.cardCount}
             directWires={directWires(graph, roomTarget(folder.id)).length}
-            over={overRoom(folder.id)}
+            over={overRoom(folder.id) || fileOver === folder.id}
             dim={
               highlight !== null &&
               !folderPack.items.some((item) => item.kind === "card" && highlight.cards.has(item.card.id))
@@ -838,7 +971,7 @@ export function RoomsMap(props: RoomsMapProps) {
             onResizeStart={(event) =>
               press(event, { kind: "window-size", roomId: folder.id, origin: windowPlace })
             }
-            onAccess={() => setMatrix(folder.id)}
+            onAccess={() => setMatrix(roomTarget(folder.id))}
             onTurnIntoRoom={() => {
               setOpenFolder(null);
               void store.run("room.turn_into_room", { roomId: folder.id });
@@ -859,19 +992,20 @@ export function RoomsMap(props: RoomsMapProps) {
           reach={(memberId) => memberReach(graph, memberId, now)}
           onToggle={() => setWhoOpen(!whoOpen)}
           onHighlight={setWho}
+          onEdit={props.onEditMember}
           onPress={(memberId, event) => press(event, { kind: "member", memberId, over: null })}
         />
       </div>
 
-      {matrixRoom && (
+      {matrix !== null && matrixValid && (
         <AccessMatrix
-          key={matrixRoom.id}
+          key={targetKey(matrix)}
           graph={graph}
           snapshot={props.snapshot}
-          target={roomTarget(matrixRoom.id)}
+          target={matrix}
           now={now}
           runCall={store.runCall}
-          dropTier={dropTier(roomTarget(matrixRoom.id))}
+          dropTier={dropTier(matrix)}
           highlightMember={who}
           onClose={() => setMatrix(null)}
           style={matrixStyle()}
@@ -938,6 +1072,33 @@ export function RoomsMap(props: RoomsMapProps) {
         <div className="ghost" style={{ left: drag.pointer.x, top: drag.pointer.y } as CSSProperties}>
           📁 {roomName(drag.roomId)}
         </div>
+      )}
+      {cardMenu && menuCard && (
+        <MenuPopover
+          label={`${cardFace(menuCard).title} actions`}
+          items={cardItems(menuCard)}
+          anchor={cardMenu.anchor}
+          onClose={(refocus) => {
+            setCardMenu(null);
+            if (refocus)
+              viewport.current
+                ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(menuCard.id)}"]`)
+                ?.focus();
+          }}
+        />
+      )}
+      {movingCard && (
+        <Dialog open onClose={() => setMoving(null)} heading={`Move ${cardFace(movingCard).title} to…`}>
+          <MoveTo
+            graph={graph}
+            card={movingCard}
+            onMove={(toRoomId) => {
+              setMoving(null);
+              land(movingCard.id);
+              void store.run("card.move", { cardId: movingCard.id, toRoomId });
+            }}
+          />
+        </Dialog>
       )}
     </div>
   );

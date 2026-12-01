@@ -8,7 +8,7 @@ import type { RoomsSource } from "./source.ts";
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
 
-function renderApp(source: RoomsSource = demoRoomsSource({ latencyMs: 0, liveAsk: false })) {
+function renderApp(source: RoomsSource = demoRoomsSource({ latencyMs: 0, live: false })) {
   const call = vi.spyOn(source, "call");
   render(<App demo source={source} />);
   return { source, call };
@@ -88,7 +88,17 @@ describe("Access Matrix", () => {
     expect(within(use).getByText("family")).toBeTruthy();
     expect(within(use).getByText("2 ops")).toBeTruthy();
     expect(within(use).getByText("asks you")).toBeTruthy();
-    expect((within(matrix).getByRole("switch") as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("makes a Room public through room.set_public, and keeps Private private", async () => {
+    const { call } = renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
+    const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
+    await userEvent.click(within(matrix).getByRole("switch", { name: /Public/ }));
+    expect(call).toHaveBeenCalledWith("room.set_public", { roomId: "home-lab", public: true });
+    await waitFor(() =>
+      expect((within(matrix).getByRole("switch", { name: /Public/ }) as HTMLInputElement).checked).toBe(true),
+    );
   });
 
   it("shows the K-105 reason and sends nothing when a revoke would lock the owner out", async () => {

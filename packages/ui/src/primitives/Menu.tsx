@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "./Button.tsx";
@@ -30,23 +31,26 @@ export interface MenuProps {
 const LONG_PRESS_MS = 500;
 const EDGE = 8;
 
-type Anchor = { readonly x: number; readonly y: number };
+export type MenuAnchor = { readonly x: number; readonly y: number };
 
-/** A popover menu: opens on `⋯`, right-click or long-press; arrow keys move, Escape closes. */
-export function Menu({ label, items, children }: MenuProps) {
-  const [anchor, setAnchor] = useState<Anchor | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+export interface MenuPopoverProps {
+  readonly label: string;
+  readonly items: readonly MenuItem[];
+  /** The viewport point of the top-left corner. The popover stays inside the window. */
+  readonly anchor: MenuAnchor;
+  /** `refocus`: the menu closed from the keyboard or a choice, so the focus goes back to its opener. */
+  readonly onClose: (refocus: boolean) => void;
+  /** A press here does not close the menu (its own trigger, which toggles it). */
+  readonly opener?: RefObject<HTMLElement | null>;
+}
+
+/** The popover of a menu, in a portal: arrow keys move, Escape closes, a press outside closes. */
+export function MenuPopover({ label, items, anchor, onClose, opener }: MenuPopoverProps) {
   const menu = useRef<HTMLDivElement>(null);
-  const press = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const close = (refocus: boolean) => {
-    setAnchor(null);
-    if (refocus) trigger.current?.focus();
-  };
 
   useLayoutEffect(() => {
     const element = menu.current;
-    if (!anchor || !element) return;
+    if (!element) return;
     const rect = element.getBoundingClientRect();
     element.style.left = `${Math.max(EDGE, Math.min(anchor.x, window.innerWidth - rect.width - EDGE))}px`;
     element.style.top = `${Math.max(EDGE, Math.min(anchor.y, window.innerHeight - rect.height - EDGE))}px`;
@@ -54,20 +58,13 @@ export function Menu({ label, items, children }: MenuProps) {
   }, [anchor]);
 
   useEffect(() => {
-    if (!anchor) return;
     const onPointerDown = (event: globalThis.PointerEvent) => {
       const target = event.target as Node;
-      if (!menu.current?.contains(target) && !trigger.current?.contains(target)) close(false);
+      if (!menu.current?.contains(target) && !opener?.current?.contains(target)) onClose(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [anchor]);
-
-  const openFromTrigger = () => {
-    const rect = trigger.current?.getBoundingClientRect();
-    if (!rect) return;
-    setAnchor(anchor ? null : { x: rect.left, y: rect.bottom + 4 });
-  };
+  }, [onClose, opener]);
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const enabled = [
@@ -79,10 +76,52 @@ export function Menu({ label, items, children }: MenuProps) {
     else if (event.key === "ArrowUp") focus(at - 1);
     else if (event.key === "Home") focus(0);
     else if (event.key === "End") focus(enabled.length - 1);
-    else if (event.key === "Escape") close(true);
-    else if (event.key === "Tab") close(false);
+    else if (event.key === "Escape") onClose(true);
+    else if (event.key === "Tab") onClose(false);
     else return;
     if (event.key !== "Tab") event.preventDefault();
+    // Escape must not also close the panel or clear the selection under the menu.
+    event.stopPropagation();
+  };
+
+  return createPortal(
+    <div ref={menu} role="menu" aria-label={label} className="menu" onKeyDown={onMenuKeyDown}>
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          className={cx(item.danger && "danger")}
+          disabled={item.disabled}
+          onClick={() => {
+            onClose(true);
+            item.onSelect();
+          }}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
+/** A popover menu: opens on `⋯`, right-click or long-press. */
+export function Menu({ label, items, children }: MenuProps) {
+  const [anchor, setAnchor] = useState<MenuAnchor | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const press = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const close = (refocus: boolean) => {
+    setAnchor(null);
+    if (refocus) trigger.current?.focus();
+  };
+
+  const openFromTrigger = () => {
+    const rect = trigger.current?.getBoundingClientRect();
+    if (!rect) return;
+    setAnchor(anchor ? null : { x: rect.left, y: rect.bottom + 4 });
   };
 
   const cancelPress = () => {
@@ -123,28 +162,7 @@ export function Menu({ label, items, children }: MenuProps) {
       >
         ⋯
       </Button>
-      {anchor &&
-        createPortal(
-          <div ref={menu} role="menu" aria-label={label} className="menu" onKeyDown={onMenuKeyDown}>
-            {items.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                className={cx(item.danger && "danger")}
-                disabled={item.disabled}
-                onClick={() => {
-                  close(true);
-                  item.onSelect();
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
+      {anchor && <MenuPopover label={label} items={items} anchor={anchor} onClose={close} opener={trigger} />}
     </>
   );
 }

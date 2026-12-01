@@ -1,11 +1,12 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
-import type { CardId, GraphInput, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
+import type { CardId, GraphInput, OpInput, OpName, OpResult } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord } from "../lib/kernel.ts";
-import { callOp } from "../lib/op.ts";
+import { callOp, callPluginOp, pluginData } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
+import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
 
 /** One op call. The union keeps `name` and `input` in step. */
@@ -24,7 +25,18 @@ export type LiveEvent =
   | { readonly type: "layout.changed"; readonly scope: string }
   | { readonly type: "ask.created"; readonly askId: string }
   | { readonly type: "ask.answered"; readonly askId: string; readonly state: "approved" | "denied" }
-  | { readonly type: "job.updated"; readonly jobId: string; readonly state: string };
+  | {
+      readonly type: "job.updated";
+      readonly jobId: string;
+      readonly state: string;
+      /**
+       * The card, kind and progress text of the job. The Worker sends ids and state only (kernel/events.ts), so
+       * these come from the demo for now. Revisit when `job.updated` carries them.
+       */
+      readonly cardId?: string;
+      readonly kind?: string;
+      readonly progress?: string;
+    };
 
 export interface RoomsSource {
   readonly load: () => Promise<RoomsSnapshot>;
@@ -41,10 +53,10 @@ export interface RoomsSource {
   readonly inbox: () => Promise<readonly AskView[]>;
   /** The live log stream of a card, or null when the source has none. */
   readonly logs: (cardId: CardId) => StreamSource | null;
-  /** null: the OpRegistry has no rename op yet, so the map hides rename. */
-  readonly rename: ((roomId: RoomId, name: string) => Promise<void>) | null;
-  /** null: the source cannot take uploads yet. */
-  readonly upload: ((cardId: CardId, file: File) => Promise<void>) | null;
+  /** The `stores` plugin ops of secret and value store cards. */
+  readonly stores: StoresSource;
+  /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
+  readonly upload: (cardId: CardId, file: File) => Promise<void>;
 }
 
 const EVENT_TYPES = [
@@ -89,6 +101,13 @@ export const httpRoomsSource: RoomsSource = {
   asks: httpSource,
   inbox: pendingAskViews,
   logs: () => null,
-  rename: null,
-  upload: null,
+  stores: httpStores,
+  async upload(cardId, file) {
+    const input = {
+      cardId,
+      path: null,
+      contentType: file.type === "" ? "application/octet-stream" : file.type,
+    };
+    pluginData(await callPluginOp("files.publish", input, file));
+  },
 };

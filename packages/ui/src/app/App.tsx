@@ -1,5 +1,5 @@
-// The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel and the toasts. main.tsx gives it the
-// built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
+// The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel, the dialogs, the `⌘K` palette and the
+// toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
   GraphError,
   buildGraph,
@@ -7,9 +7,10 @@ import {
   type Card,
   type CardId,
   type Graph,
-  type Room,
+  type MemberId,
+  type RoomId,
 } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -20,17 +21,32 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
+import {
+  activityLabel,
+  activityOf,
+  activityTone,
+  byCard,
+  DONE_SHOWN_MS,
+  isRunning,
+  type Activity,
+} from "../rooms/activity.ts";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { cardFace } from "../rooms/face.ts";
+import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
-import { RoomsMap } from "../rooms/RoomsMap.tsx";
+import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
+import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
+import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
-import { FileViewer } from "../viewers/FileViewer.tsx";
+import { FileViewer, formatBytes } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { LiveStreamViewer } from "../viewers/LiveStreamViewer.tsx";
+import { StoreEditor } from "../viewers/StoreEditor.tsx";
+import { isStoreCard } from "../viewers/stores.ts";
+import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 
 const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }> = {
@@ -47,7 +63,16 @@ const THEME_OPTIONS = [
 
 /** Card kinds that hold a file, so their panel shows the upload viewer. */
 const FILE_KINDS = new Set(["file", "site"]);
+/** The card kind that a file dropped on the map makes (the `files` plugin). */
+const FILE_KIND = "file";
 const CLOCK_MS = 30_000;
+
+/** The theme that `Toggle theme` turns to: the opposite of what shows now. */
+function otherTheme(theme: Theme): Theme {
+  const dark =
+    theme === "system" ? window.matchMedia("(prefers-color-scheme: dark)").matches : theme === "dark";
+  return dark ? "light" : "dark";
+}
 
 function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
   try {
@@ -65,7 +90,34 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [inboxOpen, setInboxOpen] = useState(false);
   const [askToast, setAskToast] = useState<AskView | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
+  const [newRoom, setNewRoom] = useState(false);
+  /** The Member editor: `member: null` makes a new Member. */
+  const [memberEdit, setMemberEdit] = useState<{ readonly member: MemberId | null } | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  /** Jobs and uploads by id, the last changed last. */
+  const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
+  const map = useRef<RoomsMapHandle>(null);
   const now = useNow(CLOCK_MS);
+
+  const putActivity = (activity: Activity) => {
+    setActivities((current) => {
+      const next = new Map(current);
+      next.delete(activity.id);
+      return next.set(activity.id, activity);
+    });
+    // A success shows for a moment; a failure stays until the next job of the card replaces it.
+    if (activity.state === "succeeded")
+      setTimeout(
+        () =>
+          setActivities((current) => {
+            if (current.get(activity.id) !== activity) return current;
+            const next = new Map(current);
+            next.delete(activity.id);
+            return next;
+          }),
+        DONE_SHOWN_MS,
+      );
+  };
 
   const loadInbox = async (announce: string | null) => {
     try {
@@ -79,6 +131,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const onEvent = (event: LiveEvent) => {
     if (event.type === "ask.created") void loadInbox(event.askId);
     if (event.type === "ask.answered") void loadInbox(null);
+    if (event.type === "job.updated") putActivity(activityOf(event));
   };
   const store = useRooms(source, onEvent);
   const [layout, setLayout] = useSyncedLayout(
@@ -92,11 +145,101 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     // Loads once per source; later changes arrive as live events.
   }, [source]);
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const changeTheme = (next: Theme) => {
+    applyTheme(next);
+    setTheme(next);
+  };
+  const togglePause = () => void store.run("pause.set", { paused: !store.snapshot?.paused });
+
+  /** Each dropped file becomes a `file` card in the Room, then its bytes upload (`files.publish`). */
+  const dropFiles = async (roomId: RoomId, files: readonly File[]) => {
+    for (const file of files) {
+      const created = await store.run("card.create", {
+        kind: FILE_KIND,
+        roomId,
+        placeId: null,
+        body: { hostname: null, title: file.name, name: file.name.slice(0, 200) },
+      });
+      // A refusal already shows as the map notice.
+      if (!created.ok) return;
+      const upload = { id: `upload-${created.data.cardId}`, cardId: created.data.cardId, kind: "upload" };
+      putActivity({ ...upload, state: "running", text: file.name });
+      try {
+        await source.upload(created.data.cardId, file);
+        putActivity({ ...upload, state: "succeeded", text: formatBytes(file.size) });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        putActivity({ ...upload, state: "failed", text: message });
+        store.setNotice(`Could not upload ${file.name}: ${message}`);
+      }
+    }
+  };
+
   const snapshot = store.snapshot;
   const graph = snapshot === null ? null : graphOf(snapshot.graph);
   const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
+  const cardActivity = byCard(activities.values());
+  const looseJobs = [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length;
+
+  const paletteEntries = (graph: Graph): PaletteEntry[] => [
+    { id: "new-room", group: "Action", label: "New Room", run: () => setNewRoom(true) },
+    { id: "new-member", group: "Action", label: "New Member", run: () => setMemberEdit({ member: null }) },
+    {
+      id: "pause",
+      group: "Action",
+      label: snapshot?.paused ? "Resume" : "Pause",
+      keywords: "toggle pause",
+      run: togglePause,
+    },
+    { id: "inbox", group: "Action", label: "Open Inbox", keywords: "asks", run: () => setInboxOpen(true) },
+    { id: "fit", group: "Action", label: "Fit map", run: () => map.current?.fit() },
+    {
+      id: "theme",
+      group: "Action",
+      label: "Toggle theme",
+      keywords: "dark light",
+      run: () => changeTheme(otherTheme(theme)),
+    },
+    ...[...graph.rooms.values()].map((room): PaletteEntry => ({
+      id: `room:${room.id}`,
+      group: "Room",
+      label: roomLabel(graph, room),
+      run: () => map.current?.focusRoom(room.id),
+    })),
+    ...[...graph.cards.values()].map((each): PaletteEntry => {
+      const face = cardFace(each);
+      return {
+        id: `card:${each.id}`,
+        group: "Card",
+        label: face.title,
+        keywords: `${each.kind} ${face.address ?? ""}`,
+        run: () => {
+          map.current?.focusRoom(each.roomId);
+          setOpenCard(each.id);
+        },
+      };
+    }),
+    ...[...graph.members.values()].map((member): PaletteEntry => ({
+      id: `member:${member.id}`,
+      group: "Member",
+      label: member.name,
+      keywords: member.kind === "set" ? "set" : member.verifier,
+      run: () => map.current?.highlight(member.id),
+    })),
+  ];
 
   return (
     <div className="shell">
@@ -107,6 +250,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <span aria-hidden="true">{status.text}</span>
         </span>
         {snapshot?.paused && <Tag tone="warning">PAUSED</Tag>}
+        {looseJobs > 0 && (
+          <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
+        )}
         <input
           className="field top-search"
           type="search"
@@ -116,6 +262,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           onChange={(event) => setSearch(event.target.value)}
         />
         <span className="grow" />
+        <Button size="sm" disabled={ready === null} onClick={() => setNewRoom(true)}>
+          + New Room
+        </Button>
+        <Tooltip content="Find a Room, card, Member or action (⌘K).">
+          <Button size="sm" aria-keyshortcuts="Meta+K Control+K" onClick={() => setPaletteOpen(true)}>
+            ⌘K
+          </Button>
+        </Tooltip>
         <Button size="sm" pressed={inboxOpen} onClick={() => setInboxOpen(!inboxOpen)}>
           Inbox <span className="badge">{asks.length}</span>
         </Button>
@@ -129,20 +283,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             size="sm"
             pressed={snapshot?.paused ?? false}
             disabled={snapshot === null}
-            onClick={() => void store.run("pause.set", { paused: !snapshot?.paused })}
+            onClick={togglePause}
           >
             {snapshot?.paused ? "Resume" : "Pause"}
           </Button>
         </Tooltip>
-        <Segmented
-          label="Theme"
-          options={THEME_OPTIONS}
-          value={theme}
-          onChange={(next) => {
-            applyTheme(next);
-            setTheme(next);
-          }}
-        />
+        <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={changeTheme} />
         <a className="btn sm" href={demo ? "?" : "?demo=1"} aria-pressed={demo}>
           Demo
         </a>
@@ -178,8 +324,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             search={search}
             now={now}
             store={store}
-            rename={source.rename}
+            activity={cardActivity}
             onOpenCard={setOpenCard}
+            onEditMember={(member) => setMemberEdit({ member })}
+            onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
+            ref={map}
           />
           {inboxOpen && <InboxPanel asks={asks} source={source.asks} onClose={() => setInboxOpen(false)} />}
           {card && (
@@ -190,10 +339,26 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               now={now}
               store={store}
               source={source}
+              activity={cardActivity.get(card.id)}
               onClose={() => setOpenCard(null)}
             />
           )}
         </main>
+      )}
+
+      {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
+      {ready && snapshot && memberEdit && (
+        <MemberEditor
+          key={memberEdit.member ?? "new"}
+          graph={ready}
+          snapshot={snapshot}
+          member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
+          runCall={store.runCall}
+          onClose={() => setMemberEdit(null)}
+        />
+      )}
+      {ready && paletteOpen && (
+        <Palette entries={paletteEntries(ready)} onClose={() => setPaletteOpen(false)} />
       )}
 
       {askToast && !inboxOpen && (
@@ -222,18 +387,17 @@ interface CardPanelProps {
   readonly now: number;
   readonly store: ReturnType<typeof useRooms>;
   readonly source: RoomsSource;
+  readonly activity: Activity | undefined;
   readonly onClose: () => void;
 }
 
-/** One card: its address, its Room, its Access Matrix, its live logs and, for files, the upload viewer. */
-function CardPanel({ card, graph, snapshot, now, store, source, onClose }: CardPanelProps) {
+/**
+ * One card: its address, its job, its Room, its Access Matrix, its live logs and, by kind, the store editor or the
+ * upload viewer.
+ */
+function CardPanel({ card, graph, snapshot, now, store, source, activity, onClose }: CardPanelProps) {
   const face = cardFace(card);
   const logs = source.logs(card.id);
-  const upload = source.upload;
-  const roomLabel = (room: Room) =>
-    room.parentRoomId === null
-      ? room.name
-      : `${graph.rooms.get(room.parentRoomId)?.name ?? "?"} / ${room.name}`;
   return (
     <OverlayPanel heading={face.title} onClose={onClose}>
       <div className="card-panel">
@@ -244,22 +408,18 @@ function CardPanel({ card, graph, snapshot, now, store, source, onClose }: CardP
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
         </div>
         {face.address !== null && <AddressPill address={face.address} status={face.status} />}
+        {activity && (
+          <p className="card-panel-row" role="status">
+            <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
+            {activity.text !== null && <span className="mono">{activity.text}</span>}
+          </p>
+        )}
         <div className="label">Room</div>
-        <div className="move-to" role="group" aria-label="Move to">
-          {[...graph.rooms.values()].map((room) => (
-            <Button
-              key={room.id}
-              size="sm"
-              pressed={room.id === card.roomId}
-              onClick={() => {
-                if (room.id !== card.roomId)
-                  void store.run("card.move", { cardId: card.id, toRoomId: room.id });
-              }}
-            >
-              {roomLabel(room)}
-            </Button>
-          ))}
-        </div>
+        <MoveTo
+          graph={graph}
+          card={card}
+          onMove={(toRoomId) => void store.run("card.move", { cardId: card.id, toRoomId })}
+        />
         <AccessMatrix
           key={card.id}
           graph={graph}
@@ -271,9 +431,10 @@ function CardPanel({ card, graph, snapshot, now, store, source, onClose }: CardP
           highlightMember={null}
         />
         {logs && <LiveStreamViewer key={card.id} source={logs} label={`Logs of ${face.title}`} />}
-        {FILE_KINDS.has(card.kind) && (
-          <FileViewer onUpload={upload ? (file) => upload(card.id, file) : null} />
+        {isStoreCard(card) && (
+          <StoreEditor key={card.id} card={card} stores={source.stores} run={store.run} />
         )}
+        {FILE_KINDS.has(card.kind) && <FileViewer onUpload={(file) => source.upload(card.id, file)} />}
       </div>
     </OverlayPanel>
   );
