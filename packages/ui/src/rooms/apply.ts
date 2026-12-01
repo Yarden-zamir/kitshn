@@ -10,6 +10,7 @@ import {
   type Member,
   type MemberId,
   type OpInput,
+  type PauseMode,
   type RoomId,
   type Target,
   type Wire,
@@ -18,6 +19,10 @@ import {
 import { isRecord } from "../lib/kernel.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
+
+/** The pause mode that a `pause.set` input asks for. */
+export const pauseModeOf = (input: OpInput<"pause.set">): PauseMode =>
+  !input.paused ? "off" : input.lockdown === true ? "lockdown" : "pause";
 
 /** `newId`: the id of a room or Wire that the call creates. The Worker picks the real one. */
 export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): RoomsSnapshot {
@@ -79,7 +84,7 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     case "wire.delete":
       return withGraph({ wires: graph.wires.filter((wire) => wire.id !== call.input.wireId) });
     case "pause.set":
-      return { ...snapshot, paused: call.input.paused };
+      return { ...snapshot, pauseMode: pauseModeOf(call.input) };
     case "room.rename":
     case "room.set_public": {
       const { roomId, ...patch } = call.input;

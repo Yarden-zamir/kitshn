@@ -6,6 +6,7 @@ import {
   cardTarget,
   type Card,
   type CardId,
+  type ChangeId,
   type Graph,
   type MemberId,
   type RoomId,
@@ -17,6 +18,7 @@ import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dot, type DotState } from "../primitives/Dot.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
+import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
@@ -46,6 +48,13 @@ import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { LiveStreamViewer } from "../viewers/LiveStreamViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
 import { isStoreCard } from "../viewers/stores.ts";
+import { BackupsPanel } from "../panels/BackupsPanel.tsx";
+import { HistoryPanel } from "../panels/HistoryPanel.tsx";
+import { LibraryPanel } from "../panels/LibraryPanel.tsx";
+import { MachinesPanel } from "../panels/MachinesPanel.tsx";
+import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels/PauseDialog.tsx";
+import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
+import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 
@@ -66,6 +75,25 @@ const FILE_KINDS = new Set(["file", "site"]);
 /** The card kind that a file dropped on the map makes (the `files` plugin). */
 const FILE_KIND = "file";
 const CLOCK_MS = 30_000;
+
+/** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
+const PANELS = {
+  history: { label: "History", admin: true, keywords: "changes undo" },
+  backups: { label: "Backups", admin: false, keywords: "restore snapshot jobs" },
+  machines: { label: "Machines", admin: true, keywords: "join add machine daemon" },
+  library: { label: "Library", admin: false, keywords: "files sites" },
+  ports: { label: "Ports & repos", admin: false, keywords: "door port repo preview runs allow" },
+  settings: {
+    label: "Settings",
+    admin: false,
+    keywords: "push notifications mute snooze sign out everywhere",
+  },
+} as const satisfies Record<
+  string,
+  { readonly label: string; readonly admin: boolean; readonly keywords: string }
+>;
+type PanelName = keyof typeof PANELS;
+const PANEL_NAMES = Object.keys(PANELS) as PanelName[];
 
 /** The theme that `Toggle theme` turns to: the opposite of what shows now. */
 function otherTheme(theme: Theme): Theme {
@@ -94,6 +122,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** The Member editor: `member: null` makes a new Member. */
   const [memberEdit, setMemberEdit] = useState<{ readonly member: MemberId | null } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [panel, setPanel] = useState<PanelName | null>(null);
+  const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
+  const [pauseOpen, setPauseOpen] = useState(false);
+  /** The card that a panel points at on the map. */
+  const [spotlight, setSpotlight] = useState<CardId | null>(null);
+  const panelButton = useRef<HTMLButtonElement>(null);
   /** Jobs and uploads by id, the last changed last. */
   const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
   const map = useRef<RoomsMapHandle>(null);
@@ -136,7 +170,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const store = useRooms(source, onEvent);
   const [layout, setLayout] = useSyncedLayout(
     store.snapshot?.layout ?? null,
-    source.saveLayout,
+    // Only an admin writes the shared layout; a non-admin arranges the map in this tab only.
+    store.snapshot?.admin === true ? source.saveLayout : null,
     store.setNotice,
   );
 
@@ -160,7 +195,27 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     applyTheme(next);
     setTheme(next);
   };
-  const togglePause = () => void store.run("pause.set", { paused: !store.snapshot?.paused });
+  /** `pause.set` outside the optimistic view: its answer may ask for the passkey route, which the dialog offers. */
+  const setPause: SetPause = async (input, passkey) => {
+    const result = await source.call("pause.set", input, { passkey });
+    if (result.ok) await store.reload();
+    return result;
+  };
+  /** One overlay at a time on the right: a panel, the Inbox or a card. */
+  const openPanel = (name: PanelName) => {
+    setInboxOpen(false);
+    setOpenCard(null);
+    setPanel(name);
+  };
+  const closePanel = () => {
+    setPanel(null);
+    setSpotlight(null);
+  };
+  const openCardPanel = (cardId: CardId) => {
+    closePanel();
+    setInboxOpen(false);
+    setOpenCard(cardId);
+  };
 
   /** Each dropped file becomes a `file` card in the Room, then its bytes upload (`files.publish`). */
   const dropFiles = async (roomId: RoomId, files: readonly File[]) => {
@@ -189,6 +244,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const snapshot = store.snapshot;
   const graph = snapshot === null ? null : graphOf(snapshot.graph);
   const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
+  const pauseMode = snapshot?.pauseMode ?? "off";
+  const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   const cardActivity = byCard(activities.values());
@@ -200,10 +257,17 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     {
       id: "pause",
       group: "Action",
-      label: snapshot?.paused ? "Resume" : "Pause",
-      keywords: "toggle pause",
-      run: togglePause,
+      label: pauseMode === "off" ? "Pause or lock down" : "Resume",
+      keywords: "pause lockdown resume big red button",
+      run: () => setPauseOpen(true),
     },
+    ...shownPanels.map((name): PaletteEntry => ({
+      id: `panel:${name}`,
+      group: "Action",
+      label: `Open ${PANELS[name].label}`,
+      keywords: PANELS[name].keywords,
+      run: () => openPanel(name),
+    })),
     { id: "inbox", group: "Action", label: "Open Inbox", keywords: "asks", run: () => setInboxOpen(true) },
     { id: "fit", group: "Action", label: "Fit map", run: () => map.current?.fit() },
     {
@@ -228,7 +292,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         keywords: `${each.kind} ${face.address ?? ""}`,
         run: () => {
           map.current?.focusRoom(each.roomId);
-          setOpenCard(each.id);
+          openCardPanel(each.id);
         },
       };
     }),
@@ -249,7 +313,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Dot state={status.dot} label={status.text} />
           <span aria-hidden="true">{status.text}</span>
         </span>
-        {snapshot?.paused && <Tag tone="warning">PAUSED</Tag>}
         {looseJobs > 0 && (
           <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
         )}
@@ -270,7 +333,27 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             ⌘K
           </Button>
         </Tooltip>
-        <Button size="sm" pressed={inboxOpen} onClick={() => setInboxOpen(!inboxOpen)}>
+        <Button
+          ref={panelButton}
+          size="sm"
+          aria-haspopup="menu"
+          aria-expanded={panelMenu !== null}
+          disabled={ready === null}
+          onClick={() => {
+            const rect = panelButton.current?.getBoundingClientRect();
+            setPanelMenu(panelMenu || !rect ? null : { x: rect.left, y: rect.bottom + 4 });
+          }}
+        >
+          Panels ▾
+        </Button>
+        <Button
+          size="sm"
+          pressed={inboxOpen}
+          onClick={() => {
+            if (!inboxOpen) closePanel();
+            setInboxOpen(!inboxOpen);
+          }}
+        >
           Inbox <span className="badge">{asks.length}</span>
         </Button>
         <Tooltip content="Undo your last change on the map.">
@@ -278,21 +361,15 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             Undo
           </Button>
         </Tooltip>
-        <Tooltip content="Pause stops every change until you resume.">
-          <Button
-            size="sm"
-            pressed={snapshot?.paused ?? false}
-            disabled={snapshot === null}
-            onClick={togglePause}
-          >
-            {snapshot?.paused ? "Resume" : "Pause"}
-          </Button>
+        <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
+          <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
         </Tooltip>
         <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={changeTheme} />
         <a className="btn sm" href={demo ? "?" : "?demo=1"} aria-pressed={demo}>
           Demo
         </a>
       </header>
+      {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
       {store.load.status === "failed" ? (
         <main className="map dots map-message">
@@ -322,14 +399,46 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             layout={layout}
             onLayout={setLayout}
             search={search}
+            spotlight={spotlight}
             now={now}
             store={store}
             activity={cardActivity}
-            onOpenCard={setOpenCard}
+            onOpenCard={openCardPanel}
             onEditMember={(member) => setMemberEdit({ member })}
             onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
             ref={map}
           />
+          {panel === "history" && (
+            <HistoryPanel
+              source={source.panels}
+              graph={ready}
+              undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
+              onShowCard={(cardId) => {
+                const target = ready.cards.get(cardId);
+                if (target) map.current?.focusRoom(target.roomId);
+                setSpotlight(cardId);
+              }}
+              onClose={closePanel}
+            />
+          )}
+          {panel === "backups" && <BackupsPanel source={source.panels} graph={ready} onClose={closePanel} />}
+          {panel === "machines" && (
+            <MachinesPanel source={source.panels} origin={window.location.origin} onClose={closePanel} />
+          )}
+          {panel === "library" && (
+            <LibraryPanel source={source.panels} onOpenCard={openCardPanel} onClose={closePanel} />
+          )}
+          {panel === "ports" && (
+            <PortsReposPanel
+              source={source.panels}
+              graph={ready}
+              setPublic={(cardId, open) => store.run("card.set_public", { cardId, public: open })}
+              onClose={closePanel}
+            />
+          )}
+          {panel === "settings" && (
+            <SettingsPanel source={source.panels} admin={snapshot.admin} now={now} onClose={closePanel} />
+          )}
           {inboxOpen && <InboxPanel asks={asks} source={source.asks} onClose={() => setInboxOpen(false)} />}
           {card && (
             <CardPanel
@@ -357,6 +466,25 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
           runCall={store.runCall}
           onClose={() => setMemberEdit(null)}
+        />
+      )}
+      {snapshot && pauseOpen && (
+        <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />
+      )}
+      {panelMenu && (
+        <MenuPopover
+          label="Panels"
+          anchor={panelMenu}
+          opener={panelButton}
+          onClose={(refocus) => {
+            setPanelMenu(null);
+            if (refocus) panelButton.current?.focus();
+          }}
+          items={shownPanels.map((name) => ({
+            id: name,
+            label: PANELS[name].label,
+            onSelect: () => openPanel(name),
+          }))}
         />
       )}
       {ready && paletteOpen && (

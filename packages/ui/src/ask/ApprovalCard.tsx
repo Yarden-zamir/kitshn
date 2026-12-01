@@ -132,9 +132,9 @@ export function ApprovalCard({
             <span className="sr-only">wants to act on</span>
             <strong className="clip">{targetName(ask)}</strong>
           </div>
-          {ask.card !== null && ask.room !== null && (
-            <div className="muted ask-room">in Room {ask.room.name}</div>
-          )}
+          <div className="muted ask-room">
+            {ask.card !== null && ask.room !== null && `in Room ${ask.room.name} · `}asks {ask.approver}
+          </div>
         </section>
 
         <section className="ask-op">

@@ -46,6 +46,8 @@ export const stateBody = () => ({
   ],
   uiLayout: { map: { version: 1, rooms: { "home-lab": { x: 40, y: 80, cols: 4 } }, slots: {}, windows: {} } },
   paused: false,
+  pauseMode: "off",
+  admin: false,
   pendingAsksCount: 1,
 });
 
@@ -53,15 +55,27 @@ const requirement = { targetKind: "card", targetId: "riffle", level: "use", op: 
 
 export const EXPIRES_AT = Date.UTC(2026, 11, 1, 13, 0, 0);
 
-/** One `askView`: `claude` asks to deploy `riffle`, and a passkey Wire covers it. */
+/** One `askView`: `claude` asks the set `family` to deploy `riffle`, and a passkey Wire covers it. */
 export const askBody = (overrides: Record<string, unknown> = {}) => ({
   id: "ask-1",
   caller: "claude",
+  callerName: "claude-laptop",
+  callerVerifier: "token",
   approver: "family",
+  approverName: "Family",
   op: "compose.deploy",
   text: 'compose.deploy {"cardId":"riffle"}',
   requirements: [requirement],
   pending: [{ requirement, needsPasskey: true }],
+  cardId: "riffle",
+  cardName: "Riffle",
+  roomId: "home-lab",
+  roomName: "Home lab",
+  reason: "Ship the feed fix.",
+  requestedDuration: "1h",
+  answeredBy: null,
+  answeredByName: null,
+  chosenDuration: null,
   state: "pending",
   createdAt: EXPIRES_AT - 60 * 60_000,
   expiresAt: EXPIRES_AT,

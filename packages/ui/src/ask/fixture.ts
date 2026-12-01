@@ -9,6 +9,7 @@ export const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 export const makeAsk = (overrides: Partial<AskView> = {}): AskView => ({
   id: "ask-1" as AskId,
   caller: { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" },
+  approver: "Family",
   card: { id: "riffle" as CardId, name: "riffle" },
   room: { id: "home-lab" as RoomId, name: "Home lab" },
   op: "compose.deploy",

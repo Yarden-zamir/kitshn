@@ -1,0 +1,122 @@
+/* The operational panels and the Big Red Button. Values come from tokens.css only. */
+.ops-panel {
+  display: grid;
+  gap: 10px;
+}
+.ops-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ops-row > .field.grow {
+  min-width: 8rem;
+}
+.ops-group {
+  display: grid;
+  gap: 8px;
+}
+.ops-group h3 {
+  font-size: 0.92rem;
+}
+.ops-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ops-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  min-width: 0;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.ops-item-wide {
+  display: grid;
+  align-items: stretch;
+}
+.ops-item-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.ops-meta {
+  font-size: 0.74rem;
+}
+.ops-secret {
+  margin: 0;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.panel-note {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 0;
+  padding: 7px 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.panel-note p {
+  margin: 0;
+}
+
+/* --- Big Red Button ----------------------------------------------------------------------------------------- */
+.btn.big-red {
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.pause-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #19191b;
+  background: var(--warning);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+.pause-banner.lockdown {
+  background: var(--coral);
+}
+.pause-banner > span {
+  flex: 1;
+  min-width: 12rem;
+}
+.pause-banner .tag {
+  background: var(--surface);
+  color: var(--ink);
+}
+.pause-dialog {
+  display: grid;
+  gap: 12px;
+}
+.pause-choice {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+}
+@media (max-width: 480px) {
+  .pause-choice {
+    grid-template-columns: 1fr;
+  }
+}
