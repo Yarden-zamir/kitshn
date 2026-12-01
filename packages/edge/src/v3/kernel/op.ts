@@ -1,0 +1,609 @@
+// The `/op/<name>` engine (docs/v3/architecture.md sections 2.2, 2.3 and 6.1). Every caller, the UI, the CLI and
+// `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then the op in one
+// transaction that records its Undo patch and rolls back when the graph or K-105 fails.
+import {
+  GraphError,
+  MissingError,
+  asTarget,
+  cardTarget,
+  checkK105,
+  covers,
+  decodeOpInput,
+  effectiveAudience,
+  evaluateAnswer,
+  evaluateRule,
+  getCard,
+  getRoom,
+  isOpName,
+  kernelRequirements,
+  leavesOf,
+  roomTarget,
+  targetKey,
+  validateGraph,
+  adminCard,
+  type AnswerRequest,
+  type AskId,
+  type CardId,
+  type ChangeId,
+  type Graph,
+  type GrantShape,
+  type Member,
+  type MemberId,
+  type OpError,
+  type OpInput,
+  type OpName,
+  type OpOutput,
+  type OpResult,
+  type Refuse,
+  type Requirement,
+  type RoomId,
+  type Run,
+  type Target,
+  type WireId,
+} from "@kitshn/core";
+import { PRIVATE_ROOM_ID } from "../db/schema.ts";
+import * as store from "../db/store.ts";
+import {
+  ASK_TTL_MS,
+  argsHash,
+  askText,
+  decodeSpec,
+  encodeSpec,
+  markUsed,
+  unusedApproval,
+  type AskSpec,
+} from "./asks.ts";
+import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
+import type { Broadcast } from "./events.ts";
+import { loadGraph } from "./graph.ts";
+
+export const PAUSE_KEY = "v3_paused";
+
+/** The leaf that a verifier proved, and whether the request came through `/op/passkey/*` (K-1723). */
+export interface Caller {
+  readonly memberId: MemberId;
+  readonly passkey: boolean;
+}
+
+export interface OpOutcome {
+  readonly result: OpResult<OpName>;
+  readonly events: readonly Broadcast[];
+}
+
+type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
+type AnyCall = { [K in OpName]: { readonly op: K; readonly input: OpInput<K> } }[OpName];
+
+/** An expected refusal. Thrown inside the op transaction, it also rolls the transaction back. */
+export class OpFailure extends Error {
+  readonly code: OpError["code"];
+  constructor(code: OpError["code"], message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 * 60 * 1000, forever: null };
+
+const isPaused = (sql: SqlStorage) => store.getMeta(sql, PAUSE_KEY) === "1";
+
+/** K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. */
+const allowedWhilePaused = (call: AnyCall) =>
+  call.op === "pause.set" ||
+  call.op === "wire.delete" ||
+  call.op === "ask.cancel" ||
+  (call.op === "ask.answer" && call.input.answer === "deny");
+
+function toOpError(error: unknown): OpError {
+  if (error instanceof OpFailure) return { code: error.code, message: error.message };
+  if (error instanceof MissingError) return { code: "not-found", message: error.message };
+  if (error instanceof GraphError) return { code: "invalid", message: error.message };
+  console.error("kernel op failed", error);
+  return { code: "internal", message: "The op failed inside kitshn." };
+}
+
+/** Runs one op for one caller. Never throws: every failure is an `{ ok: false, error }` result. */
+export async function runOp(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+): Promise<OpOutcome> {
+  try {
+    return await run(storage, caller, name, rawInput, now);
+  } catch (error) {
+    return { result: { ok: false, error: toOpError(error) }, events: [] };
+  }
+}
+
+function decode(name: string, rawInput: unknown): AnyCall {
+  if (!isOpName(name)) throw new OpFailure("not-found", `No op ${name}.`);
+  try {
+    // The cast pairs `op` with the input type of the same name, which TypeScript cannot follow.
+    return { op: name, input: decodeOpInput(name, rawInput) } as AnyCall;
+  } catch (error) {
+    throw new OpFailure("invalid", error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function run(storage: Storage, caller: Caller, name: string, rawInput: unknown, now: number) {
+  const call = decode(name, rawInput);
+  // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
+  // between the rule and the write.
+  const text = askText(call.op, call.input);
+  const hash = await argsHash(text);
+  const sql = storage.sql;
+  const graph = loadGraph(sql);
+  const paused = isPaused(sql);
+  if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", "kitshn is paused.");
+
+  if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now);
+  if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
+
+  const requirements =
+    call.op === "change.undo" ? undoRequirements(sql, graph, call.input.changeId) : kernelRequirements(graph, call);
+  const verdict = evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey, requirements }, now);
+  if (verdict.verdict === "refuse") throw refusal(verdict, name);
+
+  let approval: store.Ask | null = null;
+  if (verdict.verdict === "ask") {
+    // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
+    approval = unusedApproval(sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
+    if (approval === null) {
+      if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
+      return createAsk(storage, graph, caller, call.op, { text, hash, requirements, pending: verdict.pending }, now);
+    }
+  }
+
+  const used = approval;
+  const data = storage.transactionSync(() => {
+    if (used !== null) markUsed(sql, used.id as AskId, now);
+    return execute(sql, graph, caller.memberId, call, now);
+  });
+  const changeId = "changeId" in data ? data.changeId : null;
+  const events: Broadcast[] = [{ event: { type: "graph.changed", changeId }, to: "all" }];
+  return { result: { ok: true, data }, events } satisfies OpOutcome;
+}
+
+function refusal(verdict: Refuse, name: string): OpFailure {
+  if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
+  if (verdict.passkeyHelps) return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
+  const needs = verdict.missing.map(({ requirement }) => `${requirement.level} on ${targetKey(requirement)}`);
+  return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.`);
+}
+
+// ── Asks ────────────────────────────────────────────────────────────────────
+
+/** The approvers of an Ask: one Member that every pending requirement names, else the first one named. */
+function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]): MemberId {
+  const [first, ...rest] = pending;
+  if (first === undefined) throw new Error("An Ask needs a pending requirement");
+  const common = first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id)));
+  const approver = common ?? first.approvers[0];
+  if (approver === undefined) throw new Error("A pending requirement needs an approver");
+  return approver;
+}
+
+/** A granted Wire needs a passkey when every `asks` Wire that covers the caller does, so no grant lowers that bar. */
+function needsPasskey(graph: Graph, caller: Caller, requirement: Requirement, now: number) {
+  return effectiveAudience(graph, asTarget(requirement), now)
+    .grants.filter(
+      (grant) =>
+        grant.leafId === caller.memberId && grant.asks !== null && covers(grant, requirement, caller.passkey),
+    )
+    .every((grant) => grant.needsPasskey);
+}
+
+function createAsk(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  op: OpName,
+  ask: {
+    text: string;
+    hash: string;
+    requirements: readonly Requirement[];
+    pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
+  },
+  now: number,
+): OpOutcome {
+  const approver = pickApprover(ask.pending);
+  const spec: AskSpec = {
+    op,
+    text: ask.text,
+    requirements: ask.requirements,
+    pending: ask.pending.map(({ requirement }) => ({
+      requirement,
+      needsPasskey: needsPasskey(graph, caller, requirement, now),
+    })),
+    usedAt: null,
+  };
+  const [firstPending] = spec.pending;
+  if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
+  const created = storage.transactionSync(() =>
+    store.createAsk(
+      storage.sql,
+      {
+        id: crypto.randomUUID(),
+        caller: caller.memberId,
+        shape: op,
+        target: targetKey(firstPending.requirement),
+        spec: encodeSpec(spec),
+        argsHash: ask.hash,
+        approver,
+        expiresAt: now + ASK_TTL_MS,
+      },
+      now,
+    ),
+  );
+  if (created.kind === "capped")
+    throw new OpFailure("refused", `You have ${store.PENDING_ASKS_PER_CALLER} pending Asks. Wait for an answer.`);
+  const askId = created.ask.id as AskId;
+  const events: Broadcast[] =
+    created.kind === "created"
+      ? [{ event: { type: "ask.created", askId }, to: [...leavesOf(graph, approver), caller.memberId] }]
+      : [];
+  return { result: { ok: false, askId }, events };
+}
+
+function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
+  const ask = store.getAsk(sql, askId);
+  if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (ask.state !== "pending" || ask.expiresAt <= now)
+    throw new OpFailure("invalid", `Ask ${askId} is no longer pending.`);
+  return ask;
+}
+
+/** The Wire that an approval with a duration grants for one pending requirement. */
+function grantShape(
+  graph: Graph,
+  spec: AskSpec,
+  requirement: Requirement,
+  scope: { targetScope: "card" | "room"; opScope: "op" | "level" },
+): GrantShape {
+  const target: Target =
+    scope.targetScope === "room" && requirement.targetKind === "card"
+      ? roomTarget(getCard(graph, requirement.targetId).roomId)
+      : asTarget(requirement);
+  if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID)
+    throw new OpFailure("invalid", "The Private room holds no Wires: grant on this card instead.");
+  const op = requirement.op ?? spec.op;
+  return { ...target, level: requirement.level, ops: scope.opScope === "op" ? [op] : null };
+}
+
+function answer(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  input: OpInput<"ask.answer">,
+  now: number,
+): OpOutcome {
+  const sql = storage.sql;
+  const ask = pendingAsk(sql, input.askId, now);
+  const askId = ask.id as AskId;
+  const askCaller = ask.caller as MemberId;
+  const approverId = ask.approver as MemberId;
+  const notify = (state: "approved" | "denied"): Broadcast => ({
+    event: { type: "ask.answered", askId, state },
+    to: [...leavesOf(graph, approverId), askCaller],
+  });
+
+  if (input.answer === "deny") {
+    if (!leavesOf(graph, approverId).has(caller.memberId)) throw new OpFailure("refused", "Refused: not-approver.");
+    if (caller.memberId === askCaller) throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
+    if (store.decideAsk(sql, askId, "denied") === null) throw new OpFailure("invalid", "The Ask is no longer pending.");
+    return { result: { ok: true, data: { wireId: null } }, events: [notify("denied")] };
+  }
+
+  const spec = decodeSpec(ask.spec);
+  const endsAt = input.duration === "once" ? null : DURATIONS[input.duration];
+  const grants =
+    input.duration === "once"
+      ? []
+      : spec.pending.map((entry) => ({ shape: grantShape(graph, spec, entry.requirement, input), entry }));
+  const check = (passkey: boolean): Run | Refuse => {
+    const request = (grant: GrantShape | null): AnswerRequest => ({
+      approver: caller.memberId,
+      passkey,
+      ask: { caller: askCaller, approverId, requirements: spec.requirements },
+      grant,
+    });
+    const verdicts =
+      grants.length === 0
+        ? [evaluateAnswer(graph, request(null), now)]
+        : grants.map((grant) => evaluateAnswer(graph, request(grant.shape), now));
+    return verdicts.find((verdict) => verdict.verdict === "refuse") ?? { verdict: "run" };
+  };
+  const verdict = check(caller.passkey);
+  if (verdict.verdict === "refuse") {
+    if (!caller.passkey && check(true).verdict === "run")
+      throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
+    throw refusal(verdict, "ask.answer");
+  }
+
+  // One transaction: the Wires and the approval land together, or neither does.
+  const wireIds = storage.transactionSync(() => {
+    if (store.decideAsk(sql, askId, "approved") === null)
+      throw new OpFailure("invalid", "The Ask is no longer pending.");
+    if (grants.length === 0) return [];
+    const writer = new Writer(sql);
+    const ids = grants.map(({ shape, entry }) => {
+      const id = crypto.randomUUID();
+      writer.wire(id, {
+        id,
+        targetKind: shape.targetKind,
+        targetId: shape.targetId,
+        who: askCaller,
+        level: shape.level,
+        ops: shape.ops,
+        needsPasskey: entry.needsPasskey,
+        asks: null,
+        endsAt: endsAt === null ? null : now + endsAt,
+      });
+      return id as WireId;
+    });
+    commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
+    return ids;
+  });
+  const events: Broadcast[] = [notify("approved")];
+  if (wireIds.length > 0) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
+  // Known limit: the output names one Wire. A call with many pending requirements grants one Wire for each.
+  // Revisit when the Approval UI shows more than one granted Wire.
+  return { result: { ok: true, data: { wireId: wireIds[0] ?? null } }, events };
+}
+
+function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId): OpOutcome {
+  const sql = storage.sql;
+  const ask = store.getAsk(sql, askId);
+  if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  if (ask.caller !== caller.memberId) throw new OpFailure("refused", "Only the caller cancels an Ask.");
+  if (store.decideAsk(sql, askId, "denied") === null) throw new OpFailure("invalid", "The Ask is no longer pending.");
+  const to = [...leavesOf(graph, ask.approver as MemberId), caller.memberId];
+  return { result: { ok: true, data: {} }, events: [{ event: { type: "ask.answered", askId, state: "denied" }, to }] };
+}
+
+// ── Undo ────────────────────────────────────────────────────────────────────
+
+const changeNumber = (changeId: ChangeId): number => {
+  const id = Number(changeId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new OpFailure("not-found", `No change ${changeId}.`);
+  return id;
+};
+
+/** Undo needs `control` on every Room, card and Wire target that it writes back, and on `admin` for Members. */
+function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Requirement[] {
+  const change = readChange(sql, changeNumber(changeId));
+  if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
+  const targets = new Map<string, Target>();
+  // A row that no longer exists has no target to check; the rows that still exist carry the checks.
+  const add = (target: Target) => {
+    const exists =
+      target.targetKind === "room" ? graph.rooms.has(target.targetId) : graph.cards.has(target.targetId);
+    if (exists) targets.set(targetKey(target), target);
+  };
+  const wireTarget = (wire: { targetKind: "room" | "card"; targetId: string }): Target =>
+    wire.targetKind === "room" ? roomTarget(wire.targetId as RoomId) : cardTarget(wire.targetId as CardId);
+  for (const entry of change.patch) {
+    switch (entry.table) {
+      case "rooms":
+        add(roomTarget(entry.id as RoomId));
+        break;
+      case "cards":
+        add(cardTarget(entry.id as CardId));
+        break;
+      case "wires": {
+        const now = graph.wires.get(entry.id as WireId);
+        if (now !== undefined) add(asTarget(now));
+        if (entry.before !== null) add(wireTarget(entry.before));
+        break;
+      }
+      case "members":
+        add(cardTarget(adminCardId(graph)));
+        break;
+    }
+  }
+  if (targets.size === 0) add(cardTarget(adminCardId(graph)));
+  return [...targets.values()].map((target) => ({ ...target, level: "control", op: "change.undo" }));
+}
+
+function adminCardId(graph: Graph): CardId {
+  const admin = adminCard(graph);
+  if (admin === null) throw new Error("The graph has no admin card");
+  return admin.id;
+}
+
+/** True when deleting the row would drop or orphan rows that later changes made. */
+function hasDependents(graph: Graph, entry: RowPatch): boolean {
+  switch (entry.table) {
+    case "rooms":
+      return (
+        [...graph.cards.values()].some((card) => card.roomId === entry.id) ||
+        [...graph.rooms.values()].some((room) => room.parentRoomId === entry.id) ||
+        (graph.wiresOn.get(targetKey(roomTarget(entry.id as RoomId)))?.length ?? 0) > 0
+      );
+    case "cards":
+      return (
+        [...graph.cards.values()].some((card) => card.placeId === entry.id) ||
+        (graph.wiresOn.get(targetKey(cardTarget(entry.id as CardId)))?.length ?? 0) > 0
+      );
+    case "members":
+      // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
+      return (
+        [...graph.wires.values()].some((wire) => wire.who === entry.id || wire.asks === entry.id) ||
+        [...graph.members.values()].some(
+          (member) => member.kind === "set" && member.memberIds.includes(entry.id as MemberId),
+        )
+      );
+    case "wires":
+      return false;
+  }
+}
+
+function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeId, now: number) {
+  const change = readChange(sql, changeNumber(changeId));
+  if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
+  if (touchedLater(sql, change))
+    throw new OpFailure("invalid", `A later change touches the same rows, so change ${changeId} cannot be undone.`);
+  const writer = new Writer(sql);
+  for (const entry of [...change.patch].reverse()) {
+    if (entry.before === null && hasDependents(graph, entry))
+      throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
+    writer.restore(entry);
+  }
+  return { changeId: commit(sql, writer, caller, `change.undo ${changeId}`, now, change.id) };
+}
+
+// ── The ops ─────────────────────────────────────────────────────────────────
+
+/**
+ * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
+ * transaction around it rolls every write back.
+ */
+function commit(
+  sql: SqlStorage,
+  writer: Writer,
+  caller: MemberId,
+  summary: string,
+  now: number,
+  undoes: number | null,
+): ChangeId {
+  const k105 = checkK105(loadGraph(sql), now);
+  if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
+  const id = store.addChange(sql, { at: now, member: caller, summary, patch: encodePatch(writer.patch), undoes });
+  return String(id) as ChangeId;
+}
+
+const found = <T>(value: T | null, noun: string, id: string): T => {
+  if (value === null) throw new OpFailure("not-found", `No ${noun} ${id}.`);
+  return value;
+};
+
+const invalid = (message: string) => new OpFailure("invalid", message);
+
+function topLevelRoom(graph: Graph, id: RoomId) {
+  const room = getRoom(graph, id);
+  if (room.parentRoomId !== null) throw invalid(`Room ${id} is a folder; a folder holds no folders.`);
+  return room;
+}
+
+function execute(sql: SqlStorage, graph: Graph, caller: MemberId, call: AnyCall, now: number): OpOutput<OpName> {
+  const writer = new Writer(sql);
+  const done = (summary: string) => commit(sql, writer, caller, summary, now, null);
+  switch (call.op) {
+    case "card.move": {
+      const { cardId, toRoomId } = call.input;
+      writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), roomId: toRoomId });
+      // Private safety (section 2.1): a card that enters Private loses its direct Wires; Undo brings them back.
+      if (toRoomId === PRIVATE_ROOM_ID)
+        for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
+      return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
+    }
+    case "card.set_public": {
+      const { cardId } = call.input;
+      writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), public: call.input.public });
+      return { changeId: done(`card.set_public ${cardId} ${call.input.public}`) };
+    }
+    case "room.create": {
+      const { name, parentRoomId } = call.input;
+      if (parentRoomId !== null) topLevelRoom(graph, parentRoomId);
+      const roomId = crypto.randomUUID() as RoomId;
+      writer.room(roomId, { id: roomId, parentRoomId, name, public: call.input.public });
+      return { roomId, changeId: done(`room.create ${name}`) };
+    }
+    case "room.move": {
+      const { roomId, toParentRoomId } = call.input;
+      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays a top-level room.");
+      if (roomId === toParentRoomId) throw invalid("A room cannot hold itself.");
+      topLevelRoom(graph, toParentRoomId);
+      if ([...graph.rooms.values()].some((room) => room.parentRoomId === roomId))
+        throw invalid(`Room ${roomId} has folders, so it cannot become a folder.`);
+      writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), parentRoomId: toParentRoomId });
+      return { changeId: done(`room.move ${roomId} into ${toParentRoomId}`) };
+    }
+    case "room.turn_into_room": {
+      const { roomId } = call.input;
+      if (getRoom(graph, roomId).parentRoomId === null) throw invalid(`Room ${roomId} is already a top-level room.`);
+      writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), parentRoomId: null });
+      return { changeId: done(`room.turn_into_room ${roomId}`) };
+    }
+    case "wire.set": {
+      const input = call.input;
+      if (input.targetKind === "room" && input.targetId === PRIVATE_ROOM_ID)
+        throw invalid("The Private room holds no Wires.");
+      found(graph.members.get(input.who) ?? null, "member", input.who);
+      if (input.asks !== null) found(graph.members.get(input.asks) ?? null, "member", input.asks);
+      const wireId = input.wireId ?? (crypto.randomUUID() as WireId);
+      writer.wire(wireId, {
+        id: wireId,
+        targetKind: input.targetKind,
+        targetId: input.targetId,
+        who: input.who,
+        level: input.level,
+        ops: input.ops,
+        needsPasskey: input.needsPasskey,
+        asks: input.asks,
+        endsAt: input.endsAt,
+      });
+      return { wireId, changeId: done(`wire.set ${wireId} on ${targetKey(asTarget(input))}`) };
+    }
+    case "wire.delete": {
+      const { wireId } = call.input;
+      writer.wire(wireId, null);
+      return { changeId: done(`wire.delete ${wireId}`) };
+    }
+    case "member.set":
+      return memberSet(writer, graph, call.input, done);
+    case "pause.set":
+      store.putMeta(sql, PAUSE_KEY, call.input.paused ? "1" : "0");
+      return { paused: call.input.paused };
+    case "change.undo":
+      return undo(sql, graph, caller, call.input.changeId, now);
+    case "ask.answer":
+    case "ask.cancel":
+      throw new Error(`${call.op} has its own path`);
+  }
+}
+
+function memberSet(
+  writer: Writer,
+  graph: Graph,
+  input: OpInput<"member.set">,
+  done: (summary: string) => ChangeId,
+): OpOutput<"member.set"> {
+  const memberId = input.memberId ?? (crypto.randomUUID() as MemberId);
+  const existing = graph.members.get(memberId);
+  if (input.memberId !== null && existing === undefined) throw new OpFailure("not-found", `No member ${memberId}.`);
+  if (existing !== undefined && existing.kind !== input.kind)
+    throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
+  const next: Member =
+    input.kind === "leaf"
+      ? { kind: "leaf", id: memberId, name: input.name, verifier: input.verifier, externalId: input.externalId }
+      : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
+  if (
+    next.kind === "leaf" &&
+    [...graph.members.values()].some(
+      (member) =>
+        member.kind === "leaf" &&
+        member.id !== memberId &&
+        member.verifier === next.verifier &&
+        member.externalId === next.externalId,
+    )
+  )
+    throw invalid(`Another member already holds ${next.verifier} ${next.externalId}.`);
+  const issues = validateGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    wires: [...graph.wires.values()],
+    members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
+  });
+  if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
+  const body = { name: input.name };
+  writer.member(memberId, {
+    member:
+      input.kind === "leaf"
+        ? { id: memberId, kind: "leaf", verifier: input.verifier, externalId: input.externalId, body }
+        : { id: memberId, kind: "set", body },
+    memberIds: input.kind === "set" ? input.memberIds : [],
+  });
+  return { memberId, changeId: done(`member.set ${memberId}`) };
+}
