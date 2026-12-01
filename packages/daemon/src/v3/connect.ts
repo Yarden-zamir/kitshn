@@ -267,6 +267,12 @@ export class Connection {
     this.closed();
   }
 
+  /** The daemon stops: it closes the WebSocket itself. */
+  close() {
+    this.transport.close(1000, "the daemon stops");
+    this.closed();
+  }
+
   /** The WebSocket closed: every stream stops and every waiting request fails. */
   closed() {
     if (this.#phase === "closed") return;

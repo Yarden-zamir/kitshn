@@ -42,6 +42,10 @@ export class GrantTable {
     return () => this.#listeners.delete(listener);
   }
 
+  get(cardId: CardId): DaemonGrants | null {
+    return this.#tables.get(cardId) ?? null;
+  }
+
   /** A card is on this machine when the Worker placed it: the table names every card of the place. */
   has(cardId: CardId): boolean {
     return this.#tables.has(cardId);
