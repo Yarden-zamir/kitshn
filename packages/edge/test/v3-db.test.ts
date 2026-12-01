@@ -1,7 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { PRIVATE_ROOM_ID, TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
+import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
   CHANGES_KEPT_COUNT,
   type Member,

@@ -5,6 +5,7 @@
 import {
   ADMIN_KIND,
   PLACE_KIND,
+  PRIVATE_ROOM_ID,
   type Level,
   type Verifier,
   buildGraph,
@@ -31,7 +32,7 @@ import {
   sharesOf,
 } from "../../core/model.ts";
 import { SECRET_ROWS } from "../../worker/backups.ts";
-import { PRIVATE_ROOM_ID, TABLES, migrateV3 } from "../db/schema.ts";
+import { TABLES, migrateV3 } from "../db/schema.ts";
 import {
   type Card,
   type CfObject,
@@ -173,6 +174,9 @@ export function credentialLeaf(credential: Credential): LeafKey {
       return { verifier: "place", externalId: credential.machineId };
   }
 }
+
+/** The Access service token id of a v2 token credential. */
+const tokenIdOf = (credential: Credential) => (credential._tag === "token" ? credential.tokenId : undefined);
 
 /** Principals of v2 rules with no leaf. `diff.ts` names lost access with them. */
 export const rulePrincipal = {
@@ -329,7 +333,7 @@ export function planImport(
 
   // Leaves: one per proof, whichever v2 actor, machine or repo names it first.
   const leafByPrincipal = new Map<string, string>();
-  const addLeaf = (id: string, leaf: LeafKey, name: string): string => {
+  const addLeaf = (id: string, leaf: LeafKey, name: string, tokenId?: string): string => {
     const principal = principalOf(leaf);
     const seen = leafByPrincipal.get(principal);
     if (seen !== undefined) return seen;
@@ -339,7 +343,8 @@ export function planImport(
       kind: "leaf",
       verifier: leaf.verifier,
       externalId: leaf.externalId,
-      body: { name },
+      // K-402: Access policies name a token by its id, so the reconciler reads it from the token leaf.
+      body: tokenId === undefined ? { name } : { name, serviceTokenId: tokenId },
     });
     return id;
   };
@@ -358,13 +363,18 @@ export function planImport(
     const [only, ...more] = actor.credentials;
     if (only === undefined) continue;
     if (more.length === 0) {
-      memberOfActor.set(actor.id, addLeaf(actor.id, credentialLeaf(only), actor.name));
+      memberOfActor.set(actor.id, addLeaf(actor.id, credentialLeaf(only), actor.name, tokenIdOf(only)));
     } else {
       plan.members.push({ id: actor.id, kind: "set", body: { name: actor.name } });
       for (const credential of actor.credentials)
         plan.edges.push([
           actor.id,
-          addLeaf(`${actor.id}/${credentialKey(credential)}`, credentialLeaf(credential), actor.name),
+          addLeaf(
+            `${actor.id}/${credentialKey(credential)}`,
+            credentialLeaf(credential),
+            actor.name,
+            tokenIdOf(credential),
+          ),
         ]);
       memberOfActor.set(actor.id, actor.id);
     }

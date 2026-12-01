@@ -8,8 +8,8 @@ import {
   targetKey,
   type KernelCall,
   type MemberId,
+  PRIVATE_ROOM_ID,
 } from "@kitshn/core";
-import { PRIVATE_ROOM_ID } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ASK_TTL_MS, argsHash, askText, encodeSpec, type AskSpec } from "../kernel/asks.ts";
 import { loadGraph } from "../kernel/graph.ts";

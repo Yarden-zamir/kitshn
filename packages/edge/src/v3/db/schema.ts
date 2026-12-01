@@ -1,3 +1,4 @@
+import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 
 /**
@@ -6,8 +7,6 @@ import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
  * Wire targets that exist, and a Private room without Wires. The kernel checks them first in `src/core`;
  * these constraints are the backstop that makes a bug crash instead of storing a bad graph.
  */
-
-export const PRIVATE_ROOM_ID = "private";
 
 export const LEVELS = ["view", "use", "control"] as const;
 export const TARGET_KINDS = ["room", "card"] as const;

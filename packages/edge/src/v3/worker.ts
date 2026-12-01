@@ -7,6 +7,7 @@ import type { CloudflareConfig } from "./kernel/cloudflare.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import { loadGraph } from "./kernel/graph.ts";
+import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { createV3Verifier, routeKernel, type Verify } from "./kernel/router.ts";
 import { cfAccessPlugin, type CfAccessConfig } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
@@ -48,6 +49,8 @@ export interface V3Env {
   readonly GITHUB_APP_KEY?: string;
   /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Empty: no repo signs in. */
   readonly DEPLOY_OWNER_IDS?: string;
+  /** Comma-separated emails. A fresh, empty store seeds them as the owners of `admin` (K-105). */
+  readonly OWNER_EMAILS?: string;
   /** Local development only: the email to act as. Honoured only on localhost. */
   readonly DEV_IDENTITY?: string;
   /** Local development only: "1" seeds the demo map into an empty store. Honoured only on localhost. */
@@ -138,9 +141,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 
   /**
-   * The reconciler runs only with `KITSHN_V3_RECONCILE=1`, an API token and a zone. Known limit: token leaves carry no
-   * Access service token id, so the plan leaves agent tokens out of every Access policy; only machine service tokens
-   * resolve, from their place cards. Revisit (and turn the flag on) when token leaves store their service token id.
+   * The reconciler runs only with `KITSHN_V3_RECONCILE=1`, an API token and a zone. Service token ids come from token
+   * leaves and place cards (`serviceTokenIds`); a token without one stays out of Access policies and the run logs it.
    */
   protected override createCloudflare(): CloudflareConfig | null {
     const { env } = this;
@@ -151,8 +153,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
       zoneId: env.CLOUDFLARE_ZONE_ID,
       edgeScript: EDGE_SCRIPT,
-      serviceTokenId: (clientId) =>
-        [...machines().values()].find((machine) => machine.clientId === clientId)?.serviceTokenId ?? null,
       tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
     };
   }
@@ -161,16 +161,27 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return { hosts: adminHosts(this.env), release: this.env.KITSHN_VERSION };
   }
 
+  /** The store holds members, so no seed runs again in this instance. */
+  private seeded = false;
+
   override async fetch(request: Request): Promise<Response> {
-    // The seed runs before any other request reads the store, so two first requests cannot both seed.
-    if (this.env.DEV_DEMO === "1" && isLocalhost(request))
-      await this.ctx.blockConcurrencyWhile(() => this.seedDemoOnce());
+    // A seed runs before any other request reads the store, so two first requests cannot both seed. The localhost demo
+    // wins over the owner bootstrap; both seed only an empty store.
+    if (!this.seeded) await this.ctx.blockConcurrencyWhile(() => this.seedOnce(request));
     return super.fetch(request);
   }
 
-  private async seedDemoOnce(): Promise<void> {
-    const [member] = this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM members LIMIT 1").toArray();
-    if (member === undefined) await seedDemoV3(this.ctx.storage, Date.now());
+  private async seedOnce(request: Request): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    if (sql.exec("SELECT id FROM members LIMIT 1").toArray().length > 0) {
+      this.seeded = true;
+      return;
+    }
+    if (this.env.DEV_DEMO === "1" && isLocalhost(request)) await seedDemoV3(this.ctx.storage, Date.now());
+    else {
+      const emails = ownerEmails(this.env.OWNER_EMAILS);
+      if (emails.length > 0) seedOwners(this.ctx.storage, emails, Date.now());
+    }
   }
 }
 

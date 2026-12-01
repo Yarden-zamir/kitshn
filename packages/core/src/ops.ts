@@ -39,6 +39,15 @@ const wireId = Schema.NullOr(WireId);
 
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
 
+/** The largest card body, as JSON text. A card body is plugin data, so the kernel only bounds its size. */
+export const CARD_BODY_MAX_CHARS = 16 * 1024;
+const CardBody = Schema.JsonObject.check(
+  Schema.makeFilter((body: Schema.JsonObject) => JSON.stringify(body).length <= CARD_BODY_MAX_CHARS, {
+    expected: `a card body of at most ${CARD_BODY_MAX_CHARS} characters of JSON`,
+  }),
+);
+const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
+
 export interface OpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
   readonly output: O;
@@ -50,6 +59,21 @@ export const kernelOps = {
   "card.move": defineOp({ input: Schema.Struct({ cardId: CardId, toRoomId: RoomId }), output: Changed }),
   "card.set_public": defineOp({
     input: Schema.Struct({ cardId: CardId, public: Schema.Boolean }),
+    output: Changed,
+  }),
+  /** A new card in a Room. The Private room needs `control` on admin, like every other Private placement. */
+  "card.create": defineOp({
+    input: Schema.Struct({ kind: CardKind, roomId: RoomId, placeId: Schema.NullOr(CardId), body: CardBody }),
+    output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
+  }),
+  /** Sets top-level keys of a card body, such as `allowInPreviews`. Keys that `data` does not name stay. */
+  "card.set_data": defineOp({
+    input: Schema.Struct({ cardId: CardId, data: CardBody.check(Schema.isMinProperties(1)) }),
+    output: Changed,
+  }),
+  "room.rename": defineOp({ input: Schema.Struct({ roomId: RoomId, name: Name }), output: Changed }),
+  "room.set_public": defineOp({
+    input: Schema.Struct({ roomId: RoomId, public: Schema.Boolean }),
     output: Changed,
   }),
   "room.create": defineOp({
@@ -78,6 +102,11 @@ export const kernelOps = {
         kind: Schema.Literal("leaf"),
         verifier: Schema.Literals(VERIFIERS),
         externalId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320)),
+        /**
+         * Only for a `token` leaf: the id of its Access service token, which Access policies name (K-402). Omitted on
+         * an edit of the same client id, the stored one stays.
+         */
+        serviceTokenId: Schema.optionalKey(Id),
       }),
       Schema.Struct({
         ...memberFields,

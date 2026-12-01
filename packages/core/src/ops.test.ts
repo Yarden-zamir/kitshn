@@ -1,11 +1,15 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { CardId, Level, MemberId, RoomId, Wire } from "./model.ts";
-import { decodeOpInput, isOpName, opNames, type OpInput, type OpName } from "./ops.ts";
+import { CARD_BODY_MAX_CHARS, decodeOpInput, isOpName, opNames, type OpInput, type OpName } from "./ops.ts";
 
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
 const samples = {
   "card.move": { cardId: "c1", toRoomId: "r1" },
   "card.set_public": { cardId: "c1", public: true },
+  "card.create": { kind: "secret-store", roomId: "r1", placeId: null, body: { name: "Keys" } },
+  "card.set_data": { cardId: "c1", data: { allowInPreviews: false } },
+  "room.rename": { roomId: "r1", name: "Games" },
+  "room.set_public": { roomId: "r1", public: true },
   "room.create": { name: "Games", parentRoomId: null, public: false },
   "room.move": { roomId: "f1", toParentRoomId: "r2" },
   "room.turn_into_room": { roomId: "f1" },
@@ -50,6 +54,12 @@ describe("OpRegistry", () => {
       ["wire.set", { ...samples["wire.set"], endsAt: 1.5 }],
       ["wire.set", { ...samples["wire.set"], targetKind: "room", targetId: "" }],
       ["member.set", { ...samples["member.set"], verifier: "sso" }],
+      ["member.set", { ...samples["member.set"], serviceTokenId: "has space" }],
+      ["card.create", { ...samples["card.create"], kind: "Secret Store" }],
+      ["card.create", { ...samples["card.create"], body: [1] }],
+      ["card.create", { ...samples["card.create"], body: { blob: "x".repeat(CARD_BODY_MAX_CHARS) } }],
+      ["card.set_data", { cardId: "c1", data: {} }],
+      ["room.rename", { roomId: "r1", name: "" }],
       ["ask.answer", { askId: "a1", answer: "approve" }],
     ];
     for (const [name, input] of bad)

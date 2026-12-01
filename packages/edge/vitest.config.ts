@@ -103,6 +103,8 @@ export default defineConfig({
                 ACCESS_CONNECT_AUD: "connect-aud",
                 DEV_IDENTITY: "owner@example.com",
                 DEV_DEMO: "1",
+                // Only a request on the real host bootstraps owners; a localhost request seeds the demo first.
+                OWNER_EMAILS: "Owner@Example.com, second@example.com",
               },
             },
           }),

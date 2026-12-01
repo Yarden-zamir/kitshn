@@ -2,11 +2,12 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
-import { PRIVATE_ROOM_ID } from "../src/v3/db/schema.ts";
+import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { getCard, putCard } from "../src/v3/db/store.ts";
 import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
-import worker, { type V3Env } from "../src/v3/worker.ts";
+import { routeKernel } from "../src/v3/kernel/router.ts";
+import worker, { type V3Env, v3Verifier } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 /** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */
@@ -17,8 +18,8 @@ const MACHINE_CLIENT_ID = "vps-1.access";
 
 type Who = "dev" | "owner" | "partner" | "machine";
 
-/** `dev` is the localhost dev identity (owner@example.com), which also seeds the demo map. */
-async function send(who: Who, path: string, init: RequestInit = {}) {
+/** A request of `who`. `dev` is the localhost dev identity (owner@example.com), which also seeds the demo map. */
+async function request(who: Who, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   if (who === "owner" || who === "partner")
     headers.set("cf-access-jwt-assertion", await accessToken("admin-aud", { email: `${who}@example.com` }));
@@ -28,8 +29,11 @@ async function send(who: Who, path: string, init: RequestInit = {}) {
       await accessToken("connect-aud", { common_name: MACHINE_CLIENT_ID }),
     );
   const origin = who === "dev" ? "http://localhost" : `https://${HOST}`;
-  return worker.fetch(new Request(`${origin}${path}`, { ...init, headers }), v3Env);
+  return new Request(`${origin}${path}`, { ...init, headers });
 }
+
+const send = async (who: Who, path: string, init: RequestInit = {}) =>
+  worker.fetch(await request(who, path, init), v3Env);
 
 const op = async (who: Who, name: string, input: unknown) => {
   const response = await send(who, `/op/${name}`, {
@@ -275,5 +279,45 @@ describe("/connect", () => {
     // A card that no connected machine runs reads as an unknown op.
     expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);
     daemon.socket.close();
+  });
+});
+describe("first-owner bootstrap", () => {
+  it("seeds OWNER_EMAILS as the owners of admin into an empty store, once", async () => {
+    // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.
+    const object = v3Env.KITSHN_V3.getByName(crypto.randomUUID());
+    const verify = v3Verifier(v3Env);
+    const call = async (who: Who, path: string, init: RequestInit = {}) => {
+      const routed = await routeKernel(await request(who, path, init), object, verify);
+      if (routed === null) throw new Error(`no kernel route for ${path}`);
+      return routed;
+    };
+    const stateOf = async (who: Who) => (await (await call(who, "/api/state")).json()) as V3State;
+
+    const owner = await stateOf("owner");
+    expect(owner.rooms.map((room) => room.id)).toEqual([PRIVATE_ROOM_ID]);
+    expect(owner.cards).toMatchObject([{ id: "admin", kind: "admin", roomId: PRIVATE_ROOM_ID }]);
+    const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
+    expect(emails.sort()).toEqual(["owner@example.com", "second@example.com"]);
+    expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
+    expect(owner.wires).toMatchObject([
+      {
+        targetKind: "card",
+        targetId: "admin",
+        who: "owners",
+        level: "control",
+        ops: null,
+        asks: null,
+        endsAt: null,
+      },
+    ]);
+    // The owner acts at once, and nobody else gets in.
+    const created = await call("owner", "/op/room.create", {
+      method: "POST",
+      body: JSON.stringify({ name: "Home", parentRoomId: null, public: false }),
+    });
+    expect(created.status).toBe(200);
+    expect((await call("partner", "/api/state")).status).toBe(403);
+    // A seeded store seeds nothing more, not even the localhost demo.
+    expect((await stateOf("dev")).cards.map((card) => card.id)).toEqual(["admin"]);
   });
 });

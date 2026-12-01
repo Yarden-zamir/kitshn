@@ -1,6 +1,6 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import type { CardId, Graph } from "@kitshn/core";
-import type * as store from "../db/store.ts";
+import * as store from "../db/store.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
 import {
@@ -10,6 +10,8 @@ import {
   type ReconcileResult,
 } from "../reconcile/engine.ts";
 import { planDesired, type Exposure } from "../reconcile/plan.ts";
+import { placeMachines } from "./connect.ts";
+import { serviceTokenIdOf } from "./graph.ts";
 
 export interface CloudflareConfig {
   readonly client: CfApiClient;
@@ -17,7 +19,6 @@ export interface CloudflareConfig {
   readonly zoneId: string;
   /** The script of the kitshn Worker, which serves R2 files and the offline page. */
   readonly edgeScript: string;
-  readonly serviceTokenId: (clientId: string) => string | null;
   /** The tunnel of a place card. null keeps the tunnel exposures of that place out of Cloudflare (fails closed). */
   readonly tunnelOf: (placeId: CardId) => string | null;
 }
@@ -58,6 +59,32 @@ export function exposuresOf(graph: Graph, registry: Registry, config: Cloudflare
   });
 }
 
+/**
+ * The Access service token id of each client id (K-402): a `token` leaf keeps it in its member body, a machine in its
+ * place card. A client id that both name with different ids resolves to null, so Access leaves it out (fails closed).
+ */
+export function serviceTokenIds(sql: SqlStorage, graph: Graph): (clientId: string) => string | null {
+  const ids = new Map<string, string | null>();
+  const add = (clientId: string, tokenId: string) => {
+    const seen = ids.get(clientId);
+    if (seen === undefined) ids.set(clientId, tokenId);
+    else if (seen !== tokenId) {
+      console.error(`v3 client id ${clientId} names two Access service tokens; Access leaves it out`);
+      ids.set(clientId, null);
+    }
+  };
+  for (const member of graph.members.values()) {
+    if (member.kind !== "leaf" || member.verifier !== "token") continue;
+    const row = store.getMember(sql, member.id);
+    if (row === null) throw new Error(`member ${member.id} went away while the plan ran`);
+    const tokenId = serviceTokenIdOf(row.body);
+    if (tokenId !== null) add(member.externalId, tokenId);
+  }
+  for (const machine of placeMachines(graph).values())
+    if (machine.serviceTokenId !== undefined) add(machine.clientId, machine.serviceTokenId);
+  return (clientId) => ids.get(clientId) ?? null;
+}
+
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
   readonly sql: SqlStorage;
@@ -73,7 +100,7 @@ export async function reconcileCloudflare(input: {
     exposures: exposuresOf(graph, registry, config),
     now,
     edgeScript: config.edgeScript,
-    serviceTokenId: config.serviceTokenId,
+    serviceTokenId: serviceTokenIds(sql, graph),
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 tokens with no Access service token: ${plan.missingTokens.join(", ")}`);

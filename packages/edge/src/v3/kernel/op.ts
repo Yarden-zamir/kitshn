@@ -5,6 +5,10 @@
 import {
   GraphError,
   MissingError,
+  PRIVATE_ROOM_ID,
+  ADMIN_KIND,
+  CARD_BODY_MAX_CHARS,
+  PLACE_KIND,
   asTarget,
   cardTarget,
   checkK105,
@@ -43,7 +47,6 @@ import {
   type WireId,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { PRIVATE_ROOM_ID } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { PluginError, type OpContext } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
@@ -60,7 +63,7 @@ import {
 } from "./asks.ts";
 import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, serviceTokenIdOf } from "./graph.ts";
 
 export const PAUSE_KEY = "v3_paused";
 
@@ -673,6 +676,49 @@ function execute(
       });
       return { changeId: done(`card.set_public ${cardId} ${call.input.public}`) };
     }
+    case "card.create": {
+      const { kind, roomId, placeId, body } = call.input;
+      // The admin card is unique and a place card names the service token that `/connect` trusts: both come from
+      // the kernel, never from an op.
+      if (kind === ADMIN_KIND || kind === PLACE_KIND) throw invalid(`An op cannot create a ${kind} card.`);
+      getRoom(graph, roomId);
+      if (placeId !== null && getCard(graph, placeId).kind !== PLACE_KIND)
+        throw invalid(`Card ${placeId} is not a place.`);
+      const cardId = crypto.randomUUID() as CardId;
+      writer.card(cardId, { id: cardId, kind, placeId, roomId, public: false, body });
+      return { cardId, changeId: done(`card.create ${kind} ${cardId} in ${roomId}`) };
+    }
+    case "card.set_data": {
+      const { cardId, data } = call.input;
+      const card = found(store.getCard(sql, cardId), "card", cardId);
+      if (card.kind === PLACE_KIND && Object.hasOwn(data, "machine"))
+        throw invalid("The machine of a place card comes from its join, not from an op.");
+      // Known limit: the kernel has no body schema per card kind, so a plugin checks the data when it reads it.
+      // Revisit when the plugin contract declares card body schemas.
+      const before = card.body;
+      if (typeof before !== "object" || before === null || Array.isArray(before))
+        throw invalid(`Card ${cardId} has a body that is not an object, so it has no keys to set.`);
+      const next = { ...before, ...data };
+      if (JSON.stringify(next).length > CARD_BODY_MAX_CHARS)
+        throw invalid(`A card body holds at most ${CARD_BODY_MAX_CHARS} characters of JSON.`);
+      writer.card(cardId, { ...card, body: next });
+      return { changeId: done(`card.set_data ${cardId} ${Object.keys(data).sort().join(",")}`) };
+    }
+    case "room.rename": {
+      const { roomId, name } = call.input;
+      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room keeps its name.");
+      writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), name });
+      return { changeId: done(`room.rename ${roomId}`) };
+    }
+    case "room.set_public": {
+      const { roomId } = call.input;
+      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays private.");
+      writer.room(roomId, {
+        ...found(store.getRoom(sql, roomId), "room", roomId),
+        public: call.input.public,
+      });
+      return { changeId: done(`room.set_public ${roomId} ${call.input.public}`) };
+    }
     case "room.create": {
       const { name, parentRoomId } = call.input;
       if (parentRoomId !== null) topLevelRoom(graph, parentRoomId);
@@ -726,7 +772,7 @@ function execute(
       return { changeId: done(`wire.delete ${wireId}`) };
     }
     case "member.set":
-      return memberSet(writer, graph, call.input, done);
+      return memberSet(sql, writer, graph, call.input, done);
     case "pause.set":
       store.putMeta(sql, PAUSE_KEY, call.input.paused ? "1" : "0");
       return { paused: call.input.paused };
@@ -739,6 +785,7 @@ function execute(
 }
 
 function memberSet(
+  sql: SqlStorage,
   writer: Writer,
   graph: Graph,
   input: OpInput<"member.set">,
@@ -778,7 +825,7 @@ function memberSet(
     members: [...[...graph.members.values()].filter((member) => member.id !== memberId), next],
   });
   if (issues.length > 0) throw invalid(`Invalid member: ${issues.map((issue) => issue.issue).join(", ")}.`);
-  const body = { name: input.name };
+  const body = { name: input.name, ...tokenBody(sql, existing, input) };
   writer.member(memberId, {
     member:
       input.kind === "leaf"
@@ -787,4 +834,27 @@ function memberSet(
     memberIds: input.kind === "set" ? input.memberIds : [],
   });
   return { memberId, changeId: done(`member.set ${memberId}`) };
+}
+
+/**
+ * The service token id of a `token` leaf (K-402). An edit that keeps the client id and omits it keeps the stored one,
+ * so a rename never drops the token from Access policies.
+ */
+function tokenBody(
+  sql: SqlStorage,
+  existing: Member | undefined,
+  input: OpInput<"member.set">,
+): { serviceTokenId?: string } {
+  if (input.kind !== "leaf") return {};
+  if (input.verifier !== "token") {
+    if (input.serviceTokenId !== undefined) throw invalid("Only a token member has a service token id.");
+    return {};
+  }
+  if (input.serviceTokenId !== undefined) return { serviceTokenId: input.serviceTokenId };
+  const same =
+    existing?.kind === "leaf" && existing.verifier === "token" && existing.externalId === input.externalId;
+  const kept = same
+    ? serviceTokenIdOf(found(store.getMember(sql, existing.id), "member", existing.id).body)
+    : null;
+  return kept === null ? {} : { serviceTokenId: kept };
 }
