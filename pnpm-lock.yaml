@@ -222,6 +222,9 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@kitshn/core':
+        specifier: workspace:*
+        version: link:../core
       '@kitshn/edge':
         specifier: workspace:*
         version: link:../edge

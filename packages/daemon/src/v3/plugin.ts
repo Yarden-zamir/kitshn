@@ -1,0 +1,180 @@
+// The machine side of the plugin contract (docs/v3/architecture.md section 1.2). Built-in plugins are objects in this
+// process; external plugins speak the same contract over the local socket (socket.ts). The host routes each op by the
+// plugin part of its name.
+import type { CardId, Level } from "@kitshn/core/client";
+import type { BackupHook } from "./backup.ts";
+import { type Caller, type Exposure, type OpSpec, type PluginReport, pluginOf } from "./protocol.ts";
+
+export interface OpContext {
+  /** The target card of the op; null for an op on the machine itself. */
+  readonly cardId: CardId | null;
+  readonly caller: Caller;
+  /** Undecoded: each handler decodes its own input. */
+  readonly input: unknown;
+}
+
+/** Where a stream op writes its bytes. The bytes go out live and are never stored. */
+export interface StreamSink {
+  write(bytes: Uint8Array): void;
+  /** Aborts when the viewer leaves. */
+  readonly signal: AbortSignal;
+}
+
+export type OpHandler =
+  | { readonly mode: "call"; readonly level: Level; run(context: OpContext): Promise<unknown> }
+  | {
+      readonly mode: "stream";
+      readonly level: Level;
+      run(context: OpContext, sink: StreamSink): Promise<void>;
+    };
+
+export interface MachinePlugin {
+  readonly name: string;
+  readonly version: string;
+  /** Keyed by the full op name, `<plugin>.<op>`. */
+  readonly ops: Readonly<Record<string, OpHandler>>;
+  /** Capability 3: the current exposures. The host reads them again after each op of the plugin. */
+  exposures?(): readonly Exposure[];
+  /** Capability 7: the backup hook of a card of this plugin, or null when the card is not one of its own. */
+  backup?(cardId: CardId): Promise<BackupHook | null>;
+}
+
+/** An external plugin process, as the socket server presents it to the host. */
+export interface ExternalPlugin {
+  readonly name: string;
+  readonly version: string;
+  readonly ops: readonly OpSpec[];
+  call(op: string, context: OpContext): Promise<unknown>;
+  stream(op: string, context: OpContext, sink: StreamSink): Promise<void>;
+}
+
+export type HostChange = "plugins" | "exposures";
+
+export class PluginHost {
+  readonly #builtIns: ReadonlyMap<string, MachinePlugin>;
+  readonly #externals = new Map<string, { plugin: ExternalPlugin; exposures: readonly Exposure[] }>();
+  readonly #listeners = new Set<(change: HostChange) => void>();
+  #lastExposures = "[]";
+
+  constructor(builtIns: readonly MachinePlugin[]) {
+    for (const plugin of builtIns)
+      for (const op of Object.keys(plugin.ops))
+        if (pluginOf(op) !== plugin.name) throw new Error(`${plugin.name} declares ${op} of another plugin`);
+    this.#builtIns = new Map(builtIns.map((plugin) => [plugin.name, plugin]));
+    if (this.#builtIns.size !== builtIns.length) throw new Error("two built-in plugins share a name");
+    this.#lastExposures = JSON.stringify(this.exposures());
+  }
+
+  onChange(listener: (change: HostChange) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #emit(change: HostChange) {
+    for (const listener of this.#listeners) listener(change);
+  }
+
+  /** Tells the listeners when the exposures differ from the last ones they heard. */
+  #exposuresMaybeChanged() {
+    const now = JSON.stringify(this.exposures());
+    if (now === this.#lastExposures) return;
+    this.#lastExposures = now;
+    this.#emit("exposures");
+  }
+
+  registerExternal(plugin: ExternalPlugin) {
+    if (this.#builtIns.has(plugin.name) || this.#externals.has(plugin.name))
+      throw new Error(`a plugin named ${plugin.name} is already registered`);
+    for (const op of plugin.ops)
+      if (pluginOf(op.name) !== plugin.name) throw new Error(`${plugin.name} cannot register ${op.name}`);
+    this.#externals.set(plugin.name, { plugin, exposures: [] });
+    this.#emit("plugins");
+  }
+
+  unregisterExternal(name: string) {
+    if (!this.#externals.delete(name)) return;
+    this.#emit("plugins");
+    this.#exposuresMaybeChanged();
+  }
+
+  setExternalExposures(name: string, exposures: readonly Exposure[]) {
+    const entry = this.#externals.get(name);
+    if (entry === undefined) throw new Error(`${name} is not registered`);
+    entry.exposures = exposures;
+    this.#exposuresMaybeChanged();
+  }
+
+  report(): PluginReport[] {
+    const builtIns = [...this.#builtIns.values()].map((plugin) => ({
+      plugin: plugin.name,
+      version: plugin.version,
+      external: false,
+      ops: Object.entries(plugin.ops).map(([name, handler]) => ({
+        name,
+        mode: handler.mode,
+        level: handler.level,
+      })),
+    }));
+    const externals = [...this.#externals.values()].map(({ plugin }) => ({
+      plugin: plugin.name,
+      version: plugin.version,
+      external: true,
+      ops: [...plugin.ops],
+    }));
+    return [...builtIns, ...externals];
+  }
+
+  exposures(): Exposure[] {
+    return [
+      ...[...this.#builtIns.values()].flatMap((plugin) => plugin.exposures?.() ?? []),
+      ...[...this.#externals.values()].flatMap((entry) => entry.exposures),
+    ];
+  }
+
+  #route(
+    op: string,
+    mode: OpHandler["mode"],
+  ): { kind: "builtIn"; handler: OpHandler } | { kind: "external"; plugin: ExternalPlugin } {
+    const name = pluginOf(op);
+    const builtIn = this.#builtIns.get(name);
+    if (builtIn !== undefined) {
+      const handler = builtIn.ops[op];
+      if (handler === undefined) throw new Error(`${name} has no op ${op}`);
+      if (handler.mode !== mode) throw new Error(`${op} is a ${handler.mode} op, not a ${mode} op`);
+      return { kind: "builtIn", handler };
+    }
+    const external = this.#externals.get(name)?.plugin;
+    if (external === undefined) throw new Error(`no plugin ${name} runs on this machine`);
+    const spec = external.ops.find((candidate) => candidate.name === op);
+    if (spec === undefined) throw new Error(`${name} has no op ${op}`);
+    if (spec.mode !== mode) throw new Error(`${op} is a ${spec.mode} op, not a ${mode} op`);
+    return { kind: "external", plugin: external };
+  }
+
+  async call(op: string, context: OpContext): Promise<unknown> {
+    const route = this.#route(op, "call");
+    try {
+      if (route.kind === "external") return await route.plugin.call(op, context);
+      if (route.handler.mode !== "call") throw new Error(`${op} is not a call op`);
+      return await route.handler.run(context);
+    } finally {
+      this.#exposuresMaybeChanged();
+    }
+  }
+
+  async stream(op: string, context: OpContext, sink: StreamSink): Promise<void> {
+    const route = this.#route(op, "stream");
+    if (route.kind === "external") return route.plugin.stream(op, context, sink);
+    if (route.handler.mode !== "stream") throw new Error(`${op} is not a stream op`);
+    return route.handler.run(context, sink);
+  }
+
+  /** The backup hook of a card, from the first built-in plugin that owns it. */
+  async backupHook(cardId: CardId): Promise<BackupHook> {
+    for (const plugin of this.#builtIns.values()) {
+      const hook = await plugin.backup?.(cardId);
+      if (hook) return hook;
+    }
+    throw new Error(`no plugin of this machine backs up the card ${cardId}`);
+  }
+}
