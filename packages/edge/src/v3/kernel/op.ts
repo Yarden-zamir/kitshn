@@ -72,12 +72,9 @@ export interface Caller {
   readonly preview: boolean;
 }
 
-/** The answer of any op: `OpResult` of a kernel op, or a plugin op output that the kernel has no type for. */
+/** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
-  | OpResult<OpName>
-  | { readonly ok: true; readonly data: unknown }
-  | { readonly ok: false; readonly askId: AskId }
-  | { readonly ok: false; readonly error: OpError };
+  Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
 
 export interface OpOutcome {
   readonly result: AnyOpResult;
