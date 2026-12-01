@@ -34,8 +34,11 @@ const compiler = {
   },
 };
 
-/** `pnpm --filter @kitshn/edge dev:v3`: the v3 Worker that serves the kernel routes in development. */
-const WORKER = "http://127.0.0.1:8787";
+/**
+ * `pnpm --filter @kitshn/edge dev:v3`: the v3 Worker that serves the kernel routes in development. Set
+ * `KITSHN_DEV_WORKER` when it runs on another port (`dev:v3 --port <n>`).
+ */
+const WORKER = process.env.KITSHN_DEV_WORKER ?? "http://127.0.0.1:8787";
 
 export default defineConfig({
   plugins: [react(), babel({ presets: [compiler] }), askRoute(), bundleGuard()],

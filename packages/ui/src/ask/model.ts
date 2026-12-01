@@ -24,7 +24,7 @@ export const DURATION_ORDER = Object.keys(DURATIONS) as Duration[];
 
 /**
  * The Wire of an approval. `none`: a `once` approval. `sending`: still inside the Undo window. `unknown`: answered
- * elsewhere, and the kernel Ask view does not say which window the approver chose.
+ * on another load of the page, and the kernel Ask view does not say which window the approver chose.
  */
 export type WireState =
   | { readonly kind: "none" }

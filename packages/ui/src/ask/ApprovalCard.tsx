@@ -46,7 +46,7 @@ function wireText(duration: Duration, wire: WireState, now: number): string {
     case "none":
       return duration === "once" ? "once" : "no Wire came back";
     case "unknown":
-      return "answered on another screen";
+      return "the chosen window is not shown here";
     case "sending":
       return "the Wire starts after Undo";
     case "revoked":
