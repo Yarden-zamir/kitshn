@@ -1,0 +1,516 @@
+// `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
+// 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
+// 2. A daemon of protocol 3 gets `accepted`, then `grants` on accept and after each graph change (K-706), and the
+//    machine plugin ops that passed the one rule. A daemon of another protocol gets the legacy subset only: `accepted`
+//    and one `update` job to the release of this Worker, so no machine is stranded at the cutover (K-627, K-724).
+// The schemas are the daemon's own, so both sides of the wire decode the same shapes.
+import {
+  PLACE_KIND,
+  cardTarget,
+  getLeaf,
+  isOpName,
+  placeGrantTable,
+  type CardId,
+  type Graph,
+  type MemberId,
+} from "@kitshn/core";
+import { Option, Schema } from "effect";
+import {
+  V3_PROTOCOL,
+  decodeDaemonMessage,
+  decodeFrame,
+  type DaemonV3Message,
+  type LegacyWorkerMessage,
+  type OpSpec,
+  type PluginReport,
+  type WorkerMessage,
+} from "../../../../daemon/src/v3/protocol.ts";
+import { connectText, newChallenge, verifyForHosts } from "../../core/machine.ts";
+import { JOB_KINDS } from "../db/schema.ts";
+import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
+import { argsHash } from "./asks.ts";
+
+/** Every daemon socket has this tag. A colon cannot be part of a Member id, so no tab tag equals it. */
+export const DAEMON_TAG = "kitshn:connect";
+export const placeTag = (placeId: string) => `kitshn:place:${placeId}`;
+
+/** Closed by the Worker: the daemon sent what the protocol does not allow. The daemon uses the same code. */
+export const PROTOCOL_ERROR = 4400;
+/** A newer connection of the same machine replaced this one. */
+export const REPLACED = 4001;
+
+/**
+ * A machine op that gets no `result` in this time fails. Known limit: one fixed bound for every op; a long
+ * `compose.deploy` that pulls big images can need more. Revisit when the daemon reports progress for an op.
+ */
+export const MACHINE_CALL_TIMEOUT_MS = 10 * 60 * 1000;
+
+export interface ConnectConfig {
+  /** K-1209: the hosts that a daemon may sign: the admin host, then the old one during a host move. */
+  readonly hosts: readonly string[];
+  /** K-627: the release that a daemon of another protocol updates to. */
+  readonly release: string;
+}
+
+/**
+ * The machine of a place card, as the in-place importer writes it (`body.machine`, the v2 `Machine`). A place card
+ * without it cannot connect. Known limit: no v3 op writes a machine key yet; revisit with the v3 join flow.
+ */
+const PlaceMachine = Schema.Struct({
+  machine: Schema.Struct({
+    clientId: Schema.String,
+    /** K-107: the Access service token of the machine, which Access policies name. */
+    serviceTokenId: Schema.optionalKey(Schema.String),
+    /** K-603: the remotely managed tunnel of the machine. */
+    tunnelId: Schema.optionalKey(Schema.String),
+    key: Schema.optionalKey(
+      Schema.Union([
+        Schema.Struct({
+          kind: Schema.Literal("public"),
+          publicKey: Schema.String,
+          fingerprint: Schema.String,
+        }),
+        Schema.Struct({ kind: Schema.Literal("waiting") }),
+      ]),
+    ),
+  }),
+});
+const decodePlaceMachine = Schema.decodeUnknownOption(PlaceMachine);
+
+/** The machine of every place card that has one. */
+export function placeMachines(graph: Graph): ReadonlyMap<CardId, (typeof PlaceMachine.Type)["machine"]> {
+  const machines = new Map<CardId, (typeof PlaceMachine.Type)["machine"]>();
+  for (const card of graph.cards.values()) {
+    if (card.kind !== PLACE_KIND) continue;
+    const place = decodePlaceMachine(card.body);
+    if (Option.isSome(place)) machines.set(card.id, place.value.machine);
+  }
+  return machines;
+}
+
+interface MachineKey {
+  readonly publicKey: string;
+  readonly fingerprint: string;
+}
+
+/** The place card whose machine holds this Access service token, and its key (null: it has none yet, K-1708). */
+export function placeOfClient(
+  graph: Graph,
+  clientId: string,
+): { readonly placeId: CardId; readonly key: MachineKey | null } | null {
+  for (const [placeId, machine] of placeMachines(graph))
+    if (machine.clientId === clientId)
+      return { placeId, key: machine.key?.kind === "public" ? machine.key : null };
+  return null;
+}
+
+/** What a daemon socket keeps across hibernation. */
+interface Attachment {
+  readonly placeId: CardId;
+  readonly challenge: string;
+  /**
+   * `keyless`: the machine has no key, so the socket reports status only (K-1708). `v3` and `legacy`: the answer
+   * passed, and its protocol chose the path.
+   */
+  readonly phase: "challenged" | "keyless" | "v3" | "legacy";
+  readonly version: string | null;
+  readonly plugins: readonly PluginReport[];
+  readonly grantsHash: string | null;
+  readonly updateSent: boolean;
+}
+
+const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as Attachment | null;
+
+const AnswerMessage = Schema.Struct({
+  type: Schema.Literal("answer"),
+  signature: Schema.String,
+  /** A daemon before K-724 names no protocol; it reads as protocol 2. */
+  protocol: Schema.optionalKey(Schema.String),
+});
+/** The only legacy messages that the Worker reads (K-724): the version in `status`, and the `jobResult` of the update. */
+const LegacyMessage = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("status"), status: Schema.Struct({ version: Schema.String }) }),
+  Schema.Struct({
+    type: Schema.Literal("jobResult"),
+    id: Schema.Number,
+    result: Schema.Struct({ ok: Schema.Boolean, output: Schema.String }),
+  }),
+]);
+const decodeAnswer = Schema.decodeUnknownOption(AnswerMessage);
+const decodeLegacy = Schema.decodeUnknownOption(LegacyMessage);
+
+const majorOf = (protocol: string) => protocol.split(".")[0];
+const V3_MAJOR = majorOf(V3_PROTOCOL);
+
+const parse = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =>
+  socket.send(JSON.stringify(message));
+
+/** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
+const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
+const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
+
+/**
+ * The job kind of a machine op. The daemon reports no job kind, so the rule is the name: an op named like a job kind
+ * (`exec.run`), or whose short name is one (`compose.deploy` → `deploy`). Known limit: `<plugin>.remove` records no
+ * `teardown` job; revisit when `OpSpec` names its job kind.
+ */
+const jobOf = (name: string, short: string) =>
+  JOB_KINDS.find((kind) => kind === name) ?? JOB_KINDS.find((kind) => kind === short);
+
+interface PendingCall {
+  readonly placeId: CardId;
+  readonly resolve: (data: unknown) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * The daemon sockets of one Durable Object. Socket state lives in attachments, so it survives hibernation. Waiting
+ * calls and open streams live in memory: a request that waits on them keeps the object awake.
+ */
+export class ConnectBridge {
+  private readonly calls = new Map<string, PendingCall>();
+  private readonly streams = new Map<
+    number,
+    { placeId: CardId; controller: ReadableStreamDefaultController<Uint8Array> }
+  >();
+  private nextStream = 1;
+
+  constructor(
+    private readonly ctx: DurableObjectState,
+    private readonly config: ConnectConfig,
+  ) {}
+
+  /** Upgrades a daemon request. `clientId` is the Access service token that the Worker verified. */
+  open(request: Request, graph: Graph, clientId: string): Response {
+    if (request.headers.get("upgrade") !== "websocket")
+      return Response.json(
+        { ok: false, error: { code: "invalid", message: "Expected a WebSocket." } },
+        { status: 426 },
+      );
+    const place = placeOfClient(graph, clientId);
+    if (place === null)
+      return Response.json(
+        { ok: false, error: { code: "refused", message: "This service token belongs to no place." } },
+        { status: 403 },
+      );
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, [DAEMON_TAG, placeTag(place.placeId)]);
+    const challenge = newChallenge();
+    const attachment: Attachment = {
+      placeId: place.placeId,
+      challenge,
+      phase: place.key === null ? "keyless" : "challenged",
+      version: null,
+      plugins: [],
+      grantsHash: null,
+      updateSent: false,
+    };
+    server.serializeAttachment(attachment);
+    send(server, { type: "challenge", challenge, fingerprint: place.key?.fingerprint ?? null });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Handles one message of a daemon socket. Never throws: a message that breaks the protocol closes the socket. */
+  async message(socket: WebSocket, data: string | ArrayBuffer, graph: () => Graph): Promise<void> {
+    const attachment = attachmentOf(socket);
+    if (attachment === null) return;
+    if (typeof data !== "string") {
+      if (attachment.phase !== "v3") return refuse(socket, "A binary frame came before a v3 accept.");
+      return this.frame(socket, new Uint8Array(data));
+    }
+    const json = parse(data);
+    switch (attachment.phase) {
+      case "challenged": {
+        const answer = decodeAnswer(json);
+        // K-1704: until the check passes, kitshn reads nothing else from the socket.
+        if (Option.isNone(answer)) return refuse(socket, "The daemon sent a message before its answer.");
+        return this.answer(socket, attachment, answer.value, graph);
+      }
+      case "keyless":
+      case "legacy":
+        return this.legacy(socket, attachment, json);
+      case "v3": {
+        let message: DaemonV3Message;
+        try {
+          message = decodeDaemonMessage(json);
+        } catch (error) {
+          return refuse(socket, `A message that protocol ${V3_PROTOCOL} cannot read: ${String(error)}`);
+        }
+        return this.v3(socket, attachment, message);
+      }
+    }
+  }
+
+  private async answer(
+    socket: WebSocket,
+    attachment: Attachment,
+    answer: typeof AnswerMessage.Type,
+    graph: () => Graph,
+  ): Promise<void> {
+    const before = placeKey(graph(), attachment.placeId);
+    if (before === null) return refuse(socket, "The machine of this place has no key.");
+    const valid = await verifyForHosts(
+      before.publicKey,
+      this.config.hosts,
+      (host) => connectText(host, attachment.placeId, attachment.challenge),
+      answer.signature,
+    );
+    // The socket can close, and the key can change, during the check.
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const now = placeKey(graph(), attachment.placeId);
+    if (now === null || now.publicKey !== before.publicKey)
+      return refuse(socket, "The key of this machine changed during the check.");
+    if (!valid) return refuse(socket, `The answer does not carry a signature of ${before.fingerprint}.`);
+    for (const old of this.ctx.getWebSockets(placeTag(attachment.placeId)))
+      if (old !== socket) old.close(REPLACED, "A newer connection of this machine replaced it.");
+    const protocol = answer.protocol ?? "2.0.0";
+    const accepted: Attachment = { ...attachment, phase: majorOf(protocol) === V3_MAJOR ? "v3" : "legacy" };
+    socket.serializeAttachment(accepted);
+    send(socket, { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL });
+    if (accepted.phase === "v3") await this.pushGrantsTo(socket, graph(), Date.now());
+  }
+
+  /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
+  private legacy(socket: WebSocket, attachment: Attachment, json: unknown) {
+    const message = decodeLegacy(json);
+    if (Option.isNone(message)) return;
+    if (message.value.type === "jobResult") {
+      const { ok, output } = message.value.result;
+      console.log(
+        `v3 legacy update of ${attachment.placeId}: ${ok ? "ok" : "failed"} ${output.slice(0, 200)}`,
+      );
+      return;
+    }
+    const version = message.value.status.version;
+    // K-1708: a machine with no key reports status only and gets no job.
+    const update = attachment.phase === "legacy" && !attachment.updateSent && version !== this.config.release;
+    socket.serializeAttachment({ ...attachment, version, updateSent: attachment.updateSent || update });
+    if (update)
+      send(socket, {
+        type: "job",
+        id: Date.now(),
+        command: { kind: "update", version: this.config.release },
+      });
+  }
+
+  private v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message) {
+    switch (message.type) {
+      case "answer":
+        return refuse(socket, "A second answer.");
+      case "status":
+        socket.serializeAttachment({ ...attachment, version: message.version, plugins: message.plugins });
+        return;
+      case "result": {
+        const pending = this.calls.get(message.id);
+        if (pending === undefined || pending.placeId !== attachment.placeId) return;
+        this.calls.delete(message.id);
+        clearTimeout(pending.timer);
+        if (message.ok) pending.resolve(message.data);
+        else pending.reject(new PluginError("internal", `${attachment.placeId}: ${message.error}`));
+        return;
+      }
+      case "stream-end": {
+        const stream = this.streams.get(message.stream);
+        if (stream === undefined || stream.placeId !== attachment.placeId) return;
+        this.streams.delete(message.stream);
+        if (message.error === null) stream.controller.close();
+        else stream.controller.error(new Error(`${attachment.placeId}: ${message.error}`));
+        return;
+      }
+      case "state-set":
+        // Known limit: capability 5 has no Worker store yet. Revisit when a machine plugin needs its state blob.
+        send(socket, {
+          type: "request-answer",
+          requestId: message.requestId,
+          error: "kitshn v3 does not store plugin state yet.",
+        });
+        return;
+      case "exposures":
+      case "jobResult":
+      case "card-status":
+      case "link-audit":
+        // Known limit: the reconciler reads exposures from card bodies, and machine state has no table yet (K-1108).
+        // Revisit with WP3 machine state.
+        return;
+    }
+  }
+
+  private frame(socket: WebSocket, frame: Uint8Array) {
+    const attachment = attachmentOf(socket);
+    let decoded;
+    try {
+      decoded = decodeFrame(frame);
+    } catch (error) {
+      return refuse(socket, String(error));
+    }
+    const stream = this.streams.get(decoded.stream);
+    // A frame of a stream that the viewer closed meanwhile goes nowhere.
+    if (stream === undefined || stream.placeId !== attachment?.placeId) return;
+    stream.controller.enqueue(decoded.bytes.slice());
+  }
+
+  /** The socket closed: every call and stream of its place fails. */
+  closed(socket: WebSocket) {
+    const attachment = attachmentOf(socket);
+    if (attachment === null) return;
+    // A replaced socket closes after its successor opened; only the last socket of a place ends its work.
+    const others = this.ctx
+      .getWebSockets(placeTag(attachment.placeId))
+      .filter((other) => other !== socket && other.readyState === WebSocket.OPEN);
+    if (others.length > 0) return;
+    const gone = new Error(`The machine ${attachment.placeId} disconnected.`);
+    for (const [id, pending] of this.calls)
+      if (pending.placeId === attachment.placeId) {
+        this.calls.delete(id);
+        clearTimeout(pending.timer);
+        pending.reject(new PluginError("internal", gone.message));
+      }
+    for (const [id, stream] of this.streams)
+      if (stream.placeId === attachment.placeId) {
+        this.streams.delete(id);
+        stream.controller.error(gone);
+      }
+  }
+
+  /** K-706: pushes the grant table of each v3 daemon whose table changed. */
+  async pushGrants(graph: Graph, now: number): Promise<void> {
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) await this.pushGrantsTo(socket, graph, now);
+  }
+
+  private async pushGrantsTo(socket: WebSocket, graph: Graph, now: number) {
+    const attachment = attachmentOf(socket);
+    if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
+    // A place card that went away leaves an empty table, so the daemon closes every card of it.
+    const tables = graph.cards.has(attachment.placeId)
+      ? [...placeGrantTable(graph, attachment.placeId, now).values()]
+      : [];
+    const hash = await argsHash(JSON.stringify(tables));
+    // Read again after the await: another push may have sent this table meanwhile.
+    const current = attachmentOf(socket);
+    if (current === null || current.grantsHash === hash || socket.readyState !== WebSocket.OPEN) return;
+    socket.serializeAttachment({ ...current, grantsHash: hash });
+    send(socket, { type: "grants", tables, hash });
+  }
+
+  /** The accepted v3 socket of a place, or null when its machine is offline. */
+  private socketOf(placeId: CardId): { socket: WebSocket; attachment: Attachment } | null {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const attachment = attachmentOf(socket);
+      if (attachment?.phase === "v3" && socket.readyState === WebSocket.OPEN) return { socket, attachment };
+    }
+    return null;
+  }
+
+  /**
+   * The machine op `name` as a one-op plugin, for the registry of one call, or null when no connected machine of the
+   * target card reports it. The registry decodes the target and the one rule checks the level that the daemon
+   * declared, before `run` sends the op. The same null for a missing card and an offline machine, so a refusal cannot
+   * tell whether a card exists.
+   */
+  machinePlugin(graph: Graph, name: string, rawInput: unknown): Plugin | null {
+    if (isOpName(name)) return null;
+    const dot = name.indexOf(".");
+    const kind = name.slice(0, dot);
+    const short = name.slice(dot + 1);
+    const target = decodeTarget(rawInput);
+    if (dot < 1 || Option.isNone(target)) return null;
+    const card = graph.cards.get(target.value.cardId);
+    if (card === undefined) return null;
+    // `exec.run` targets the place card itself; every other machine op targets a card that runs on a place.
+    const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
+    if (placeId === null) return null;
+    const connected = this.socketOf(placeId);
+    const spec = connected?.attachment.plugins
+      .flatMap((plugin) => plugin.ops)
+      .find((op: OpSpec) => op.name === name);
+    if (spec === undefined) return null;
+    const cardId = card.id;
+    const message = (memberId: MemberId) => {
+      const leaf = getLeaf(graph, memberId);
+      return {
+        op: name,
+        cardId,
+        caller: { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId },
+        // The daemon decodes its own input, so it gets every field that the caller sent.
+        input: rawInput,
+      };
+    };
+    const job = jobOf(name, short);
+    const base = {
+      input: MachineTarget,
+      requires: () => [{ ...cardTarget(cardId), level: spec.level }],
+      ...(job === undefined ? {} : { job }),
+    };
+    const op =
+      spec.mode === "call"
+        ? callOp({
+            ...base,
+            output: Schema.Unknown,
+            run: (context) => this.call(placeId, message(context.caller.memberId)),
+          })
+        : streamOp({
+            ...base,
+            run: async (context) => this.stream(placeId, message(context.caller.memberId)),
+          });
+    return { kind, ops: { [short]: op } };
+  }
+
+  private call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
+    const connected = this.socketOf(placeId);
+    if (connected === null) throw new PluginError("not-found", `The machine ${placeId} is not connected.`);
+    const id = crypto.randomUUID();
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.calls.delete(id);
+        reject(new PluginError("internal", `${placeId} did not answer ${message.op} in time.`));
+      }, MACHINE_CALL_TIMEOUT_MS);
+      this.calls.set(id, { placeId, resolve, reject, timer });
+      send(connected.socket, { type: "op", id, ...message });
+    });
+  }
+
+  /**
+   * The bytes of a stream op. Known limit: frames queue without backpressure, as on the daemon side; revisit when a
+   * stream op carries bulk data.
+   */
+  private stream(
+    placeId: CardId,
+    message: Omit<Extract<WorkerMessage, { type: "stream-open" }>, "type" | "stream">,
+  ): ReadableStream<Uint8Array> {
+    const connected = this.socketOf(placeId);
+    if (connected === null) throw new PluginError("not-found", `The machine ${placeId} is not connected.`);
+    const stream = this.nextStream;
+    this.nextStream = stream >= 0xffff_ffff ? 1 : stream + 1;
+    return new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        this.streams.set(stream, { placeId, controller });
+        send(connected.socket, { type: "stream-open", stream, ...message });
+      },
+      cancel: () => {
+        // The viewer left: the daemon stops the stream and sends no `stream-end`.
+        if (!this.streams.delete(stream)) return;
+        if (connected.socket.readyState === WebSocket.OPEN)
+          send(connected.socket, { type: "stream-close", stream });
+      },
+    });
+  }
+}
+
+const placeKey = (graph: Graph, placeId: CardId): MachineKey | null => {
+  const key = placeMachines(graph).get(placeId)?.key;
+  return key?.kind === "public" ? key : null;
+};
+
+function refuse(socket: WebSocket, reason: string) {
+  console.warn(`v3 refused a daemon connection: ${reason}`);
+  socket.close(PROTOCOL_ERROR, reason.slice(0, 120));
+}

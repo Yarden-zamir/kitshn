@@ -1,0 +1,189 @@
+// The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
+// Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
+// identity and the demo map.
+import { adminHosts } from "../worker/env.ts";
+import { seedDemoV3 } from "./demo/seed.ts";
+import type { CloudflareConfig } from "./kernel/cloudflare.ts";
+import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
+import { KitshnV3 } from "./kernel/do.ts";
+import { loadGraph } from "./kernel/graph.ts";
+import { createV3Verifier, routeKernel, type Verify } from "./kernel/router.ts";
+import { cfAccessPlugin, type CfAccessConfig } from "./plugins/cf-access.ts";
+import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
+import type { Plugin } from "./plugins/contract.ts";
+import { filesPlugin, r2Bucket } from "./plugins/files.ts";
+import { githubAppClient, githubPlugin, type GithubVerifyConfig } from "./plugins/github.ts";
+import { sqlAllowedRuns, sqlCards, sqlValues } from "./plugins/sql.ts";
+import { storesPlugin } from "./plugins/stores.ts";
+import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
+
+export interface V3Env {
+  readonly KITSHN_V3: DurableObjectNamespace<ProductionKitshnV3>;
+  /** The built UI. Missing in local Worker development, where `@kitshn/ui` runs on its own dev server. */
+  readonly ASSETS?: Fetcher;
+  /** The admin host, for example `kitshn.example.com` (K-1208). */
+  readonly KITSHN_HOST: string;
+  /** K-1209: the old admin host, only during a host move. */
+  readonly KITSHN_OLD_HOST?: string;
+  readonly KITSHN_ZONE: string;
+  /** K-617: the release of this Worker. A daemon of another protocol updates to it (K-627). */
+  readonly KITSHN_VERSION: string;
+  readonly ACCESS_TEAM_DOMAIN: string;
+  readonly ACCESS_ADMIN_AUD: string;
+  /** K-604: the Access application of `/connect` (machine service tokens). */
+  readonly ACCESS_CONNECT_AUD: string;
+  readonly ACCESS_AGENT_AUD?: string;
+  readonly ACCESS_DEVICE_AUD?: string;
+  /** K-1723: the passkey Access application in front of `/op/passkey/*`. */
+  readonly ACCESS_PASSKEY_AUD?: string;
+  readonly CLOUDFLARE_ACCOUNT_ID: string;
+  readonly CLOUDFLARE_ZONE_ID: string;
+  readonly CLOUDFLARE_API_TOKEN?: string;
+  /** "1" turns on the Cloudflare reconciler. Off by default: see `createCloudflare`. */
+  readonly KITSHN_V3_RECONCILE?: string;
+  /** The master key of `secret-store` cards (at least 32 characters). Without it, the `stores` plugin is off. */
+  readonly KITSHN_STORES_KEY?: string;
+  readonly BUCKET?: R2Bucket;
+  readonly GITHUB_APP_ID?: string;
+  readonly GITHUB_APP_KEY?: string;
+  /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Empty: no repo signs in. */
+  readonly DEPLOY_OWNER_IDS?: string;
+  /** Local development only: the email to act as. Honoured only on localhost. */
+  readonly DEV_IDENTITY?: string;
+  /** Local development only: "1" seeds the demo map into an empty store. Honoured only on localhost. */
+  readonly DEV_DEMO?: string;
+}
+
+/** The script name that the bootstrap uploads (wrangler.v3.jsonc `name`); it serves R2 files and the offline page. */
+const EDGE_SCRIPT = "kitshn";
+
+const isLocalhost = (request: Request) => {
+  const { hostname } = new URL(request.url);
+  return hostname === "localhost" || hostname === "127.0.0.1";
+};
+
+/** The Access settings, or null while no team domain or admin AUD tag is set, as in local development. */
+function accessConfig(env: V3Env): CfAccessConfig | null {
+  if (env.ACCESS_TEAM_DOMAIN === "" || env.ACCESS_ADMIN_AUD === "") return null;
+  const audiences = [
+    env.ACCESS_ADMIN_AUD,
+    env.ACCESS_CONNECT_AUD,
+    env.ACCESS_AGENT_AUD,
+    env.ACCESS_DEVICE_AUD,
+  ];
+  return {
+    teamDomain: env.ACCESS_TEAM_DOMAIN,
+    audiences: audiences.filter((aud): aud is string => aud !== undefined && aud !== ""),
+    passkeyAudience: env.ACCESS_PASSKEY_AUD || null,
+  };
+}
+
+const ownerIds = (env: V3Env) =>
+  (env.DEPLOY_OWNER_IDS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
+
+function githubVerifyConfig(env: V3Env): GithubVerifyConfig | null {
+  const owners = ownerIds(env);
+  return owners.length === 0 ? null : { audience: `https://${env.KITSHN_HOST}`, ownerIds: owners };
+}
+
+/** The verifier chain, then the dev identity on localhost when no verifier proves the request. */
+export function v3Verifier(env: V3Env): Verify {
+  const access = accessConfig(env);
+  const chain = access === null ? null : createV3Verifier({ access, github: githubVerifyConfig(env) });
+  return async (request) => {
+    const identity = chain === null ? null : await chain(request);
+    if (identity !== null) return identity;
+    const email = env.DEV_IDENTITY?.trim().toLowerCase() ?? "";
+    if (email === "" || !isLocalhost(request)) return null;
+    // The dev identity counts as a passkey login, so `/op/passkey/*` works in local development.
+    return { verifier: "person", externalId: email, passkeyApp: true, preview: false };
+  };
+}
+
+export class ProductionKitshnV3 extends KitshnV3<V3Env> {
+  /** Each plugin whose bindings are set. A plugin without its secret stays off, so its ops are unknown (fail closed). */
+  protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
+    const { env } = this;
+    const cards = sqlCards(sql);
+    const plugins: Plugin[] = [];
+    const access = accessConfig(env);
+    if (access !== null) plugins.push(cfAccessPlugin(access));
+    const verify = githubVerifyConfig(env);
+    if (verify !== null && env.GITHUB_APP_ID && env.GITHUB_APP_KEY) {
+      const runs = sqlAllowedRuns(sql);
+      plugins.push(
+        githubPlugin({
+          verify: { ...verify, isAllowedRun: async (repo, runId) => runs.has(repo, runId) },
+          cards,
+          app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
+          runs,
+        }),
+      );
+    }
+    if (env.KITSHN_STORES_KEY)
+      plugins.push(storesPlugin({ masterKey: env.KITSHN_STORES_KEY, cards, rows: sqlValues(sql) }));
+    if (env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID)
+      plugins.push(
+        cfAppPlugin({
+          accountId: env.CLOUDFLARE_ACCOUNT_ID,
+          api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
+          cards,
+        }),
+      );
+    if (env.BUCKET) plugins.push(filesPlugin({ bucket: r2Bucket(env.BUCKET), cards }));
+    return plugins;
+  }
+
+  /**
+   * The reconciler runs only with `KITSHN_V3_RECONCILE=1`, an API token and a zone. Known limit: token leaves carry no
+   * Access service token id, so the plan leaves agent tokens out of every Access policy; only machine service tokens
+   * resolve, from their place cards. Revisit (and turn the flag on) when token leaves store their service token id.
+   */
+  protected override createCloudflare(): CloudflareConfig | null {
+    const { env } = this;
+    if (env.KITSHN_V3_RECONCILE !== "1" || !env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_ZONE_ID === "")
+      return null;
+    const machines = () => placeMachines(loadGraph(this.ctx.storage.sql));
+    return {
+      client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
+      zoneId: env.CLOUDFLARE_ZONE_ID,
+      edgeScript: EDGE_SCRIPT,
+      serviceTokenId: (clientId) =>
+        [...machines().values()].find((machine) => machine.clientId === clientId)?.serviceTokenId ?? null,
+      tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
+    };
+  }
+
+  protected override createConnect(): ConnectConfig {
+    return { hosts: adminHosts(this.env), release: this.env.KITSHN_VERSION };
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    // The seed runs before any other request reads the store, so two first requests cannot both seed.
+    if (this.env.DEV_DEMO === "1" && isLocalhost(request))
+      await this.ctx.blockConcurrencyWhile(() => this.seedDemoOnce());
+    return super.fetch(request);
+  }
+
+  private async seedDemoOnce(): Promise<void> {
+    const [member] = this.ctx.storage.sql.exec<{ id: string }>("SELECT id FROM members LIMIT 1").toArray();
+    if (member === undefined) await seedDemoV3(this.ctx.storage, Date.now());
+  }
+}
+
+/** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
+const verifiers = new WeakMap<V3Env, Verify>();
+
+export default {
+  async fetch(request: Request, env: V3Env): Promise<Response> {
+    let verify = verifiers.get(env);
+    if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
+    const stub = env.KITSHN_V3.getByName("kitshn");
+    const kernel = await routeKernel(request, stub, verify);
+    if (kernel !== null) return kernel;
+    return env.ASSETS?.fetch(request) ?? new Response("Not found", { status: 404 });
+  },
+} satisfies ExportedHandler<V3Env>;

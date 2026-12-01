@@ -1,13 +1,27 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
-import type { Card, Graph, Member, MemberId, Room, Wire } from "@kitshn/core";
+import {
+  adminCard,
+  cardTarget,
+  effectiveAudience,
+  leavesOf,
+  roomTarget,
+  targetKey,
+  type Card,
+  type Graph,
+  type Member,
+  type MemberId,
+  type Room,
+  type Target,
+  type Wire,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { PAUSE_KEY } from "./op.ts";
 
 /**
- * Everything the map draws. It never holds a store value: those stay in `values` and leave only through the
- * `stores` ops. Known limit: every person sees the whole graph. Revisit with a per-viewer filter before cutover.
+ * What the map draws for one viewer: the whole graph for an admin, else the part that the viewer reaches. It never
+ * holds a store value: those stay in `values` and leave only through the `stores` ops.
  */
 export interface V3State {
   readonly rooms: readonly Room[];
@@ -28,21 +42,97 @@ export const canReadState = (graph: Graph, memberId: MemberId) => {
   return member?.kind === "leaf" && member.verifier === "person";
 };
 
-export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
-  const members = [...graph.members.values()];
-  const uiLayout: Record<string, store.Json> = {};
-  for (const { scope } of sql.exec<{ scope: string }>("SELECT scope FROM ui_layout ORDER BY scope")) {
-    const body = store.getLayout(sql, scope);
-    if (body !== null) uiLayout[scope] = body;
+/** An admin holds the admin card at full `control`: no op list and no Ask. They see the whole graph. */
+export function isAdmin(graph: Graph, viewer: MemberId, now: number): boolean {
+  const admin = adminCard(graph);
+  return (
+    admin !== null &&
+    effectiveAudience(graph, cardTarget(admin.id), now).grants.some(
+      (grant) =>
+        grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
+    )
+  );
+}
+
+/**
+ * The part of the graph that a non-admin reaches, from `effectiveAudience` (pillar 2):
+ * - cards and Rooms that are public or that a Wire gives the viewer, with the Room (and parent Room) of each such card;
+ * - the Wires that give the viewer something, and the Wires on what the viewer controls in full;
+ * - the viewer, and the Members that those Wires name.
+ * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
+ * Access Matrix of a non-admin needs them.
+ */
+export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
+  const controlled = new Set<string>();
+  const reach = (target: Target) => {
+    const audience = effectiveAudience(graph, target, now);
+    const mine = audience.grants.filter((grant) => grant.leafId === viewer);
+    if (mine.some((grant) => grant.level === "control" && grant.ops === null))
+      controlled.add(targetKey(target));
+    return audience.publicView || mine.length > 0;
+  };
+  const cards = [...graph.cards.values()].filter((card) => reach(cardTarget(card.id)));
+  const roomIds = new Set(cards.map((card) => card.roomId));
+  for (const room of graph.rooms.values()) if (reach(roomTarget(room.id))) roomIds.add(room.id);
+  // A Set visits what the loop adds; a parent is top-level (depth ≤ 1), so it adds nothing more.
+  for (const id of roomIds) {
+    const parent = graph.rooms.get(id)?.parentRoomId ?? null;
+    if (parent !== null) roomIds.add(parent);
+  }
+  const shownTargets = new Set([
+    ...cards.map((card) => targetKey(cardTarget(card.id))),
+    ...[...roomIds].map((id) => targetKey(roomTarget(id))),
+  ]);
+  // An expired Wire that the alarm has not deleted yet names a target that the viewer no longer reaches.
+  const wires = [...graph.wires.values()].filter(
+    (wire) =>
+      shownTargets.has(targetKey(wire)) &&
+      (leavesOf(graph, wire.who).has(viewer) || controlled.has(targetKey(wire))),
+  );
+  const memberIds = new Set<MemberId>([viewer]);
+  for (const wire of wires) {
+    memberIds.add(wire.who);
+    if (wire.asks !== null) memberIds.add(wire.asks);
   }
   return {
-    rooms: [...graph.rooms.values()],
-    cards: [...graph.cards.values()],
+    rooms: [...graph.rooms.values()].filter((room) => roomIds.has(room.id)),
+    cards,
+    wires,
+    members: [...graph.members.values()].filter((member) => memberIds.has(member.id)),
+  };
+}
+
+export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
+  const admin = isAdmin(graph, viewer, now);
+  const { rooms, cards, wires, members } = admin
+    ? {
+        rooms: [...graph.rooms.values()],
+        cards: [...graph.cards.values()],
+        wires: [...graph.wires.values()],
+        members: [...graph.members.values()],
+      }
+    : visibleGraph(graph, viewer, now);
+  const shown = new Set(members.map((member) => member.id));
+  // Known limit: a layout body is opaque grid data that names cards and Rooms, so only an admin gets it. Revisit
+  // when the layout has a schema that a per-viewer filter can read.
+  const uiLayout: Record<string, store.Json> = {};
+  if (admin)
+    for (const { scope } of sql.exec<{ scope: string }>("SELECT scope FROM ui_layout ORDER BY scope")) {
+      const body = store.getLayout(sql, scope);
+      if (body !== null) uiLayout[scope] = body;
+    }
+  return {
+    rooms,
+    cards,
     members,
     memberEdges: members.flatMap((member) =>
-      member.kind === "set" ? member.memberIds.map((memberId) => ({ setId: member.id, memberId })) : [],
+      member.kind === "set"
+        ? member.memberIds
+            .filter((memberId) => shown.has(memberId))
+            .map((memberId) => ({ setId: member.id, memberId }))
+        : [],
     ),
-    wires: [...graph.wires.values()],
+    wires,
     uiLayout,
     paused: store.getMeta(sql, PAUSE_KEY) === "1",
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,

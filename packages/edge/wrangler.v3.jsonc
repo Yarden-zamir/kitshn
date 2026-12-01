@@ -1,0 +1,24 @@
+// The v3 Worker for local development (`pnpm --filter @kitshn/edge dev:v3`) and the v3 end-to-end tests. Put
+// `DEV_IDENTITY=owner@example.com` and `DEV_DEMO=1` in `.dev.vars` for the demo map; both work only on localhost.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "kitshn",
+  "main": "src/v3/worker.ts",
+  "compatibility_date": "2026-10-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "KITSHN_V3", "class_name": "ProductionKitshnV3" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProductionKitshnV3"] }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "kitshn" }],
+  "vars": {
+    "KITSHN_HOST": "localhost",
+    "KITSHN_ZONE": "localhost",
+    "KITSHN_VERSION": "local",
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_ADMIN_AUD": "",
+    "ACCESS_CONNECT_AUD": "",
+    "CLOUDFLARE_ACCOUNT_ID": "",
+    "CLOUDFLARE_ZONE_ID": "",
+  },
+}

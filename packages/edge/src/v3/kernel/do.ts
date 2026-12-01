@@ -1,22 +1,35 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
-import { leavesOf, type MemberId, type OpError } from "@kitshn/core";
+import { isOpName, leavesOf, type MemberId, type OpError } from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import type { Plugin } from "../plugins/contract.ts";
-import { createRegistry, type Registry } from "../plugins/registry.ts";
+import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { answerableAsks, askView } from "./asks.ts";
 import { reconcileCloudflare, type CloudflareConfig } from "./cloudflare.ts";
+import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { handleMcp, mcpTools } from "./mcp.ts";
 import { runOp, type AnyOpResult, type Caller, type OpOutcome } from "./op.ts";
-import { CALLER_HEADER, ForwardedCaller, LAYOUT_PATH, PASSKEY_PREFIX, STATE_PATH } from "./router.ts";
+import {
+  ASKS_ALIAS_PREFIX,
+  ASKS_PREFIX,
+  CALLER_HEADER,
+  CONNECT_PATH,
+  ForwardedCaller,
+  LAYOUT_PATH,
+  PASSKEY_PREFIX,
+  STATE_PATH,
+} from "./router.ts";
 import { LAYOUT_MAX_CHARS, LayoutWrite, canReadState, readState } from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
+
+/** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
+export const TAB_TAG = "kitshn:tab";
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
@@ -59,13 +72,14 @@ const answer = (outcome: OpOutcome) =>
     ? Response.json(outcome.result, { status: statusOf(outcome.result) })
     : new Response(outcome.stream, { headers: { "content-type": "application/octet-stream" } });
 
-export class KitshnV3 extends DurableObject {
+export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
   private cloudflareOnce: CloudflareConfig | null | undefined;
+  private connectOnce: ConnectBridge | null | undefined;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
 
-  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     migrateV3(ctx.storage);
     // A tab's keepalive gets its answer without waking the object.
@@ -85,6 +99,11 @@ export class KitshnV3 extends DurableObject {
     return null;
   }
 
+  /** The daemon link (`/connect`). null turns `/connect` off, as in the kernel tests. */
+  protected createConnect(): ConnectConfig | null {
+    return null;
+  }
+
   // Lazy, so a subclass's own fields exist before its hooks run.
   private registry(): Registry {
     return (this.registryOnce ??= createRegistry(this.createPlugins(this.ctx.storage.sql)));
@@ -95,6 +114,33 @@ export class KitshnV3 extends DurableObject {
     return this.cloudflareOnce;
   }
 
+  private bridge(): ConnectBridge | null {
+    if (this.connectOnce === undefined) {
+      const config = this.createConnect();
+      this.connectOnce = config === null ? null : new ConnectBridge(this.ctx, config);
+    }
+    return this.connectOnce;
+  }
+
+  /**
+   * The registry of one call: the edge plugins, or the machine op that a connected daemon serves for the target card.
+   * An edge plugin or a kernel op of the same name always wins.
+   */
+  private registryFor(name: string, input: unknown): Registry {
+    const edge = this.registry();
+    if (isOpName(name) || edge.ops.has(name) || edge.plugins.has(name.slice(0, name.indexOf("."))))
+      return edge;
+    const machine = this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input) ?? null;
+    if (machine === null) return edge;
+    try {
+      return createRegistry([machine]);
+    } catch (registryError) {
+      // A daemon that reports an op in a kernel namespace gets no route; the call reads as an unknown op.
+      if (registryError instanceof RegistryError) return edge;
+      throw registryError;
+    }
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const forwarded = Schema.decodeUnknownOption(Schema.fromJsonString(ForwardedCaller))(
       request.headers.get(CALLER_HEADER) ?? "",
@@ -102,10 +148,22 @@ export class KitshnV3 extends DurableObject {
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
+    const url = new URL(request.url);
+    if (url.pathname === CONNECT_PATH) {
+      const bridge = this.bridge();
+      if (bridge === null) return error(404, "not-found", "This kitshn takes no daemon connections.");
+      // K-604: only the Access service token of a machine connects.
+      if (forwarded.value.verifier !== "token")
+        return error(403, "refused", "Only a machine's service token can connect.");
+      return bridge.open(request, graph, forwarded.value.externalId);
+    }
     const memberId = findLeaf(graph, forwarded.value.verifier, forwarded.value.externalId);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
     const caller: Caller = { memberId, passkey: forwarded.value.passkey, preview: forwarded.value.preview };
-    const path = new URL(request.url).pathname;
+    // `@kitshn/ui` reads an Ask at `/asks/<askId>`; it is the same route as `/api/asks/<askId>`.
+    const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
+      ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
+      : url.pathname;
     const now = Date.now();
 
     if (path.startsWith("/op/")) {
@@ -137,7 +195,7 @@ export class KitshnV3 extends DurableObject {
       if (request.headers.get("upgrade") !== "websocket")
         return error(426, "invalid", "Expected a WebSocket.");
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-      this.ctx.acceptWebSocket(server, [memberId]);
+      this.ctx.acceptWebSocket(server, [TAB_TAG, memberId]);
       return new Response(null, { status: 101, webSocket: client });
     }
     if (path === STATE_PATH || path === LAYOUT_PATH) {
@@ -154,8 +212,8 @@ export class KitshnV3 extends DurableObject {
       const asks = answerableAsks(sql, graph, memberId, now);
       return Response.json({ asks: asks.map((ask) => askView(ask, now)) });
     }
-    if (path.startsWith("/api/asks/") && request.method === "GET") {
-      const ask = store.getAsk(sql, path.slice("/api/asks/".length));
+    if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
+      const ask = store.getAsk(sql, path.slice(ASKS_PREFIX.length));
       // An Ask that the viewer neither made nor can answer reads as missing, so its existence does not leak.
       if (
         ask === null ||
@@ -190,7 +248,7 @@ export class KitshnV3 extends DurableObject {
     body: ReadableStream<Uint8Array> | null = null,
   ): Promise<OpOutcome> {
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
-      registry: this.registry(),
+      registry: this.registryFor(name, input),
       body,
       publish: (events) => this.publish(events),
     });
@@ -205,12 +263,16 @@ export class KitshnV3 extends DurableObject {
     return outcome;
   }
 
-  /** Sends events to open tabs. Public, so plugins (for example `job.updated`) push through the same sockets. */
+  /**
+   * Sends events to open tabs, and the new grant tables to daemons after a graph change. Public, so plugins (for
+   * example `job.updated`) push through the same sockets.
+   */
   publish(broadcasts: readonly Broadcast[]): void {
+    if (broadcasts.some(({ event }) => event.type === "graph.changed")) this.pushGrants();
     for (const { event, to } of broadcasts) {
       const sockets =
         to === "all"
-          ? this.ctx.getWebSockets()
+          ? this.ctx.getWebSockets(TAB_TAG)
           : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
       for (const socket of sockets) {
@@ -222,6 +284,19 @@ export class KitshnV3 extends DurableObject {
         }
       }
     }
+  }
+
+  /** K-706: a failed push is logged; the next graph change or reconnect sends the table again. */
+  private pushGrants(): void {
+    const bridge = this.bridge();
+    if (bridge === null) return;
+    bridge.pushGrants(loadGraph(this.ctx.storage.sql), Date.now()).catch((pushError: unknown) => {
+      console.error("v3 grant push failed", pushError);
+    });
+  }
+
+  private isDaemon(socket: WebSocket): boolean {
+    return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
   /**
@@ -302,12 +377,21 @@ export class KitshnV3 extends DurableObject {
     }
   }
 
-  override async webSocketMessage(): Promise<void> {
+  override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     // Tabs only listen; the auto response answers their pings.
+    if (!this.isDaemon(socket)) return;
+    const bridge = this.bridge();
+    if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
+    await bridge.message(socket, data, () => loadGraph(this.ctx.storage.sql));
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
+    if (this.isDaemon(socket)) this.bridge()?.closed(socket);
     // 1005 and 1006 only report how a socket closed; they cannot be sent back.
     socket.close(code === 1005 || code === 1006 ? 1000 : code, reason);
+  }
+
+  override async webSocketError(socket: WebSocket): Promise<void> {
+    if (this.isDaemon(socket)) this.bridge()?.closed(socket);
   }
 }

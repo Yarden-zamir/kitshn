@@ -1,0 +1,279 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
+import { PRIVATE_ROOM_ID } from "../src/v3/db/schema.ts";
+import { getCard, putCard } from "../src/v3/db/store.ts";
+import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
+import type { V3State } from "../src/v3/kernel/state.ts";
+import worker, { type V3Env } from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+
+/** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */
+
+const v3Env = env as unknown as V3Env;
+const HOST = "kit.example.com";
+const MACHINE_CLIENT_ID = "vps-1.access";
+
+type Who = "dev" | "owner" | "partner" | "machine";
+
+/** `dev` is the localhost dev identity (owner@example.com), which also seeds the demo map. */
+async function send(who: Who, path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  if (who === "owner" || who === "partner")
+    headers.set("cf-access-jwt-assertion", await accessToken("admin-aud", { email: `${who}@example.com` }));
+  if (who === "machine")
+    headers.set(
+      "cf-access-jwt-assertion",
+      await accessToken("connect-aud", { common_name: MACHINE_CLIENT_ID }),
+    );
+  const origin = who === "dev" ? "http://localhost" : `https://${HOST}`;
+  return worker.fetch(new Request(`${origin}${path}`, { ...init, headers }), v3Env);
+}
+
+const op = async (who: Who, name: string, input: unknown) => {
+  const response = await send(who, `/op/${name}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return { status: response.status, body: (await response.json()) as { ok: boolean; data?: unknown } };
+};
+
+const state = async (who: Who) => {
+  const response = await send(who, "/api/state");
+  expect(response.status).toBe(200);
+  return (await response.json()) as V3State;
+};
+
+async function until(check: () => boolean, what: string) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/**
+ * Seeds the demo map through a localhost request, then gives the place `vps-1` the machine of the in-place importer:
+ * its service token and a new key. Returns the private key, as the daemon keeps it.
+ */
+async function seedWithMachine() {
+  await state("dev");
+  const key = await newMachineKey();
+  const fingerprint = await fingerprintOf(key.x);
+  await runInDurableObject(v3Env.KITSHN_V3.getByName("kitshn"), (_, durable) => {
+    const sql = durable.storage.sql;
+    const place = getCard(sql, "vps-1");
+    if (place === null) throw new Error("the demo map has no vps-1");
+    putCard(sql, {
+      ...place,
+      body: {
+        name: "vps-1",
+        machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "public", publicKey: key.x, fingerprint } },
+      },
+    });
+  });
+  return key;
+}
+
+type Message = Record<string, unknown> & { type: string };
+
+/** A fake daemon on `/connect`: it records JSON messages and binary frames. */
+async function connect() {
+  const response = await send("machine", "/connect", { headers: { upgrade: "websocket" } });
+  const socket = response.webSocket;
+  if (!socket) throw new Error(`no socket: ${response.status} ${await response.text()}`);
+  socket.accept();
+  const messages: Message[] = [];
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data === "string") messages.push(JSON.parse(event.data) as Message);
+  });
+  const next = async (type: string, after = 0) => {
+    await until(() => messages.slice(after).some((message) => message.type === type), type);
+    return messages.slice(after).find((message) => message.type === type)!;
+  };
+  return { socket, messages, next, send: (message: unknown) => socket.send(JSON.stringify(message)) };
+}
+
+/** Signs the challenge with `key`, as the daemon does (K-1704). */
+async function sendAnswer(
+  daemon: Awaited<ReturnType<typeof connect>>,
+  key: Awaited<ReturnType<typeof newMachineKey>>,
+  protocol?: string,
+) {
+  const challenge = await daemon.next("challenge");
+  const signature = await signText(key, connectText(HOST, "vps-1", String(challenge["challenge"])));
+  daemon.send({ type: "answer", signature, ...(protocol === undefined ? {} : { protocol }) });
+}
+
+async function answer(
+  daemon: Awaited<ReturnType<typeof connect>>,
+  key: Awaited<ReturnType<typeof newMachineKey>>,
+  protocol?: string,
+) {
+  await sendAnswer(daemon, key, protocol);
+  return daemon.next("accepted");
+}
+
+beforeEach(() => stubAccessCerts());
+
+describe("demo map and per-viewer state", () => {
+  it("seeds the demo map on localhost and shows the owner the whole graph", async () => {
+    const owner = await state("dev");
+    expect(owner.rooms.map((room) => room.id).sort()).toEqual(
+      ["databases", "dev", "family", PRIVATE_ROOM_ID, "prod"].sort(),
+    );
+    expect(owner.cards.map((card) => card.id)).toContain("my-secrets");
+    expect(owner.members.map((member) => member.kind === "leaf" && member.externalId)).toContain(
+      "owner@example.com",
+    );
+    expect(owner.pendingAsksCount).toBe(2);
+    // The same person through Access on the real host sees the same map.
+    expect((await state("owner")).cards.length).toBe(owner.cards.length);
+  });
+
+  it("shows a non-admin only what they reach, and no other person", async () => {
+    await state("dev");
+    const partner = await state("partner");
+    expect(partner.rooms.map((room) => room.id).sort()).toEqual(["family", "prod"]);
+    expect(partner.cards.map((card) => card.id).sort()).toEqual(["groceries", "minecraft", "photos"]);
+    expect(partner.wires.map((wire) => wire.id).sort()).toEqual([
+      "w-household-family",
+      "w-partner-minecraft",
+    ]);
+    const people = partner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
+    expect(people).toEqual(["partner@example.com"]);
+    expect(partner.memberEdges).toEqual([{ setId: "household", memberId: "partner" }]);
+    expect(partner.uiLayout).toEqual({});
+  });
+
+  it("refuses a caller with no identity on the real host", async () => {
+    expect((await worker.fetch(new Request(`https://${HOST}/api/state`), v3Env)).status).toBe(401);
+  });
+});
+
+describe("Asks", () => {
+  it("serves an Ask at /api/asks/:askId and at the /asks/:askId alias", async () => {
+    await state("dev");
+    const api = await send("dev", "/api/asks/ask-groceries-public");
+    const alias = await send("dev", "/asks/ask-groceries-public");
+    expect(api.status).toBe(200);
+    expect(alias.status).toBe(200);
+    expect(await alias.json()).toEqual(await api.json());
+    // An Ask that the viewer neither made nor can answer reads as missing on both routes.
+    expect((await send("partner", "/asks/ask-groceries-public")).status).toBe(404);
+  });
+});
+
+describe("/connect", () => {
+  it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    const accepted = await answer(daemon, key, "3.0.0");
+    expect(accepted).toMatchObject({ protocol: "3.0.0", fingerprint: await fingerprintOf(key.x) });
+    const grants = await daemon.next("grants");
+    const tables = grants["tables"] as { cardId: string; public: boolean }[];
+    expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft"]);
+
+    const seen = daemon.messages.length;
+    expect((await op("owner", "card.set_public", { cardId: "minecraft", public: true })).status).toBe(200);
+    const pushed = await daemon.next("grants", seen);
+    expect(pushed["hash"]).not.toBe(grants["hash"]);
+    expect((pushed["tables"] as typeof tables).find((table) => table.cardId === "minecraft")?.public).toBe(
+      true,
+    );
+    daemon.socket.close();
+  });
+
+  it("gives a daemon of protocol 2 only its update job (K-627)", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key);
+    daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
+    const job = await daemon.next("job");
+    expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
+    expect(daemon.messages.some((message) => message.type === "grants")).toBe(false);
+    daemon.socket.close();
+  });
+
+  it("refuses a daemon whose answer carries a wrong signature", async () => {
+    await seedWithMachine();
+    const daemon = await connect();
+    const closed = new Promise<number>((resolve) =>
+      daemon.socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    await sendAnswer(daemon, await newMachineKey(), "3.0.0");
+    expect(await closed).toBe(4400);
+    expect(daemon.messages.some((message) => message.type === "accepted")).toBe(false);
+  });
+
+  it("forwards machine ops after the one rule, and streams their bytes", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          ops: [
+            { name: "compose.logs", mode: "call", level: "use" },
+            { name: "compose.logs_live", mode: "stream", level: "use" },
+            { name: "compose.remove", mode: "call", level: "control" },
+          ],
+        },
+      ],
+    });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type === "op")
+        daemon.send({
+          type: "result",
+          id: message["id"],
+          ok: true,
+          data: { text: `logs of ${String(message["cardId"])}` },
+        });
+      if (message.type === "stream-open") {
+        const stream = Number(message["stream"]);
+        daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
+        daemon.send({ type: "stream-end", stream, error: null });
+      }
+    });
+    await daemon.next("grants");
+
+    // partner holds `family` at `use` through the household set.
+    const logs = await op("partner", "compose.logs", { cardId: "groceries", tail: 10 });
+    expect(logs).toEqual({ status: 200, body: { ok: true, data: { text: "logs of groceries" } } });
+    const forwarded = daemon.messages.find((message) => message.type === "op")!;
+    expect(forwarded).toMatchObject({
+      op: "compose.logs",
+      cardId: "groceries",
+      caller: { leafId: "partner", verifier: "person", externalId: "partner@example.com" },
+      input: { cardId: "groceries", tail: 10 },
+    });
+
+    const live = await send("partner", "/op/compose.logs_live", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cardId: "groceries" }),
+    });
+    expect(live.status).toBe(200);
+    expect(new TextDecoder().decode(await live.arrayBuffer())).toBe("line 1\n");
+
+    // `control` is more than `use`: the rule refuses before anything reaches the daemon.
+    const ops = daemon.messages.filter((message) => message.type === "op").length;
+    const remove = await op("partner", "compose.remove", { cardId: "groceries", volumes: false });
+    expect(remove.status).toBe(403);
+    expect(daemon.messages.filter((message) => message.type === "op").length).toBe(ops);
+
+    // A card that no connected machine runs reads as an unknown op.
+    expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);
+    daemon.socket.close();
+  });
+});

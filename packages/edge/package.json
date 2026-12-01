@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "dev:v3": "wrangler dev -c wrangler.v3.jsonc",
     "build": "vite build && node scripts/bundle.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.ui.json",
     "test": "vitest run",
