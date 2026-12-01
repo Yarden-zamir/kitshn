@@ -16,6 +16,17 @@ import {
   normalizeMembership,
 } from "../core/model.ts";
 import {
+  MOBILE_BREAKPOINT,
+  MOBILE_SNAP_ZOOM,
+  type HitZone,
+  computePushLayout,
+  edgeInsertCell,
+  logicalCardHit,
+  mobileRoomSnapView,
+  pickMobileSnapRoom,
+  snapCardSpan,
+} from "../core/grid.ts";
+import {
   PRIVATE_ROOM_KEY,
   ROOM_GRID,
   type Room,
@@ -44,7 +55,7 @@ import { type DropTarget, dropHover } from "./drop.ts";
 import { ItemIcon } from "./ItemIcon.tsx";
 import { CIRCLE_COLORS, LEVEL_COLORS, MEMBER_ICONS, kindInfo } from "./kinds.ts";
 import { type Fingers, type View, ZOOM, fitView, pinchView } from "./layout.ts";
-import { ACCESS_TIPS, type Selection } from "./Map.tsx";
+import { ACCESS_TIPS, ALONE_KEY, type Selection } from "./Map.tsx";
 import { CardPreview } from "./Peek.tsx";
 import type { Rect } from "./popover.ts";
 import { HOLD_MS, type Press, fingerDown, startPress, stepPress } from "./press.ts";
@@ -107,13 +118,31 @@ type DragState =
       winRows: number;
     }
   | {
+      readonly type: "resizeCard";
+      readonly roomSignature: string;
+      readonly cardId: string;
+      readonly col: number;
+      readonly row: number;
+      readonly startClient: Point;
+      readonly startW: number;
+      readonly startH: number;
+      w: number;
+      h: number;
+    }
+  | {
       readonly type: "cards";
       readonly ids: ReadonlyArray<string>;
       readonly fromStackId: string | null;
       readonly sourceRoom: string;
       readonly clicked: string;
+      readonly movingItemId: string;
+      readonly movingW: number;
+      readonly movingH: number;
       readonly startClient: Point;
       pointer: Point;
+      lastX: number;
+      tilt: number;
+      combine: boolean;
       moved: boolean;
     }
   | {
@@ -185,8 +214,22 @@ export function RoomsView(props: RoomsProps) {
     readonly level: Level;
   } | null>(null);
   const [overRoomSig, setOverRoomSig] = useState<string | null>(null);
+  const [overCombine, setOverCombine] = useState<boolean>(false);
   const [overCardId, setOverCardId] = useState<string | null>(null);
   const [overStackWin, setOverStackWin] = useState<boolean>(false);
+  const [pushPreview, setPushPreview] = useState<{
+    readonly roomSig: string;
+    readonly col: number;
+    readonly row: number;
+    readonly w: number;
+    readonly h: number;
+    readonly pushedMap: ReadonlyMap<string, { readonly col: number; readonly row: number }>;
+    readonly edgeBar: { readonly item: RoomItem; readonly edge: Exclude<HitZone, "center"> } | null;
+  } | null>(null);
+  const [landedId, setLandedId] = useState<string | null>(null);
+  const [mobSnapSig, setMobSnapSig] = useState<string | null>(null);
+  const landedTimer = useRef<number | null>(null);
+  const wheelSnapTimer = useRef<number | null>(null);
   const [hoverLabel, setHoverLabel] = useState<{
     readonly lines: ReturnType<typeof dropHover>["lines"];
     readonly pointer: Point;
@@ -238,6 +281,7 @@ export function RoomsView(props: RoomsProps) {
       const PAD = 22;
       const TOP_PAD = 34;
       const RSZ_ROOM_R = 38;
+      const RSZ_CARD_R = 26;
       for (const roomEl of vp.querySelectorAll<HTMLElement>(".lroom")) {
         const rect = roomEl.getBoundingClientRect();
         const inTop =
@@ -248,6 +292,14 @@ export function RoomsView(props: RoomsProps) {
         const inRsz = Math.hypot(cx - rect.right, cy - rect.bottom) <= RSZ_ROOM_R;
         roomEl.classList.toggle("hot-top", inTop);
         roomEl.classList.toggle("hot-rsz", inRsz);
+      }
+      for (const cardEl of vp.querySelectorAll<HTMLElement>(".lw")) {
+        const rect = cardEl.getBoundingClientRect();
+        const inRsz =
+          Math.hypot(cx - rect.right, cy - rect.bottom) <= RSZ_CARD_R &&
+          cx >= rect.left - 8 &&
+          cy >= rect.top - 8;
+        cardEl.classList.toggle("hot-rsz", inRsz);
       }
       const fpop = vp.querySelector<HTMLElement>(".fpop");
       if (fpop) {
@@ -305,11 +357,46 @@ export function RoomsView(props: RoomsProps) {
     return a && b ? { a, b } : null;
   };
 
+  const markLanded = (id: string) => {
+    setLandedId(id);
+    if (landedTimer.current !== null) window.clearTimeout(landedTimer.current);
+    landedTimer.current = window.setTimeout(() => setLandedId(null), 260);
+  };
+
+  const isMobileWidth = () => (viewportRef.current?.clientWidth ?? innerWidth) <= MOBILE_BREAKPOINT;
+
+  const snapMobileToRoom = (room: Room) => {
+    const topOffset = document.querySelector("header.bar")?.getBoundingClientRect().bottom ?? 58;
+    const vw = viewportRef.current?.clientWidth ?? innerWidth;
+    setMobSnapSig(room.signature);
+    triggerGlide();
+    props.onView(mobileRoomSnapView(room, vw, topOffset));
+  };
+
+  const checkMobileSnap = (nextView: View, swipeDx = 0) => {
+    if (!isMobileWidth()) {
+      if (mobSnapSig !== null) setMobSnapSig(null);
+      return;
+    }
+    if (nextView.s >= MOBILE_SNAP_ZOOM) {
+      const vw = viewportRef.current?.clientWidth ?? innerWidth;
+      const vh = viewportRef.current?.clientHeight ?? innerHeight;
+      const picked = pickMobileSnapRoom(rooms, nextView, vw, vh, mobSnapSig, swipeDx);
+      if (picked) snapMobileToRoom(picked);
+    } else if (mobSnapSig !== null) {
+      setMobSnapSig(null);
+    }
+  };
+
   const focusRoom = (room: Room) => {
+    if (isMobileWidth()) {
+      snapMobileToRoom(room);
+      return;
+    }
     const area: Box = {
       left: 24,
       top: (document.querySelector("header.bar")?.getBoundingClientRect().bottom ?? 64) + 20,
-      right: props.panelOpen && innerWidth > 720 ? innerWidth - 440 : innerWidth - 24,
+      right: props.panelOpen && innerWidth > MOBILE_BREAKPOINT ? innerWidth - 440 : innerWidth - 24,
       bottom: innerHeight - 44,
     };
     triggerGlide();
@@ -544,12 +631,12 @@ export function RoomsView(props: RoomsProps) {
     return { target: { _tag: "away" }, roomSig: null, cardId: null, intoOpenStack: false };
   };
 
-  /** Maps a pointer drop inside a room grid to a `(col, row)` slot for `map_layout`. */
-  const gridSlotAt = (
+  /** Maps a pointer drop inside a room grid to grid-local `(lx, ly)` and `(col, row)`. */
+  const gridPointAt = (
     roomSig: string,
     clientX: number,
     clientY: number,
-  ): { col: number; row: number } | null => {
+  ): { readonly col: number; readonly row: number; readonly lx: number; readonly ly: number } | null => {
     const room = roomBySig.get(roomSig);
     const gridEl = viewportRef.current?.querySelector<HTMLElement>(
       `[data-grid-room="${CSS.escape(roomSig)}"]`,
@@ -560,7 +647,41 @@ export function RoomsView(props: RoomsProps) {
     const ly = (clientY - rect.top) / view.s - ROOM_GRID.pad;
     const col = Math.max(0, Math.min(room.cols - 1, Math.floor(lx / (ROOM_GRID.cellW + ROOM_GRID.gap))));
     const row = Math.max(0, Math.floor(ly / (ROOM_GRID.cellH + ROOM_GRID.gap)));
-    return { col, row };
+    return { col, row, lx, ly };
+  };
+
+  /** Builds layout edits for every displaced neighbor in `pushedMap`. */
+  const pushedLayoutEdits = (
+    room: Room,
+    pushedMap: ReadonlyMap<string, { readonly col: number; readonly row: number }>,
+  ): Array<Edit> => {
+    const edits: Array<Edit> = [];
+    for (const [id, pos] of pushedMap) {
+      const item = room.items.find((each) => each.id === id);
+      if (!item) continue;
+      if (item.kind === "card") {
+        edits.push({
+          _tag: "layout",
+          id: cardLayoutKey(item.id),
+          after: { _tag: "card", col: pos.col, row: pos.row, w: item.w, h: item.h },
+        });
+      } else if (item.userStack) {
+        edits.push({
+          _tag: "layout",
+          id: stackLayoutKey(item.userStack.id),
+          after: {
+            _tag: "stack",
+            col: pos.col,
+            row: pos.row,
+            w: item.w,
+            h: item.h,
+            winCols: item.winCols,
+            winRows: item.winRows,
+          },
+        });
+      }
+    }
+    return edits;
   };
 
   const onPointerDown = (event: PointerEvent) => {
@@ -643,6 +764,31 @@ export function RoomsView(props: RoomsProps) {
       return;
     }
 
+    // 2.5. Resize card widget corner knob
+    const rszCardEl = target.closest<HTMLElement>("[data-rsz-card]");
+    if (rszCardEl) {
+      const cardId = rszCardEl.dataset["rszCard"] ?? "";
+      const roomSig = rszCardEl.closest<HTMLElement>("[data-room-sig]")?.dataset["roomSig"] ?? "";
+      const room = roomBySig.get(roomSig);
+      const item = room?.items.find((each) => each.kind === "card" && each.id === cardId);
+      if (room && item?.kind === "card") {
+        event.preventDefault();
+        setDrag({
+          type: "resizeCard",
+          roomSignature: room.signature,
+          cardId: item.id,
+          col: item.col,
+          row: item.row,
+          startClient: { x: event.clientX, y: event.clientY },
+          startW: item.w,
+          startH: item.h,
+          w: item.w,
+          h: item.h,
+        });
+      }
+      return;
+    }
+
     // 3. Resize room knob
     const rszRoomSig = target.closest<HTMLElement>("[data-rsz-room]")?.dataset["rszRoom"];
     if (rszRoomSig) {
@@ -697,8 +843,14 @@ export function RoomsView(props: RoomsProps) {
           fromStackId: activeStack.stack.userStack?.id ?? null,
           sourceRoom: activeStack.room.signature,
           clicked: id,
+          movingItemId: id,
+          movingW: 2,
+          movingH: 1,
           startClient: { x: event.clientX, y: event.clientY },
           pointer: { x: event.clientX, y: event.clientY },
+          lastX: event.clientX,
+          tilt: -2,
+          combine: Boolean(event[ALONE_KEY.property]),
           moved: false,
         });
       }
@@ -710,6 +862,8 @@ export function RoomsView(props: RoomsProps) {
     if (cardEl) {
       const id = cardEl.dataset["card"] ?? "";
       const roomSig = cardEl.closest<HTMLElement>("[data-room-sig]")?.dataset["roomSig"] ?? PRIVATE_ROOM_KEY;
+      const room = roomBySig.get(roomSig);
+      const item = room?.items.find((each) => each.kind === "card" && each.id === id);
       if (event.shiftKey) {
         const cards = new Set(props.selection.cards);
         if (cards.has(id)) cards.delete(id);
@@ -725,8 +879,14 @@ export function RoomsView(props: RoomsProps) {
         fromStackId: null,
         sourceRoom: roomSig,
         clicked: id,
+        movingItemId: item?.id ?? id,
+        movingW: item?.w ?? 2,
+        movingH: item?.h ?? 1,
         startClient: { x: event.clientX, y: event.clientY },
         pointer: { x: event.clientX, y: event.clientY },
+        lastX: event.clientX,
+        tilt: -2,
+        combine: Boolean(event[ALONE_KEY.property]),
         moved: false,
       });
       return;
@@ -747,8 +907,14 @@ export function RoomsView(props: RoomsProps) {
           fromStackId: null,
           sourceRoom: roomSig,
           clicked: ids[0] ?? "",
+          movingItemId: item.id,
+          movingW: item.w,
+          movingH: item.h,
           startClient: { x: event.clientX, y: event.clientY },
           pointer: { x: event.clientX, y: event.clientY },
+          lastX: event.clientX,
+          tilt: -2,
+          combine: Boolean(event[ALONE_KEY.property]),
           moved: false,
         });
       }
@@ -870,35 +1036,136 @@ export function RoomsView(props: RoomsProps) {
       return;
     }
 
+    if (drag.type === "resizeCard") {
+      const room = roomBySig.get(drag.roomSignature);
+      if (!room) return;
+      const dx = (event.clientX - drag.startClient.x) / view.s;
+      const dy = (event.clientY - drag.startClient.y) / view.s;
+      const next = snapCardSpan(dx, dy, drag.startW, drag.startH, room.cols);
+      if (next.w !== drag.w || next.h !== drag.h) {
+        setDrag({ ...drag, w: next.w, h: next.h });
+        const pushed = computePushLayout(
+          room.items,
+          room.cols,
+          room.rows,
+          drag.cardId,
+          drag.col,
+          drag.row,
+          next.w,
+          next.h,
+        );
+        setPushPreview({
+          roomSig: room.signature,
+          col: pushed.col,
+          row: pushed.row,
+          w: pushed.w,
+          h: pushed.h,
+          pushedMap: pushed.pushedMap,
+          edgeBar: null,
+        });
+      }
+      return;
+    }
+
     if (drag.type === "cards") {
       const dist = Math.hypot(event.clientX - drag.startClient.x, event.clientY - drag.startClient.y);
       if (!drag.moved && dist < 5) return;
       const pointer = { x: event.clientX, y: event.clientY };
-      if (!drag.moved) setDrag({ ...drag, moved: true, pointer });
-      else setDrag({ ...drag, pointer });
+      const vx = event.clientX - drag.lastX;
+      const desiredTilt = Math.max(-6.5, Math.min(6.5, vx * 0.42 - 1.4));
+      const tilt = drag.tilt * 0.65 + desiredTilt * 0.35;
+      const combine = Boolean(event[ALONE_KEY.property]);
+      setDrag({ ...drag, moved: true, pointer, lastX: event.clientX, tilt, combine });
 
       const dragged = new Set(drag.ids);
       const hit = hitDropTarget(event.clientX, event.clientY, dragged, drag.clicked);
+      const dstRoom = hit.roomSig ? roomBySig.get(hit.roomSig) : undefined;
+      const srcRoom = roomBySig.get(drag.sourceRoom);
+
+      // Logical-grid center vs edge detection inside a room (zero transition flicker!).
+      let effectiveTarget: DropTarget = hit.target;
+      let stackCardId: string | null = null;
+      let nextPush: typeof pushPreview = null;
+      const combining =
+        combine &&
+        dstRoom !== undefined &&
+        !dstRoom.isPrivate &&
+        srcRoom !== undefined &&
+        !srcRoom.isPrivate &&
+        dstRoom.signature !== srcRoom.signature;
+
+      if (combining && dstRoom && srcRoom) {
+        const merged = normalizeMembership([...srcRoom.circleIds, ...dstRoom.circleIds]);
+        effectiveTarget = { _tag: "map", circles: merged };
+      } else if (dstRoom && !hit.intoOpenStack) {
+        const pt = gridPointAt(dstRoom.signature, event.clientX, event.clientY);
+        if (pt) {
+          const ignoreId = dstRoom.signature === drag.sourceRoom ? drag.movingItemId : null;
+          const logical = logicalCardHit(dstRoom.items, pt.lx, pt.ly, ignoreId);
+          if (logical?.zone === "center") {
+            const targetCardId =
+              logical.item.kind === "card" ? logical.item.id : (logical.item.members[0]?.id ?? null);
+            if (targetCardId && !dragged.has(targetCardId)) {
+              stackCardId = targetCardId;
+              effectiveTarget = { _tag: "card", id: targetCardId };
+            }
+          } else {
+            const targetCell = logical
+              ? edgeInsertCell(logical.item, logical.zone, drag.movingW, drag.movingH, dstRoom.cols)
+              : { col: pt.col, row: pt.row };
+            const pushed = computePushLayout(
+              dstRoom.items,
+              dstRoom.cols,
+              dstRoom.rows,
+              ignoreId,
+              targetCell.col,
+              targetCell.row,
+              drag.movingW,
+              drag.movingH,
+            );
+            nextPush = {
+              roomSig: dstRoom.signature,
+              col: pushed.col,
+              row: pushed.row,
+              w: pushed.w,
+              h: pushed.h,
+              pushedMap: pushed.pushedMap,
+              edgeBar: logical ? { item: logical.item, edge: logical.zone } : null,
+            };
+            effectiveTarget = dstRoom.isPrivate
+              ? { _tag: "tray" }
+              : { _tag: "map", circles: dstRoom.circleIds };
+          }
+        }
+      }
+
       setOverRoomSig(hit.roomSig);
-      setOverCardId(hit.cardId);
+      setOverCombine(combining);
+      setOverCardId(stackCardId);
       setOverStackWin(hit.intoOpenStack);
+      setPushPreview(nextPush);
 
       const moves = new Map<string, Point>();
       const world = toWorld(event.clientX, event.clientY);
       for (const id of drag.ids) moves.set(id, { x: Math.round(world.x), y: Math.round(world.y) });
-      const info = dropHover(state, moves, hit.target, now);
-      if (info.lines.length > 0) {
+      const info = dropHover(state, moves, effectiveTarget, now);
+      if (combining && dstRoom && srcRoom) {
+        setHoverLabel({
+          lines: [
+            { text: `${ALONE_KEY.label} Combine → ${srcRoom.title} + ${dstRoom.title}` },
+            ...info.lines,
+          ],
+          pointer,
+        });
+      } else if (info.lines.length > 0) {
         setHoverLabel({ lines: info.lines, pointer });
-      } else if (hit.roomSig) {
-        const dstRoom = roomBySig.get(hit.roomSig);
-        if (dstRoom && dstRoom.signature !== drag.sourceRoom) {
-          setHoverLabel({
-            lines: [{ text: dstRoom.isPrivate ? "Move to Private" : `Move to ${dstRoom.title}` }],
-            pointer,
-          });
-        } else {
-          setHoverLabel(null);
-        }
+      } else if (nextPush?.edgeBar) {
+        setHoverLabel({ lines: [{ text: "⇄ Push aside" }], pointer });
+      } else if (dstRoom && dstRoom.signature !== drag.sourceRoom) {
+        setHoverLabel({
+          lines: [{ text: dstRoom.isPrivate ? "Move to Private" : `Move to ${dstRoom.title}` }],
+          pointer,
+        });
       } else {
         setHoverLabel(null);
       }
@@ -907,9 +1174,11 @@ export function RoomsView(props: RoomsProps) {
 
   const clearDragFeedback = () => {
     setOverRoomSig(null);
+    setOverCombine(false);
     setOverCardId(null);
     setOverStackWin(false);
     setOverMatrixTarget(null);
+    setPushPreview(null);
     setHoverLabel(null);
   };
 
@@ -930,8 +1199,57 @@ export function RoomsView(props: RoomsProps) {
     setDrag(null);
     clearDragFeedback();
 
+    if (finished.type === "pan") {
+      if (isMobileWidth()) {
+        const swipeDx = event.clientX - finished.sx;
+        checkMobileSnap(view, swipeDx);
+      }
+      return;
+    }
+
+    if (finished.type === "pinch") {
+      if (isMobileWidth()) checkMobileSnap(view, 0);
+      return;
+    }
+
+    if (finished.type === "resizeCard") {
+      const room = roomBySig.get(finished.roomSignature);
+      if (room && (finished.w !== finished.startW || finished.h !== finished.startH)) {
+        const pushed = computePushLayout(
+          room.items,
+          room.cols,
+          room.rows,
+          finished.cardId,
+          finished.col,
+          finished.row,
+          finished.w,
+          finished.h,
+        );
+        const edits: Array<Edit> = [
+          {
+            _tag: "layout",
+            id: cardLayoutKey(finished.cardId),
+            after: {
+              _tag: "card",
+              col: pushed.col,
+              row: pushed.row,
+              w: pushed.w,
+              h: pushed.h,
+            },
+          },
+          ...pushedLayoutEdits(room, pushed.pushedMap),
+        ];
+        props.onCommit(edits, []);
+        markLanded(finished.cardId);
+      }
+      return;
+    }
+
     if (finished.type === "who") {
-      if (!finished.moved) return;
+      if (!finished.moved) {
+        setHighlightWho((prev) => (prev === finished.entry.key ? null : finished.entry.key));
+        return;
+      }
       const els = document.elementsFromPoint(event.clientX, event.clientY);
       const matrixEl = els.find((el) => el instanceof HTMLElement && el.dataset["dropMatrix"]) as
         HTMLElement | undefined;
@@ -1062,13 +1380,14 @@ export function RoomsView(props: RoomsProps) {
       const dragged = new Set(finished.ids);
       const hit = hitDropTarget(event.clientX, event.clientY, dragged, finished.clicked);
       const world = toWorld(event.clientX, event.clientY);
+      const dstRoom = hit.roomSig ? roomBySig.get(hit.roomSig) : undefined;
+      const srcRoom = roomBySig.get(finished.sourceRoom);
 
       // Dragging a card out of an open user stack window onto a room: pull out + move in one revision!
-      if (finished.fromStackId && !hit.intoOpenStack && hit.roomSig) {
+      if (finished.fromStackId && !hit.intoOpenStack && dstRoom) {
         const stack = state.stacks.get(finished.fromStackId);
         const cardId = finished.ids[0];
-        const dstRoom = roomBySig.get(hit.roomSig);
-        if (stack && cardId && dstRoom) {
+        if (stack && cardId) {
           const rest = stack.members.filter((member) => member !== cardId);
           const edits: Array<Edit> = [
             { _tag: "stack", id: stack.id, after: rest.length > 1 ? { ...stack, members: rest } : null },
@@ -1083,16 +1402,29 @@ export function RoomsView(props: RoomsProps) {
               after: dstRoom.isPrivate ? null : { x: Math.round(world.x), y: Math.round(world.y) },
             },
           ];
-          const slot = gridSlotAt(dstRoom.signature, event.clientX, event.clientY);
-          if (slot) {
+          const pt = gridPointAt(dstRoom.signature, event.clientX, event.clientY);
+          if (pt) {
             const existing = state.layout?.get(cardLayoutKey(cardId));
             const w = existing?._tag === "card" ? existing.w : 2;
             const h = existing?._tag === "card" ? existing.h : 1;
-            edits.push({
-              _tag: "layout",
-              id: cardLayoutKey(cardId),
-              after: { _tag: "card", col: slot.col, row: slot.row, w, h },
-            });
+            const pushed = computePushLayout(
+              dstRoom.items,
+              dstRoom.cols,
+              dstRoom.rows,
+              null,
+              pt.col,
+              pt.row,
+              w,
+              h,
+            );
+            edits.push(
+              {
+                _tag: "layout",
+                id: cardLayoutKey(cardId),
+                after: { _tag: "card", col: pushed.col, row: pushed.row, w: pushed.w, h: pushed.h },
+              },
+              ...pushedLayoutEdits(dstRoom, pushed.pushedMap),
+            );
           }
           const diffs = shareDiff(state, applyChanges(state, resolveEdits(state, edits)));
           props.onCommit(
@@ -1100,60 +1432,88 @@ export function RoomsView(props: RoomsProps) {
             diffs,
             `Pulled ${state.resources.get(cardId)?.name ?? cardId} into ${dstRoom.title}.`,
           );
+          markLanded(cardId);
           if (rest.length <= 1) setOpenWin(null);
           return;
         }
       }
 
-      // Same-room grid rearrangement (single card or stack tile): persist layout slot directly.
-      if (
-        !finished.fromStackId &&
-        hit.roomSig === finished.sourceRoom &&
-        hit.cardId === null &&
-        !hit.intoOpenStack
-      ) {
-        const slot = gridSlotAt(finished.sourceRoom, event.clientX, event.clientY);
-        const room = roomBySig.get(finished.sourceRoom);
-        if (slot && room) {
-          const item = room.items.find((each) =>
-            each.kind === "card"
-              ? each.id === finished.clicked
-              : each.members.some((m) => m.id === finished.clicked),
-          );
-          if (item?.kind === "card") {
-            const col = Math.max(0, Math.min(room.cols - item.w, slot.col));
-            props.onCommit(
-              [
-                {
-                  _tag: "layout",
-                  id: cardLayoutKey(item.id),
-                  after: { _tag: "card", col, row: slot.row, w: item.w, h: item.h },
-                },
-              ],
-              [],
+      // ⌘+Drag = Sum: combine source room's circles with target room's circles!
+      const combining =
+        Boolean(event[ALONE_KEY.property] || finished.combine) &&
+        dstRoom !== undefined &&
+        !dstRoom.isPrivate &&
+        srcRoom !== undefined &&
+        !srcRoom.isPrivate &&
+        dstRoom.signature !== srcRoom.signature;
+      if (combining && dstRoom && srcRoom) {
+        const merged = normalizeMembership([...srcRoom.circleIds, ...dstRoom.circleIds]);
+        const moves = new Map<string, Point>();
+        for (const id of finished.ids) moves.set(id, { x: Math.round(world.x), y: Math.round(world.y) });
+        props.onDrop(moves, { _tag: "map", circles: merged });
+        markLanded(finished.movingItemId);
+        return;
+      }
+
+      // Logical-grid center (stack) vs edge/free-cell push-aside drop!
+      if (!finished.fromStackId && dstRoom && !hit.intoOpenStack) {
+        const pt = gridPointAt(dstRoom.signature, event.clientX, event.clientY);
+        if (pt) {
+          const ignoreId = dstRoom.signature === finished.sourceRoom ? finished.movingItemId : null;
+          const logical = logicalCardHit(dstRoom.items, pt.lx, pt.ly, ignoreId);
+          if (logical?.zone === "center") {
+            const targetCardId =
+              logical.item.kind === "card" ? logical.item.id : (logical.item.members[0]?.id ?? null);
+            if (targetCardId && !dragged.has(targetCardId)) {
+              const moves = new Map<string, Point>();
+              for (const id of finished.ids)
+                moves.set(id, { x: Math.round(world.x), y: Math.round(world.y) });
+              props.onDrop(moves, { _tag: "card", id: targetCardId });
+              return;
+            }
+          } else if (dstRoom.signature === finished.sourceRoom) {
+            // Same-room edge push-aside or free cell snap: persist moved item + all pushed neighbors atomically!
+            const targetCell = logical
+              ? edgeInsertCell(logical.item, logical.zone, finished.movingW, finished.movingH, dstRoom.cols)
+              : { col: pt.col, row: pt.row };
+            const pushed = computePushLayout(
+              dstRoom.items,
+              dstRoom.cols,
+              dstRoom.rows,
+              finished.movingItemId,
+              targetCell.col,
+              targetCell.row,
+              finished.movingW,
+              finished.movingH,
             );
-            return;
-          }
-          if (item?.kind === "stack" && item.userStack) {
-            const col = Math.max(0, Math.min(room.cols - item.w, slot.col));
-            props.onCommit(
-              [
-                {
-                  _tag: "layout",
-                  id: stackLayoutKey(item.userStack.id),
-                  after: {
-                    _tag: "stack",
-                    col,
-                    row: slot.row,
-                    w: item.w,
-                    h: item.h,
-                    winCols: item.winCols,
-                    winRows: item.winRows,
-                  },
+            const item = dstRoom.items.find((each) => each.id === finished.movingItemId);
+            const edits: Array<Edit> = [];
+            if (item?.kind === "card") {
+              edits.push({
+                _tag: "layout",
+                id: cardLayoutKey(item.id),
+                after: { _tag: "card", col: pushed.col, row: pushed.row, w: pushed.w, h: pushed.h },
+              });
+            } else if (item?.kind === "stack" && item.userStack) {
+              edits.push({
+                _tag: "layout",
+                id: stackLayoutKey(item.userStack.id),
+                after: {
+                  _tag: "stack",
+                  col: pushed.col,
+                  row: pushed.row,
+                  w: pushed.w,
+                  h: pushed.h,
+                  winCols: item.winCols,
+                  winRows: item.winRows,
                 },
-              ],
-              [],
-            );
+              });
+            }
+            edits.push(...pushedLayoutEdits(dstRoom, pushed.pushedMap));
+            if (edits.length > 0) {
+              props.onCommit(edits, []);
+              markLanded(finished.movingItemId);
+            }
             return;
           }
         }
@@ -1163,22 +1523,29 @@ export function RoomsView(props: RoomsProps) {
       const moves = new Map<string, Point>();
       for (const id of finished.ids) moves.set(id, { x: Math.round(world.x), y: Math.round(world.y) });
       props.onDrop(moves, hit.target);
+      markLanded(finished.movingItemId);
     }
   };
 
   const onWheel = (event: WheelEvent) => {
     if ((event.target as HTMLElement | null)?.closest(".fpop-body, .overlay-panel")) return;
     event.preventDefault();
+    let nextView: View;
     if (event.ctrlKey || event.metaKey) {
       const factor = Math.exp(-event.deltaY * 0.008);
       const s = Math.min(ZOOM.max, Math.max(ZOOM.min, view.s * factor));
-      props.onView({
+      nextView = {
         s,
         x: event.clientX - ((event.clientX - view.x) / view.s) * s,
         y: event.clientY - ((event.clientY - view.y) / view.s) * s,
-      });
+      };
     } else {
-      props.onView({ ...view, x: view.x - event.deltaX, y: view.y - event.deltaY });
+      nextView = { ...view, x: view.x - event.deltaX, y: view.y - event.deltaY };
+    }
+    props.onView(nextView);
+    if (isMobileWidth()) {
+      if (wheelSnapTimer.current !== null) window.clearTimeout(wheelSnapTimer.current);
+      wheelSnapTimer.current = window.setTimeout(() => checkMobileSnap(nextView, -event.deltaX), 160);
     }
   };
 
@@ -1311,13 +1678,27 @@ export function RoomsView(props: RoomsProps) {
   );
 
   const zoomClass = view.s < 0.48 ? "far" : view.s < 0.88 ? "mid" : "near";
+  const mobileSnapped = isMobileWidth() && mobSnapSig !== null && view.s >= MOBILE_SNAP_ZOOM;
 
   const renderWidget = (room: Room, item: RoomItem, inStackWin = false) => {
-    const left = ROOM_GRID.pad + item.col * (ROOM_GRID.cellW + ROOM_GRID.gap);
-    const top = ROOM_GRID.pad + item.row * (ROOM_GRID.cellH + ROOM_GRID.gap);
-    const width = cellPxW(item.w);
-    const height = cellPxH(item.h);
-    const sizeCls = item.w === 1 && item.h === 1 ? "sz-1x1" : item.h === 1 ? "sz-2x1" : "sz-rich";
+    const pushedPos =
+      !inStackWin && pushPreview?.roomSig === room.signature ? pushPreview.pushedMap.get(item.id) : undefined;
+    const resizingCard =
+      !inStackWin &&
+      drag?.type === "resizeCard" &&
+      drag.roomSignature === room.signature &&
+      drag.cardId === item.id;
+    const col = pushedPos?.col ?? item.col;
+    const row = pushedPos?.row ?? item.row;
+    const w = resizingCard ? drag.w : item.w;
+    const h = resizingCard ? drag.h : item.h;
+    const left = ROOM_GRID.pad + col * (ROOM_GRID.cellW + ROOM_GRID.gap);
+    const top = ROOM_GRID.pad + row * (ROOM_GRID.cellH + ROOM_GRID.gap);
+    const width = cellPxW(w);
+    const height = cellPxH(h);
+    const sizeCls = w === 1 && h === 1 ? "sz-1x1" : h === 1 ? "sz-2x1" : "sz-rich";
+    const pushedCls = pushedPos ? " pushed" : "";
+    const landedCls = landedId === item.id ? " landed" : "";
 
     if (item.kind === "stack") {
       const selected = item.members.some((member) => props.selection.cards.has(member.id));
@@ -1332,7 +1713,7 @@ export function RoomsView(props: RoomsProps) {
       return (
         <div
           key={item.id}
-          class={`lw lf ${sizeCls}${selected ? " sel" : ""}${dragging ? " is-dragging" : ""}${target ? " stack-target" : ""}${flash ? " flash" : ""}${dim ? " dim" : ""}`}
+          class={`lw lf ${sizeCls}${pushedCls}${landedCls}${selected ? " sel" : ""}${dragging ? " is-dragging" : ""}${target ? " stack-target" : ""}${flash ? " flash" : ""}${dim ? " dim" : ""}`}
           style={{ left: px(left), top: px(top), width: px(width), height: px(height) }}
           data-stack-key={item.stackKey}
           data-user-stack={item.userStack?.id}
@@ -1343,7 +1724,7 @@ export function RoomsView(props: RoomsProps) {
           data-tip={`${item.title}: ${item.members.length} cards. Click to open stack window, drag to move.`}
         >
           <span class="lf-cnt">{item.members.length}</span>
-          {item.w === 1 && item.h === 1 ? (
+          {w === 1 && h === 1 ? (
             <>
               <div class="lf-mini">
                 {item.members.slice(0, 4).map((member) => (
@@ -1439,7 +1820,7 @@ export function RoomsView(props: RoomsProps) {
     return (
       <div
         key={resource.id}
-        class={`lw ${sizeCls}${isMach ? " is-machine" : ""}${selected ? " sel" : ""}${dragging ? " is-dragging" : ""}${target ? " stack-target" : ""}${flash ? " flash" : ""}${dim ? " dim" : ""}${offline ? " down" : ""}`}
+        class={`lw ${sizeCls}${pushedCls}${landedCls}${isMach ? " is-machine" : ""}${selected ? " sel" : ""}${dragging ? " is-dragging" : ""}${target ? " stack-target" : ""}${flash ? " flash" : ""}${dim ? " dim" : ""}${offline ? " down" : ""}`}
         style={{ left: px(left), top: px(top), width: px(width), height: px(height) }}
         {...dataProps}
         tabIndex={0}
@@ -1447,7 +1828,7 @@ export function RoomsView(props: RoomsProps) {
         aria-label={resource.name}
         data-tip={tip}
       >
-        {item.w === 1 && item.h === 1 ? (
+        {w === 1 && h === 1 ? (
           <>
             <span class={`lw-dot lw-dot-abs ${statusCls}`} />
             <span class="lw-ic">
@@ -1455,7 +1836,7 @@ export function RoomsView(props: RoomsProps) {
             </span>
             <span class="lw-nm">{resource.name}</span>
           </>
-        ) : item.h === 1 ? (
+        ) : h === 1 ? (
           <>
             {!isMach ? (
               <span class="lw-bar">
@@ -1517,6 +1898,13 @@ export function RoomsView(props: RoomsProps) {
             onOpen={(anchor) => props.onMenu({ target: { _tag: "card", id: resource.id }, anchor })}
           />
         </div>
+        {!inStackWin ? (
+          <span
+            class="rsz"
+            data-rsz-card={resource.id}
+            data-tip={`Drag corner knob to resize ${resource.name} (1×1, 2×1, or 2×2).`}
+          />
+        ) : null}
       </div>
     );
   };
@@ -1524,7 +1912,7 @@ export function RoomsView(props: RoomsProps) {
   return (
     <div
       ref={viewportRef}
-      class={`viewport rooms-viewport ${zoomClass}${drag?.type === "pan" ? " panning" : ""}`}
+      class={`viewport rooms-viewport ${zoomClass}${drag?.type === "pan" ? " panning" : ""}${mobileSnapped ? " mob-snapped" : ""}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -1565,7 +1953,7 @@ export function RoomsView(props: RoomsProps) {
           return (
             <article
               key={room.signature}
-              class={`lroom${room.isPrivate ? " private-flush" : ""}${moving ? " moving" : ""}${selectedCircle ? " sel" : ""}${whoLit ? " lit" : ""}${whoDim ? " dim" : ""}${matrixOpen ? " has-overlay" : ""}${over ? " over-target" : ""}${flashRoom ? " flash" : ""}`}
+              class={`lroom${room.isPrivate ? " private-flush" : ""}${moving ? " moving" : ""}${selectedCircle ? " sel" : ""}${whoLit ? " lit" : ""}${whoDim ? " dim" : ""}${matrixOpen ? " has-overlay" : ""}${over && overCombine ? " over-combine" : over ? " over-target" : ""}${flashRoom ? " flash" : ""}`}
               data-room-sig={room.signature}
               data-room-circle={singleCircle?.id}
               style={{
@@ -1689,6 +2077,47 @@ export function RoomsView(props: RoomsProps) {
                   ) : (
                     room.items.map((item) => renderWidget(room, item, false))
                   )}
+                  {pushPreview?.roomSig === room.signature ? (
+                    <>
+                      <div
+                        class="lgrid-cell-ghost"
+                        style={{
+                          left: px(ROOM_GRID.pad + pushPreview.col * (ROOM_GRID.cellW + ROOM_GRID.gap)),
+                          top: px(ROOM_GRID.pad + pushPreview.row * (ROOM_GRID.cellH + ROOM_GRID.gap)),
+                          width: px(cellPxW(pushPreview.w)),
+                          height: px(cellPxH(pushPreview.h)),
+                        }}
+                      />
+                      {pushPreview.edgeBar
+                        ? (() => {
+                            const { item: targetItem, edge } = pushPreview.edgeBar;
+                            const lx = ROOM_GRID.pad + targetItem.col * (ROOM_GRID.cellW + ROOM_GRID.gap);
+                            const ty = ROOM_GRID.pad + targetItem.row * (ROOM_GRID.cellH + ROOM_GRID.gap);
+                            const tw = cellPxW(targetItem.w);
+                            const th = cellPxH(targetItem.h);
+                            const style =
+                              edge === "left"
+                                ? { left: px(lx - 6), top: px(ty + 4), width: "5px", height: px(th - 8) }
+                                : edge === "right"
+                                  ? {
+                                      left: px(lx + tw + 1),
+                                      top: px(ty + 4),
+                                      width: "5px",
+                                      height: px(th - 8),
+                                    }
+                                  : edge === "top"
+                                    ? { left: px(lx + 4), top: px(ty - 6), width: px(tw - 8), height: "5px" }
+                                    : {
+                                        left: px(lx + 4),
+                                        top: px(ty + th + 1),
+                                        width: px(tw - 8),
+                                        height: "5px",
+                                      };
+                            return <div class="edge-bar" style={style} />;
+                          })()
+                        : null}
+                    </>
+                  ) : null}
                 </div>
               </div>
               <span
@@ -1833,6 +2262,93 @@ export function RoomsView(props: RoomsProps) {
               : "Drop on a room"}
         </div>
       ) : null}
+
+      {/* Lifted velocity-tilted drag ghost (blooms between Private grayscale and shared color mid-drag!) */}
+      {drag?.type === "cards" && drag.moved
+        ? (() => {
+            const lead = state.resources.get(drag.clicked);
+            const overPriv =
+              overRoomSig === PRIVATE_ROOM_KEY ||
+              (overRoomSig === null && drag.sourceRoom === PRIVATE_ROOM_KEY);
+            return lead ? (
+              <div
+                class={`drag-ghost${overPriv ? " is-priv" : ""}${overCombine ? " is-combine" : ""}`}
+                style={{
+                  left: px(drag.pointer.x),
+                  top: px(drag.pointer.y),
+                  "--tilt": `${drag.tilt.toFixed(1)}deg`,
+                }}
+              >
+                <ItemIcon resource={lead} />
+                <span class="clip">
+                  {drag.ids.length > 1 ? `${lead.name} (+${drag.ids.length - 1})` : lead.name}
+                </span>
+              </div>
+            ) : null;
+          })()
+        : null}
+
+      {/* Mobile top-aligned room snap bottom pager (K-528, <= 720 px) */}
+      {isMobileWidth() && mobSnapSig && view.s >= MOBILE_SNAP_ZOOM
+        ? (() => {
+            const idx = rooms.findIndex((room) => room.signature === mobSnapSig);
+            const cur = rooms[idx];
+            if (!cur) return null;
+            const step = (delta: number) => {
+              const next = rooms[(idx + delta + rooms.length) % rooms.length];
+              if (next) snapMobileToRoom(next);
+            };
+            return (
+              <div class="mob-snapbar" role="navigation" aria-label="Room switcher">
+                <button
+                  type="button"
+                  class="btn icon sm"
+                  aria-label="Previous room"
+                  data-tip="Previous room."
+                  onClick={() => step(-1)}
+                >
+                  ‹
+                </button>
+                <span class="mob-snap-title">
+                  {cur.isPrivate ? "🔒" : "🏠"} {cur.title}{" "}
+                  <span class="lrh-count">
+                    {idx + 1}/{rooms.length}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  class="btn icon sm"
+                  aria-label="Next room"
+                  data-tip="Next room."
+                  onClick={() => step(1)}
+                >
+                  ›
+                </button>
+                <button
+                  type="button"
+                  class="btn sm"
+                  aria-label="Toggle Who drawer"
+                  data-tip="Open Who drawer."
+                  onClick={() => setWhoOpen((prev) => !prev)}
+                >
+                  👥
+                </button>
+                <button
+                  type="button"
+                  class="btn sm primary"
+                  data-tip="Zoom out to fit all rooms."
+                  onClick={() => {
+                    setMobSnapSig(null);
+                    triggerGlide();
+                    props.onFit();
+                  }}
+                >
+                  All
+                </button>
+              </div>
+            );
+          })()
+        : null}
 
       <div class={`rooms-ctl${props.panelOpen ? " beside-panel" : ""}`}>
         <button

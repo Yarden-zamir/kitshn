@@ -195,7 +195,10 @@ export function WhoDrawer(props: WhoDrawerProps) {
                     aria-pressed={on}
                     data-drag-who={entry.key}
                     data-tip={`${entry.label}: reaches ${count} ${count === 1 ? "room" : "rooms"}. Click to highlight, or drag onto a room / Access Matrix.`}
-                    onClick={() => props.onHighlight(on ? null : entry.key)}
+                    onClick={(event) => {
+                      // Mouse clicks are handled on pointerUp when not dragged; keyboard activation fires detail === 0.
+                      if (event.detail === 0) props.onHighlight(on ? null : entry.key);
+                    }}
                     onPointerDown={(event) => {
                       if (event.button === 0) props.onDragStart(entry, event);
                     }}

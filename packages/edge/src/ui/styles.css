@@ -3139,6 +3139,23 @@ details.raw[open] > summary::before {
     pointer-events: auto;
   }
 }
+.lrh-actions .more {
+  min-width: 1.65rem;
+  min-height: 1.65rem;
+  padding: 2px 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  color: var(--ink);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+.lrh-actions .more:hover {
+  background: var(--select);
+  color: var(--select-fg);
+}
 .lrh-rename {
   font: inherit;
   font-weight: 800;
@@ -3910,12 +3927,118 @@ details.raw[open] > summary::before {
   white-space: nowrap;
 }
 
+.lw .rsz {
+  right: 3px;
+  bottom: 3px;
+  width: 12px;
+  height: 12px;
+}
+.lw.pushed {
+  box-shadow:
+    0 0 0 3px var(--info),
+    var(--shadow-sm);
+}
+.lw.landed {
+  animation: card-land 220ms var(--spring) 1;
+}
+@keyframes card-land {
+  0% {
+    transform: scale(1.05);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.lgrid-cell-ghost {
+  position: absolute;
+  border: 2px dashed var(--border);
+  background: color-mix(in srgb, var(--select) 38%, transparent);
+  border-radius: var(--r-card);
+  pointer-events: none;
+  z-index: 2;
+  transition:
+    left 120ms var(--spring),
+    top 120ms var(--spring),
+    width 120ms var(--spring),
+    height 120ms var(--spring);
+}
+.edge-bar {
+  position: absolute;
+  pointer-events: none;
+  z-index: 18;
+  background: var(--info);
+  border: 1.5px solid var(--border);
+  border-radius: 3px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 36%, transparent);
+}
+.drag-ghost {
+  position: fixed;
+  z-index: 62;
+  pointer-events: none;
+  transform: translate(14px, -18px) rotate(var(--tilt, -2deg));
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  max-width: 220px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-up);
+  transition:
+    filter 180ms ease,
+    background 140ms ease;
+}
+.drag-ghost.is-priv {
+  filter: grayscale(1) opacity(0.82);
+  background: var(--raised);
+}
+.drag-ghost.is-combine {
+  background: var(--green);
+  color: #000000;
+}
+.mob-snapbar {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 20px);
+  padding: 5px 8px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow);
+}
+.mob-snap-title {
+  font-size: 0.8rem;
+  font-weight: 800;
+  max-width: 11rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* While mobile room-snap is active, the bottom pager already provides Who (👥) and Fit (All). */
+.rooms-viewport.mob-snapped .who-fab,
+.rooms-viewport.mob-snapped .rooms-ctl {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .world.glide,
   .lroom,
   .lrh-actions,
   .lw,
+  .lgrid-cell-ghost,
+  .drag-ghost,
   .rsz {
     transition: none;
+    animation: none;
   }
 }
