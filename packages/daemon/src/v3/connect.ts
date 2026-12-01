@@ -1,0 +1,327 @@
+// `/connect`: the one WebSocket from the daemon to the Worker (docs/v3/architecture.md sections 1 and 3).
+// 1. The Worker sends `challenge`; the daemon signs `connectText` with its machine key (K-1704) and names V3_PROTOCOL.
+// 2. After `accepted`, the daemon sends `status` and `exposures`, and the Worker pushes `grants`, `access`, `reach`
+//    and plugin `state`. Ops arrive as `op` (JSON answer) or `stream-open` (binary frames, then `stream-end`).
+// The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
+import { connectText, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
+import type { CardId, DaemonGrants } from "@kitshn/core/client";
+import type { BackupReport } from "./protocol.ts";
+import type { AccessTable, GrantTable } from "./grants.ts";
+import type { ReachTable } from "./link.ts";
+import type { PluginHost, StreamSink } from "./plugin.ts";
+import {
+  type DaemonV3Message,
+  type JobCommand,
+  V3_PROTOCOL,
+  type WorkerMessage,
+  decodeWorkerMessage,
+  encodeFrame,
+} from "./protocol.ts";
+import { errorText } from "./run.ts";
+
+export interface MachineIdentity {
+  /** The kitshn server, such as `https://kit.example.com`. */
+  readonly server: string;
+  readonly machineId: string;
+  /** K-1708: null until the machine has a key; the Worker then gives status only. */
+  readonly key: MachinePrivateKey | null;
+  /** K-107: the Access service token of this machine. */
+  readonly clientId: string;
+  readonly clientSecret: string;
+}
+
+export type JobOutcome = { readonly ok: boolean; readonly output: string; readonly backup?: BackupReport };
+
+/** The jobs of the kernel `jobs` table that run on this machine. */
+export interface JobRunner {
+  run(command: JobCommand): Promise<JobOutcome>;
+}
+
+/** Capability 5: the last desired state of each plugin that the Worker pushed. */
+export class PluginStates {
+  readonly #states = new Map<string, { blob: unknown; rev: string | null }>();
+  readonly #listeners = new Set<(plugin: string) => void>();
+
+  get(plugin: string) {
+    return this.#states.get(plugin) ?? null;
+  }
+
+  set(plugin: string, blob: unknown, rev: string | null) {
+    this.#states.set(plugin, { blob, rev });
+    for (const listener of this.#listeners) listener(plugin);
+  }
+
+  onChange(listener: (plugin: string) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+}
+
+export interface ConnectionDeps {
+  readonly identity: MachineIdentity;
+  readonly version: string;
+  readonly os: string;
+  readonly host: PluginHost;
+  readonly grants: GrantTable;
+  readonly access: AccessTable;
+  readonly reach: ReachTable;
+  readonly states: PluginStates;
+  readonly jobs: JobRunner;
+  readonly log: (text: string) => void;
+}
+
+/** What the connection needs of a WebSocket. Tests pass a real one against a fake Worker. */
+export interface Transport {
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+}
+
+/** Closed by the daemon: the Worker sent a message that the protocol does not allow. */
+export const PROTOCOL_ERROR = 4400;
+
+export class Connection {
+  #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
+  readonly #streams = new Map<number, AbortController>();
+  readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+  readonly #unsubscribe: () => void;
+  #jobs: Promise<void> = Promise.resolve();
+  #nextRequest = 1;
+
+  constructor(
+    private readonly deps: ConnectionDeps,
+    private readonly transport: Transport,
+  ) {
+    this.#unsubscribe = deps.host.onChange((change) => {
+      if (this.#phase !== "accepted") return;
+      if (change === "plugins") this.#sendStatus();
+      else this.#send({ type: "exposures", exposures: deps.host.exposures() });
+    });
+  }
+
+  get accepted() {
+    return this.#phase === "accepted";
+  }
+
+  #send(message: DaemonV3Message) {
+    if (this.#phase === "closed") return;
+    this.transport.send(JSON.stringify(message));
+  }
+
+  #sendStatus() {
+    this.#send({
+      type: "status",
+      version: this.deps.version,
+      os: this.deps.os,
+      plugins: this.deps.host.report(),
+    });
+  }
+
+  /** Handles one WebSocket message. Never throws: a broken message closes the connection. */
+  async receive(data: string | Uint8Array): Promise<void> {
+    if (this.#phase === "closed") return;
+    if (typeof data !== "string")
+      return this.#refuse("the Worker sent a binary frame, and no stream reads input");
+    let message: WorkerMessage;
+    try {
+      message = decodeWorkerMessage(JSON.parse(data));
+    } catch (error) {
+      return this.#refuse(`the Worker sent a message that daemon v3 cannot read: ${errorText(error)}`);
+    }
+    if (message.type === "challenge") return this.#answer(message);
+    if (message.type === "accepted") {
+      if (this.#phase !== "answered")
+        return this.#refuse("the Worker accepted a connection that did not answer");
+      this.#phase = "accepted";
+      this.#sendStatus();
+      this.#send({ type: "exposures", exposures: this.deps.host.exposures() });
+      return;
+    }
+    if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
+    this.#handle(message);
+  }
+
+  async #answer(message: Extract<WorkerMessage, { type: "challenge" }>) {
+    const { identity, log } = this.deps;
+    if (this.#phase !== "challenged") return this.#refuse("the Worker sent a second challenge");
+    if (message.fingerprint === null || identity.key === null) {
+      log("kitshn has no key for this machine, so it gets status only and no job (K-1708).");
+      return;
+    }
+    const signature = await signText(
+      identity.key,
+      connectText(identity.server, identity.machineId, message.challenge),
+    );
+    this.#phase = "answered";
+    this.#send({ type: "answer", signature, protocol: V3_PROTOCOL });
+  }
+
+  #handle(message: Exclude<WorkerMessage, { type: "challenge" | "accepted" }>) {
+    const { deps } = this;
+    switch (message.type) {
+      case "grants":
+        deps.grants.replace(message.tables satisfies readonly DaemonGrants[], message.hash);
+        return;
+      case "access":
+        deps.access.replace(message.teamDomain, message.cards);
+        return;
+      case "reach":
+        deps.reach.replace(message.peers);
+        return;
+      case "state":
+        deps.states.set(message.plugin, message.blob, message.rev);
+        return;
+      case "request-answer": {
+        const pending = this.#requests.get(message.requestId);
+        if (pending === undefined) return;
+        this.#requests.delete(message.requestId);
+        if (message.error === null) pending.resolve();
+        else pending.reject(new Error(message.error));
+        return;
+      }
+      case "op":
+        void this.#call(message);
+        return;
+      case "stream-open":
+        void this.#stream(message);
+        return;
+      case "stream-close":
+        this.#streams.get(message.stream)?.abort();
+        this.#streams.delete(message.stream);
+        return;
+      case "job":
+        // Jobs run one after another, as in kitshn 2, so two backups never compete for the disk.
+        this.#jobs = this.#jobs.then(() => this.#job(message));
+        return;
+    }
+  }
+
+  async #call(message: Extract<WorkerMessage, { type: "op" }>) {
+    try {
+      const data = await this.deps.host.call(message.op, message);
+      this.#send({ type: "result", id: message.id, ok: true, data: data ?? null });
+    } catch (error) {
+      this.#send({ type: "result", id: message.id, ok: false, error: errorText(error) });
+    }
+  }
+
+  async #stream(message: Extract<WorkerMessage, { type: "stream-open" }>) {
+    if (this.#streams.has(message.stream))
+      return this.#refuse(`the Worker opened stream ${message.stream} twice`);
+    const controller = new AbortController();
+    this.#streams.set(message.stream, controller);
+    // Known limit: frames go out without waiting for the WebSocket buffer to drain. A log or exec stream is small
+    // against the link; revisit when a stream op carries bulk data.
+    const sink: StreamSink = {
+      write: (bytes) => {
+        if (!controller.signal.aborted && this.#phase !== "closed")
+          this.transport.send(encodeFrame(message.stream, bytes));
+      },
+      signal: controller.signal,
+    };
+    let error: string | null = null;
+    try {
+      await this.deps.host.stream(message.op, message, sink);
+    } catch (failed) {
+      error = errorText(failed);
+    }
+    // A stream that the Worker closed gets no end: the viewer is gone.
+    if (controller.signal.aborted) return;
+    this.#streams.delete(message.stream);
+    this.#send({ type: "stream-end", stream: message.stream, error });
+  }
+
+  async #job(message: Extract<WorkerMessage, { type: "job" }>) {
+    let result: JobOutcome;
+    try {
+      result = await this.deps.jobs.run(message.command);
+    } catch (error) {
+      result = { ok: false, output: errorText(error) };
+    }
+    this.#send({ type: "jobResult", id: message.id, result });
+  }
+
+  /** Capability 5: asks the Worker to store a plugin's opaque state. Resolves when the Worker answers. */
+  setState(plugin: string, blob: unknown): Promise<void> {
+    if (this.#phase !== "accepted") return Promise.reject(new Error("the daemon is not connected to kitshn"));
+    const requestId = `r${this.#nextRequest++}`;
+    return new Promise((resolve, reject) => {
+      this.#requests.set(requestId, { resolve, reject });
+      this.#send({ type: "state-set", requestId, plugin, blob });
+    });
+  }
+
+  /** K-1610: the audit name of one Path A call; never its body. */
+  linkAudit(cardId: CardId, name: string, status: number) {
+    if (this.#phase !== "accepted") return;
+    this.#send({ type: "link-audit", cardId, name, status });
+  }
+
+  cardStatus(cardId: CardId, status: "online" | "offline") {
+    if (this.#phase !== "accepted") return;
+    this.#send({ type: "card-status", cardId, status });
+  }
+
+  #refuse(reason: string) {
+    this.deps.log(reason);
+    this.transport.close(PROTOCOL_ERROR, reason.slice(0, 120));
+    this.closed();
+  }
+
+  /** The WebSocket closed: every stream stops and every waiting request fails. */
+  closed() {
+    if (this.#phase === "closed") return;
+    this.#phase = "closed";
+    this.#unsubscribe();
+    for (const controller of this.#streams.values()) controller.abort();
+    this.#streams.clear();
+    for (const pending of this.#requests.values())
+      pending.reject(new Error("the connection to kitshn closed"));
+    this.#requests.clear();
+  }
+}
+
+/** Opens `/connect` with the machine's Access service token, and resolves when it closes. */
+export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) => void): Promise<number> {
+  const url = new URL("/connect", deps.identity.server);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(url, {
+    headers: {
+      "CF-Access-Client-Id": deps.identity.clientId,
+      "CF-Access-Client-Secret": deps.identity.clientSecret,
+    },
+  });
+  ws.binaryType = "arraybuffer";
+  const connection = new Connection(deps, {
+    send: (data) => ws.send(data),
+    close: (code, reason) => ws.close(code, reason),
+  });
+  return new Promise((resolve) => {
+    ws.addEventListener("open", () => onOpen?.(connection));
+    ws.addEventListener("message", (event) => {
+      const data: unknown = event.data;
+      void connection.receive(typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer));
+    });
+    ws.addEventListener("close", (event) => {
+      connection.closed();
+      resolve(event.code);
+    });
+  });
+}
+
+/** Reconnects after each close, with a backoff from 1 s to 60 s, until the signal aborts. */
+export async function connectLoop(
+  deps: ConnectionDeps,
+  signal: AbortSignal,
+  onConnection: (connection: Connection | null) => void,
+): Promise<void> {
+  let delay = 1000;
+  while (!signal.aborted) {
+    const startedAt = Date.now();
+    const code = await connect(deps, onConnection);
+    onConnection(null);
+    deps.log(`the connection to kitshn closed (${code})`);
+    // A connection that held for a minute was healthy: the next try starts fast again.
+    delay = Date.now() - startedAt > 60_000 ? 1000 : Math.min(delay * 2, 60_000);
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
