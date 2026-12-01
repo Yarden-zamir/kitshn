@@ -45,7 +45,8 @@ const failure = (result: OpResult<"ask.answer"> | OpResult<"wire.delete">) =>
       ? "This answer needs another approval, which kitshn never does."
       : result.error.message;
 
-function useNow(stepMs: number) {
+/** The current time, stepped every `stepMs`. */
+export function useNow(stepMs: number) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), stepMs);

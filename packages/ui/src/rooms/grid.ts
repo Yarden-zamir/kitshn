@@ -1,0 +1,300 @@
+// The pure logical grid of the Rooms map, adapted from the kitshn 2 launcher grid. Every hit test runs on
+// logical cells, not on DOM boxes, so CSS transitions never make a drop target jitter. The `ui_layout` body
+// is visual only: security never reads it (docs/v3/pillars.md section 6).
+
+export const CELL_W = 112;
+export const CELL_H = 88;
+export const GAP = 10;
+/** Room padding around the grid, and the room head above it. */
+export const PAD = 12;
+export const HEAD = 20;
+export const ROOM_GAP = 44;
+export const MIN_COLS = 2;
+export const MAX_COLS = 8;
+export const DEFAULT_COLS = 4;
+/** The phone breakpoint: at or below it the map snaps to one room at a time. */
+export const MOBILE_BREAKPOINT = 720;
+/** The outer band of a card that pushes it aside. The inner 48% is the Folder target. */
+export const EDGE_RATIO = 0.26;
+
+/** The three card footprints. A 1-wide card is always 1 high. */
+export type Span = { readonly w: 1; readonly h: 1 } | { readonly w: 2; readonly h: 1 | 2 };
+
+export interface Cell {
+  readonly col: number;
+  readonly row: number;
+}
+export type Slot = Cell & Span;
+export interface GridRect extends Cell {
+  readonly id: string;
+  readonly w: number;
+  readonly h: number;
+}
+
+export type Edge = "left" | "right" | "top" | "bottom";
+export type HitZone = "center" | Edge;
+
+export const spanPx = (cells: number, cell: number) => cells * cell + Math.max(0, cells - 1) * GAP;
+export const gridWidth = (cols: number) => spanPx(cols, CELL_W);
+export const gridHeight = (rows: number) => spanPx(rows, CELL_H);
+export const roomWidth = (cols: number) => PAD * 2 + gridWidth(cols);
+export const roomHeight = (rows: number) => HEAD + PAD * 2 + gridHeight(rows);
+export const cellOrigin = ({ col, row }: Cell) => ({ x: col * (CELL_W + GAP), y: row * (CELL_H + GAP) });
+
+export const toSpan = (w: number, h: number): Span => (w >= 2 ? { w: 2, h: h >= 2 ? 2 : 1 } : { w: 1, h: 1 });
+
+const overlaps = (a: GridRect, b: GridRect) =>
+  a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
+
+/** The zone of `rect` under the logical point, or null when the point is outside it. */
+export function hitZone(rect: GridRect, lx: number, ly: number): HitZone | null {
+  const { x, y } = cellOrigin(rect);
+  const w = spanPx(rect.w, CELL_W);
+  const h = spanPx(rect.h, CELL_H);
+  if (lx < x || lx > x + w || ly < y || ly > y + h) return null;
+  const fx = (lx - x) / w;
+  const fy = (ly - y) / h;
+  const inner = (f: number) => f >= EDGE_RATIO && f <= 1 - EDGE_RATIO;
+  if (inner(fx) && inner(fy)) return "center";
+  const distances: readonly [Edge, number][] = [
+    ["left", fx],
+    ["right", 1 - fx],
+    ["top", fy],
+    ["bottom", 1 - fy],
+  ];
+  return distances.reduce((best, next) => (next[1] < best[1] ? next : best))[0];
+}
+
+/** The first rect under the logical point, skipping `ignoreId` (the dragged card). */
+export function hitRect<T extends GridRect>(
+  rects: readonly T[],
+  lx: number,
+  ly: number,
+  ignoreId: string | null,
+): { readonly rect: T; readonly zone: HitZone } | null {
+  for (const rect of rects) {
+    if (rect.id === ignoreId) continue;
+    const zone = hitZone(rect, lx, ly);
+    if (zone !== null) return { rect, zone };
+  }
+  return null;
+}
+
+/** The cell under the logical point, clamped so a `w`-wide card fits in `cols`. */
+export function cellAt(lx: number, ly: number, cols: number, w = 1): Cell {
+  const col = Math.floor(lx / (CELL_W + GAP));
+  const row = Math.floor(ly / (CELL_H + GAP));
+  return { col: Math.max(0, Math.min(cols - Math.min(w, cols), col)), row: Math.max(0, row) };
+}
+
+/** The cell where a `w`-wide card lands when it drops on one edge of `target`. */
+export function edgeInsertCell(target: GridRect, edge: Edge, w: number, cols: number): Cell {
+  const fit = (col: number) => Math.max(0, Math.min(cols - w, col));
+  switch (edge) {
+    case "left":
+      return { col: fit(target.col - w), row: target.row };
+    case "right":
+      return { col: fit(target.col + target.w), row: target.row };
+    case "top":
+      return { col: fit(target.col), row: target.row };
+    case "bottom":
+      return { col: fit(target.col), row: target.row + target.h };
+  }
+}
+
+const fits = (placed: readonly GridRect[], rect: GridRect, cols: number) =>
+  rect.col >= 0 && rect.row >= 0 && rect.col + rect.w <= cols && !placed.some((o) => overlaps(rect, o));
+
+function firstFree(placed: readonly GridRect[], id: string, w: number, h: number, cols: number): Cell {
+  if (w > cols) throw new Error(`grid: a ${w}-wide rect never fits in ${cols} columns`);
+  for (let row = 0; ; row += 1)
+    for (let col = 0; col + w <= cols; col += 1)
+      if (fits(placed, { id, col, row, w, h }, cols)) return { col, row };
+}
+
+export interface PushLayout {
+  /** The slot reserved for the moving card. */
+  readonly slot: GridRect;
+  /** The cards that moved out of the way, by id. */
+  readonly pushed: ReadonlyMap<string, Cell>;
+  readonly rows: number;
+}
+
+/**
+ * Live push-aside: reserves the slot of the moving card and moves each card that collides with it to the
+ * nearest free slot, preferring the same row and the rows below.
+ */
+export function computePushLayout(rects: readonly GridRect[], cols: number, moving: GridRect): PushLayout {
+  const w = Math.max(1, Math.min(moving.w, cols));
+  const slot: GridRect = {
+    ...moving,
+    w,
+    col: Math.max(0, Math.min(cols - w, moving.col)),
+    row: Math.max(0, moving.row),
+  };
+  const placed: GridRect[] = [slot];
+  const displaced: GridRect[] = [];
+  for (const rect of rects) {
+    if (rect.id === moving.id) continue;
+    if (overlaps(rect, slot)) displaced.push(rect);
+    else placed.push(rect);
+  }
+  const pushed = new Map<string, Cell>();
+  const lastRow = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), 0) + 2;
+  for (const rect of displaced) {
+    const rw = Math.min(rect.w, cols);
+    let best: Cell | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let row = 0; row <= lastRow + rect.h; row += 1)
+      for (let col = 0; col + rw <= cols; col += 1) {
+        if (!fits(placed, { id: rect.id, col, row, w: rw, h: rect.h }, cols)) continue;
+        const score = Math.hypot(col - rect.col, (row - rect.row) * 1.15) + (row < rect.row ? 0.4 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          best = { col, row };
+        }
+      }
+    const spot = best ?? firstFree(placed, rect.id, rw, rect.h, cols);
+    placed.push({ ...rect, ...spot, w: rw });
+    pushed.set(rect.id, spot);
+  }
+  const rows = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), 1);
+  return { slot, pushed, rows };
+}
+
+/** The footprint after a corner resize drag of `(dx, dy)` world units. */
+export function snapSpan(dx: number, dy: number, start: Span, cols: number): Span {
+  const w = start.w + Math.round(dx / (CELL_W + GAP));
+  const h = start.h + Math.round(dy / (CELL_H + GAP));
+  return cols < 2 ? { w: 1, h: 1 } : toSpan(w, h);
+}
+
+export interface PackItem {
+  readonly id: string;
+  readonly saved: Slot | undefined;
+  readonly span: Span;
+}
+
+/** Places saved slots first, so a manual arrangement stays stable, then fills the rest in reading order. */
+export function packGrid(items: readonly PackItem[], cols: number, minRows = 1) {
+  const placed: GridRect[] = [];
+  const rest: PackItem[] = [];
+  for (const item of items) {
+    const saved = item.saved;
+    const rect = saved && { id: item.id, col: saved.col, row: saved.row, w: saved.w, h: saved.h };
+    if (rect && fits(placed, rect, cols)) placed.push(rect);
+    else rest.push(item);
+  }
+  for (const item of rest) {
+    const span = item.span.w > cols ? toSpan(1, 1) : item.span;
+    placed.push({ id: item.id, ...firstFree(placed, item.id, span.w, span.h, cols), w: span.w, h: span.h });
+  }
+  const rows = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), minRows);
+  return { rects: placed, rows };
+}
+
+export interface View {
+  readonly x: number;
+  readonly y: number;
+  readonly s: number;
+}
+export interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export const MIN_ZOOM = 0.3;
+export const MAX_ZOOM = 1.6;
+export const clampZoom = (s: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, s));
+
+/** Zooms by `factor` and keeps the world point under `(px, py)` in place. */
+export function zoomAt(view: View, factor: number, px: number, py: number): View {
+  const s = clampZoom(view.s * factor);
+  const k = s / view.s;
+  return { s, x: px - (px - view.x) * k, y: py - (py - view.y) * k };
+}
+
+/** The view that shows every box in a viewport of `width × height`, with a margin. */
+export function fitView(boxes: readonly Box[], width: number, height: number, margin = 40): View {
+  if (boxes.length === 0) return { x: margin, y: margin, s: 1 };
+  const left = Math.min(...boxes.map((b) => b.x));
+  const top = Math.min(...boxes.map((b) => b.y - HEAD));
+  const right = Math.max(...boxes.map((b) => b.x + b.width));
+  const bottom = Math.max(...boxes.map((b) => b.y + b.height));
+  const s = clampZoom(
+    Math.min(1, (width - margin * 2) / (right - left), (height - margin * 2) / (bottom - top)),
+  );
+  return { s, x: (width - (right - left) * s) / 2 - left * s, y: margin - top * s };
+}
+
+/** The mobile room snap: the room fills the width and its title sits right under the top edge. */
+export function mobileSnapView(box: Box, viewportWidth: number, top = 12): View {
+  const vw = Math.max(220, viewportWidth);
+  const s = clampZoom(Math.min(1, (vw - 24) / box.width));
+  return { s, x: (vw - box.width * s) / 2 - box.x * s, y: top - (box.y - HEAD) * s };
+}
+
+// --- ui_layout -------------------------------------------------------------------------------------------
+
+export interface RoomPlace {
+  readonly x: number;
+  readonly y: number;
+  readonly cols: number;
+}
+export interface WindowPlace {
+  readonly x: number;
+  readonly y: number;
+  readonly cols: number;
+  readonly rows: number;
+}
+
+/** The `ui_layout` body: canvas positions only. Slot keys are core `targetKey`s (`card:<id>`, `room:<id>`). */
+export interface Layout {
+  readonly version: 1;
+  readonly rooms: Readonly<Record<string, RoomPlace>>;
+  readonly slots: Readonly<Record<string, Slot>>;
+  readonly windows: Readonly<Record<string, WindowPlace>>;
+}
+
+export const EMPTY_LAYOUT: Layout = { version: 1, rooms: {}, slots: {}, windows: {} };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
+const isCoord = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+function entries<T>(value: unknown, decode: (entry: Record<string, unknown>) => T | null) {
+  const out: Record<string, T> = {};
+  if (!isRecord(value)) return out;
+  for (const [key, entry] of Object.entries(value)) {
+    const decoded = isRecord(entry) ? decode(entry) : null;
+    if (decoded !== null) out[key] = decoded;
+  }
+  return out;
+}
+
+/**
+ * Reads a stored `ui_layout` body. The body is visual only and may come from an older build, so a bad entry
+ * drops out and a bad body reads as empty: the map then packs that part again.
+ */
+export function decodeLayout(value: unknown): Layout {
+  if (!isRecord(value) || value.version !== 1) return EMPTY_LAYOUT;
+  return {
+    version: 1,
+    rooms: entries(value.rooms, ({ x, y, cols }) =>
+      isCoord(x) && isCoord(y) && isCount(cols)
+        ? { x, y, cols: Math.max(MIN_COLS, Math.min(MAX_COLS, cols)) }
+        : null,
+    ),
+    slots: entries(value.slots, ({ col, row, w, h }) =>
+      isCount(col) && isCount(row) && isCount(w) && isCount(h) ? { col, row, ...toSpan(w, h) } : null,
+    ),
+    windows: entries(value.windows, ({ x, y, cols, rows }) =>
+      isCoord(x) && isCoord(y) && isCount(cols) && isCount(rows) && cols > 0 && rows > 0
+        ? { x, y, cols, rows }
+        : null,
+    ),
+  };
+}

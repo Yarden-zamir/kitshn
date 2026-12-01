@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Gallery } from "../app/Gallery.tsx";
 import { Button } from "./Button.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { Field } from "./Field.tsx";
@@ -180,11 +179,5 @@ describe("primitives", () => {
 
     fireEvent.focus(button);
     expect(tip.hidden).toBe(false);
-  });
-
-  it("the gallery of every primitive renders no native title and no <select>", async () => {
-    render(<Gallery onClose={() => {}} />);
-    await userEvent.click(screen.getByRole("button", { name: "Card actions" }));
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });

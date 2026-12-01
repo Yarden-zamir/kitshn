@@ -1,0 +1,941 @@
+// The Rooms map: a dots canvas with pan, zoom and Fit, top-level Rooms, the flush Private room, Folder windows,
+// drag and drop on the logical grid, the Who drawer and the Access Matrix. On a phone it snaps to one room.
+import {
+  cardTarget,
+  roomTarget,
+  targetKey,
+  type Card,
+  type CardId,
+  type Graph,
+  type Level,
+  type MemberId,
+  type RoomId,
+  type Target,
+} from "@kitshn/core/client";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { Button } from "../primitives/Button.tsx";
+import { cx } from "../primitives/cx.ts";
+import { Menu, type MenuItem } from "../primitives/Menu.tsx";
+import { AccessMatrix, MEMBER_ICON, tierCounts } from "./AccessMatrix.tsx";
+import { newWireCall } from "./apply.ts";
+import { commitSlots, parseDrop, resolveCardDrop, roomDrop, type DropGrid, type DropIntent } from "./drop.ts";
+import { FolderWindow } from "./FolderWindow.tsx";
+import {
+  CELL_H,
+  CELL_W,
+  GAP,
+  HEAD,
+  MAX_COLS,
+  MIN_COLS,
+  MOBILE_BREAKPOINT,
+  PAD,
+  cellOrigin,
+  computePushLayout,
+  fitView,
+  gridHeight,
+  gridWidth,
+  mobileSnapView,
+  snapSpan,
+  spanPx,
+  toSpan,
+  zoomAt,
+  type Cell,
+  type GridRect,
+  type Layout,
+  type Span,
+  type View,
+  type WindowPlace,
+} from "./grid.ts";
+import {
+  DEFAULT_WINDOW,
+  PRIVATE_ROOM_ID,
+  cardFace,
+  directWires,
+  isLit,
+  layoutRooms,
+  memberReach,
+  packRoom,
+  roomInHighlight,
+  searchReach,
+  sumWires,
+  type GridItem,
+  type Highlight,
+  type RoomBox,
+} from "./model.ts";
+import { FolderTile, RoomCard } from "./RoomCard.tsx";
+import type { RoomsSnapshot, RoomsSource } from "./source.ts";
+import type { useRooms } from "./store.ts";
+import { WhoDrawer } from "./WhoDrawer.tsx";
+
+type Point = { readonly x: number; readonly y: number };
+interface Press {
+  readonly start: Point;
+  readonly pointer: Point;
+  readonly moved: boolean;
+}
+type SizePreview = { readonly slot: GridRect; readonly pushed: ReadonlyMap<string, Cell> };
+
+type DragKind =
+  | { readonly kind: "pan"; readonly origin: View }
+  | {
+      readonly kind: "card";
+      readonly card: Card;
+      readonly span: Span;
+      readonly tilt: number;
+      readonly sum: boolean;
+      readonly intent: DropIntent | null;
+    }
+  | { readonly kind: "folder"; readonly roomId: RoomId; readonly over: RoomId | null }
+  | { readonly kind: "member"; readonly memberId: MemberId; readonly over: string | null }
+  | { readonly kind: "room"; readonly roomId: RoomId; readonly origin: Point }
+  | { readonly kind: "room-size"; readonly roomId: RoomId; readonly cols: number }
+  | {
+      readonly kind: "card-size";
+      readonly card: Card;
+      readonly roomId: RoomId;
+      readonly rect: GridRect;
+      readonly preview: SizePreview | null;
+    }
+  | { readonly kind: "window" | "window-size"; readonly roomId: RoomId; readonly origin: WindowPlace };
+type Drag = Press & DragKind;
+
+/** Pixels a press must travel before it counts as a drag. */
+const SLOP = 5;
+/** A horizontal swipe longer than this steps to the next room on a phone. */
+const SWIPE = 52;
+const LAND_MS = 260;
+const MATRIX_W = 336;
+const STEP_X = CELL_W + GAP;
+const STEP_Y = CELL_H + GAP;
+const MAX_WINDOW = 6;
+
+const PHONE = `(max-width: ${MOBILE_BREAKPOINT}px)`;
+const subscribePhone = (onChange: () => void) => {
+  const query = window.matchMedia(PHONE);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+};
+const usePhone = () => useSyncExternalStore(subscribePhone, () => window.matchMedia(PHONE).matches);
+
+/** The topmost `data-drop` (or card) under the pointer that `accept` takes. */
+function dropAt(point: Point, accept: (value: string) => boolean): string | null {
+  for (const element of document.elementsFromPoint(point.x, point.y)) {
+    if (!(element instanceof HTMLElement)) continue;
+    const value = element.dataset.drop ?? (element.dataset.card ? `card|${element.dataset.card}` : undefined);
+    if (value !== undefined && accept(value)) return value;
+  }
+  return null;
+}
+const isRoomDrop = (value: string) => value.startsWith("room|");
+/** The room or Folder window under the pointer. */
+function roomAt(point: Point): RoomId | null {
+  const value = dropAt(point, isRoomDrop);
+  if (value === null) return null;
+  const spot = parseDrop(value);
+  return spot.kind === "room" ? spot.roomId : null;
+}
+
+const clampInt = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(value)));
+
+const freezeRooms = (layout: Layout, boxes: readonly RoomBox[]): Layout => ({
+  ...layout,
+  rooms: Object.fromEntries(boxes.map((box) => [box.room.id, { x: box.x, y: box.y, cols: box.cols }])),
+});
+
+export interface RoomsMapProps {
+  readonly graph: Graph;
+  readonly snapshot: RoomsSnapshot;
+  readonly layout: Layout;
+  readonly onLayout: (update: (current: Layout) => Layout) => void;
+  readonly search: string;
+  readonly now: number;
+  readonly store: Pick<ReturnType<typeof useRooms>, "run" | "runCall" | "setNotice">;
+  readonly rename: RoomsSource["rename"];
+  readonly onOpenCard: (cardId: CardId) => void;
+}
+
+export function RoomsMap(props: RoomsMapProps) {
+  const { graph, layout, now, store } = props;
+  const viewport = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<View>({ x: 40, y: 40, s: 1 });
+  const [drag, setDragState] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const justDragged = useRef(false);
+  const fitted = useRef(false);
+  const [selected, setSelected] = useState<CardId | null>(null);
+  const [openFolder, setOpenFolder] = useState<RoomId | null>(null);
+  const [matrix, setMatrix] = useState<RoomId | null>(null);
+  const [whoOpen, setWhoOpen] = useState(false);
+  const [who, setWho] = useState<MemberId | null>(null);
+  const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
+  const [landed, setLanded] = useState<CardId | null>(null);
+  const [snap, setSnap] = useState(0);
+  const phone = usePhone();
+
+  const setDrag = (next: Drag | null) => {
+    dragRef.current = next;
+    setDragState(next);
+  };
+
+  const boxes = layoutRooms(graph, layout);
+  const highlight: Highlight | null =
+    who !== null && graph.members.has(who)
+      ? memberReach(graph, who, now)
+      : props.search.trim() !== ""
+        ? searchReach(graph, props.search)
+        : null;
+
+  const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
+  const folderParent = folder ? boxes.find((box) => box.room.id === folder.parentRoomId) : undefined;
+  const windowPlace: WindowPlace | null =
+    folder && folderParent
+      ? (layout.windows[folder.id] ?? {
+          // A new window floats over its parent room, a little below the room head.
+          x: folderParent.x + PAD * 3,
+          y: folderParent.y + HEAD + PAD * 4,
+          ...DEFAULT_WINDOW,
+        })
+      : null;
+  const folderPack = folder && windowPlace ? packRoom(graph, folder, layout, windowPlace.cols) : null;
+
+  const grids = new Map<RoomId, DropGrid>(boxes.map((box) => [box.room.id, box]));
+  if (folder && folderPack)
+    grids.set(folder.id, { room: folder, cols: folderPack.cols, items: folderPack.items });
+
+  // --- view ------------------------------------------------------------------------------------------------
+
+  const fit = () => {
+    const element = viewport.current;
+    if (element) setView(fitView(boxes, element.clientWidth, element.clientHeight));
+  };
+  const focusRoom = (box: RoomBox) => {
+    const element = viewport.current;
+    if (element) setView(fitView([box], element.clientWidth, element.clientHeight, 56));
+  };
+  const zoomBy = (factor: number) => {
+    const element = viewport.current;
+    if (element)
+      setView((current) => zoomAt(current, factor, element.clientWidth / 2, element.clientHeight / 2));
+  };
+
+  useLayoutEffect(() => {
+    if (fitted.current || boxes.length === 0 || phone) return;
+    fitted.current = true;
+    fit();
+  });
+
+  const snapBox = boxes[Math.min(snap, boxes.length - 1)];
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!phone || !snapBox || !element) return;
+    setView(mobileSnapView(snapBox, element.clientWidth));
+  }, [phone, snapBox?.room.id, snapBox?.x, snapBox?.y, snapBox?.width]);
+  const step = (delta: number) => setSnap((current) => (current + delta + boxes.length) % boxes.length);
+
+  const onWheel = useEffectEvent((event: WheelEvent) => {
+    if (phone) return;
+    event.preventDefault();
+    const rect = viewport.current?.getBoundingClientRect();
+    if (!rect) return;
+    if (event.ctrlKey || event.metaKey)
+      setView((current) =>
+        zoomAt(current, Math.exp(-event.deltaY * 0.01), event.clientX - rect.left, event.clientY - rect.top),
+      );
+    else setView((current) => ({ ...current, x: current.x - event.deltaX, y: current.y - event.deltaY }));
+  });
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // --- ops -------------------------------------------------------------------------------------------------
+
+  const land = (cardId: CardId) => {
+    setLanded(cardId);
+    setTimeout(() => setLanded((current) => (current === cardId ? null : current)), LAND_MS);
+  };
+
+  const roomName = (roomId: RoomId) => graph.rooms.get(roomId)?.name ?? roomId;
+  const canSum = (from: RoomId, to: RoomId) =>
+    from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
+
+  /** ⌘+Drag = Sum: a new independent Room with `wires(A) ∪ wires(B)`, then the card moves into it. */
+  const sum = async (card: Card, to: RoomId) => {
+    const from = card.roomId;
+    const wires = sumWires(graph, from, to, Date.now());
+    const name = `${roomName(from)} + ${roomName(to)}`.slice(0, 80);
+    const isPublic = Boolean(graph.rooms.get(from)?.public || graph.rooms.get(to)?.public);
+    const created = await store.run("room.create", { name, parentRoomId: null, public: isPublic });
+    if (!created.ok) return;
+    const roomId = created.data.roomId;
+    for (const wire of wires) {
+      const set = await store.run("wire.set", {
+        ...wire,
+        wireId: null,
+        targetKind: "room",
+        targetId: roomId,
+      });
+      if (!set.ok) return;
+    }
+    const moved = await store.run("card.move", { cardId: card.id, toRoomId: roomId });
+    if (moved.ok)
+      store.setNotice(`Made ${name} with ${wires.length} Wires and moved ${cardFace(card).title} in.`);
+  };
+
+  const makeFolder = async (card: Card, intent: Extract<DropIntent, { kind: "folder-new" }>) => {
+    const created = await store.run("room.create", {
+      name: "New folder",
+      parentRoomId: intent.roomId,
+      public: false,
+    });
+    if (!created.ok) return;
+    const folderId = created.data.roomId;
+    const { col, row } = intent.slot;
+    props.onLayout((current) => ({
+      ...current,
+      slots: { ...current.slots, [targetKey(roomTarget(folderId))]: { col, row, w: 1, h: 1 } },
+    }));
+    for (const each of [intent.target, card]) {
+      const moved = await store.run("card.move", { cardId: each.id, toRoomId: folderId });
+      if (!moved.ok) return;
+    }
+    setOpenFolder(folderId);
+  };
+
+  const dropCard = (card: Card, intent: DropIntent, summing: boolean) => {
+    land(card.id);
+    switch (intent.kind) {
+      case "slot": {
+        const grid = grids.get(intent.roomId);
+        if (!grid) throw new Error(`dropCard: no grid for ${intent.roomId}`);
+        props.onLayout((current) => commitSlots(current, grid.items, intent));
+        if (intent.roomId === card.roomId) return;
+        if (summing && canSum(card.roomId, intent.roomId)) void sum(card, intent.roomId);
+        else void store.run("card.move", { cardId: card.id, toRoomId: intent.roomId });
+        return;
+      }
+      case "folder-new":
+        void makeFolder(card, intent);
+        return;
+      case "into-folder":
+        if (card.roomId !== intent.folder.id)
+          void store.run("card.move", { cardId: card.id, toRoomId: intent.folder.id });
+    }
+  };
+
+  const wireMember = (memberId: MemberId, value: string) => {
+    const spot = parseDrop(value);
+    const at = (target: Target, level: Level) => void store.runCall(newWireCall(target, memberId, level));
+    switch (spot.kind) {
+      case "room":
+        if (spot.roomId === PRIVATE_ROOM_ID)
+          store.setNotice("The Private room holds no Wires. Drop on a card instead.");
+        else at(roomTarget(spot.roomId), "view");
+        return;
+      case "card":
+        at(cardTarget(spot.cardId), "view");
+        return;
+      case "tier":
+        at(spot.target, spot.level);
+    }
+  };
+
+  // --- drag ------------------------------------------------------------------------------------------------
+
+  const press = (event: ReactPointerEvent<HTMLElement>, kind: DragKind) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    const start = { x: event.clientX, y: event.clientY };
+    setDrag({ ...kind, start, pointer: start, moved: false });
+  };
+
+  const gridPoint = (roomId: RoomId, point: Point) => {
+    const element = viewport.current?.querySelector(`[data-grid="${CSS.escape(roomId)}"]`);
+    if (!element) return null;
+    const rect = element.getBoundingClientRect();
+    return { lx: (point.x - rect.left) / view.s, ly: (point.y - rect.top) / view.s };
+  };
+
+  const onMove = useEffectEvent((event: PointerEvent) => {
+    const current = dragRef.current;
+    if (!current) return;
+    const pointer = { x: event.clientX, y: event.clientY };
+    const sx = pointer.x - current.start.x;
+    const sy = pointer.y - current.start.y;
+    if (!current.moved && Math.hypot(sx, sy) < SLOP) return;
+    const dx = sx / view.s;
+    const dy = sy / view.s;
+    const moved = { pointer, moved: true } as const;
+    // The first move of a room freezes every room in place, so the automatic flow cannot reshuffle them.
+    if (!current.moved && (current.kind === "room" || current.kind === "room-size"))
+      props.onLayout((layout) => freezeRooms(layout, boxes));
+    switch (current.kind) {
+      case "pan":
+        setView({
+          ...current.origin,
+          x: phone ? current.origin.x : current.origin.x + sx,
+          y: current.origin.y + sy,
+        });
+        setDrag({ ...current, ...moved });
+        return;
+      case "room":
+        props.onLayout((layout) => ({
+          ...layout,
+          rooms: {
+            ...layout.rooms,
+            [current.roomId]: {
+              cols: layout.rooms[current.roomId]?.cols ?? MIN_COLS,
+              x: current.origin.x + dx,
+              y: current.origin.y + dy,
+            },
+          },
+        }));
+        break;
+      case "room-size":
+        props.onLayout((layout) => {
+          const place = layout.rooms[current.roomId];
+          if (!place) return layout;
+          const cols = clampInt(current.cols + dx / STEP_X, MIN_COLS, MAX_COLS);
+          return { ...layout, rooms: { ...layout.rooms, [current.roomId]: { ...place, cols } } };
+        });
+        break;
+      case "window":
+      case "window-size": {
+        const { origin } = current;
+        const next =
+          current.kind === "window"
+            ? { ...origin, x: origin.x + dx, y: origin.y + dy }
+            : {
+                ...origin,
+                cols: clampInt(origin.cols + dx / STEP_X, 1, MAX_WINDOW),
+                rows: clampInt(origin.rows + dy / STEP_Y, 1, MAX_WINDOW),
+              };
+        props.onLayout((layout) => ({ ...layout, windows: { ...layout.windows, [current.roomId]: next } }));
+        break;
+      }
+      case "card-size": {
+        const grid = grids.get(current.roomId);
+        if (!grid) return;
+        const span = snapSpan(dx, dy, toSpan(current.rect.w, current.rect.h), grid.cols);
+        const push = computePushLayout(
+          grid.items.map((item) => item.rect),
+          grid.cols,
+          { ...current.rect, ...span },
+        );
+        setDrag({ ...current, ...moved, preview: push });
+        return;
+      }
+      case "card": {
+        const roomId = roomAt(pointer);
+        const grid = roomId === null ? undefined : grids.get(roomId);
+        const at = roomId === null ? null : gridPoint(roomId, pointer);
+        const intent = grid && at ? resolveCardDrop(grid, current.card, current.span, at.lx, at.ly) : null;
+        const velocity = event.movementX;
+        const tilt = current.tilt * 0.65 + Math.max(-6.5, Math.min(6.5, velocity * 0.42 - 1.4)) * 0.35;
+        setDrag({ ...current, ...moved, intent, tilt, sum: event.metaKey || event.ctrlKey });
+        return;
+      }
+      case "folder": {
+        const roomId = roomAt(pointer);
+        const target = roomId === null ? undefined : graph.rooms.get(roomId);
+        const parent = graph.rooms.get(current.roomId)?.parentRoomId;
+        const over = target && target.parentRoomId === null && target.id !== parent ? target.id : null;
+        setDrag({ ...current, ...moved, over });
+        return;
+      }
+      case "member":
+        setDrag({ ...current, ...moved, over: dropAt(pointer, () => true) });
+        return;
+    }
+    setDrag({ ...current, ...moved });
+  });
+
+  const onUp = useEffectEvent(() => {
+    const current = dragRef.current;
+    setDrag(null);
+    if (!current) return;
+    if (current.moved) justDragged.current = true;
+    if (!current.moved) {
+      if (current.kind === "card") setSelected((id) => (id === current.card.id ? null : current.card.id));
+      if (current.kind === "folder") setOpenFolder((id) => (id === current.roomId ? null : current.roomId));
+      if (current.kind === "member") setWho((id) => (id === current.memberId ? null : current.memberId));
+      return;
+    }
+    switch (current.kind) {
+      case "pan": {
+        const sx = current.pointer.x - current.start.x;
+        if (phone && Math.abs(sx) > SWIPE && Math.abs(sx) > Math.abs(current.pointer.y - current.start.y))
+          step(sx < 0 ? 1 : -1);
+        return;
+      }
+      case "card":
+        if (current.intent) dropCard(current.card, current.intent, current.sum);
+        return;
+      case "folder":
+        if (current.over)
+          void store.run("room.move", { roomId: current.roomId, toParentRoomId: current.over });
+        return;
+      case "member":
+        if (current.over) wireMember(current.memberId, current.over);
+        return;
+      case "card-size": {
+        const grid = grids.get(current.roomId);
+        const preview = current.preview;
+        if (grid && preview)
+          props.onLayout((layout) =>
+            commitSlots(layout, grid.items, { kind: "slot", roomId: current.roomId, ...preview }),
+          );
+        return;
+      }
+      default:
+        return;
+    }
+  });
+
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (!dragging) return;
+    const up = () => onUp();
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+  }, [dragging]);
+
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || renaming) return;
+    if (matrix !== null) setMatrix(null);
+    else if (openFolder !== null) setOpenFolder(null);
+    else if (who !== null) setWho(null);
+    else setSelected(null);
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // --- render ----------------------------------------------------------------------------------------------
+
+  const previewIn = (roomId: RoomId): SizePreview | null => {
+    if (drag?.kind === "card" && drag.moved && drag.intent?.kind === "slot" && drag.intent.roomId === roomId)
+      return drag.intent;
+    if (drag?.kind === "card-size" && drag.roomId === roomId) return drag.preview;
+    return null;
+  };
+
+  const renderItem = (item: GridItem, roomId: RoomId, preview: SizePreview | null) => {
+    const pushedTo = preview?.pushed.get(item.rect.id);
+    if (item.kind === "folder") {
+      const inFolder = (id: CardId) => highlight?.cards.has(id) ?? false;
+      return (
+        <FolderTile
+          key={item.rect.id}
+          room={item.room}
+          cards={item.cards}
+          rect={item.rect}
+          pushedTo={pushedTo}
+          dim={
+            highlight !== null &&
+            !highlight.rooms.has(item.room.id) &&
+            !item.cards.some((c) => inFolder(c.id))
+          }
+          reach={undefined}
+          target={
+            drag?.kind === "card" &&
+            drag.intent?.kind === "into-folder" &&
+            drag.intent.folder.id === item.room.id
+          }
+          directWires={directWires(graph, roomTarget(item.room.id)).length}
+          open={openFolder === item.room.id}
+          onPointerDown={(event) => press(event, { kind: "folder", roomId: item.room.id, over: null })}
+          onOpen={() => setOpenFolder(openFolder === item.room.id ? null : item.room.id)}
+        />
+      );
+    }
+    const { card } = item;
+    const sized =
+      drag?.kind === "card-size" && drag.card.id === card.id && drag.preview ? drag.preview.slot : null;
+    return (
+      <RoomCard
+        key={item.rect.id}
+        card={card}
+        rect={sized ?? item.rect}
+        pushedTo={sized ? undefined : pushedTo}
+        dim={highlight !== null && !highlight.cards.has(card.id)}
+        reach={highlight?.cards.get(card.id)}
+        target={
+          drag?.kind === "card" && drag.intent?.kind === "folder-new" && drag.intent.target.id === card.id
+        }
+        directWires={directWires(graph, cardTarget(card.id)).length}
+        lit={isLit(graph, card.id, now)}
+        selected={selected === card.id}
+        lifted={drag?.kind === "card" && drag.moved && drag.card.id === card.id}
+        landed={landed === card.id}
+        onPointerDown={(event) =>
+          press(event, {
+            kind: "card",
+            card,
+            span: toSpan(item.rect.w, item.rect.h),
+            tilt: -2,
+            sum: false,
+            intent: null,
+          })
+        }
+        onResizeStart={(event) =>
+          press(event, { kind: "card-size", card, roomId, rect: item.rect, preview: null })
+        }
+        onOpen={() => props.onOpenCard(card.id)}
+      />
+    );
+  };
+
+  const slotGhost = (preview: SizePreview | null) => {
+    if (!preview || drag?.kind !== "card") return null;
+    const { x, y } = cellOrigin(preview.slot);
+    return (
+      <div
+        className="slot-ghost"
+        style={{
+          left: x,
+          top: y,
+          width: spanPx(preview.slot.w, CELL_W),
+          height: spanPx(preview.slot.h, CELL_H),
+        }}
+      />
+    );
+  };
+
+  const overRoom = (roomId: RoomId) =>
+    (drag?.kind === "card" &&
+      drag.moved &&
+      drag.intent !== null &&
+      "roomId" in drag.intent &&
+      drag.intent.roomId === roomId) ||
+    (drag?.kind === "folder" && drag.over === roomId) ||
+    (drag?.kind === "member" && drag.over === roomDrop(roomId));
+  const summing = (roomId: RoomId) =>
+    drag?.kind === "card" &&
+    drag.sum &&
+    drag.intent?.kind === "slot" &&
+    drag.intent.roomId === roomId &&
+    canSum(drag.card.roomId, roomId);
+
+  const startRename = (roomId: RoomId) => {
+    if (props.rename) setRenaming({ roomId, value: roomName(roomId) });
+  };
+  const commitRename = () => {
+    if (!renaming || !props.rename) return;
+    const name = renaming.value.trim();
+    setRenaming(null);
+    if (name !== "" && name !== roomName(renaming.roomId))
+      void props.rename(renaming.roomId, name.slice(0, 80));
+  };
+
+  const matrixRoom = matrix === null ? undefined : graph.rooms.get(matrix);
+  const matrixStyle = (): CSSProperties => {
+    const element = viewport.current;
+    if (!matrixRoom || !element) return {};
+    const box = boxes.find((each) => each.room.id === matrixRoom.id);
+    const anchor = box
+      ? { x: box.x + box.width, y: box.y - HEAD }
+      : windowPlace
+        ? { x: windowPlace.x + PAD * 2 + gridWidth(windowPlace.cols), y: windowPlace.y }
+        : { x: 0, y: 0 };
+    const left = Math.max(8, Math.min(element.clientWidth - MATRIX_W - 8, view.x + anchor.x * view.s + 10));
+    const top = Math.max(8, Math.min(element.clientHeight - 120, view.y + anchor.y * view.s));
+    return phone ? {} : { left, top };
+  };
+  const dropTier = (target: Target): Level | null => {
+    if (drag?.kind !== "member" || drag.over === null) return null;
+    const spot = parseDrop(drag.over);
+    return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
+  };
+
+  const ghostCard = drag?.kind === "card" && drag.moved ? drag.card : null;
+  // The live bloom of the ghost: grayscale over Private (which clears direct Wires), full color over a Room.
+  const ghostOverPrivate =
+    drag?.kind === "card" &&
+    (drag.intent && "roomId" in drag.intent ? drag.intent.roomId : drag.card.roomId) === PRIVATE_ROOM_ID;
+  const ghostSum =
+    drag?.kind === "card" &&
+    drag.intent?.kind === "slot" &&
+    drag.sum &&
+    canSum(drag.card.roomId, drag.intent.roomId);
+
+  return (
+    <div
+      ref={viewport}
+      className={cx("map dots", dragging && "dragging")}
+      aria-label="Rooms map"
+      role="application"
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        const target = event.target as Element;
+        if (target.closest("[data-card], [data-folder], button, input, a, .knob, .matrix, .who")) return;
+        const start = { x: event.clientX, y: event.clientY };
+        setDrag({ kind: "pan", origin: view, start, pointer: start, moved: false });
+      }}
+      onDoubleClick={(event) => {
+        const target = event.target as Element;
+        if (target.closest("[data-card], [data-folder], button, input, .matrix, .who, .window")) return;
+        const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
+        const box = roomElement && boxes.find((each) => roomDrop(each.room.id) === roomElement.dataset.drop);
+        if (box) focusRoom(box);
+        else fit();
+      }}
+    >
+      <div className="world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }}>
+        {boxes.map((box) => {
+          const preview = previewIn(box.room.id);
+          const lit = highlight !== null && roomInHighlight(highlight, box);
+          const direct = directWires(graph, roomTarget(box.room.id));
+          const isRenaming = renaming?.roomId === box.room.id;
+          const items: MenuItem[] = [
+            ...(box.isPrivate
+              ? []
+              : [{ id: "access", label: "Access", onSelect: () => setMatrix(box.room.id) }]),
+            ...(props.rename
+              ? [{ id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) }]
+              : []),
+            { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
+            {
+              id: "folder",
+              label: "New folder",
+              onSelect: () =>
+                void store.run("room.create", {
+                  name: "New folder",
+                  parentRoomId: box.room.id,
+                  public: false,
+                }),
+            },
+          ];
+          return (
+            <section
+              key={box.room.id}
+              className={cx(
+                "room",
+                box.isPrivate && "private",
+                overRoom(box.room.id) && "over",
+                summing(box.room.id) && "sum",
+                highlight !== null && (lit ? "lit" : "dim"),
+                matrix === box.room.id && "selected",
+                drag?.kind === "room" && drag.roomId === box.room.id && "moving",
+              )}
+              style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
+              data-drop={roomDrop(box.room.id)}
+              aria-label={`Room ${box.room.name}`}
+            >
+              <header className="room-head">
+                {isRenaming ? (
+                  <input
+                    className="field room-rename"
+                    aria-label={`Rename ${box.room.name}`}
+                    value={renaming.value}
+                    maxLength={80}
+                    autoFocus
+                    onChange={(event) => setRenaming({ roomId: box.room.id, value: event.target.value })}
+                    onBlur={commitRename}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") commitRename();
+                      if (event.key === "Escape") setRenaming(null);
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="room-tab"
+                    aria-expanded={box.isPrivate ? undefined : matrix === box.room.id}
+                    onPointerDown={(event) =>
+                      press(event, { kind: "room", roomId: box.room.id, origin: { x: box.x, y: box.y } })
+                    }
+                    onClick={() => {
+                      if (justDragged.current) {
+                        justDragged.current = false;
+                        return;
+                      }
+                      if (!box.isPrivate) setMatrix(matrix === box.room.id ? null : box.room.id);
+                    }}
+                    onDoubleClick={(event) => {
+                      event.stopPropagation();
+                      startRename(box.room.id);
+                    }}
+                  >
+                    <span className="clip">{box.room.name}</span>
+                    <span className="count">{box.cardCount}</span>
+                    {box.isPrivate && <span className="room-note">· 0 Wires</span>}
+                  </button>
+                )}
+                <div className="room-actions">
+                  {!box.isPrivate && (
+                    <Button size="sm" onClick={() => setMatrix(matrix === box.room.id ? null : box.room.id)}>
+                      {tierCounts(direct)}
+                    </Button>
+                  )}
+                  <Menu label={`Room ${box.room.name} actions`} items={items} />
+                </div>
+              </header>
+              <div
+                className="room-grid"
+                data-grid={box.room.id}
+                style={{
+                  top: HEAD + PAD,
+                  left: PAD,
+                  width: gridWidth(box.cols),
+                  height: gridHeight(box.rows),
+                }}
+              >
+                {box.items.length === 0 && (
+                  <p className="room-empty">
+                    {box.isPrivate ? "Drop here to make a card private" : "Drop cards here"}
+                  </p>
+                )}
+                {box.items.map((item) => renderItem(item, box.room.id, preview))}
+                {slotGhost(preview)}
+              </div>
+              <span
+                className="knob room-knob"
+                aria-hidden="true"
+                onPointerDown={(event) =>
+                  press(event, { kind: "room-size", roomId: box.room.id, cols: box.cols })
+                }
+              />
+            </section>
+          );
+        })}
+
+        {folder && folderParent && windowPlace && folderPack && (
+          <FolderWindow
+            folder={folder}
+            parentName={folderParent.room.name}
+            place={windowPlace}
+            rows={folderPack.rows}
+            cardCount={folderPack.cardCount}
+            directWires={directWires(graph, roomTarget(folder.id)).length}
+            over={overRoom(folder.id)}
+            dim={
+              highlight !== null &&
+              !folderPack.items.some((item) => item.kind === "card" && highlight.cards.has(item.card.id))
+            }
+            onHeadDown={(event) => press(event, { kind: "window", roomId: folder.id, origin: windowPlace })}
+            onResizeStart={(event) =>
+              press(event, { kind: "window-size", roomId: folder.id, origin: windowPlace })
+            }
+            onAccess={() => setMatrix(folder.id)}
+            onTurnIntoRoom={() => {
+              setOpenFolder(null);
+              void store.run("room.turn_into_room", { roomId: folder.id });
+            }}
+            onClose={() => setOpenFolder(null)}
+          >
+            {folderPack.items.map((item) => renderItem(item, folder.id, previewIn(folder.id)))}
+            {slotGhost(previewIn(folder.id))}
+          </FolderWindow>
+        )}
+      </div>
+
+      <div className="who-dock">
+        <WhoDrawer
+          graph={graph}
+          open={whoOpen}
+          active={who}
+          reach={(memberId) => memberReach(graph, memberId, now)}
+          onToggle={() => setWhoOpen(!whoOpen)}
+          onHighlight={setWho}
+          onPress={(memberId, event) => press(event, { kind: "member", memberId, over: null })}
+        />
+      </div>
+
+      {matrixRoom && (
+        <AccessMatrix
+          key={matrixRoom.id}
+          graph={graph}
+          snapshot={props.snapshot}
+          target={roomTarget(matrixRoom.id)}
+          now={now}
+          runCall={store.runCall}
+          dropTier={dropTier(roomTarget(matrixRoom.id))}
+          highlightMember={who}
+          onClose={() => setMatrix(null)}
+          style={matrixStyle()}
+        />
+      )}
+
+      {!phone && (
+        <div className="map-tools" role="group" aria-label="Zoom">
+          <Button size="sm" icon aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
+            −
+          </Button>
+          <Button size="sm" onClick={fit}>
+            Fit
+          </Button>
+          <Button size="sm" icon aria-label="Zoom in" onClick={() => zoomBy(1.2)}>
+            +
+          </Button>
+          <span className="zoom mono">{Math.round(view.s * 100)}%</span>
+        </div>
+      )}
+
+      {phone && snapBox && (
+        <nav className="pager" aria-label="Rooms">
+          <Button icon aria-label="Previous room" onClick={() => step(-1)}>
+            ‹
+          </Button>
+          <span className="pager-title">
+            <strong className="clip">{snapBox.room.name}</strong>
+            <span className="count">
+              {Math.min(snap, boxes.length - 1) + 1} / {boxes.length}
+            </span>
+          </span>
+          <Button icon aria-label="Next room" onClick={() => step(1)}>
+            ›
+          </Button>
+        </nav>
+      )}
+
+      {ghostCard && drag?.kind === "card" && (
+        <div
+          className={cx("ghost", ghostOverPrivate && !ghostCard.public && "priv", ghostSum && "sum")}
+          style={
+            {
+              left: drag.pointer.x,
+              top: drag.pointer.y,
+              "--tilt": `${drag.tilt.toFixed(1)}deg`,
+            } as CSSProperties
+          }
+        >
+          <span aria-hidden="true">{cardFace(ghostCard).icon}</span>
+          <span className="clip">{cardFace(ghostCard).title}</span>
+          {ghostSum && <span className="tag green">SUM</span>}
+        </div>
+      )}
+      {drag?.kind === "member" && drag.moved && (
+        <div className="ghost member" style={{ left: drag.pointer.x, top: drag.pointer.y } as CSSProperties}>
+          {(() => {
+            const member = graph.members.get(drag.memberId);
+            return member ? `${MEMBER_ICON(member)} ${member.name}` : drag.memberId;
+          })()}
+        </div>
+      )}
+      {drag?.kind === "folder" && drag.moved && (
+        <div className="ghost" style={{ left: drag.pointer.x, top: drag.pointer.y } as CSSProperties}>
+          📁 {roomName(drag.roomId)}
+        </div>
+      )}
+    </div>
+  );
+}
