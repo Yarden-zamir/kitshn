@@ -42,10 +42,9 @@ const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
 /** The largest card body, as JSON text. A card body is plugin data, so the kernel only bounds its size. */
 export const CARD_BODY_MAX_CHARS = 16 * 1024;
 const CardBody = Schema.JsonObject.check(
-  Schema.makeFilter(
-    (body: Schema.JsonObject) => JSON.stringify(body).length <= CARD_BODY_MAX_CHARS,
-    { expected: `a card body of at most ${CARD_BODY_MAX_CHARS} characters of JSON` },
-  ),
+  Schema.makeFilter((body: Schema.JsonObject) => JSON.stringify(body).length <= CARD_BODY_MAX_CHARS, {
+    expected: `a card body of at most ${CARD_BODY_MAX_CHARS} characters of JSON`,
+  }),
 );
 const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
 

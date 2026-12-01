@@ -30,7 +30,8 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
   if (emails.length === 0) throw new Error("The owner bootstrap needs at least one email");
   const sql = storage.sql;
   storage.transactionSync(() => {
-    if (!isEmpty(sql, "members") || !isEmpty(sql, "cards")) throw new Error("The owner bootstrap needs an empty store.");
+    if (!isEmpty(sql, "members") || !isEmpty(sql, "cards"))
+      throw new Error("The owner bootstrap needs an empty store.");
     store.putCard(sql, {
       id: ADMIN_CARD_ID,
       kind: ADMIN_KIND,
@@ -42,7 +43,13 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
     store.putMember(sql, { id: OWNERS_SET_ID, kind: "set", body: { name: "Owners" } });
     for (const email of emails) {
       const id = crypto.randomUUID();
-      store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId: email, body: { name: email } });
+      store.putMember(sql, {
+        id,
+        kind: "leaf",
+        verifier: "person",
+        externalId: email,
+        body: { name: email },
+      });
       store.addMemberEdge(sql, OWNERS_SET_ID, id);
     }
     store.putWire(sql, {

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   PENDING_ASKS_PER_CALLER,
   getCard,
+  getMember,
   getRoom,
   getValue,
   getWire,
@@ -359,6 +360,116 @@ describe("change.undo", () => {
     expect(await inDb(object, (sql) => getRoom(sql, roomId))).toMatchObject({ parentRoomId: "team" });
     await op(object, "ana", "change.undo", { changeId: created.body.data?.changeId });
     expect(await inDb(object, (sql) => getRoom(sql, roomId))).toBeNull();
+  });
+});
+
+describe("card and Room ops", () => {
+  it("creates a card, sets its data, renames and publishes a Room, and undoes each", async () => {
+    const object = await seed();
+    const undo = async (change: { body: OpAnswer }) =>
+      (await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok;
+
+    const created = await op(object, "ana", "card.create", {
+      kind: "file",
+      roomId: "team",
+      placeId: null,
+      body: { name: "new.txt", hostname: null },
+    });
+    const cardId = String(created.body.data?.cardId);
+    expect(await inDb(object, (sql) => getCard(sql, cardId))).toMatchObject({ kind: "file", roomId: "team" });
+    expect(await undo(created)).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, cardId))).toBeNull();
+
+    const data = await op(object, "ana", "card.set_data", {
+      cardId: "vault",
+      data: { allowInPreviews: false },
+    });
+    expect(await inDb(object, (sql) => getCard(sql, "vault")?.body)).toEqual({ allowInPreviews: false });
+    expect(await undo(data)).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "vault")?.body)).toEqual({});
+
+    const renamed = await op(object, "ana", "room.rename", { roomId: "team", name: "Team" });
+    expect(await inDb(object, (sql) => getRoom(sql, "team")?.name)).toBe("Team");
+    expect(await undo(renamed)).toBe(true);
+    expect(await inDb(object, (sql) => getRoom(sql, "team")?.name)).toBe("team");
+
+    const published = await op(object, "ana", "room.set_public", { roomId: "team", public: true });
+    expect(await inDb(object, (sql) => getRoom(sql, "team")?.public)).toBe(true);
+    expect(await undo(published)).toBe(true);
+    expect(await inDb(object, (sql) => getRoom(sql, "team")?.public)).toBe(false);
+  });
+
+  it("keeps the keys of a card body that card.set_data does not name", async () => {
+    const object = await seed();
+    expect(
+      (await op(object, "ana", "card.set_data", { cardId: "app", data: { hostname: null } })).body.ok,
+    ).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.body)).toEqual({
+      hostname: null,
+      name: "app.txt",
+    });
+  });
+
+  it("refuses Private Room edits, kernel card kinds and a place that is not a place", async () => {
+    const object = await seed();
+    const code = async (name: string, input: unknown, who: Who = "ana") =>
+      (await op(object, who, name, input)).body.error?.code;
+    expect(await code("room.rename", { roomId: "private", name: "Mine" })).toBe("invalid");
+    expect(await code("room.set_public", { roomId: "private", public: true })).toBe("invalid");
+    const card = { roomId: "team", placeId: null, body: {} };
+    expect(await code("card.create", { ...card, kind: "admin" })).toBe("invalid");
+    expect(await code("card.create", { ...card, kind: "place" })).toBe("invalid");
+    expect(await code("card.create", { ...card, kind: "file", placeId: "app" })).toBe("invalid");
+    expect(await code("card.create", { ...card, kind: "file", roomId: "gone" })).toBe("not-found");
+    expect(await code("card.create", { ...card, kind: "file" }, "bob")).toBe("refused");
+    // The Private room needs control on admin, which ana holds.
+    expect(
+      (await op(object, "ana", "card.create", { ...card, kind: "file", roomId: "private" })).body.ok,
+    ).toBe(true);
+  });
+});
+
+describe("service token ids", () => {
+  it("names a token leaf's service token in Access policies and keeps it across a rename", async () => {
+    const object = await seed();
+    const agent = { memberId: "agent", kind: "leaf", verifier: "token", externalId: "agent.access" };
+    expect(
+      (await op(object, "ana", "member.set", { ...agent, name: "agent", serviceTokenId: "tok-agent" })).body
+        .ok,
+    ).toBe(true);
+    expect((await op(object, "ana", "member.set", { ...agent, name: "Agent" })).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getMember(sql, "agent")?.body)).toEqual({
+      name: "Agent",
+      serviceTokenId: "tok-agent",
+    });
+    expect(
+      (
+        await op(object, "ana", "member.set", {
+          memberId: "bob",
+          name: "bob",
+          kind: "leaf",
+          verifier: "person",
+          externalId: "bob@example.com",
+          serviceTokenId: "tok-bob",
+        })
+      ).body.error?.code,
+    ).toBe("invalid");
+
+    // `asks` Wires never reach Access, so the agent needs a direct Wire on the exposed card.
+    const wired = await op(object, "ana", "wire.set", {
+      ...timedWire(Date.now() + HOUR),
+      endsAt: null,
+      targetKind: "card",
+      targetId: "app",
+      who: "agent",
+    });
+    expect(wired.body.ok).toBe(true);
+    await until(async () => (await cfCalls(object)).length > 0);
+    await settled(object);
+    const policy = await runInDurableObject(stub(object), (instance) =>
+      instance.cf.calls.findLast((call) => call.op === "put" && call.key === "app:tokens"),
+    );
+    expect(policy).toMatchObject({ body: { include: [{ service_token: { token_id: "tok-agent" } }] } });
   });
 });
 

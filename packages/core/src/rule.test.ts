@@ -244,13 +244,17 @@ describe("kernelRequirements", () => {
     expect(create("private", null)).toEqual(["card:admin:control:card.create"]);
     expect(create("work", "box")).toEqual(["room:work:control:card.create", "card:box:control:card.create"]);
     expect(
-      targets(kernelRequirements(graph, { op: "card.set_data", input: { cardId: C("doc"), data: { a: 1 } } })),
+      targets(
+        kernelRequirements(graph, { op: "card.set_data", input: { cardId: C("doc"), data: { a: 1 } } }),
+      ),
     ).toEqual(["card:doc:control:card.set_data"]);
     expect(
       targets(kernelRequirements(graph, { op: "room.rename", input: { roomId: R("proj"), name: "x" } })),
     ).toEqual(["room:proj:control:room.rename"]);
     expect(
-      targets(kernelRequirements(graph, { op: "room.set_public", input: { roomId: R("private"), public: true } })),
+      targets(
+        kernelRequirements(graph, { op: "room.set_public", input: { roomId: R("private"), public: true } }),
+      ),
     ).toEqual(["card:admin:control:room.set_public"]);
   });
 

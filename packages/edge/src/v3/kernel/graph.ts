@@ -75,7 +75,7 @@ export const serviceTokenIdOf = (body: store.Json): string | null => {
   return typeof id === "string" && id !== "" ? id : null;
 };
 
-export const toMember =(row: store.Member, memberIds: readonly string[]): Member => {
+export const toMember = (row: store.Member, memberIds: readonly string[]): Member => {
   const name = memberName(row.body, row.id);
   if (row.kind === "set")
     return { kind: "set", id: row.id as MemberId, name, memberIds: memberIds as readonly MemberId[] };

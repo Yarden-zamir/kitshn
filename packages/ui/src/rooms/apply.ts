@@ -75,8 +75,12 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       return withGraph({ wires: graph.wires.filter((wire) => wire.id !== call.input.wireId) });
     case "pause.set":
       return { ...snapshot, paused: call.input.paused };
-    // Member edits, Ask answers and Undo change what only the Worker knows: the reload shows them.
+    // Member edits, new cards, card data, Room names and publicity, Ask answers and Undo: the reload shows them.
     case "member.set":
+    case "card.create":
+    case "card.set_data":
+    case "room.rename":
+    case "room.set_public":
     case "ask.answer":
     case "ask.cancel":
     case "change.undo":

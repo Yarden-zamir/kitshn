@@ -713,7 +713,10 @@ function execute(
     case "room.set_public": {
       const { roomId } = call.input;
       if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays private.");
-      writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), public: call.input.public });
+      writer.room(roomId, {
+        ...found(store.getRoom(sql, roomId), "room", roomId),
+        public: call.input.public,
+      });
       return { changeId: done(`room.set_public ${roomId} ${call.input.public}`) };
     }
     case "room.create": {
@@ -848,7 +851,10 @@ function tokenBody(
     return {};
   }
   if (input.serviceTokenId !== undefined) return { serviceTokenId: input.serviceTokenId };
-  const same = existing?.kind === "leaf" && existing.verifier === "token" && existing.externalId === input.externalId;
-  const kept = same ? serviceTokenIdOf(found(store.getMember(sql, existing.id), "member", existing.id).body) : null;
+  const same =
+    existing?.kind === "leaf" && existing.verifier === "token" && existing.externalId === input.externalId;
+  const kept = same
+    ? serviceTokenIdOf(found(store.getMember(sql, existing.id), "member", existing.id).body)
+    : null;
   return kept === null ? {} : { serviceTokenId: kept };
 }
