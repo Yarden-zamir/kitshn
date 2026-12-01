@@ -314,6 +314,9 @@ importers:
       '@babel/parser':
         specifier: 8.0.8
         version: 8.0.8
+      '@kitshn/core':
+        specifier: workspace:*
+        version: link:../core
       '@types/node':
         specifier: 24.19.2
         version: 24.19.2
