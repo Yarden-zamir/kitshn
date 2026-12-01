@@ -4,4 +4,4 @@ export * from "./audience.ts";
 export * from "./rule.ts";
 export * from "./compile.ts";
 export * from "./k105.ts";
-export type { OpError, OpInput, OpName, OpOutput, OpResult } from "./ops.ts";
+export type { AskDuration, OpError, OpInput, OpName, OpOutput, OpResult } from "./ops.ts";

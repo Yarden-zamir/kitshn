@@ -10,6 +10,7 @@ import {
   type Graph,
   type Member,
   type MemberId,
+  type PauseMode,
   type Room,
   type Target,
   type Wire,
@@ -17,7 +18,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
-import { PAUSE_KEY } from "./op.ts";
+import { pauseModeOf } from "./op.ts";
 
 /**
  * What the map draws for one viewer: the whole graph for an admin, else the part that the viewer reaches. It never
@@ -31,7 +32,9 @@ export interface V3State {
   readonly wires: readonly Wire[];
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
+  /** `pauseMode !== "off"`, kept for readers that know only Pause. */
   readonly paused: boolean;
+  readonly pauseMode: PauseMode;
   /** The pending Asks that this viewer can answer. */
   readonly pendingAsksCount: number;
 }
@@ -113,6 +116,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
       }
     : visibleGraph(graph, viewer, now);
   const shown = new Set(members.map((member) => member.id));
+  const pauseMode = pauseModeOf(sql);
   // Known limit: a layout body is opaque grid data that names cards and Rooms, so only an admin gets it. Revisit
   // when the layout has a schema that a per-viewer filter can read.
   const uiLayout: Record<string, store.Json> = {};
@@ -134,7 +138,8 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     ),
     wires,
     uiLayout,
-    paused: store.getMeta(sql, PAUSE_KEY) === "1",
+    paused: pauseMode !== "off",
+    pauseMode,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
   };
 }

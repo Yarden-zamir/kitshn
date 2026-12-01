@@ -53,7 +53,16 @@ export interface AccessPolicy {
   readonly allow: readonly AccessAllow[];
 }
 
-export function compileAccess(graph: Graph, cardId: CardId, now: number): AccessPolicy {
+/** `off` and `pause` leave Access as the graph says. `lockdown` also closes public cards (K-1504). */
+export const PAUSE_MODES = ["off", "pause", "lockdown"] as const;
+export type PauseMode = (typeof PAUSE_MODES)[number];
+
+export function compileAccess(
+  graph: Graph,
+  cardId: CardId,
+  now: number,
+  pauseMode: PauseMode = "off",
+): AccessPolicy {
   const { publicView, grants } = reachGrants(graph, cardId, now);
   const entries = new Map<string, AccessAllow>();
   for (const grant of grants) {
@@ -73,7 +82,12 @@ export function compileAccess(graph: Graph, cardId: CardId, now: number): Access
       endsAt,
     });
   }
-  return { cardId, bypass: publicView, allow: [...entries.values()].sort(byLeafThenPasskey) };
+  return {
+    cardId,
+    // Lockdown drops every Bypass, so each hostname asks for an Access login; Wires still let their Members in.
+    bypass: publicView && pauseMode !== "lockdown",
+    allow: [...entries.values()].sort(byLeafThenPasskey),
+  };
 }
 
 export interface GrantRow {

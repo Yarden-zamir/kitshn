@@ -7,6 +7,7 @@ import {
   type AccessPolicy,
   type CardId,
   type Graph,
+  type PauseMode,
 } from "@kitshn/core/client";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
@@ -43,6 +44,8 @@ export interface PlanInput {
   readonly edgeScript: string;
   /** The Access service token id of a token leaf; a leaf holds the client id that the JWT carries. */
   readonly serviceTokenId: (clientId: string) => string | null;
+  /** `lockdown` closes public cards: no Bypass policy, so every hostname asks for an Access login. */
+  readonly pauseMode: PauseMode;
 }
 
 export type DnsBody = {
@@ -206,7 +209,14 @@ function policiesOf(
  * `compileAccess` lets through (full level, no ask, person or token, or `public`) reach Access. A card with no such
  * Wire still gets an application with no policy, so its hostname fails closed.
  */
-export function planDesired({ graph, exposures, now, edgeScript, serviceTokenId }: PlanInput): Plan {
+export function planDesired({
+  graph,
+  exposures,
+  now,
+  edgeScript,
+  serviceTokenId,
+  pauseMode,
+}: PlanInput): Plan {
   const objects: DesiredCfObject[] = [];
   const missingTokens = new Set<string>();
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
@@ -219,7 +229,7 @@ export function planDesired({ graph, exposures, now, edgeScript, serviceTokenId 
     const card = getCard(graph, cardId);
     let compiled = accessOf.get(cardId);
     if (compiled === undefined) {
-      const access = compileAccess(graph, cardId, now);
+      const access = compileAccess(graph, cardId, now, pauseMode);
       const policies = policiesOf(cardId, access, serviceTokenId, missingTokens);
       objects.push(...policies);
       compiled = { access, policyKeys: policies.map((policy) => policy.key) };

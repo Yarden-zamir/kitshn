@@ -6,6 +6,7 @@ import {
   type Graph,
   type Member,
   type MemberId,
+  type PauseMode,
   type Room,
   type RoomId,
   type Wire,
@@ -86,13 +87,14 @@ export const exposure = (
   hostname = "site.example.com",
 ): Exposure => ({ cardId: "site" as CardId, hostname, zoneId: ZONE, target });
 
-export const plan = (graph: Graph, exposures: readonly Exposure[], now = T0) =>
+export const plan = (graph: Graph, exposures: readonly Exposure[], now = T0, pauseMode: PauseMode = "off") =>
   planDesired({
     graph,
     exposures,
     now,
     edgeScript: EDGE_SCRIPT,
     serviceTokenId: (clientId) => (clientId === "client-ci" ? "token-ci" : null),
+    pauseMode,
   });
 
 export class MemoryStore implements CfObjectStore {

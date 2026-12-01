@@ -48,6 +48,10 @@ const CardBody = Schema.JsonObject.check(
 );
 const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
 
+/** The windows of an approval; `once` approves the waiting call only. */
+export const ASK_DURATIONS = ["once", "15m", "1h", "24h", "forever"] as const;
+export type AskDuration = (typeof ASK_DURATIONS)[number];
+
 export interface OpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
   readonly output: O;
@@ -122,7 +126,7 @@ export const kernelOps = {
       Schema.Struct({
         askId: AskId,
         answer: Schema.Literal("approve"),
-        duration: Schema.Literals(["once", "15m", "1h", "24h", "forever"]),
+        duration: Schema.Literals(ASK_DURATIONS),
         targetScope: Schema.Literals(["card", "room"]),
         opScope: Schema.Literals(["op", "level"]),
       }),
@@ -132,8 +136,9 @@ export const kernelOps = {
   }),
   "ask.cancel": defineOp({ input: Schema.Struct({ askId: AskId }), output: Schema.Struct({}) }),
   "change.undo": defineOp({ input: Schema.Struct({ changeId: ChangeId }), output: Changed }),
+  /** `lockdown: true` (with `paused: true`) also closes public cards behind Access (K-1504). */
   "pause.set": defineOp({
-    input: Schema.Struct({ paused: Schema.Boolean }),
+    input: Schema.Struct({ paused: Schema.Boolean, lockdown: Schema.optionalKey(Schema.Boolean) }),
     output: Schema.Struct({ paused: Schema.Boolean }),
   }),
 };

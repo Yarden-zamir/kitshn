@@ -6,6 +6,7 @@ import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
 import {
   LEVELS,
+  PRIVATE_ROOM_ID,
   atLeast,
   buildGraph,
   cardTarget,
@@ -40,6 +41,17 @@ function oracle(input: GraphInput) {
     if (!card) throw new Error("no card");
     return [`card:${card.id}`, ...roomChain(card.roomId)];
   };
+  const admin = input.cards.find((card) => card.kind === "admin");
+  if (!admin) throw new Error("random graphs always have an admin card");
+  /** A Wire reaches a target through the chain, or through Private, which takes the full-control Wires of admin. */
+  const reaches = (w: Wire, target: Target) => {
+    const on = `${w.targetKind}:${w.targetId}`;
+    if (chain(target).includes(on)) return true;
+    const full = w.level === "control" && w.ops === null && w.asks === null;
+    return (
+      full && chain(target).includes(`room:${PRIVATE_ROOM_ID}`) && chain(cardTarget(admin.id)).includes(on)
+    );
+  };
   const verifierOf = (leaf: MemberId) => {
     const member = memberOf(leaf);
     return member?.kind === "leaf" ? member.verifier : null;
@@ -48,7 +60,7 @@ function oracle(input: GraphInput) {
   const covering = (leaf: MemberId, need: Requirement, passkey: boolean, now: number) =>
     input.wires.filter(
       (w: Wire) =>
-        chain(need).includes(`${w.targetKind}:${w.targetId}`) &&
+        reaches(w, need) &&
         (w.endsAt === null || now < w.endsAt) &&
         leaves(w.who).includes(leaf) &&
         atLeast(w.level, need.level) &&
@@ -71,7 +83,7 @@ function oracle(input: GraphInput) {
 
 describe("property: every consumer of the audience agrees", () => {
   it(`holds on ${SEEDS} random graphs`, () => {
-    const seen = { run: 0, ask: 0, refuse: 0, k105ok: 0, k105fail: 0, bypass: 0, access: 0 };
+    const seen = { run: 0, ask: 0, refuse: 0, k105ok: 0, k105fail: 0, bypass: 0, access: 0, privateRun: 0 };
     // Plain comparisons in the loops: thousands of `expect` calls make the test slow.
     const failures: string[] = [];
     const same = (got: unknown, want: unknown, where: string) => {
@@ -108,6 +120,10 @@ describe("property: every consumer of the audience agrees", () => {
                     `${at} ${JSON.stringify({ need, leaf, passkey, now })}`,
                   );
                   seen[got]++;
+                  const inPrivate =
+                    target.targetKind === "card" &&
+                    input.cards.find((c) => c.id === target.targetId)?.roomId === PRIVATE_ROOM_ID;
+                  if (inPrivate && got === "run") seen.privateRun++;
                 }
 
         for (const card of input.cards) {

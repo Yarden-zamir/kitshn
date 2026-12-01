@@ -52,6 +52,19 @@ describe("compileAccess", () => {
     const graph = buildGraph(world([], { rooms: [room("pub", null, true)], cards: [card("p", "pub")] }));
     expect(compileAccess(graph, C("p"), 0)).toEqual({ cardId: "p", bypass: true, allow: [] });
   });
+
+  it("drops the Bypass in lockdown and keeps the Wires, but not in a plain pause", () => {
+    const graph = buildGraph(
+      world([wire("a", onCard("p"), "alice")], {
+        rooms: [room("pub", null, true)],
+        cards: [card("p", "pub")],
+      }),
+    );
+    expect(compileAccess(graph, C("p"), 0, "pause").bypass).toBe(true);
+    const locked = compileAccess(graph, C("p"), 0, "lockdown");
+    expect(locked.bypass).toBe(false);
+    expect(locked.allow.map((entry) => entry.leafId)).toEqual(["alice"]);
+  });
 });
 
 describe("daemon grant tables", () => {

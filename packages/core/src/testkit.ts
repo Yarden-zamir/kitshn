@@ -3,6 +3,7 @@ import {
   ADMIN_KIND,
   LEVELS,
   PLACE_KIND,
+  PRIVATE_ROOM_ID,
   VERIFIERS,
   cardTarget,
   roomTarget,
@@ -137,6 +138,8 @@ export function randomGraph(seed: number): GraphInput {
   const folderCount = rng.int(0, 3);
   for (let i = 0; i < folderCount; i++)
     rooms.push(room(`f${i}`, `r${rng.int(0, topCount - 1)}`, rng.chance(0.1)));
+  // The kernel keeps the Private room top-level, not public and without Wires of its own.
+  if (rng.chance(0.5)) rooms.push(room(PRIVATE_ROOM_ID));
 
   const members: Member[] = [];
   const leafCount = rng.int(1, 6);
@@ -161,7 +164,10 @@ export function randomGraph(seed: number): GraphInput {
       }),
     );
 
-  const targets: Target[] = [...rooms.map((r) => roomTarget(r.id)), ...cards.map((c) => cardTarget(c.id))];
+  const targets: Target[] = [
+    ...rooms.filter((r) => r.id !== PRIVATE_ROOM_ID).map((r) => roomTarget(r.id)),
+    ...cards.map((c) => cardTarget(c.id)),
+  ];
   const memberIds = members.map((member) => member.id);
   const wires: Wire[] = [];
   const wireCount = rng.int(0, 12);
