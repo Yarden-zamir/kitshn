@@ -89,6 +89,7 @@ function world(member: Member, inside: ReadonlyArray<string>, extra: Partial<Sta
     places: new Map(
       cards.map((item) => [item.id, inside.includes(item.id) ? { x: 0, y: 0 } : { x: 300, y: 0 }]),
     ),
+    memberships: new Map(cards.map((item) => [item.id, [inside.includes(item.id) ? "machines" : "owner"]])),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -148,6 +149,7 @@ describe("what a run on another machine records and who runs it (K-722, K-1610)"
         [grok.id, { ...grok, provider: { ...grok.provider!, name: "grok" } }],
       ]),
       places: new Map([...both.places, [grok.id, { x: 0, y: 0 }]]),
+      memberships: new Map([...both.memberships, [grok.id, ["machines"]]]),
     };
     expect(execProviderOn(withGrok, "mac", "vps", 0)).toMatchObject({
       refused: expect.stringMatching(/name one/),
@@ -176,24 +178,11 @@ describe("what a run on another machine records and who runs it (K-722, K-1610)"
 
 describe("the t3.agents migration (K-722, migration 42)", () => {
   it("shares the T3 app card wherever the T3 agents card was, keeps its other shares, and turns on runs commands for an exec share", () => {
+    // Under explicit membership (K-204), non-overlapping circles can still share the same card without geometry failure.
     const before = world(mac(), ["vps/t3/agents"]);
-    const result = migrateAgentShares(before);
-    // The Owner circle at x 300 and the Machines circle at x 0 do not overlap, so no point holds the card in both.
-    expect(result.unmet).toEqual([expect.stringMatching(/T3 app card of vps could not move into machines/)]);
-    const overlapping = world(mac(), ["vps/t3/agents"], {
-      circles: new Map([
-        ["machines", circle("machines", [mac()], { x: 0, r: 100 })],
-        ["owner", circle("owner", [OWNER_CHIP], { x: 150, r: 100 })],
-      ]),
-      places: new Map([
-        ["vps", { x: 150, y: 0 }],
-        ["vps/t3/agents", { x: 0, y: 0 }],
-        ["vps/t3/app", { x: 200, y: 0 }],
-      ]),
-    });
-    const moved = migrateAgentShares(overlapping);
+    const moved = migrateAgentShares(before);
     expect(moved.unmet).toEqual([]);
-    const placed = applyChanges(overlapping, moved.changes);
+    const placed = applyChanges(before, moved.changes);
     expect(
       circlesHolding(placed, "vps/t3/app")
         .map((item) => item.id)
@@ -265,6 +254,7 @@ describe("the t3.agents migration (K-722, migration 42)", () => {
       ...wider,
       resources: new Map([...wider.resources, ["db", db]]),
       places: new Map([...wider.places, ["db", { x: 0, y: 0 }]]),
+      memberships: new Map([...wider.memberships, ["db", ["machines"]]]),
     };
     expect(migrateAgentShares(withDb)).toEqual({
       changes: [],

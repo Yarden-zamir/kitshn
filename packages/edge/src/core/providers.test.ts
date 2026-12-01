@@ -77,10 +77,12 @@ const circle = (id: string, members: Circle["members"], extra: Partial<Circle> =
 
 function state(circles: ReadonlyArray<Circle>, extra: Partial<State> = {}): State {
   const cards = providerCards(machine, [report], "example.com");
+  const circleIds = circles.map((item) => item.id).sort();
   return {
     circles: new Map(circles.map((item) => [item.id, item])),
     resources: cards,
     places: new Map([...cards.keys()].map((id) => [id, { x: 0, y: 0 }])),
+    memberships: new Map(circleIds.length > 0 ? [...cards.keys()].map((id) => [id, circleIds]) : []),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -303,6 +305,7 @@ describe("pushes to a machine (K-709, K-717, K-1608)", () => {
         ["partner", circle("partner", [chip(HER)], { r: 50 })],
         ["far", circle("far", [chip(HER)], { x: 5000 })],
       ]),
+      memberships: new Map([...value.resources.keys()].map((id) => [id, ["partner"]])),
     };
     const withCircleParts = new Map([
       [
@@ -332,6 +335,7 @@ describe("pushes to a machine (K-709, K-717, K-1608)", () => {
     const moved: State = {
       ...inCircles,
       places: new Map([...inCircles.places.keys()].map((id) => [id, { x: 2000, y: 2000 }])),
+      memberships: new Map(),
     };
     const deleted: State = { ...inCircles, circles: new Map([["far", inCircles.circles.get("far")!]]) };
     for (const after of [moved, deleted]) expect(desiredAfter(after)).not.toHaveProperty("state.circles");
@@ -363,7 +367,11 @@ describe("reach of a machine (K-1609)", () => {
     expect(reachOf({ ...value, paused: "keep-public" }, "mac", "t3", 0)).toEqual([]);
     // A public card is never in the reach, so the machine token never reaches an origin without Access.
     const everyone = circle("everyone", [{ _tag: "everyone" }], { level: "view" });
-    const open: State = { ...value, circles: new Map([...value.circles, [everyone.id, everyone]]) };
+    const open: State = {
+      ...value,
+      circles: new Map([...value.circles, [everyone.id, everyone]]),
+      memberships: new Map([...value.memberships].map(([id, ids]) => [id, [...ids, everyone.id].sort()])),
+    };
     expect(reachOf(open, "mac", "t3", 0)).toEqual([]);
   });
 });
@@ -394,11 +402,11 @@ describe("owner control (K-719)", () => {
       y: 5000,
       level: "view",
     });
-    const base = state([owner]);
+    const base = state([owner], { memberships: new Map() });
     const app = [...base.resources.values()].find((card) => card.kind === "t3.app")!;
     const guarded = { ...app, provider: { ...app.provider!, ownerControl: true as const } };
     const value: State = { ...base, resources: new Map([...base.resources, [app.id, guarded]]) };
-    // The card sits at 0,0, outside the Owner circle, and the Owner circle's default is view.
+    // The card is not in Owner's memberships, and the Owner circle's default is view.
     expect(grantsOf(value, guarded, 0)).toEqual([
       expect.objectContaining({ circle: expect.objectContaining({ id: OWNER_CIRCLE_ID }), level: "control" }),
     ]);

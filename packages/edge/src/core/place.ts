@@ -1,5 +1,5 @@
 import type { Edit } from "./changes.ts";
-import { type Circle, type Point, type State, circlesHolding, insideCircle } from "./model.ts";
+import { type Circle, type Point, type State, circlesHolding, normalizeMembership } from "./model.ts";
 
 /** A card on the map, around its place: the width and the top margin come from `.card` in styles.css. */
 export const CARD_BOX = { half: 95, above: 36, below: 80 } as const;
@@ -100,14 +100,14 @@ export function stacksOf(state: State): Map<string, Array<string>> {
 const cardsOverlap = (a: Point, b: Point) =>
   Math.abs(a.x - b.x) < 2 * CARD_BOX.half && Math.abs(a.y - b.y) < CARD_BOX.above + CARD_BOX.below;
 
-/** Distance a card centre keeps from every circle edge, so a small move does not change its shares. */
+/** Distance a card centre keeps from every circle edge when laying out a visual point. */
 const EDGE_MARGIN = 24;
 
 export const fits = (point: Point, circles: Iterable<Circle>, wanted: ReadonlySet<string>) => {
   for (const circle of circles) {
     const distance = Math.hypot(point.x - circle.x, point.y - circle.y);
     if (Math.abs(distance - circle.r) < EDGE_MARGIN) return false;
-    if (insideCircle(point, circle) !== wanted.has(circle.id)) return false;
+    if (distance < circle.r !== wanted.has(circle.id)) return false;
   }
   return true;
 };
@@ -203,10 +203,8 @@ export function enclosingCircle(points: ReadonlyArray<Point>): { x: number; y: n
 }
 
 /**
- * K-529: one new circle that holds the selected cards (with their stacks, K-521), with each card still in exactly
- * the circles it is in now. Unselected cards that fall inside move out to their nearest spot in exactly their own
- * circles. Of two plans (the cards where they are, or each pulled towards the middle of the selection) the one
- * that moves fewer cards wins, then the smaller circle. Refuses when no plan works, and changes nothing.
+ * K-529: one new circle that holds the selected cards (with their stacks, K-521), with every card keeping all
+ * of its existing circle memberships. Under explicit membership (K-204), no unselected card ever needs to move.
  */
 export function circleForCards(
   state: State,
@@ -218,103 +216,34 @@ export function circleForCards(
   const ids = new Set(selected);
   for (const stack of state.stacks.values())
     if (stack.members.some((id) => ids.has(id))) for (const id of stack.members) ids.add(id);
-  const missing = [...ids].find((id) => !state.places.has(id));
-  if (missing) return { refused: `Place ${state.resources.get(missing)?.name ?? missing} on the map first.` };
-  const circles = [...state.circles.values()];
-  const cap = NEW_CIRCLE_CAP * Math.max(0, ...circles.map((circle) => circle.r));
-  const holding = (id: string) =>
-    new Set(
-      circles
-        .filter((circle) => insideCircle(state.places.get(id) as Point, circle))
-        .map((circle) => circle.id),
-    );
-  const nameOf = (id: string) => state.resources.get(id)?.name ?? id;
-  /** A stack sits on one spot, so it moves as one unit (K-521). */
-  const unitsOf = (cards: Iterable<string>) => {
-    const units = new Map<string, Array<string>>();
-    for (const id of cards) {
-      const stack = [...state.stacks.values()].find((each) => each.members.includes(id));
-      const key = stack ? `stack:${stack.id}` : id;
-      units.set(key, [...(units.get(key) ?? []), id]);
-    }
-    return [...units.values()];
+  const missing = [...ids].find((id) => !state.resources.has(id));
+  if (missing) return { refused: `No card "${missing}" exists.` };
+  if (ids.size === 0) return { refused: "Select at least one card first." };
+  const pts = [...ids].flatMap((id) => {
+    const place = state.places.get(id);
+    return place ? [place] : [];
+  });
+  const around = pts.length > 0 ? enclosingCircle(pts) : { x: 0, y: 0, r: 160 };
+  const circle: Circle = {
+    ...template,
+    x: Math.round(around.x),
+    y: Math.round(around.y),
+    r: Math.max(160, Math.ceil(around.r + CARD_REACH)),
   };
-  /** Where every card sits in a plan; a moving unit keeps clear of all the others, so no two cards overlap. */
-  const others = (spots: ReadonlyMap<string, Point>, unit: ReadonlyArray<string>) =>
-    [...spots].filter(([id]) => !unit.includes(id)).map(([, spot]) => spot);
-
-  type Plan = { readonly circle: Circle; readonly moves: Map<string, Point> } | { readonly refused: string };
-  const plan = (moves: ReadonlyMap<string, Point>): Plan => {
-    const spots = new Map([...state.places, ...moves]);
-    const around = enclosingCircle([...ids].map((id) => spots.get(id) as Point));
-    const r = Math.ceil(around.r + CARD_REACH);
-    if (circles.length > 0 && r > cap)
-      return {
-        refused: `The new circle would be wider than ${NEW_CIRCLE_CAP} times the widest circle. Select cards that sit closer together.`,
-      };
-    const circle: Circle = { ...template, x: Math.round(around.x), y: Math.round(around.y), r };
-    const withCircle: State = { ...state, circles: new Map(state.circles).set(circle.id, circle) };
-    const all = new Map(moves);
-    const inside = [...state.places]
-      .filter(([id, place]) => !ids.has(id) && insideCircle(place, circle))
-      .map(([id]) => id);
-    for (const unit of unitsOf(inside)) {
-      const first = unit[0] as string;
-      const to = placeInside(
-        withCircle,
-        state.places.get(first) as Point,
-        holding(first),
-        others(spots, unit),
-      );
-      if (!to)
-        return {
-          refused: `${nameOf(first)} cannot leave the new circle without changing its circles. Move it, then try again.`,
-        };
-      for (const id of unit) {
-        spots.set(id, to);
-        all.set(id, to);
-      }
-    }
-    return { circle, moves: all };
-  };
-
-  const asIs = plan(new Map());
-  const middle = enclosingCircle([...ids].map((id) => state.places.get(id) as Point));
-  const distance = (point: Point) => Math.hypot(point.x - middle.x, point.y - middle.y);
-  // The units nearest to the middle choose first; each keeps clear of every other card where it sits now.
-  const ordered = unitsOf(ids).sort(
-    (a, b) =>
-      distance(state.places.get(a[0] as string) as Point) -
-      distance(state.places.get(b[0] as string) as Point),
-  );
-  const spots = new Map(state.places);
-  const pulled = new Map<string, Point>();
-  for (const unit of ordered) {
-    const first = unit[0] as string;
-    const place = state.places.get(first) as Point;
-    const to = placeInside(state, middle, holding(first), others(spots, unit));
-    // A card that sits as close to the middle as it could get stays where it is, so the count of moves is honest.
-    if (!to || distance(to) >= distance(place)) continue;
-    for (const id of unit) {
-      spots.set(id, to);
-      pulled.set(id, to);
-    }
-  }
-  const together = pulled.size > 0 ? plan(pulled) : asIs;
-  const options = [asIs, together].flatMap((option) => ("refused" in option ? [] : [option]));
-  const best = options.sort((a, b) => a.moves.size - b.moves.size || a.circle.r - b.circle.r)[0];
-  if (!best) {
-    // Both plans refused; the plan with the cards where they are names the reason the owner can act on.
-    const reason = "refused" in asIs ? asIs : "refused" in together ? together : null;
-    if (!reason) throw new Error("circleForCards: no plan and no reason.");
-    return reason;
-  }
-  return {
-    edits: [
-      { _tag: "circle", id: best.circle.id, after: best.circle },
-      ...[...best.moves].map(([id, after]): Edit => ({ _tag: "place", id, after })),
-    ],
-    moved: best.moves.size,
-    cards: ids.size,
-  };
+  const edits: Array<Edit> = [
+    { _tag: "circle", id: circle.id, after: circle },
+    ...[...ids].map((id): Edit => ({
+      _tag: "membership",
+      id,
+      after: normalizeMembership([...(state.memberships.get(id) ?? []), circle.id]),
+    })),
+    ...[...ids]
+      .filter((id) => !state.places.has(id))
+      .map((id, index): Edit => ({
+        _tag: "place",
+        id,
+        after: { x: circle.x + index * 20, y: circle.y },
+      })),
+  ];
+  return { edits, moved: 0, cards: ids.size };
 }

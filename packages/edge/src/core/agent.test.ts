@@ -9,6 +9,7 @@ import {
   agentMayCommand,
   agentMayRunOn,
   agentRefusal,
+  agentUploadCircles,
   agentUploadPlace,
   cardsControlledBy,
   circlesOf,
@@ -19,7 +20,6 @@ import {
 import { type Edit, applyChanges, resolveEdits } from "./changes.ts";
 import {
   type Circle,
-  type Point,
   type Resource,
   type RightCondition,
   type RightMode,
@@ -28,7 +28,6 @@ import {
   actorIdOf,
   circlesHolding,
 } from "./model.ts";
-import { placeInside } from "./place.ts";
 import { seed } from "./seed.ts";
 import { actorOf, chip, keyRights, login, machineKey, token, withActors } from "./testkit.ts";
 
@@ -78,6 +77,7 @@ function start(): State {
     ),
     resources: new Map([...s.resources, site, { ...site, id: "nas", name: "nas" }].map((r) => [r.id, r])),
     places: new Map([...s.places, ["site", { x: 0, y: 1000 }], ["nas", { x: 2400, y: 1000 }]]),
+    memberships: new Map([...s.memberships, ["site", ["agents"]], ["nas", ["home"]]]),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -110,11 +110,11 @@ const check = (state: State, edits: Array<Edit>) => {
 
 describe("agent keys (K-718)", () => {
   it("moves a card it controls between its own circles", () => {
-    expect(check(start(), [{ _tag: "place", id: "site", after: { x: 600, y: 1000 } }])).toBeNull();
+    expect(check(start(), [{ _tag: "membership", id: "site", after: ["staging"] }])).toBeNull();
   });
   it("never moves a card into a circle it is not in, nor the admin, nor edits a circle", () => {
-    expect(check(start(), [{ _tag: "place", id: "site", after: { x: 0, y: 40 } }])).toMatch(/Owner/);
-    expect(check(start(), [{ _tag: "place", id: "kitshn-admin", after: { x: 0, y: 1000 } }])).toMatch(
+    expect(check(start(), [{ _tag: "membership", id: "site", after: ["owner"] }])).toMatch(/Owner/);
+    expect(check(start(), [{ _tag: "membership", id: "kitshn-admin", after: ["agents"] }])).toMatch(
       /no control/,
     );
     const owner = start().circles.get("owner")!;
@@ -123,8 +123,8 @@ describe("agent keys (K-718)", () => {
     );
   });
   it("never makes a card public, nor moves it into a circle without control", () => {
-    expect(check(start(), [{ _tag: "place", id: "site", after: { x: 1800, y: 1000 } }])).toMatch(/public/);
-    expect(check(start(), [{ _tag: "place", id: "site", after: { x: 1200, y: 1000 } }])).toMatch(/watch/);
+    expect(check(start(), [{ _tag: "membership", id: "site", after: ["public"] }])).toMatch(/public/);
+    expect(check(start(), [{ _tag: "membership", id: "site", after: ["watch"] }])).toMatch(/watch/);
     expect(
       check(start(), [
         {
@@ -139,7 +139,7 @@ describe("agent keys (K-718)", () => {
   it("gets nothing from network or Everyone circles, and a token that no circle names manages nothing", () => {
     expect(cardsControlledBy(start(), as("agent-1"), 0).has("nas")).toBe(false);
     expect(cardsControlledBy(start(), as("stranger"), 0).size).toBe(0);
-    expect(check(start(), [{ _tag: "place", id: "nas", after: { x: 0, y: 1000 } }])).toMatch(/no control/);
+    expect(check(start(), [{ _tag: "membership", id: "nas", after: ["agents"] }])).toMatch(/no control/);
   });
   it("counts only agent circles that have not ended, and may take a card out of every circle", () => {
     const base = start();
@@ -162,6 +162,7 @@ describe("agent keys (K-718)", () => {
     const app = { ...base.resources.get("site")!, id: "app", machine: "m1" };
     const resources = new Map(base.resources).set("m1", machine).set("app", app);
     const places = new Map(base.places).set("m1", { x: 0, y: 1000 }).set("app", { x: -5000, y: 0 });
+    const memberships = new Map(base.memberships).set("m1", ["agents"]);
     const m1 = {
       id: "m1",
       name: "m1",
@@ -171,9 +172,9 @@ describe("agent keys (K-718)", () => {
       clientId: "m1-token",
       tunnelId: "t",
     };
-    const state: State = { ...base, resources, places, machines: new Map([["m1", m1]]) };
+    const state: State = { ...base, resources, places, memberships, machines: new Map([["m1", m1]]) };
     expect(agentMayRunOn(state, as("agent-1"), "m1", 0)).toBe(false);
-    const inside = { ...state, places: new Map(places).set("app", { x: 0, y: 1000 }) };
+    const inside = { ...state, memberships: new Map(memberships).set("app", ["agents"]) };
     expect(agentMayRunOn(inside, as("agent-1"), "m1", 0)).toBe(true);
     // The machine's own token opens the NAS through the "home" circle, which the agent does not manage.
     const home = inside.circles.get("home")!;
@@ -192,11 +193,12 @@ describe("agent keys (K-718)", () => {
       ...base,
       resources: new Map(base.resources).set("other", other),
       places: new Map(base.places).set("other", { x: 0, y: 1000 }),
+      memberships: new Map(base.memberships).set("other", ["agents"]),
       shareSettings: new Map([["other/agents", { level: "view", endsAt: null }]]),
       ends: new Map(),
       stacks: new Map([["s1", { id: "s1", name: "pair", members: ["site", "other"] }]]),
     };
-    expect(check(state, [{ _tag: "place", id: "site", after: { x: 600, y: 1000 } }])).toMatch(/other/);
+    expect(check(state, [{ _tag: "membership", id: "site", after: ["staging"] }])).toMatch(/other/);
   });
   it("deploys only the repo's code: the last good build, or the repo's workflow on its branch", () => {
     const last = {
@@ -246,10 +248,6 @@ function withRights(circleId: string, rights: KeyFlags): State {
   return { ...base, circles: new Map(base.circles).set(circleId, { ...circle, members }) };
 }
 
-/** The spot in the overlap of the agent circle and Everyone, where a public move through `/agent/apply` goes. */
-const overlapSpot = (state: State) =>
-  placeInside(state, state.circles.get("agents")!, new Set(["agents", "everyone"])) as Point;
-
 describe("agent keys that add and publish apps (K-718, K-819)", () => {
   it("has no effect outside its circles, and an effect counts in every circle that holds it (K-1730)", () => {
     expect(agentHas(start(), as("agent-1"), "creates", 0, null)).toBe(false);
@@ -258,23 +256,23 @@ describe("agent keys that add and publish apps (K-718, K-819)", () => {
     // "public" holds Everyone, so it is no agent circle, but a set effect counts there too.
     expect(agentHas(withRights("public", { shares: true }), as("agent-1"), "shares", 0, null)).toBe(true);
   });
-  it("publishes a card that it added into the overlap of its agent circle and Everyone, and keeps managing it", () => {
+  it("publishes a card that it added into its agent circle and Everyone, and keeps managing it", () => {
     const state = overlapping({ shares: true });
-    const place = overlapSpot(state);
-    const after = moved(state, place);
+    const after = inCircles(state, ["agents", "everyone"]);
     expect(
       circlesHolding(after, "site")
         .map((circle) => circle.id)
         .sort(),
     ).toEqual(["agents", "everyone"]);
-    expect(check(state, [{ _tag: "place", id: "site", after: place }])).toBeNull();
+    expect(check(state, [{ _tag: "membership", id: "site", after: ["agents", "everyone"] }])).toBeNull();
     // It still manages the card, so redeploy, unpublish and the machine rule keep working.
     expect(cardsControlledBy(after, as("agent-1"), 0).has("site")).toBe(true);
   });
   it("refuses a publish without the right, of a card that it did not add, or of a live site", () => {
-    const place = overlapSpot(overlapping({ shares: true }));
     const into = (state: State, added: ReadonlySet<string>) => {
-      const changes = resolveEdits(state, [{ _tag: "place", id: "site", after: place }]);
+      const changes = resolveEdits(state, [
+        { _tag: "membership", id: "site", after: ["agents", "everyone"] },
+      ]);
       return agentRefusal(state, applyChanges(state, changes), as("agent-1"), changes, 0, added, null);
     };
     expect(into(overlapping({}), new Set(["site"]))).toMatch(/Everyone/);
@@ -285,89 +283,73 @@ describe("agent keys that add and publish apps (K-718, K-819)", () => {
       into({ ...live, resources: new Map(live.resources).set("site", site) }, new Set(["site"])),
     ).toMatch(/Everyone/);
   });
-  it("refuses a publish that leaves every agent circle, and names the missing overlap", () => {
+  it("refuses a publish that leaves every agent circle", () => {
     const apart = withRights("agents", { shares: true });
-    expect(check(apart, [{ _tag: "place", id: "site", after: { x: 760, y: 0 } }])).toMatch(
-      /overlaps Everyone/,
+    expect(check(apart, [{ _tag: "membership", id: "site", after: ["everyone"] }])).toMatch(
+      /agent circle with control/,
     );
-    expect(
-      check(overlapping({ shares: true }), [{ _tag: "place", id: "site", after: { x: 760, y: -100 } }]),
-    ).toMatch(/overlap of an agent circle/);
   });
   it("takes a published card back into the agent circle alone, also without the right", () => {
-    const place = overlapSpot(overlapping({ shares: true }));
-    const after = moved(overlapping({}), place);
-    const back = placeInside(after, place, new Set(["agents"])) as Point;
-    expect(circlesHolding(moved(after, back), "site").map((circle) => circle.id)).toEqual(["agents"]);
-    expect(check(after, [{ _tag: "place", id: "site", after: back }])).toBeNull();
+    const after = inCircles(overlapping({}), ["agents", "everyone"]);
+    expect(circlesHolding(inCircles(after, ["agents"]), "site").map((circle) => circle.id)).toEqual([
+      "agents",
+    ]);
+    expect(check(after, [{ _tag: "membership", id: "site", after: ["agents"] }])).toBeNull();
   });
-  it("places an upload in the tray, in one of its agent circles, or with the right in the overlap with Everyone (K-1116)", () => {
+  it("places an upload in the tray, in one of its agent circles, or with the right in its circle and Everyone (K-1116)", () => {
     const plain = overlapping({});
+    expect(agentUploadCircles(plain, as("agent-1"), null, false, 0, null)).toBeNull();
     expect(agentUploadPlace(plain, as("agent-1"), null, false, 0, null)).toBeNull();
-    const inAgents = agentUploadPlace(plain, as("agent-1"), "agents", false, 0, null) as Point;
-    expect(circlesHolding(moved(plain, inAgents), "site").map((circle) => circle.id)).toEqual(["agents"]);
+    expect(agentUploadCircles(plain, as("agent-1"), "agents", false, 0, null)).toEqual(["agents"]);
     // By name too, and never a circle that is not an agent circle of the key with control.
-    expect(agentUploadPlace(plain, as("agent-1"), "watch", false, 0, null)).toMatch(/not an agent circle/);
-    expect(agentUploadPlace(plain, as("agent-1"), "everyone", false, 0, null)).toMatch(/not an agent circle/);
-    expect(agentUploadPlace(plain, as("stranger"), null, true, 0, null)).toMatch(/no agent circle/);
-    expect(agentUploadPlace(plain, as("agent-1"), null, true, 0, null)).toMatch(/may not publish/);
+    expect(agentUploadCircles(plain, as("agent-1"), "watch", false, 0, null)).toMatch(/not an agent circle/);
+    expect(agentUploadCircles(plain, as("agent-1"), "everyone", false, 0, null)).toMatch(
+      /not an agent circle/,
+    );
+    expect(agentUploadCircles(plain, as("stranger"), null, true, 0, null)).toMatch(/no agent circle/);
+    expect(agentUploadCircles(plain, as("agent-1"), null, true, 0, null)).toMatch(/may not publish/);
     const right = overlapping({ shares: true });
-    const open = agentUploadPlace(right, as("agent-1"), null, true, 0, null) as Point;
+    expect(agentUploadCircles(right, as("agent-1"), null, true, 0, null)).toEqual(["agents", "everyone"]);
+    // Under explicit membership (K-204), non-overlapping circles and crowded maps still succeed.
     expect(
-      circlesHolding(moved(right, open), "site")
-        .map((circle) => circle.id)
-        .sort(),
+      agentUploadCircles(withRights("agents", { shares: true }), as("agent-1"), null, true, 0, null),
     ).toEqual(["agents", "everyone"]);
     expect(
       agentUploadPlace(withRights("agents", { shares: true }), as("agent-1"), null, true, 0, null),
-    ).toMatch(/overlaps Everyone/);
-    // A full overlap is not a missing one: the refusal names what frees a spot.
-    const full = new Map(right.places);
-    for (let x = 300; x <= 1200; x += 100)
-      for (let y = -100; y <= 800; y += 60) full.set(`card-${x}-${y}`, { x, y });
-    expect(agentUploadPlace({ ...right, places: full }, as("agent-1"), null, true, 0, null)).toMatch(
-      /overlap of "agents" and Everyone has no free spot/,
-    );
-    expect(agentUploadPlace({ ...right, places: full }, as("agent-1"), "agents", false, 0, null)).toMatch(
-      /no free spot inside "agents"/,
-    );
+    ).not.toBeTypeOf("string");
   });
   it("lets a page or a file that the key published become public, as an app of a repo that it allowed", () => {
     const state = overlapping({ shares: true });
     const page = { ...state.resources.get("site")!, kind: "page" as const };
     const withPage = { ...state, resources: new Map(state.resources).set("site", page) };
-    expect(check(withPage, [{ _tag: "place", id: "site", after: overlapSpot(withPage) }])).toBeNull();
+    expect(check(withPage, [{ _tag: "membership", id: "site", after: ["agents", "everyone"] }])).toBeNull();
   });
   it("takes a card out of Everyone through apply and keeps its other agent circles", () => {
-    // Agents and staging both overlap Everyone; the card sits in all three and keeps its two agent circles.
     const base = overlapping({ shares: true });
-    const staging = { ...base.circles.get("staging")!, x: 760, y: 360 };
-    const state = { ...base, circles: new Map(base.circles).set("staging", staging) };
-    const published = moved(state, { x: 760, y: 230 });
-    const back = placeInside(published, { x: 760, y: 230 }, new Set(["agents", "staging"])) as Point;
-    expect(check(published, [{ _tag: "place", id: "site", after: back }])).toBeNull();
+    const published = inCircles(base, ["agents", "everyone", "staging"]);
+    expect(check(published, [{ _tag: "membership", id: "site", after: ["agents", "staging"] }])).toBeNull();
     expect(
-      circlesHolding(moved(published, back), "site")
+      circlesHolding(inCircles(published, ["agents", "staging"]), "site")
         .map((circle) => circle.id)
         .sort(),
     ).toEqual(["agents", "staging"]);
   });
   it("treats a repurposed Everyone circle as any other circle", () => {
     const state = overlapping({ shares: true });
-    const place = overlapSpot(state);
     const everyone = state.circles.get("everyone")!;
     const members = [...everyone.members, chip(HER)];
     const repurposed = {
       ...state,
       circles: new Map(state.circles).set("everyone", { ...everyone, members }),
     };
-    expect(check(repurposed, [{ _tag: "place", id: "site", after: place }])).toMatch(/Everyone/);
+    expect(check(repurposed, [{ _tag: "membership", id: "site", after: ["agents", "everyone"] }])).toMatch(
+      /Everyone/,
+    );
   });
   it("starts a new card in the first agent circle at control of the key", () => {
     const home = agentHomeCircle(start(), "agent-1", 0);
     expect(home?.id).toBe("agents");
-    const place = placeInside(start(), { x: home!.x, y: home!.y }, new Set([home!.id]));
-    const placed = { ...start(), places: new Map(start().places).set("new", place!) };
+    const placed = { ...start(), memberships: new Map(start().memberships).set("new", [home!.id]) };
     expect(circlesHolding(placed, "new").map((circle) => circle.id)).toEqual(["agents"]);
     expect(agentHomeCircle(start(), "stranger", 0)).toBeUndefined();
   });
@@ -404,7 +386,7 @@ describe("agent keys that add and publish apps (K-718, K-819)", () => {
     };
     expect(mayDeployOn(state, null, "m1", 0)).toBe(true);
     expect(mayDeployOn(state, "agent-1", "m1", 0)).toBe(false);
-    const managed = { ...state, places: new Map(state.places).set("m1", { x: 0, y: 1000 }) };
+    const managed = { ...state, memberships: new Map(state.memberships).set("m1", ["agents"]) };
     expect(mayDeployOn(managed, "agent-1", "m1", 0)).toBe(true);
     expect(mayDeployOn(managed, "stranger", "m1", 0)).toBe(false);
   });
@@ -421,9 +403,9 @@ function overlapping(rights: KeyFlags): State {
   };
 }
 
-const moved = (state: State, place: Point): State => ({
+const inCircles = (state: State, circles: ReadonlyArray<string>): State => ({
   ...state,
-  places: new Map(state.places).set("site", place),
+  memberships: new Map(state.memberships).set("site", circles),
 });
 
 describe("rights of machines with a mode (K-1720, K-1730)", () => {
@@ -532,6 +514,7 @@ describe("rights of machines with a mode (K-1720, K-1730)", () => {
       ...base,
       resources: new Map(base.resources).set(group.id, group),
       places: new Map(base.places).set(group.id, { x: 0, y: 1000 }),
+      memberships: new Map(base.memberships).set(group.id, ["agents"]),
     };
     expect(codeRightMode(state, "vps", "changes", "Yarden-zamir/riffle", 0, null)).toEqual({
       mode: "automatic",

@@ -82,12 +82,45 @@ export const Circle = Schema.Struct({
 
 export const Point = Schema.Struct({ x: Coordinate, y: Coordinate });
 
+const GridSpan = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }));
+const GridSlot = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 500 }));
+export const LayoutEntry_ = Schema.Union([
+  Schema.TaggedStruct("room", {
+    x: Coordinate,
+    y: Coordinate,
+    cols: GridSpan,
+    rows: GridSpan,
+  }),
+  Schema.TaggedStruct("card", {
+    col: GridSlot,
+    row: GridSlot,
+    w: GridSpan,
+    h: GridSpan,
+  }),
+  Schema.TaggedStruct("stack", {
+    col: GridSlot,
+    row: GridSlot,
+    w: GridSpan,
+    h: GridSpan,
+    winCols: GridSpan,
+    winRows: GridSpan,
+  }),
+]);
+
 export const ShareSetting = Schema.Struct({ level: Schema.NullOr(Level), endsAt: Schema.NullOr(Time) });
 
 export const Edit_ = Schema.Union([
   Schema.TaggedStruct("circle", { id: Schema.String, after: Schema.NullOr(Circle) }),
   Schema.TaggedStruct("actor", { id: Schema.String, after: Schema.NullOr(Actor) }),
   Schema.TaggedStruct("place", { id: Schema.String, after: Schema.NullOr(Point) }),
+  Schema.TaggedStruct("membership", {
+    id: Schema.String,
+    after: Schema.NullOr(Schema.Array(Id).check(Schema.isMaxLength(200))),
+  }),
+  Schema.TaggedStruct("layout", {
+    id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    after: Schema.NullOr(LayoutEntry_),
+  }),
   Schema.TaggedStruct("cardEnd", { id: Schema.String, after: Schema.NullOr(Time) }),
   Schema.TaggedStruct("shareSetting", {
     resourceId: Schema.String,
@@ -179,6 +212,7 @@ agree<Same<typeof Member.Type, Model.Member>>(true);
 agree<Same<typeof Circle.Type, Model.Circle>>(true);
 agree<Same<typeof Actor.Type, Model.Actor>>(true);
 agree<Same<typeof Point.Type, Model.Point>>(true);
+agree<Same<typeof LayoutEntry_.Type, Model.LayoutEntry>>(true);
 agree<Same<typeof ShareSetting.Type, Model.ShareSetting>>(true);
 agree<Same<typeof Edit_.Type, Edit>>(true);
 agree<Same<typeof Author_.Type, Author>>(true);

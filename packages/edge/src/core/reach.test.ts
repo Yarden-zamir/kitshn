@@ -53,6 +53,11 @@ function start(): State {
       ["vps", { x: 50, y: 0 }],
       ["riffle", { x: 1000, y: 0 }],
     ]),
+    memberships: new Map([
+      ["mac", ["machines"]],
+      ["vps", ["machines"]],
+      ["riffle", ["her"]],
+    ]),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -82,7 +87,7 @@ describe("reach of the relationship lens (K-537)", () => {
 
   it("merges a share and a host into one line per pair", () => {
     const state = start();
-    const both = { ...state, places: new Map([...state.places, ["riffle", { x: 0, y: 0 }]]) };
+    const both = { ...state, memberships: new Map([...state.memberships, ["riffle", ["machines"]]]) };
     const line = reachOf(both, "riffle", 0).find((each) => each.from.id === "vps");
     expect(line).toMatchObject({ level: "view", runs: true, via: ["machines"] });
   });
@@ -103,6 +108,7 @@ describe("reach of the relationship lens (K-537)", () => {
     const mixed = {
       ...state,
       circles: new Map([...state.circles, ["her", her], ["strict", { ...strict, match: "all" as const }]]),
+      memberships: new Map([...state.memberships, ["riffle", ["strict"]]]),
     };
     expect(summary(mixed, "riffle")).toEqual(["vps>riffle - runs"]);
     const network = circle("network", 1000, "view", [
@@ -112,6 +118,7 @@ describe("reach of the relationship lens (K-537)", () => {
     const both = {
       ...state,
       circles: new Map([...state.circles, ["her", her], ["network", { ...network, match: "all" as const }]]),
+      memberships: new Map([...state.memberships, ["riffle", ["network"]]]),
     };
     expect(reachOf(both, "riffle", 0)).toContainEqual(
       expect.objectContaining({ from: { _tag: "circle", id: "network" }, members: 2 }),
@@ -122,7 +129,11 @@ describe("reach of the relationship lens (K-537)", () => {
     const state = start();
     const everyone = circle("everyone", 1000, "view", [{ _tag: "everyone" }]);
     const her = { ...state.circles.get("her")!, x: 5000 };
-    const open = { ...state, circles: new Map([...state.circles, ["her", her], ["everyone", everyone]]) };
+    const open = {
+      ...state,
+      circles: new Map([...state.circles, ["her", her], ["everyone", everyone]]),
+      memberships: new Map([...state.memberships, ["riffle", ["everyone"]]]),
+    };
     expect(summary(open, "riffle").sort()).toEqual(["everyone>riffle view", "vps>riffle - runs"]);
   });
 

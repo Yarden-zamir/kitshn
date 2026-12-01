@@ -31,6 +31,7 @@ function start(): State {
     circles: new Map([...s.circles, friends].map((circle) => [circle.id, circle])),
     resources: new Map([...s.resources, page].map((resource) => [resource.id, resource])),
     places: new Map(s.places),
+    memberships: new Map(s.memberships),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -54,22 +55,26 @@ const person = (email: string, passkey = false): ContentVisitor => ({
   passkey,
   issuedAt: 1,
 });
-const at = (state: State, x: number) => ({ ...state, places: new Map(state.places).set("p", { x, y: 0 }) });
+const inCircles = (state: State, circles: ReadonlyArray<string>): State => ({
+  ...state,
+  places: new Map(state.places).set("p", { x: 0, y: 0 }),
+  memberships: new Map(state.memberships).set("p", circles),
+});
 const decide = (state: State, visitor: ContentVisitor) =>
   contentAccess(state, state.resources.get("p")!, visitor, 0);
 
 describe("page and file access (K-1004)", () => {
   it("serves a page in Everyone with no login", () => {
-    expect(decide(at(start(), 760), anonymous)).toBe("allow");
+    expect(decide(inCircles(start(), ["everyone"]), anonymous)).toBe("allow");
   });
 
   it("sends an anonymous visitor of a private or shared page to the login", () => {
     expect(decide(start(), anonymous)).toBe("login");
-    expect(decide(at(start(), 2000), anonymous)).toBe("login");
+    expect(decide(inCircles(start(), ["friends"]), anonymous)).toBe("login");
   });
 
   it("lets a circle member in, and refuses a logged-in stranger", () => {
-    const shared = at(start(), 2000);
+    const shared = inCircles(start(), ["friends"]);
     expect(decide(shared, person("friend@example.com"))).toBe("allow");
     expect(decide(shared, person("stranger@example.com"))).toBe("deny");
   });
@@ -81,7 +86,7 @@ describe("page and file access (K-1004)", () => {
   });
 
   it('does not make an "all must match" circle with everyone public', () => {
-    const state = at(start(), 2000);
+    const state = inCircles(start(), ["friends"]);
     const friends = state.circles.get("friends")!;
     const strict: Circle = { ...friends, match: "all", members: [{ _tag: "everyone" }, ...friends.members] };
     const circles = new Map(state.circles).set("friends", strict);
@@ -90,7 +95,7 @@ describe("page and file access (K-1004)", () => {
   });
 
   it("lets in a network member of a passkey circle only as a login after the passkey step (K-1778)", () => {
-    const state = at(start(), 2000);
+    const state = inCircles(start(), ["friends"]);
     const friends = state.circles.get("friends")!;
     const office: Circle = {
       ...friends,
@@ -118,12 +123,12 @@ describe("page and file access (K-1004)", () => {
   });
 
   it("keeps a public page open in a pause, but not in a lockdown (K-1504)", () => {
-    expect(decide({ ...at(start(), 760), paused: "keep-public" }, anonymous)).toBe("allow");
-    expect(decide({ ...at(start(), 760), paused: "lockdown" }, anonymous)).toBe("login");
+    expect(decide({ ...inCircles(start(), ["everyone"]), paused: "keep-public" }, anonymous)).toBe("allow");
+    expect(decide({ ...inCircles(start(), ["everyone"]), paused: "lockdown" }, anonymous)).toBe("login");
   });
 
   it("lets only people through during a pause (K-1504)", () => {
-    const paused = { ...at(start(), 2000), paused: "lockdown" as const };
+    const paused = { ...inCircles(start(), ["friends"]), paused: "lockdown" as const };
     expect(decide(paused, person("friend@example.com"))).toBe("deny");
     expect(decide(paused, person(OWNER, true))).toBe("allow");
   });

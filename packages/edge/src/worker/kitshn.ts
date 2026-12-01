@@ -86,6 +86,7 @@ import {
   type GitHubWay,
   GITHUB_WAYS,
   type Circle,
+  type LayoutEntry,
   type Point,
   type Resource,
   type ShareSetting,
@@ -96,6 +97,8 @@ import {
   UNDO_SOURCES,
   type UndoSource,
   circlesHolding,
+  membershipsFromGeometry,
+  normalizeMembership,
   fnv,
   levelName,
   activeShares,
@@ -246,6 +249,7 @@ import {
   isEveryoneCircle,
   isPreview,
   mayDeployOn,
+  agentUploadCircles,
   agentUploadPlace,
   codeRightMode,
   codeInScope,
@@ -497,6 +501,7 @@ import {
   ACTORS_MIGRATION,
   AGENTS_MIGRATION,
   EFFECTS_MIGRATION,
+  MEMBERSHIP_MIGRATION,
   REPO_GATE_MIGRATION,
   migrate,
 } from "./migrations.ts";
@@ -1108,7 +1113,10 @@ export class Kitshn extends DurableObject<Env> {
    */
   private folderUploads = new Map<string, { jwt: string; hashes: ReadonlySet<string>; done: string }>();
   /** K-1129: where an owner dropped a folder, until its files arrive; it goes with the upload at a restart. */
-  private folderDrops = new Map<string, Point>();
+  private folderDrops = new Map<
+    string,
+    { readonly spot: Point | null; readonly circles: ReadonlyArray<string> | null }
+  >();
   /** Address checks that failed, and when to try them again. Memory only; a restart retries at once. */
   private checkRetryAt = new Map<string, number>();
   /** K-1302: the deploy facts that each snapshot needs, read once; `sql` drops them on every write to `deploys`. */
@@ -1580,8 +1588,11 @@ export class Kitshn extends DurableObject<Env> {
       migrate((query) => storage.sql.exec(query), from);
       // The rest of migration 6 needs code: the repo id comes out of each card id.
       if (from < REPO_GATE_MIGRATION) this.backfillRepoIds();
+      // K-204: backfill memberships before older migrations run `ruleViolation` / `circlesHolding`.
+      if (from < MEMBERSHIP_MIGRATION) this.backfillMemberships();
       if (from < ACTORS_MIGRATION) this.migrateActors();
       if (from < EFFECTS_MIGRATION) this.migrateEffects();
+      if (from < MEMBERSHIP_MIGRATION) this.finishMembershipsMigration();
       this.migrateAgents();
     });
   }
@@ -1605,7 +1616,7 @@ export class Kitshn extends DurableObject<Env> {
   private load() {
     const json = <T>(rows: Array<{ id: string; body: string }>) =>
       new Map(rows.map((row) => [row.id, JSON.parse(row.body) as T]));
-    // K-1302: the places, read on first use, as a wake for a daemon message or a device needs none.
+    // K-1302: the places and memberships, read on first use, as a wake for a daemon message or a device needs none.
     let places: Map<string, Point> | null = null;
     const readPlaces = () =>
       new Map(
@@ -1614,12 +1625,36 @@ export class Kitshn extends DurableObject<Env> {
           { x: row.x, y: row.y },
         ]),
       );
+    let memberships: Map<string, ReadonlyArray<string>> | null = null;
+    const readMemberships = () =>
+      new Map(
+        this.sql<{ id: string; body: string }>("SELECT id, body FROM memberships").map((row) => [
+          row.id,
+          JSON.parse(row.body) as ReadonlyArray<string>,
+        ]),
+      );
+    let layout: Map<string, LayoutEntry> | null = null;
+    const readLayout = () =>
+      new Map(
+        this.sql<{ id: string; body: string }>("SELECT id, body FROM map_layout").map((row) => [
+          row.id,
+          JSON.parse(row.body) as LayoutEntry,
+        ]),
+      );
     this.state = {
       circles: json<Circle>(this.sql("SELECT id, body FROM circles")),
       resources: json<Resource>(this.sql("SELECT id, body FROM resources")),
       get places() {
         places ??= readPlaces();
         return places;
+      },
+      get memberships() {
+        memberships ??= readMemberships();
+        return memberships;
+      },
+      get layout() {
+        layout ??= readLayout();
+        return layout;
       },
       shareSettings: json<ShareSetting>(this.sql("SELECT id, body FROM share_settings")),
       ends: new Map(
@@ -1755,7 +1790,7 @@ export class Kitshn extends DurableObject<Env> {
     const extra =
       this.env.DEV_DEMO && this.env.KITSHN_HOST === "localhost"
         ? demo()
-        : { resources: [], places: [], circles: [], actors: [] };
+        : { resources: [], places: [], memberships: [], circles: [], actors: [] };
     this.ctx.storage.transactionSync(() => {
       for (const resource of [...initial.resources, ...extra.resources]) this.putResource(resource);
       const changes: Array<Change> = [
@@ -1777,6 +1812,10 @@ export class Kitshn extends DurableObject<Env> {
           before: null,
           after: point,
         })),
+        ...[...initial.memberships, ...extra.memberships].flatMap(([id, circles]): Array<Change> => {
+          const normalized = normalizeMembership(circles);
+          return normalized.length > 0 ? [{ _tag: "membership", id, before: null, after: normalized }] : [];
+        }),
       ];
       this.persist(changes);
       // The local demo shows the repo gate (K-819): one repo that deploys, one that waits, and two that GitHub
@@ -1860,7 +1899,11 @@ export class Kitshn extends DurableObject<Env> {
     for (const change of changes) {
       // K-1117: the first move or share of a card ends the tray right of the key that published it.
       const card =
-        change._tag === "place" ? change.id : change._tag === "shareSetting" ? change.id.split("/")[0] : null;
+        change._tag === "place" || change._tag === "membership"
+          ? change.id
+          : change._tag === "shareSetting"
+            ? change.id.split("/")[0]
+            : null;
       if (card) this.endTrayRight(card);
       if (change._tag === "stack")
         for (const id of [...(change.before?.members ?? []), ...(change.after?.members ?? [])])
@@ -1910,9 +1953,13 @@ export class Kitshn extends DurableObject<Env> {
             ? "actors"
             : change._tag === "place"
               ? "places"
-              : change._tag === "stack"
-                ? "stacks"
-                : "share_settings";
+              : change._tag === "membership"
+                ? "memberships"
+                : change._tag === "layout"
+                  ? "map_layout"
+                  : change._tag === "stack"
+                    ? "stacks"
+                    : "share_settings";
       if (change.after === null) this.sql(`DELETE FROM ${table} WHERE id = ?`, change.id);
       else if (change._tag === "place") {
         this.sql(
@@ -1935,10 +1982,21 @@ export class Kitshn extends DurableObject<Env> {
    * caller's transaction. The UI asks before a drop makes a card public (K-210); an agent key lands only where
    * K-1116 lets it; the pause and K-105 hold for both (K-1504).
    */
-  private addCard(actor: Author, resource: Resource, spot: Point | null, what: string): number {
+  private addCard(
+    actor: Author,
+    resource: Resource,
+    spot: Point | null,
+    what: string,
+    circles: ReadonlyArray<string> | null = null,
+  ): number {
     this.putResource(resource);
-    if (!spot) return this.insertRevision(actor, `Added ${what} to the tray`, [], null);
-    const changes: Array<Change> = [{ _tag: "place", id: resource.id, before: null, after: spot }];
+    const normalized = circles ? normalizeMembership(circles) : [];
+    if (!spot && normalized.length === 0)
+      return this.insertRevision(actor, `Added ${what} to the tray`, [], null);
+    const changes: Array<Change> = [];
+    if (spot) changes.push({ _tag: "place", id: resource.id, before: null, after: spot });
+    if (normalized.length > 0)
+      changes.push({ _tag: "membership", id: resource.id, before: null, after: normalized });
     this.checked(changes, {
       ...this.state,
       resources: new Map(this.state.resources).set(resource.id, resource),
@@ -2268,9 +2326,14 @@ export class Kitshn extends DurableObject<Env> {
     this.closeLostDoors(now);
     this.syncOpenPorts(now);
     for (const change of changes) {
-      if (change._tag === "shareSetting" || change._tag === "cardEnd" || change._tag === "place")
+      if (
+        change._tag === "shareSetting" ||
+        change._tag === "cardEnd" ||
+        change._tag === "place" ||
+        change._tag === "membership"
+      )
         this.stuckShares.delete(change.id);
-      if (change._tag === "place")
+      if (change._tag === "place" || change._tag === "membership")
         for (const id of this.stuckShares) if (id.startsWith(`${change.id}/`)) this.stuckShares.delete(id);
     }
     if (merge) {
@@ -2379,7 +2442,7 @@ export class Kitshn extends DurableObject<Env> {
   private undo(actor: Author, revisionId: number, source: UndoSource | null) {
     if (revisionId <= Number(this.meta(ACTORS_UNDO_FLOOR) ?? 0))
       throw new RuleError(
-        `Revision #${revisionId} is from before migration 44 or 46, which moved the circle members to actors and their rights to effects (K-1778, K-1730), so it has no Undo.`,
+        `Revision #${revisionId} is from before migration 44, 46 or 50, which moved circle members to actors, their rights to effects, or card shares to explicit memberships (K-1778, K-1730, K-204), so it has no Undo.`,
       );
     const target = undoTarget(this.state, this.storedRevisions(), actor, { revision: revisionId });
     return this.commitUndo(actor, target.changes, { revision: target.revision, item: null, source });
@@ -2979,8 +3042,10 @@ export class Kitshn extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         writeImport(this.ctx.storage.sql, state, (from) => {
           if (from < REPO_GATE_MIGRATION) this.backfillRepoIds();
+          if (from < MEMBERSHIP_MIGRATION) this.backfillMemberships();
           if (from < ACTORS_MIGRATION) this.migrateActors();
           if (from < EFFECTS_MIGRATION) this.migrateEffects();
+          if (from < MEMBERSHIP_MIGRATION) this.finishMembershipsMigration();
           // An export from before migration 42 still holds `t3.agents` shares, so its step runs again.
           if (from < AGENTS_MIGRATION) this.sql("DELETE FROM meta WHERE key = ?", AGENTS_MIGRATED);
           this.migrateAgents();
@@ -4257,6 +4322,8 @@ export class Kitshn extends DurableObject<Env> {
             : card,
       ),
       places: Object.fromEntries(this.state.places) as Record<string, Point>,
+      memberships: Object.fromEntries(this.state.memberships) as Record<string, ReadonlyArray<string>>,
+      layout: Object.fromEntries(this.state.layout ?? []) as Record<string, LayoutEntry>,
       shareSettings: Object.fromEntries(this.state.shareSettings) as Record<string, ShareSetting>,
       ends: Object.fromEntries(this.state.ends),
       stacks: [...this.state.stacks.values()],
@@ -8153,8 +8220,9 @@ export class Kitshn extends DurableObject<Env> {
    * mark that the revision of the deletion stores, so an older undo never touches a new card of the same id (K-1506).
    */
   private forgetCard(id: string): Forget {
-    for (const table of ["resources", "places", "card_ends"])
+    for (const table of ["resources", "places", "memberships", "card_ends"])
       this.sql(`DELETE FROM ${table} WHERE id = ?`, id);
+    this.sql("DELETE FROM map_layout WHERE id = ?", `card:${id}`);
     // K-717: the settings of a card go with it, and so does a taken address of it (K-1623).
     this.sql("DELETE FROM card_settings WHERE card_id = ?", id);
     this.setHandover(id, null);
@@ -8565,17 +8633,23 @@ export class Kitshn extends DurableObject<Env> {
   }
 
   /**
-   * K-1104, K-718: the place of a new live site card in the circle of `kitshn expose --circle`, by the rules of an
-   * agent upload: only a circle where the machine has control. A refusal leaves the card in the tray (K-509).
+   * K-1104, K-718: the place and membership of a new live site card in the circle of `kitshn expose --circle`, by the
+   * rules of an agent upload: only a circle where the machine has control. A refusal leaves the card in the tray (K-509).
    */
   private livePlace(machine: Machine, id: string, circle: string, base: State): Array<Change> {
     const visitor = { email: null, clientId: machine.clientId, ip: null };
+    const circles = agentUploadCircles(this.state, visitor, circle, false, Date.now(), null);
     const spot = agentUploadPlace(this.state, visitor, circle, false, Date.now(), null);
-    if (spot === null || typeof spot === "string") {
-      console.warn(`kitshn left ${id} in the tray: ${spot ?? "no circle"}`);
+    if (circles === null || typeof circles === "string" || spot === null || typeof spot === "string") {
+      console.warn(
+        `kitshn left ${id} in the tray: ${typeof circles === "string" ? circles : typeof spot === "string" ? spot : "no circle"}`,
+      );
       return [];
     }
-    const changes: Array<Change> = [{ _tag: "place", id, before: null, after: spot }];
+    const changes: Array<Change> = [
+      { _tag: "place", id, before: null, after: spot },
+      { _tag: "membership", id, before: null, after: circles },
+    ];
     try {
       this.checked(changes, base);
     } catch (error) {
@@ -8587,17 +8661,20 @@ export class Kitshn extends DurableObject<Env> {
   }
 
   /**
-   * K-1131: the place of a new live site card in the circle that its wizard named. The owner chose it, so the rules of
-   * the map hold, not the rights of the machine. A refusal leaves the card in the tray (K-509).
+   * K-1131: the place and membership of a new live site card in the circle that its wizard named. The owner chose it,
+   * so the rules of the map hold, not the rights of the machine. A refusal leaves the card in the tray (K-509).
    */
   private wizardPlace(id: string, circleId: string, base: State): Array<Change> {
     const circle = base.circles.get(circleId);
-    // Clear of the cards there, so two sites of one circle do not land on one point.
-    const spot = circle
-      ? placeInside(base, { x: circle.x, y: circle.y }, new Set([circle.id]), [...base.places.values()])
-      : null;
-    if (!spot) return [];
-    const changes: Array<Change> = [{ _tag: "place", id, before: null, after: spot }];
+    if (!circle) return [];
+    // Clear of the cards there, so two sites of one circle do not land on one point; falls back to centre under K-204.
+    const spot = placeInside(base, { x: circle.x, y: circle.y }, new Set([circle.id]), [
+      ...base.places.values(),
+    ]) ?? { x: Math.round(circle.x), y: Math.round(circle.y) };
+    const changes: Array<Change> = [
+      { _tag: "place", id, before: null, after: spot },
+      { _tag: "membership", id, before: null, after: [circle.id] },
+    ];
     try {
       this.checked(changes, base);
     } catch (error) {
@@ -9113,14 +9190,11 @@ export class Kitshn extends DurableObject<Env> {
     }
     for (const [id, setting] of this.expiredShares(now)) {
       const [resourceId = "", circleId = ""] = id.split("/");
-      const from = this.state.places.get(resourceId);
-      if (!from) continue;
-      const keep = new Set(circlesHolding(this.state, resourceId).map((circle) => circle.id));
-      keep.delete(circleId);
-      const to = placeInside(this.state, from, keep);
+      const current = this.state.memberships.get(resourceId) ?? [];
+      if (!current.includes(circleId)) continue;
+      const keep = normalizeMembership(current.filter((item) => item !== circleId));
       const circle = this.state.circles.get(circleId);
       try {
-        if (!to) throw new RuleError("no place outside the circle keeps the other shares");
         this.commit(
           { _tag: "kitshn", reason: `share with ${circle?.name ?? circleId} ended` },
           resolveEdits(this.state, [
@@ -9129,13 +9203,13 @@ export class Kitshn extends DurableObject<Env> {
               _tag: "stack",
               ...change,
             })),
-            { _tag: "place", id: resourceId, after: to },
+            { _tag: "membership", id: resourceId, after: keep.length > 0 ? keep : null },
             { _tag: "shareSetting", resourceId, circleId, after: { ...setting, endsAt: null } },
           ]),
           null,
         );
       } catch (error) {
-        // The share already gives no access after its end date; only the card stays where it is.
+        // The share already gives no access after its end date; only the membership stays where it is.
         this.stuckShares.add(id);
         console.warn(`kitshn could not move ${resourceId} out of ${circleId}: ${String(error)}`);
       }
@@ -9711,6 +9785,49 @@ export class Kitshn extends DurableObject<Env> {
         0,
         4000,
       ),
+      [],
+      null,
+    );
+    this.setMeta(ACTORS_UNDO_FLOOR, String(floor));
+  }
+
+  /**
+   * K-204: part 1 of migration 50. Computes each card's explicit circle membership from its pre-50 geometric position
+   * inside circles before older code migrations run `ruleViolation` or `circlesHolding`.
+   */
+  private backfillMemberships() {
+    const circles = new Map(
+      this.sql<{ id: string; body: string }>("SELECT id, body FROM circles").map((row) => [
+        row.id,
+        JSON.parse(row.body) as Circle,
+      ]),
+    );
+    const places = new Map(
+      this.sql<{ id: string; x: number; y: number }>("SELECT id, x, y FROM places").map((row) => [
+        row.id,
+        { x: row.x, y: row.y },
+      ]),
+    );
+    const computed = membershipsFromGeometry(circles, places);
+    this.sql("DELETE FROM memberships");
+    for (const [id, circleIds] of computed)
+      this.sql("INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)", id, JSON.stringify(circleIds));
+  }
+
+  /**
+   * K-204: part 2 of migration 50. Validates the migrated state, records the History entry, and advances the undo floor
+   * because earlier revisions lack explicit `membership` changes.
+   */
+  private finishMembershipsMigration() {
+    const [hasCircle] = this.sql<{ n: number }>("SELECT COUNT(*) AS n FROM circles");
+    if (!hasCircle || hasCircle.n === 0) return;
+    this.load();
+    const problem = ruleViolation(this.state);
+    if (problem !== null)
+      throw new Error(`Migration 50 (K-204) stops, because the migrated map breaks a rule: ${problem}`);
+    const floor = this.insertRevision(
+      { _tag: "kitshn", reason: "memberships (K-204)" },
+      "Moved card shares to explicit circle memberships (K-204)",
       [],
       null,
     );
@@ -10773,19 +10890,22 @@ export class Kitshn extends DurableObject<Env> {
     this.load();
     // K-807, K-819: `startsIn`, or the circle of the agent that allowed the repo when that agent may not publish.
     const allowedBy = this.allowingAgent(row.repo_id);
-    let circle: Circle | undefined;
-    let place: Point | null = null;
-    for (const wanted of deployStartCircles(this.state, allowedBy, row.starts_in, Date.now())) {
-      const first = wanted[0]!;
-      place = placeInside(this.state, { x: first.x, y: first.y }, new Set(wanted.map((item) => item.id)));
-      circle = wanted.at(-1);
-      if (place) break;
-    }
+    const wanted = deployStartCircles(this.state, allowedBy, row.starts_in, Date.now())[0] ?? null;
+    const circle = wanted?.at(-1);
     // K-1504: a deploy that was running when the pause started finishes with its card in the tray.
-    if (circle && place && !this.state.paused) {
+    if (wanted && circle && !this.state.paused) {
+      const ids = normalizeMembership(wanted.map((item) => item.id));
+      const first = wanted[0]!;
+      const place = placeInside(this.state, { x: first.x, y: first.y }, new Set(ids)) ?? {
+        x: Math.round(first.x),
+        y: Math.round(first.y),
+      };
       this.commit(
         actor,
-        resolveEdits(this.state, [{ _tag: "place", id: row.resource_id, after: place }]),
+        resolveEdits(this.state, [
+          { _tag: "place", id: row.resource_id, after: place },
+          { _tag: "membership", id: row.resource_id, after: ids },
+        ]),
         null,
       );
       const named = [circle.id, circle.name.toLowerCase()].includes((row.starts_in ?? "").toLowerCase());
@@ -13176,10 +13296,16 @@ export class Kitshn extends DurableObject<Env> {
       const home = wantsPublic
         ? null
         : (agentHomeCircle(this.state, machine.clientId, now, holding, attested)?.id ?? null);
+      const circles = agentUploadCircles(this.state, visitor, home, wantsPublic, now, attested, approved);
+      if (circles === null || typeof circles === "string")
+        return circles ?? "This machine has no agent circle with control (K-718).";
       const to = agentUploadPlace(this.state, visitor, home, wantsPublic, now, attested, approved);
-      if (to === null || typeof to === "string")
-        return to ?? "This machine has no agent circle with control (K-718).";
-      edits = [{ _tag: "place", id: target, after: to }];
+      edits = [
+        ...(to && typeof to !== "string" && !this.state.places.has(target)
+          ? ([{ _tag: "place", id: target, after: to }] as const)
+          : []),
+        { _tag: "membership", id: target, after: circles },
+      ];
     } else {
       try {
         const message = decodeClientMessage({
@@ -13351,6 +13477,8 @@ export class Kitshn extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         this.sql("DELETE FROM resources WHERE id = ?", id);
         this.sql("DELETE FROM places WHERE id = ?", id);
+        this.sql("DELETE FROM memberships WHERE id = ?", id);
+        this.sql("DELETE FROM map_layout WHERE id = ?", `card:${id}`);
         this.insertRevision(caller.actor, `Deleted the repo group ${group.name}`, [], null);
       });
       this.load();
@@ -14836,7 +14964,7 @@ export class Kitshn extends DurableObject<Env> {
     const createdAt = Number(header("x-kitshn-created-at") ?? Date.now());
     if (!Number.isFinite(createdAt) || createdAt <= 0)
       return refuse("X-Kitshn-Created-At is not a time in ms.");
-    // A file dropped on the map lands where it was dropped, and so in the circles there (K-204).
+    // A file dropped on the map lands where it was dropped, with its explicit circles (K-204).
     const [x, y] = [header("x-kitshn-x"), header("x-kitshn-y")].map((value) =>
       value === null ? null : value === "" ? Number.NaN : Number(value),
     );
@@ -14847,8 +14975,20 @@ export class Kitshn extends DurableObject<Env> {
           ? { x: Math.round(x), y: Math.round(y) }
           : undefined;
     if (place === undefined) return refuse("X-Kitshn-X and X-Kitshn-Y are not a point on the map.");
+    const circlesHeader = header("x-kitshn-circles");
+    const ownerCircles =
+      circlesHeader && circlesHeader.length > 0
+        ? normalizeMembership(
+            circlesHeader
+              .split(",")
+              .map((item) => item.trim())
+              .filter(Boolean),
+          )
+        : null;
     const decided = agent ? agent.place() : place;
     if (typeof decided === "string") return refuse(decided, 403);
+    const decidedCircles = agent ? agent.circles() : ownerCircles;
+    if (typeof decidedCircles === "string") return refuse(decidedCircles, 403);
     const addressName = this.newAddressName(kind, header("x-kitshn-address") || null);
     if (typeof addressName !== "string") return refuse(addressName.error, addressName.status);
     const item: LibraryItem = {
@@ -14894,9 +15034,11 @@ export class Kitshn extends DurableObject<Env> {
     };
     const record = () =>
       this.ctx.storage.transactionSync(() => {
-        // K-1116: the state can change while R2 takes the bytes, so the spot of an agent key is decided again.
+        // K-1116: the state can change while R2 takes the bytes, so the spot and circles of an agent key are decided again.
         const spot = agent ? agent.place() : decided;
         if (typeof spot === "string") throw new RuleError(spot);
+        const circles = agent ? agent.circles() : decidedCircles;
+        if (typeof circles === "string") throw new RuleError(circles);
         this.sql(
           `INSERT INTO library (id, kind, title, file_name, thread, machine, size, content_type, created_at, source, added_by)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -14915,8 +15057,9 @@ export class Kitshn extends DurableObject<Env> {
         // Another upload or a rename can take the name while R2 takes these bytes.
         this.claimName(kind, addressName, item.id);
         // K-1117: the key keeps a card that waits in the tray from its publish on; the first change ends that.
-        if (agent && !spot) this.sql("UPDATE library SET agent_tray = 1 WHERE id = ?", item.id);
-        return this.addCard(caller.actor, resource, spot, `the ${kind} ${title}`);
+        if (agent && !spot && !circles?.length)
+          this.sql("UPDATE library SET agent_tray = 1 WHERE id = ?", item.id);
+        return this.addCard(caller.actor, resource, spot, `the ${kind} ${title}`, circles);
       });
     let revision: number;
     try {
@@ -14991,7 +15134,17 @@ export class Kitshn extends DurableObject<Env> {
         agent.attested ?? null,
         approved,
       );
-    return this.upload(agent, request, kind, { clientId, source, title, place });
+    const circles = () =>
+      agentUploadCircles(
+        this.state,
+        agent.visitor,
+        circle,
+        publish,
+        Date.now(),
+        agent.attested ?? null,
+        approved,
+      );
+    return this.upload(agent, request, kind, { clientId, source, title, place, circles });
   }
 
   /**
@@ -15051,7 +15204,8 @@ export class Kitshn extends DurableObject<Env> {
       if (this.deletingStorage.has(site.card_id))
         return fail(409, `kitshn deletes the script of ${site.folder} now; upload again after it finishes.`);
       if (!this.state.resources.has(site.card_id)) {
-        this.addFolderCard(caller.actor, site, this.folderDrops.get(site.card_id) ?? null, false);
+        const drop = this.folderDrops.get(site.card_id);
+        this.addFolderCard(caller.actor, site, drop?.spot ?? null, false, drop?.circles ?? null);
         this.folderDrops.delete(site.card_id);
       }
       const finished = await this.deployCall(row, DEPLOY_STEP.live, () =>
@@ -15114,6 +15268,10 @@ export class Kitshn extends DurableObject<Env> {
       typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)
         ? { x: Math.round(x), y: Math.round(y) }
         : null;
+    const rawCircles = input["circles"];
+    const circles = Array.isArray(rawCircles)
+      ? normalizeMembership(rawCircles.filter((item): item is string => typeof item === "string"))
+      : null;
     const name = this.folderSiteName(null, this.env.KITSHN_ZONE);
     if (typeof name !== "string") return fail(name.status, name.error);
     const cardId = `${FOLDER_SITE_PREFIX}${newLibraryId()}`;
@@ -15131,7 +15289,7 @@ export class Kitshn extends DurableObject<Env> {
       },
       now,
     );
-    if (planned.ok && spot) this.folderDrops.set(cardId, spot);
+    if (planned.ok && (spot || circles?.length)) this.folderDrops.set(cardId, { spot, circles });
     return planned;
   }
 
@@ -15237,7 +15395,17 @@ export class Kitshn extends DurableObject<Env> {
       const planned = approvedRights(row.approved);
       if (!agentHas(this.state, agent.visitor, "creates", now, agent.attested ?? null, planned))
         return fail(403, 'A folder site needs "creates" (K-718, K-1123).');
-      // The rights and the circles can change between the plan and the files, so the spot counts now.
+      // The rights and the circles can change between the plan and the files, so the spot and circles count now.
+      const circles = agentUploadCircles(
+        this.state,
+        agent.visitor,
+        site.circle,
+        site.public === 1,
+        now,
+        agent.attested ?? null,
+        planned,
+      );
+      if (typeof circles === "string") return fail(403, circles);
       const spot = agentUploadPlace(
         this.state,
         agent.visitor,
@@ -15248,7 +15416,7 @@ export class Kitshn extends DurableObject<Env> {
         planned,
       );
       if (typeof spot === "string") return fail(403, spot);
-      this.addFolderCard(agent.actor, site, spot, !spot);
+      this.addFolderCard(agent.actor, site, spot, !spot && !circles?.length, circles);
     }
     return await this.finishDeploy(
       api,
@@ -15434,7 +15602,13 @@ export class Kitshn extends DurableObject<Env> {
   }
 
   /** K-1123: the card of a folder site at its first finish; a card that took its address since stops it. */
-  private addFolderCard(actor: Author, site: AgentSiteRow, spot: Point | null, agentTray: boolean) {
+  private addFolderCard(
+    actor: Author,
+    site: AgentSiteRow,
+    spot: Point | null,
+    agentTray: boolean,
+    circles: ReadonlyArray<string> | null = null,
+  ) {
     const resource: Resource = {
       id: site.card_id,
       kind: "site.static",
@@ -15448,7 +15622,7 @@ export class Kitshn extends DurableObject<Env> {
       const other = [...this.state.resources.values()].find((card) => card.addresses.includes(site.address));
       if (other) throw new RuleError(`${site.address} belongs to the card ${other.name} now.`);
       if (agentTray) this.sql("UPDATE agent_sites SET agent_tray = 1 WHERE card_id = ?", site.card_id);
-      this.addCard(actor, resource, spot, `the folder site ${site.folder}`);
+      this.addCard(actor, resource, spot, `the folder site ${site.folder}`, circles);
     });
     this.load();
   }
@@ -19158,8 +19332,9 @@ interface AgentUpload {
   readonly clientId: string;
   readonly source: string;
   readonly title: string;
-  /** The spot of K-1116 against the current state; `upload` asks before and again after the R2 write. */
+  /** The spot and explicit circles of K-1116 against the current state; `upload` asks before and again after the R2 write. */
   readonly place: () => Point | null | string;
+  readonly circles: () => ReadonlyArray<string> | null | string;
 }
 
 /** The first `limit` bytes of a stream, or all of a shorter one; it stops reading after that. */

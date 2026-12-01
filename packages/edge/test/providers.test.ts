@@ -91,6 +91,11 @@ async function setup() {
       owner.x,
       owner.y,
     );
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+      "vps",
+      JSON.stringify([owner.id]),
+    );
   });
   await evictDurableObject(stub);
   const message = (check: "signed" | "token", providers: ReadonlyArray<ProviderReport>) =>
@@ -238,6 +243,11 @@ it("stores desired state from a provider, and runs a provider command that an ag
   // The card waits in the tray, so the test places it away from the other circles.
   const place = { x: 40_000, y: 40_000 };
   await sql("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, ?, ?)", appId, place.x, place.y);
+  await sql(
+    "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+    appId,
+    JSON.stringify(["partner"]),
+  );
   const ring = (id: string, x: number): Circle => ({
     id,
     name: id,
@@ -278,6 +288,7 @@ it("stores desired state from a provider, and runs a provider command that an ag
   expect(await lastSummary()).toBe("Set the part of the circle partner of t3.settings (K-709)");
   await sql("DELETE FROM circles WHERE id IN ('partner', 'far')");
   await sql("DELETE FROM places WHERE id = ?", appId);
+  await sql("DELETE FROM memberships WHERE id = ?", appId);
   await sql("DELETE FROM desired_state WHERE machine_id = 'circle:partner'");
 
   // K-1612: the machine is in an agent circle that runs commands and holds every card on the machine.
@@ -298,6 +309,8 @@ it("stores desired state from a provider, and runs a provider command that an ag
   for (const [id, body] of actorRows(agents.members)) await sql(ACTOR_ROW, id, body);
   await sql("INSERT OR REPLACE INTO places (id, x, y) VALUES ('vps', 5000, 5000)");
   await sql("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, 5000, 5000)", appId);
+  await sql("INSERT OR REPLACE INTO memberships (id, body) VALUES ('vps', ?)", JSON.stringify(["agents"]));
+  await sql("INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)", appId, JSON.stringify(["agents"]));
   const command = { kind: "provider", provider: "t3", command: "restart", resource: appId };
   await raw({ type: "ask", requestId: "r1", ask: { action: "job", target: "vps", body: { command } } });
   expect(sent).toContainEqual(
@@ -308,6 +321,7 @@ it("stores desired state from a provider, and runs a provider command that an ag
   );
   expect(JSON.parse(job.command)).toMatchObject({ kind: "provider", command: "restart", resource: "app" });
   await sql("DELETE FROM circles WHERE id = 'agents'");
+  await sql("DELETE FROM memberships WHERE id IN ('vps', ?)", appId);
 });
 
 it("counts the pushes that a machine has not applied, and takes applied only for its own keys (K-1608)", async () => {
@@ -455,6 +469,11 @@ it("records the forwarded tool calls of a machine on machines that it reaches, a
   await sql("INSERT OR REPLACE INTO circles (id, body) VALUES ('links', ?)", JSON.stringify(links));
   for (const [id, body] of actorRows(links.members)) await sql(ACTOR_ROW, id, body);
   await sql("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, 7000, 7000)", macCard.id);
+  await sql(
+    "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+    macCard.id,
+    JSON.stringify(["links"]),
+  );
   await sql("DELETE FROM link_events");
   const call = { type: "linkCall", target: "mac", name: "read_file", status: 200 };
   const raw = (check: "signed" | "token", body: object) =>
@@ -478,6 +497,7 @@ it("records the forwarded tool calls of a machine on machines that it reaches, a
   ]);
   await sql("DELETE FROM circles WHERE id = 'links'");
   await sql("DELETE FROM resources WHERE id = 'p-mac-app'");
+  await sql("DELETE FROM memberships WHERE id = 'p-mac-app'");
 });
 
 it("keeps an address that another card holds, or a name of kitshn, off a provider card (K-705)", async () => {
@@ -496,6 +516,10 @@ it("keeps an address that another card holds, or a name of kitshn, off a provide
     );
   // In the Owner circle, so a card with an address gets an Access application.
   await sql("INSERT OR REPLACE INTO places (id, x, y) SELECT ?, x, y FROM places WHERE id = 'vps'", appId);
+  await sql(
+    "INSERT OR REPLACE INTO memberships (id, body) SELECT ?, body FROM memberships WHERE id = 'vps'",
+    appId,
+  );
   const ownCard = () =>
     runInDurableObject(
       stub,
@@ -537,6 +561,7 @@ it("keeps an address that another card holds, or a name of kitshn, off a provide
   await sql("DELETE FROM live_sites WHERE id LIKE 'p-%'");
   await sql("DELETE FROM resources WHERE id LIKE 'p-%'");
   await sql("DELETE FROM places WHERE id LIKE 'p-%'");
+  await sql("DELETE FROM memberships WHERE id LIKE 'p-%'");
   const other: Resource = {
     id: "other",
     kind: "site.static",
@@ -558,6 +583,10 @@ it("queues only a command that the card's provider has (K-707)", async () => {
   stubAccessCerts();
   const { message, sql, lastSummary } = await setup();
   await sql("INSERT OR REPLACE INTO places (id, x, y) SELECT ?, x, y FROM places WHERE id = 'vps'", appId);
+  await sql(
+    "INSERT OR REPLACE INTO memberships (id, body) SELECT ?, body FROM memberships WHERE id = 'vps'",
+    appId,
+  );
   await message("signed", [report([app])]);
   const token = await accessToken("admin-aud", { email: "owner@example.com" });
   const job = (command: object) =>
@@ -757,6 +786,7 @@ it("lists for a device the provider cards with an address that its token opens, 
   ]);
   await site("t3-vps", false);
   await sql("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, 9000, 9000)", appId);
+  await sql("INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)", appId, JSON.stringify(["phone"]));
   const list = async (clientId: string) =>
     (await (
       await send("/device/machines", {
@@ -785,6 +815,7 @@ it("lists for a device the provider cards with an address that its token opens, 
   });
   expect(person.status).toBe(403);
   await sql("DELETE FROM circles WHERE id = 'phone'");
+  await sql("DELETE FROM memberships WHERE id = ?", appId);
 });
 
 it("clears an Owner share setting when its card gains owner control, so later changes still commit (K-719)", async () => {
@@ -856,6 +887,10 @@ it("lets a machine cancel only the queued jobs that it queued itself (K-1612)", 
 it("takes over a provider site's address with its application first, then ingress, then the kept record, and gives it back (K-1623)", async () => {
   const { stub, message, card, sql, site, sites } = await setup();
   await sql("INSERT OR REPLACE INTO places (id, x, y) SELECT ?, x, y FROM places WHERE id = 'vps'", appId);
+  await sql(
+    "INSERT OR REPLACE INTO memberships (id, body) SELECT ?, body FROM memberships WHERE id = 'vps'",
+    appId,
+  );
   await message("signed", [report([{ ...app, site: { name: "t3-vps", port: 3773 } }])]);
   await site("t3-vps", true);
   const calls: Array<string> = [];
@@ -1115,6 +1150,7 @@ it("takes over a provider site's address with its application first, then ingres
   });
   await sql("DELETE FROM access_objects WHERE key LIKE 'app:p-%'");
   await sql("DELETE FROM places WHERE id LIKE 'p-%'");
+  await sql("DELETE FROM memberships WHERE id LIKE 'p-%'");
 });
 
 it("keeps the action of each card true across a restart and a second job (K-538)", async () => {

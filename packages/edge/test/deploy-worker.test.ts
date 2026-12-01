@@ -1686,7 +1686,10 @@ describe("make it a repo (K-1127)", () => {
     expect(
       (
         await admin("/api/apply", "POST", {
-          edits: [{ _tag: "place", id, after: { x: everyone.x, y: everyone.y } }],
+          edits: [
+            { _tag: "place", id, after: { x: everyone.x, y: everyone.y } },
+            { _tag: "membership", id, after: ["everyone"] },
+          ],
         })
       ).status,
     ).toBe(200);

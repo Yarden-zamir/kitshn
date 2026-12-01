@@ -84,6 +84,7 @@ async function setup(runs: RightMode) {
       sql.exec("INSERT OR REPLACE INTO machines (id, body) VALUES (?, ?)", id, JSON.stringify(machineOf(id)));
     sql.exec("INSERT OR REPLACE INTO resources (id, body) VALUES ('vps', ?)", JSON.stringify(card));
     sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('vps', 5000, 5000)");
+    sql.exec("INSERT OR REPLACE INTO memberships (id, body) VALUES ('vps', ?)", JSON.stringify(["agents"]));
     sql.exec("INSERT OR REPLACE INTO circles (id, body) VALUES ('agents', ?)", JSON.stringify(agents));
     insertActors(sql, [...agents.members, machineChip("vps")]);
     for (const table of ["exec_runs", "link_events", "proposals"]) sql.exec(`DELETE FROM ${table}`);
@@ -207,7 +208,10 @@ it("asks the approver circle in ask mode, keeps the exec id, and refuses without
     { type: "execState", execId: "e4", state: "waiting", proposalId: expect.any(String) },
   ]);
   expect(waiting.vps).toEqual([]);
-  await runInDurableObject(stub, (_, state) => state.storage.sql.exec("DELETE FROM places WHERE id = 'vps'"));
+  await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec("DELETE FROM places WHERE id = 'vps'");
+    state.storage.sql.exec("DELETE FROM memberships WHERE id = 'vps'");
+  });
   await evictDurableObject(stub);
   const refused = await relay(stub, (say) => say("mac", run("e5")));
   expect(refused.mac).toEqual([
@@ -301,6 +305,11 @@ it("runs the t3.agents step of migration 42 once, by its own mark, so a later st
     for (const card of [provider("agents", "t3.agents"), provider("app", "t3.app")]) {
       sql.exec("INSERT OR REPLACE INTO resources (id, body) VALUES (?, ?)", card.id, JSON.stringify(card));
       sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, 9000, 9000)", card.id);
+      sql.exec(
+        "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+        card.id,
+        JSON.stringify(["machines"]),
+      );
     }
     sql.exec(
       "INSERT OR REPLACE INTO circles (id, body) VALUES ('machines', ?)",

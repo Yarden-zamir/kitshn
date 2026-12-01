@@ -130,11 +130,20 @@ function scene(
   places: ReadonlyArray<readonly [string, Point]>,
   extra: Partial<State> = {},
 ): State {
+  const memberships = new Map<string, ReadonlyArray<string>>();
+  for (const [id, point] of places) {
+    const held = circles
+      .filter((circle) => Math.hypot(point.x - circle.x, point.y - circle.y) <= circle.r)
+      .map((circle) => circle.id)
+      .sort();
+    if (held.length > 0) memberships.set(id, held);
+  }
   return {
     ...base,
     actors: new Map([...base.actors, ...CONCEPT_ACTORS.map((actor) => [actor.id, actor] as const)]),
     circles: new Map(circles.map((each) => [each.id, each])),
     places: new Map(places),
+    memberships,
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),

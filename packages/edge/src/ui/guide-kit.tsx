@@ -22,6 +22,7 @@ export function fixtureState(): State {
     circles: new Map([...initial.circles, ...extra.circles].map((circle) => [circle.id, circle])),
     resources: new Map([...initial.resources, ...extra.resources].map((resource) => [resource.id, resource])),
     places: new Map([...initial.places, ...extra.places]),
+    memberships: new Map([...initial.memberships, ...extra.memberships]),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),

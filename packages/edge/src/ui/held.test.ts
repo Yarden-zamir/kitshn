@@ -10,6 +10,7 @@ function start(): State {
     circles: new Map(s.circles.map((circle) => [circle.id, circle])),
     resources: new Map(s.resources.map((resource) => [resource.id, resource])),
     places: new Map(s.places),
+    memberships: new Map(s.memberships),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),

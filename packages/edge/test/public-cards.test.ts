@@ -32,7 +32,7 @@ async function setup(change: Partial<Circle> = {}, paused: string | null = null)
     const card = (
       id: string,
       kind: Resource["kind"],
-      circle: Circle,
+      circle: Circle | null,
       environment: string | null,
       status: Resource["status"] = "running",
     ) => {
@@ -46,7 +46,18 @@ async function setup(change: Partial<Circle> = {}, paused: string | null = null)
         machine: null,
       };
       sql.exec("INSERT OR REPLACE INTO resources (id, body) VALUES (?, ?)", id, JSON.stringify(resource));
-      sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, ?, ?)", id, circle.x, circle.y);
+      sql.exec(
+        "INSERT OR REPLACE INTO places (id, x, y) VALUES (?, ?, ?)",
+        id,
+        circle ? circle.x : everyone.x + 50_000,
+        circle ? circle.y : everyone.y,
+      );
+      if (circle)
+        sql.exec(
+          "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+          id,
+          JSON.stringify([circle.id]),
+        );
       if (environment === null) return;
       sql.exec(
         `INSERT OR REPLACE INTO deploys (id, repo, environment, resource_id, address, script, kind, sha, state, expires_at)
@@ -64,7 +75,7 @@ async function setup(change: Partial<Circle> = {}, paused: string | null = null)
     card("never-deployed", "site.worker", everyone, null);
     card("notes", "page", everyone, "prod");
     card("office-app", "site.static", office, "prod");
-    card("private-app", "site.static", { ...everyone, x: everyone.x + 50_000 }, "prod");
+    card("private-app", "site.static", null, "prod");
     sql.exec(
       "INSERT OR REPLACE INTO icons (id, type, hash, bytes) VALUES ('tick3d', 'image/png', 'h', ?)",
       png,

@@ -11,7 +11,7 @@ import {
   type ShareSetting,
   type State,
   circlesHolding,
-  insideCircle,
+  normalizeMembership,
   machineOfMember,
   shareKey,
 } from "./model.ts";
@@ -116,50 +116,17 @@ export interface AgentsMigration {
 const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
   a.size === b.size && [...a].every((item) => b.has(item));
 
-/** A point that lies inside exactly the circles of `wanted`, near `start`; null when the circles leave none. */
-function pointIn(state: State, wanted: ReadonlySet<string>, start: Point): Point | null {
-  const circles = [...state.circles.values()];
-  const fits = (point: Point) =>
-    sameSet(
-      new Set(circles.filter((circle) => insideCircle(point, circle)).map((circle) => circle.id)),
-      wanted,
-    );
-  if (fits(start)) return start;
-  const inner = circles.filter((circle) => wanted.has(circle.id));
-  // A search on a grid over the smallest wanted circle; circles are few, so this stays cheap.
-  const smallest = inner.reduce<Circle | null>(
-    (best, circle) => (best && best.r <= circle.r ? best : circle),
-    null,
-  );
-  if (!smallest) return null;
-  const steps = 40;
-  let best: Point | null = null;
-  for (let row = 0; row <= steps; row++)
-    for (let column = 0; column <= steps; column++) {
-      const point = {
-        x: smallest.x - smallest.r + (2 * smallest.r * column) / steps,
-        y: smallest.y - smallest.r + (2 * smallest.r * row) / steps,
-      };
-      if (!fits(point)) continue;
-      if (
-        !best ||
-        Math.hypot(point.x - start.x, point.y - start.y) < Math.hypot(best.x - start.x, best.y - start.y)
-      )
-        best = point;
-    }
-  return best;
-}
-
 /**
  * K-722, migration 42: each circle of machines only that holds a `t3.agents` card now holds the `t3.app` card of the
  * same machine, at the same level, so each link stays. A circle that also holds people, devices, networks or
  * Everyone gets nothing, because `t3.app` would give them T3 itself. Where the share was at `control` (the old
  * `exec` level), a machine of the circle gets "runs" at automatic only when the right is unset there, and
  * only when that covers no machine but the old targets; the right belongs to the source machine, not to one target.
- * A card in a stack does not move, because its stack shares one point. `unmet` names each share and right that it
- * left, for the owner.
+ * A card in a stack does not change circles, because its stack shares one membership set. `unmet` names each share
+ * and right that it left, for the owner.
  */
 export function migrateAgentShares(state: State): AgentsMigration {
+  const memberships = new Map<string, ReadonlyArray<string>>();
   const places = new Map<string, Point>();
   const shareSettings = new Map<string, ShareSetting>();
   const unmet: Array<string> = [];
@@ -192,16 +159,17 @@ export function migrateAgentShares(state: State): AgentsMigration {
     const appCircles = new Set(circlesHolding(state, app.id).map((circle) => circle.id));
     const wanted = new Set([...appCircles, ...holding.map((circle) => circle.id)]);
     if (!sameSet(wanted, appCircles)) {
-      const point = stacked.has(app.id)
-        ? null
-        : pointIn(state, wanted, state.places.get(app.id) ?? state.places.get(agents.id)!);
-      if (!point) {
+      if (stacked.has(app.id)) {
         unmet.push(
           `The T3 app card of ${nameOf(target)} could not move into ${holding.map((circle) => circle.name).join(", ")}; share it there by hand.`,
         );
         continue;
       }
-      places.set(app.id, point);
+      memberships.set(app.id, normalizeMembership(wanted));
+      if (!state.places.has(app.id)) {
+        const fallback = state.places.get(agents.id) ?? { x: holding[0]!.x, y: holding[0]!.y };
+        places.set(app.id, fallback);
+      }
     }
     for (const circle of holding) {
       const level = levelIn(circle);
@@ -231,6 +199,12 @@ export function migrateAgentShares(state: State): AgentsMigration {
     }
   }
   const moved: ReadonlyArray<Change> = [
+    ...[...memberships].map(([id, after]): Change => ({
+      _tag: "membership",
+      id,
+      before: state.memberships.get(id) ?? null,
+      after,
+    })),
     ...[...places].map(([id, after]): Change => ({
       _tag: "place",
       id,
