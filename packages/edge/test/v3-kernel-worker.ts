@@ -79,7 +79,6 @@ export class TestKitshnV3 extends KitshnV3 {
       client: this.cf,
       zoneId: "zone-1",
       edgeScript: "kitshn",
-      serviceTokenId: () => null,
       tunnelOf: () => null,
     };
   }

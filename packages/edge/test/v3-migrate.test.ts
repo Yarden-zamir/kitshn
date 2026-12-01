@@ -14,6 +14,8 @@ import {
   machineActorId,
 } from "../src/core/model.ts";
 import { seed } from "../src/core/seed.ts";
+import { serviceTokenIds } from "../src/v3/kernel/cloudflare.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { stateRows, getCard, getCfObject, getMeta, wiresOn } from "../src/v3/db/store.ts";
 import { type AllowedDiff, verifyImport } from "../src/v3/migrate/diff.ts";
 import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
@@ -294,6 +296,19 @@ describe("importV2", () => {
       });
       // An object that never reached Cloudflare has no id to adopt.
       expect(getCfObject(sql, ACCESS_KIND, "app:blog:blog.example.com")).toBeNull();
+    });
+  });
+
+  it("keeps the Access service token id of each token, so the reconciler names it in policies", async () => {
+    await withDb((storage) => {
+      seedV2(storage);
+      imported(importV2(storage, NOW));
+      const resolve = serviceTokenIds(storage.sql, loadGraph(storage.sql));
+      // A token leaf of a one-credential actor, a token leaf of a set, and a machine through its place card.
+      expect(resolve("client-ci")).toBe("tok-ci");
+      expect(resolve("client-phone")).toBe("tok-phone");
+      expect(resolve(machine.clientId)).toBe(machine.serviceTokenId);
+      expect(resolve("unknown")).toBeNull();
     });
   });
 

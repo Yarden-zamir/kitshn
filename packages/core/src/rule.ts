@@ -13,8 +13,10 @@ import {
   roomTarget,
   targetKey,
   type Graph,
+  PRIVATE_ROOM_ID,
   type Level,
   type MemberId,
+  type RoomId,
   type Target,
   type WireId,
 } from "./model.ts";
@@ -169,8 +171,19 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     if (!card) throw new Error("The graph has no admin card");
     return control(cardTarget(card.id));
   };
-  const isPrivate = (roomId: string) => roomId === "private";
+  const isPrivate = (roomId: RoomId) => roomId === PRIVATE_ROOM_ID;
+  /** The Private room holds no Wires, so `admin` stands in for `control` on it. */
+  const room = (roomId: RoomId) => (isPrivate(roomId) ? admin() : control(roomTarget(roomId)));
   switch (call.op) {
+    case "card.create":
+      return call.input.placeId === null
+        ? [room(call.input.roomId)]
+        : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
+    case "card.set_data":
+      return [control(cardTarget(call.input.cardId))];
+    case "room.rename":
+    case "room.set_public":
+      return [room(call.input.roomId)];
     case "card.move":
       return isPrivate(call.input.toRoomId)
         ? [control(cardTarget(call.input.cardId))]
@@ -178,16 +191,9 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "card.set_public":
       return [control(cardTarget(call.input.cardId))];
     case "room.create":
-      return [
-        call.input.parentRoomId === null || isPrivate(call.input.parentRoomId)
-          ? admin()
-          : control(roomTarget(call.input.parentRoomId)),
-      ];
+      return [call.input.parentRoomId === null ? admin() : room(call.input.parentRoomId)];
     case "room.move":
-      return [
-        control(roomTarget(call.input.roomId)),
-        isPrivate(call.input.toParentRoomId) ? admin() : control(roomTarget(call.input.toParentRoomId)),
-      ];
+      return [control(roomTarget(call.input.roomId)), room(call.input.toParentRoomId)];
     case "room.turn_into_room":
       return [control(roomTarget(call.input.roomId)), admin()];
     case "wire.set": {

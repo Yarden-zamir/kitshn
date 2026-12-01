@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
-import { PRIVATE_ROOM_ID } from "../src/v3/db/schema.ts";
+import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { getCard, putCard } from "../src/v3/db/store.ts";
 import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";

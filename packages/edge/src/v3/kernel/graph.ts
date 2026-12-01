@@ -68,7 +68,14 @@ export const memberName = (body: store.Json, id: string): string => {
   return typeof name === "string" ? name : id;
 };
 
-export const toMember = (row: store.Member, memberIds: readonly string[]): Member => {
+/** The Access service token id that a `token` leaf keeps in its member body (K-402), or null. */
+export const serviceTokenIdOf = (body: store.Json): string | null => {
+  const id =
+    typeof body === "object" && body !== null && "serviceTokenId" in body ? body.serviceTokenId : undefined;
+  return typeof id === "string" && id !== "" ? id : null;
+};
+
+export const toMember =(row: store.Member, memberIds: readonly string[]): Member => {
   const name = memberName(row.body, row.id);
   if (row.kind === "set")
     return { kind: "set", id: row.id as MemberId, name, memberIds: memberIds as readonly MemberId[] };

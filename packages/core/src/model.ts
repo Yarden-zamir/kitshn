@@ -19,6 +19,8 @@ export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b
 export const ADMIN_KIND = "admin";
 /** The card kind of a machine. A place is also a leaf Member. */
 export const PLACE_KIND = "place";
+/** The Room that holds cards nobody else reaches. It holds no Wires and stays a private top-level Room. */
+export const PRIVATE_ROOM_ID = "private" as RoomId;
 
 /** A permission boundary. A Folder is a Room with a parent; the parent is always a top-level Room. */
 export interface Room {
