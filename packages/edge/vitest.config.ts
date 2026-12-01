@@ -43,7 +43,7 @@ export default defineConfig({
         test: {
           name: "workers",
           include: ["test/**/*.test.ts"],
-          exclude: ["test/deploy-worker.test.ts", "test/v3-db.test.ts"],
+          exclude: ["test/deploy-worker.test.ts", "test/v3-db.test.ts", "test/v3-migrate.test.ts"],
         },
       },
       {
@@ -59,6 +59,20 @@ export default defineConfig({
           }),
         ],
         test: { name: "v3-db", include: ["test/v3-db.test.ts"] },
+      },
+      {
+        // WP1.4: the in-place v2 to v3 importer, in a SQLite Durable Object that each test fills from the v2 migrations.
+        plugins: [
+          cloudflareTest({
+            main: "./test/v3-migrate-worker.ts",
+            miniflare: {
+              // Known limit: a copy of the date in wrangler.jsonc. Revisit when the v3 Worker gets its own config.
+              compatibilityDate: "2026-10-20",
+              durableObjects: { V3_MIGRATE: { className: "V3Migrate", useSQLite: true } },
+            },
+          }),
+        ],
+        test: { name: "v3-migrate", include: ["test/v3-migrate.test.ts"] },
       },
       {
         // K-806: Worker deploys through the deploy steps, against a fake of the Cloudflare API, so this project
