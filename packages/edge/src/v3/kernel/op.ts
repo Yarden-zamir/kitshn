@@ -28,6 +28,7 @@ import {
   validateGraph,
   adminCard,
   type AnswerRequest,
+  type AskDuration,
   type AskId,
   type CardId,
   type ChangeId,
@@ -60,6 +61,7 @@ import {
   encodeSpec,
   markUsed,
   pluginAskText,
+  recordAnswer,
   unusedApproval,
   type AskSpec,
 } from "./asks.ts";
@@ -85,7 +87,17 @@ export interface Caller {
   readonly passkey: boolean;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
   readonly preview: boolean;
+  /** What a new Ask of this request tells the approver. */
+  readonly ask: AskHint;
 }
+
+/** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
+export interface AskHint {
+  readonly reason: string | null;
+  readonly requestedDuration: AskDuration;
+}
+
+export const NO_ASK_HINT: AskHint = { reason: null, requestedDuration: "once" };
 
 /** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
@@ -375,6 +387,9 @@ function createAsk(
       needsPasskey: needsPasskey(graph, caller, requirement, now),
     })),
     usedAt: null,
+    reason: caller.ask.reason,
+    requestedDuration: caller.ask.requestedDuration,
+    answer: null,
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
@@ -454,8 +469,11 @@ function answer(
       throw new OpFailure("refused", "Refused: not-approver.");
     if (caller.memberId === askCaller)
       throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
-    if (store.decideAsk(sql, askId, "denied") === null)
-      throw new OpFailure("invalid", "The Ask is no longer pending.");
+    storage.transactionSync(() => {
+      if (store.decideAsk(sql, askId, "denied") === null)
+        throw new OpFailure("invalid", "The Ask is no longer pending.");
+      recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+    });
     return { result: { ok: true, data: { wireId: null } }, events: [notify("denied")] };
   }
 
@@ -489,6 +507,7 @@ function answer(
   const wireIds = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null)
       throw new OpFailure("invalid", "The Ask is no longer pending.");
+    recordAnswer(sql, askId, { by: caller.memberId, duration: input.duration });
     if (grants.length === 0) return [];
     const writer = new Writer(sql);
     const ids = grants.map(({ shape, entry }) => {

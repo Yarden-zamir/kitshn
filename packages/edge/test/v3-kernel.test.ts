@@ -728,7 +728,17 @@ describe("demo seed and /api/state", () => {
     expect(response.status).toBe(200);
     const state = (await response.json()) as V3State;
     expect(Object.keys(state).sort()).toEqual(
-      ["cards", "memberEdges", "members", "paused", "pendingAsksCount", "rooms", "uiLayout", "wires"].sort(),
+      [
+        "cards",
+        "memberEdges",
+        "members",
+        "paused",
+        "pauseMode",
+        "pendingAsksCount",
+        "rooms",
+        "uiLayout",
+        "wires",
+      ].sort(),
     );
     const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
     expect(validateGraph(input)).toEqual([]);

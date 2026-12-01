@@ -1,4 +1,4 @@
-import { buildGraph, checkK105, validateGraph } from "@kitshn/core/client";
+import { PRIVATE_ROOM_ID, buildGraph, checkK105, validateGraph } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -19,7 +19,13 @@ import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { stateRows, getCard, getCfObject, getMeta, wiresOn } from "../src/v3/db/store.ts";
 import { type AllowedDiff, verifyImport } from "../src/v3/migrate/diff.ts";
 import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
-import { ACCESS_KIND, type MigrationReport, importV2, roomIdOf } from "../src/v3/migrate/import.ts";
+import {
+  ACCESS_KIND,
+  type MigrationReport,
+  importV2,
+  principalOf,
+  roomIdOf,
+} from "../src/v3/migrate/import.ts";
 import { migrate } from "../src/worker/migrations.ts";
 import type { V3Migrate } from "./v3-migrate-worker.ts";
 
@@ -224,15 +230,38 @@ const imported = (report: MigrationReport) => {
   return report;
 };
 
-/** The owner-approved diffs: each unmapped rule of the report, and machines, which v3 keeps out of Access. */
-const allowedOf = (report: Extract<MigrationReport, { status: "imported" }>): AllowedDiff[] => [
+/**
+ * The owner-approved diffs: each unmapped rule of the report, machines, which v3 keeps out of Access, and the owners
+ * of admin on each card in Private, which v3 gives them (`effectiveWires`) and v2 did not.
+ */
+const allowedOf = (
+  report: Extract<MigrationReport, { status: "imported" }>,
+  sql: SqlStorage,
+): AllowedDiff[] => [
   ...report.unmapped.flatMap((each) =>
     each.principal === undefined
       ? []
       : [{ principal: each.principal, ...(each.cardId === undefined ? {} : { cardId: each.cardId }) }],
   ),
   { view: "access", principal: `place:${machine.id}` },
+  ...privateOwnerDiffs(sql),
 ];
+
+function privateOwnerDiffs(sql: SqlStorage): AllowedDiff[] {
+  const input = readV3GraphInput(sql);
+  const k105 = checkK105(buildGraph(input), NOW);
+  if (!k105.ok) throw new Error("the import has no owner");
+  const owners = input.members.flatMap((member) =>
+    member.kind === "leaf" && k105.owners.includes(member.id) ? [principalOf(member)] : [],
+  );
+  return input.cards
+    .filter((card) => card.roomId === PRIVATE_ROOM_ID)
+    .flatMap((card) =>
+      owners.flatMap((owner) =>
+        [owner, `${owner} +passkey`].map((principal) => ({ principal, cardId: card.id })),
+      ),
+    );
+}
 
 describe("importV2", () => {
   it("imports a v2 Durable Object into a valid v3 graph with the same audiences", async () => {
@@ -251,11 +280,11 @@ describe("importV2", () => {
       const k105 = checkK105(buildGraph(input), NOW);
       expect(k105).toEqual({ ok: true, owners: [`${ownerActor.id}/login/${OWNER}`] });
 
-      const result = verifyImport(sql, NOW, allowedOf(report));
+      const result = verifyImport(sql, NOW, allowedOf(report, sql));
       expect(result.unexpected).toEqual([]);
       // The boundaries of the timed share, circle and card are checked too.
       expect(result.times).toEqual([NOW, NOW + 30 * MINUTE, NOW + 60 * MINUTE, NOW + 120 * MINUTE]);
-      // Each unmapped rule with a principal shows up as lost access, and nothing else does.
+      // Each unmapped rule with a principal shows up as lost access, the owner gains Private, and nothing else shows.
       expect(new Set(result.diffs.map((diff) => diff.principal.replace(" +passkey", "")))).toEqual(
         new Set([
           "domain:example.org",
@@ -264,8 +293,14 @@ describe("importV2", () => {
           `actor:${agent.id}`,
           "public",
           `place:${machine.id}`,
+          `person:${OWNER}`,
         ]),
       );
+      expect(
+        result.diffs
+          .filter((diff) => diff.principal.startsWith(`person:${OWNER}`))
+          .every((diff) => diff.before === null),
+      ).toBe(true);
       expect(new Set(report.unmapped.map((each) => each.rule))).toEqual(
         new Set([
           "actor-conditions",
@@ -340,7 +375,7 @@ describe("importV2", () => {
       seedV2(storage);
       const report = imported(importV2(storage, NOW));
       storage.sql.exec("UPDATE wires SET level = 'control' WHERE id = 'w:wiki:friends'");
-      const unexpected = verifyImport(storage.sql, NOW, allowedOf(report)).unexpected;
+      const unexpected = verifyImport(storage.sql, NOW, allowedOf(report, storage.sql)).unexpected;
       expect(unexpected).toContainEqual(
         expect.objectContaining({
           view: "audience",

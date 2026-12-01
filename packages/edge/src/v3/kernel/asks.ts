@@ -1,17 +1,21 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
 import {
+  ASK_DURATIONS,
   LEVELS,
   leavesOf,
   targetKey,
   type AskId,
+  type CardId,
   type Graph,
   type MemberId,
+  type RoomId,
   type OpName,
   type Requirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
+import { cardTitle, nameOf } from "./graph.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -44,6 +48,14 @@ const AskSpec = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ requirement: RequirementSchema, needsPasskey: Schema.Boolean })),
   /** When the re-send of a one-shot approval ran (K-1714); null until then. */
   usedAt: Schema.NullOr(Schema.Number),
+  /** Why the caller asks, in its own words; null when it gave none. Shown as the caller's text, never trusted. */
+  reason: Schema.NullOr(Schema.String),
+  /** The window that the caller asks for. The approver's duration strip starts there. */
+  requestedDuration: Schema.Literals(ASK_DURATIONS),
+  /** Who answered, and the window of an approval (null for a denial). null while pending. */
+  answer: Schema.NullOr(
+    Schema.Struct({ by: Schema.String, duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)) }),
+  ),
 });
 export type AskSpec = typeof AskSpec.Type;
 
@@ -103,6 +115,15 @@ export function markUsed(sql: SqlStorage, id: AskId, now: number): void {
   sql.exec("UPDATE asks SET spec = json_set(spec, '$.usedAt', ?) WHERE id = ?", now, id);
 }
 
+/** Records who answered and with which window, in the same transaction as the answer. */
+export function recordAnswer(sql: SqlStorage, id: AskId, answer: NonNullable<AskSpec["answer"]>): void {
+  sql.exec(
+    "UPDATE asks SET spec = json_set(spec, '$.answer', json(?)) WHERE id = ?",
+    JSON.stringify(answer),
+    id,
+  );
+}
+
 /** Every pending Ask that has not expired, oldest first. */
 export function pendingAsks(sql: SqlStorage, now: number): store.Ask[] {
   return sql
@@ -118,22 +139,46 @@ export function pendingAsks(sql: SqlStorage, now: number): store.Ask[] {
 export const askState = (ask: store.Ask, now: number): store.Ask["state"] =>
   ask.state === "pending" && ask.expiresAt <= now ? "expired" : ask.state;
 
-/** The Ask as the Approval UI reads it. */
-export function askView(ask: store.Ask, now: number) {
+/**
+ * The Ask as the Approval UI reads it, with the names it shows, so `/ask/<askId>` renders without `/api/state`. Only
+ * the caller and the approvers read it. A Member, card or Room that is gone shows its id.
+ */
+export function askView(ask: store.Ask, graph: Graph, now: number) {
   const spec = decodeSpec(ask.spec);
+  const caller = graph.members.get(ask.caller as MemberId);
+  const [main] = spec.pending.length > 0 ? spec.pending.map((entry) => entry.requirement) : spec.requirements;
+  if (main === undefined) throw new Error(`Ask ${ask.id} has no requirement`);
+  const card = main.targetKind === "card" ? (graph.cards.get(main.targetId as CardId) ?? null) : null;
+  const roomId = main.targetKind === "room" ? main.targetId : (card?.roomId ?? null);
+  const room = roomId === null ? null : (graph.rooms.get(roomId as RoomId) ?? null);
   return {
     id: ask.id,
     caller: ask.caller,
+    callerName: nameOf(graph, ask.caller),
+    callerVerifier: caller?.kind === "leaf" ? caller.verifier : null,
     approver: ask.approver,
+    approverName: nameOf(graph, ask.approver),
     op: spec.op,
     text: spec.text,
     requirements: spec.requirements,
     pending: spec.pending,
+    cardId: main.targetKind === "card" ? main.targetId : null,
+    cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
+    roomId,
+    roomName: roomId === null ? null : (room?.name ?? roomId),
+    reason: spec.reason,
+    requestedDuration: spec.requestedDuration,
+    answeredBy: spec.answer?.by ?? null,
+    answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
+    chosenDuration: spec.answer?.duration ?? null,
     state: askState(ask, now),
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
   };
 }
+
+/** What `GET /api/asks/<askId>` and each entry of `GET /api/asks/pending` hold. */
+export type AskView = ReturnType<typeof askView>;
 
 /** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
 export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>

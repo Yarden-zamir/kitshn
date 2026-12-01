@@ -302,8 +302,11 @@ export function inheritanceChain(graph: Graph, target: Target): readonly Target[
 }
 
 /** A Wire that gives its Member everything on its target: `control`, every op, no Ask. */
-export const isFullControl = (wire: Pick<Wire, "level" | "ops" | "asks">) =>
-  wire.level === "control" && wire.ops === null && wire.asks === null;
+export const isFullControl = (wire: {
+  readonly level: Level;
+  readonly ops: readonly string[] | null;
+  readonly asks: string | null;
+}) => wire.level === "control" && wire.ops === null && wire.asks === null;
 
 const storedWires = (graph: Graph, target: Target) => graph.wiresOn.get(targetKey(target)) ?? [];
 
