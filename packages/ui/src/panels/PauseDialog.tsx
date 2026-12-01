@@ -60,7 +60,7 @@ export function PauseBanner({ mode, onOpen }: { readonly mode: Paused; readonly 
       <Tag tone={mode === "lockdown" ? "coral" : "warning"}>
         {mode === "lockdown" ? "LOCKDOWN" : "PAUSED"}
       </Tag>
-      <span>{MODES[mode].what}</span>
+      <span className="pause-banner-text">{MODES[mode].what}</span>
       <Button size="sm" onClick={onOpen}>
         Resume…
       </Button>

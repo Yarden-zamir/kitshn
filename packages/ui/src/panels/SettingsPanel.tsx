@@ -203,17 +203,20 @@ function NotificationSection({ source, now }: Pick<SettingsPanelProps, "source" 
             {events.length === 0 ? (
               <p className="muted">Nothing needs you.</p>
             ) : (
-              <ul className="ops-list" aria-label="Feed">
-                {events.map((event) => (
-                  <li key={event.id} className="ops-item">
-                    <div className="ops-item-main">
-                      <span className="clip">{event.title}</span>
-                      <span className="muted ops-meta">{event.at === null ? "now" : when(event.at)}</span>
-                    </div>
-                    {event.muted && <Tag tone="stone">MUTED</Tag>}
-                  </li>
-                ))}
-              </ul>
+              <>
+                <div className="label">Feed</div>
+                <ul className="ops-list" aria-label="Feed">
+                  {events.map((event) => (
+                    <li key={event.id} className="ops-item">
+                      <div className="ops-item-main">
+                        <span className="clip">{event.title}</span>
+                        <span className="muted ops-meta">{event.at === null ? "now" : when(event.at)}</span>
+                      </div>
+                      {event.muted && <Tag tone="stone">MUTED</Tag>}
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </>
         )}

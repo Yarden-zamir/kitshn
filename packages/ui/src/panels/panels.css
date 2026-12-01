@@ -19,6 +19,10 @@
 .ops-group h3 {
   font-size: 0.92rem;
 }
+.ops-group > p {
+  margin: 0;
+  font-size: 0.85rem;
+}
 .ops-list {
   display: grid;
   gap: 6px;
@@ -96,7 +100,7 @@
 .pause-banner.lockdown {
   background: var(--coral);
 }
-.pause-banner > span {
+.pause-banner-text {
   flex: 1;
   min-width: 12rem;
 }

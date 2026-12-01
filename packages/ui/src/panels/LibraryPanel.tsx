@@ -63,7 +63,7 @@ export function LibraryPanel({ source, onOpenCard, onClose }: LibraryPanelProps)
                     <div className="ops-row">
                       <strong className="grow clip">{item.name}</strong>
                       <Tag>{item.kind}</Tag>
-                      {item.public && <Tag tone="accent">PUBLIC</Tag>}
+                      {item.public && <Tag tone="green">PUBLIC</Tag>}
                       {item.size !== null && <span className="muted mono">{formatBytes(item.size)}</span>}
                     </div>
                     {item.url !== null && <AddressPill address={item.url} status="online" />}
