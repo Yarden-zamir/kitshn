@@ -259,6 +259,35 @@ export interface Stack {
 export const stackTitle = (state: State, stack: Stack) =>
   stack.name || stack.members.map((id) => state.resources.get(id)?.name ?? id).join(", ");
 
+/**
+ * K-518: shared Rooms map layout for one room (`room:<sig>`), card widget (`card:<id>`), or stack window
+ * (`stack:<id>`). Never read by Access or K-105.
+ */
+export type LayoutEntry =
+  | {
+      readonly _tag: "room";
+      readonly x: number;
+      readonly y: number;
+      readonly cols: number;
+      readonly rows: number;
+    }
+  | {
+      readonly _tag: "card";
+      readonly col: number;
+      readonly row: number;
+      readonly w: number;
+      readonly h: number;
+    }
+  | {
+      readonly _tag: "stack";
+      readonly col: number;
+      readonly row: number;
+      readonly w: number;
+      readonly h: number;
+      readonly winCols: number;
+      readonly winRows: number;
+    };
+
 export interface State {
   readonly circles: ReadonlyMap<string, Circle>;
   readonly resources: ReadonlyMap<string, Resource>;
@@ -269,6 +298,8 @@ export interface State {
    * A card absent from this map (or with an empty list) is in no circle (private).
    */
   readonly memberships: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** K-518: shared Rooms map layout entries, keyed by `room:<sig>`, `card:<id>`, or `stack:<id>`. */
+  readonly layout?: ReadonlyMap<string, LayoutEntry>;
   readonly shareSettings: ReadonlyMap<string, ShareSetting>;
   /** K-212: the end time of a timed card, by card id. At its end, every share of the card ends. */
   readonly ends: ReadonlyMap<string, Time>;

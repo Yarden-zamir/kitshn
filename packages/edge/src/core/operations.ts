@@ -121,6 +121,7 @@ export const AGENT_READ: Record<keyof Snapshot, "same" | { readonly hidden: stri
   resources: "same",
   places: "same",
   memberships: "same",
+  layout: "same",
   shareSettings: "same",
   ends: "same",
   stacks: "same",

@@ -382,6 +382,14 @@ export function agentRefusal(
   const own = circlesOf(state, visitor, now, attested);
   const publishes = agentHas(state, visitor, "shares", now, attested, approved);
   for (const edit of changes) {
+    if (edit._tag === "layout") {
+      if (!edit.id.startsWith("card:"))
+        return `An agent may only move cards it controls; it cannot change a room or stack layout.`;
+      const cardId = edit.id.slice(5);
+      if (!controlled.has(cardId))
+        return `This agent has no control on the card "${state.resources.get(cardId)?.name ?? cardId}".`;
+      continue;
+    }
     if (edit._tag !== "place" && edit._tag !== "membership")
       return `An agent may only move cards; it cannot change a ${edit._tag}.`;
     if (!controlled.has(edit.id))

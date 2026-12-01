@@ -410,6 +410,9 @@ export const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
   // 50: explicit card circle membership (K-204). Its code step (`migrateMemberships`) computes each card's circle ids
   // from legacy `places` and `circles` geometry once, in the transaction of the migration, so zero shares change.
   ["CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)"],
+  // 51: shared Rooms map layout (K-518). Holds room positions/sizes, card widget grid slots/sizes, and stack window
+  // dimensions. Never read by Access or K-105.
+  ["CREATE TABLE IF NOT EXISTS map_layout (id TEXT PRIMARY KEY, body TEXT NOT NULL)"],
 ];
 
 /** K-819: the migration after which the Durable Object derives the repo ids of older deploy rows. */
@@ -422,6 +425,8 @@ export const ACTORS_MIGRATION = 44;
 export const EFFECTS_MIGRATION = 46;
 /** K-204: the migration of explicit card circle memberships; a database or an import from before it runs `migrateMemberships`. */
 export const MEMBERSHIP_MIGRATION = 50;
+/** K-518: the migration that adds the shared `map_layout` table. */
+export const MAP_LAYOUT_MIGRATION = 51;
 
 /**
  * Runs the migrations after `from`, up to `to` (K-1833 stops at the schema of an export). Returns the new version.

@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { accessToken, send, stubAccessCerts } from "./access.ts";
 import type { LegacyCircle } from "../src/core/actors.ts";
 import { ruleViolation } from "../src/core/changes.ts";
 import {
@@ -345,5 +346,89 @@ describe("migration 50 on a database of migration 49 (K-204)", () => {
     expect(result.afterShares["outside-0"]).toEqual([]);
     expect(result.afterShares["pub-agent-0"]).toEqual(["agents", "everyone"]);
     expect(result.afterShares["hub8-0"]).toHaveLength(8);
+  });
+
+  it("migration 51 creates map_layout and persists shared room and card layout edits with Undo (K-518)", async () => {
+    stubAccessCerts();
+    try {
+      const token = await accessToken("admin-aud", { email: "owner@example.com" });
+      const auth = { "cf-access-jwt-assertion": token };
+      const initial = await send("/api/state", { headers: auth });
+      expect(initial.status).toBe(200);
+
+      const before = await runInDurableObject(env.KITSHN.getByName("main"), (object, durable) => {
+        const instance = object as unknown as Instance;
+        const sql = durable.storage.sql;
+        const tables = sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'map_layout'",
+          )
+          .toArray();
+        return {
+          tables: tables.map((row) => row.name),
+          version: sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'").one()
+            .value,
+          hasLayout: instance.state.layout instanceof Map,
+        };
+      });
+      expect(before.tables).toEqual(["map_layout"]);
+      expect(before.version).toBe(String(MIGRATIONS.length));
+      expect(before.hasLayout).toBe(true);
+
+      const applyRes = await send("/api/apply", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          edits: [
+            {
+              _tag: "layout",
+              id: `room:${OWNER_CIRCLE_ID}`,
+              after: { _tag: "room", x: 320, y: 140, cols: 5, rows: 3 },
+            },
+            {
+              _tag: "layout",
+              id: `card:${ADMIN_RESOURCE_ID}`,
+              after: { _tag: "card", col: 1, row: 0, w: 2, h: 2 },
+            },
+          ],
+        }),
+      });
+      expect(applyRes.status).toBe(200);
+      const applied = (await applyRes.json()) as { revision: number };
+      expect(applied.revision).toBeGreaterThan(0);
+
+      const snapAfter = (await (await send("/api/state", { headers: auth })).json()) as {
+        layout?: Record<string, unknown>;
+      };
+      expect(snapAfter.layout?.[`room:${OWNER_CIRCLE_ID}`]).toEqual({
+        _tag: "room",
+        x: 320,
+        y: 140,
+        cols: 5,
+        rows: 3,
+      });
+      expect(snapAfter.layout?.[`card:${ADMIN_RESOURCE_ID}`]).toEqual({
+        _tag: "card",
+        col: 1,
+        row: 0,
+        w: 2,
+        h: 2,
+      });
+
+      const undoRes = await send("/api/undo", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ revision: applied.revision }),
+      });
+      expect(undoRes.status).toBe(200);
+
+      const snapUndone = (await (await send("/api/state", { headers: auth })).json()) as {
+        layout?: Record<string, unknown>;
+      };
+      expect(snapUndone.layout?.[`room:${OWNER_CIRCLE_ID}`]).toBeUndefined();
+      expect(snapUndone.layout?.[`card:${ADMIN_RESOURCE_ID}`]).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

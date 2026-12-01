@@ -4,6 +4,7 @@ import {
   type Actor,
   type Circle,
   type Directory,
+  type LayoutEntry,
   type Level,
   type Member,
   OWNER_CIRCLE_ID,
@@ -36,6 +37,8 @@ export type Edit =
   | { readonly _tag: "place"; readonly id: string; readonly after: Point | null }
   /** K-204: the circles that hold one card, or null / empty for private. */
   | { readonly _tag: "membership"; readonly id: string; readonly after: ReadonlyArray<string> | null }
+  /** K-518: shared Rooms map layout for one room, card widget, or stack window (never read by Access). */
+  | { readonly _tag: "layout"; readonly id: string; readonly after: LayoutEntry | null }
   | {
       readonly _tag: "shareSetting";
       readonly resourceId: string;
@@ -86,6 +89,12 @@ export type Change =
       readonly id: string;
       readonly before: ReadonlyArray<string> | null;
       readonly after: ReadonlyArray<string> | null;
+    }
+  | {
+      readonly _tag: "layout";
+      readonly id: string;
+      readonly before: LayoutEntry | null;
+      readonly after: LayoutEntry | null;
     }
   | {
       readonly _tag: "shareSetting";
@@ -200,6 +209,8 @@ const current = (state: State, change: Pick<Change, "_tag" | "id">) => {
       const list = state.memberships.get(change.id);
       return list && list.length > 0 ? list : null;
     }
+    case "layout":
+      return state.layout?.get(change.id) ?? null;
     case "shareSetting":
       return state.shareSettings.get(change.id) ?? null;
     case "pause":
@@ -555,7 +566,11 @@ export function revisionTargets(changes: ReadonlyArray<RevisionTarget>): {
           ? "share"
           : tags.has("stack")
             ? "stack"
-            : tags.has("place") || tags.has("address") || tags.has("cardEnd") || tags.has("autoUpdate")
+            : tags.has("place") ||
+                tags.has("layout") ||
+                tags.has("address") ||
+                tags.has("cardEnd") ||
+                tags.has("autoUpdate")
               ? "card"
               : "action";
   const items = new Map<string, Item>();
@@ -578,7 +593,9 @@ export function revisionTargets(changes: ReadonlyArray<RevisionTarget>): {
       add({ kind: "card", id: change.id });
     else if (change._tag === "stack")
       for (const id of (change.members ?? []).flatMap((members) => members ?? [])) add({ kind: "card", id });
-    else if (change._tag === "shareSetting") {
+    else if (change._tag === "layout") {
+      if (change.id.startsWith("card:")) add({ kind: "card", id: change.id.slice(5) });
+    } else if (change._tag === "shareSetting") {
       // A share setting id is `card/circle` (shareKey). Circle ids have no slash, so the last one splits it.
       const cut = change.id.lastIndexOf("/");
       add({ kind: "card", id: change.id.slice(0, cut) });
@@ -606,6 +623,8 @@ export function touches(change: Change, item: Item): boolean {
       return change.id === item.id;
     case "shareSetting":
       return change.id.startsWith(`${item.id}/`);
+    case "layout":
+      return change.id === `card:${item.id}`;
     case "stack":
       return (
         (change.before?.members.includes(item.id) ?? false) !==
@@ -664,6 +683,7 @@ function footprint(changes: ReadonlyArray<Change | Forget>, state: State, pool: 
   const cards = new Set<string>();
   const changed = new Set<string>();
   const all = new Set<string>();
+  const layouts = new Set<string>();
   for (const change of changes) {
     if (
       change._tag === "place" ||
@@ -678,6 +698,10 @@ function footprint(changes: ReadonlyArray<Change | Forget>, state: State, pool: 
       cards.add(change.id);
     if (change._tag === "membership") {
       for (const id of [...(change.before ?? []), ...(change.after ?? [])]) all.add(id);
+    }
+    if (change._tag === "layout") {
+      layouts.add(change.id);
+      if (change.id.startsWith("card:")) cards.add(change.id.slice(5));
     }
     if (change._tag === "circle") changed.add(change.id);
     // K-1778: an actor change reaches every circle that names the actor.
@@ -697,7 +721,7 @@ function footprint(changes: ReadonlyArray<Change | Forget>, state: State, pool: 
   for (const card of cards) {
     for (const circleId of state.memberships.get(card) ?? []) all.add(circleId);
   }
-  return { cards, changed, all };
+  return { cards, changed, all, layouts };
 }
 
 const circleShapes = (changes: ReadonlyArray<Change | Forget>) =>
@@ -718,7 +742,12 @@ export function overlaps(
   const one = footprint(a, state, pool);
   const two = footprint(b, state, pool);
   const meets = (x: ReadonlySet<string>, y: ReadonlySet<string>) => [...x].some((id) => y.has(id));
-  return meets(one.cards, two.cards) || meets(one.changed, two.all) || meets(two.changed, one.all);
+  return (
+    meets(one.cards, two.cards) ||
+    meets(one.layouts, two.layouts) ||
+    meets(one.changed, two.all) ||
+    meets(two.changed, one.all)
+  );
 }
 
 /** A revision as the undo rules read it. */
@@ -841,6 +870,7 @@ export function applyChanges(state: State, changes: ReadonlyArray<Change>): Stat
   const resources = new Map(state.resources);
   const places = new Map(state.places);
   const memberships = new Map(state.memberships);
+  const layout = new Map(state.layout ?? []);
   const shareSettings = new Map(state.shareSettings);
   const stacks = new Map(state.stacks);
   const ends = new Map(state.ends);
@@ -858,6 +888,7 @@ export function applyChanges(state: State, changes: ReadonlyArray<Change>): Stat
         change.id,
         change.after && change.after.length > 0 ? normalizeMembership(change.after) : null,
       );
+    else if (change._tag === "layout") put(layout, change.id, change.after);
     else if (change._tag === "shareSetting") put(shareSettings, change.id, change.after);
     else if (change._tag === "stack") put(stacks, change.id, change.after);
     else if (change._tag === "cardEnd") put(ends, change.id, change.after);
@@ -881,6 +912,7 @@ export function applyChanges(state: State, changes: ReadonlyArray<Change>): Stat
     resources,
     places,
     memberships,
+    ...(state.layout !== undefined || layout.size > 0 ? { layout } : {}),
     shareSettings,
     stacks,
     ends,
@@ -1116,6 +1148,12 @@ export function summarize(before: State, after: State, changes: ReadonlyArray<Ch
   }
   const moved = changes.filter((change) => change._tag === "place").length;
   if (moved > 0 && moved === changes.length) return moved === 1 ? "Moved a card" : `Moved ${moved} cards`;
+  const layouts = changes.filter((change) => change._tag === "layout");
+  if (layouts.length > 0 && layouts.length === changes.length) {
+    if (layouts.every((change) => change.id.startsWith("room:")))
+      return layouts.length === 1 ? "Arranged a room" : `Arranged ${layouts.length} rooms`;
+    return layouts.length === 1 ? "Arranged a card" : `Arranged ${layouts.length} cards`;
+  }
   return `Changed ${changes.length} items`;
 }
 

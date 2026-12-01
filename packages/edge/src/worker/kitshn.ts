@@ -86,6 +86,7 @@ import {
   type GitHubWay,
   GITHUB_WAYS,
   type Circle,
+  type LayoutEntry,
   type Point,
   type Resource,
   type ShareSetting,
@@ -1632,6 +1633,14 @@ export class Kitshn extends DurableObject<Env> {
           JSON.parse(row.body) as ReadonlyArray<string>,
         ]),
       );
+    let layout: Map<string, LayoutEntry> | null = null;
+    const readLayout = () =>
+      new Map(
+        this.sql<{ id: string; body: string }>("SELECT id, body FROM map_layout").map((row) => [
+          row.id,
+          JSON.parse(row.body) as LayoutEntry,
+        ]),
+      );
     this.state = {
       circles: json<Circle>(this.sql("SELECT id, body FROM circles")),
       resources: json<Resource>(this.sql("SELECT id, body FROM resources")),
@@ -1642,6 +1651,10 @@ export class Kitshn extends DurableObject<Env> {
       get memberships() {
         memberships ??= readMemberships();
         return memberships;
+      },
+      get layout() {
+        layout ??= readLayout();
+        return layout;
       },
       shareSettings: json<ShareSetting>(this.sql("SELECT id, body FROM share_settings")),
       ends: new Map(
@@ -1942,9 +1955,11 @@ export class Kitshn extends DurableObject<Env> {
               ? "places"
               : change._tag === "membership"
                 ? "memberships"
-                : change._tag === "stack"
-                  ? "stacks"
-                  : "share_settings";
+                : change._tag === "layout"
+                  ? "map_layout"
+                  : change._tag === "stack"
+                    ? "stacks"
+                    : "share_settings";
       if (change.after === null) this.sql(`DELETE FROM ${table} WHERE id = ?`, change.id);
       else if (change._tag === "place") {
         this.sql(
@@ -4308,6 +4323,7 @@ export class Kitshn extends DurableObject<Env> {
       ),
       places: Object.fromEntries(this.state.places) as Record<string, Point>,
       memberships: Object.fromEntries(this.state.memberships) as Record<string, ReadonlyArray<string>>,
+      layout: Object.fromEntries(this.state.layout ?? []) as Record<string, LayoutEntry>,
       shareSettings: Object.fromEntries(this.state.shareSettings) as Record<string, ShareSetting>,
       ends: Object.fromEntries(this.state.ends),
       stacks: [...this.state.stacks.values()],
@@ -8206,6 +8222,7 @@ export class Kitshn extends DurableObject<Env> {
   private forgetCard(id: string): Forget {
     for (const table of ["resources", "places", "memberships", "card_ends"])
       this.sql(`DELETE FROM ${table} WHERE id = ?`, id);
+    this.sql("DELETE FROM map_layout WHERE id = ?", `card:${id}`);
     // K-717: the settings of a card go with it, and so does a taken address of it (K-1623).
     this.sql("DELETE FROM card_settings WHERE card_id = ?", id);
     this.setHandover(id, null);
@@ -13461,6 +13478,7 @@ export class Kitshn extends DurableObject<Env> {
         this.sql("DELETE FROM resources WHERE id = ?", id);
         this.sql("DELETE FROM places WHERE id = ?", id);
         this.sql("DELETE FROM memberships WHERE id = ?", id);
+        this.sql("DELETE FROM map_layout WHERE id = ?", `card:${id}`);
         this.insertRevision(caller.actor, `Deleted the repo group ${group.name}`, [], null);
       });
       this.load();

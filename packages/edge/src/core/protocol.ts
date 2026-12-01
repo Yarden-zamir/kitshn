@@ -10,6 +10,7 @@ import type {
   Actor,
   Circle,
   GitHubWay,
+  LayoutEntry,
   PauseMode,
   Point,
   Resource,
@@ -121,6 +122,8 @@ export interface Snapshot {
   readonly places: Readonly<Record<string, Point>>;
   /** K-204: explicit circle ids per card. */
   readonly memberships: Readonly<Record<string, ReadonlyArray<string>>>;
+  /** K-518: shared Rooms map layout entries. */
+  readonly layout?: Readonly<Record<string, LayoutEntry>>;
   readonly shareSettings: Readonly<Record<string, ShareSetting>>;
   /** K-212: the end time of each timed card. */
   readonly ends: Readonly<Record<string, number>>;
