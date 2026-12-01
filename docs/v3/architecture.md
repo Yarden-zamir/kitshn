@@ -1,0 +1,196 @@
+# kitshn v3 — Technical Architecture Specification
+
+This is the canonical from-scratch specification for the `v3` rewrite of kitshn. It incorporates all locked design decisions, the adversarial review fixes, the Request & Approval UI, and the React 19 + typed `OpRegistry` frontend contract.
+
+---
+
+## 1. System topology & runtimes
+
+kitshn v3 has **one small kernel** and **one plugin contract** across **three runtimes**:
+
+1. **Built-in edge modules (Cloudflare Worker + SQLite DO):** Plain TypeScript modules compiled into the Worker (`cf-access`, `github`, `stores`, `cf-app`, `files`).
+2. **Machine plugins (Bun Daemon):** Built-in daemon modules (`compose`, `localhost`, `ports`, `exec`) and external local processes (`t3code`, `claude-proxy`, custom deployers like `nix`) speaking over the daemon's local Unix socket / named pipe. Built-in plugins like `ports` may use their own DNS/nftables helpers directly without contorting the common contract.
+3. **Remote HTTPS plugins (post-cutover):** Any HTTPS endpoint (e.g. another free-plan Worker) speaking the same contract over signed HTTP `POST`. The contract supports this from day one; the HTTP runner and extra SSO verifiers ship right after the cutover.
+
+A **Place** is a host that runs workloads: either a **machine** (daemon) or the **Cloudflare edge** (Worker).
+
+### 1.1 Kernel responsibilities (irreducible)
+
+| Part | Responsibility |
+| --- | --- |
+| **Graph & rooms** | `rooms` (with optional `parent_room_id`), `cards`, `wires`, `members`, `member_edges`, `places`, Undo/History (`changes`), Requests & Approvals (`asks`), Pause, K-105 lockout guard, and notification sources (K-1904). |
+| **One audience engine** | Pure `effectiveAudience(card, now)` in `src/core` feeding the `/op` rule middleware, Cloudflare Access compiler, daemon grant tables (K-706), game-port doors (K-2005), and K-105 — verified by a property test so they never disagree. |
+| **Cloudflare reconciler** | Sole writer of Cloudflare DNS, Tunnels, Access apps/policies, and offline fallback routes (K-1108) from declared **exposures**. |
+| **Trust & peer links** | Visitor `check`, `grants-changed` push, attested labels, and peer-to-peer `link` proxy. |
+| **Storage & lifecycle** | Encrypted/plain `values` table, PR previews, R2 artifact transport, R2 restic backup proxy + 03:00 UTC schedule + 8 GB guard, R2 SQLite state export (excluding `values`), and `jobs` tracking. |
+| **Live push** | One Hibernatable WebSocket per open browser tab to the DO for instant Ask toasts, Job progress, and card/machine state diffs. |
+
+### 1.2 The 8-capability plugin contract
+
+All plugin operation names are namespaced by plugin kind: `<plugin>.<op>` (e.g. `compose.deploy`, `compose.logs`, `exec.run`, `stores.set`). Cross-card calls from a plugin go through `/op` as that plugin's Member identity and pass the one rule.
+
+| # | Capability | Contract |
+| --- | --- | --- |
+| 1 | **Cards** | `kind`, title, icon, status, facts, opaque `data` blob. |
+| 2 | **Operations** | Namespaced `<plugin>.<op>`, required `(target, level)` checks, input/output schema, and handler (`call` JSON or `stream` bytes). Includes optional `<plugin>.logs` (`call` at `use`) and `<plugin>.logs_live` (`stream` at `use`). |
+| 3 | **Exposures** | Desired `hostname → target` (`tunnel`, `worker`, `r2`, or `external` CNAME) + optional offline fallback. |
+| 4 | **Visitor check & link** | `grants-changed` subscription, `check`, `link` HTTP proxy, attested labels. |
+| 5 | **State blob** | Opaque desired state per machine/room (`plugin_kv`), stored without kitshn reading it. |
+| 6 | **Recipe fields** | Typed helper in `@kitshn/kitshn` (built-ins) or opaque `{ kind, config }` (custom plugins). |
+| 7 | **Backup hook** | `backup: { paths, quiesce?, resume?, stop?, start?, dump? }` (optional `dump` command for zero-downtime DB snapshots; falls back to K-1816 two-pass pause/unpause). |
+| 8 | **Identity verifier** | `verify(request) → Member \| null` (edge plugins only: `cf-access`, `github` OIDC, future SSO). |
+
+### 1.3 Built-in & external plugin map
+
+| Plugin | Runtime | Cards | Key operations / hooks | Exposure |
+| --- | --- | --- | --- | --- |
+| `cf-access` | Edge (built-in) | *(none)* | Verifies `person` (login) & `token` (service token) | None |
+| `github` | Edge (built-in) | `repo` (also Member) | Verifies `repo` (OIDC + preview `actor` gate); `github.mint_token`, rerun on Allow | Webhook |
+| `stores` | Edge (built-in) | `secret-store` (encrypted), `value-store` (plain) | Unified storage & injection path for per-app and shared stores (`use` = read/inject, `view` = key names or plain values, `control` = set/rotate/delete) | None |
+| `cf-app` | Edge (built-in) | `cf-app` | `deploy`, `teardown`, `logs`, `logs_live` (direct CF tail WS) | `worker` |
+| `files` | Edge (built-in) | `file` / `site` | `publish` (direct HTTP stream), `delete` | `r2` |
+| `compose` | Machine (built-in) | `compose-app` | `deploy`, `logs`, `logs_live`, `backup` hook, `remove` | `tunnel` (Unix socket default, or free loopback port) |
+| `localhost` | Machine (built-in) | `local-port` | `stop` | `tunnel` (`localhost:<port>`) |
+| `ports` | Machine (built-in) | `port` | `open_door`, `backup` hook (e.g. Minecraft worlds), `remove` | DNS `A`/`AAAA`/`SRV` + nftables doors + relay |
+| `exec` | Machine (built-in) | *(on `place`)* | `exec.run` (`stream`, Path B governed execution) | None |
+| `t3code` / `claude-proxy` | Machine (external) | `t3code` / `claude-proxy` | `check`, `link`, `state`, optional `logs` | `tunnel` (local port) |
+
+---
+
+## 2. Trust, identity, Wires, and the one rule
+
+### 2.1 Four nouns (+ `public: boolean`)
+Geometric `Circle (x, y, r)` containment is removed completely. `Group` and `Member` merge into **Member**. `Folder` is a child **Room**. `Everyone` is **not** a Member — public access is a separate `public: boolean` flag (`view`-only, compiles to Cloudflare Access Bypass).
+
+- **Card:** A resource on the map (`admin`, `place`, `secret-store`, `value-store`, plus plugin kinds). Has a single `roomId` (defaulting to the flush **Private** room with 0 wires) and `public: boolean`. A `place` and a `repo` are each both a Card and a leaf Member.
+- **Room (and Folder):** A permission boundary holding zero or more **Wires**, `public: boolean`, and optional `parentRoomId: RoomId | null` (enforced depth ≤ 1 via SQLite `CHECK` / trigger).
+  - `parentRoomId == null`: top-level **Room** (flush `Private` room has 0 wires).
+  - `parentRoomId != null`: **Folder** inside its parent Room — inherits parent Wires automatically and enables bulk ops with zero extra kernel noun.
+- **Wire:**
+  ```ts
+  interface Wire {
+    id: WireId;
+    targetKind: "room" | "card";
+    targetId: RoomId | CardId;
+    who: MemberId;
+    level: "view" | "use" | "control";
+    ops: string[] | null;       // null = full level; non-null = specific namespaced ops only
+    needsPasskey: boolean;
+    asks: MemberId | null;      // null = run immediately; MemberId = ask this Member first
+    endsAt: number | null;      // epoch ms; null = permanent
+  }
+  ```
+  - **Additive-only inheritance:**
+    - `effectiveWires(room) = wiresOn(room) ∪ effectiveWires(room.parentRoomId)`
+    - `effectiveWires(card) = wiresOn(card) ∪ effectiveWires(card.roomId)`
+  - **Private safety:** Dragging a card into `Private` clears its direct Card Wires by default (undoable); moving between shared Rooms prompts whether to keep or clear direct Wires.
+- **Member:** Either a **leaf** (`person`, `token`, `repo`, future SSO) or a **set** (named group containing other Members, cycle-free, expanded transitively). Both `Wire.who` and `Wire.asks` take a `MemberId`.
+
+### 2.2 The one rule, Access boundary, and passkey routing
+
+All permission consumers call the same pure `effectiveAudience(card, now)`:
+
+1. **Run** — for every required `(target, level, op)`, caller has a non-expired Wire (`endsAt == null || now < endsAt`) with `asks == null`, matching `ops` (or `ops == null`), and meets `needsPasskey`.
+2. **Ask** — every requirement is covered, with at least one Wire having `asks: <member>`. Returns immediately with `askId`.
+3. **Refuse** — every other case, naming the Rooms/Wires that confer the level.
+
+**Enforcement invariants:**
+- **Passkey routing (K-1723):** Cloudflare Access JWTs do not reliably indicate passkey vs. OTP login. Passkey-gated `/op` calls route through a dedicated passkey Access app (`/op/passkey/*`) unless `amr` is verified reliable with independent MFA.
+- **Cloudflare Access boundary:** Only Wires with **`ops == null && asks == null && level >= view`** for `person`/`token` leaves (plus `public: boolean` → Bypass) compile into Cloudflare Access, daemon grant tables, or link reach. Scoped `ops` and `asks` Wires are enforced solely by the kernel `/op` middleware.
+- **Kernel mutation gates (no magical hardcodes):**
+  - `card.move` (Room A → Room B): requires `control` on the card **and** `control` on destination Room B.
+  - `room.move` (Folder reparent): requires `control` on the Folder and destination Room.
+  - `wire.set`: requires `control` on the target Room/Card.
+  - `member.set`: requires `control` on `admin` (or that Member set).
+  - Approvers cannot grant above their own level.
+- **Three guardrails:**
+  1. Tokens, repos, and machines on a `needsPasskey: true` Wire get nothing from it.
+  2. No approval chains (answering an Ask never triggers another Ask).
+  3. No literal self-approval (`approverLeaf !== callerLeaf`; your phone token can still approve your laptop/agent).
+- **K-105 lockout guard:** Runs on every Member set edit and Wire edit; timed Wires, `ops`-scoped Wires, and `asks` Wires do not count toward keeping `admin` reachable.
+
+### 2.3 Requests & Approvals (`Asks`)
+- **One-shot call (K-1714 re-send):** Approves `(op, target, argsHash)` once, bound to the hash of the exact text shown to the approver. Secret outputs and upload bodies are never stored in `asks`. The rule re-checks at execution time.
+- **Scoped access & duration upgrade:** On *any* Ask (even a one-shot blocked call), the approver can choose `Once`, `15m`, `1h`, `24h`, or `∞`, plus target scope (`This card` default vs. `Whole Room`) and op scope (`This op` default vs. `Full level`). Approving a timed/permanent window creates a real **Wire** *and* approves the waiting call in one transaction, so future matching calls auto-approve until `endsAt`.
+- **Anti-spam & expiry:** Deduplicate pending Asks per `(caller, target, scope, argsHash)` and cap active pending Asks per caller (10). Timed Wire expiry folds into the existing single DO alarm (never overwriting an earlier due time, never throwing), caps Access `session_duration` to remaining time, and revokes affected sessions on expiry (K-409).
+
+### 2.4 Preview gating & secrets
+- One `repo` card/Member per repository (no per-branch chips).
+- The `github` edge plugin gates PR previews by OIDC `actor` (default: repo owner / trusted authors), letting trusted PR previews use the full secret set safely while blocking untrusted PRs.
+- High-sensitivity `secret-store` cards (or keys) also have an optional **`allow in previews`** toggle and optional preview override values.
+
+---
+
+## 3. Two paths to another machine
+
+| | Path A: The link (development) | Path B: Governed `run` (production / restricted) |
+| --- | --- | --- |
+| **For** | T3 on one machine working on another machine it reaches | Agent acting on a machine with no direct access |
+| **kitshn provides** | Peer reach list, address, proof (**daemon link proxy** — T3 holds no credential), `check`, revocation | `exec.run` op on `place` card, governed by the one rule |
+| **Shell level** | **`control` only** (`use` = threads/projects without raw shell) | **`control`** (or Wire scoped to `ops: ["exec.run"]`) |
+| **Data path** | T3 → T3 over tunnel/Access (0 Worker requests) | Daemon → Worker → Daemon stream (works when T3 is down) |
+| **Stored** | Nothing beyond audit name | One `jobs` metadata row (who, where, command, outcome — never args/output) |
+
+---
+
+## 4. Logs, Backups, and Jobs
+
+- **Jobs are NOT GitHub Actions.** GitHub Actions owns CI (compile, test, build, DAGs). A kitshn `Job` tracks one remote action (`deploy`, `backup`, `restore`, `exec.run`, `teardown`). Output streams live and is never stored in SQLite.
+- **Logs:** Not a kernel primitive. Plugins declare `<plugin>.logs` (`call` at `use`) and `<plugin>.logs_live` (`stream` at `use`). `cf-app` returns the direct Cloudflare tail WebSocket URL (0 Worker requests); `compose` streams over `/connect`. `kitshn logs <card>` calls `/op/<plugin>.logs`.
+- **Backups:** Keep the restic-to-R2 engine (network-less pinned `restic` container, per-job Unix-socket proxy, 32 MiB packs, 8 GB R2 guard, 03:00 UTC schedule, atomic restore with `before-restore` snapshot). Generalize beyond Compose via plugin capability #7 (`backup: { paths, quiesce?, resume?, stop?, start?, dump? }`), and store backup/restore runs in `jobs` (no separate `backups` table).
+
+---
+
+## 5. Data model (relational SQLite in one Durable Object)
+
+Real SQLite tables (not one opaque JSON blob) so foreign keys, depth ≤ 1 constraints, cycle checks, and an `ends_at` index live in SQLite:
+
+```sql
+meta          -- schema version, global settings, pause state
+rooms         -- id, parent_room_id (depth <= 1), name, public
+cards         -- id, kind, place_id, room_id, public, body (exposures, plugin data)
+members       -- id, kind (leaf|set), verifier, external_id, body
+member_edges  -- set_id, member_id (cycle-checked)
+wires         -- id, target_kind (room|card), target_id, who, level, ops, needs_passkey, asks, ends_at (INDEXED)
+ui_layout     -- scope, body (grid coords only — NEVER read by security)
+changes       -- id, at, member, summary, patch, undoes (K-1503: 90d / 5,000 revs)
+jobs          -- id, place_id, card_id, kind, caller, state, progress, summary (rolling 30d prune)
+asks          -- id, caller, shape, target, spec, args_hash, approver, state, expires_at
+cf_objects    -- kind, key, desired, applied, error, retry_at (single Cloudflare reconciler)
+values        -- encrypted/plain stores (excluded from state export; master key outside DO)
+plugin_kv     -- plugin_kind, scope_key, blob (opaque provider desired state)
+blobs         -- small icons / thumbnails
+```
+
+---
+
+## 6. Typed `OpRegistry` & React 19 UI architecture
+
+### 6.1 End-to-end typed operations (Worker, UI, CLI, MCP)
+- Every kernel and plugin operation is declared once in `src/core/ops.ts` (and plugin op manifests) with Effect Schema input/output definitions on the server and pure TypeScript types exported via `import type` to the UI (`packages/edge` keeps `effect` out of the client bundle).
+- One typed client `op("card.move", args)` handles HTTP `/op/<name>`, passkey route switching (`/op/passkey/<name>`), structured `{ ok, data } | { ok: false, askId } | { ok: false, error }` results, and streams.
+- The native MCP server (`/mcp`) and CLI (`@kitshn/kitshn`) derive their tool/command definitions directly from the same `OpRegistry`.
+
+### 6.2 React 19 + Vite frontend
+- **Two Vite entry points:**
+  1. **Main Rooms App (`/`):** React 19 + React Compiler, pure CSS with reconciled tick3d tokens (`.claude/skills/kitshn-ui/SKILL.md`), `useOptimistic` for instant Room/Folder/Wire drags, `useActionState` for mutations, Hibernatable WebSocket live sync, and 4 reusable viewers (Address/copy pill, Live Stream Viewer, File upload/preview, Request & Approval card).
+  2. **Mobile Approval Route (`/ask/<askId>`):** Tiny standalone entry point (< 10 KB gzip) so tapping a push notification on a phone loads in < 2 seconds without loading the map canvas.
+- **Mobile-first Approval Card:**
+  - Fits one phone screen; sticky bottom bar (`Deny` 35% / `Approve · <duration>` 65%, triggers FaceID/TouchID directly if `needsPasskey`, or acts immediately with 5s Undo toast).
+  - Duration strip (`[ Once ] [ 15m ] [ 1h ] [ 24h ] [ ∞ ]`), Scope strip (`This card` / `Whole Room`, `This op` / `Full level`), live 1-line Wire preview, auto-advance queue (`ASK 1 OF 3`), post-approval `✓ APPROVED` stamp with countdown and one-click `Revoke now`.
+- **One-command demo mode:** `pnpm dev --demo` boots the Worker with in-memory fake machines, cards, asks, and live streams so the full UI and Approval flow can be developed and verified without Cloudflare or Docker.
+
+---
+
+## 7. Cutover & migration plan
+
+1. **Freeze old kitshn (`main`):** Bug fixes only during the `v3` rewrite.
+2. **Version-pin shared GitHub workflow** in app repos before the cutover merge (off `@main`).
+3. **Pre-cut verification on real data:**
+   - Dry-run in-place importer on the daily SQLite export in `workerd`; diff effective audiences old vs. new against an owner-approved allowed-diff list.
+   - Staging smoke test on a spare zone + spare machine (Compose, Worker, Files, Game port, Backups).
+4. **One cutover release (in-place DO migration):**
+   - Importer runs in-place inside the DO (preserving VAPID keys, push subscriptions, sealed GitHub tokens) and **adopts existing Cloudflare Access App IDs & AUD tags** so tunnel ingress never breaks.
+   - New Worker keeps a **minimal old-daemon `/connect` path** (`challenge`, `status`, `update` job only) until every machine reports the new release.
+   - New daemon keeps a thin, temporary local-socket shim for old T3 / `claude-proxy` binaries (if cheap) so they can upgrade right after cutover.
+5. **Post-cutover:** Remove temporary shims; ship the remote HTTPS plugin runner and extra SSO verifiers.
