@@ -105,7 +105,7 @@ This is the simplified, reconciled visual and component standard for kitshn v3 (
 
 ## 3. Standard React 19 Primitives
 
-Every view imports shared components from `packages/edge/src/ui/primitives/` — never re-invent one-off controls:
+Every view imports shared components from `packages/ui/src/primitives/` — never re-invent one-off controls:
 
 - **`Button`:** Tactile `.btn` (`primary`, `danger`, `sm`, `icon`, `aria-pressed` toggle state).
 - **`Segmented`:** `.seg` with `aria-pressed` active pill in `--accent` + `--shadow-sm`.
@@ -119,7 +119,7 @@ Every view imports shared components from `packages/edge/src/ui/primitives/` —
 ## 4. Mobile & `/ask/<askId>` Rules
 
 - **Map on mobile:** Top-aligned room-snap with thumb-reachable controls.
-- **Standalone Approval route (`/ask/<askId>`):** Separate Vite entry point (< 10 KB gzip) that never imports the map canvas. Must fit one phone screen: header (`ASK 1 OF N`, status pill, `Map ↗`), caller → target + command block, Duration strip (`Once`, `15m`, `1h`, `24h`, `∞`), Scope strip (`This card` / `Whole Room`, `This op` / `Full level`), live 1-line Wire preview, and sticky bottom bar (`Deny` 35% / `Approve · <duration>` 65%).
+- **Standalone Approval route (`/ask/<askId>`):** Separate Vite entry point (`ask.html`, <= 15 KB gzip route-own code + shared React 19 chunk) that never imports the map canvas. Must fit one phone screen: header (`ASK 1 OF N`, status pill, `Map ↗`), caller → target + command block, Duration strip (`Once`, `15m`, `1h`, `24h`, `∞`), Scope strip (`This card` / `Whole Room`, `This op` / `Full level`), live 1-line Wire preview, and sticky bottom bar (`Deny` 35% / `Approve · <duration>` 65%).
 
 ## 5. Done Checklist
 

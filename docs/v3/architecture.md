@@ -174,7 +174,7 @@ blobs         -- small icons / thumbnails
 ### 6.2 React 19 + Vite frontend
 - **Two Vite entry points:**
   1. **Main Rooms App (`/`):** React 19 + React Compiler, pure CSS with reconciled tick3d tokens (`.claude/skills/kitshn-ui/SKILL.md`), `useOptimistic` for instant Room/Folder/Wire drags, `useActionState` for mutations, Hibernatable WebSocket live sync, and 4 reusable viewers (Address/copy pill, Live Stream Viewer, File upload/preview, Request & Approval card).
-  2. **Mobile Approval Route (`/ask/<askId>`):** Tiny standalone entry point (< 10 KB gzip) so tapping a push notification on a phone loads in < 2 seconds without loading the map canvas.
+  2. **Mobile Approval Route (`/ask/<askId>`):** Standalone Vite entry point (`ask.html`, <= 15 KB gzip route-own code + shared React 19 chunk, never importing the map canvas) so tapping a push notification on a phone loads fast without loading the map.
 - **Mobile-first Approval Card:**
   - Fits one phone screen; sticky bottom bar (`Deny` 35% / `Approve · <duration>` 65%, triggers FaceID/TouchID directly if `needsPasskey`, or acts immediately with 5s Undo toast).
   - Duration strip (`[ Once ] [ 15m ] [ 1h ] [ 24h ] [ ∞ ]`), Scope strip (`This card` / `Whole Room`, `This op` / `Full level`), live 1-line Wire preview, auto-advance queue (`ASK 1 OF 3`), post-approval `✓ APPROVED` stamp with countdown and one-click `Revoke now`.
