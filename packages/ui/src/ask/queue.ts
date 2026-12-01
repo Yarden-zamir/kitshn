@@ -52,7 +52,10 @@ export function queueReducer(queue: Queue, action: QueueAction): Queue {
     case "revoked": {
       const ask = queue.asks.find((item) => item.id === action.id);
       if (ask?.state.status !== "approved") throw new Error(`revoked: ask ${action.id} is not approved`);
-      return { ...queue, asks: withState(queue.asks, action.id, { ...ask.state, wire: null }) };
+      return {
+        ...queue,
+        asks: withState(queue.asks, action.id, { ...ask.state, wire: { kind: "revoked" } }),
+      };
     }
     case "go": {
       if (action.index < 0 || action.index >= queue.asks.length)

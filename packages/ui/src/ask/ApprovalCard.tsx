@@ -16,10 +16,8 @@ import {
   type Duration,
   type OpScope,
   type TargetScope,
+  type WireState,
 } from "./model.ts";
-
-/** The name that the UI gives the local approver in an optimistic answer. */
-export const YOU = "you";
 
 const STATUS: Record<AskStatus, { readonly text: string; readonly tone: TagTone }> = {
   pending: { text: "PENDING", tone: "warning" },
@@ -41,6 +39,19 @@ const OP_OPTIONS: readonly SegmentedOption<OpScope>[] = [
   { value: "op", label: "This op" },
   { value: "level", label: "Full level" },
 ];
+
+function wireText(duration: Duration, wire: WireState, now: number): string {
+  switch (wire.kind) {
+    case "none":
+      return duration === "once" ? "once" : "no Wire came back";
+    case "sending":
+      return "the Wire starts after Undo";
+    case "revoked":
+      return "Wire revoked";
+    case "active":
+      return wire.endsAt === null ? "Wire stays until revoked" : `ends in ${countdown(wire.endsAt - now)}`;
+  }
+}
 
 export interface ApprovalCardProps {
   readonly ask: AskView;
@@ -150,30 +161,23 @@ export function ApprovalCard({
               onChange={(opScope) => setChoice({ ...choice, opScope })}
             />
           </div>
-          <p className="ask-preview mono clip" aria-live="polite" data-testid="wire-preview">
-            {wirePreview(ask, choice)}
+          <p className="ask-preview" aria-live="polite">
+            <Tag tone={once ? "plain" : "accent"}>{once ? "Once" : "Wire"}</Tag>
+            <span data-testid="wire-preview">{wirePreview(ask, choice)}</span>
           </p>
         </section>
 
         {state.status === "approved" && (
           <div className="stamp approved" role="status">
             <strong>✓ APPROVED</strong>
-            {state.by !== YOU && <span>Answered by {state.by}</span>}
-            {state.wire === null ? (
-              <span>{state.duration === "once" ? "once" : "Wire revoked"}</span>
-            ) : (
-              <span>
-                {state.wire.endsAt === null
-                  ? "Wire stays until revoked"
-                  : `ends in ${countdown(state.wire.endsAt - now)}`}
-              </span>
-            )}
+            {!state.byYou && <span>Answered by {state.by}</span>}
+            <span>{wireText(state.choice.duration, state.wire, now)}</span>
           </div>
         )}
         {state.status === "denied" && (
           <div className="stamp denied" role="status">
             <strong>✕ DENIED</strong>
-            {state.by !== YOU && <span>Answered by {state.by}</span>}
+            {!state.byYou && <span>Answered by {state.by}</span>}
           </div>
         )}
         {status === "expired" && (
@@ -185,7 +189,7 @@ export function ApprovalCard({
       </div>
 
       <footer className="ask-bar">
-        {state.status === "approved" && state.wire !== null ? (
+        {state.status === "approved" && state.byYou && state.wire.kind === "active" ? (
           <Button variant="danger" className="ask-revoke" disabled={busy} onClick={onRevoke}>
             {busy ? "Revoking…" : "Revoke now"}
           </Button>

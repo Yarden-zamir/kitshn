@@ -51,8 +51,9 @@ export function demoAsks(now: number): AskView[] {
       state: {
         status: "approved",
         by: "dana@example.com",
-        duration: "24h",
-        wire: { id: "wire-dana" as WireId, endsAt: now + (DURATIONS["24h"].ms ?? 0) },
+        byYou: false,
+        choice: { duration: "24h", targetScope: "card", opScope: "op" },
+        wire: { kind: "active", id: "wire-dana" as WireId, endsAt: now + (DURATIONS["24h"].ms ?? 0) },
       },
     },
   ];

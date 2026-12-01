@@ -204,14 +204,18 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: #19191b;
-  background: var(--stone);
+  background: var(--raised);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-tag);
   white-space: nowrap;
 }
-.tag.plain {
+/* Ink text on the fills that stay dark-on-light: stone and raised change with the theme. */
+.tag.plain,
+.tag.stone {
   color: var(--ink);
-  background: var(--raised);
+}
+.tag.stone {
+  background: var(--stone);
 }
 .tag.accent {
   background: var(--accent);

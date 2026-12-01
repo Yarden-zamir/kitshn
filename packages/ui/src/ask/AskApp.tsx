@@ -10,7 +10,7 @@ import {
 } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
-import { ApprovalCard, YOU } from "./ApprovalCard.tsx";
+import { ApprovalCard } from "./ApprovalCard.tsx";
 import { DURATIONS, type AskAnswer, type AskState, type AskView } from "./model.ts";
 import { EMPTY_QUEUE, queueReducer } from "./queue.ts";
 import type { AskSource } from "./source.ts";
@@ -27,16 +27,15 @@ type Load =
   | { readonly status: "failed"; readonly message: string };
 
 const answerState = (input: AskAnswer, result: OpResult<"ask.answer"> | null, now: number): AskState => {
-  if (input.answer === "deny") return { status: "denied", by: YOU };
-  const wireId = result?.ok ? result.data.wireId : null;
+  if (input.answer === "deny") return { status: "denied", by: "you", byYou: true };
+  const { askId: _askId, answer: _answer, ...choice } = input;
+  const approved = { status: "approved", by: "you", byYou: true, choice } as const;
+  if (result === null) return { ...approved, wire: { kind: input.duration === "once" ? "none" : "sending" } };
+  const wireId = result.ok ? result.data.wireId : null;
+  if (wireId === null) return { ...approved, wire: { kind: "none" } };
   const ms = DURATIONS[input.duration].ms;
-  return {
-    status: "approved",
-    by: YOU,
-    duration: input.duration,
-    // The op output holds only the Wire id, so the end time is the local estimate of now + duration.
-    wire: wireId === null ? null : { id: wireId, endsAt: ms === null ? null : now + ms },
-  };
+  // The op output holds only the Wire id, so the end time is the local estimate of now + duration.
+  return { ...approved, wire: { kind: "active", id: wireId, endsAt: ms === null ? null : now + ms } };
 };
 
 const failure = (result: OpResult<"ask.answer"> | OpResult<"wire.delete">) =>
@@ -130,12 +129,13 @@ export function AskApp({ askId, source }: { readonly askId: AskId; readonly sour
       });
       return;
     }
+    // Outside the transition: an update inside an async action waits for the action to end.
+    setToast({
+      text: input.answer === "deny" ? "Denied" : `Approved · ${DURATIONS[input.duration].label}`,
+      undoFor: input.askId,
+    });
     startTransition(async () => {
       addOptimistic(optimistic);
-      setToast({
-        text: input.answer === "deny" ? "Denied" : `Approved · ${DURATIONS[input.duration].label}`,
-        undoFor: input.askId,
-      });
       const decision = await new Promise<Decision>((resolve) => {
         const timer = setTimeout(() => resolve("commit"), UNDO_MS);
         undo.current = {
@@ -153,7 +153,7 @@ export function AskApp({ askId, source }: { readonly askId: AskId; readonly sour
   };
 
   const onRevoke = (ask: AskView) => {
-    if (ask.state.status !== "approved" || ask.state.wire === null)
+    if (ask.state.status !== "approved" || ask.state.wire.kind !== "active")
       throw new Error(`revoke: ask ${ask.id} has no Wire`);
     const wireId = ask.state.wire.id;
     startBusy(async () => {

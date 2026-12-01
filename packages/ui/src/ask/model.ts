@@ -22,17 +22,26 @@ export const DURATIONS: Record<
 };
 export const DURATION_ORDER = Object.keys(DURATIONS) as Duration[];
 
-/** Where the Ask stands. `by` names the approver, so a race shows who answered first. */
+/** The Wire of an approval. `none`: a `once` approval. `sending`: still inside the Undo window. */
+export type WireState =
+  | { readonly kind: "none" }
+  | { readonly kind: "sending" }
+  | { readonly kind: "active"; readonly id: WireId; readonly endsAt: number | null }
+  | { readonly kind: "revoked" };
+
+/** Who answered: the name shows in a race, `byYou` decides who may revoke from this screen. */
+type Answerer = { readonly by: string; readonly byYou: boolean };
+
+/** Where the Ask stands. */
 export type AskState =
   | { readonly status: "pending" }
-  | {
+  | (Answerer & {
       readonly status: "approved";
-      readonly by: string;
-      readonly duration: Duration;
-      /** The Wire that a timed or permanent approval made; null for `once` and after a revoke. */
-      readonly wire: { readonly id: WireId; readonly endsAt: number | null } | null;
-    }
-  | { readonly status: "denied"; readonly by: string }
+      /** What the approver chose, so the strips show it again. */
+      readonly choice: Choice;
+      readonly wire: WireState;
+    })
+  | (Answerer & { readonly status: "denied" })
   | { readonly status: "expired" };
 
 export type AskStatus = AskState["status"];
@@ -63,11 +72,10 @@ export interface Choice {
   readonly opScope: OpScope;
 }
 
-export const initialChoice = (ask: AskView): Choice => ({
-  duration: ask.requested,
-  targetScope: "card",
-  opScope: "op",
-});
+export const initialChoice = (ask: AskView): Choice =>
+  ask.state.status === "approved"
+    ? ask.state.choice
+    : { duration: ask.requested, targetScope: "card", opScope: "op" };
 
 /** The status at `now`: a pending Ask past its expiry shows as expired before the server says so. */
 export const statusAt = (ask: AskView, now: number): AskStatus =>
@@ -75,11 +83,11 @@ export const statusAt = (ask: AskView, now: number): AskStatus =>
 
 /** The one-line preview of what Approve does. */
 export function wirePreview(ask: AskView, choice: Choice): string {
-  if (choice.duration === "once") return `Once: runs this call only. No Wire.`;
+  if (choice.duration === "once") return "Runs this call only. No Wire.";
   const what = choice.opScope === "op" ? ask.op : `full ${ask.level}`;
   const where = choice.targetScope === "card" ? ask.card.name : `Room ${ask.room.name}`;
   const span = choice.duration === "forever" ? "forever" : `for ${DURATIONS[choice.duration].label}`;
-  return `Wire: ${ask.caller.name} gets ${what} on ${where} ${span}`;
+  return `${ask.caller.name} gets ${what} on ${where} ${span}`;
 }
 
 export const approveInput = (ask: AskView, choice: Choice): AskAnswer => ({
@@ -90,7 +98,7 @@ export const approveInput = (ask: AskView, choice: Choice): AskAnswer => ({
 
 /** `mm:ss`, or `h:mm:ss` from one hour. */
 export function countdown(ms: number): string {
-  const total = Math.max(0, Math.ceil(ms / 1000));
+  const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;

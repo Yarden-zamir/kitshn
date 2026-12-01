@@ -103,6 +103,11 @@ body {
   font-weight: 600;
 }
 .ask-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 0.85rem;
+  font-weight: 700;
   margin: 2px 0 0;
   padding: 6px 9px;
   color: var(--ink);
@@ -136,6 +141,7 @@ body {
   background: var(--coral);
 }
 .stamp.expired {
+  color: var(--ink);
   background: var(--stone);
 }
 .ask-bar {
