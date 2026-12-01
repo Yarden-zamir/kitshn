@@ -1,4 +1,4 @@
-import { connectText, verifyText, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { connectText, newMachineKey, verifyText, type MachinePrivateKey } from "@kitshn/edge/machine";
 import type { ServerWebSocket } from "bun";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { type ConnectionDeps, type JobRunner, PluginStates, PROTOCOL_ERROR, connect } from "./connect.ts";
@@ -13,14 +13,6 @@ import {
   type JobCommand,
 } from "./protocol.ts";
 import { C, owner, until } from "./testkit.ts";
-
-async function machineKey(): Promise<MachinePrivateKey> {
-  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
-    "sign",
-    "verify",
-  ])) as CryptoKeyPair;
-  return (await crypto.subtle.exportKey("jwk", pair.privateKey)) as MachinePrivateKey;
-}
 
 /** A Worker that records what the daemon sends and lets the test send to it. */
 function fakeWorker() {
@@ -106,7 +98,7 @@ const demo: MachinePlugin = {
 
 async function setup(options: { key?: MachinePrivateKey | null; jobs?: JobRunner } = {}) {
   const worker = fakeWorker();
-  const key = options.key === undefined ? await machineKey() : options.key;
+  const key = options.key === undefined ? await newMachineKey() : options.key;
   const grants = new GrantTable();
   const states = new PluginStates();
   const deps: ConnectionDeps = {
