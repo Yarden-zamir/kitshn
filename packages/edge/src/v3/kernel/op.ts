@@ -1,6 +1,7 @@
-// The `/op/<name>` engine (docs/v3/architecture.md sections 2.2, 2.3 and 6.1). Every caller, the UI, the CLI and
-// `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then the op in one
-// transaction that records its Undo patch and rolls back when the graph or K-105 fails.
+// The `/op/<name>` engine (docs/v3/architecture.md sections 1.2, 2.2, 2.3 and 6.1). Every caller, the UI, the CLI
+// and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
+// transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
+// the plugin registry.
 import {
   GraphError,
   MissingError,
@@ -41,8 +42,11 @@ import {
   type Target,
   type WireId,
 } from "@kitshn/core";
+import { Schema } from "effect";
 import { PRIVATE_ROOM_ID } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import { PluginError, type OpContext } from "../plugins/contract.ts";
+import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
   argsHash,
@@ -50,6 +54,7 @@ import {
   decodeSpec,
   encodeSpec,
   markUsed,
+  pluginAskText,
   unusedApproval,
   type AskSpec,
 } from "./asks.ts";
@@ -63,11 +68,31 @@ export const PAUSE_KEY = "v3_paused";
 export interface Caller {
   readonly memberId: MemberId;
   readonly passkey: boolean;
+  /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
+  readonly preview: boolean;
 }
 
+/** The answer of any op: `OpResult` of a kernel op, or a plugin op output that the kernel has no type for. */
+export type AnyOpResult =
+  | OpResult<OpName>
+  | { readonly ok: true; readonly data: unknown }
+  | { readonly ok: false; readonly askId: AskId }
+  | { readonly ok: false; readonly error: OpError };
+
 export interface OpOutcome {
-  readonly result: OpResult<OpName>;
+  readonly result: AnyOpResult;
   readonly events: readonly Broadcast[];
+  /** The bytes of a `stream` plugin op. The result then holds `{}`. */
+  readonly stream?: ReadableStream<Uint8Array>;
+}
+
+/** What plugin ops need. Without it, `runOp` knows the kernel ops only. */
+export interface PluginRun {
+  readonly registry: Registry;
+  /** The raw body of a `body: "bytes"` op, else null. */
+  readonly body: ReadableStream<Uint8Array> | null;
+  /** Pushes `job.updated` events while the op still runs. */
+  readonly publish: (events: readonly Broadcast[]) => void;
 }
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -94,7 +119,8 @@ const allowedWhilePaused = (call: AnyCall) =>
   (call.op === "ask.answer" && call.input.answer === "deny");
 
 function toOpError(error: unknown): OpError {
-  if (error instanceof OpFailure) return { code: error.code, message: error.message };
+  if (error instanceof OpFailure || error instanceof PluginError)
+    return { code: error.code, message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
   console.error("kernel op failed", error);
@@ -108,8 +134,11 @@ export async function runOp(
   name: string,
   rawInput: unknown,
   now: number,
+  plugins: PluginRun | null = null,
 ): Promise<OpOutcome> {
   try {
+    if (!isOpName(name) && plugins !== null && plugins.registry.ops.has(name))
+      return await runPlugin(storage, caller, name, rawInput, now, plugins);
     return await run(storage, caller, name, rawInput, now);
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
@@ -144,31 +173,9 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId)
       : kernelRequirements(graph, call);
-  const verdict = evaluateRule(
-    graph,
-    { caller: caller.memberId, passkey: caller.passkey, requirements },
-    now,
-  );
-  if (verdict.verdict === "refuse") throw refusal(verdict, name);
-
-  let approval: store.Ask | null = null;
-  if (verdict.verdict === "ask") {
-    // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
-    approval = unusedApproval(sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
-    if (approval === null) {
-      if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
-      return createAsk(
-        storage,
-        graph,
-        caller,
-        call.op,
-        { text, hash, requirements, pending: verdict.pending },
-        now,
-      );
-    }
-  }
-
-  const used = approval;
+  const gated = gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
+  if (gated.kind === "ask") return gated.outcome;
+  const used = gated.approval;
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
     return execute(sql, graph, caller.memberId, call, now);
@@ -176,6 +183,129 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
   const changeId = "changeId" in data ? data.changeId : null;
   const events: Broadcast[] = [{ event: { type: "graph.changed", changeId }, to: "all" }];
   return { result: { ok: true, data }, events } satisfies OpOutcome;
+}
+
+/**
+ * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
+ * a Wire covers the call outright). A refusal throws.
+ */
+function gate(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  call: { op: string; text: string; hash: string; requirements: readonly Requirement[] },
+  paused: boolean,
+  now: number,
+): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+  const verdict = evaluateRule(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
+    now,
+  );
+  if (verdict.verdict === "refuse") throw refusal(verdict, call.op);
+  if (verdict.verdict === "run") return { kind: "run", approval: null };
+  // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
+  const approval = unusedApproval(
+    storage.sql,
+    { caller: caller.memberId, op: call.op, argsHash: call.hash },
+    now,
+  );
+  if (approval !== null) return { kind: "run", approval };
+  if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
+  return {
+    kind: "ask",
+    outcome: createAsk(storage, graph, caller, { ...call, pending: verdict.pending }, now),
+  };
+}
+
+// ── Plugin ops ──────────────────────────────────────────────────────────────
+
+async function runPlugin(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+): Promise<OpOutcome> {
+  const call = plugins.registry.prepare(name, rawInput);
+  const text = pluginAskText(name, call.requirements);
+  // The rule and the use of an approval below run with no await between them, as in `run`.
+  const hash = await argsHash(text);
+  const sql = storage.sql;
+  const graph = loadGraph(sql);
+  const paused = isPaused(sql);
+  // K-1504: the kernel cannot tell which plugin ops lower access, so no plugin op runs during a pause.
+  if (paused) throw new OpFailure("paused", "kitshn is paused.");
+  const gated = gate(
+    storage,
+    graph,
+    caller,
+    { op: name, text, hash, requirements: call.requirements },
+    paused,
+    now,
+  );
+  if (gated.kind === "ask") return gated.outcome;
+  const used = gated.approval;
+  // Used before the first await, so a second re-send cannot run on the same approval.
+  if (used !== null) storage.transactionSync(() => markUsed(sql, used.id as AskId, now));
+  const context: OpContext = {
+    caller: { memberId: caller.memberId, preview: caller.preview },
+    now,
+    body: plugins.body,
+  };
+  const output = await withJob(storage, graph, caller, call, now, plugins.publish, () =>
+    plugins.registry.run(call, context),
+  );
+  if (call.op.mode === "stream") {
+    if (!(output instanceof ReadableStream)) throw new Error(`The stream op ${name} returned no stream`);
+    return { result: { ok: true, data: {} }, events: [], stream: output };
+  }
+  // Encoding drops every field that the output schema does not name, so a handler cannot leak more than it declares.
+  const data = Schema.encodeUnknownSync(call.op.output as Schema.Codec<unknown, unknown>)(output);
+  return { result: { ok: true, data }, events: [] };
+}
+
+/** Records a `jobs` row around an op that declares `job`, and pushes each state of it. */
+async function withJob<T>(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  call: PreparedCall,
+  now: number,
+  publish: PluginRun["publish"],
+  run: () => Promise<T>,
+): Promise<T> {
+  const kind = call.op.job;
+  if (kind === undefined) return run();
+  const need = call.requirements.find((requirement) => requirement.targetKind === "card");
+  const cardId = need?.targetKind === "card" ? need.targetId : null;
+  const job: store.Job = {
+    id: crypto.randomUUID(),
+    placeId: cardId === null ? null : (graph.cards.get(cardId)?.placeId ?? null),
+    cardId,
+    kind,
+    caller: caller.memberId,
+    state: "running",
+    progress: null,
+    summary: null,
+    createdAt: now,
+  };
+  const save = (next: store.Job) => {
+    store.putJob(storage.sql, next);
+    publish([{ event: { type: "job.updated", jobId: next.id, state: next.state }, to: "all" }]);
+  };
+  save(job);
+  try {
+    const output = await run();
+    save({ ...job, state: "succeeded" });
+    return output;
+  } catch (error) {
+    // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
+    const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
+    save({ ...job, state: "failed", summary });
+    throw error;
+  }
 }
 
 function refusal(verdict: Refuse, name: string): OpFailure {
@@ -212,8 +342,8 @@ function createAsk(
   storage: Storage,
   graph: Graph,
   caller: Caller,
-  op: OpName,
   ask: {
+    op: string;
     text: string;
     hash: string;
     requirements: readonly Requirement[];
@@ -222,6 +352,7 @@ function createAsk(
   now: number,
 ): OpOutcome {
   const approver = pickApprover(ask.pending);
+  const op = ask.op;
   const spec: AskSpec = {
     op,
     text: ask.text,

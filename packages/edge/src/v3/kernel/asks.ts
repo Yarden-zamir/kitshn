@@ -1,6 +1,15 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
-import { LEVELS, opNames, type AskId, type MemberId, type OpName } from "@kitshn/core";
+import {
+  LEVELS,
+  leavesOf,
+  targetKey,
+  type AskId,
+  type Graph,
+  type MemberId,
+  type OpName,
+  type Requirement,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 
@@ -22,11 +31,12 @@ const RequirementSchema = Schema.Union([
 ]);
 
 /**
- * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees, and kernel op
- * inputs hold ids and names only. A plugin op with a secret input must make its own text without the secret.
+ * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees. Kernel op inputs hold
+ * ids and names only; a plugin op shows its requirements and never its input (`pluginAskText`).
  */
 const AskSpec = Schema.Struct({
-  op: Schema.Literals(opNames),
+  /** A kernel op, or a `<plugin>.<op>` that the registry knew when the Ask was made. */
+  op: Schema.String,
   text: Schema.String,
   /** Every requirement of the call: the approver must hold all of them (no granting above one's own level). */
   requirements: Schema.Array(RequirementSchema),
@@ -55,6 +65,14 @@ const canonical = (value: unknown): unknown =>
 /** The text that the approver sees for a kernel op call. */
 export const askText = (op: OpName, input: unknown) => `${op} ${JSON.stringify(canonical(input))}`;
 
+/**
+ * The text that the approver sees for a plugin op call: its requirements, never its input, because the plugin
+ * contract does not mark which input fields are secret (such as the value of `stores.set`). So a one-shot approval
+ * binds the op and its targets, not the arguments. Revisit when the contract gets a per-op Ask text.
+ */
+export const pluginAskText = (op: string, requirements: readonly Requirement[]) =>
+  `${op} ${requirements.map((need) => `${need.level} on ${targetKey(need)}`).join(", ")}`;
+
 /** K-1714: the hash that binds an approval to the exact text shown. */
 export async function argsHash(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -64,7 +82,7 @@ export async function argsHash(text: string): Promise<string> {
 /** The approved Ask of this exact call whose one-shot re-send has not run yet. */
 export function unusedApproval(
   sql: SqlStorage,
-  key: { caller: MemberId; op: OpName; argsHash: string },
+  key: { caller: MemberId; op: string; argsHash: string },
   now: number,
 ): store.Ask | null {
   const [row] = sql
@@ -116,3 +134,9 @@ export function askView(ask: store.Ask, now: number) {
     expiresAt: ask.expiresAt,
   };
 }
+
+/** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
+export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>
+  pendingAsks(sql, now).filter(
+    (ask) => ask.caller !== viewer && leavesOf(graph, ask.approver as MemberId).has(viewer),
+  );
