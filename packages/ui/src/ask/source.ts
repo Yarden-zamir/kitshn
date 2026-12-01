@@ -8,18 +8,9 @@ import {
   type RoomId,
   type WireId,
 } from "@kitshn/core/client";
-import {
-  KernelReadError,
-  decodeAsk,
-  decodeState,
-  getJson,
-  isRecord,
-  type KernelAsk,
-  type KernelState,
-} from "../lib/kernel.ts";
+import { KernelReadError, decodeAsk, getJson, isRecord, type KernelAsk } from "../lib/kernel.ts";
 import { callOp } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
-import { cardFace } from "../rooms/face.ts";
 import { defaultChoice, type AskAnswer, type AskState, type AskView } from "./model.ts";
 
 export interface AnswerOptions {
@@ -37,73 +28,57 @@ export interface AskSource {
   readonly subscribe: (onAsk: (ask: AskView) => void) => () => void;
 }
 
-/** The kernel Ask view does not name who answered. */
+/** An answered Ask that names no answerer: the store lost the row of the answer. */
 const SOMEONE = "an approver";
 
+/**
+ * Limits: the kernel does not tell the viewer who they are, so `byYou` is false, and it keeps no Wire id or scopes
+ * of an approval, so the Wire is `unknown` and the scopes show the defaults. Revisit when `askView` carries them.
+ */
 function stateOf(ask: KernelAsk, view: Pick<AskView, "card" | "requested">): AskState {
+  const by = ask.answeredByName ?? SOMEONE;
   switch (ask.state) {
     case "pending":
     case "expired":
       return { status: ask.state };
     case "denied":
-      return { status: "denied", by: SOMEONE, byYou: false };
+      return { status: "denied", by, byYou: false };
     case "approved":
       return {
         status: "approved",
-        by: SOMEONE,
+        by,
         byYou: false,
-        choice: defaultChoice(view),
+        choice: { ...defaultChoice(view), duration: ask.chosenDuration ?? view.requested },
         wire: { kind: "unknown" },
       };
   }
 }
 
-/**
- * The UI view of a kernel Ask. The names come from the viewer's `/api/state`; a Member, card or Room that the viewer
- * does not see shows its id. Limit: the kernel view has no reason and no requested window, so those show as none and
- * `once`. Revisit when `askView` (packages/edge/src/v3/kernel/asks.ts) carries them.
- */
-export function toAskView(ask: KernelAsk, state: KernelState): AskView {
+/** The UI view of a kernel Ask. `askView` names the caller, card and Room, so this needs no `/api/state`. */
+export function toAskView(ask: KernelAsk): AskView {
   // The pending requirements are what an approval grants; the rest the caller already holds.
   const shown: readonly Requirement[] =
     ask.pending.length > 0 ? ask.pending.map((entry) => entry.requirement) : ask.requirements;
-  const [main] = shown;
-  if (main === undefined) throw new Error(`Ask ${ask.id} has no requirement`);
-  const roomNamed = (id: RoomId) => ({
-    id,
-    name: state.rooms.find((room) => room.id === id)?.name ?? id,
-  });
-  let card: AskView["card"] = null;
-  let room: AskView["room"];
-  if (main.targetKind === "card") {
-    const found = state.cards.find((each) => each.id === main.targetId);
-    card = { id: main.targetId as CardId, name: found ? cardFace(found).title : main.targetId };
-    room = found ? roomNamed(found.roomId) : null;
-  } else room = roomNamed(main.targetId);
-
-  const caller = state.members.find((member) => member.id === ask.caller);
-  const view = { card, requested: "once" } as const;
+  if (shown.length === 0) throw new Error(`Ask ${ask.id} has no requirement`);
+  const card = ask.cardId === null ? null : { id: ask.cardId as CardId, name: ask.cardName ?? ask.cardId };
+  const room = ask.roomId === null ? null : { id: ask.roomId as RoomId, name: ask.roomName ?? ask.roomId };
+  const view = { card, requested: ask.requestedDuration };
   return {
     id: ask.id,
-    caller: {
-      id: ask.caller,
-      name: caller?.name ?? ask.caller,
-      verifier: caller?.kind === "leaf" ? caller.verifier : null,
-    },
+    caller: { id: ask.caller, name: ask.callerName, verifier: ask.callerVerifier },
+    approver: ask.approverName,
     card,
     room,
     op: ask.op,
     level: shown.map((need) => need.level).reduce(higherLevel),
     command: ask.text,
-    reason: null,
+    reason: ask.reason,
     requested: view.requested,
     needsPasskey: ask.pending.some((entry) => entry.needsPasskey),
     expiresAt: ask.expiresAt,
     state: stateOf(ask, view),
   };
 }
-
-const readState = async () => decodeState(await getJson("/api/state"));
 
 /** The pending Asks that this viewer can answer. */
 async function readPending(): Promise<readonly KernelAsk[]> {
@@ -122,34 +97,23 @@ async function readAsk(askId: AskId): Promise<KernelAsk | null> {
   }
 }
 
-/**
- * The pending Asks of this viewer as UI views. Limit: each read also reads the whole `/api/state` for the names,
- * which the Rooms app has already. Revisit when `askView` carries the names, or on slow phones.
- */
-export async function pendingAskViews(): Promise<readonly AskView[]> {
-  const [pending, state] = await Promise.all([readPending(), readState()]);
-  return pending.map((ask) => toAskView(ask, state));
-}
+/** The pending Asks of this viewer as UI views. */
+export const pendingAskViews = async (): Promise<readonly AskView[]> => (await readPending()).map(toAskView);
 
 export const httpSource: AskSource = {
   /** The pending queue, with `askId` in front when it is not pending (answered, expired, or the viewer's own). */
   async load(askId) {
-    const [pending, one, state] = await Promise.all([readPending(), readAsk(askId), readState()]);
+    const [pending, one] = await Promise.all([readPending(), readAsk(askId)]);
     const queue = one === null || pending.some((ask) => ask.id === askId) ? pending : [one, ...pending];
-    return queue.map((ask) => toAskView(ask, state));
+    return queue.map(toAskView);
   },
   answer: (input, options) => callOp("ask.answer", input, options),
   revoke: (wireId) => callOp("wire.delete", { wireId }),
   subscribe(onAsk) {
     const push = async (askId: AskId, answerable: boolean) => {
       // A new Ask joins the queue only when this viewer can answer it; the caller gets `ask.created` too.
-      const [ask, state] = await Promise.all([
-        answerable
-          ? readPending().then((list) => list.find((each) => each.id === askId) ?? null)
-          : readAsk(askId),
-        readState(),
-      ]);
-      if (ask !== null) onAsk(toAskView(ask, state));
+      const ask = answerable ? (await readPending()).find((each) => each.id === askId) : await readAsk(askId);
+      if (ask) onAsk(toAskView(ask));
     };
     const connection = connectLive({
       url: liveUrl(window.location),

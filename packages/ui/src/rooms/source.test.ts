@@ -18,7 +18,7 @@ describe("httpRoomsSource", () => {
     const graph = buildGraph(snapshot.graph);
     expect(graph.cards.get("riffle" as never)?.roomId).toBe("home-lab");
     expect(graph.members.has("bo" as MemberId)).toBe(false);
-    expect(snapshot.paused).toBe(false);
+    expect([snapshot.pauseMode, snapshot.admin]).toEqual(["off", false]);
     expect(snapshot.layout.rooms["home-lab"]).toEqual({ x: 40, y: 80, cols: 4 });
   });
 

@@ -8,6 +8,7 @@ import "./styles/primitives.css";
 import "./ask/ask.css";
 import "./rooms/rooms.css";
 import "./viewers/viewers.css";
+import "./panels/panels.css";
 import "./app/app.css";
 
 const root = document.getElementById("root");

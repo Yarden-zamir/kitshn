@@ -11,6 +11,7 @@ export function demoAsks(now: number): AskView[] {
     {
       id: "ask-deploy" as AskId,
       caller: { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" },
+      approver: "you",
       card: { id: "riffle" as CardId, name: "riffle" },
       room: { id: "home-lab" as RoomId, name: "Home lab" },
       op: "compose.deploy",
@@ -25,6 +26,7 @@ export function demoAsks(now: number): AskView[] {
     {
       id: "ask-prune" as AskId,
       caller: { id: "t3-studio" as MemberId, name: "t3 on studio", verifier: "place" },
+      approver: "admins",
       card: { id: "studio" as CardId, name: "studio" },
       room: { id: "machines" as RoomId, name: "Machines" },
       op: "exec.run",
@@ -39,6 +41,7 @@ export function demoAsks(now: number): AskView[] {
     {
       id: "ask-secret" as AskId,
       caller: { id: "trek-site" as MemberId, name: "example/trek-site", verifier: "repo" },
+      approver: "you",
       card: { id: "trek-secrets" as CardId, name: "trek-secrets" },
       room: { id: "sites" as RoomId, name: "Sites" },
       op: "stores.set",

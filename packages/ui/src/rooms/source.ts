@@ -1,10 +1,11 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
-import type { CardId, GraphInput, OpInput, OpName, OpResult } from "@kitshn/core/client";
+import type { CardId, GraphInput, OpInput, OpName, OpResult, PauseMode } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord } from "../lib/kernel.ts";
-import { callOp, callPluginOp, pluginData } from "../lib/op.ts";
+import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
+import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
@@ -14,7 +15,10 @@ export type Call = { readonly [K in OpName]: { readonly name: K; readonly input:
 
 export interface RoomsSnapshot {
   readonly graph: GraphInput;
-  readonly paused: boolean;
+  /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
+  readonly pauseMode: PauseMode;
+  /** The viewer is an owner of admin: only then the map saves its layout and offers admin panels. */
+  readonly admin: boolean;
   /** The `ui_layout` body of the map scope. */
   readonly layout: Layout;
 }
@@ -29,26 +33,31 @@ export type LiveEvent =
       readonly type: "job.updated";
       readonly jobId: string;
       readonly state: string;
-      /**
-       * The card, kind and progress text of the job. The Worker sends ids and state only (kernel/events.ts), so
-       * these come from the demo for now. Revisit when `job.updated` carries them.
-       */
-      readonly cardId?: string;
-      readonly kind?: string;
-      readonly progress?: string;
+      /** null: the job runs on no card. */
+      readonly cardId: string | null;
+      readonly kind: string;
+      /** The progress line; null when the op reports none. */
+      readonly progress: string | null;
     };
 
 export interface RoomsSource {
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
-  readonly call: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
+  /** `passkey` routes the call through the passkey Access app (K-1723). */
+  readonly call: <K extends OpName>(
+    name: K,
+    input: OpInput<K>,
+    options?: Pick<CallOpOptions, "passkey">,
+  ) => Promise<OpResult<K>>;
   /** Calls `onEvent` for each live event and `onStatus` when the socket opens or drops. Returns the unsubscribe. */
   readonly subscribe: (
     onEvent: (event: LiveEvent) => void,
     onStatus: (status: LiveStatus) => void,
   ) => () => void;
   readonly asks: AskSource;
+  /** The reads and actions of the operational panels. */
+  readonly panels: PanelsSource;
   /** The pending Asks that this viewer can answer. */
   readonly inbox: () => Promise<readonly AskView[]>;
   /** The live log stream of a card, or null when the source has none. */
@@ -73,7 +82,12 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 /** The Rooms snapshot of a `GET /api/state` body. */
 export function snapshotOf(body: unknown): RoomsSnapshot {
   const state = decodeState(body);
-  return { graph: graphOf(state), paused: state.paused, layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]) };
+  return {
+    graph: graphOf(state),
+    pauseMode: state.pauseMode,
+    admin: state.admin,
+    layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
+  };
 }
 
 export const httpRoomsSource: RoomsSource = {
@@ -87,7 +101,7 @@ export const httpRoomsSource: RoomsSource = {
     });
     if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
   },
-  call: (name, input) => callOp(name, input),
+  call: (name, input, options) => callOp(name, input, options),
   subscribe(onEvent, onStatus) {
     const connection = connectLive({
       url: liveUrl(window.location),
@@ -99,6 +113,7 @@ export const httpRoomsSource: RoomsSource = {
     return connection.close;
   },
   asks: httpSource,
+  panels: httpPanelsSource,
   inbox: pendingAskViews,
   logs: () => null,
   stores: httpStores,

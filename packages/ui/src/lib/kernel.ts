@@ -2,15 +2,22 @@
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
 import {
   LEVELS,
+  PAUSE_MODES,
+  VERIFIERS,
+  type AskDuration,
   type AskId,
   type Card,
   type GraphInput,
   type Member,
   type MemberId,
+  type PauseMode,
   type Requirement,
   type Room,
+  type Verifier,
   type Wire,
 } from "@kitshn/core/client";
+// `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
+import { DURATION_ORDER } from "../ask/model.ts";
 
 /** The `ui_layout` scope of the Rooms map. It matches `LAYOUT_SCOPE` of packages/edge/src/v3/migrate/import.ts. */
 export const LAYOUT_SCOPE = "map";
@@ -23,21 +30,43 @@ export interface KernelState {
   readonly wires: readonly Wire[];
   readonly uiLayout: Readonly<Record<string, unknown>>;
   readonly paused: boolean;
+  /** `lockdown` also closes public cards behind Access (K-1504). */
+  readonly pauseMode: PauseMode;
+  /** The viewer is an owner of admin. Only an admin writes the layout. */
+  readonly admin: boolean;
   readonly pendingAsksCount: number;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
 
+/** One Ask as `askView` (kernel/asks.ts) sends it: with the names, so `/ask/<askId>` needs no `/api/state`. */
 export interface KernelAsk {
   readonly id: AskId;
   readonly caller: MemberId;
+  readonly callerName: string;
+  /** null: the caller is a set, or a Member that is gone. */
+  readonly callerVerifier: Verifier | null;
   readonly approver: MemberId;
+  readonly approverName: string;
   readonly op: string;
   /** The exact text that the approval binds to (K-1714). */
   readonly text: string;
   readonly requirements: readonly Requirement[];
   /** The requirements that only an `asks` Wire covers. */
   readonly pending: readonly { readonly requirement: Requirement; readonly needsPasskey: boolean }[];
+  /** null: the Ask acts on a whole Room. */
+  readonly cardId: string | null;
+  readonly cardName: string | null;
+  /** null: the card is gone. */
+  readonly roomId: string | null;
+  readonly roomName: string | null;
+  readonly reason: string | null;
+  readonly requestedDuration: AskDuration;
+  /** Who answered; null while pending. */
+  readonly answeredBy: string | null;
+  readonly answeredByName: string | null;
+  /** The window of an approval; null while pending and for a denial. */
+  readonly chosenDuration: AskDuration | null;
   readonly state: (typeof ASK_STATES)[number];
   readonly createdAt: number;
   readonly expiresAt: number;
@@ -79,6 +108,9 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: a member edge has no setId or memberId`);
   if (!isRecord(body.uiLayout)) throw new Error(`${where}: uiLayout is not an object`);
   if (typeof body.paused !== "boolean") throw new Error(`${where}: paused is not a boolean`);
+  if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
+    throw new Error(`${where}: pauseMode is not a pause mode`);
+  if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.pendingAsksCount !== "number")
     throw new Error(`${where}: pendingAsksCount is not a number`);
   return body as unknown as KernelState;
@@ -109,11 +141,22 @@ const isRequirement = (value: unknown): value is Requirement =>
   LEVELS.some((level) => level === value.level) &&
   (value.op === null || typeof value.op === "string");
 
+const stringOrNull = (value: unknown) => value === null || typeof value === "string";
+const isDuration = (value: unknown): value is AskDuration => DURATION_ORDER.some((each) => each === value);
+
 /** Checks one Ask of `GET /api/asks/pending` or `GET /api/asks/<askId>`. */
 export function decodeAsk(value: unknown): KernelAsk {
   const ok =
     isRecord(value) &&
-    ["id", "caller", "approver", "op", "text"].every((key) => typeof value[key] === "string") &&
+    ["id", "caller", "callerName", "approver", "approverName", "op", "text"].every(
+      (key) => typeof value[key] === "string",
+    ) &&
+    ["cardId", "cardName", "roomId", "roomName", "reason", "answeredBy", "answeredByName"].every((key) =>
+      stringOrNull(value[key]),
+    ) &&
+    (value.callerVerifier === null || VERIFIERS.some((each) => each === value.callerVerifier)) &&
+    isDuration(value.requestedDuration) &&
+    (value.chosenDuration === null || isDuration(value.chosenDuration)) &&
     typeof value.createdAt === "number" &&
     typeof value.expiresAt === "number" &&
     ASK_STATES.some((state) => state === value.state) &&

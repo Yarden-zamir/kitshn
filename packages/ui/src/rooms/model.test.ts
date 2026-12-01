@@ -16,7 +16,12 @@ import { PRIVATE_ROOM_ID, isLit, layoutRooms, memberReach, packRoom, rollup, sum
 import type { RoomsSnapshot } from "./source.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
-const snapshot = (): RoomsSnapshot => ({ graph: demoGraph(NOW), paused: false, layout: EMPTY_LAYOUT });
+const snapshot = (): RoomsSnapshot => ({
+  graph: demoGraph(NOW),
+  pauseMode: "off",
+  admin: true,
+  layout: EMPTY_LAYOUT,
+});
 const graph = () => buildGraph(snapshot().graph);
 const card = (id: string) => id as CardId;
 const room = (id: string) => id as RoomId;

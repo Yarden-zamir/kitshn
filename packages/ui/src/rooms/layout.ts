@@ -19,10 +19,11 @@ interface Synced {
  * The layout to draw and its setter. A server layout replaces the local one only when it differs from the last one
  * that this tab adopted or sent, so the echo of its own save (`layout.changed`) and the reload after an op never undo a
  * drag. Limit: the last writer wins between two tabs. Revisit when two owners arrange the map at the same time.
+ * `save: null`: the viewer may not write the layout (only an admin may), so local edits stay in this tab.
  */
 export function useSyncedLayout(
   server: Layout | null,
-  save: (layout: Layout) => Promise<void>,
+  save: ((layout: Layout) => Promise<void>) | null,
   onError: (message: string) => void,
 ) {
   const [synced, setSynced] = useState<Synced>({
@@ -42,7 +43,7 @@ export function useSyncedLayout(
   }
 
   useEffect(() => {
-    if (!synced.dirty) return;
+    if (!synced.dirty || save === null) return;
     const layout = synced.layout;
     const timer = setTimeout(() => {
       setSynced((current) =>

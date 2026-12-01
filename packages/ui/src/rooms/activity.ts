@@ -26,18 +26,18 @@ type JobEvent = Extract<LiveEvent, { type: "job.updated" }>;
 
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
 
-/** The activity of a `job.updated` event. Fields that the event lacks stay null. */
+/** The activity of a `job.updated` event. */
 export const activityOf = (event: JobEvent): Activity => ({
   id: event.jobId,
-  cardId: text(event.cardId) as CardId | null,
+  cardId: event.cardId as CardId | null,
   kind: text(event.kind),
   state: event.state,
   text: text(event.progress),
 });
 
-export const isRunning = (activity: Activity) => ACTIVE_STATES.includes(activity.state);
+export const isRunning = (activity: Pick<Activity, "state">) => ACTIVE_STATES.includes(activity.state);
 
-export function activityTone(activity: Activity): TagTone {
+export function activityTone(activity: Pick<Activity, "state">): TagTone {
   if (isRunning(activity)) return "info";
   if (activity.state === "succeeded") return "green";
   if (activity.state === "failed") return "coral";

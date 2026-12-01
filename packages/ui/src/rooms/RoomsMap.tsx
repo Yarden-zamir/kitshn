@@ -168,6 +168,8 @@ export interface RoomsMapProps {
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
   readonly search: string;
+  /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
+  readonly spotlight?: CardId | null;
   readonly now: number;
   readonly store: Pick<ReturnType<typeof useRooms>, "run" | "runCall" | "setNotice">;
   /** The job or upload that runs on each card. */
@@ -225,9 +227,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const highlight: Highlight | null =
     who !== null && graph.members.has(who)
       ? memberReach(graph, who, now)
-      : props.search.trim() !== ""
-        ? searchReach(graph, props.search)
-        : null;
+      : props.spotlight != null && graph.cards.has(props.spotlight)
+        ? { label: props.spotlight, cards: new Map([[props.spotlight, null]]), rooms: new Set<RoomId>() }
+        : props.search.trim() !== ""
+          ? searchReach(graph, props.search)
+          : null;
 
   const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
   const folderParent = folder ? boxes.find((box) => box.room.id === folder.parentRoomId) : undefined;

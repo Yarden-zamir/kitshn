@@ -19,6 +19,8 @@ import {
 } from "@kitshn/core/client";
 import { demoAsks, demoSource } from "../ask/demo.ts";
 import { PluginOpRefused } from "../lib/op.ts";
+import { demoPanelsSource } from "../panels/demo.ts";
+import type { Change } from "../panels/source.ts";
 import type { StreamLine, StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import {
   SECRET_STORE,
@@ -28,12 +30,14 @@ import {
   storeData,
   type StoresSource,
 } from "../viewers/stores.ts";
-import { applyCall, k105Refusal } from "./apply.ts";
+import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const LATENCY_MS = 220;
 /** The demo announces one Ask this long after the map opens, to show the live toast. */
 export const DEMO_ASK_DELAY_MS = 2500;
@@ -155,6 +159,7 @@ export function demoGraph(now: number): GraphInput {
       ),
       card("docs", "cf-app", "sites", { title: "docs", status: "online", address: "docs.example.com" }),
       card("config", "value-store", "sites", { title: "config" }),
+      card("riffle-gh", "repo", "sites", { title: "example/riffle", repo: "example/riffle", repoId: "101" }),
       card("pr-412", "cf-app", "previews", { title: "pr-412", status: "online" }),
       card("pr-415", "cf-app", "previews", { title: "pr-415", status: "unknown" }),
       card(
@@ -259,6 +264,47 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
   }
 }
 
+/** A History entry of the demo, with the cards that it touches for the card filter. */
+type DemoChange = Omit<Change, "undoneBy"> & { readonly cards: readonly string[] };
+
+/** A kernel-like summary of a call, such as `card.move riffle games`, and the cards that it names. */
+function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "cards"> {
+  const input = call.input as Readonly<Record<string, unknown>>;
+  const words = Object.values(input).filter((value): value is string => typeof value === "string");
+  const cards = [input.cardId, input.targetKind === "card" ? input.targetId : null].filter(
+    (value): value is string => typeof value === "string",
+  );
+  return { summary: [call.name, ...words].join(" "), memberName: "you", cards };
+}
+
+/** Three changes from before the demo opened. Their Undo restores the opening map. */
+const seedLog = (now: number): DemoChange[] => [
+  {
+    id: "change-seed-1",
+    at: now - DAY,
+    memberName: "you",
+    summary: "room.create Games",
+    undoes: null,
+    cards: [],
+  },
+  {
+    id: "change-seed-2",
+    at: now - 2 * HOUR,
+    memberName: "you",
+    summary: "card.set_public trek-site true",
+    undoes: null,
+    cards: ["trek-site"],
+  },
+  {
+    id: "change-seed-3",
+    at: now - 40 * MINUTE,
+    memberName: "dana",
+    summary: "wire.set w-mc-sam on card:minecraft",
+    undoes: null,
+    cards: ["minecraft"],
+  },
+];
+
 /** The demo has no Worker, so its map arrangement lives in this browser. */
 const LAYOUT_KEY = "kitshn-layout-demo";
 function readDemoLayout(): Layout {
@@ -280,7 +326,7 @@ function demoJob(emit: (event: LiveEvent) => void): () => void {
   const timer = setInterval(() => {
     step += 1;
     const line = DEPLOY_LOG[step];
-    if (step === 0) emit({ ...job, state: "queued" });
+    if (step === 0) emit({ ...job, state: "queued", progress: null });
     else if (line) emit({ ...job, state: "running", progress: line[1] });
     else {
       clearInterval(timer);
@@ -306,19 +352,30 @@ export interface DemoOptions {
 
 export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOptions = {}): RoomsSource {
   // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
-  let snapshot: RoomsSnapshot = { graph: demoGraph(Date.now()), paused: false, layout: EMPTY_LAYOUT };
+  let snapshot: RoomsSnapshot = {
+    graph: demoGraph(Date.now()),
+    pauseMode: "off",
+    admin: true,
+    layout: EMPTY_LAYOUT,
+  };
+  const paused = () => snapshot.pauseMode !== "off";
   let layout = readDemoLayout();
   const history = new Map<ChangeId, RoomsSnapshot>();
+  /** What the History panel lists, newest last. */
+  const log: DemoChange[] = seedLog(Date.now());
+  for (const entry of log) history.set(entry.id as ChangeId, snapshot);
   const listeners = new Set<(event: LiveEvent) => void>();
   let ids = 0;
   const wait = () => new Promise((resolve) => setTimeout(resolve, latencyMs));
   const emit = (event: LiveEvent) => {
     for (const listener of listeners) listener(event);
   };
-  const commit = (next: RoomsSnapshot): ChangeId => {
+  const commit = (next: RoomsSnapshot, call: Call): ChangeId => {
     ids += 1;
     const changeId = `change-${ids}` as ChangeId;
     history.set(changeId, snapshot);
+    const undoes = call.name === "change.undo" ? call.input.changeId : null;
+    log.push({ ...describe(call), id: changeId, at: Date.now(), undoes });
     snapshot = next;
     emit({ type: "graph.changed", changeId });
     return changeId;
@@ -332,7 +389,7 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
   );
   /** The rows of a store card, as the `stores` plugin checks it: a missing card or a pause refuses. */
   const storeRows = (cardId: CardId) => {
-    if (snapshot.paused) throw new PluginOpRefused("kitshn is paused. Resume to use a store.");
+    if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to use a store.");
     const found = snapshot.graph.cards.find((each) => each.id === cardId);
     if (!found || !isStoreCard(found)) throw new PluginOpRefused(`No store card ${cardId}.`);
     const rows = values.get(cardId) ?? new Map<string, string>();
@@ -385,14 +442,14 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
       const before = history.get(call.input.changeId);
       if (!before) return refuse("not-found", `No change ${call.input.changeId}.`);
       history.delete(call.input.changeId);
-      return { ok: true, data: { changeId: commit({ ...before, paused: snapshot.paused }) } };
+      return { ok: true, data: { changeId: commit({ ...before, pauseMode: snapshot.pauseMode }, call) } };
     }
     if (call.name === "pause.set") {
-      snapshot = { ...snapshot, paused: call.input.paused };
+      snapshot = { ...snapshot, pauseMode: pauseModeOf(call.input) };
       emit({ type: "graph.changed", changeId: null });
-      return { ok: true, data: { paused: snapshot.paused } };
+      return { ok: true, data: { paused: paused() } };
     }
-    if (snapshot.paused) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    if (paused()) return refuse("paused", "kitshn is paused. Resume to change the map.");
     if (
       call.name === "wire.set" &&
       call.input.targetKind === "room" &&
@@ -410,7 +467,7 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
       if (error instanceof GraphError) return refuse("invalid", error.message);
       throw error;
     }
-    return { ok: true, data: outputOf(call, newId, commit(next), snapshot.paused) };
+    return { ok: true, data: outputOf(call, newId, commit(next, call), paused()) };
   };
 
   return {
@@ -442,6 +499,18 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
       };
     },
     asks: demoSource(),
+    panels: demoPanelsSource({
+      wait,
+      graph: () => snapshot.graph,
+      changes: (cardId) =>
+        log
+          .filter((entry) => cardId === null || entry.cards.includes(cardId))
+          .map(({ cards: _cards, ...entry }) => ({
+            ...entry,
+            undoneBy: log.find((other) => other.undoes === entry.id)?.id ?? null,
+          }))
+          .reverse(),
+    }),
     inbox: async () => demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
     logs: () => demoLogs,
     stores,

@@ -64,7 +64,9 @@ describe("Rooms map", () => {
   it("refuses every change while paused, and says so", async () => {
     const { call } = renderApp();
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await userEvent.click(screen.getByRole("button", { name: "■ Pause…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
     expect(await screen.findByText("PAUSED")).toBeTruthy();
     fireEvent.keyDown(tile(/^notes\.html/), { key: "Enter" });
     await userEvent.click(

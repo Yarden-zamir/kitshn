@@ -257,6 +257,8 @@
   position: fixed;
   z-index: 90;
   min-width: 10rem;
+  max-height: min(22rem, 70vh);
+  overflow: auto;
   padding: 4px;
   display: grid;
   gap: 1px;

@@ -340,7 +340,14 @@ describe("live jobs and file drop", () => {
     });
     expect(within(tile(/^riffle/)).getByText("deploy · failed").className).toContain("coral");
 
-    push({ type: "job.updated", jobId: "j2", state: "queued" });
+    push({
+      type: "job.updated",
+      jobId: "j2",
+      state: "queued",
+      cardId: null,
+      kind: "exec.run",
+      progress: null,
+    });
     expect(screen.getByText("1 job running")).toBeTruthy();
   });
 

@@ -67,8 +67,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           startTransition(() => {
             if (next !== null) setSnapshot(next);
             setNotice(resultNotice(result));
-            if (result.ok && call.name === "change.undo") setUndo((stack) => stack.slice(0, -1));
-            else {
+            // An Undo from History can undo an older change than the last one of this tab.
+            if (result.ok && call.name === "change.undo") {
+              const undone = call.input.changeId;
+              setUndo((stack) => stack.filter((changeId) => changeId !== undone));
+            } else {
               const changeId = result.ok ? changeIdOf(result.data) : null;
               if (changeId !== null) setUndo((stack) => [...stack, changeId]);
             }

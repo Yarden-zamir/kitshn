@@ -24,7 +24,7 @@ export const DURATION_ORDER = Object.keys(DURATIONS) as Duration[];
 
 /**
  * The Wire of an approval. `none`: a `once` approval. `sending`: still inside the Undo window. `unknown`: answered
- * on another load of the page, and the kernel Ask view does not say which window the approver chose.
+ * on another load of the page, and the kernel Ask view does not name the Wire.
  */
 export type WireState =
   | { readonly kind: "none" }
@@ -54,6 +54,8 @@ export interface AskView {
   readonly id: AskId;
   /** `verifier` is null when this viewer does not see the caller Member. */
   readonly caller: { readonly id: MemberId; readonly name: string; readonly verifier: Verifier | null };
+  /** The name of the Member that the Ask goes to, often a set of approvers. */
+  readonly approver: string;
   /** null: the Ask acts on a whole Room. */
   readonly card: { readonly id: CardId; readonly name: string } | null;
   /** null: this viewer does not see the Room of the card. */
