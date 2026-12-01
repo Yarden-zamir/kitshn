@@ -1,0 +1,226 @@
+import { describe, expect, it } from "vitest";
+import { ACCESS_KIND } from "../migrate/import.ts";
+import { BACKOFF_BASE_MS, reconcile, revokeSessionsForExpiredWires } from "./engine.ts";
+import type { Exposure } from "./plan.ts";
+import { FakeCloudflare, HOUR, MemoryStore, T0, exposure, plan, wire, world } from "./testkit.ts";
+
+const tunnel = (offline: boolean) =>
+  exposure({ kind: "tunnel", tunnelId: "tun-1", service: "http://localhost:8080", offline });
+
+/** One store and one fake Cloudflare across the runs of a test. */
+function setup(store = new MemoryStore()) {
+  const cf = new FakeCloudflare();
+  const run = (
+    graph = world([wire("a", { room: "work" }, "alice")]),
+    exposures: Exposure[] = [tunnel(false)],
+    now = T0,
+  ) => reconcile({ desired: plan(graph, exposures, now).objects, store, client: cf, now });
+  return { store, cf, run };
+}
+
+const applied = (store: MemoryStore, kind: string, key: string) =>
+  store.get(kind, key)?.applied as { id: string; aud: string; revoke?: boolean } | undefined;
+
+describe("reconcile", () => {
+  it("creates objects in dependency order, then makes no call and no write when nothing changed", async () => {
+    const { store, cf, run } = setup();
+    const first = await run();
+    expect(cf.take()).toEqual(["put access_policy", "put access_app", "put tunnel_ingress", "put dns"]);
+    expect(first).toMatchObject({ calls: 4, nextRetryAt: null, settled: true });
+
+    const writes = store.writes;
+    // A layout-only edit leaves the graph as it was, so the plan is the same, even at a later time.
+    const second = await run(undefined, undefined, T0 + HOUR);
+    expect(cf.take()).toEqual([]);
+    expect(store.writes).toBe(writes);
+    expect(second).toMatchObject({ calls: 0, settled: true });
+  });
+
+  it("updates an adopted v2 Access app in place and keeps its id and AUD", async () => {
+    const legacy = {
+      id: "app-v2",
+      aud: "aud-v2",
+      body: {
+        name: "kitshn Site",
+        domain: "site.example.com",
+        policies: [{ id: "circle-policy", precedence: 1 }],
+      },
+    };
+    const { store, cf, run } = setup(
+      new MemoryStore([
+        {
+          kind: ACCESS_KIND,
+          key: "app:site:site.example.com",
+          desired: legacy,
+          applied: legacy,
+          error: null,
+          retryAt: null,
+        },
+      ]),
+    );
+    await run();
+    const appCalls = cf.calls.filter((call) => call.op !== "put" || call.kind === "access_app");
+    expect(appCalls.map((call) => [call.op, "id" in call ? call.id : null])).toEqual([
+      ["put", "app-v2"],
+      // The circle policy left the app, so its sessions end (K-409).
+      ["revoke", "app-v2"],
+    ]);
+    expect(cf.calls.some((call) => call.op === "remove")).toBe(false);
+    expect(applied(store, "access_app", "site:site.example.com")).toMatchObject({
+      id: "app-v2",
+      aud: "aud-v2",
+    });
+    expect(store.get(ACCESS_KIND, "app:site:site.example.com")).toBeNull();
+  });
+
+  it("switches the offline route on and off with one call each and leaves ingress alone (K-1108)", async () => {
+    const { cf, run } = setup();
+    const graph = world([wire("a", { room: "work" }, "alice")]);
+    await run(graph, [tunnel(false)]);
+    cf.take();
+    await run(graph, [tunnel(true)]);
+    expect(cf.take()).toEqual(["put worker_route"]);
+    await run(graph, [tunnel(false)]);
+    expect(cf.take()).toEqual(["remove worker_route"]);
+  });
+
+  it("removes a hostname route first, then its app, then its policies (K-410)", async () => {
+    const { store, cf, run } = setup();
+    await run();
+    cf.take();
+    await run(undefined, []);
+    expect(cf.take()).toEqual([
+      "remove tunnel_ingress",
+      "remove dns",
+      "remove access_app",
+      "remove access_policy",
+    ]);
+    expect(store.rows.size).toBe(0);
+  });
+
+  it("records a transient failure with a backoff, waits for it, and succeeds on retry", async () => {
+    const { store, cf, run } = setup();
+    cf.fail((call) => call.op === "put" && call.kind === "access_app", 503);
+    const failed = await run();
+    // The DNS record waits for the app, so the hostname never opens without Access.
+    expect(cf.take()).toEqual(["put access_policy", "put access_app", "put tunnel_ingress"]);
+    expect(failed).toMatchObject({ nextRetryAt: T0 + BACKOFF_BASE_MS, settled: false });
+    const row = store.get("access_app", "site:site.example.com");
+    expect(row?.retryAt).toBe(T0 + BACKOFF_BASE_MS);
+    expect(row?.error).toContain("fake 503");
+
+    expect((await run(undefined, undefined, T0 + BACKOFF_BASE_MS / 2)).calls).toBe(0);
+    const again = await run(undefined, undefined, T0 + BACKOFF_BASE_MS);
+    expect(cf.take()).toEqual(["put access_app"]);
+    expect(again.nextRetryAt).toBe(T0 + 3 * BACKOFF_BASE_MS);
+
+    cf.heal();
+    const healed = await run(undefined, undefined, T0 + 3 * BACKOFF_BASE_MS);
+    expect(cf.take()).toEqual(["put access_app", "put dns"]);
+    expect(healed).toMatchObject({ nextRetryAt: null, settled: true });
+    expect(store.get("access_app", "site:site.example.com")?.error).toBeNull();
+  });
+
+  it("refuses to change or delete an Access object whose name lacks the kitshn prefix", async () => {
+    const foreign = (id: string, domain: string) => ({
+      id,
+      aud: "aud-x",
+      body: { name: "Corporate SSO", domain },
+    });
+    const { store, cf, run } = setup(
+      new MemoryStore([
+        {
+          kind: "access_app",
+          key: "site:site.example.com",
+          desired: null,
+          applied: foreign("app-x", "site.example.com"),
+          error: null,
+          retryAt: null,
+        },
+        {
+          kind: "access_app",
+          key: "old:old.example.com",
+          desired: null,
+          applied: foreign("app-y", "old.example.com"),
+          error: null,
+          retryAt: null,
+        },
+      ]),
+    );
+    await run();
+    expect(cf.calls.filter((call) => call.op !== "put" || call.kind === "access_app")).toEqual([]);
+    expect(store.get("access_app", "site:site.example.com")?.error).toContain("Refused");
+    expect(store.get("access_app", "old:old.example.com")?.error).toContain("Refused");
+    expect(applied(store, "access_app", "old:old.example.com")?.id).toBe("app-y");
+  });
+
+  it("stops at the call budget and asks for another run at once", async () => {
+    const store = new MemoryStore();
+    const cf = new FakeCloudflare();
+    const desired = plan(world([wire("a", { room: "work" }, "alice")]), [tunnel(false)]).objects;
+    const result = await reconcile({ desired, store, client: cf, now: T0, maxCalls: 2 });
+    expect(result).toMatchObject({ calls: 2, nextRetryAt: T0, settled: false });
+    expect((await reconcile({ desired, store, client: cf, now: T0 })).settled).toBe(true);
+  });
+});
+
+describe("revokeSessionsForExpiredWires (K-409)", () => {
+  const timed = wire("t", { card: "site" }, "bob", { endsAt: T0 + HOUR });
+  const graph = world([wire("a", { room: "work" }, "alice"), timed]);
+
+  it("removes the expired person from the policy, then ends the app's sessions", async () => {
+    const { store, cf } = setup();
+    const before = plan(graph, [tunnel(false)], T0).objects;
+    await reconcile({ desired: before, store, client: cf, now: T0 });
+    const appPut = cf.calls.find((call) => call.op === "put" && call.kind === "access_app");
+    expect(appPut?.op === "put" ? appPut.body : null).toMatchObject({ session_duration: "1h" });
+    cf.take();
+
+    const now = T0 + HOUR;
+    const desired = plan(graph, [tunnel(false)], now).objects;
+    await revokeSessionsForExpiredWires({ graph, expired: [timed], desired, store, client: cf, now });
+    const appId = applied(store, "access_app", "site:site.example.com")?.id;
+    expect(
+      cf.calls.map((call) => (call.op === "revoke" ? `revoke ${call.id}` : `${call.op} ${call.kind}`)),
+    ).toEqual(["put access_policy", "put access_app", `revoke ${appId}`]);
+    expect(applied(store, "access_app", "site:site.example.com")?.revoke).toBe(false);
+  });
+
+  it("throws while the revoke fails, so the alarm keeps the Wire and tries again", async () => {
+    const { store, cf } = setup();
+    await reconcile({ desired: plan(graph, [tunnel(false)], T0).objects, store, client: cf, now: T0 });
+    const now = T0 + HOUR;
+    const input = {
+      graph,
+      expired: [timed],
+      desired: plan(graph, [tunnel(false)], now).objects,
+      store,
+      client: cf,
+    };
+    cf.fail((call) => call.op === "revoke", 0);
+    await expect(revokeSessionsForExpiredWires({ ...input, now })).rejects.toThrow(/K-409/);
+    cf.heal();
+    cf.take();
+    await revokeSessionsForExpiredWires({ ...input, now: now + BACKOFF_BASE_MS });
+    expect(cf.take()).toEqual(["revoke"]);
+  });
+
+  it("revokes nothing for an expired ops-scoped or asks Wire", async () => {
+    const { store, cf } = setup();
+    const scoped = wire("s", { card: "site" }, "bob", { ops: ["compose.logs"], endsAt: T0 + HOUR });
+    const scopedGraph = world([wire("a", { room: "work" }, "alice"), scoped]);
+    await reconcile({ desired: plan(scopedGraph, [tunnel(false)], T0).objects, store, client: cf, now: T0 });
+    cf.take();
+    const now = T0 + HOUR;
+    const desired = plan(scopedGraph, [tunnel(false)], now).objects;
+    await revokeSessionsForExpiredWires({
+      graph: scopedGraph,
+      expired: [scoped],
+      desired,
+      store,
+      client: cf,
+      now,
+    });
+    expect(cf.take()).toEqual([]);
+  });
+});
