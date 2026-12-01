@@ -314,11 +314,13 @@ export async function reconcile({
     const { policyKeys: _, ...rest } = object.body;
     return { ...rest, policies: ids.map((id, index) => ({ id: id as string, precedence: index + 1 })) };
   };
+  /** Hostnames that a kitshn Access application guards in Cloudflare. */
   const appliedDomains = () =>
     new Set(
       ofKind("access_app").flatMap((app) => {
-        const domain = field(app.applied?.body ?? null, "domain");
-        return typeof domain === "string" ? [domain] : [];
+        const body = app.applied?.body ?? null;
+        const domain = field(body, "domain");
+        return typeof domain === "string" && isKitshnName(body) ? [domain] : [];
       }),
     );
   const reachable = () => {
@@ -370,7 +372,8 @@ export async function reconcile({
       );
       row.applied = {
         id: result.id,
-        aud: result.aud === "" ? (before?.aud ?? "") : result.aud,
+        // Cloudflare never changes the AUD of an app; keeping the known one guards against an answer without it.
+        aud: before?.aud || result.aud,
         body: asJson(body),
         revoke: (before?.revoke ?? false) || dropped,
       };
@@ -393,7 +396,7 @@ export async function reconcile({
   }
 
   // Deletes in the reverse order (K-410): routes and records, then apps nothing reaches, then unused policies.
-  for (const kind of ["worker_route", "dns", "tunnel_ingress"] as const)
+  for (const kind of ["worker_route", "tunnel_ingress", "dns"] as const)
     for (const row of ofKind(kind)) {
       const applied = row.applied;
       if (row.desired === null && applied !== null) await attempt(row, () => remove(row, applied));
