@@ -1,0 +1,255 @@
+import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
+
+/**
+ * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
+ * SQLite itself keeps the graph invariants: foreign keys, Room depth <= 1, cycle-free Member sets,
+ * Wire targets that exist, and a Private room without Wires. The kernel checks them first in `src/core`;
+ * these constraints are the backstop that makes a bug crash instead of storing a bad graph.
+ */
+
+export const PRIVATE_ROOM_ID = "private";
+
+export const LEVELS = ["view", "use", "control"] as const;
+export const TARGET_KINDS = ["room", "card"] as const;
+export const MEMBER_KINDS = ["leaf", "set"] as const;
+export const JOB_KINDS = ["deploy", "backup", "restore", "exec.run", "teardown"] as const;
+export const JOB_STATES = ["queued", "running", "succeeded", "failed", "canceled"] as const;
+export const ACTIVE_JOB_STATES = ["queued", "running"] as const satisfies ReadonlyArray<JobState>;
+export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
+
+export type Level = (typeof LEVELS)[number];
+export type TargetKind = (typeof TARGET_KINDS)[number];
+export type MemberKind = (typeof MEMBER_KINDS)[number];
+export type JobKind = (typeof JOB_KINDS)[number];
+export type JobState = (typeof JOB_STATES)[number];
+export type AskState = (typeof ASK_STATES)[number];
+
+/** A SQL list of constant strings, for `IN (...)` checks. The values are our own constants, never input. */
+export const sqlList = (values: ReadonlyArray<string>) => values.map((value) => `'${value}'`).join(", ");
+
+const bool = (column: string) => `${column} INTEGER NOT NULL DEFAULT 0 CHECK (${column} IN (0, 1))`;
+const json = (column: string) => `${column} TEXT NOT NULL CHECK (json_valid(${column}))`;
+
+/** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
+export const TABLES = {
+  // The same shape as the v2 `meta`, so both schemas can share it during the in-place import.
+  meta: "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  rooms: `CREATE TABLE rooms (
+    id TEXT PRIMARY KEY,
+    parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
+    name TEXT NOT NULL,
+    ${bool("public")}
+  ) STRICT`,
+  cards: `CREATE TABLE cards (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    place_id TEXT REFERENCES cards (id) ON DELETE RESTRICT,
+    room_id TEXT NOT NULL DEFAULT '${PRIVATE_ROOM_ID}' REFERENCES rooms (id) ON DELETE RESTRICT,
+    ${bool("public")},
+    ${json("body")}
+  ) STRICT`,
+  members: `CREATE TABLE members (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN (${sqlList(MEMBER_KINDS)})),
+    verifier TEXT,
+    external_id TEXT,
+    ${json("body")},
+    CHECK ((kind = 'leaf' AND verifier IS NOT NULL AND external_id IS NOT NULL)
+      OR (kind = 'set' AND verifier IS NULL AND external_id IS NULL)),
+    UNIQUE (verifier, external_id)
+  ) STRICT`,
+  member_edges: `CREATE TABLE member_edges (
+    set_id TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
+    member_id TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
+    PRIMARY KEY (set_id, member_id),
+    CHECK (set_id != member_id)
+  ) STRICT`,
+  wires: `CREATE TABLE wires (
+    id TEXT PRIMARY KEY,
+    target_kind TEXT NOT NULL CHECK (target_kind IN (${sqlList(TARGET_KINDS)})),
+    target_id TEXT NOT NULL,
+    who TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
+    level TEXT NOT NULL CHECK (level IN (${sqlList(LEVELS)})),
+    ops TEXT CHECK (ops IS NULL OR (json_valid(ops) AND json_type(ops) = 'array')),
+    ${bool("needs_passkey")},
+    -- CASCADE, not SET NULL: a Wire that loses its approver must not turn into one that runs at once.
+    asks TEXT REFERENCES members (id) ON DELETE CASCADE,
+    ends_at INTEGER
+  ) STRICT`,
+  ui_layout: `CREATE TABLE ui_layout (scope TEXT PRIMARY KEY, ${json("body")}) STRICT`,
+  changes: `CREATE TABLE changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    member TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    ${json("patch")},
+    undoes INTEGER REFERENCES changes (id) ON DELETE SET NULL
+  ) STRICT`,
+  jobs: `CREATE TABLE jobs (
+    id TEXT PRIMARY KEY,
+    place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+    card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN (${sqlList(JOB_KINDS)})),
+    caller TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (${sqlList(JOB_STATES)})),
+    progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
+    summary TEXT,
+    created_at INTEGER NOT NULL
+  ) STRICT`,
+  asks: `CREATE TABLE asks (
+    id TEXT PRIMARY KEY,
+    caller TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
+    shape TEXT NOT NULL,
+    target TEXT NOT NULL,
+    ${json("spec")},
+    args_hash TEXT NOT NULL,
+    approver TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK (state IN (${sqlList(ASK_STATES)})),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) STRICT`,
+  cf_objects: `CREATE TABLE cf_objects (
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    desired TEXT CHECK (desired IS NULL OR json_valid(desired)),
+    applied TEXT CHECK (applied IS NULL OR json_valid(applied)),
+    error TEXT,
+    retry_at INTEGER,
+    PRIMARY KEY (kind, key)
+  ) STRICT`,
+  values: `CREATE TABLE "values" (
+    card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    ${bool("encrypted")},
+    PRIMARY KEY (card_id, key)
+  ) STRICT`,
+  plugin_kv: `CREATE TABLE plugin_kv (
+    plugin_kind TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    blob BLOB NOT NULL,
+    PRIMARY KEY (plugin_kind, scope_key)
+  ) STRICT`,
+  blobs: `CREATE TABLE blobs (
+    id TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL CHECK (content_type IN (${sqlList(ICON_TYPES)})),
+    bytes BLOB NOT NULL CHECK (length(bytes) <= ${ICON_LIMIT})
+  ) STRICT`,
+} as const satisfies Record<string, string>;
+
+export type TableName = keyof typeof TABLES;
+
+const fail = (message: string) => `SELECT RAISE(ABORT, '${message}')`;
+
+const wireTargetExists = `CASE NEW.target_kind
+  WHEN 'room' THEN EXISTS (SELECT 1 FROM rooms WHERE id = NEW.target_id)
+  ELSE EXISTS (SELECT 1 FROM cards WHERE id = NEW.target_id) END`;
+
+/** Every member that `NEW.member_id` reaches through sets, itself included. */
+const reachedFromNewMember = `WITH RECURSIVE reached (id) AS (
+    SELECT NEW.member_id UNION SELECT e.member_id FROM member_edges e JOIN reached r ON e.set_id = r.id
+  ) SELECT 1 FROM reached WHERE id = NEW.set_id`;
+
+const TRIGGERS = [
+  // Depth <= 1: a Folder's parent is a top-level Room, and a Room with Folders cannot become a Folder.
+  `CREATE TRIGGER rooms_depth_insert BEFORE INSERT ON rooms
+   WHEN NEW.parent_room_id IS NOT NULL
+     AND (SELECT parent_room_id FROM rooms WHERE id = NEW.parent_room_id) IS NOT NULL
+   BEGIN ${fail("room depth: the parent is a folder")}; END`,
+  `CREATE TRIGGER rooms_depth_update BEFORE UPDATE OF parent_room_id ON rooms
+   WHEN NEW.parent_room_id IS NOT NULL
+   BEGIN
+     SELECT RAISE(ABORT, 'room depth: the parent is a folder')
+       WHERE (SELECT parent_room_id FROM rooms WHERE id = NEW.parent_room_id) IS NOT NULL;
+     SELECT RAISE(ABORT, 'room depth: the room has folders')
+       WHERE EXISTS (SELECT 1 FROM rooms WHERE parent_room_id = NEW.id);
+   END`,
+  `CREATE TRIGGER rooms_private_delete BEFORE DELETE ON rooms WHEN OLD.id = '${PRIVATE_ROOM_ID}'
+   BEGIN ${fail("the private room stays")}; END`,
+  // Wires point at a room or a card, so SQLite cannot hold a foreign key; these triggers act as one.
+  `CREATE TRIGGER wires_target_insert BEFORE INSERT ON wires WHEN NOT (${wireTargetExists})
+   BEGIN ${fail("wire target does not exist")}; END`,
+  `CREATE TRIGGER wires_target_update BEFORE UPDATE OF target_kind, target_id ON wires
+   WHEN NOT (${wireTargetExists})
+   BEGIN ${fail("wire target does not exist")}; END`,
+  `CREATE TRIGGER wires_private_insert BEFORE INSERT ON wires
+   WHEN NEW.target_kind = 'room' AND NEW.target_id = '${PRIVATE_ROOM_ID}'
+   BEGIN ${fail("the private room has no wires")}; END`,
+  `CREATE TRIGGER wires_private_update BEFORE UPDATE OF target_kind, target_id ON wires
+   WHEN NEW.target_kind = 'room' AND NEW.target_id = '${PRIVATE_ROOM_ID}'
+   BEGIN ${fail("the private room has no wires")}; END`,
+  `CREATE TRIGGER rooms_wires_delete AFTER DELETE ON rooms
+   BEGIN DELETE FROM wires WHERE target_kind = 'room' AND target_id = OLD.id; END`,
+  `CREATE TRIGGER cards_wires_delete AFTER DELETE ON cards
+   BEGIN DELETE FROM wires WHERE target_kind = 'card' AND target_id = OLD.id; END`,
+  // Member sets: only a set holds members, the graph has no cycle, and a member keeps its kind.
+  `CREATE TRIGGER member_edges_set_insert BEFORE INSERT ON member_edges
+   WHEN (SELECT kind FROM members WHERE id = NEW.set_id) != 'set'
+   BEGIN ${fail("member edge: the parent is not a set")}; END`,
+  `CREATE TRIGGER member_edges_cycle_insert BEFORE INSERT ON member_edges
+   WHEN EXISTS (${reachedFromNewMember})
+   BEGIN ${fail("member edge: cycle")}; END`,
+  `CREATE TRIGGER member_edges_no_update BEFORE UPDATE ON member_edges
+   BEGIN ${fail("member edge: delete and insert instead")}; END`,
+  `CREATE TRIGGER members_kind_update BEFORE UPDATE OF kind ON members WHEN NEW.kind != OLD.kind
+   BEGIN ${fail("member kind does not change")}; END`,
+];
+
+const INDEXES = [
+  // The DO alarm reads the next timed Wire to expire.
+  "CREATE INDEX wires_ends_at ON wires (ends_at) WHERE ends_at IS NOT NULL",
+  "CREATE INDEX wires_target ON wires (target_kind, target_id)",
+  "CREATE INDEX wires_who ON wires (who)",
+  "CREATE INDEX cards_room ON cards (room_id)",
+  "CREATE INDEX rooms_parent ON rooms (parent_room_id)",
+  "CREATE INDEX member_edges_member ON member_edges (member_id)",
+  "CREATE INDEX changes_at ON changes (at)",
+  "CREATE INDEX jobs_place_state ON jobs (place_id, state)",
+  "CREATE INDEX jobs_created_at ON jobs (created_at)",
+  "CREATE INDEX asks_state_expires ON asks (state, expires_at)",
+  // Anti-spam (section 2.3): one pending Ask per caller, target, shape and arguments.
+  "CREATE UNIQUE INDEX asks_pending_dedupe ON asks (caller, target, shape, args_hash) WHERE state = 'pending'",
+];
+
+/**
+ * Each schema version as its statements. Append a version; never edit a shipped one.
+ * The key `v3_schema_version` differs from the v2 `schema_version`, so the in-place importer (WP1.4) can run
+ * both in one Durable Object.
+ */
+const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
+  [
+    ...Object.entries(TABLES)
+      .filter(([name]) => name !== "meta")
+      .map(([, statement]) => statement),
+    ...TRIGGERS,
+    ...INDEXES,
+    `INSERT INTO rooms (id, parent_room_id, name, public) VALUES ('${PRIVATE_ROOM_ID}', NULL, 'Private', 0)`,
+  ],
+];
+
+export const V3_SCHEMA_VERSION = MIGRATIONS.length;
+const VERSION_KEY = "v3_schema_version";
+
+/**
+ * Brings the schema to `V3_SCHEMA_VERSION` in one transaction; a second call does nothing.
+ * It takes the storage, not only `sql`, so a failed statement rolls the whole version back.
+ */
+export function migrateV3(storage: Pick<DurableObjectStorage, "sql" | "transactionSync">): number {
+  const sql = storage.sql;
+  // Connection setting, and a no-op inside a transaction, so it runs first on every start.
+  sql.exec("PRAGMA foreign_keys = ON");
+  sql.exec(TABLES.meta);
+  const [row] = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", VERSION_KEY).toArray();
+  const from = row === undefined ? 0 : Number(row.value);
+  if (!Number.isInteger(from) || from < 0 || from > V3_SCHEMA_VERSION)
+    throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
+  storage.transactionSync(() => {
+    for (const statements of MIGRATIONS.slice(from)) for (const statement of statements) sql.exec(statement);
+    sql.exec(
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      VERSION_KEY,
+      String(V3_SCHEMA_VERSION),
+    );
+  });
+  return V3_SCHEMA_VERSION;
+}

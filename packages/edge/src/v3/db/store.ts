@@ -1,0 +1,767 @@
+import { ICON_TYPES, type IconType } from "kitshn/icon";
+import {
+  ACTIVE_JOB_STATES,
+  ASK_STATES,
+  type AskState,
+  JOB_KINDS,
+  JOB_STATES,
+  type JobKind,
+  type JobState,
+  LEVELS,
+  type Level,
+  TABLES,
+  TARGET_KINDS,
+  type TableName,
+  type TargetKind,
+  sqlList,
+} from "./schema.ts";
+
+/**
+ * Typed reads and writes over the v3 tables of `schema.ts`. Ids stay plain strings here; `src/core` owns the
+ * domain types and maps these rows. Writes use UPSERT, never `INSERT OR REPLACE`: a replace deletes the old row
+ * first, and that delete would cascade to the Wires and set members of the row.
+ */
+
+export type Json = string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json };
+
+const DAY = 24 * 60 * 60 * 1000;
+/** K-1503 */
+export const CHANGES_KEPT_DAYS = 90;
+export const CHANGES_KEPT_COUNT = 5000;
+export const JOBS_KEPT_DAYS = 30;
+/** Section 2.3: active pending Asks per caller. */
+export const PENDING_ASKS_PER_CALLER = 10;
+
+const bool = (value: SqlStorageValue): boolean => {
+  if (value !== 0 && value !== 1) throw new Error(`expected 0 or 1, got ${String(value)}`);
+  return value === 1;
+};
+const oneOf = <T extends string>(values: ReadonlyArray<T>, value: string): T => {
+  if (!(values as ReadonlyArray<string>).includes(value)) throw new Error(`unexpected value "${value}"`);
+  return value as T;
+};
+const parse = (text: string): Json => JSON.parse(text) as Json;
+const parseOrNull = (text: string | null): Json | null => (text === null ? null : parse(text));
+const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
+
+// ── meta ──────────────────────────────────────────────────────────────────────
+
+export const getMeta = (sql: SqlStorage, key: string): string | null =>
+  first(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray())?.value ?? null;
+
+export const putMeta = (sql: SqlStorage, key: string, value: string): void => {
+  sql.exec(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    key,
+    value,
+  );
+};
+
+// ── rooms ─────────────────────────────────────────────────────────────────────
+
+export interface Room {
+  readonly id: string;
+  readonly parentRoomId: string | null;
+  readonly name: string;
+  readonly public: boolean;
+}
+type RoomRow = { id: string; parent_room_id: string | null; name: string; public: number };
+const room = (row: RoomRow): Room => ({
+  id: row.id,
+  parentRoomId: row.parent_room_id,
+  name: row.name,
+  public: bool(row.public),
+});
+
+export const putRoom = (sql: SqlStorage, value: Room): void => {
+  sql.exec(
+    `INSERT INTO rooms (id, parent_room_id, name, public) VALUES (?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET parent_room_id = excluded.parent_room_id, name = excluded.name,
+       public = excluded.public`,
+    value.id,
+    value.parentRoomId,
+    value.name,
+    Number(value.public),
+  );
+};
+
+export const getRoom = (sql: SqlStorage, id: string): Room | null => {
+  const row = first(sql.exec<RoomRow>("SELECT * FROM rooms WHERE id = ?", id).toArray());
+  return row === null ? null : room(row);
+};
+
+export const listRooms = (sql: SqlStorage): ReadonlyArray<Room> =>
+  sql.exec<RoomRow>("SELECT * FROM rooms ORDER BY id").toArray().map(room);
+
+export const deleteRoom = (sql: SqlStorage, id: string): void => {
+  sql.exec("DELETE FROM rooms WHERE id = ?", id);
+};
+
+// ── cards ─────────────────────────────────────────────────────────────────────
+
+export interface Card {
+  readonly id: string;
+  readonly kind: string;
+  readonly placeId: string | null;
+  readonly roomId: string;
+  readonly public: boolean;
+  /** Exposures and plugin data; the kernel decodes it. */
+  readonly body: Json;
+}
+type CardRow = {
+  id: string;
+  kind: string;
+  place_id: string | null;
+  room_id: string;
+  public: number;
+  body: string;
+};
+const card = (row: CardRow): Card => ({
+  id: row.id,
+  kind: row.kind,
+  placeId: row.place_id,
+  roomId: row.room_id,
+  public: bool(row.public),
+  body: parse(row.body),
+});
+
+export const putCard = (sql: SqlStorage, value: Card): void => {
+  sql.exec(
+    `INSERT INTO cards (id, kind, place_id, room_id, public, body) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, place_id = excluded.place_id,
+       room_id = excluded.room_id, public = excluded.public, body = excluded.body`,
+    value.id,
+    value.kind,
+    value.placeId,
+    value.roomId,
+    Number(value.public),
+    JSON.stringify(value.body),
+  );
+};
+
+export const getCard = (sql: SqlStorage, id: string): Card | null => {
+  const row = first(sql.exec<CardRow>("SELECT * FROM cards WHERE id = ?", id).toArray());
+  return row === null ? null : card(row);
+};
+
+export const cardsInRoom = (sql: SqlStorage, roomId: string): ReadonlyArray<Card> =>
+  sql.exec<CardRow>("SELECT * FROM cards WHERE room_id = ? ORDER BY id", roomId).toArray().map(card);
+
+export const deleteCard = (sql: SqlStorage, id: string): void => {
+  sql.exec("DELETE FROM cards WHERE id = ?", id);
+};
+
+// ── members and member sets ───────────────────────────────────────────────────
+
+export type Member =
+  | {
+      readonly id: string;
+      readonly kind: "leaf";
+      /** The identity verifier, for example `cf-access` or `github`. */
+      readonly verifier: string;
+      readonly externalId: string;
+      readonly body: Json;
+    }
+  | { readonly id: string; readonly kind: "set"; readonly body: Json };
+type MemberRow = {
+  id: string;
+  kind: string;
+  verifier: string | null;
+  external_id: string | null;
+  body: string;
+};
+const member = (row: MemberRow): Member => {
+  const body = parse(row.body);
+  if (row.kind === "set") return { id: row.id, kind: "set", body };
+  if (row.kind === "leaf" && row.verifier !== null && row.external_id !== null)
+    return { id: row.id, kind: "leaf", verifier: row.verifier, externalId: row.external_id, body };
+  throw new Error(`member ${row.id} has a bad shape`);
+};
+
+export const putMember = (sql: SqlStorage, value: Member): void => {
+  const [verifier, externalId] = value.kind === "leaf" ? [value.verifier, value.externalId] : [null, null];
+  sql.exec(
+    `INSERT INTO members (id, kind, verifier, external_id, body) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, verifier = excluded.verifier,
+       external_id = excluded.external_id, body = excluded.body`,
+    value.id,
+    value.kind,
+    verifier,
+    externalId,
+    JSON.stringify(value.body),
+  );
+};
+
+export const getMember = (sql: SqlStorage, id: string): Member | null => {
+  const row = first(sql.exec<MemberRow>("SELECT * FROM members WHERE id = ?", id).toArray());
+  return row === null ? null : member(row);
+};
+
+export const deleteMember = (sql: SqlStorage, id: string): void => {
+  sql.exec("DELETE FROM members WHERE id = ?", id);
+};
+
+/** Throws when `setId` is no set, when the edge is a self-loop, or when it closes a cycle (schema triggers). */
+export const addMemberEdge = (sql: SqlStorage, setId: string, memberId: string): void => {
+  sql.exec("INSERT INTO member_edges (set_id, member_id) VALUES (?, ?)", setId, memberId);
+};
+
+export const removeMemberEdge = (sql: SqlStorage, setId: string, memberId: string): void => {
+  sql.exec("DELETE FROM member_edges WHERE set_id = ? AND member_id = ?", setId, memberId);
+};
+
+/** The direct members of a set. */
+export const membersOf = (sql: SqlStorage, setId: string): ReadonlyArray<string> =>
+  sql
+    .exec<{ member_id: string }>(
+      "SELECT member_id FROM member_edges WHERE set_id = ? ORDER BY member_id",
+      setId,
+    )
+    .toArray()
+    .map((row) => row.member_id);
+
+// ── wires ─────────────────────────────────────────────────────────────────────
+
+export interface Wire {
+  readonly id: string;
+  readonly targetKind: TargetKind;
+  readonly targetId: string;
+  readonly who: string;
+  readonly level: Level;
+  /** null = the full level. */
+  readonly ops: ReadonlyArray<string> | null;
+  readonly needsPasskey: boolean;
+  /** null = run at once; else the Member that answers the Ask. */
+  readonly asks: string | null;
+  /** Epoch ms; null = permanent. */
+  readonly endsAt: number | null;
+}
+type WireRow = {
+  id: string;
+  target_kind: string;
+  target_id: string;
+  who: string;
+  level: string;
+  ops: string | null;
+  needs_passkey: number;
+  asks: string | null;
+  ends_at: number | null;
+};
+const ops = (text: string | null): ReadonlyArray<string> | null => {
+  if (text === null) return null;
+  const value = parse(text);
+  if (!Array.isArray(value) || !value.every((op) => typeof op === "string"))
+    throw new Error(`wire ops are not a list of strings: ${text}`);
+  return value as ReadonlyArray<string>;
+};
+const wire = (row: WireRow): Wire => ({
+  id: row.id,
+  targetKind: oneOf(TARGET_KINDS, row.target_kind),
+  targetId: row.target_id,
+  who: row.who,
+  level: oneOf(LEVELS, row.level),
+  ops: ops(row.ops),
+  needsPasskey: bool(row.needs_passkey),
+  asks: row.asks,
+  endsAt: row.ends_at,
+});
+
+export const putWire = (sql: SqlStorage, value: Wire): void => {
+  sql.exec(
+    `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET target_kind = excluded.target_kind, target_id = excluded.target_id,
+       who = excluded.who, level = excluded.level, ops = excluded.ops, needs_passkey = excluded.needs_passkey,
+       asks = excluded.asks, ends_at = excluded.ends_at`,
+    value.id,
+    value.targetKind,
+    value.targetId,
+    value.who,
+    value.level,
+    value.ops === null ? null : JSON.stringify(value.ops),
+    Number(value.needsPasskey),
+    value.asks,
+    value.endsAt,
+  );
+};
+
+export const getWire = (sql: SqlStorage, id: string): Wire | null => {
+  const row = first(sql.exec<WireRow>("SELECT * FROM wires WHERE id = ?", id).toArray());
+  return row === null ? null : wire(row);
+};
+
+export const wiresOn = (sql: SqlStorage, targetKind: TargetKind, targetId: string): ReadonlyArray<Wire> =>
+  sql
+    .exec<WireRow>(
+      "SELECT * FROM wires WHERE target_kind = ? AND target_id = ? ORDER BY id",
+      targetKind,
+      targetId,
+    )
+    .toArray()
+    .map(wire);
+
+export const deleteWire = (sql: SqlStorage, id: string): void => {
+  sql.exec("DELETE FROM wires WHERE id = ?", id);
+};
+
+/** The earliest `ends_at` of any timed Wire, also one already past, so the DO alarm fires at once for it. */
+export const nextWireExpiry = (sql: SqlStorage): number | null =>
+  first(
+    sql
+      .exec<{ ends_at: number }>(
+        "SELECT ends_at FROM wires WHERE ends_at IS NOT NULL ORDER BY ends_at LIMIT 1",
+      )
+      .toArray(),
+  )?.ends_at ?? null;
+
+/** Wires that no longer hold at `now`: a Wire holds while `now < endsAt`. */
+export const expiredWires = (sql: SqlStorage, now: number): ReadonlyArray<Wire> =>
+  sql
+    .exec<WireRow>("SELECT * FROM wires WHERE ends_at IS NOT NULL AND ends_at <= ? ORDER BY ends_at, id", now)
+    .toArray()
+    .map(wire);
+
+// ── ui_layout (never read by security) ────────────────────────────────────────
+
+export const getLayout = (sql: SqlStorage, scope: string): Json | null =>
+  parseOrNull(
+    first(sql.exec<{ body: string }>("SELECT body FROM ui_layout WHERE scope = ?", scope).toArray())?.body ??
+      null,
+  );
+
+export const putLayout = (sql: SqlStorage, scope: string, body: Json): void => {
+  sql.exec(
+    "INSERT INTO ui_layout (scope, body) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET body = excluded.body",
+    scope,
+    JSON.stringify(body),
+  );
+};
+
+// ── changes (Undo and History) ────────────────────────────────────────────────
+
+export interface Change {
+  readonly id: number;
+  readonly at: number;
+  readonly member: string;
+  readonly summary: string;
+  readonly patch: Json;
+  readonly undoes: number | null;
+}
+type ChangeRow = {
+  id: number;
+  at: number;
+  member: string;
+  summary: string;
+  patch: string;
+  undoes: number | null;
+};
+const change = (row: ChangeRow): Change => ({ ...row, patch: parse(row.patch) });
+
+/** Returns the id of the new change. */
+export const addChange = (sql: SqlStorage, value: Omit<Change, "id">): number => {
+  const row = sql
+    .exec<{ id: number }>(
+      "INSERT INTO changes (at, member, summary, patch, undoes) VALUES (?, ?, ?, ?, ?) RETURNING id",
+      value.at,
+      value.member,
+      value.summary,
+      JSON.stringify(value.patch),
+      value.undoes,
+    )
+    .one();
+  return row.id;
+};
+
+/** The newest changes first. */
+export const recentChanges = (sql: SqlStorage, limit: number): ReadonlyArray<Change> =>
+  sql.exec<ChangeRow>("SELECT * FROM changes ORDER BY id DESC LIMIT ?", limit).toArray().map(change);
+
+/** K-1503: deletes changes older than 90 days and beyond the newest 5,000; returns how many went. */
+export const pruneChanges = (sql: SqlStorage, now: number): number =>
+  sql
+    .exec(
+      `DELETE FROM changes WHERE at < ?
+         OR id <= (SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?) RETURNING id`,
+      now - CHANGES_KEPT_DAYS * DAY,
+      CHANGES_KEPT_COUNT,
+    )
+    .toArray().length;
+
+// ── jobs ──────────────────────────────────────────────────────────────────────
+
+export interface Job {
+  readonly id: string;
+  readonly placeId: string | null;
+  readonly cardId: string | null;
+  readonly kind: JobKind;
+  readonly caller: string;
+  readonly state: JobState;
+  readonly progress: Json | null;
+  readonly summary: string | null;
+  readonly createdAt: number;
+}
+type JobRow = {
+  id: string;
+  place_id: string | null;
+  card_id: string | null;
+  kind: string;
+  caller: string;
+  state: string;
+  progress: string | null;
+  summary: string | null;
+  created_at: number;
+};
+const job = (row: JobRow): Job => ({
+  id: row.id,
+  placeId: row.place_id,
+  cardId: row.card_id,
+  kind: oneOf(JOB_KINDS, row.kind),
+  caller: row.caller,
+  state: oneOf(JOB_STATES, row.state),
+  progress: parseOrNull(row.progress),
+  summary: row.summary,
+  createdAt: row.created_at,
+});
+
+export const putJob = (sql: SqlStorage, value: Job): void => {
+  sql.exec(
+    `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET place_id = excluded.place_id, card_id = excluded.card_id,
+       kind = excluded.kind, caller = excluded.caller, state = excluded.state, progress = excluded.progress,
+       summary = excluded.summary, created_at = excluded.created_at`,
+    value.id,
+    value.placeId,
+    value.cardId,
+    value.kind,
+    value.caller,
+    value.state,
+    value.progress === null ? null : JSON.stringify(value.progress),
+    value.summary,
+    value.createdAt,
+  );
+};
+
+export const getJob = (sql: SqlStorage, id: string): Job | null => {
+  const row = first(sql.exec<JobRow>("SELECT * FROM jobs WHERE id = ?", id).toArray());
+  return row === null ? null : job(row);
+};
+
+export const jobsAt = (sql: SqlStorage, placeId: string, state: JobState): ReadonlyArray<Job> =>
+  sql
+    .exec<JobRow>("SELECT * FROM jobs WHERE place_id = ? AND state = ? ORDER BY created_at", placeId, state)
+    .toArray()
+    .map(job);
+
+/** Rolling 30 days: deletes finished jobs older than that; a job that still runs stays. */
+export const pruneJobs = (sql: SqlStorage, now: number): number =>
+  sql
+    .exec(
+      `DELETE FROM jobs WHERE created_at < ? AND state NOT IN (${sqlList(ACTIVE_JOB_STATES)}) RETURNING id`,
+      now - JOBS_KEPT_DAYS * DAY,
+    )
+    .toArray().length;
+
+// ── asks ──────────────────────────────────────────────────────────────────────
+
+export interface Ask {
+  readonly id: string;
+  readonly caller: string;
+  readonly shape: string;
+  readonly target: string;
+  readonly spec: Json;
+  readonly argsHash: string;
+  readonly approver: string;
+  readonly state: AskState;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+type AskRow = {
+  id: string;
+  caller: string;
+  shape: string;
+  target: string;
+  spec: string;
+  args_hash: string;
+  approver: string;
+  state: string;
+  created_at: number;
+  expires_at: number;
+};
+const ask = (row: AskRow): Ask => ({
+  id: row.id,
+  caller: row.caller,
+  shape: row.shape,
+  target: row.target,
+  spec: parse(row.spec),
+  argsHash: row.args_hash,
+  approver: row.approver,
+  state: oneOf(ASK_STATES, row.state),
+  createdAt: row.created_at,
+  expiresAt: row.expires_at,
+});
+
+export type NewAsk = Omit<Ask, "state" | "createdAt">;
+export type CreateAskResult =
+  | { readonly kind: "created"; readonly ask: Ask }
+  | { readonly kind: "duplicate"; readonly ask: Ask }
+  | { readonly kind: "capped" };
+
+export const getAsk = (sql: SqlStorage, id: string): Ask | null => {
+  const row = first(sql.exec<AskRow>("SELECT * FROM asks WHERE id = ?", id).toArray());
+  return row === null ? null : ask(row);
+};
+
+/** The pending Ask of the same caller, target, shape and arguments that still holds at `now`. */
+export const findPendingAsk = (
+  sql: SqlStorage,
+  key: Pick<Ask, "caller" | "target" | "shape" | "argsHash">,
+  now: number,
+): Ask | null => {
+  const row = first(
+    sql
+      .exec<AskRow>(
+        `SELECT * FROM asks WHERE state = 'pending' AND caller = ? AND target = ? AND shape = ? AND args_hash = ?
+           AND expires_at > ?`,
+        key.caller,
+        key.target,
+        key.shape,
+        key.argsHash,
+        now,
+      )
+      .toArray(),
+  );
+  return row === null ? null : ask(row);
+};
+
+/** Marks pending Asks whose time is over as expired; returns them. */
+export const expireAsks = (sql: SqlStorage, now: number): ReadonlyArray<Ask> =>
+  sql
+    .exec<AskRow>(
+      "UPDATE asks SET state = 'expired' WHERE state = 'pending' AND expires_at <= ? RETURNING *",
+      now,
+    )
+    .toArray()
+    .map(ask);
+
+/**
+ * Section 2.3 anti-spam: returns the pending duplicate instead of a second Ask, and refuses an eleventh pending
+ * Ask of one caller. It expires stale Asks first, so an expired one neither counts nor blocks the dedupe index.
+ */
+export const createAsk = (sql: SqlStorage, value: NewAsk, now: number): CreateAskResult => {
+  expireAsks(sql, now);
+  const duplicate = findPendingAsk(sql, value, now);
+  if (duplicate !== null) return { kind: "duplicate", ask: duplicate };
+  const { pending } = sql
+    .exec<{ pending: number }>(
+      "SELECT count(*) AS pending FROM asks WHERE state = 'pending' AND caller = ?",
+      value.caller,
+    )
+    .one();
+  if (pending >= PENDING_ASKS_PER_CALLER) return { kind: "capped" };
+  const row = sql
+    .exec<AskRow>(
+      `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`,
+      value.id,
+      value.caller,
+      value.shape,
+      value.target,
+      JSON.stringify(value.spec),
+      value.argsHash,
+      value.approver,
+      now,
+      value.expiresAt,
+    )
+    .one();
+  return { kind: "created", ask: ask(row) };
+};
+
+/** Answers a pending Ask; returns null when it is not pending (answered, expired or unknown). */
+export const decideAsk = (sql: SqlStorage, id: string, state: "approved" | "denied"): Ask | null => {
+  const row = first(
+    sql
+      .exec<AskRow>("UPDATE asks SET state = ? WHERE id = ? AND state = 'pending' RETURNING *", state, id)
+      .toArray(),
+  );
+  return row === null ? null : ask(row);
+};
+
+// ── cf_objects (single Cloudflare reconciler) ─────────────────────────────────
+
+export interface CfObject {
+  readonly kind: string;
+  readonly key: string;
+  /** null = the object must go. */
+  readonly desired: Json | null;
+  readonly applied: Json | null;
+  readonly error: string | null;
+  readonly retryAt: number | null;
+}
+type CfObjectRow = {
+  kind: string;
+  key: string;
+  desired: string | null;
+  applied: string | null;
+  error: string | null;
+  retry_at: number | null;
+};
+const cfObject = (row: CfObjectRow): CfObject => ({
+  kind: row.kind,
+  key: row.key,
+  desired: parseOrNull(row.desired),
+  applied: parseOrNull(row.applied),
+  error: row.error,
+  retryAt: row.retry_at,
+});
+const jsonOrNull = (value: Json | null) => (value === null ? null : JSON.stringify(value));
+
+export const putCfObject = (sql: SqlStorage, value: CfObject): void => {
+  sql.exec(
+    `INSERT INTO cf_objects (kind, key, desired, applied, error, retry_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (kind, key) DO UPDATE SET desired = excluded.desired, applied = excluded.applied,
+       error = excluded.error, retry_at = excluded.retry_at`,
+    value.kind,
+    value.key,
+    jsonOrNull(value.desired),
+    jsonOrNull(value.applied),
+    value.error,
+    value.retryAt,
+  );
+};
+
+export const getCfObject = (sql: SqlStorage, kind: string, key: string): CfObject | null => {
+  const row = first(
+    sql.exec<CfObjectRow>("SELECT * FROM cf_objects WHERE kind = ? AND key = ?", kind, key).toArray(),
+  );
+  return row === null ? null : cfObject(row);
+};
+
+export const cfObjectsOfKind = (sql: SqlStorage, kind: string): ReadonlyArray<CfObject> =>
+  sql.exec<CfObjectRow>("SELECT * FROM cf_objects WHERE kind = ? ORDER BY key", kind).toArray().map(cfObject);
+
+export const deleteCfObject = (sql: SqlStorage, kind: string, key: string): void => {
+  sql.exec("DELETE FROM cf_objects WHERE kind = ? AND key = ?", kind, key);
+};
+
+// ── values (secret and plain stores; never in the state export) ───────────────
+
+export interface StoreValue {
+  readonly cardId: string;
+  readonly key: string;
+  /** Ciphertext when `encrypted`; the master key lives outside the Durable Object. */
+  readonly value: string;
+  readonly encrypted: boolean;
+}
+type ValueRow = { card_id: string; key: string; value: string; encrypted: number };
+
+export const putValue = (sql: SqlStorage, value: StoreValue): void => {
+  sql.exec(
+    `INSERT INTO "values" (card_id, key, value, encrypted) VALUES (?, ?, ?, ?)
+     ON CONFLICT (card_id, key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted`,
+    value.cardId,
+    value.key,
+    value.value,
+    Number(value.encrypted),
+  );
+};
+
+export const getValue = (sql: SqlStorage, cardId: string, key: string): StoreValue | null => {
+  const row = first(
+    sql.exec<ValueRow>(`SELECT * FROM "values" WHERE card_id = ? AND key = ?`, cardId, key).toArray(),
+  );
+  return row === null
+    ? null
+    : { cardId: row.card_id, key: row.key, value: row.value, encrypted: bool(row.encrypted) };
+};
+
+export const valueKeys = (sql: SqlStorage, cardId: string): ReadonlyArray<string> =>
+  sql
+    .exec<{ key: string }>(`SELECT key FROM "values" WHERE card_id = ? ORDER BY key`, cardId)
+    .toArray()
+    .map((row) => row.key);
+
+export const deleteValue = (sql: SqlStorage, cardId: string, key: string): void => {
+  sql.exec(`DELETE FROM "values" WHERE card_id = ? AND key = ?`, cardId, key);
+};
+
+// ── plugin_kv (opaque provider desired state) ─────────────────────────────────
+
+export const getPluginKv = (sql: SqlStorage, pluginKind: string, scopeKey: string): ArrayBuffer | null =>
+  first(
+    sql
+      .exec<{ blob: ArrayBuffer }>(
+        "SELECT blob FROM plugin_kv WHERE plugin_kind = ? AND scope_key = ?",
+        pluginKind,
+        scopeKey,
+      )
+      .toArray(),
+  )?.blob ?? null;
+
+export const putPluginKv = (
+  sql: SqlStorage,
+  pluginKind: string,
+  scopeKey: string,
+  blob: ArrayBuffer,
+): void => {
+  sql.exec(
+    `INSERT INTO plugin_kv (plugin_kind, scope_key, blob) VALUES (?, ?, ?)
+     ON CONFLICT (plugin_kind, scope_key) DO UPDATE SET blob = excluded.blob`,
+    pluginKind,
+    scopeKey,
+    blob,
+  );
+};
+
+export const deletePluginKv = (sql: SqlStorage, pluginKind: string, scopeKey: string): void => {
+  sql.exec("DELETE FROM plugin_kv WHERE plugin_kind = ? AND scope_key = ?", pluginKind, scopeKey);
+};
+
+// ── blobs (small icons and thumbnails) ────────────────────────────────────────
+
+export interface StoredBlob {
+  readonly id: string;
+  readonly contentType: IconType;
+  readonly bytes: ArrayBuffer;
+}
+type BlobRow = { id: string; content_type: string; bytes: ArrayBuffer };
+
+export const putBlob = (sql: SqlStorage, value: StoredBlob): void => {
+  sql.exec(
+    `INSERT INTO blobs (id, content_type, bytes) VALUES (?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET content_type = excluded.content_type, bytes = excluded.bytes`,
+    value.id,
+    value.contentType,
+    value.bytes,
+  );
+};
+
+export const getBlob = (sql: SqlStorage, id: string): StoredBlob | null => {
+  const row = first(sql.exec<BlobRow>("SELECT * FROM blobs WHERE id = ?", id).toArray());
+  return row === null
+    ? null
+    : { id: row.id, contentType: oneOf(ICON_TYPES, row.content_type), bytes: row.bytes };
+};
+
+export const deleteBlob = (sql: SqlStorage, id: string): void => {
+  sql.exec("DELETE FROM blobs WHERE id = ?", id);
+};
+
+// ── state export ──────────────────────────────────────────────────────────────
+
+/** Tables that never leave the Durable Object in the R2 state export. */
+export const EXPORT_EXCLUDED = ["values"] as const satisfies ReadonlyArray<TableName>;
+export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
+export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;
+
+const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
+
+/** Every row of every v3 table but `values`. It reads only the v3 tables, also when v2 tables share the DO. */
+export function stateRows(sql: SqlStorage): StateRows {
+  const names = (Object.keys(TABLES) as Array<TableName>).filter(
+    (name): name is ExportedTable => !excluded.has(name),
+  );
+  return Object.fromEntries(
+    names.map((name) => [name, sql.exec(`SELECT * FROM "${name}"`).toArray()]),
+  ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
+}
