@@ -559,7 +559,11 @@ const changeNumber = (changeId: ChangeId): number => {
   return id;
 };
 
-/** Undo needs `control` on every Room, card and Wire target that it writes back, and on `admin` for Members. */
+/**
+ * Undo needs `control` on every Room, card and Wire target that it writes back, and on `admin` for Members. A deleted
+ * card or Room that Undo brings back needs what creating it needs: its Room, or its parent Room (admin for a top-level
+ * Room).
+ */
 function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Requirement[] {
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
@@ -576,9 +580,15 @@ function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Re
     switch (entry.table) {
       case "rooms":
         add(roomTarget(entry.id as RoomId));
+        if (entry.before !== null && !graph.rooms.has(entry.id as RoomId)) {
+          const parent = entry.before.parentRoomId;
+          add(parent === null ? cardTarget(adminCardId(graph)) : roomTarget(parent as RoomId));
+        }
         break;
       case "cards":
         add(cardTarget(entry.id as CardId));
+        if (entry.before !== null && !graph.cards.has(entry.id as CardId))
+          add(roomTarget(entry.before.roomId as RoomId));
         break;
       case "wires": {
         const now = graph.wires.get(entry.id as WireId);
@@ -651,7 +661,7 @@ function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeI
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
  */
-function commit(
+export function commit(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,
@@ -722,6 +732,19 @@ function execute(
       writer.card(cardId, { id: cardId, kind, placeId, roomId, public: false, body });
       return { cardId, changeId: done(`card.create ${kind} ${cardId} in ${roomId}`) };
     }
+    case "card.delete": {
+      const { cardId } = call.input;
+      const card = found(store.getCard(sql, cardId), "card", cardId);
+      if (card.kind === ADMIN_KIND) throw invalid("The admin card stays (K-105).");
+      if ([...graph.cards.values()].some((each) => each.placeId === cardId))
+        throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
+      // Store values leave no Undo patch (the state export excludes them), so a delete never drops them silently.
+      if (store.valueKeys(sql, cardId).length > 0)
+        throw invalid(`Card ${cardId} holds store keys. Delete them first.`);
+      for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
+      writer.card(cardId, null);
+      return { changeId: done(`card.delete ${card.kind} ${cardId}`) };
+    }
     case "card.set_data": {
       const { cardId, data } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
@@ -752,6 +775,19 @@ function execute(
         public: call.input.public,
       });
       return { changeId: done(`room.set_public ${roomId} ${call.input.public}`) };
+    }
+    case "room.delete": {
+      const { roomId } = call.input;
+      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays.");
+      const room = found(store.getRoom(sql, roomId), "room", roomId);
+      if ([...graph.cards.values()].some((card) => card.roomId === roomId))
+        throw invalid(`Room ${roomId} holds cards. Move them out first.`);
+      if ([...graph.rooms.values()].some((each) => each.parentRoomId === roomId))
+        throw invalid(`Room ${roomId} holds folders. Move them out first.`);
+      // Through the Writer, so Undo brings the Wires back; the SQLite trigger would drop them unrecorded.
+      for (const wire of graph.wiresOn.get(targetKey(roomTarget(roomId))) ?? []) writer.wire(wire.id, null);
+      writer.room(roomId, null);
+      return { changeId: done(`room.delete ${room.name} ${roomId}`) };
     }
     case "room.create": {
       const { name, parentRoomId } = call.input;

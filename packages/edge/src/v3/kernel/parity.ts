@@ -1,15 +1,24 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
-// "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. None of them changes the graph,
-// so none goes through `/op`.
-import { PLACE_KIND, type CardId, type Graph, type MemberId } from "@kitshn/core";
+// "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. Only the machine join changes the
+// graph: a machine is no Member before it joins, so it cannot call `/op`, and the join records its own change.
+import {
+  PLACE_KIND,
+  PRIVATE_ROOM_ID,
+  type CardId,
+  type ChangeId,
+  type Graph,
+  type MemberId,
+} from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { vapidKey } from "../../worker/push.ts";
+import { fingerprintOf, parsePublicKey } from "../../core/machine.ts";
 import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../plugins/files.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks } from "./asks.ts";
+import { Writer } from "./changes.ts";
 import { cardTitle, nameOf } from "./graph.ts";
-import { pauseModeOf } from "./op.ts";
+import { placeOfClient } from "./connect.ts";
+import { commit, pauseModeOf } from "./op.ts";
 import { error } from "./router.ts";
 import { isAdmin, visibleGraph } from "./state.ts";
 
@@ -294,7 +303,7 @@ async function mute(request: Request, context: ParityContext): Promise<Response>
 
 // ── Web Push devices (K-1907) ───────────────────────────────────────────────
 
-const PUSH_KIND = "push";
+export const PUSH_KIND = "push";
 const PUSH_DELETE_PREFIX = "/api/push/";
 /** The `meta` key of the VAPID private key that v2 wrote (K-1907) and the in-place import keeps. */
 export const VAPID_META_KEY = "push_vapid_jwk";
@@ -302,7 +311,7 @@ export const VAPID_META_KEY = "push_vapid_jwk";
 export const PUSH_DEVICES_MAX = 20;
 
 const Base64Url = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,200}$/));
-const PushDevice = Schema.Struct({
+export const PushDevice = Schema.Struct({
   id: Schema.String,
   endpoint: Schema.String,
   keys: Schema.Struct({ p256dh: Base64Url, auth: Base64Url }),
@@ -310,7 +319,7 @@ const PushDevice = Schema.Struct({
   createdAt: Schema.Int,
 });
 const PushDevices = Schema.Array(PushDevice);
-type PushDevice = typeof PushDevice.Type;
+export type PushDevice = typeof PushDevice.Type;
 const SubscribeInput = Schema.Struct({
   endpoint: Schema.String.check(
     Schema.isMaxLength(2048),
@@ -334,7 +343,7 @@ function readDevices(sql: SqlStorage, viewer: MemberId): readonly PushDevice[] {
   return Schema.decodeUnknownSync(Schema.fromJsonString(PushDevices))(new TextDecoder().decode(blob));
 }
 
-function writeDevices(sql: SqlStorage, viewer: MemberId, devices: readonly PushDevice[]): void {
+export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly PushDevice[]): void {
   if (devices.length === 0) store.deletePluginKv(sql, PUSH_KIND, viewer);
   else
     store.putPluginKv(sql, PUSH_KIND, viewer, encoder.encode(JSON.stringify(devices)).buffer as ArrayBuffer);
@@ -344,24 +353,52 @@ const hex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).pa
 const sha256Hex = async (text: string) =>
   hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text))));
 
+const VapidJwk = Schema.Struct({
+  kty: Schema.Literal("EC"),
+  crv: Schema.Literal("P-256"),
+  x: Base64Url,
+  y: Base64Url,
+  d: Schema.String,
+});
+
+/**
+ * The VAPID public key that browsers subscribe with: the uncompressed P-256 point (0x04, x, y) of the stored private
+ * key, base64url. A stored key that is not P-256 throws, so a bad row never reads as "no key".
+ */
+function vapidPublicKey(jwkText: string | null): string | null {
+  if (jwkText === null) return null;
+  const { x, y } = Schema.decodeUnknownSync(Schema.fromJsonString(VapidJwk))(jwkText);
+  const bytes = (text: string) =>
+    Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
+  const point = new Uint8Array([4, ...bytes(x), ...bytes(y)]);
+  return btoa(String.fromCharCode(...point))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+}
+
 const deviceView = ({ id, endpoint, label, createdAt }: PushDevice) => ({ id, endpoint, label, createdAt });
 
-async function pushDevices(context: ParityContext): Promise<Response> {
-  const key = await vapidKey(store.getMeta(context.sql, VAPID_META_KEY) ?? undefined);
+function pushDevices(context: ParityContext): Response {
   return Response.json({
-    vapidPublicKey: key?.publicKey ?? null,
+    vapidPublicKey: vapidPublicKey(store.getMeta(context.sql, VAPID_META_KEY)),
     devices: readDevices(context.sql, context.viewer).map(deviceView),
   });
 }
 
-/** The id is a hash of the endpoint, so a browser that subscribes again replaces its own row. */
+/**
+ * The id is a hash of the endpoint, so a browser that subscribes again replaces its own row. A row with the same
+ * endpoint and another id (one that the v2 import carried over) goes too.
+ */
 async function subscribe(request: Request, context: ParityContext): Promise<Response> {
   const input = await readBody(request, SubscribeInput);
   if (Option.isNone(input))
     return error(400, "invalid", "Send { endpoint: <https URL>, keys: { p256dh, auth }, label? }.");
   const { endpoint, keys, label } = input.value;
   const id = (await sha256Hex(endpoint)).slice(0, 32);
-  const others = readDevices(context.sql, context.viewer).filter((device) => device.id !== id);
+  const others = readDevices(context.sql, context.viewer).filter(
+    (device) => device.id !== id && device.endpoint !== endpoint,
+  );
   if (others.length >= PUSH_DEVICES_MAX)
     return error(400, "invalid", `A member has at most ${PUSH_DEVICES_MAX} push devices. Remove one first.`);
   const device: PushDevice = { id, endpoint, keys, label: label ?? null, createdAt: context.now };
@@ -441,7 +478,7 @@ function machines(context: ParityContext): Response {
 
 /**
  * Mints a join token that shows once: only its SHA-256 hash stays, in `plugin_kv`. A pause stops it, because a new
- * machine raises access (K-1504). Known limit: no v3 join route takes the token yet. Revisit with the v3 join flow.
+ * machine raises access (K-1504). `POST /api/machines/join` redeems it.
  */
 async function joinToken(request: Request, context: ParityContext): Promise<Response> {
   if (pauseModeOf(context.sql) !== "off")
@@ -470,6 +507,79 @@ async function joinToken(request: Request, context: ParityContext): Promise<Resp
   }
   store.putPluginKv(sql, JOIN_KIND, hash, encoder.encode(JSON.stringify(record)).buffer as ArrayBuffer);
   return ok({ token, expiresAt }, 201);
+}
+
+/** The machine route that a joining daemon calls with its own Access service token, before it is a Member. */
+export const JOIN_PATH = "/api/machines/join";
+
+const RedeemInput = Schema.Struct({
+  token: Schema.String.check(Schema.isMaxLength(200)),
+  /** K-1702: the public half of the machine key pair, base64url of 32 bytes. */
+  publicKey: Schema.String,
+});
+
+/**
+ * Redeems a join token once: a new place card in Private and its place leaf, with the machine key that `/connect`
+ * checks (K-1704, K-1708). `clientId` is the Access service token that the Worker verified, so `/connect` later finds
+ * the place by it. One transaction deletes the token and writes the place, so a replay finds no token. Known limit: the
+ * place gets no `serviceTokenId`, so Access policies cannot name it yet (K-402). Revisit when the join also creates the
+ * machine's service token.
+ */
+export async function joinMachine(
+  request: Request,
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  graph: Graph,
+  clientId: string,
+  now: number,
+): Promise<
+  Response | { readonly placeId: CardId; readonly memberId: MemberId; readonly changeId: ChangeId }
+> {
+  const sql = storage.sql;
+  if (pauseModeOf(sql) !== "off") return error(423, "paused", "kitshn is paused, so no machine joins.");
+  const input = await readBody(request, RedeemInput);
+  if (Option.isNone(input)) return error(400, "invalid", "Send { token, publicKey } as JSON.");
+  const publicKey = parsePublicKey(input.value.publicKey);
+  if (publicKey === null) return error(400, "invalid", "publicKey is not base64url of 32 bytes.");
+  const hash = await sha256Hex(input.value.token);
+  const fingerprint = await fingerprintOf(publicKey);
+  // Everything below is synchronous, so no other request redeems the same token in between.
+  const blob = store.getPluginKv(sql, JOIN_KIND, hash);
+  if (blob === null) return error(403, "refused", "This join token is unknown or used.");
+  const record = Schema.decodeUnknownSync(Schema.fromJsonString(JoinRecord))(new TextDecoder().decode(blob));
+  if (record.expiresAt <= now) {
+    store.deletePluginKv(sql, JOIN_KIND, hash);
+    return error(403, "refused", "This join token expired. Mint a new one.");
+  }
+  if (placeOfClient(graph, clientId) !== null)
+    return error(409, "invalid", "This service token already belongs to a place.");
+  return storage.transactionSync(() => {
+    store.deletePluginKv(sql, JOIN_KIND, hash);
+    const placeId = crypto.randomUUID() as CardId;
+    const memberId = crypto.randomUUID() as MemberId;
+    const name = record.name ?? "machine";
+    const writer = new Writer(sql);
+    writer.card(placeId, {
+      id: placeId,
+      kind: PLACE_KIND,
+      placeId: null,
+      roomId: PRIVATE_ROOM_ID,
+      public: false,
+      body: { name, machine: { clientId, key: { kind: "public", publicKey, fingerprint, since: now } } },
+    });
+    writer.member(memberId, {
+      member: { id: memberId, kind: "leaf", verifier: "place", externalId: placeId, body: { name } },
+      memberIds: [],
+    });
+    const changeId = commit(
+      sql,
+      writer,
+      record.createdBy as MemberId,
+      `machine.join ${name} ${placeId}`,
+      now,
+      null,
+    );
+    return { placeId, memberId, changeId };
+  });
 }
 
 // ── Library ─────────────────────────────────────────────────────────────────

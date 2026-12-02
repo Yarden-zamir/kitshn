@@ -3,7 +3,8 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
-import { getCard, putCard } from "../src/v3/db/store.ts";
+import { getCard, getJob, putCard } from "../src/v3/db/store.ts";
+import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
@@ -281,6 +282,98 @@ describe("/connect", () => {
     daemon.socket.close();
   });
 });
+describe("backup.run and backup.restore", () => {
+  const jobOf = (id: string) =>
+    runInDurableObject(v3Env.KITSHN_V3.getByName("kitshn"), (_, durable) => getJob(durable.storage.sql, id));
+  /** The job once the daemon's `jobResult` ended it. */
+  async function ended(id: string) {
+    for (let tries = 0; tries < 200; tries++) {
+      const job = await jobOf(id);
+      if (job !== null && job.state !== "running") return job;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`job ${id} did not end`);
+  }
+
+  it("answers 503 while the machine is offline, and needs control on the card", async () => {
+    await seedWithMachine();
+    const offline = await op("owner", "backup.run", { cardId: "groceries" });
+    expect(offline.status).toBe(503);
+    expect(offline.body).toMatchObject({ ok: false, error: { code: "offline" } });
+    expect((await op("partner", "backup.run", { cardId: "groceries" })).status).toBe(403);
+  });
+
+  it("records a job, sends it over /connect, and ends it with the daemon's jobResult", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    await daemon.next("grants");
+
+    const started = await op("owner", "backup.run", { cardId: "groceries" });
+    expect(started.status).toBe(200);
+    const { jobId, runId } = started.body.data as { jobId: string; runId: string };
+    const job = await daemon.next("job");
+    expect(job).toEqual({
+      type: "job",
+      id: Number(jobId),
+      command: {
+        kind: "backup",
+        cardId: "groceries",
+        runId,
+        password: await backupPassword("test-backup-key", "groceries"),
+        bucketBytes: 0,
+        prune: expect.any(Boolean),
+      },
+    });
+    expect(await jobOf(jobId)).toMatchObject({ kind: "backup", state: "running", placeId: "vps-1" });
+    const report = {
+      snapshotId: "snap-1",
+      sizeBytes: 10,
+      addedBytes: 1,
+      mode: "two-pass",
+      pauseMs: 5,
+      paths: ["data"],
+      kept: [runId],
+    };
+    daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "done", backup: report } });
+    expect(await ended(jobId)).toMatchObject({
+      state: "succeeded",
+      summary: "done",
+      progress: { runId, ...report },
+    });
+
+    const seen = daemon.messages.length;
+    const restore = await op("owner", "backup.restore", { cardId: "groceries", runId, paths: ["data"] });
+    expect(restore.status).toBe(200);
+    const restoreJob = await daemon.next("job", seen);
+    expect(restoreJob["command"]).toMatchObject({ kind: "restore", runId, paths: ["data"] });
+    const restoreId = (restore.body.data as { jobId: string }).jobId;
+    daemon.send({ type: "jobResult", id: restoreJob["id"], result: { ok: false, output: "disk full" } });
+    expect(await ended(restoreId)).toMatchObject({ kind: "restore", state: "failed", summary: "disk full" });
+    daemon.socket.close();
+  });
+});
+
+describe("@kitshn/ui assets", () => {
+  /** An ASSETS binding that answers with the path it was asked for. */
+  const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+  const { ASSETS: _bound, ...withoutAssets } = v3Env;
+  const page = async (path: string, withAssets = true) => {
+    const env: V3Env = withAssets ? { ...withoutAssets, ASSETS: assets } : withoutAssets;
+    const response = await worker.fetch(await request("owner", path), env);
+    return { status: response.status, text: await response.text() };
+  };
+
+  it("serves /ask/<askId> as ask.html, other paths as themselves, and keeps the kernel routes", async () => {
+    expect(await page("/ask/ask-groceries-public")).toEqual({ status: 200, text: "/ask.html" });
+    expect(await page("/")).toEqual({ status: 200, text: "/" });
+    expect(await page("/assets/index.js")).toEqual({ status: 200, text: "/assets/index.js" });
+    expect(await page("/ask/")).toEqual({ status: 200, text: "/ask/" });
+    expect((await page("/api/state")).text).not.toBe("/api/state");
+    expect((await page("/", false)).status).toBe(404);
+  });
+});
+
 describe("first-owner bootstrap", () => {
   it("seeds OWNER_EMAILS as the owners of admin into an empty store, once", async () => {
     // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.

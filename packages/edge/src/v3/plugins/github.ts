@@ -4,7 +4,7 @@
 import { cardTarget } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Schema } from "effect";
-import { repoToken, rerunWorkflowRun, type GitHubApp } from "../../worker/github.ts";
+import { repoToken, rerunWorkflowRun, type GitHubApp } from "./github-app.ts";
 import {
   CardIdSchema,
   PluginError,

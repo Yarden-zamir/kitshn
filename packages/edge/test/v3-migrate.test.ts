@@ -16,7 +16,7 @@ import {
 import { seed } from "../src/core/seed.ts";
 import { serviceTokenIds } from "../src/v3/kernel/cloudflare.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { stateRows, getCard, getCfObject, getMeta, wiresOn } from "../src/v3/db/store.ts";
+import { stateRows, getCard, getCfObject, getMeta, getPluginKv, wiresOn } from "../src/v3/db/store.ts";
 import { type AllowedDiff, verifyImport } from "../src/v3/migrate/diff.ts";
 import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { ACCESS_KIND, type MigrationReport, importV2, roomIdOf } from "../src/v3/migrate/import.ts";
@@ -296,6 +296,45 @@ describe("importV2", () => {
       });
       // An object that never reached Cloudflare has no id to adopt.
       expect(getCfObject(sql, ACCESS_KIND, "app:blog:blog.example.com")).toBeNull();
+    });
+  });
+
+  it("carries push devices to the person leaf of their email, and the v2 pause to the v3 Pause mode", async () => {
+    await withDb((storage) => {
+      seedV2(storage);
+      const sql = storage.sql;
+      sql.exec("INSERT INTO meta (key, value) VALUES ('paused', 'keep-public')");
+      sql.exec(
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, email, label, levels, created_at)
+         VALUES ('https://push.example.com/2', 'p256', 'auth', 'gone@example.com', '', '[]', 0)`,
+      );
+      const report = imported(importV2(storage, NOW));
+      const ownerLeaf = `${ownerActor.id}/login/${OWNER}`;
+      const blob = getPluginKv(sql, "push", ownerLeaf);
+      expect(JSON.parse(new TextDecoder().decode(blob ?? new ArrayBuffer(0)))).toEqual([
+        {
+          id: "v2-1",
+          endpoint: "https://push.example.com/1",
+          keys: { p256dh: "p256", auth: "auth" },
+          label: "phone",
+          createdAt: 0,
+        },
+      ]);
+      expect(report.mapped).toContainEqual({
+        from: "push_subscriptions/1",
+        to: `plugin_kv/push/${ownerLeaf}`,
+      });
+      expect(report.unmapped).toContainEqual({
+        rule: "push-subscription",
+        detail: "push device 2: no person member holds gone@example.com",
+      });
+      expect(getMeta(sql, "pause_mode")).toBe("pause");
+    });
+    await withDb((storage) => {
+      seedV2(storage);
+      storage.sql.exec("INSERT INTO meta (key, value) VALUES ('paused', 'lockdown')");
+      imported(importV2(storage, NOW));
+      expect(getMeta(storage.sql, "pause_mode")).toBe("lockdown");
     });
   });
 

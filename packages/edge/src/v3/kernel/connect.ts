@@ -20,6 +20,7 @@ import {
   decodeDaemonMessage,
   decodeFrame,
   type DaemonV3Message,
+  type JobCommand,
   type LegacyWorkerMessage,
   type OpSpec,
   type PluginReport,
@@ -27,8 +28,10 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { connectText, newChallenge, verifyForHosts } from "../../core/machine.ts";
 import { JOB_KINDS } from "../db/schema.ts";
+import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
 import { argsHash } from "./asks.ts";
+import type { Broadcast } from "./events.ts";
 
 /** Every daemon socket has this tag. A colon cannot be part of a Member id, so no tab tag equals it. */
 export const DAEMON_TAG = "kitshn:connect";
@@ -53,8 +56,8 @@ export interface ConnectConfig {
 }
 
 /**
- * The machine of a place card, as the in-place importer writes it (`body.machine`, the v2 `Machine`). A place card
- * without it cannot connect. Known limit: no v3 op writes a machine key yet; revisit with the v3 join flow.
+ * The machine of a place card, as the in-place importer (`body.machine`, the v2 `Machine`) and `POST
+ * /api/machines/join` (parity.ts) write it. A place card without it cannot connect.
  */
 const PlaceMachine = Schema.Struct({
   machine: Schema.Struct({
@@ -187,6 +190,8 @@ export class ConnectBridge {
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly config: ConnectConfig,
+    /** Pushes `job.updated` when a daemon reports the end of a job. */
+    private readonly publish: (events: readonly Broadcast[]) => void,
   ) {}
 
   /** Whether a daemon of the place is connected now (past the challenge), and the version that it reported. */
@@ -344,14 +349,45 @@ export class ConnectBridge {
           error: "kitshn v3 does not store plugin state yet.",
         });
         return;
-      case "exposures":
       case "jobResult":
+        return this.jobResult(attachment, message);
+      case "exposures":
       case "card-status":
       case "link-audit":
         // Known limit: the reconciler reads exposures from card bodies, and machine state has no table yet (K-1108).
         // Revisit with WP3 machine state.
         return;
     }
+  }
+
+  /**
+   * The end of a job that `sendJob` sent: the `jobs` row of the same id and place gets its state, the daemon output
+   * as its summary, and the backup report in its progress.
+   */
+  private jobResult(attachment: Attachment, message: Extract<DaemonV3Message, { type: "jobResult" }>) {
+    const sql = this.ctx.storage.sql;
+    const job = store.getJob(sql, String(message.id));
+    if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
+    const { ok, output, backup } = message.result;
+    const progress =
+      backup === undefined ? job.progress : { ...(isObject(job.progress) ? job.progress : {}), ...backup };
+    const next: store.Job = {
+      ...job,
+      state: ok ? "succeeded" : "failed",
+      summary: output.slice(0, JOB_SUMMARY_MAX_CHARS),
+      progress,
+    };
+    store.putJob(sql, next);
+    const { id: jobId, state, cardId, kind } = next;
+    this.publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" }]);
+  }
+
+  /** Sends a job of the `jobs` table to the v3 daemon of a place. False when that machine is not connected. */
+  sendJob(placeId: CardId, id: number, command: JobCommand): boolean {
+    const connected = this.socketOf(placeId);
+    if (connected === null) return false;
+    send(connected.socket, { type: "job", id, command });
+    return true;
   }
 
   private frame(socket: WebSocket, frame: Uint8Array) {
@@ -514,6 +550,12 @@ export class ConnectBridge {
     });
   }
 }
+
+/** The daemon output that a job row keeps; the rest stays in the daemon log. */
+const JOB_SUMMARY_MAX_CHARS = 2000;
+
+const isObject = (value: unknown): value is Record<string, store.Json> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const placeKey = (graph: Graph, placeId: CardId): MachineKey | null => {
   const key = placeMachines(graph).get(placeId)?.key;

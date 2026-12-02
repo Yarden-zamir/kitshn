@@ -71,6 +71,8 @@ export const kernelOps = {
     output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
   }),
   /** Sets top-level keys of a card body, such as `allowInPreviews`. Keys that `data` does not name stay. */
+  /** Deletes a card and its direct Wires. A place that still runs cards and the admin card stay. */
+  "card.delete": defineOp({ input: Schema.Struct({ cardId: CardId }), output: Changed }),
   "card.set_data": defineOp({
     input: Schema.Struct({ cardId: CardId, data: CardBody.check(Schema.isMinProperties(1)) }),
     output: Changed,
@@ -80,6 +82,8 @@ export const kernelOps = {
     input: Schema.Struct({ roomId: RoomId, public: Schema.Boolean }),
     output: Changed,
   }),
+  /** Deletes an empty Room or Folder and its Wires. Move its cards and Folders out first. */
+  "room.delete": defineOp({ input: Schema.Struct({ roomId: RoomId }), output: Changed }),
   "room.create": defineOp({
     input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId), public: Schema.Boolean }),
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
@@ -149,7 +153,8 @@ export type OpInput<K extends OpName> = KernelOps[K]["input"]["Type"];
 export type OpOutput<K extends OpName> = KernelOps[K]["output"]["Type"];
 
 export interface OpError {
-  readonly code: "invalid" | "refused" | "passkey" | "not-found" | "k105" | "paused" | "internal";
+  /** `offline`: the machine that runs the target card is not connected now. */
+  readonly code: "invalid" | "refused" | "passkey" | "not-found" | "k105" | "paused" | "offline" | "internal";
   readonly message: string;
 }
 

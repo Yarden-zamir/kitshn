@@ -1,7 +1,6 @@
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
 // identity and the demo map.
-import { adminHosts } from "../worker/env.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import type { CloudflareConfig } from "./kernel/cloudflare.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
@@ -42,6 +41,8 @@ export interface V3Env {
   readonly CLOUDFLARE_API_TOKEN?: string;
   /** "1" turns on the Cloudflare reconciler. Off by default: see `createCloudflare`. */
   readonly KITSHN_V3_RECONCILE?: string;
+  /** K-1815: the key of the backup passwords. Without it, `backup.run` and `backup.restore` are off. */
+  readonly KITSHN_BACKUP_KEY?: string;
   /** The master key of `secret-store` cards (at least 32 characters). Without it, the `stores` plugin is off. */
   readonly KITSHN_STORES_KEY?: string;
   readonly BUCKET?: R2Bucket;
@@ -106,6 +107,18 @@ export function v3Verifier(env: V3Env): Verify {
   };
 }
 
+/**
+ * K-1209: the admin host, then the old one during a host move. An old host outside the kitshn zone does not count, so
+ * a broken value fails closed.
+ */
+export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | "KITSHN_ZONE">): string[] {
+  const trimmed = (env.KITSHN_OLD_HOST ?? "").trim().toLowerCase();
+  const old = trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
+  return old !== "" && old !== env.KITSHN_HOST && old.endsWith(`.${env.KITSHN_ZONE}`)
+    ? [env.KITSHN_HOST, old]
+    : [env.KITSHN_HOST];
+}
+
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   /** Each plugin whose bindings are set. A plugin without its secret stays off, so its ops are unknown (fail closed). */
   protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
@@ -157,6 +170,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     };
   }
 
+  protected override backupKey(): string | null {
+    return this.env.KITSHN_BACKUP_KEY || null;
+  }
+
   protected override createConnect(): ConnectConfig {
     return { hosts: adminHosts(this.env), release: this.env.KITSHN_VERSION };
   }
@@ -185,6 +202,22 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 }
 
+/** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */
+export const ASK_PAGE = "/ask.html";
+const ASK_ROUTE = "/ask/";
+
+/**
+ * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; every other path
+ * gets its asset, or `index.html` through the SPA fallback of `wrangler.v3.jsonc`.
+ */
+export function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> | Response {
+  if (assets === undefined) return new Response("Not found", { status: 404 });
+  const url = new URL(request.url);
+  if (url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length)
+    return assets.fetch(new Request(new URL(ASK_PAGE, url), request));
+  return assets.fetch(request);
+}
+
 /** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
 const verifiers = new WeakMap<V3Env, Verify>();
 
@@ -195,6 +228,6 @@ export default {
     const stub = env.KITSHN_V3.getByName("kitshn");
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
-    return env.ASSETS?.fetch(request) ?? new Response("Not found", { status: 404 });
+    return serveAssets(request, env.ASSETS);
   },
 } satisfies ExportedHandler<V3Env>;
