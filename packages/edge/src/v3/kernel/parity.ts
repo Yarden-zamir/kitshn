@@ -1,6 +1,6 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
-// "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. None of them changes the graph,
-// so none goes through `/op`.
+// "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. Only the machine join changes the
+// graph: a machine is no Member before it joins, so it cannot call `/op`, and the join records its own change.
 import {
   PLACE_KIND,
   PRIVATE_ROOM_ID,

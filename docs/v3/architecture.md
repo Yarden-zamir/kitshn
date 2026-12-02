@@ -101,6 +101,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
   - `card.move` (Room A → Room B): requires `control` on the card **and** `control` on destination Room B.
   - `room.move` (Folder reparent): requires `control` on the Folder and destination Room.
   - `wire.set`: requires `control` on the target Room/Card.
+  - `card.delete` / `room.delete`: requires `control` on the target. `admin`, a place that still runs cards, and a non-empty Room or Folder stay.
   - `member.set`: requires `control` on `admin` (or that Member set).
   - Approvers cannot grant above their own level.
 - **Three guardrails:**
@@ -190,7 +191,7 @@ blobs         -- small icons / thumbnails
    - Dry-run in-place importer on the daily SQLite export in `workerd`; diff effective audiences old vs. new against an owner-approved allowed-diff list.
    - Staging smoke test on a spare zone + spare machine (Compose, Worker, Files, Game port, Backups).
 4. **One cutover release (in-place DO migration):**
-   - Importer runs in-place inside the DO (preserving VAPID keys, push subscriptions, sealed GitHub tokens) and **adopts existing Cloudflare Access App IDs & AUD tags** so tunnel ingress never breaks.
+   - Importer runs in-place inside the DO (preserving VAPID keys, push subscriptions, sealed GitHub tokens; push subscriptions and the pause also move to their v3 rows) and **adopts existing Cloudflare Access App IDs & AUD tags** so tunnel ingress never breaks.
    - New Worker keeps a **minimal old-daemon `/connect` path** (`challenge`, `status`, `update` job only) until every machine reports the new release.
    - New daemon keeps a thin, temporary local-socket shim for old T3 / `claude-proxy` binaries (if cheap) so they can upgrade right after cutover.
 5. **Post-cutover:** Remove temporary shims; ship the remote HTTPS plugin runner and extra SSO verifiers.

@@ -56,8 +56,8 @@ export interface ConnectConfig {
 }
 
 /**
- * The machine of a place card, as the in-place importer writes it (`body.machine`, the v2 `Machine`). A place card
- * without it cannot connect. Known limit: no v3 op writes a machine key yet; revisit with the v3 join flow.
+ * The machine of a place card, as the in-place importer (`body.machine`, the v2 `Machine`) and `POST
+ * /api/machines/join` (parity.ts) write it. A place card without it cannot connect.
  */
 const PlaceMachine = Schema.Struct({
   machine: Schema.Struct({

@@ -357,11 +357,10 @@ describe("backup.run and backup.restore", () => {
 describe("@kitshn/ui assets", () => {
   /** An ASSETS binding that answers with the path it was asked for. */
   const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+  const { ASSETS: _bound, ...withoutAssets } = v3Env;
   const page = async (path: string, withAssets = true) => {
-    const response = await worker.fetch(await request("owner", path), {
-      ...v3Env,
-      ASSETS: withAssets ? assets : undefined,
-    });
+    const env: V3Env = withAssets ? { ...withoutAssets, ASSETS: assets } : withoutAssets;
+    const response = await worker.fetch(await request("owner", path), env);
     return { status: response.status, text: await response.text() };
   };
 
