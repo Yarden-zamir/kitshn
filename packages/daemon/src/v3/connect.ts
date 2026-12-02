@@ -68,6 +68,8 @@ export interface ConnectionDeps {
   readonly states: PluginStates;
   readonly jobs: JobRunner;
   readonly log: (text: string) => void;
+  /** K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. */
+  readonly onAccepted?: () => void;
 }
 
 /** What the connection needs of a WebSocket. Tests pass a real one against a fake Worker. */
@@ -134,6 +136,7 @@ export class Connection {
       this.#phase = "accepted";
       this.#sendStatus();
       this.#send({ type: "exposures", exposures: this.deps.host.exposures() });
+      this.deps.onAccepted?.();
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);

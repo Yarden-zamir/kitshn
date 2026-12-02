@@ -13,20 +13,25 @@ const targets = [
   // K-620: one console binary, so `kitshn status` prints in a terminal; the tasks start it without a window.
   ["bun-windows-x64", "kitshn-windows-x64.exe"],
 ] as const;
-const only = process.argv[2];
-mkdirSync(new URL("../dist", import.meta.url), { recursive: true });
+// `--v3` builds the daemon v3 entry into dist/v3 with the same file names, so the cutover release only switches the
+// folder. Without it the v2 entry stays the release binary until the cutover (docs/v3/roadmap.md, WP5).
+const args = process.argv.slice(2);
+const v3 = args.includes("--v3");
+const only = args.find((arg) => arg !== "--v3");
+const [entry, out] = v3 ? ["src/v3/main.ts", "dist/v3"] : ["src/entry.ts", "dist"];
+mkdirSync(new URL(`../${out}`, import.meta.url), { recursive: true });
 for (const [target, name] of targets) {
   if (only && !name.endsWith(only)) continue;
   execFileSync(
     "bun",
     [
       "build",
-      "src/entry.ts",
+      entry,
       "--compile",
       `--target=${target}`,
       `--define=KITSHN_VERSION="${version}"`,
       `--define=KITSHN_SKILL=${JSON.stringify(skill)}`,
-      `--outfile=dist/${name}`,
+      `--outfile=${out}/${name}`,
     ],
     { stdio: "inherit", cwd: new URL("..", import.meta.url).pathname },
   );
