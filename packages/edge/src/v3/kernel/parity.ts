@@ -293,7 +293,7 @@ async function mute(request: Request, context: ParityContext): Promise<Response>
 
 // ── Web Push devices (K-1907) ───────────────────────────────────────────────
 
-const PUSH_KIND = "push";
+export const PUSH_KIND = "push";
 const PUSH_DELETE_PREFIX = "/api/push/";
 /** The `meta` key of the VAPID private key that v2 wrote (K-1907) and the in-place import keeps. */
 export const VAPID_META_KEY = "push_vapid_jwk";
@@ -301,7 +301,7 @@ export const VAPID_META_KEY = "push_vapid_jwk";
 export const PUSH_DEVICES_MAX = 20;
 
 const Base64Url = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,200}$/));
-const PushDevice = Schema.Struct({
+export const PushDevice = Schema.Struct({
   id: Schema.String,
   endpoint: Schema.String,
   keys: Schema.Struct({ p256dh: Base64Url, auth: Base64Url }),
@@ -309,7 +309,7 @@ const PushDevice = Schema.Struct({
   createdAt: Schema.Int,
 });
 const PushDevices = Schema.Array(PushDevice);
-type PushDevice = typeof PushDevice.Type;
+export type PushDevice = typeof PushDevice.Type;
 const SubscribeInput = Schema.Struct({
   endpoint: Schema.String.check(
     Schema.isMaxLength(2048),
@@ -333,7 +333,7 @@ function readDevices(sql: SqlStorage, viewer: MemberId): readonly PushDevice[] {
   return Schema.decodeUnknownSync(Schema.fromJsonString(PushDevices))(new TextDecoder().decode(blob));
 }
 
-function writeDevices(sql: SqlStorage, viewer: MemberId, devices: readonly PushDevice[]): void {
+export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly PushDevice[]): void {
   if (devices.length === 0) store.deletePluginKv(sql, PUSH_KIND, viewer);
   else
     store.putPluginKv(sql, PUSH_KIND, viewer, encoder.encode(JSON.stringify(devices)).buffer as ArrayBuffer);
@@ -376,14 +376,19 @@ function pushDevices(context: ParityContext): Response {
   });
 }
 
-/** The id is a hash of the endpoint, so a browser that subscribes again replaces its own row. */
+/**
+ * The id is a hash of the endpoint, so a browser that subscribes again replaces its own row. A row with the same
+ * endpoint and another id (one that the v2 import carried over) goes too.
+ */
 async function subscribe(request: Request, context: ParityContext): Promise<Response> {
   const input = await readBody(request, SubscribeInput);
   if (Option.isNone(input))
     return error(400, "invalid", "Send { endpoint: <https URL>, keys: { p256dh, auth }, label? }.");
   const { endpoint, keys, label } = input.value;
   const id = (await sha256Hex(endpoint)).slice(0, 32);
-  const others = readDevices(context.sql, context.viewer).filter((device) => device.id !== id);
+  const others = readDevices(context.sql, context.viewer).filter(
+    (device) => device.id !== id && device.endpoint !== endpoint,
+  );
   if (others.length >= PUSH_DEVICES_MAX)
     return error(400, "invalid", `A member has at most ${PUSH_DEVICES_MAX} push devices. Remove one first.`);
   const device: PushDevice = { id, endpoint, keys, label: label ?? null, createdAt: context.now };

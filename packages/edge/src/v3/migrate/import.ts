@@ -1,12 +1,13 @@
 // WP1.4: the in-place import of a v2 Durable Object into the v3 tables (docs/v3/architecture.md section 7).
 // It runs inside the Durable Object, in one transaction. The v2 tables stay, so `diff.ts` can compare both models,
-// and secrets that v3 has no table for yet (VAPID key, push subscriptions, pass keys, sealed GitHub tokens) stay
-// where they are.
+// and secrets that v3 has no table for yet (VAPID key, pass keys, sealed GitHub tokens) stay where they are. Push
+// subscriptions also go to the `push` rows of `plugin_kv`, and the v2 pause to the v3 Pause mode.
 import {
   ADMIN_KIND,
   PLACE_KIND,
   PRIVATE_ROOM_ID,
   type Level,
+  type PauseMode,
   type Verifier,
   buildGraph,
   checkK105,
@@ -31,7 +32,10 @@ import {
   shareKey,
   sharesOf,
 } from "../../core/model.ts";
+import { Option, Schema } from "effect";
 import { TABLES, migrateV3 } from "../db/schema.ts";
+import { PAUSE_MODE_KEY } from "../kernel/op.ts";
+import { PUSH_DEVICES_MAX, PushDevice, writeDevices } from "../kernel/parity.ts";
 import {
   type Card,
   type CfObject,
@@ -90,8 +94,8 @@ export const UNMAPPED_RULES = [
   "timed-public",
   /** K-1727. v3 has no proof-without-passkey approvals. */
   "approves-without-passkey",
-  /** K-1504. The pause stays in `meta`; v3 pause semantics belong to the kernel. */
-  "pause",
+  /** K-1907. A push subscription of an email with no person leaf, over the device cap, or with keys v3 refuses. */
+  "push-subscription",
 ] as const;
 export type UnmappedRule = (typeof UNMAPPED_RULES)[number];
 
@@ -254,7 +258,7 @@ export function importV2(
       });
     migrateV3(storage);
     const state = readV2State(sql);
-    const plan = planImport(state, readRepoNames(sql), readAccessRows(sql), now);
+    const plan = planImport(state, readRepoNames(sql), readAccessRows(sql), now, readPushRows(sql));
     write(sql, plan);
     // SQLite keeps most graph rules; @kitshn/core keeps the rest. A graph that the kernel would refuse rolls back.
     const k105 = checkK105(buildGraph(readV3GraphInput(sql)), now);
@@ -271,6 +275,27 @@ export function importV2(
     } as const;
   });
 }
+
+/** A row of the v2 `push_subscriptions` table: one browser of one email (K-1907). */
+export interface V2PushRow {
+  readonly id: number;
+  readonly endpoint: string;
+  readonly p256dh: string;
+  readonly auth: string;
+  readonly email: string;
+  readonly label: string;
+  readonly created_at: number;
+}
+const readPushRows = (sql: SqlStorage) =>
+  sql
+    .exec<V2PushRow & Record<string, SqlStorageValue>>(
+      "SELECT id, endpoint, p256dh, auth, email, label, created_at FROM push_subscriptions ORDER BY id",
+    )
+    .toArray();
+
+/** K-1504: the v2 pause as the v3 Pause mode. v2 `keep-public` keeps public cards open, like v3 `pause`. */
+const pauseModeOfV2 = (paused: State["paused"]): PauseMode =>
+  paused === null ? "off" : paused === "keep-public" ? "pause" : "lockdown";
 
 const readRepoNames = (sql: SqlStorage) =>
   sql
@@ -317,6 +342,9 @@ interface Plan {
   readonly wires: Wire[];
   layout: Json;
   readonly cfObjects: CfObject[];
+  /** The `push` devices of each person leaf (K-1907), in the `plugin_kv` form of parity.ts. */
+  readonly pushDevices: Map<string, PushDevice[]>;
+  readonly pauseMode: PauseMode;
   readonly mapped: Mapped[];
   readonly unmapped: Unmapped[];
 }
@@ -327,6 +355,7 @@ export function planImport(
   repoNames: ReadonlyArray<string>,
   accessRows: ReadonlyArray<AccessObjectRow>,
   now: number,
+  pushRows: ReadonlyArray<V2PushRow> = [],
 ): Plan {
   const plan: Plan = {
     members: [],
@@ -336,6 +365,8 @@ export function planImport(
     wires: [],
     layout: null,
     cfObjects: [],
+    pushDevices: new Map(),
+    pauseMode: pauseModeOfV2(state.paused),
     mapped: [],
     unmapped: [],
   };
@@ -565,11 +596,42 @@ export function planImport(
   for (const id of places.keys()) if (!state.resources.has(id)) map(`machines/${id}`, `cards/${id}`);
   plan.cards.push(...places.values(), ...others);
 
-  if (state.paused !== null)
-    plan.unmapped.push({
-      rule: "pause",
-      detail: `kitshn is paused (${state.paused}); the pause stays in meta`,
+  if (state.paused !== null) map(`meta/paused`, `meta/${PAUSE_MODE_KEY}`);
+
+  // K-1907: each browser of a person stays subscribed, under the person leaf of the same email. Newest first, so the
+  // cap keeps the newest devices.
+  const personLeaves = new Map(
+    plan.members.flatMap((member) =>
+      member.kind === "leaf" && member.verifier === "person" ? [[member.externalId, member.id] as const] : [],
+    ),
+  );
+  for (const row of [...pushRows].sort((a, b) => b.created_at - a.created_at || b.id - a.id)) {
+    const drop = (reason: string) =>
+      plan.unmapped.push({ rule: "push-subscription", detail: `push device ${row.id}: ${reason}` });
+    const memberId = personLeaves.get(row.email.toLowerCase());
+    if (memberId === undefined) {
+      drop(`no person member holds ${row.email}`);
+      continue;
+    }
+    const devices = plan.pushDevices.get(memberId) ?? [];
+    if (devices.length >= PUSH_DEVICES_MAX) {
+      drop(`${row.email} has more than ${PUSH_DEVICES_MAX} devices`);
+      continue;
+    }
+    const device = Schema.decodeUnknownOption(PushDevice)({
+      id: `v2-${row.id}`,
+      endpoint: row.endpoint,
+      keys: { p256dh: row.p256dh, auth: row.auth },
+      label: row.label === "" ? null : row.label,
+      createdAt: row.created_at,
     });
+    if (Option.isNone(device)) {
+      drop("its keys are not base64url");
+      continue;
+    }
+    plan.pushDevices.set(memberId, [...devices, device.value]);
+    map(`push_subscriptions/${row.id}`, `plugin_kv/push/${memberId}`);
+  }
 
   plan.layout = asJson({
     cards: Object.fromEntries(state.places),
@@ -661,4 +723,6 @@ function write(sql: SqlStorage, plan: Plan) {
   for (const each of plan.wires) putWire(sql, each);
   putLayout(sql, LAYOUT_SCOPE, plan.layout);
   for (const object of plan.cfObjects) putCfObject(sql, object);
+  for (const [memberId, devices] of plan.pushDevices) writeDevices(sql, memberId, devices);
+  if (plan.pauseMode !== "off") putMeta(sql, PAUSE_MODE_KEY, plan.pauseMode);
 }
