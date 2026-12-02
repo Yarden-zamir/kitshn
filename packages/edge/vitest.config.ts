@@ -98,6 +98,7 @@ export default defineConfig({
                 KITSHN_HOST: "kit.example.com",
                 KITSHN_ZONE: "example.com",
                 KITSHN_VERSION: "3.0.1",
+                KITSHN_BACKUP_KEY: "test-backup-key",
                 ACCESS_TEAM_DOMAIN: "team.example.com",
                 ACCESS_ADMIN_AUD: "admin-aud",
                 ACCESS_CONNECT_AUD: "connect-aud",

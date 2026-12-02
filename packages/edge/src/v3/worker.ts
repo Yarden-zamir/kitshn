@@ -41,6 +41,8 @@ export interface V3Env {
   readonly CLOUDFLARE_API_TOKEN?: string;
   /** "1" turns on the Cloudflare reconciler. Off by default: see `createCloudflare`. */
   readonly KITSHN_V3_RECONCILE?: string;
+  /** K-1815: the key of the backup passwords. Without it, `backup.run` and `backup.restore` are off. */
+  readonly KITSHN_BACKUP_KEY?: string;
   /** The master key of `secret-store` cards (at least 32 characters). Without it, the `stores` plugin is off. */
   readonly KITSHN_STORES_KEY?: string;
   readonly BUCKET?: R2Bucket;
@@ -166,6 +168,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       edgeScript: EDGE_SCRIPT,
       tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
     };
+  }
+
+  protected override backupKey(): string | null {
+    return this.env.KITSHN_BACKUP_KEY || null;
   }
 
   protected override createConnect(): ConnectConfig {

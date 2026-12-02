@@ -7,6 +7,7 @@ import * as store from "../db/store.ts";
 import type { Plugin } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { answerableAsks, askView } from "./asks.ts";
+import { backupPlugin } from "./backup.ts";
 import { reconcileCloudflare, type CloudflareConfig } from "./cloudflare.ts";
 import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
@@ -125,6 +126,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** K-1815: the key of the backup passwords. null turns `backup.run` and `backup.restore` off. */
+  protected backupKey(): string | null {
+    return null;
+  }
+
   /** The daemon link (`/connect`). null turns `/connect` off, as in the kernel tests. */
   protected createConnect(): ConnectConfig | null {
     return null;
@@ -132,7 +138,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   // Lazy, so a subclass's own fields exist before its hooks run.
   private registry(): Registry {
-    return (this.registryOnce ??= createRegistry(this.createPlugins(this.ctx.storage.sql)));
+    return (this.registryOnce ??= createRegistry([
+      ...this.createPlugins(this.ctx.storage.sql),
+      ...this.kernelPlugins(),
+    ]));
+  }
+
+  /** The plugins that the kernel itself serves: backups need the daemon link and the backup key. */
+  private kernelPlugins(): Plugin[] {
+    const bridge = this.bridge();
+    const key = this.backupKey();
+    if (bridge === null || key === null) return [];
+    const publish = (events: readonly Broadcast[]) => this.publish(events);
+    return [backupPlugin({ key, sql: this.ctx.storage.sql, bridge, publish })];
   }
 
   private cloudflare(): CloudflareConfig | null {
@@ -143,7 +161,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private bridge(): ConnectBridge | null {
     if (this.connectOnce === undefined) {
       const config = this.createConnect();
-      this.connectOnce = config === null ? null : new ConnectBridge(this.ctx, config);
+      this.connectOnce =
+        config === null ? null : new ConnectBridge(this.ctx, config, (events) => this.publish(events));
     }
     return this.connectOnce;
   }
