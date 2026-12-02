@@ -661,7 +661,7 @@ function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeI
  * Checks the graph that the writes left and records the change. A `GraphError` or a K-105 failure throws, so the
  * transaction around it rolls every write back.
  */
-function commit(
+export function commit(
   sql: SqlStorage,
   writer: Writer,
   caller: MemberId,

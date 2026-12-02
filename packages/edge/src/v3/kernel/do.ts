@@ -13,7 +13,7 @@ import type { Broadcast, LiveEvent } from "./events.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { handleMcp, mcpTools } from "./mcp.ts";
 import { NO_ASK_HINT, runOp, type AnyOpResult, type AskHint, type Caller, type OpOutcome } from "./op.ts";
-import { parityRoute } from "./parity.ts";
+import { JOIN_PATH, joinMachine, parityRoute } from "./parity.ts";
 import {
   ASKS_ALIAS_PREFIX,
   ASKS_PREFIX,
@@ -182,6 +182,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (forwarded.value.verifier !== "token")
         return error(403, "refused", "Only a machine's service token can connect.");
       return bridge.open(request, graph, forwarded.value.externalId);
+    }
+    if (url.pathname === JOIN_PATH) {
+      if (request.method !== "POST") return error(405, "invalid", "Join with POST.");
+      // Like `/connect`: the machine proves itself with its own Access service token, and is no Member yet.
+      if (forwarded.value.verifier !== "token")
+        return error(403, "refused", "Only a machine's service token can join.");
+      const joined = await joinMachine(
+        request,
+        this.ctx.storage,
+        graph,
+        forwarded.value.externalId,
+        Date.now(),
+      );
+      if (joined instanceof Response) return joined;
+      const { placeId, memberId, changeId } = joined;
+      this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+      return Response.json({ ok: true, data: { placeId, memberId } }, { status: 201 });
     }
     const memberId = findLeaf(graph, forwarded.value.verifier, forwarded.value.externalId);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
