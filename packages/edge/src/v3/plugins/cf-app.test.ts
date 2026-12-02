@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CloudflareError } from "../../worker/cloudflare.ts";
+import { CloudflareError } from "./cloudflare.ts";
 import { cfAppPlugin, type CloudflareApi } from "./cf-app.ts";
 import { createRegistry } from "./registry.ts";
 import { callPlugin, cardId, cardsOf } from "./testkit.ts";

@@ -3,7 +3,6 @@
 // so none goes through `/op`.
 import { PLACE_KIND, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { vapidKey } from "../../worker/push.ts";
 import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../plugins/files.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
@@ -344,12 +343,35 @@ const hex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).pa
 const sha256Hex = async (text: string) =>
   hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text))));
 
+const VapidJwk = Schema.Struct({
+  kty: Schema.Literal("EC"),
+  crv: Schema.Literal("P-256"),
+  x: Base64Url,
+  y: Base64Url,
+  d: Schema.String,
+});
+
+/**
+ * The VAPID public key that browsers subscribe with: the uncompressed P-256 point (0x04, x, y) of the stored private
+ * key, base64url. A stored key that is not P-256 throws, so a bad row never reads as "no key".
+ */
+function vapidPublicKey(jwkText: string | null): string | null {
+  if (jwkText === null) return null;
+  const { x, y } = Schema.decodeUnknownSync(Schema.fromJsonString(VapidJwk))(jwkText);
+  const bytes = (text: string) =>
+    Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
+  const point = new Uint8Array([4, ...bytes(x), ...bytes(y)]);
+  return btoa(String.fromCharCode(...point))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+}
+
 const deviceView = ({ id, endpoint, label, createdAt }: PushDevice) => ({ id, endpoint, label, createdAt });
 
-async function pushDevices(context: ParityContext): Promise<Response> {
-  const key = await vapidKey(store.getMeta(context.sql, VAPID_META_KEY) ?? undefined);
+function pushDevices(context: ParityContext): Response {
   return Response.json({
-    vapidPublicKey: key?.publicKey ?? null,
+    vapidPublicKey: vapidPublicKey(store.getMeta(context.sql, VAPID_META_KEY)),
     devices: readDevices(context.sql, context.viewer).map(deviceView),
   });
 }

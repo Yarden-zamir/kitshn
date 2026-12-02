@@ -4,8 +4,8 @@
 import { cardTarget, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import type { LogAnswer } from "../../core/logs.ts";
-import { CloudflareError, cloudflare } from "../../worker/cloudflare.ts";
-import { searchWorker, startWorkerTail } from "../../worker/logs.ts";
+import { CloudflareError, cloudflare } from "./cloudflare.ts";
+import { searchWorker, startWorkerTail } from "./worker-logs.ts";
 import { CardIdSchema, callOp, readCard, type CardReader, type Plugin } from "./contract.ts";
 
 export const CF_APP_KIND = "cf-app";

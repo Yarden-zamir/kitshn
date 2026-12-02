@@ -1,6 +1,6 @@
 // The real `CfApiClient` on the Cloudflare REST API, and the `cf_objects` store on the Durable Object SQLite.
 import { cfObjectsOfKind, deleteCfObject, getCfObject, putCfObject, type Json } from "../db/store.ts";
-import { cloudflare, CloudflareError } from "../../worker/cloudflare.ts";
+import { cloudflare, CloudflareError } from "../plugins/cloudflare.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
 import type { CfKind } from "./plan.ts";
 

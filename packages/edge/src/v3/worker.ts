@@ -1,7 +1,6 @@
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
 // identity and the demo map.
-import { adminHosts } from "../worker/env.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import type { CloudflareConfig } from "./kernel/cloudflare.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
@@ -104,6 +103,18 @@ export function v3Verifier(env: V3Env): Verify {
     // The dev identity counts as a passkey login, so `/op/passkey/*` works in local development.
     return { verifier: "person", externalId: email, passkeyApp: true, preview: false };
   };
+}
+
+/**
+ * K-1209: the admin host, then the old one during a host move. An old host outside the kitshn zone does not count, so
+ * a broken value fails closed.
+ */
+export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | "KITSHN_ZONE">): string[] {
+  const trimmed = (env.KITSHN_OLD_HOST ?? "").trim().toLowerCase();
+  const old = trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
+  return old !== "" && old !== env.KITSHN_HOST && old.endsWith(`.${env.KITSHN_ZONE}`)
+    ? [env.KITSHN_HOST, old]
+    : [env.KITSHN_HOST];
 }
 
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {

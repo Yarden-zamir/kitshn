@@ -1,0 +1,187 @@
+// The GitHub App calls of the v3 `github` plugin: a copy of the v2 helpers (`src/worker/github.ts`), so `src/v3`
+// needs nothing from `src/worker`, which goes at the cutover.
+import { SignJWT, importPKCS8 } from "jose";
+
+/** The kitshn GitHub App (K-908): its id and its private key, in the PKCS #1 PEM that GitHub gives, or PKCS #8. */
+export interface GitHubApp {
+  readonly id: string;
+  readonly key: string;
+}
+
+const derLength = (length: number) =>
+  length < 0x80 ? [length] : length < 0x100 ? [0x81, length] : [0x82, length >> 8, length & 0xff];
+
+/** Wraps a PKCS #1 RSA key in PKCS #8, so WebCrypto takes it; the bootstrap has no openssl (K-1203). */
+export function pkcs8Pem(pem: string): string {
+  if (!pem.includes("BEGIN RSA PRIVATE KEY")) return pem;
+  const body = pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  const rsa = Uint8Array.from(atob(body), (char) => char.charCodeAt(0));
+  // version 0, then AlgorithmIdentifier rsaEncryption with NULL parameters.
+  const head = [
+    0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
+    0x00,
+  ];
+  const octet = [0x04, ...derLength(rsa.length)];
+  const inner = head.length + octet.length + rsa.length;
+  const der = new Uint8Array([0x30, ...derLength(inner), ...head, ...octet, ...rsa]);
+  const base64 = btoa(String.fromCharCode(...der));
+  return `-----BEGIN PRIVATE KEY-----\n${base64.match(/.{1,64}/g)?.join("\n") ?? ""}\n-----END PRIVATE KEY-----`;
+}
+
+const API = "https://api.github.com";
+
+/** A GitHub answer that is not 2xx, with its status, so a caller can tell a refusal from a fault. */
+class GitHubError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function call(token: string, method: string, path: string, body?: object): Promise<unknown> {
+  const response = await fetch(`${API}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "user-agent": "kitshn",
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    if (path.endsWith("/dispatches") && response.status === 422 && text.includes("workflow_dispatch"))
+      throw new GitHubError(422, "Add workflow_dispatch to the repo's kitshn.yml.");
+    throw new GitHubError(
+      response.status,
+      `GitHub answered ${response.status} for ${method} ${path}: ${text}`,
+    );
+  }
+  return response.status === 204 ? null : await response.json();
+}
+
+const repositoryId = (repoId: string) => {
+  const id = Number(repoId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`${repoId} is not a GitHub repository id.`);
+  return id;
+};
+
+async function appJwt(app: GitHubApp) {
+  const now = Math.floor(Date.now() / 1000);
+  return await new SignJWT({})
+    .setProtectedHeader({ alg: "RS256" })
+    .setIssuer(app.id)
+    .setIssuedAt(now - 60)
+    .setExpirationTime(now + 540)
+    .sign(await importPKCS8(pkcs8Pem(app.key), "RS256"));
+}
+
+const record = (value: unknown): Record<string, unknown> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("GitHub sent an answer that kitshn does not know.");
+  return value as Record<string, unknown>;
+};
+
+/** K-1767: runs a workflow run of the repo with this id again, for an approved preview of a pull request of the App. */
+export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: string) {
+  if (runId === "" || ![...runId].every((char) => char >= "0" && char <= "9"))
+    throw new Error(`${runId} is not a workflow run id.`);
+  const { token, name } = await actionsToken(app, repoId);
+  await call(token, "POST", `/repos/${name}/actions/runs/${runId}/rerun`);
+  return name;
+}
+
+/**
+ * K-718, K-819: a token for the repo with this id and only Actions, and the repo's current full name from that token.
+ * kitshn names the repo by its id, never by a name that a rename or a new repo can take over.
+ */
+async function actionsToken(app: GitHubApp, repoId: string) {
+  const id = repositoryId(repoId);
+  const jwt = await appJwt(app);
+  // GitHub looks up an installation only by a repo name, so kitshn asks each installation for a token of
+  // this id. Only the first 100 installations count; the App has one per owner account (K-811).
+  const installations = await call(jwt, "GET", "/app/installations?per_page=100");
+  if (!Array.isArray(installations)) throw new Error("GitHub sent no list of installations.");
+  let token: string | null = null;
+  for (const installation of installations) {
+    const installationId = record(installation)["id"];
+    if (typeof installationId !== "number") throw new Error("GitHub sent an installation without an id.");
+    if (record(installation)["suspended_at"]) continue;
+    try {
+      const access = record(
+        await call(jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
+          repository_ids: [id],
+          permissions: { actions: "write" },
+        }),
+      );
+      if (typeof access["token"] !== "string") throw new Error("GitHub sent no installation token.");
+      token = access["token"];
+      break;
+    } catch (error) {
+      // This installation does not hold the repo, lacks Actions: write (422), or GitHub refuses it (403, 404).
+      if (error instanceof GitHubError && [403, 404, 422].includes(error.status)) continue;
+      throw error;
+    }
+  }
+  if (token === null)
+    throw new Error(
+      "The kitshn GitHub App has no installation with this repo and the permission Actions: write. Install it on the repo and accept the permission.",
+    );
+  const repositories = record(await call(token, "GET", "/installation/repositories"))["repositories"];
+  const repo = (Array.isArray(repositories) ? repositories : [])
+    .map(record)
+    .find((item) => item["id"] === id);
+  const name = repo?.["full_name"];
+  if (typeof name !== "string") throw new Error(`The installation token does not reach the repo ${repoId}.`);
+  return { token, name };
+}
+
+/** K-1761: the permissions of a repo token; read is Contents and Metadata, write adds Pull requests. */
+const TOKEN_PERMISSIONS = {
+  read: { contents: "read", metadata: "read" },
+  write: { contents: "write", pull_requests: "write", metadata: "read" },
+} as const;
+
+/** K-1766: the App has no installation that holds the repo. */
+export class NotInstalled extends Error {}
+
+/**
+ * K-1762: an installation token for one repo with the permissions of one right. `installationId` is the one that kitshn
+ * keeps for the owner, or null to look it up (one call). GitHub fixes the life of the token at one hour.
+ */
+export async function repoToken(
+  app: GitHubApp,
+  fullName: string,
+  permission: "read" | "write",
+  installationId: number | null,
+  /** The repo id when kitshn knows it, so a rename or a new repo with the old name gets no token (K-819). */
+  repoId: string | null,
+): Promise<{ readonly token: string; readonly expiresAt: string; readonly installationId: number }> {
+  const [owner, name] = fullName.split("/");
+  if (!owner || !name) throw new Error(`${fullName} is not owner/name.`);
+  const jwt = await appJwt(app);
+  let id = installationId;
+  if (id === null) {
+    try {
+      const found = record(await call(jwt, "GET", `/repos/${owner}/${name}/installation`))["id"];
+      if (typeof found !== "number") throw new Error("GitHub sent an installation without an id.");
+      id = found;
+    } catch (error) {
+      if (error instanceof GitHubError && error.status === 404)
+        throw new NotInstalled(`The kitshn App is not installed on ${owner} (K-1766).`);
+      throw error;
+    }
+  }
+  const access = record(
+    await call(jwt, "POST", `/app/installations/${id}/access_tokens`, {
+      ...(repoId === null ? { repositories: [name] } : { repository_ids: [repositoryId(repoId)] }),
+      permissions: TOKEN_PERMISSIONS[permission],
+    }),
+  );
+  if (typeof access["token"] !== "string" || typeof access["expires_at"] !== "string")
+    throw new Error("GitHub sent no installation token.");
+  return { token: access["token"], expiresAt: access["expires_at"], installationId: id };
+}

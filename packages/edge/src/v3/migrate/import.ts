@@ -31,7 +31,6 @@ import {
   shareKey,
   sharesOf,
 } from "../../core/model.ts";
-import { SECRET_ROWS } from "../../worker/backups.ts";
 import { TABLES, migrateV3 } from "../db/schema.ts";
 import {
   type Card,
@@ -51,6 +50,18 @@ import {
   putWire,
 } from "../db/store.ts";
 import { readV3GraphInput } from "./graph.ts";
+
+/**
+ * The v2 secrets that stay in place, as the v2 state export leaves them out (K-1831, `SECRET_ROWS` of
+ * `src/worker/backups.ts`). A copy, because `src/worker` goes at the cutover; v2 is frozen, so the list cannot drift.
+ */
+const SECRET_ROWS: ReadonlyArray<{ readonly table: string } | { readonly metaPrefix: string }> = [
+  { table: "pass_keys" },
+  { table: "github_tokens" },
+  { metaPrefix: "pass_key" },
+  { metaPrefix: "push_vapid_jwk" },
+  { table: "push_subscriptions" },
+];
 
 /** The `meta` key that marks a finished import, with its time. A second run sees it and changes nothing. */
 export const IMPORTED_KEY = "v3_imported_from_v2";
