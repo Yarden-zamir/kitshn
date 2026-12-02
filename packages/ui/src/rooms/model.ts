@@ -1,12 +1,15 @@
 // The view model of the Rooms map: the core graph laid out on the logical grid. Permissions come only from
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
+  ADMIN_KIND,
   PRIVATE_ROOM_ID,
   cardTarget,
   effectiveAudience,
   effectiveWires,
   higherLevel,
+  inheritanceChain,
   isActive,
+  isPublic,
   leavesOf,
   roomTarget,
   targetKey,
@@ -255,4 +258,63 @@ export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireF
     out.set(JSON.stringify(fields), fields);
   }
   return [...out.values()];
+}
+
+/** The Folder that moving `card` to `toRoomId` leaves with no card, or null. Folders hold no Folders. */
+export function emptiedFolder(graph: Graph, card: Card, toRoomId: RoomId): Room | null {
+  const from = graph.rooms.get(card.roomId);
+  if (!from || from.parentRoomId === null || from.id === toRoomId) return null;
+  return cardsIn(graph, from.id).every((each) => each.id === card.id) ? from : null;
+}
+
+/** Whether `card.delete` would refuse `card`, with the reason, as the Worker checks it (store keys aside). */
+export function cardDeleteBlock(
+  graph: Graph,
+  card: Card,
+): { readonly disabled: boolean; readonly hint?: string } {
+  if (card.kind === ADMIN_KIND) return { disabled: true, hint: "The admin card stays." };
+  if ([...graph.cards.values()].some((each) => each.placeId === card.id))
+    return { disabled: true, hint: "It runs cards. Move or delete them first." };
+  return { disabled: false };
+}
+
+/** Who the Who drawer picks: a Member, or Everyone. Everyone is `public: true` on a Room or card, not a Member. */
+export type WhoPick =
+  { readonly kind: "member"; readonly memberId: MemberId } | { readonly kind: "everyone" };
+
+export const EVERYONE: WhoPick = { kind: "everyone" };
+export const EVERYONE_LABEL = "Everyone";
+/** Everyone holds one tier only: `public` grants view and nothing else. */
+export const EVERYONE_LEVEL: Level = "view";
+
+export const sameWho = (a: WhoPick | null, b: WhoPick | null): boolean =>
+  a?.kind === "everyone"
+    ? b?.kind === "everyone"
+    : a !== null && b?.kind === "member" && a.memberId === b.memberId;
+
+/** Where Everyone reaches: every public card, and every Room or Folder that is public itself or through its parent. */
+export function publicReach(graph: Graph): Highlight {
+  const cards = new Map<CardId, Level>();
+  for (const card of graph.cards.values())
+    if (isPublic(graph, cardTarget(card.id))) cards.set(card.id, EVERYONE_LEVEL);
+  const rooms = new Set<RoomId>();
+  for (const room of graph.rooms.values()) if (isPublic(graph, roomTarget(room.id))) rooms.add(room.id);
+  return { label: EVERYONE_LABEL, cards, rooms };
+}
+
+/** The Room above `target` that makes it public, or null when `target` is not public through a Room. */
+export function publicVia(graph: Graph, target: Target): Room | null {
+  for (const link of inheritanceChain(graph, target).slice(1)) {
+    const room = link.targetKind === "room" ? graph.rooms.get(link.targetId) : undefined;
+    if (room?.public) return room;
+  }
+  return null;
+}
+
+/** Why Everyone cannot go on `target` at `level`, or null when it can. */
+export function everyoneRefusal(target: Target, level: Level): string | null {
+  if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID)
+    return "The Private room stays private.";
+  if (level !== EVERYONE_LEVEL) return "Everyone can only view. Drop it on VIEW.";
+  return null;
 }

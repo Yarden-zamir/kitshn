@@ -179,23 +179,32 @@ export function ApprovalCard({
           </p>
         </section>
 
-        {state.status === "approved" && (
-          <div className="stamp approved" role="status">
-            <strong>✓ APPROVED</strong>
-            {!state.byYou && <span>Answered by {state.by}</span>}
-            <span>{wireText(state.choice.duration, state.wire, now)}</span>
-          </div>
-        )}
-        {state.status === "denied" && (
-          <div className="stamp denied" role="status">
-            <strong>✕ DENIED</strong>
-            {!state.byYou && <span>Answered by {state.by}</span>}
-          </div>
-        )}
-        {status === "expired" && (
-          <div className="stamp expired" role="status">
-            <strong>EXPIRED</strong>
-            <span>The call waited too long. The caller can ask again.</span>
+        {status !== "pending" && (
+          <div className="ask-answered">
+            {state.status === "approved" && (
+              <div className="stamp approved" role="status">
+                <strong>✓ APPROVED</strong>
+                {!state.byYou && <span>Answered by {state.by}</span>}
+                <span>{wireText(state.choice.duration, state.wire, now)}</span>
+              </div>
+            )}
+            {state.status === "denied" && (
+              <div className="stamp denied" role="status">
+                <strong>✕ DENIED</strong>
+                {!state.byYou && <span>Answered by {state.by}</span>}
+              </div>
+            )}
+            {status === "expired" && (
+              <div className="stamp expired" role="status">
+                <strong>EXPIRED</strong>
+                <span>The call waited too long. The caller can ask again.</span>
+              </div>
+            )}
+            {position < total - 1 && (
+              <Button size="sm" className="ask-next" onClick={() => onGo(position + 1)}>
+                Next →
+              </Button>
+            )}
           </div>
         )}
       </div>

@@ -35,6 +35,7 @@ const backupJob = (id: string, cardId: string, at: number, extra: Partial<Job> =
   callerName: "kitshn schedule",
   summary: "snapshot 1.2 GB",
   createdAt: at,
+  progress: { runId: `run-${id}`, paths: ["data"] },
   ...extra,
 });
 

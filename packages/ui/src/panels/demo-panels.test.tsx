@@ -69,7 +69,8 @@ describe("Backups", () => {
     await userEvent.click(within(riffle).getByRole("button", { name: "Back up now" }));
     expect(await within(riffle).findByText("backup · running")).toBeTruthy();
     expect(within(panel).getByText("Backup of riffle started.")).toBeTruthy();
-    await userEvent.click(within(riffle).getAllByRole("button", { name: "Restore" })[0]!);
+    await userEvent.click(within(riffle).getAllByRole("button", { name: "Restore…" })[0]!);
+    await userEvent.click(within(riffle).getByRole("button", { name: "Restore" }));
     expect(await within(riffle).findByText("restore · running")).toBeTruthy();
   });
 });
@@ -116,7 +117,7 @@ describe("Library", () => {
 
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search the Library" }), "trip");
     const trip = within(list).getByRole("listitem", { name: "trip.mp4" });
-    await userEvent.click(within(trip).getByRole("button", { name: "Delete…" }));
+    await userEvent.click(within(trip).getByRole("button", { name: "Delete files…" }));
     await userEvent.click(within(trip).getByRole("button", { name: "Delete files" }));
     expect(await within(panel).findByText("Deleted the files of trip.mp4.")).toBeTruthy();
 

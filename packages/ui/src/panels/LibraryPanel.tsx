@@ -1,5 +1,7 @@
-// Library: every `file` and `site` card that the viewer reaches, searchable, with its address, Open and Delete files.
-import type { CardId } from "@kitshn/core/client";
+// Library: every `file` and `site` card that the viewer reaches, searchable, with its address, Open, Delete files
+// (the card stays) and Delete card (`card.delete`, which Undo brings back).
+import type { CardId, OpResult } from "@kitshn/core/client";
+import { resultNotice } from "../lib/op.ts";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
@@ -12,13 +14,17 @@ import type { LibraryItem, PanelsSource } from "./source.ts";
 export interface LibraryPanelProps {
   readonly source: PanelsSource;
   readonly onOpenCard: (cardId: CardId) => void;
+  readonly deleteCard: (cardId: CardId) => Promise<OpResult<"card.delete">>;
   readonly onClose: () => void;
 }
 
-export function LibraryPanel({ source, onOpenCard, onClose }: LibraryPanelProps) {
+/** The delete that waits for a second press: the uploaded files only, or the whole card. */
+type Confirm = { readonly id: CardId; readonly what: "files" | "card" };
+
+export function LibraryPanel({ source, onOpenCard, deleteCard, onClose }: LibraryPanelProps) {
   const { state, reload } = useLoad(source.library);
   const [query, setQuery] = useState("");
-  const [confirm, setConfirm] = useState<CardId | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const needle = query.trim().toLowerCase();
 
@@ -30,6 +36,16 @@ export function LibraryPanel({ source, onOpenCard, onClose }: LibraryPanelProps)
       reload();
     } catch (error) {
       setNotice(`Could not delete the files of ${item.name}: ${messageOf(error)}`);
+    }
+  };
+  const removeCard = async (item: LibraryItem) => {
+    setConfirm(null);
+    try {
+      const refusal = resultNotice(await deleteCard(item.id));
+      setNotice(refusal ?? `Deleted ${item.name}. Undo brings it back.`);
+      if (refusal === null) reload();
+    } catch (error) {
+      setNotice(`Could not delete ${item.name}: ${messageOf(error)}`);
     }
   };
 
@@ -71,20 +87,33 @@ export function LibraryPanel({ source, onOpenCard, onClose }: LibraryPanelProps)
                       <Button size="sm" onClick={() => onOpenCard(item.id)}>
                         Open
                       </Button>
-                      {confirm === item.id ? (
+                      {confirm?.id === item.id ? (
                         <>
-                          <span className="muted">Delete every file of {item.name}?</span>
-                          <Button size="sm" variant="danger" onClick={() => void remove(item)}>
-                            Delete files
+                          <span className="muted">
+                            {confirm.what === "files"
+                              ? `Delete every file of ${item.name}?`
+                              : `Delete the card ${item.name}?`}
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => void (confirm.what === "files" ? remove(item) : removeCard(item))}
+                          >
+                            {confirm.what === "files" ? "Delete files" : "Delete card"}
                           </Button>
                           <Button size="sm" onClick={() => setConfirm(null)}>
                             Keep
                           </Button>
                         </>
                       ) : (
-                        <Button size="sm" onClick={() => setConfirm(item.id)}>
-                          Delete…
-                        </Button>
+                        <>
+                          <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "files" })}>
+                            Delete files…
+                          </Button>
+                          <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "card" })}>
+                            Delete card…
+                          </Button>
+                        </>
                       )}
                     </div>
                   </li>

@@ -1,5 +1,5 @@
-// The Access Matrix of one Room, Folder or card: its Wires by tier, `public`, the rollup of the direct Wires
-// inside, and K-105 feedback before an edit leaves the owner locked out.
+// The Access Matrix of one Room, Folder or card: its Wires by tier, Everyone (`public`) as a chip on VIEW, the rollup
+// of the direct Wires inside, and K-105 feedback before an edit leaves the owner locked out.
 import {
   LEVELS,
   effectiveWires,
@@ -18,11 +18,19 @@ import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { resultNotice } from "../lib/op.ts";
-import { Switch } from "../primitives/Toggle.tsx";
-import { localRefusal } from "./apply.ts";
+import { localRefusal, publicCall } from "./apply.ts";
 import { tierDrop } from "./drop.ts";
 import { cardFace } from "./face.ts";
-import { PRIVATE_ROOM_ID, directWires, rollup } from "./model.ts";
+import {
+  EVERYONE_LABEL,
+  EVERYONE_LEVEL,
+  PRIVATE_ROOM_ID,
+  directWires,
+  everyoneRefusal,
+  publicVia,
+  rollup,
+  type WhoPick,
+} from "./model.ts";
 import { LEVEL_MARK } from "./RoomCard.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
@@ -70,9 +78,11 @@ export interface AccessMatrixProps {
   readonly target: Target;
   readonly now: number;
   readonly runCall: ReturnType<typeof useRooms>["runCall"];
-  /** The tier under a dragged Member. */
+  /** The tier under a dragged Who chip. */
   readonly dropTier: Level | null;
-  readonly highlightMember: MemberId | null;
+  /** The dragged Who chip is Everyone, so a tier above VIEW refuses it. */
+  readonly dragEveryone?: boolean;
+  readonly highlight: WhoPick | null;
   /** Absent when a panel around the matrix has its own Close. */
   readonly onClose?: () => void;
   readonly style?: CSSProperties;
@@ -94,6 +104,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
   const selectedWire = direct.find((wire) => wire.id === selected) ?? null;
   const ownPublic = card?.public ?? room?.public ?? false;
   const inheritedPublic = !ownPublic && isPublic(graph, target);
+  const via = inheritedPublic ? publicVia(graph, target) : null;
   const inside = room ? rollup(graph, room.id) : null;
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
 
@@ -134,21 +145,6 @@ export function AccessMatrix(props: AccessMatrixProps) {
         )}
       </header>
 
-      <div className="matrix-public">
-        <Switch
-          label="Public · anyone can view"
-          checked={ownPublic || inheritedPublic}
-          disabled={inheritedPublic || isPrivate}
-          onChange={(event) => {
-            const isOn = event.target.checked;
-            if (card) void send({ name: "card.set_public", input: { cardId: card.id, public: isOn } });
-            else if (room) void send({ name: "room.set_public", input: { roomId: room.id, public: isOn } });
-          }}
-        />
-        {inheritedPublic && <p className="matrix-note">Public through its Room.</p>}
-        {isPrivate && <p className="matrix-note">The Private room stays private.</p>}
-      </div>
-
       {inside && (
         <p className="matrix-rollup" data-testid="rollup">
           {inside.wires === 0
@@ -164,14 +160,24 @@ export function AccessMatrix(props: AccessMatrixProps) {
       ) : (
         TIERS.map((level) => {
           const own = direct.filter((wire) => wire.level === level);
-          const via = inherited.filter((wire) => wire.level === level);
+          const passed = inherited.filter((wire) => wire.level === level);
+          const everyone = level === EVERYONE_LEVEL && (ownPublic || inheritedPublic);
+          const pick = props.highlight;
           const hit =
-            props.highlightMember !== null &&
-            [...own, ...via].some((wire) => wire.who === props.highlightMember);
+            pick?.kind === "everyone"
+              ? everyone
+              : pick !== null && [...own, ...passed].some((wire) => wire.who === pick.memberId);
+          const over = props.dropTier === level;
+          const blocked = over && props.dragEveryone === true ? everyoneRefusal(target, level) : null;
           return (
             <div
               key={level}
-              className={cx("tier", `tier-${level}`, props.dropTier === level && "over", hit && "hit")}
+              className={cx(
+                "tier",
+                `tier-${level}`,
+                over && (blocked === null ? "over" : "blocked"),
+                hit && "hit",
+              )}
               data-drop={tierDrop(target, level)}
             >
               <span className="tier-key">
@@ -179,7 +185,35 @@ export function AccessMatrix(props: AccessMatrixProps) {
                 <span>{LEVEL_MARK[level]}</span>
               </span>
               <div className="tier-chips">
-                {own.length + via.length === 0 && <span className="muted tier-none">None</span>}
+                {own.length + passed.length === 0 && !everyone && blocked === null && (
+                  <span className="muted tier-none">None</span>
+                )}
+                {blocked !== null && (
+                  <span className="tier-block" role="alert">
+                    {blocked}
+                  </span>
+                )}
+                {everyone &&
+                  (ownPublic ? (
+                    <span className="chip everyone">
+                      <Icon name="globe" />
+                      <span className="clip">{EVERYONE_LABEL}</span>
+                      <button
+                        type="button"
+                        className="chip-x"
+                        aria-label={`Revoke ${EVERYONE_LABEL}`}
+                        onClick={() => void send(publicCall(target, false))}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="chip inherited everyone">
+                      <Icon name="globe" />
+                      <span className="clip">{EVERYONE_LABEL}</span>
+                      {via && <span className="chip-tag">via {via.name}</span>}
+                    </span>
+                  ))}
                 {own.map((wire) => (
                   <button
                     key={wire.id}
@@ -214,7 +248,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
                     )}
                   </button>
                 ))}
-                {via.map((wire) => (
+                {passed.map((wire) => (
                   <span key={wire.id} className="chip inherited">
                     <Icon name={memberIcon(getMember(graph, wire.who))} />
                     <span className="clip">{memberName(wire.who)}</span>
@@ -248,6 +282,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
           level={selectedWire?.level ?? adding ?? "view"}
           now={now}
           memberIcon={(id) => memberIcon(getMember(graph, id))}
+          canEveryone={!ownPublic}
           onSend={(call) => void send(call)}
           onClose={closeEditor}
         />

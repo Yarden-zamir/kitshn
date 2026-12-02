@@ -946,6 +946,23 @@
 .tier.over {
   background: var(--accent);
 }
+/* A dragged Everyone over a tier that it cannot hold. */
+.tier.blocked {
+  background: color-mix(in srgb, var(--coral) 30%, var(--surface));
+}
+.tier-block {
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #19191b;
+  background: var(--coral);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+/* Everyone is `public`, which reads green wherever the map shows it (`.tier-mark.public`, the PUBLIC tag). */
+.chip.everyone {
+  background: color-mix(in srgb, var(--green) 35%, var(--surface));
+}
 .tier-key {
   display: inline-flex;
   align-items: center;

@@ -9,6 +9,7 @@ import {
   type Graph,
   type Level,
   type MemberId,
+  type Room,
   type RoomId,
   type Target,
 } from "@kitshn/core/client";
@@ -32,7 +33,7 @@ import { Icon } from "../primitives/Icons.tsx";
 import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
-import { newWireCall } from "./apply.ts";
+import { newWireCall, publicCall } from "./apply.ts";
 import { useArrivals } from "./arrivals.ts";
 import { commitSlots, parseDrop, resolveCardDrop, roomDrop, type DropGrid, type DropIntent } from "./drop.ts";
 import { FolderWindow } from "./FolderWindow.tsx";
@@ -66,7 +67,12 @@ import {
 } from "./grid.ts";
 import {
   DEFAULT_WINDOW,
+  EVERYONE_LABEL,
   PRIVATE_ROOM_ID,
+  cardDeleteBlock,
+  everyoneRefusal,
+  publicReach,
+  sameWho,
   directWires,
   isLit,
   layoutRooms,
@@ -78,12 +84,13 @@ import {
   type GridItem,
   type Highlight,
   type RoomBox,
+  type WhoPick,
 } from "./model.ts";
 import { FolderTile, RoomCard, TileFace } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
-import type { useRooms } from "./store.ts";
+import { moveCard, type useRooms } from "./store.ts";
 import { WhoDrawer } from "./WhoDrawer.tsx";
 
 type Point = { readonly x: number; readonly y: number };
@@ -105,7 +112,7 @@ type DragKind =
       readonly intent: DropIntent | null;
     }
   | { readonly kind: "folder"; readonly roomId: RoomId; readonly over: RoomId | null }
-  | { readonly kind: "member"; readonly memberId: MemberId; readonly over: string | null }
+  | { readonly kind: "who"; readonly who: WhoPick; readonly over: string | null }
   | { readonly kind: "room"; readonly roomId: RoomId; readonly origin: Point }
   | { readonly kind: "room-size"; readonly roomId: RoomId; readonly cols: number }
   | {
@@ -240,7 +247,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const [fileOver, setFileOver] = useState<RoomId | null>(null);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [whoOpen, setWhoOpen] = useState(false);
-  const [who, setWho] = useState<MemberId | null>(null);
+  const [who, setWho] = useState<WhoPick | null>(null);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
   const [landed, setLanded] = useState<CardId | null>(null);
   const [landedRoom, setLandedRoom] = useState<RoomId | null>(null);
@@ -271,13 +278,15 @@ export function RoomsMap(props: RoomsMapProps) {
     BLOOM_MS,
   );
   const highlight: Highlight | null =
-    who !== null && graph.members.has(who)
-      ? memberReach(graph, who, now)
-      : props.spotlight != null && graph.cards.has(props.spotlight)
-        ? { label: props.spotlight, cards: new Map([[props.spotlight, null]]), rooms: new Set<RoomId>() }
-        : props.search.trim() !== ""
-          ? searchReach(graph, props.search)
-          : null;
+    who?.kind === "everyone"
+      ? publicReach(graph)
+      : who?.kind === "member" && graph.members.has(who.memberId)
+        ? memberReach(graph, who.memberId, now)
+        : props.spotlight != null && graph.cards.has(props.spotlight)
+          ? { label: props.spotlight, cards: new Map([[props.spotlight, null]]), rooms: new Set<RoomId>() }
+          : props.search.trim() !== ""
+            ? searchReach(graph, props.search)
+            : null;
 
   const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
   const folderParent = folder ? boxes.find((box) => box.room.id === folder.parentRoomId) : undefined;
@@ -343,7 +352,7 @@ export function RoomsMap(props: RoomsMapProps) {
       else focusRoom(box);
       if (room.parentRoomId !== null) setOpenFolder(room.id);
     },
-    highlight: setWho,
+    highlight: (memberId) => setWho({ kind: "member", memberId }),
   }));
 
   const onWheel = useEffectEvent((event: WheelEvent) => {
@@ -379,6 +388,13 @@ export function RoomsMap(props: RoomsMapProps) {
   const canSum = (from: RoomId, to: RoomId) =>
     from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
 
+  /** Moves a card; a Folder that it leaves empty goes, and its window closes. */
+  const move = async (card: Card, toRoomId: RoomId) => {
+    const { ok, dismantled } = await moveCard(store, graph, card, toRoomId);
+    if (dismantled !== null) setOpenFolder((id) => (id === dismantled ? null : id));
+    return ok;
+  };
+
   /** ⌘+Drag = Sum: a new independent Room with `wires(A) ∪ wires(B)`, then the card moves into it. */
   const sum = async (card: Card, to: RoomId) => {
     const from = card.roomId;
@@ -397,8 +413,7 @@ export function RoomsMap(props: RoomsMapProps) {
       });
       if (!set.ok) return;
     }
-    const moved = await store.run("card.move", { cardId: card.id, toRoomId: roomId });
-    if (moved.ok)
+    if (await move(card, roomId))
       store.setNotice(`Made ${name} with ${wires.length} Wires and moved ${cardFace(card).title} in.`);
   };
 
@@ -415,10 +430,7 @@ export function RoomsMap(props: RoomsMapProps) {
       ...current,
       slots: { ...current.slots, [targetKey(roomTarget(folderId))]: { col, row, w: 1, h: 1 } },
     }));
-    for (const each of [intent.target, card]) {
-      const moved = await store.run("card.move", { cardId: each.id, toRoomId: folderId });
-      if (!moved.ok) return;
-    }
+    for (const each of [intent.target, card]) if (!(await move(each, folderId))) return;
     setOpenFolder(folderId);
   };
 
@@ -432,24 +444,33 @@ export function RoomsMap(props: RoomsMapProps) {
         props.onLayout((current) => commitSlots(current, grid.items, intent));
         if (intent.roomId === card.roomId) return;
         if (summing && canSum(card.roomId, intent.roomId)) void sum(card, intent.roomId);
-        else void store.run("card.move", { cardId: card.id, toRoomId: intent.roomId });
+        else void move(card, intent.roomId);
         return;
       }
       case "folder-new":
         void makeFolder(card, intent);
         return;
       case "into-folder":
-        if (card.roomId !== intent.folder.id)
-          void store.run("card.move", { cardId: card.id, toRoomId: intent.folder.id });
+        if (card.roomId !== intent.folder.id) void move(card, intent.folder.id);
     }
   };
 
-  const wireMember = (memberId: MemberId, value: string) => {
+  /** A drop of a Who chip: a Wire for a Member, or `public: true` for Everyone (VIEW only, never on Private). */
+  const wireWho = (who: WhoPick, value: string) => {
     const spot = parseDrop(value);
-    const at = (target: Target, level: Level) => void store.runCall(newWireCall(target, memberId, level));
+    const at = (target: Target, level: Level) => {
+      if (who.kind === "member") {
+        void store.runCall(newWireCall(target, who.memberId, level));
+        return;
+      }
+      const refusal = everyoneRefusal(target, level);
+      if (refusal !== null) store.setNotice(refusal);
+      else void store.runCall(publicCall(target, true));
+    };
     switch (spot.kind) {
       case "room":
-        if (spot.roomId === PRIVATE_ROOM_ID)
+        // Everyone on Private gets its own refusal from `everyoneRefusal`.
+        if (who.kind === "member" && spot.roomId === PRIVATE_ROOM_ID)
           store.setNotice("The Private room holds no Wires. Drop on a card instead.");
         else at(roomTarget(spot.roomId), "view");
         return;
@@ -581,7 +602,7 @@ export function RoomsMap(props: RoomsMapProps) {
         setDrag({ ...current, ...moved, over });
         return;
       }
-      case "member":
+      case "who":
         setDrag({ ...current, ...moved, over: dropAt(pointer, () => true) });
         return;
     }
@@ -598,7 +619,7 @@ export function RoomsMap(props: RoomsMapProps) {
     if (!current.moved) {
       if (current.kind === "card") setSelected((id) => (id === current.card.id ? null : current.card.id));
       if (current.kind === "folder") setOpenFolder((id) => (id === current.roomId ? null : current.roomId));
-      if (current.kind === "member") setWho((id) => (id === current.memberId ? null : current.memberId));
+      if (current.kind === "who") setWho((picked) => (sameWho(picked, current.who) ? null : current.who));
       return;
     }
     switch (current.kind) {
@@ -621,8 +642,8 @@ export function RoomsMap(props: RoomsMapProps) {
       case "window":
         landRoom(current.roomId);
         return;
-      case "member":
-        if (current.over) wireMember(current.memberId, current.over);
+      case "who":
+        if (current.over) wireWho(current.who, current.over);
         return;
       case "card-size": {
         const grid = grids.get(current.roomId);
@@ -767,7 +788,7 @@ export function RoomsMap(props: RoomsMapProps) {
       "roomId" in drag.intent &&
       drag.intent.roomId === roomId) ||
     (drag?.kind === "folder" && drag.over === roomId) ||
-    (drag?.kind === "member" && drag.over === roomDrop(roomId));
+    (drag?.kind === "who" && drag.over === roomDrop(roomId));
   const summing = (roomId: RoomId) =>
     drag?.kind === "card" &&
     drag.sum &&
@@ -776,6 +797,15 @@ export function RoomsMap(props: RoomsMapProps) {
     canSum(drag.card.roomId, roomId);
 
   const startRename = (roomId: RoomId) => setRenaming({ roomId, value: roomName(roomId) });
+  const deleteRoom = async (room: Room) => {
+    const deleted = await store.run("room.delete", { roomId: room.id });
+    if (deleted.ok) store.setNotice(`Deleted ${room.name}. Undo brings it back.`);
+  };
+  const deleteCard = async (card: Card) => {
+    const deleted = await store.run("card.delete", { cardId: card.id });
+    if (deleted.ok) store.setNotice(`Deleted ${cardFace(card).title}. Undo brings it back.`);
+  };
+
   const commitRename = () => {
     if (!renaming) return;
     const name = renaming.value.trim().slice(0, 80);
@@ -809,7 +839,7 @@ export function RoomsMap(props: RoomsMapProps) {
     return phone ? {} : { left, top };
   };
   const dropTier = (target: Target): Level | null => {
-    if (drag?.kind !== "member" || drag.over === null) return null;
+    if (drag?.kind !== "who" || drag.over === null) return null;
     const spot = parseDrop(drag.over);
     return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
   };
@@ -843,6 +873,13 @@ export function RoomsMap(props: RoomsMapProps) {
         onSelect: () => {
           if (address !== null) copyAddress(address);
         },
+      },
+      {
+        id: "delete",
+        label: "Delete card",
+        danger: true,
+        ...cardDeleteBlock(graph, card),
+        onSelect: () => void deleteCard(card),
       },
     ];
   };
@@ -937,6 +974,14 @@ export function RoomsMap(props: RoomsMapProps) {
                   parentRoomId: box.room.id,
                   public: false,
                 }),
+            },
+            {
+              id: "delete",
+              label: "Delete room",
+              danger: true,
+              disabled: box.isPrivate || box.items.length > 0,
+              hint: box.isPrivate ? "The Private room stays." : "Move its cards and folders out first.",
+              onSelect: () => void deleteRoom(box.room),
             },
           ];
           return (
@@ -1089,11 +1134,13 @@ export function RoomsMap(props: RoomsMapProps) {
           graph={graph}
           open={whoOpen}
           active={who}
-          reach={(memberId) => memberReach(graph, memberId, now)}
+          reach={(pick) =>
+            pick.kind === "everyone" ? publicReach(graph) : memberReach(graph, pick.memberId, now)
+          }
           onToggle={() => setWhoOpen(!whoOpen)}
           onHighlight={setWho}
           onEdit={props.onEditMember}
-          onPress={(memberId, event) => press(event, { kind: "member", memberId, over: null })}
+          onPress={(pick, event) => press(event, { kind: "who", who: pick, over: null })}
         />
       </div>
 
@@ -1106,7 +1153,8 @@ export function RoomsMap(props: RoomsMapProps) {
           now={now}
           runCall={store.runCall}
           dropTier={dropTier(matrix)}
-          highlightMember={who}
+          highlight={who}
+          dragEveryone={drag?.kind === "who" && drag.moved && drag.who.kind === "everyone"}
           onClose={() => setMatrix(null)}
           style={matrixStyle()}
         />
@@ -1175,14 +1223,21 @@ export function RoomsMap(props: RoomsMapProps) {
           <span className="ghost-pill">{ghostText(drag.card, drag.intent, ghostSum)}</span>
         </div>
       )}
-      {drag?.kind === "member" && drag.moved && (
+      {drag?.kind === "who" && drag.moved && (
         <div className="ghost" style={{ left: drag.pointer.x, top: drag.pointer.y }} aria-hidden="true">
           {(() => {
-            const member = graph.members.get(drag.memberId);
+            if (drag.who.kind === "everyone")
+              return (
+                <span className="ghost-pill">
+                  <Icon name="globe" />
+                  {`${EVERYONE_LABEL}: drop on a Room, card or VIEW tier`}
+                </span>
+              );
+            const member = graph.members.get(drag.who.memberId);
             return (
               <span className="ghost-pill">
                 {member && <Icon name={memberIcon(member)} />}
-                {member ? `${member.name}: drop on a Room, card or tier` : drag.memberId}
+                {member ? `${member.name}: drop on a Room, card or tier` : drag.who.memberId}
               </span>
             );
           })()}
@@ -1218,7 +1273,7 @@ export function RoomsMap(props: RoomsMapProps) {
             onMove={(toRoomId) => {
               setMoving(null);
               land(movingCard.id);
-              void store.run("card.move", { cardId: movingCard.id, toRoomId });
+              void move(movingCard, toRoomId);
             }}
           />
         </Dialog>

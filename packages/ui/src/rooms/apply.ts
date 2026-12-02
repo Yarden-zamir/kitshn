@@ -189,3 +189,9 @@ export const newWireCall = (target: Target, who: MemberId, level: Level): Call =
   name: "wire.set",
   input: wireSetInput(target, null, { who, level, ops: null, needsPasskey: false, asks: null, endsAt: null }),
 });
+
+/** The call that turns `public` (Everyone, view only) on or off for `target`. */
+export const publicCall = (target: Target, on: boolean): Call =>
+  target.targetKind === "card"
+    ? { name: "card.set_public", input: { cardId: target.targetId, public: on } }
+    : { name: "room.set_public", input: { roomId: target.targetId, public: on } };
