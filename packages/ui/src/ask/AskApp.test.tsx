@@ -73,6 +73,22 @@ describe("AskApp", () => {
     expect(status()).toBe("PENDING");
   });
 
+  it("Next → next to the APPROVED stamp steps to the next Ask inside the Undo window", async () => {
+    const second = makeAsk({ id: "ask-2" as AskId, op: "exec.run" });
+    await mount([makeAsk(), second]);
+    await press(/^Approve/);
+    const stamp = screen.getByText("✓ APPROVED").closest(".ask-answered") as HTMLElement;
+    expect(stamp.querySelector(".ask-next")?.textContent).toBe("Next →");
+    await press("Next →");
+    expect(screen.getByText("ASK 2 OF 2")).toBeTruthy();
+    expect(screen.getByText("exec.run")).toBeTruthy();
+    // The last Ask has no Next.
+    await press("Deny");
+    expect(screen.queryByRole("button", { name: "Next →" })).toBeNull();
+    // Let both answers leave, so no Undo window outlives the test.
+    await wait(UNDO_MS);
+  });
+
   it("sends a passkey approval at once through the passkey route, with no Undo", async () => {
     const { source } = await mount([makeAsk({ needsPasskey: true })]);
     await press(/^Approve/);

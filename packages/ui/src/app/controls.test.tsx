@@ -249,6 +249,75 @@ describe("Store editor", () => {
   });
 });
 
+describe("deletes", () => {
+  it("deletes a card from its menu through card.delete, and keeps the admin card", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    fireEvent.contextMenu(tile(/^admin/), { clientX: 40, clientY: 40 });
+    const adminDelete = screen.getByRole("menuitem", { name: /Delete card/ }) as HTMLButtonElement;
+    expect(adminDelete.disabled).toBe(true);
+    expect(adminDelete.textContent).toContain("The admin card stays.");
+    fireEvent.keyDown(adminDelete, { key: "Escape" });
+
+    fireEvent.contextMenu(tile(/^minecraft/), { clientX: 40, clientY: 40 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
+    expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^minecraft/ })).toBeNull());
+    expect(await screen.findByText("Deleted minecraft. Undo brings it back.")).toBeTruthy();
+  });
+
+  it("deletes an empty Room through room.delete, and keeps a full Room and Private", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    await userEvent.click(screen.getByRole("button", { name: "Room Games actions" }));
+    const full = screen.getByRole("menuitem", { name: /Delete room/ }) as HTMLButtonElement;
+    expect(full.disabled).toBe(true);
+    expect(full.textContent).toContain("Move its cards and folders out first.");
+    await userEvent.click(screen.getByRole("button", { name: "Room Games actions" }));
+    await userEvent.click(screen.getByRole("button", { name: "Room Private actions" }));
+    const privateDelete = screen.getByRole("menuitem", { name: /Delete room/ }) as HTMLButtonElement;
+    expect(privateDelete.disabled).toBe(true);
+    expect(privateDelete.textContent).toContain("The Private room stays.");
+    await userEvent.click(screen.getByRole("button", { name: "Room Private actions" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
+    const form = await dialog("New Room");
+    await userEvent.type(within(form).getByLabelText("Name"), "Garden");
+    await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
+    await room("Garden");
+    await userEvent.click(screen.getByRole("button", { name: "Room Garden actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete room" }));
+    expect(call).toHaveBeenCalledWith("room.delete", { roomId: expect.any(String) });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Room Garden" })).toBeNull());
+  });
+});
+
+describe("Inbox", () => {
+  it("Review on the Ask toast closes an open card panel and shows the Inbox", async () => {
+    const { push } = renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
+    expect(await dialog("riffle")).toBeTruthy();
+    await push({ type: "ask.created", askId: "ask-deploy" });
+    const toast = await screen.findByText(/claude-laptop asks compose\.deploy on riffle/);
+    await userEvent.click(
+      within(toast.closest(".toast") as HTMLElement).getByRole("button", { name: "Review" }),
+    );
+    expect(await dialog("Inbox")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "riffle" })).toBeNull();
+  });
+
+  it("the topbar Inbox closes an open card panel", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
+    await dialog("riffle");
+    await userEvent.click(screen.getByRole("button", { name: /^Inbox/ }));
+    expect(await dialog("Inbox")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "riffle" })).toBeNull();
+  });
+});
+
 describe("card menu", () => {
   it("opens on right-click with Open, Access Matrix, Move to…, public and Copy address", async () => {
     const { call } = renderApp();
@@ -259,7 +328,7 @@ describe("card menu", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Open", "Access Matrix", "Move to…", "Make public", "Copy address"]);
+    ).toEqual(["Open", "Access Matrix", "Move to…", "Make public", "Copy address", "Delete card"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Make public" }));
     expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "riffle", public: true });
 

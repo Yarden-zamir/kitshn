@@ -1,11 +1,12 @@
 // The Rooms store: the server snapshot, the optimistic view over it (`useOptimistic`), the session Undo stack,
 // and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
-import type { ChangeId, OpInput, OpName, OpResult } from "@kitshn/core/client";
+import type { Card, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { resultNotice } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall } from "./apply.ts";
+import { emptiedFolder } from "./model.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
 export type Load =
@@ -104,4 +105,23 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     notice,
     setNotice,
   };
+}
+
+/**
+ * Moves a card. A Folder that the move leaves empty goes too (`room.delete`), so no empty Folder stays behind.
+ * `dismantled`: the id of that Folder once it is gone. Undo brings it back (two changes: delete, then move).
+ */
+export async function moveCard(
+  store: Pick<ReturnType<typeof useRooms>, "run" | "setNotice">,
+  graph: Graph,
+  card: Card,
+  toRoomId: RoomId,
+): Promise<{ readonly ok: boolean; readonly dismantled: RoomId | null }> {
+  const folder = emptiedFolder(graph, card, toRoomId);
+  const moved = await store.run("card.move", { cardId: card.id, toRoomId });
+  if (!moved.ok || folder === null) return { ok: moved.ok, dismantled: null };
+  const deleted = await store.run("room.delete", { roomId: folder.id });
+  if (!deleted.ok) return { ok: true, dismantled: null };
+  store.setNotice(`Folder ${folder.name} was empty, so it is gone. Undo brings it back.`);
+  return { ok: true, dismantled: folder.id };
 }

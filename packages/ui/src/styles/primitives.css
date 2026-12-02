@@ -300,9 +300,23 @@
   background: var(--coral);
   color: #19191b;
 }
-.menu [role="menuitem"]:disabled {
+.menu [role="menuitem"]:disabled,
+.menu [role="menuitem"]:disabled:hover {
   opacity: 0.45;
   cursor: not-allowed;
+  background: none;
+  color: var(--ink);
+}
+.menu [role="menuitem"].has-hint:disabled {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  opacity: 1;
+  color: var(--muted);
+}
+.menu-hint {
+  font-size: 0.72rem;
+  font-weight: 600;
 }
 
 .dialog {

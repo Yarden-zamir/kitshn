@@ -41,7 +41,7 @@ import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { useRooms } from "../rooms/store.ts";
+import { moveCard, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer, formatBytes } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
@@ -217,6 +217,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setInboxOpen(false);
     setOpenCard(cardId);
   };
+  const openInbox = () => {
+    closePanel();
+    setOpenCard(null);
+    setAskToast(null);
+    setInboxOpen(true);
+  };
 
   /** Each dropped file becomes a `file` card in the Room, then its bytes upload (`files.publish`). */
   const dropFiles = async (roomId: RoomId, files: readonly File[]) => {
@@ -269,7 +275,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       keywords: PANELS[name].keywords,
       run: () => openPanel(name),
     })),
-    { id: "inbox", group: "Action", label: "Open Inbox", keywords: "asks", run: () => setInboxOpen(true) },
+    { id: "inbox", group: "Action", label: "Open Inbox", keywords: "asks", run: openInbox },
     { id: "fit", group: "Action", label: "Fit map", run: () => map.current?.fit() },
     {
       id: "theme",
@@ -356,14 +362,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         >
           Panels ▾
         </Button>
-        <Button
-          size="sm"
-          pressed={inboxOpen}
-          onClick={() => {
-            if (!inboxOpen) closePanel();
-            setInboxOpen(!inboxOpen);
-          }}
-        >
+        <Button size="sm" pressed={inboxOpen} onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}>
           Inbox <span className="badge">{asks.length}</span>
         </Button>
         <Tooltip content="Undo your last change on the map.">
@@ -445,7 +444,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             <MachinesPanel source={source.panels} origin={window.location.origin} onClose={closePanel} />
           )}
           {panel === "library" && (
-            <LibraryPanel source={source.panels} onOpenCard={openCardPanel} onClose={closePanel} />
+            <LibraryPanel
+              source={source.panels}
+              onOpenCard={openCardPanel}
+              deleteCard={(cardId) => store.run("card.delete", { cardId })}
+              onClose={closePanel}
+            />
           )}
           {panel === "ports" && (
             <PortsReposPanel
@@ -511,14 +515,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       )}
 
       {askToast && !inboxOpen && (
-        <AskToast
-          ask={askToast}
-          onOpen={() => {
-            setAskToast(null);
-            setInboxOpen(true);
-          }}
-          onDismiss={() => setAskToast(null)}
-        />
+        <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
       )}
       {store.notice !== null && (
         <ToastRegion>
@@ -567,7 +564,7 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
         <MoveTo
           graph={graph}
           card={card}
-          onMove={(toRoomId) => void store.run("card.move", { cardId: card.id, toRoomId })}
+          onMove={(toRoomId) => void moveCard(store, graph, card, toRoomId)}
         />
         <AccessMatrix
           graph={graph}
@@ -576,7 +573,7 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
           now={now}
           runCall={store.runCall}
           dropTier={null}
-          highlightMember={null}
+          highlight={null}
         />
         {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
         {logs && <LiveStreamViewer source={logs} label={`Logs of ${face.title}`} />}

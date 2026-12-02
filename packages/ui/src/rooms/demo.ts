@@ -1,6 +1,7 @@
 // The `?demo=1` graph and a fake Worker, so the Rooms app runs with no backend. Ops go through the same
 // `applyCall` and K-105 check as the optimistic UI.
 import {
+  ADMIN_KIND,
   GraphError,
   buildGraph,
   type Card,
@@ -242,6 +243,25 @@ export const demoLogs: StreamSource = (onLine, onEnd) => {
 type Failure = Extract<OpResult<OpName>, { error: unknown }>["error"];
 const refuse = (code: Failure["code"], message: string) => ({ ok: false, error: { code, message } }) as const;
 
+/** The delete gates of the Worker (packages/edge/src/v3/kernel/op.ts), with its words. */
+function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null {
+  if (call.name === "room.delete") {
+    const { roomId } = call.input;
+    if (roomId === PRIVATE_ROOM_ID) return "The Private room stays.";
+    if (graph.cards.some((card) => card.roomId === roomId))
+      return `Room ${roomId} holds cards. Move them out first.`;
+    if (graph.rooms.some((room) => room.parentRoomId === roomId))
+      return `Room ${roomId} holds folders. Move them out first.`;
+  }
+  if (call.name === "card.delete") {
+    const card = graph.cards.find((each) => each.id === call.input.cardId);
+    if (card?.kind === ADMIN_KIND) return "The admin card stays (K-105).";
+    if (graph.cards.some((each) => each.placeId === call.input.cardId))
+      return `Card ${call.input.cardId} runs cards. Move or delete them first.`;
+  }
+  return null;
+}
+
 /** The output that the Worker would send for `call`. */
 function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean): OpOutput<OpName> {
   switch (call.name) {
@@ -456,6 +476,8 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
       call.input.targetId === PRIVATE_ROOM_ID
     )
       return refuse("invalid", "The Private room holds no Wires.");
+    const deleteRefusal = demoDeleteRefusal(snapshot, call);
+    if (deleteRefusal !== null) return refuse("invalid", deleteRefusal);
     const k105 = k105Refusal(snapshot, call, Date.now());
     if (k105 !== null) return refuse("k105", k105);
     ids += 1;

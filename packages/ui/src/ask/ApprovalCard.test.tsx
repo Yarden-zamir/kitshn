@@ -67,6 +67,28 @@ describe("ApprovalCard", () => {
     expect(pressed.map((b) => b.textContent)).toEqual(["24h", "Whole Room", "Full level"]);
   });
 
+  it("offers Next → beside an answered Ask when another one follows, and not on a pending Ask", () => {
+    const onGo = vi.fn();
+    const denied = makeAsk({ state: { status: "denied", by: "you", byYou: true } });
+    const { unmount } = render(
+      <ApprovalCard
+        ask={denied}
+        position={0}
+        total={2}
+        now={NOW}
+        busy={false}
+        onAnswer={() => {}}
+        onRevoke={() => {}}
+        onGo={onGo}
+      />,
+    );
+    press("Next →");
+    expect(onGo).toHaveBeenCalledWith(1);
+    unmount();
+    renderCard(makeAsk(), { total: 2 });
+    expect(screen.queryByRole("button", { name: "Next →" })).toBeNull();
+  });
+
   it("shows the passkey badge on Approve when the approval needs one", () => {
     renderCard(makeAsk({ needsPasskey: true }));
     expect(screen.getByRole("button", { name: /^Approve/ }).textContent).toContain("Passkey");

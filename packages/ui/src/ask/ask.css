@@ -115,6 +115,18 @@ body {
   border: var(--bw) dashed var(--border);
   border-radius: var(--r-ctl);
 }
+.ask-answered {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ask-answered .stamp {
+  flex: 1;
+  min-width: 0;
+}
+.ask-next {
+  flex: none;
+}
 .stamp {
   display: flex;
   flex-wrap: wrap;

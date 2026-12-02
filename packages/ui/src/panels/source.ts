@@ -26,6 +26,8 @@ export interface Job {
   /** The reason of a failure, or the report of a run. */
   readonly summary: string | null;
   readonly createdAt: number;
+  /** The run ids of a backup or restore and, once a backup ends, its report (`BackupReport` of the daemon). */
+  readonly progress: Readonly<Record<string, unknown>> | null;
 }
 
 export interface Machine {
@@ -106,10 +108,25 @@ export interface WaitingRun {
   readonly title: string;
 }
 
+/** The snapshot that a succeeded backup job left: its restic run id and the paths that it holds. */
+export interface RestorePoint {
+  readonly runId: string;
+  readonly paths: readonly string[];
+}
+
+/** The restore point of a job, or null when it is not a succeeded backup with a run id and paths. */
+export function restorePointOf(job: Job): RestorePoint | null {
+  if (job.kind !== "backup" || job.state !== "succeeded" || job.progress === null) return null;
+  const { runId, paths } = job.progress;
+  if (typeof runId !== "string" || !Array.isArray(paths) || paths.length === 0) return null;
+  return paths.every((path) => typeof path === "string") ? { runId, paths } : null;
+}
+
 export interface BackupActions {
+  /** `backup.run`: the daemon of the card's machine backs it up now. */
   readonly backup: (cardId: CardId) => Promise<void>;
-  /** Restores the snapshot of a backup job. */
-  readonly restore: (cardId: CardId, jobId: string) => Promise<void>;
+  /** `backup.restore`: the daemon first keeps the current state as a run (K-1820), then restores `point`. */
+  readonly restore: (cardId: CardId, point: RestorePoint) => Promise<void>;
 }
 
 export interface PanelsSource {
@@ -131,8 +148,7 @@ export interface PanelsSource {
   readonly waitingRuns: () => Promise<readonly WaitingRun[]>;
   /** Lets a blocked run through the preview gate and reruns it (`github.rerun_on_allow`). */
   readonly allowRun: (cardId: CardId, runId: string) => Promise<void>;
-  /** null: the kernel has no op that starts a backup or a restore yet. */
-  readonly backups: BackupActions | null;
+  readonly backups: BackupActions;
 }
 
 /** The kind of a job that the Backups panel shows. */
@@ -230,6 +246,7 @@ export const httpPanelsSource: PanelsSource = {
       callerName: str,
       summary: orNull(str),
       createdAt: num,
+      progress: orNull(isRecord),
     }),
   machines: async () =>
     listOf<Machine>(await getJson("/api/machines"), "machines", "/api/machines", {
@@ -281,8 +298,14 @@ export const httpPanelsSource: PanelsSource = {
   async allowRun(cardId, runId) {
     pluginData(await callPluginOp("github.rerun_on_allow", { cardId, runId }));
   },
-  // Known limit: the backup engine runs on the daemon, but no kernel op starts it yet. Revisit with the backup op.
-  backups: null,
+  backups: {
+    async backup(cardId) {
+      pluginData(await callPluginOp("backup.run", { cardId }));
+    },
+    async restore(cardId, { runId, paths }) {
+      pluginData(await callPluginOp("backup.restore", { cardId, runId, paths }));
+    },
+  },
 };
 
 /** The command that joins a machine with a join token (the K-602 join script). */

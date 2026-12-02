@@ -45,7 +45,13 @@ const change = (id: string, summary: string, extra = {}) => ({
   undoneBy: null,
   ...extra,
 });
-const job = (id: string, kind: string, state: string, summary: string | null = null) => ({
+const job = (
+  id: string,
+  kind: string,
+  state: string,
+  summary: string | null = null,
+  progress: Readonly<Record<string, unknown>> | null = null,
+) => ({
   id,
   placeId: null,
   cardId: "riffle",
@@ -53,7 +59,7 @@ const job = (id: string, kind: string, state: string, summary: string | null = n
   caller: "ana",
   callerName: "Ana",
   state,
-  progress: null,
+  progress,
   summary,
   createdAt: NOW,
 });
@@ -78,25 +84,56 @@ describe("over the Worker", () => {
     expect(http.routes()).toContain("GET /api/changes?cardId=riffle");
   });
 
-  it("Backups shows only backup and restore runs from /api/jobs, read-only while the kernel has no backup op", async () => {
-    worker({
+  it("Backups lists backup and restore runs from /api/jobs and starts backup.run and backup.restore over /op", async () => {
+    const http = worker({
       "GET /api/jobs": {
         jobs: [
-          job("j1", "backup", "succeeded", "snapshot 2 GB"),
+          job("j1", "backup", "succeeded", "snapshot 2 GB", { runId: "run-1", paths: ["data", "db.dump"] }),
           job("j2", "deploy", "succeeded"),
           job("j3", "restore", "running"),
+          // A backup without its report gives no restore point.
+          job("j4", "backup", "succeeded", "old"),
         ],
+      },
+      "POST /op/backup.run": { ok: true, data: { jobId: "j5", runId: "run-5" } },
+      "POST /op/backup.restore": { ok: true, data: { jobId: "j6", runId: "run-6" } },
+    });
+    render(<BackupsPanel source={source} graph={graph} onClose={noop} />);
+    const riffle = await screen.findByRole("region", { name: "Backups of riffle" });
+    expect(within(riffle).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(riffle).getByText(/snapshot 2 GB/)).toBeTruthy();
+    // Every card on a machine shows, so it can start its first backup.
+    expect(screen.getByRole("region", { name: "Backups of minecraft" })).toBeTruthy();
+
+    await userEvent.click(within(riffle).getByRole("button", { name: "Back up now" }));
+    expect(await screen.findByText("Backup of riffle started.")).toBeTruthy();
+    expect(within(riffle).getAllByRole("button", { name: "Restore…" })).toHaveLength(1);
+    await userEvent.click(within(riffle).getByRole("button", { name: "Restore…" }));
+    await userEvent.click(within(riffle).getByRole("button", { name: "Restore" }));
+    expect(await screen.findByText("Restore of riffle started.")).toBeTruthy();
+    expect(http.sent.filter((each) => each.route.startsWith("POST"))).toEqual([
+      { route: "POST /op/backup.run", body: { cardId: "riffle" } },
+      {
+        route: "POST /op/backup.restore",
+        body: { cardId: "riffle", runId: "run-1", paths: ["data", "db.dump"] },
+      },
+    ]);
+  });
+
+  it("Backups shows the Worker's refusal, such as an offline machine", async () => {
+    worker({
+      "GET /api/jobs": { jobs: [] },
+      "POST /op/backup.run": {
+        ok: false,
+        error: { code: "offline", message: "The machine of riffle is not connected." },
       },
     });
     render(<BackupsPanel source={source} graph={graph} onClose={noop} />);
     const riffle = await screen.findByRole("region", { name: "Backups of riffle" });
-    expect(within(riffle).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(riffle).getByText(/snapshot 2 GB/)).toBeTruthy();
-    expect(screen.getByText(/no backup op yet/)).toBeTruthy();
-    expect((within(riffle).getByRole("button", { name: "Back up now" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
-    expect(within(riffle).queryByRole("button", { name: "Restore" })).toBeNull();
+    await userEvent.click(within(riffle).getByRole("button", { name: "Back up now" }));
+    expect(
+      await screen.findByText("Backup of riffle did not start: The machine of riffle is not connected."),
+    ).toBeTruthy();
   });
 
   it("Machines reads /api/machines and mints a join token with POST /api/machines/join-token", async () => {
@@ -132,7 +169,7 @@ describe("over the Worker", () => {
     expect(await screen.findByText("kitshn is paused, so no machine joins.")).toBeTruthy();
   });
 
-  it("Library reads /api/library and deletes files through files.delete", async () => {
+  it("Library reads /api/library, deletes files through files.delete and the card through card.delete", async () => {
     const http = worker({
       "GET /api/library": {
         items: [
@@ -150,14 +187,20 @@ describe("over the Worker", () => {
       "POST /op/files.delete": { ok: true, data: {} },
     });
     const onOpenCard = vi.fn();
-    render(<LibraryPanel source={source} onOpenCard={onOpenCard} onClose={noop} />);
+    const deleteCard = vi.fn(async () => ({ ok: true as const, data: { changeId: "c" as never } }));
+    render(<LibraryPanel source={source} onOpenCard={onOpenCard} deleteCard={deleteCard} onClose={noop} />);
     const trek = await screen.findByRole("listitem", { name: "trek-site" });
     expect(within(trek).getByText("2.0 KB")).toBeTruthy();
     await userEvent.click(within(trek).getByRole("button", { name: "Open" }));
     expect(onOpenCard).toHaveBeenCalledWith("trek-site");
-    await userEvent.click(within(trek).getByRole("button", { name: "Delete…" }));
+    await userEvent.click(within(trek).getByRole("button", { name: "Delete files…" }));
     await userEvent.click(within(trek).getByRole("button", { name: "Delete files" }));
     await screen.findByText("Deleted the files of trek-site.");
+    expect(deleteCard).not.toHaveBeenCalled();
+    await userEvent.click(within(trek).getByRole("button", { name: "Delete card…" }));
+    await userEvent.click(within(trek).getByRole("button", { name: "Delete card" }));
+    await screen.findByText("Deleted trek-site. Undo brings it back.");
+    expect(deleteCard).toHaveBeenCalledWith("trek-site");
     expect(http.sent).toContainEqual({
       route: "POST /op/files.delete",
       body: { cardId: "trek-site", path: null },
@@ -247,7 +290,7 @@ describe("over the Worker", () => {
 
   it("shows a failed read with Retry", async () => {
     worker({ "GET /api/library": { wrong: [] } });
-    render(<LibraryPanel source={source} onOpenCard={noop} onClose={noop} />);
+    render(<LibraryPanel source={source} onOpenCard={noop} deleteCard={vi.fn()} onClose={noop} />);
     expect((await screen.findByRole("alert")).textContent).toMatch(
       /Could not load the Library: \/api\/library: no items list/,
     );
