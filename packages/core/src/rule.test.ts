@@ -260,6 +260,18 @@ describe("kernelRequirements", () => {
     ).toEqual(["card:admin:control:room.set_public"]);
   });
 
+  it("room.delete and card.delete need control on the target; Private stands in as admin", () => {
+    expect(targets(kernelRequirements(graph, { op: "room.delete", input: { roomId: R("proj") } }))).toEqual([
+      "room:proj:control:room.delete",
+    ]);
+    expect(
+      targets(kernelRequirements(graph, { op: "room.delete", input: { roomId: R("private") } })),
+    ).toEqual(["card:admin:control:room.delete"]);
+    expect(targets(kernelRequirements(graph, { op: "card.delete", input: { cardId: C("doc") } }))).toEqual([
+      "card:doc:control:card.delete",
+    ]);
+  });
+
   it("wire.set needs control on the new target and on the old target of a moved Wire", () => {
     const fields = {
       who: M("bob"),

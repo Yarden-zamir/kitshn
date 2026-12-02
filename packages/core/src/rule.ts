@@ -207,9 +207,11 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         ? [room(call.input.roomId)]
         : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
     case "card.set_data":
+    case "card.delete":
       return [control(cardTarget(call.input.cardId))];
     case "room.rename":
     case "room.set_public":
+    case "room.delete":
       return [room(call.input.roomId)];
     case "card.move":
       return isPrivate(call.input.toRoomId)

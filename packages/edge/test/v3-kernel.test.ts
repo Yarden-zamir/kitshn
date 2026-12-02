@@ -437,6 +437,86 @@ describe("card and Room ops", () => {
   });
 });
 
+describe("room.delete and card.delete", () => {
+  const undo = async (object: string, change: { body: OpAnswer }) =>
+    (await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok;
+
+  it("dismantles an empty Folder with its Wires, refuses a Room that holds cards or Folders, and undoes", async () => {
+    const object = await seed();
+    const folder = await op(object, "ana", "room.create", { name: "F", parentRoomId: "team", public: false });
+    const folderId = String(folder.body.data?.roomId);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-folder", { targetId: folderId, who: "bob", level: "view" })),
+    );
+    expect((await op(object, "ana", "room.delete", { roomId: "team" })).body.error?.message).toContain(
+      "holds cards",
+    );
+    await inDb(object, (sql) => {
+      for (const id of ["app", "vault", "worker"]) {
+        const card = getCard(sql, id);
+        if (card !== null) putCard(sql, { ...card, roomId: "lab" });
+      }
+    });
+    expect((await op(object, "ana", "room.delete", { roomId: "team" })).body.error?.message).toContain(
+      "holds folders",
+    );
+    expect((await op(object, "bob", "room.delete", { roomId: folderId })).body.error?.code).toBe("refused");
+    expect((await op(object, "ana", "room.delete", { roomId: "private" })).body.error?.code).toBe("invalid");
+
+    const deleted = await op(object, "ana", "room.delete", { roomId: folderId });
+    expect(deleted.body.ok).toBe(true);
+    expect(await inDb(object, (sql) => [getRoom(sql, folderId), getWire(sql, "w-folder")])).toEqual([
+      null,
+      null,
+    ]);
+    expect(await undo(object, deleted)).toBe(true);
+    expect(await inDb(object, (sql) => getRoom(sql, folderId))).toMatchObject({ parentRoomId: "team" });
+    expect(await inDb(object, (sql) => getWire(sql, "w-folder"))).toMatchObject({ who: "bob" });
+  });
+
+  it("deletes a card with its Wires and undoes it; refuses admin, a busy place and a store with keys", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-app", { targetKind: "card", targetId: "app", who: "bob", level: "view" })),
+    );
+    const deleted = await op(object, "ana", "card.delete", { cardId: "app" });
+    expect(deleted.body.ok).toBe(true);
+    expect(await inDb(object, (sql) => [getCard(sql, "app"), getWire(sql, "w-app")])).toEqual([null, null]);
+    expect(await undo(object, deleted)).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "app"))).toMatchObject({ roomId: "team", kind: "file" });
+    expect(await inDb(object, (sql) => getWire(sql, "w-app"))).toMatchObject({ who: "bob" });
+
+    const code = async (cardId: string, who: Who = "ana") =>
+      (await op(object, who, "card.delete", { cardId })).body.error?.code;
+    expect(await code("admin")).toBe("invalid");
+    expect(await code("site")).toBe("refused");
+    expect(await code("gone")).toBe("not-found");
+    await inDb(object, (sql) => {
+      putCard(sql, { id: "vps", kind: "place", placeId: null, roomId: "team", public: false, body: {} });
+      putCard(sql, {
+        id: "job",
+        kind: "compose-app",
+        placeId: "vps",
+        roomId: "team",
+        public: false,
+        body: {},
+      });
+    });
+    expect(await code("vps")).toBe("invalid");
+    expect(
+      (
+        await op(object, "ana", "stores.set", {
+          cardId: "vault",
+          key: "TOKEN",
+          value: "s3cret",
+          preview: false,
+        })
+      ).body.ok,
+    ).toBe(true);
+    expect(await code("vault")).toBe("invalid");
+  });
+});
+
 describe("service token ids", () => {
   it("names a token leaf's service token in Access policies and keeps it across a rename", async () => {
     const object = await seed();

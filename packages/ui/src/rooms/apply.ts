@@ -98,6 +98,20 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
         cards: [...graph.cards, { id: newId as CardId, kind, roomId, placeId, public: false, body }],
       });
     }
+    case "card.delete": {
+      const { cardId } = call.input;
+      return withGraph({
+        cards: graph.cards.filter((card) => card.id !== cardId),
+        wires: graph.wires.filter((wire) => !(wire.targetKind === "card" && wire.targetId === cardId)),
+      });
+    }
+    case "room.delete": {
+      const { roomId } = call.input;
+      return withGraph({
+        rooms: graph.rooms.filter((room) => room.id !== roomId),
+        wires: graph.wires.filter((wire) => !(wire.targetKind === "room" && wire.targetId === roomId)),
+      });
+    }
     case "card.set_data": {
       const { cardId, data } = call.input;
       return withGraph({

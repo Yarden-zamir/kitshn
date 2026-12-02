@@ -68,6 +68,7 @@ const STATUS: Record<OpError["code"], number> = {
   passkey: 403,
   k105: 409,
   paused: 423,
+  offline: 503,
   "not-found": 404,
   internal: 500,
 };
