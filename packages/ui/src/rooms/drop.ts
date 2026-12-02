@@ -48,16 +48,32 @@ export interface DropGrid {
   readonly items: readonly GridItem[];
 }
 
+export type SlotIntent = Extract<DropIntent, { kind: "slot" }>;
+
 export function resolveCardDrop(grid: DropGrid, card: Card, span: Span, lx: number, ly: number): DropIntent {
   const key = targetKey(cardTarget(card.id));
-  const rects = grid.items.map((item) => item.rect);
-  const hit = hitRect(rects, lx, ly, key);
+  const hit = hitRect(
+    grid.items.map((item) => item.rect),
+    lx,
+    ly,
+    key,
+  );
   const item = hit && grid.items.find((each) => each.rect.id === hit.rect.id);
   const canNest = grid.room.parentRoomId === null;
   if (hit && item && hit.zone === "center" && canNest) {
     if (item.kind === "folder") return { kind: "into-folder", folder: item.room };
     return { kind: "folder-new", roomId: grid.room.id, target: item.card, slot: item.rect };
   }
+  return resolveSlotDrop(grid, key, span, lx, ly);
+}
+
+/**
+ * The slot under the logical point for the tile `key`: an edge pushes that tile aside, a center pushes it away.
+ * A Folder drag takes only this, so a Folder never lands inside another tile.
+ */
+export function resolveSlotDrop(grid: DropGrid, key: string, span: Span, lx: number, ly: number): SlotIntent {
+  const rects = grid.items.map((item) => item.rect);
+  const hit = hitRect(rects, lx, ly, key);
   const edge = hit === null || hit.zone === "center" ? null : { rect: hit.rect, zone: hit.zone };
   const cell = edge
     ? edgeInsertCell(edge.rect, edge.zone, span.w, grid.cols)
@@ -70,7 +86,7 @@ export function resolveCardDrop(grid: DropGrid, card: Card, span: Span, lx: numb
 export function commitSlots(
   layout: Layout,
   items: readonly GridItem[],
-  intent: Pick<Extract<DropIntent, { kind: "slot" }>, "slot" | "pushed">,
+  intent: Pick<SlotIntent, "slot" | "pushed">,
 ): Layout {
   const slots: Record<string, Slot> = { ...layout.slots };
   for (const { rect } of items) {

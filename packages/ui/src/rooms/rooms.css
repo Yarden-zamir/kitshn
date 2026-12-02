@@ -368,6 +368,7 @@
 .tile.muted .tile-icon,
 .tile.muted .tile-art,
 .room.private .folder-mini,
+.ghost.priv .folder-mini,
 .ghost.priv .tile-icon,
 .ghost.priv .tile-art {
   filter: grayscale(1) opacity(0.75);
@@ -628,7 +629,8 @@
     4px 4px 0 0 var(--surface),
     5.5px 5.5px 0 0 var(--border);
 }
-.room.private .tile.folder {
+.room.private .tile.folder,
+.ghost.priv .tile.folder {
   background: var(--raised);
 }
 .folder-mini {
@@ -655,7 +657,8 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-tag);
 }
-.room.private .folder-count {
+.room.private .folder-count,
+.ghost.priv .folder-count {
   color: var(--muted);
   background: var(--surface);
 }

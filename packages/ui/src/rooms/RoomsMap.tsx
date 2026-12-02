@@ -24,6 +24,7 @@ import {
   type CSSProperties,
   type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -35,7 +36,16 @@ import type { Activity } from "./activity.ts";
 import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall, publicCall } from "./apply.ts";
 import { useArrivals } from "./arrivals.ts";
-import { commitSlots, parseDrop, resolveCardDrop, roomDrop, type DropGrid, type DropIntent } from "./drop.ts";
+import {
+  commitSlots,
+  parseDrop,
+  resolveCardDrop,
+  resolveSlotDrop,
+  roomDrop,
+  type DropGrid,
+  type DropIntent,
+  type SlotIntent,
+} from "./drop.ts";
 import { FolderWindow } from "./FolderWindow.tsx";
 import { MoveTo } from "./MoveTo.tsx";
 import {
@@ -86,7 +96,7 @@ import {
   type RoomBox,
   type WhoPick,
 } from "./model.ts";
-import { FolderTile, RoomCard, TileFace } from "./RoomCard.tsx";
+import { FolderFace, FolderTile, RoomCard, TileFace } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
@@ -100,6 +110,7 @@ interface Press {
   readonly moved: boolean;
 }
 type SizePreview = { readonly slot: GridRect; readonly pushed: ReadonlyMap<string, Cell> };
+type FolderItem = Extract<GridItem, { kind: "folder" }>;
 
 type DragKind =
   | { readonly kind: "pan"; readonly origin: View }
@@ -111,7 +122,13 @@ type DragKind =
       readonly sum: boolean;
       readonly intent: DropIntent | null;
     }
-  | { readonly kind: "folder"; readonly roomId: RoomId; readonly over: RoomId | null }
+  | {
+      readonly kind: "folder";
+      readonly folder: FolderItem;
+      readonly tilt: number;
+      /** A Folder lands only in a slot of a top-level Room: Folders hold no Folders. */
+      readonly intent: SlotIntent | null;
+    }
   | { readonly kind: "who"; readonly who: WhoPick; readonly over: string | null }
   | { readonly kind: "room"; readonly roomId: RoomId; readonly origin: Point }
   | { readonly kind: "room-size"; readonly roomId: RoomId; readonly cols: number }
@@ -124,6 +141,19 @@ type DragKind =
     }
   | { readonly kind: "window" | "window-size"; readonly roomId: RoomId; readonly origin: WindowPlace };
 type Drag = Press & DragKind;
+
+/** The drag ghost of a card or a Folder. */
+interface Ghost {
+  readonly span: Span;
+  readonly tilt: number;
+  /** The room that the drop lands in, or the room that the tile leaves while no drop shows. */
+  readonly roomId: RoomId;
+  readonly isPublic: boolean;
+  readonly tone: "sum" | "group" | null;
+  readonly folder: boolean;
+  readonly face: ReactNode;
+  readonly text: string;
+}
 
 /** Pixels a press must travel before it counts as a drag. */
 const SLOP = 5;
@@ -191,6 +221,9 @@ function edgeBar({ rect, zone }: { readonly rect: GridRect; readonly zone: Edge 
 }
 
 const clampInt = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(value)));
+/** The ghost tilt eases toward the horizontal pointer speed. */
+const nextTilt = (tilt: number, velocity: number) =>
+  tilt * 0.65 + Math.max(-6.5, Math.min(6.5, velocity * 0.42 - 1.4)) * 0.35;
 
 const freezeRooms = (layout: Layout, boxes: readonly RoomBox[]): Layout => ({
   ...layout,
@@ -249,7 +282,8 @@ export function RoomsMap(props: RoomsMapProps) {
   const [whoOpen, setWhoOpen] = useState(false);
   const [who, setWho] = useState<WhoPick | null>(null);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
-  const [landed, setLanded] = useState<CardId | null>(null);
+  /** The `targetKey` of the card or Folder tile that just landed. */
+  const [landed, setLanded] = useState<string | null>(null);
   const [landedRoom, setLandedRoom] = useState<RoomId | null>(null);
   const [snap, setSnap] = useState(0);
   const phone = usePhone();
@@ -375,9 +409,10 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // --- ops -------------------------------------------------------------------------------------------------
 
-  const land = (cardId: CardId) => {
-    setLanded(cardId);
-    setTimeout(() => setLanded((current) => (current === cardId ? null : current)), LAND_MS);
+  const land = (target: Target) => {
+    const key = targetKey(target);
+    setLanded(key);
+    setTimeout(() => setLanded((current) => (current === key ? null : current)), LAND_MS);
   };
   const landRoom = (roomId: RoomId) => {
     setLandedRoom(roomId);
@@ -434,14 +469,19 @@ export function RoomsMap(props: RoomsMapProps) {
     setOpenFolder(folderId);
   };
 
+  /** Saves the room that a slot drop lands in. */
+  const commitSlot = (intent: SlotIntent) => {
+    const grid = grids.get(intent.roomId);
+    if (!grid) throw new Error(`commitSlot: no grid for ${intent.roomId}`);
+    props.onLayout((current) => commitSlots(current, grid.items, intent));
+  };
+
   const dropCard = (card: Card, intent: DropIntent, summing: boolean) => {
-    land(card.id);
+    land(cardTarget(card.id));
     if ("roomId" in intent && intent.roomId !== card.roomId) landRoom(intent.roomId);
     switch (intent.kind) {
       case "slot": {
-        const grid = grids.get(intent.roomId);
-        if (!grid) throw new Error(`dropCard: no grid for ${intent.roomId}`);
-        props.onLayout((current) => commitSlots(current, grid.items, intent));
+        commitSlot(intent);
         if (intent.roomId === card.roomId) return;
         if (summing && canSum(card.roomId, intent.roomId)) void sum(card, intent.roomId);
         else void move(card, intent.roomId);
@@ -453,6 +493,15 @@ export function RoomsMap(props: RoomsMapProps) {
       case "into-folder":
         if (card.roomId !== intent.folder.id) void move(card, intent.folder.id);
     }
+  };
+
+  /** A Folder drop: a new slot in its Room, or a slot in another top-level Room that it moves into. */
+  const dropFolder = (folder: Room, intent: SlotIntent) => {
+    land(roomTarget(folder.id));
+    commitSlot(intent);
+    if (intent.roomId === folder.parentRoomId) return;
+    landRoom(intent.roomId);
+    void store.run("room.move", { roomId: folder.id, toParentRoomId: intent.roomId });
   };
 
   /** A drop of a Who chip: a Wire for a Member, or `public: true` for Everyone (VIEW only, never on Private). */
@@ -505,6 +554,18 @@ export function RoomsMap(props: RoomsMapProps) {
       setDrag(null);
       setCardMenu({ cardId, anchor: start });
     }, LONG_PRESS_MS);
+  };
+
+  /** The top-level Room under the pointer, also below an open Folder window: a Folder lands only there. */
+  const topRoomAt = (point: Point): RoomId | null => {
+    const value = dropAt(point, (each) => {
+      if (!isRoomDrop(each)) return false;
+      const spot = parseDrop(each);
+      return spot.kind === "room" && graph.rooms.get(spot.roomId)?.parentRoomId === null;
+    });
+    if (value === null) return null;
+    const spot = parseDrop(value);
+    return spot.kind === "room" ? spot.roomId : null;
   };
 
   const gridPoint = (roomId: RoomId, point: Point) => {
@@ -589,17 +650,18 @@ export function RoomsMap(props: RoomsMapProps) {
         const grid = roomId === null ? undefined : grids.get(roomId);
         const at = roomId === null ? null : gridPoint(roomId, pointer);
         const intent = grid && at ? resolveCardDrop(grid, current.card, current.span, at.lx, at.ly) : null;
-        const velocity = event.movementX;
-        const tilt = current.tilt * 0.65 + Math.max(-6.5, Math.min(6.5, velocity * 0.42 - 1.4)) * 0.35;
+        const tilt = nextTilt(current.tilt, event.movementX);
         setDrag({ ...current, ...moved, intent, tilt, sum: event.metaKey || event.ctrlKey });
         return;
       }
       case "folder": {
-        const roomId = roomAt(pointer);
-        const target = roomId === null ? undefined : graph.rooms.get(roomId);
-        const parent = graph.rooms.get(current.roomId)?.parentRoomId;
-        const over = target && target.parentRoomId === null && target.id !== parent ? target.id : null;
-        setDrag({ ...current, ...moved, over });
+        const { room, rect } = current.folder;
+        const roomId = topRoomAt(pointer);
+        const grid = roomId === null ? undefined : grids.get(roomId);
+        const at = roomId === null ? null : gridPoint(roomId, pointer);
+        const key = targetKey(roomTarget(room.id));
+        const intent = grid && at ? resolveSlotDrop(grid, key, toSpan(rect.w, rect.h), at.lx, at.ly) : null;
+        setDrag({ ...current, ...moved, intent, tilt: nextTilt(current.tilt, event.movementX) });
         return;
       }
       case "who":
@@ -618,7 +680,10 @@ export function RoomsMap(props: RoomsMapProps) {
     justDragged.current = current.moved && current.kind === "room";
     if (!current.moved) {
       if (current.kind === "card") setSelected((id) => (id === current.card.id ? null : current.card.id));
-      if (current.kind === "folder") setOpenFolder((id) => (id === current.roomId ? null : current.roomId));
+      if (current.kind === "folder") {
+        const folderId = current.folder.room.id;
+        setOpenFolder((id) => (id === folderId ? null : folderId));
+      }
       if (current.kind === "who") setWho((picked) => (sameWho(picked, current.who) ? null : current.who));
       return;
     }
@@ -633,10 +698,7 @@ export function RoomsMap(props: RoomsMapProps) {
         if (current.intent) dropCard(current.card, current.intent, current.sum);
         return;
       case "folder":
-        if (current.over) {
-          landRoom(current.over);
-          void store.run("room.move", { roomId: current.roomId, toParentRoomId: current.over });
-        }
+        if (current.intent) dropFolder(current.folder.room, current.intent);
         return;
       case "room":
       case "window":
@@ -684,9 +746,13 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // --- render ----------------------------------------------------------------------------------------------
 
+  /** The slot that a moved card or Folder would land in now. */
+  const dropSlot: SlotIntent | null =
+    (drag?.kind === "card" || drag?.kind === "folder") && drag.moved && drag.intent?.kind === "slot"
+      ? drag.intent
+      : null;
   const previewIn = (roomId: RoomId): SizePreview | null => {
-    if (drag?.kind === "card" && drag.moved && drag.intent?.kind === "slot" && drag.intent.roomId === roomId)
-      return drag.intent;
+    if (dropSlot?.roomId === roomId) return dropSlot;
     if (drag?.kind === "card-size" && drag.roomId === roomId) return drag.preview;
     return null;
   };
@@ -715,8 +781,9 @@ export function RoomsMap(props: RoomsMapProps) {
           }
           directWires={directWires(graph, roomTarget(item.room.id)).length}
           open={openFolder === item.room.id}
-          lifted={drag?.kind === "folder" && drag.moved && drag.roomId === item.room.id}
-          onPointerDown={(event) => press(event, { kind: "folder", roomId: item.room.id, over: null })}
+          lifted={drag?.kind === "folder" && drag.moved && drag.folder.room.id === item.room.id}
+          landed={landed === item.rect.id}
+          onPointerDown={(event) => press(event, { kind: "folder", folder: item, tilt: -2, intent: null })}
           onOpen={() => setOpenFolder(openFolder === item.room.id ? null : item.room.id)}
         />
       );
@@ -740,7 +807,7 @@ export function RoomsMap(props: RoomsMapProps) {
         bloomed={bloomed.has(card.id)}
         selected={selected === card.id}
         lifted={drag?.kind === "card" && drag.moved && drag.card.id === card.id}
-        landed={landed === card.id}
+        landed={landed === item.rect.id}
         activity={props.activity.get(card.id)}
         onMenu={(anchor) => setCardMenu({ cardId: card.id, anchor })}
         onPointerDown={(event) =>
@@ -762,9 +829,9 @@ export function RoomsMap(props: RoomsMapProps) {
   };
 
   const slotGhost = (preview: SizePreview | null) => {
-    if (!preview || drag?.kind !== "card") return null;
+    if (!preview || dropSlot === null) return null;
     const { x, y } = cellOrigin(preview.slot);
-    const edge = drag.intent?.kind === "slot" ? drag.intent.edge : null;
+    const { edge } = dropSlot;
     return (
       <>
         <div
@@ -787,7 +854,7 @@ export function RoomsMap(props: RoomsMapProps) {
       drag.intent !== null &&
       "roomId" in drag.intent &&
       drag.intent.roomId === roomId) ||
-    (drag?.kind === "folder" && drag.over === roomId) ||
+    (drag?.kind === "folder" && drag.moved && drag.intent?.roomId === roomId) ||
     (drag?.kind === "who" && drag.over === roomDrop(roomId));
   const summing = (roomId: RoomId) =>
     drag?.kind === "card" &&
@@ -902,16 +969,46 @@ export function RoomsMap(props: RoomsMapProps) {
     }
   };
 
-  const ghostCard = drag?.kind === "card" && drag.moved ? drag.card : null;
-  // The live bloom of the ghost: grayscale over Private (which clears direct Wires), full color over a Room.
-  const ghostOverPrivate =
-    drag?.kind === "card" &&
-    (drag.intent && "roomId" in drag.intent ? drag.intent.roomId : drag.card.roomId) === PRIVATE_ROOM_ID;
-  const ghostSum =
-    drag?.kind === "card" &&
-    drag.intent?.kind === "slot" &&
-    drag.sum &&
-    canSum(drag.card.roomId, drag.intent.roomId);
+  /** What a Folder drop does, in words, for the pill under the drag ghost. */
+  const folderGhostText = (folder: Room, intent: SlotIntent | null) => {
+    if (intent === null) return `${folder.name}: drop on a Room`;
+    if (intent.roomId === folder.parentRoomId) return `Reorder in ${roomName(intent.roomId)}`;
+    return intent.roomId === PRIVATE_ROOM_ID ? "Move to Private" : `Move into ${roomName(intent.roomId)}`;
+  };
+
+  /** The lifted card or Folder under the pointer, tilted by its speed, with a pill that says what the drop does. */
+  const ghost = ((): Ghost | null => {
+    if (drag?.kind === "card" && drag.moved) {
+      const { card, intent, span } = drag;
+      const sums = intent?.kind === "slot" && drag.sum && canSum(card.roomId, intent.roomId);
+      return {
+        span,
+        tilt: drag.tilt,
+        roomId: intent && "roomId" in intent ? intent.roomId : card.roomId,
+        isPublic: card.public,
+        tone: sums ? "sum" : intent?.kind === "folder-new" ? "group" : null,
+        folder: false,
+        face: <TileFace card={card} w={span.w} h={span.h} activity={undefined} />,
+        text: ghostText(card, intent, sums),
+      };
+    }
+    if (drag?.kind === "folder" && drag.moved) {
+      const { room, cards, rect } = drag.folder;
+      const parent = room.parentRoomId;
+      if (parent === null) throw new Error(`ghost: Folder ${room.id} has no parent Room`);
+      return {
+        span: toSpan(rect.w, rect.h),
+        tilt: drag.tilt,
+        roomId: drag.intent?.roomId ?? parent,
+        isPublic: room.public,
+        tone: null,
+        folder: true,
+        face: <FolderFace room={room} cards={cards} w={rect.w} />,
+        text: folderGhostText(room, drag.intent),
+      };
+    }
+    return null;
+  })();
 
   return (
     <div
@@ -1192,35 +1289,31 @@ export function RoomsMap(props: RoomsMapProps) {
         </nav>
       )}
 
-      {ghostCard && drag?.kind === "card" && (
+      {ghost && drag && (
         <div
           className={cx(
             "ghost",
-            ghostOverPrivate && !ghostCard.public && "priv",
-            ghostSum && "sum",
-            drag.intent?.kind === "folder-new" && "group",
+            // The live bloom: grayscale over Private (which clears direct Wires), full color over a Room.
+            ghost.roomId === PRIVATE_ROOM_ID && !ghost.isPublic && "priv",
+            ghost.tone,
           )}
-          style={{
-            left: drag.pointer.x,
-            top: drag.pointer.y,
-            ...accentStyle(drag.intent && "roomId" in drag.intent ? drag.intent.roomId : drag.card.roomId),
-          }}
+          style={{ left: drag.pointer.x, top: drag.pointer.y, ...accentStyle(ghost.roomId) }}
           aria-hidden="true"
         >
           <div
-            className={cx("tile ghost-card", `s${drag.span.w}x${drag.span.h}`)}
+            className={cx("tile ghost-card", ghost.folder && "folder", `s${ghost.span.w}x${ghost.span.h}`)}
             style={
               {
-                width: spanPx(drag.span.w, CELL_W),
-                height: spanPx(drag.span.h, CELL_H),
-                "--tilt": `${drag.tilt.toFixed(1)}deg`,
-                "--fit": Math.min(1, GHOST_MAX_W / spanPx(drag.span.w, CELL_W)),
+                width: spanPx(ghost.span.w, CELL_W),
+                height: spanPx(ghost.span.h, CELL_H),
+                "--tilt": `${ghost.tilt.toFixed(1)}deg`,
+                "--fit": Math.min(1, GHOST_MAX_W / spanPx(ghost.span.w, CELL_W)),
               } as CSSProperties
             }
           >
-            <TileFace card={ghostCard} w={drag.span.w} h={drag.span.h} activity={undefined} />
+            {ghost.face}
           </div>
-          <span className="ghost-pill">{ghostText(drag.card, drag.intent, ghostSum)}</span>
+          <span className="ghost-pill">{ghost.text}</span>
         </div>
       )}
       {drag?.kind === "who" && drag.moved && (
@@ -1241,14 +1334,6 @@ export function RoomsMap(props: RoomsMapProps) {
               </span>
             );
           })()}
-        </div>
-      )}
-      {drag?.kind === "folder" && drag.moved && (
-        <div className="ghost" style={{ left: drag.pointer.x, top: drag.pointer.y }} aria-hidden="true">
-          <span className="ghost-pill">
-            <Icon name="folder" />
-            {drag.over ? `Move ${roomName(drag.roomId)} into ${roomName(drag.over)}` : roomName(drag.roomId)}
-          </span>
         </div>
       )}
       {cardMenu && menuCard && (
@@ -1272,7 +1357,7 @@ export function RoomsMap(props: RoomsMapProps) {
             card={movingCard}
             onMove={(toRoomId) => {
               setMoving(null);
-              land(movingCard.id);
+              land(cardTarget(movingCard.id));
               void move(movingCard, toRoomId);
             }}
           />

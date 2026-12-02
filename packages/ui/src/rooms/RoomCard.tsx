@@ -230,18 +230,16 @@ export function RoomCard(props: RoomCardProps) {
   );
 }
 
-export interface FolderTileProps extends TileProps {
+export interface FolderFaceProps {
   readonly room: Room;
   readonly cards: readonly Card[];
-  readonly open: boolean;
-  readonly lifted: boolean;
-  readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
-  readonly onOpen: () => void;
+  readonly w: number;
+  /** Tier and Wire marks. The drag ghost shows none. */
+  readonly marks?: ReactNode;
 }
 
-/** A Folder (a child Room) in its parent's grid: a 2×2 preview of its cards, a count and its direct-Wire pill. */
-export function FolderTile(props: FolderTileProps) {
-  const { room, cards, rect } = props;
+/** The inside of a Folder tile: a 2×2 preview of its cards and a count. The drag ghost shows the same face. */
+export function FolderFace({ room, cards, w, marks }: FolderFaceProps) {
   const icons = cards.slice(0, 4).map((card) => cardFace(card).icon);
   const mini = (
     <span className="folder-mini" aria-hidden="true">
@@ -252,35 +250,12 @@ export function FolderTile(props: FolderTileProps) {
     </span>
   );
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label={`Folder ${room.name}, ${cards.length} cards`}
-      aria-expanded={props.open}
-      data-folder={room.id}
-      className={cx(
-        "tile folder",
-        `s${rect.w}x${rect.h}`,
-        props.open && "selected",
-        props.dim && "dim",
-        props.pushedTo && "pushed",
-        props.target && "folder-target",
-        props.lifted && "lifted",
-      )}
-      style={place(rect, props.pushedTo)}
-      onPointerDown={props.onPointerDown}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") props.onOpen();
-      }}
-    >
-      <span className="tile-badges start">
-        {reachMark(props.reach)}
-        {wirePill(props.directWires)}
-      </span>
+    <>
+      <span className="tile-badges start">{marks}</span>
       <span className="tile-badges">
         <span className="folder-count">{cards.length}</span>
       </span>
-      {rect.w === 1 ? (
+      {w === 1 ? (
         <>
           {mini}
           <span className="tile-name">{room.name}</span>
@@ -299,6 +274,57 @@ export function FolderTile(props: FolderTileProps) {
           </span>
         </span>
       )}
+    </>
+  );
+}
+
+export interface FolderTileProps extends TileProps {
+  readonly room: Room;
+  readonly cards: readonly Card[];
+  readonly open: boolean;
+  readonly lifted: boolean;
+  readonly landed: boolean;
+  readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
+  readonly onOpen: () => void;
+}
+
+/** A Folder (a child Room) in its parent's grid: a 2×2 preview of its cards, a count and its direct-Wire pill. */
+export function FolderTile(props: FolderTileProps) {
+  const { room, cards, rect } = props;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={`Folder ${room.name}, ${cards.length} cards`}
+      aria-expanded={props.open}
+      data-folder={room.id}
+      className={cx(
+        "tile folder",
+        `s${rect.w}x${rect.h}`,
+        props.open && "selected",
+        props.dim && "dim",
+        props.pushedTo && "pushed",
+        props.target && "folder-target",
+        props.lifted && "lifted",
+        props.landed && "landed",
+      )}
+      style={place(rect, props.pushedTo)}
+      onPointerDown={props.onPointerDown}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") props.onOpen();
+      }}
+    >
+      <FolderFace
+        room={room}
+        cards={cards}
+        w={rect.w}
+        marks={
+          <>
+            {reachMark(props.reach)}
+            {wirePill(props.directWires)}
+          </>
+        }
+      />
     </div>
   );
 }

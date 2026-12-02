@@ -262,6 +262,56 @@ describe("live Asks", () => {
 });
 
 describe("Folders", () => {
+  const folderTile = (container: HTMLElement) =>
+    within(container).getByRole("button", { name: /^Folder Previews/ });
+  const ghostPill = () => document.querySelector(".ghost .ghost-pill")?.textContent;
+
+  it("reorders a Folder inside its own Room with a ghost and a slot preview, and saves the slot", async () => {
+    const { call } = renderApp();
+    const sites = await room("Sites");
+    const before = { left: folderTile(sites).style.left, top: folderTile(sites).style.top };
+
+    hold(folderTile(sites), sites);
+    expect(ghostPill()).toBe("Reorder in Sites");
+    expect(sites.querySelector(".slot-ghost")).toBeTruthy();
+    expect(folderTile(sites).classList.contains("lifted")).toBe(true);
+    release();
+
+    const moved = folderTile(sites);
+    expect({ left: moved.style.left, top: moved.style.top }).not.toEqual(before);
+    expect(moved.classList.contains("landed")).toBe(true);
+    expect(document.querySelector(".ghost")).toBeNull();
+    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+  });
+
+  it("moves a Folder into another top-level Room through room.move, with a ghost on the way", async () => {
+    const { call } = renderApp();
+    const sites = await room("Sites");
+    const games = await room("Games");
+
+    hold(folderTile(sites), games);
+    expect(ghostPill()).toBe("Move into Games");
+    expect(games.classList.contains("over")).toBe(true);
+    expect(games.querySelector(".slot-ghost")).toBeTruthy();
+    release();
+
+    expect(call).toHaveBeenCalledWith("room.move", { roomId: "previews", toParentRoomId: "games" });
+    expect(await within(await room("Games")).findByRole("button", { name: /^Folder Previews/ })).toBeTruthy();
+    expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
+  });
+
+  it("never drops a Folder into its own open window", async () => {
+    const { call } = renderApp();
+    const sites = await room("Sites");
+    fireEvent.pointerDown(folderTile(sites), { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 10 });
+    const folderWindow = await screen.findByRole("region", { name: "Folder Previews" });
+
+    drag(folderTile(sites), folderWindow);
+
+    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+  });
+
   it("deletes a Folder once its last card is dragged out, and closes its window", async () => {
     const { call } = renderApp();
     const sites = await room("Sites");
