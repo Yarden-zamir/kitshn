@@ -52,6 +52,18 @@ describe("kitshn check", () => {
     expect(out).toEqual(["web: files → web"]);
   });
 
+  it("takes an absolute --dir as is", async () => {
+    files({ "kitshn.config.ts": recipe(`{ web: { site: { output: "dist" } } }`) });
+    const code = await runCli(["check", "--dir", dir], {
+      env: {},
+      cwd: "/elsewhere",
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+      write: () => {},
+    });
+    expect(code).toBe(EXIT.ok);
+  });
+
   it("fails with the issues of an invalid recipe", async () => {
     files({ "kitshn.config.ts": recipe(`{ web: { compose: { file: "compose.yaml" } } }`) });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.failed);

@@ -1,7 +1,7 @@
-// The v3 CLI: `check`, `deploy`, `logs`, `share` and `op`. Every command but `check` is a call of `/op/<plugin>.<op>`,
-// the same endpoint as the UI and `/mcp`; there is no CLI route such as `/agent/logs`.
+// The v3 CLI: `check`, `deploy`, `logs`, `share`, `try` and `op`. Every command but `check` and `try` is a call of
+// `/op/<plugin>.<op>`, the same endpoint as the UI and `/mcp`; there is no CLI route such as `/agent/logs`.
 import { existsSync, openAsBlob, readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
@@ -26,6 +26,7 @@ import {
   type App,
   type Apps,
 } from "./recipe.ts";
+import { nodeTryDeps, tryApp, type TryDeps } from "./try.ts";
 
 /** Exit codes: a refused or failed step is 1, bad arguments 2, and an op that waits for an Ask 3. */
 export const EXIT = { ok: 0, failed: 1, usage: 2, asked: 3 } as const;
@@ -41,6 +42,8 @@ export interface CliIo {
   /** The bytes of a stream op. */
   readonly write: (bytes: Uint8Array) => void;
   readonly fetch?: Fetch;
+  /** The processes, signals and route check of `try`. */
+  readonly tryDeps?: TryDeps;
 }
 
 class UsageError extends CliError {}
@@ -57,9 +60,12 @@ kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]
                                                the logs of a card: <plugin>.logs, or <plugin>.logs_live
 kitshn share <file|localhost:<port>> --card <id> --hostname <name>
                                                publish a file, or share a local port, and print its address
+kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]
+                                               run one compose, cf-app or site app on 127.0.0.1, with store
+                                               values from .env.local and --env; --check stops after the route check
 kitshn op <name> [<json input>] [--passkey] [--body <file>]
                                                call any kernel or plugin op
-Every command but check needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret> or a GitHub
+Every command but check and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret> or a GitHub
 Actions OIDC token. An op that waits for approval prints its /ask link and exits 3: run it again once approved.`;
 
 function loadApps(dir: string): Apps {
@@ -359,7 +365,7 @@ async function share(client: OpClient, io: CliIo, target: string, cardId: string
       );
     return EXIT.ok;
   }
-  const file = join(io.cwd, target);
+  const file = resolve(io.cwd, target);
   if (!existsSync(file)) return usage(`${target} does not exist.`);
   const data = await callData(
     client,
@@ -409,6 +415,9 @@ const OPTIONS = {
   hostname: { type: "string" },
   passkey: { type: "boolean" },
   body: { type: "string" },
+  port: { type: "string" },
+  env: { type: "string", multiple: true },
+  check: { type: "boolean" },
 } as const;
 
 /** Runs one CLI command. Never throws a `CliError`: it prints it and returns the exit code. */
@@ -422,12 +431,24 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
     }
     const { values, positionals } = parsed;
     const [command, ...rest] = positionals;
-    const dir = join(io.cwd, values.dir ?? ".");
+    const dir = resolve(io.cwd, values.dir ?? ".");
     if (command === "check") {
       const apps = loadApps(dir);
       for (const [key, app] of Object.entries(apps))
         io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app)}`);
       return EXIT.ok;
+    }
+    if (command === "try") {
+      const port = values.port === undefined ? null : Number(values.port);
+      if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535))
+        return usage("--port takes a number from 1 to 65535.");
+      const ok = await tryApp(
+        loadApps(dir),
+        { dir, app: values.app ?? null, port, env: values.env ?? [], check: values.check ?? false },
+        io,
+        io.tryDeps ?? nodeTryDeps(),
+      );
+      return ok ? EXIT.ok : EXIT.failed;
     }
     if (command === undefined || !["deploy", "logs", "share", "op"].includes(command)) {
       io.err(USAGE);
@@ -465,7 +486,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
         );
       default: {
         const name = rest[0] ?? usage("op needs an op name, such as card.move.");
-        const body = values.body === undefined ? undefined : await openAsBlob(join(io.cwd, values.body));
+        const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
         return await op(client, io, name, rest[1], {
           passkey: values.passkey ?? false,
           ...(body === undefined ? {} : { body }),
