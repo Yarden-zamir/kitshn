@@ -40,20 +40,23 @@ export interface TryOptions {
 }
 
 /** K-815: the wrangler that runs a static site or a Worker app here, pinned. npx downloads it, as esbuild (K-806). */
-const WRANGLER = "wrangler@4.158.0";
+export const WRANGLER = "wrangler@4.158.0";
 
 /**
  * K-815: forwards the port of `try` to the socket of a Compose app. It is a container because Docker Desktop gives the
  * host no working socket that a container made in a bind mount, while another container can use it.
  */
-const SOCAT_IMAGE =
+export const SOCAT_IMAGE =
   "alpine/socat:1.8.1.1@sha256:7f9a06753033f2b7de18edc2353f2c15153413d95a039163c6db270fc7a6c3b0";
 const DOOR = "kitshn-try-door";
 
 /** K-815: as long as the daemon waits for the socket of a deploy. */
 const ANSWER_WAIT_MS = 180_000;
 
-export function pickApp(apps: Apps, key: string | null): { readonly key: string; readonly recipe: Recipe } {
+export function pickApp<R = Recipe>(
+  apps: { readonly [key: string]: R },
+  key: string | null,
+): { readonly key: string; readonly recipe: R } {
   const keys = Object.keys(apps);
   const picked = key ?? (keys.length === 1 ? keys[0] : undefined);
   if (picked === undefined)
@@ -368,7 +371,7 @@ async function firstAnswer(
 }
 
 /** Known limit: another program can take the port before the app does. Revisit when that happens; --port avoids it. */
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((done, failed) => {
     const server = createServer();
     server.once("error", failed);

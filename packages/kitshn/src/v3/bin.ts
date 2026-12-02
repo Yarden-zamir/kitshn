@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The entry of the v3 CLI. `scripts/build.ts` builds `src/cli.ts` until the cutover.
+// The entry of the v3 CLI. `node scripts/build.ts --v3` bundles it to `dist/kitshn-v3.mjs`.
 import { runCli } from "./cli.ts";
 
 process.exitCode = await runCli(process.argv.slice(2), {
