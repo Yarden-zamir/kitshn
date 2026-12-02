@@ -354,6 +354,27 @@ describe("backup.run and backup.restore", () => {
   });
 });
 
+describe("@kitshn/ui assets", () => {
+  /** An ASSETS binding that answers with the path it was asked for. */
+  const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+  const page = async (path: string, withAssets = true) => {
+    const response = await worker.fetch(await request("owner", path), {
+      ...v3Env,
+      ASSETS: withAssets ? assets : undefined,
+    });
+    return { status: response.status, text: await response.text() };
+  };
+
+  it("serves /ask/<askId> as ask.html, other paths as themselves, and keeps the kernel routes", async () => {
+    expect(await page("/ask/ask-groceries-public")).toEqual({ status: 200, text: "/ask.html" });
+    expect(await page("/")).toEqual({ status: 200, text: "/" });
+    expect(await page("/assets/index.js")).toEqual({ status: 200, text: "/assets/index.js" });
+    expect(await page("/ask/")).toEqual({ status: 200, text: "/ask/" });
+    expect((await page("/api/state")).text).not.toBe("/api/state");
+    expect((await page("/", false)).status).toBe(404);
+  });
+});
+
 describe("first-owner bootstrap", () => {
   it("seeds OWNER_EMAILS as the owners of admin into an empty store, once", async () => {
     // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.

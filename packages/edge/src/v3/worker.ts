@@ -202,6 +202,22 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 }
 
+/** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */
+export const ASK_PAGE = "/ask.html";
+const ASK_ROUTE = "/ask/";
+
+/**
+ * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; every other path
+ * gets its asset, or `index.html` through the SPA fallback of `wrangler.v3.jsonc`.
+ */
+export function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> | Response {
+  if (assets === undefined) return new Response("Not found", { status: 404 });
+  const url = new URL(request.url);
+  if (url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length)
+    return assets.fetch(new Request(new URL(ASK_PAGE, url), request));
+  return assets.fetch(request);
+}
+
 /** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
 const verifiers = new WeakMap<V3Env, Verify>();
 
@@ -212,6 +228,6 @@ export default {
     const stub = env.KITSHN_V3.getByName("kitshn");
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
-    return env.ASSETS?.fetch(request) ?? new Response("Not found", { status: 404 });
+    return serveAssets(request, env.ASSETS);
   },
 } satisfies ExportedHandler<V3Env>;
