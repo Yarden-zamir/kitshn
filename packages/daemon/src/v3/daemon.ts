@@ -1,8 +1,11 @@
 // Daemon v3 wiring: the tables, the plugin host with the four built-in plugins, the link proxy, the plugin socket, the
-// backup engine and the `/connect` loop. The v2 entry (`main.ts`) stays until the cutover (docs/v3/roadmap.md, WP5)
-// switches the binary to `startDaemon`.
+// backup engine and the `/connect` loop. `main.ts` loads this file after the start gate. The v2 entry (`../entry.ts`)
+// stays the release binary until the cutover (docs/v3/roadmap.md, WP5) switches the release to `--v3`.
 import type { CardId } from "@kitshn/core/client";
+import { parsePrivateKey } from "@kitshn/edge/machine";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { publicAddresses } from "../doors.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
 import {
   type Connection,
@@ -20,6 +23,8 @@ import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Runner, bunRunner } from "./run.ts";
 import { servePlugins } from "./socket.ts";
+import type { DaemonConfig } from "./main.ts";
+import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, and the self-update. */
 export function jobRunner(
@@ -58,6 +63,12 @@ export interface DaemonOptions {
   readonly runner?: Runner;
   /** How often the daemon probes shared localhost ports. Local only: the Worker never polls. */
   readonly probeMs?: number;
+  /** The plugin socket; `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows, when absent. */
+  readonly pluginSocket?: string | null;
+  /** K-629: kitshn accepted a connection. */
+  readonly onAccepted?: () => void;
+  /** K-629: a connection that kitshn accepted closed. */
+  readonly onDropped?: () => void;
 }
 
 /** Starts the daemon and returns its stop function. */
@@ -93,7 +104,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
   });
   const pluginSocket =
-    process.platform === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : join(data, "plugins.sock");
+    options.pluginSocket ??
+    (process.platform === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : join(data, "plugins.sock"));
   const plugins = await servePlugins(pluginSocket, {
     host,
     grants,
@@ -117,6 +129,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   }, options.probeMs ?? 15_000);
 
   const stopping = new AbortController();
+  /** Whether kitshn accepted the current connection. */
+  let accepted = false;
   void connectLoop(
     {
       identity,
@@ -129,12 +143,19 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       states,
       jobs: jobRunner(host, env, options.update),
       log,
+      onAccepted: () => {
+        accepted = true;
+        options.onAccepted?.();
+      },
     },
     stopping.signal,
     (connection) => {
       current = connection;
+      if (connection !== null) return;
       // A new connection hears every status again.
-      if (connection === null) lastStatus.clear();
+      lastStatus.clear();
+      if (accepted) options.onDropped?.();
+      accepted = false;
     },
   );
   return () => {
@@ -143,5 +164,71 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     clearInterval(probe);
     links.stop();
     plugins.stop();
+  };
+}
+
+/** K-602, K-1702, K-1708: the identity of this machine from its join. A broken file stops the daemon (K-006). */
+export function readIdentity(
+  config: Pick<DaemonConfig, "machineFile" | "keyFile" | "server">,
+): MachineIdentity {
+  if (!existsSync(config.machineFile))
+    throw new Error(`this machine has not joined yet (${config.machineFile} is missing).`);
+  const secrets: unknown = JSON.parse(readFileSync(config.machineFile, "utf8"));
+  const text = (name: string) => {
+    const value = typeof secrets === "object" && secrets !== null ? Reflect.get(secrets, name) : undefined;
+    if (typeof value !== "string" || value === "")
+      throw new Error(`${config.machineFile} has no ${name}. Join the machine again.`);
+    return value;
+  };
+  let key = null;
+  if (existsSync(config.keyFile)) {
+    key = parsePrivateKey(JSON.parse(readFileSync(config.keyFile, "utf8")));
+    if (key === null)
+      throw new Error(
+        `${config.keyFile} holds no Ed25519 key. Use Reset key on the map, then kitshn rekey <code>.`,
+      );
+  }
+  return {
+    server: config.server ?? text("server"),
+    machineId: text("machineId"),
+    key,
+    clientId: text("clientId"),
+    clientSecret: text("clientSecret"),
+  };
+}
+
+/** Starts the daemon of a `kitshn run` with its self-update, and returns its stop function. */
+export async function startMachine(
+  config: DaemonConfig,
+  version: string,
+  log: (text: string) => void,
+): Promise<() => void> {
+  const identity = readIdentity(config);
+  log(
+    `machine ${identity.machineId} connects to ${identity.server}${identity.key === null ? " with no key, so it gets status only (K-1708)" : ""}`,
+  );
+  const io = nodeUpdateIo(config.data, config.os, log);
+  const watch = new UpdateWatch(io.watch, version);
+  watch.start();
+  const stop = await startDaemon({
+    identity,
+    version,
+    data: config.data,
+    // Known limit: the address that the internet sees (K-2003) is not refreshed, so a declared address always counts.
+    // Revisit when the ports plugin opens doors on a machine behind NAT.
+    publicAddresses: async () => publicAddresses(),
+    update: selfUpdater(
+      io.update,
+      { binary: process.execPath, version, os: config.os, arch: process.arch },
+      () => watch.pending,
+    ),
+    log,
+    pluginSocket: config.pluginSocket,
+    onAccepted: () => watch.accepted(),
+    onDropped: () => watch.dropped(),
+  });
+  return () => {
+    watch.stop();
+    stop();
   };
 }
