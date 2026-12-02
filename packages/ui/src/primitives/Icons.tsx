@@ -117,20 +117,47 @@ export type IconName = keyof typeof ICONS;
 /** The strongest tilt in degrees, for an icon at the left or right edge of the page. */
 const MAX_TILT = 12;
 
+/** Each mounted icon and its own random share (50–100%) of the tilt. */
+const tilted = new Map<SVGSVGElement, number>();
+let tiltFrame: number | null = null;
+
+const tiltOf = (svg: SVGSVGElement, share: number, half: number) => {
+  const box = svg.getBoundingClientRect();
+  const reach = Math.max(-1, Math.min(1, (box.left + box.width / 2 - half) / half));
+  return `${(reach * MAX_TILT * share).toFixed(1)}deg`;
+};
+
+/** Tilts every icon again for its place now. All reads come before all writes, so layout runs once. */
+function retiltNow() {
+  tiltFrame = null;
+  const half = window.innerWidth / 2;
+  if (half <= 0) return;
+  const angles = [...tilted].map(([svg, share]) => [svg, tiltOf(svg, share, half)] as const);
+  for (const [svg, angle] of angles) svg.style.rotate = angle;
+}
+
+/** Asks for one tilt pass on the next frame, for icons that moved (a pan, a zoom, a drag or a drop). */
+export function retiltIcons() {
+  if (tiltFrame === null) tiltFrame = requestAnimationFrame(retiltNow);
+}
+
 /**
  * Every icon tilts away from the page center: left of center to the left, right of center to the right. The angle
- * grows with the distance from the center, up to `MAX_TILT`, times a random 50–100%. Limit: it tilts once when it
- * mounts, so an icon that moves later (a map pan) keeps its first angle. Revisit if icons should follow their place.
+ * grows with the distance from the center, up to `MAX_TILT`, times a random 50–100% that the icon keeps. It tilts
+ * when it mounts and again on each `retiltIcons`, with a CSS transition between angles.
  */
 function useTilt() {
   const ref = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
     const svg = ref.current;
+    if (!svg) return;
+    const share = 0.5 + Math.random() / 2;
+    tilted.set(svg, share);
     const half = window.innerWidth / 2;
-    if (!svg || half <= 0) return;
-    const box = svg.getBoundingClientRect();
-    const reach = Math.max(-1, Math.min(1, (box.left + box.width / 2 - half) / half));
-    svg.style.rotate = `${(reach * MAX_TILT * (0.5 + Math.random() / 2)).toFixed(1)}deg`;
+    if (half > 0) svg.style.rotate = tiltOf(svg, share, half);
+    return () => {
+      tilted.delete(svg);
+    };
   }, []);
   return ref;
 }

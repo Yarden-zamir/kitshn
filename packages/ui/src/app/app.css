@@ -112,8 +112,7 @@ body,
     padding: 5px 7px;
   }
   .top-search {
-    order: 10;
-    flex: 1 1 100%;
+    min-width: 6rem;
     max-width: none;
   }
 }

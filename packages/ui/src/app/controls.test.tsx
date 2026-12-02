@@ -285,6 +285,9 @@ describe("deletes", () => {
     await userEvent.type(within(form).getByLabelText("Name"), "Garden");
     await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
     await room("Garden");
+    // The Worker answers with the real room id, which remounts the room: open its menu after that.
+    const undo = screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
+    await waitFor(() => expect(undo.disabled).toBe(false));
     await userEvent.click(screen.getByRole("button", { name: "Room Garden actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete room" }));
     expect(call).toHaveBeenCalledWith("room.delete", { roomId: expect.any(String) });

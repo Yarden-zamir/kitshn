@@ -18,10 +18,10 @@ const room = (name: string) => screen.findByRole("region", { name: `Room ${name}
 const tile = (name: RegExp) => screen.getByRole("button", { name });
 
 /** Presses `from`, moves past the drag slop over `over` (what `elementsFromPoint` answers), and keeps holding. */
-function hold(from: HTMLElement, over: HTMLElement) {
+function hold(from: HTMLElement, over: HTMLElement, keys: { readonly metaKey?: boolean } = {}) {
   Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [over] });
   fireEvent.pointerDown(from, { button: 0, clientX: 10, clientY: 10 });
-  fireEvent.pointerMove(window, { clientX: 400, clientY: 400 });
+  fireEvent.pointerMove(window, { clientX: 400, clientY: 400, ...keys });
 }
 function release() {
   fireEvent.pointerUp(window, { clientX: 400, clientY: 400 });
@@ -36,6 +36,7 @@ const tier = (matrix: HTMLElement, level: string) =>
 const fail = (message: string): never => {
   throw new Error(message);
 };
+const ghostPill = () => document.querySelector(".ghost .ghost-pill")?.textContent;
 async function openWho() {
   await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
   return screen.getByRole("complementary", { name: "Who" });
@@ -83,6 +84,45 @@ describe("Rooms map", () => {
     await waitFor(() => expect(undo.disabled).toBe(false));
     await userEvent.click(undo);
     expect(await within(await room("Private")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
+  });
+
+  it("flips Sum the moment ⌘ goes down or up mid-drag, with no pointer move", async () => {
+    const { call } = renderApp();
+    const machines = await room("Machines");
+    hold(tile(/^minecraft/), machines);
+    expect(ghostPill()).toBe("Move to Machines");
+
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true });
+    expect(ghostPill()).toBe("⌘ Sum Wires of Games and Machines");
+    expect(machines.classList.contains("sum")).toBe(true);
+
+    fireEvent.keyUp(window, { key: "Meta", metaKey: false });
+    expect(ghostPill()).toBe("Move to Machines");
+    expect(machines.classList.contains("sum")).toBe(false);
+    release();
+    expect(call).toHaveBeenCalledWith("card.move", { cardId: "minecraft", toRoomId: "machines" });
+    expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+  });
+
+  it("nests a Room in another Room as a Folder on ⌘+drag, and refuses a Room that holds Folders", async () => {
+    const { call } = renderApp();
+    const machines = await room("Machines");
+    const roomTab = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name} \\d+$`) });
+
+    hold(roomTab("Sites"), machines, { metaKey: true });
+    expect(ghostPill()).toBe("Sites has folders, so it cannot nest.");
+    expect(machines.classList.contains("over-combine")).toBe(false);
+    release();
+    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+
+    hold(roomTab("Games"), machines);
+    expect(document.querySelector(".ghost")).toBeNull();
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true });
+    expect(ghostPill()).toBe("Nest as folder in Machines");
+    expect(machines.classList.contains("over-combine")).toBe(true);
+    release();
+    expect(call).toHaveBeenCalledWith("room.move", { roomId: "games", toParentRoomId: "machines" });
+    expect(await within(await room("Machines")).findByRole("button", { name: /^Folder Games/ })).toBeTruthy();
   });
 
   it("refuses every change while paused, and says so", async () => {
@@ -264,7 +304,6 @@ describe("live Asks", () => {
 describe("Folders", () => {
   const folderTile = (container: HTMLElement) =>
     within(container).getByRole("button", { name: /^Folder Previews/ });
-  const ghostPill = () => document.querySelector(".ghost .ghost-pill")?.textContent;
 
   it("reorders a Folder inside its own Room with a ghost and a slot preview, and saves the slot", async () => {
     const { call } = renderApp();
@@ -298,6 +337,18 @@ describe("Folders", () => {
     expect(call).toHaveBeenCalledWith("room.move", { roomId: "previews", toParentRoomId: "games" });
     expect(await within(await room("Games")).findByRole("button", { name: /^Folder Previews/ })).toBeTruthy();
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
+  });
+
+  it("closes the Folder window on a click outside it, and keeps it on a click inside", async () => {
+    renderApp();
+    const sites = await room("Sites");
+    await userEvent.click(folderTile(sites));
+    const folderWindow = await screen.findByRole("region", { name: "Folder Previews" });
+    await userEvent.click(folderWindow);
+    expect(screen.getByRole("region", { name: "Folder Previews" })).toBeTruthy();
+
+    await userEvent.click(await room("Games"));
+    expect(screen.queryByRole("region", { name: "Folder Previews" })).toBeNull();
   });
 
   it("never drops a Folder into its own open window", async () => {

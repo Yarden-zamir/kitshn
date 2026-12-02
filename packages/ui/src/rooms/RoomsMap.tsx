@@ -30,7 +30,7 @@ import {
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
-import { Icon } from "../primitives/Icons.tsx";
+import { Icon, retiltIcons } from "../primitives/Icons.tsx";
 import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
@@ -81,6 +81,7 @@ import {
   PRIVATE_ROOM_ID,
   cardDeleteBlock,
   everyoneRefusal,
+  foldersOf,
   publicReach,
   sameWho,
   directWires,
@@ -130,7 +131,16 @@ type DragKind =
       readonly intent: SlotIntent | null;
     }
   | { readonly kind: "who"; readonly who: WhoPick; readonly over: string | null }
-  | { readonly kind: "room"; readonly roomId: RoomId; readonly origin: Point }
+  | {
+      readonly kind: "room";
+      readonly roomId: RoomId;
+      readonly origin: Point;
+      readonly tilt: number;
+      /** ⌘ or Ctrl is held: a drop on another top-level Room nests this Room in it as a Folder. */
+      readonly nest: boolean;
+      /** The other top-level Room under the pointer. */
+      readonly over: RoomId | null;
+    }
   | { readonly kind: "room-size"; readonly roomId: RoomId; readonly cols: number }
   | {
       readonly kind: "card-size";
@@ -170,8 +180,10 @@ const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
-/** On a phone the snapped room title sits below the Who button. */
-const PHONE_TOP = 52;
+/** On a phone the snapped room title sits at the top: the Who button moves into the pager. */
+const PHONE_TOP = 10;
+/** A room tilts this much of a card's tilt while it moves: it is much bigger. */
+const ROOM_TILT = 0.3;
 /** A touch press that stays this long on a card opens its menu instead of a drag. */
 const LONG_PRESS_MS = 500;
 
@@ -286,7 +298,12 @@ export function RoomsMap(props: RoomsMapProps) {
   const [landed, setLanded] = useState<string | null>(null);
   const [landedRoom, setLandedRoom] = useState<RoomId | null>(null);
   const [snap, setSnap] = useState(0);
+  /** On a phone: "All" shows every room, free to pan, instead of one snapped room. */
+  const [overview, setOverview] = useState(false);
   const phone = usePhone();
+  const snapped = phone && !overview;
+  /** Where a press outside the open Folder window started: a click there (no drag) closes the window. */
+  const outsidePress = useRef<Point | null>(null);
 
   const setDrag = (next: Drag | null) => {
     dragRef.current = next;
@@ -364,10 +381,26 @@ export function RoomsMap(props: RoomsMapProps) {
   const snapBox = boxes[Math.min(snap, boxes.length - 1)];
   useLayoutEffect(() => {
     const element = viewport.current;
-    if (!phone || !snapBox || !element) return;
+    if (!snapped || !snapBox || !element) return;
     setView(mobileSnapView(snapBox, element.clientWidth, PHONE_TOP));
-  }, [phone, snapBox?.room.id, snapBox?.x, snapBox?.y, snapBox?.width]);
-  const step = (delta: number) => setSnap((current) => (current + delta + boxes.length) % boxes.length);
+  }, [snapped, snapBox?.room.id, snapBox?.x, snapBox?.y, snapBox?.width]);
+  const snapTo = (index: number) => {
+    setSnap(index);
+    setOverview(false);
+  };
+  const step = (delta: number) =>
+    snapTo((Math.min(snap, boxes.length - 1) + delta + boxes.length) % boxes.length);
+  const showAll = () => {
+    if (overview) {
+      setOverview(false);
+      return;
+    }
+    setOverview(true);
+    fit();
+  };
+
+  // Icons tilt away from the page center: a pan, a zoom, a drag or a drop moves them, so they tilt again.
+  useEffect(() => retiltIcons());
 
   /** The matrix room toggle: a Room tab or tier count opens the matrix of that Room, or closes it. */
   const matrixRoomId = matrix?.targetKind === "room" ? matrix.targetId : null;
@@ -382,7 +415,7 @@ export function RoomsMap(props: RoomsMapProps) {
       const index = boxes.findIndex((box) => box.room.id === top);
       const box = boxes[index];
       if (!box) return;
-      if (phone) setSnap(index);
+      if (phone) snapTo(index);
       else focusRoom(box);
       if (room.parentRoomId !== null) setOpenFolder(room.id);
     },
@@ -557,15 +590,28 @@ export function RoomsMap(props: RoomsMapProps) {
   };
 
   /** The top-level Room under the pointer, also below an open Folder window: a Folder lands only there. */
-  const topRoomAt = (point: Point): RoomId | null => {
+  const topRoomAt = (point: Point, except: RoomId | null = null): RoomId | null => {
     const value = dropAt(point, (each) => {
       if (!isRoomDrop(each)) return false;
       const spot = parseDrop(each);
-      return spot.kind === "room" && graph.rooms.get(spot.roomId)?.parentRoomId === null;
+      return (
+        spot.kind === "room" && spot.roomId !== except && graph.rooms.get(spot.roomId)?.parentRoomId === null
+      );
     });
     if (value === null) return null;
     const spot = parseDrop(value);
     return spot.kind === "room" ? spot.roomId : null;
+  };
+
+  /** The Room that a ⌘+drag of a Room would nest it in now. */
+  const nestTarget = (current: Drag | null): RoomId | null =>
+    current?.kind === "room" && current.moved && current.nest ? current.over : null;
+  /** Why a Room cannot nest in `target` as a Folder, or null when it can. Folders hold no Folders (depth 1). */
+  const nestRefusal = (roomId: RoomId, target: RoomId): string | null => {
+    if (roomId === PRIVATE_ROOM_ID || target === PRIVATE_ROOM_ID)
+      return "The Private room neither nests nor holds a Room.";
+    if (foldersOf(graph, roomId).length > 0) return `${roomName(roomId)} has folders, so it cannot nest.`;
+    return null;
   };
 
   const gridPoint = (roomId: RoomId, point: Point) => {
@@ -593,12 +639,19 @@ export function RoomsMap(props: RoomsMapProps) {
       case "pan":
         setView({
           ...current.origin,
-          x: phone ? current.origin.x : current.origin.x + sx,
+          x: snapped ? current.origin.x : current.origin.x + sx,
           y: current.origin.y + sy,
         });
         setDrag({ ...current, ...moved });
         return;
       case "room":
+        setDrag({
+          ...current,
+          ...moved,
+          tilt: nextTilt(current.tilt, event.movementX),
+          nest: event.metaKey || event.ctrlKey,
+          over: topRoomAt(pointer, current.roomId),
+        });
         props.onLayout((layout) => ({
           ...layout,
           rooms: {
@@ -610,7 +663,7 @@ export function RoomsMap(props: RoomsMapProps) {
             },
           },
         }));
-        break;
+        return;
       case "room-size":
         props.onLayout((layout) => {
           const place = layout.rooms[current.roomId];
@@ -690,7 +743,7 @@ export function RoomsMap(props: RoomsMapProps) {
     switch (current.kind) {
       case "pan": {
         const sx = current.pointer.x - current.start.x;
-        if (phone && Math.abs(sx) > SWIPE && Math.abs(sx) > Math.abs(current.pointer.y - current.start.y))
+        if (snapped && Math.abs(sx) > SWIPE && Math.abs(sx) > Math.abs(current.pointer.y - current.start.y))
           step(sx < 0 ? 1 : -1);
         return;
       }
@@ -700,7 +753,14 @@ export function RoomsMap(props: RoomsMapProps) {
       case "folder":
         if (current.intent) dropFolder(current.folder.room, current.intent);
         return;
-      case "room":
+      case "room": {
+        const target = nestTarget(current);
+        if (target !== null && nestRefusal(current.roomId, target) === null) {
+          landRoom(target);
+          void store.run("room.move", { roomId: current.roomId, toParentRoomId: target });
+        } else landRoom(current.roomId);
+        return;
+      }
       case "window":
         landRoom(current.roomId);
         return;
@@ -718,6 +778,15 @@ export function RoomsMap(props: RoomsMapProps) {
     }
   });
 
+  /** ⌘ or Ctrl, pressed or let go mid-drag, flips Sum (a card) or nest (a Room) at once, with no pointer move. */
+  const onModifier = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Meta" && event.key !== "Control") return;
+    const current = dragRef.current;
+    const held = event.metaKey || event.ctrlKey;
+    if (current?.kind === "card" && current.sum !== held) setDrag({ ...current, sum: held });
+    if (current?.kind === "room" && current.nest !== held) setDrag({ ...current, nest: held });
+  });
+
   const dragging = drag !== null;
   useEffect(() => {
     if (!dragging) return;
@@ -725,12 +794,39 @@ export function RoomsMap(props: RoomsMapProps) {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
+    window.addEventListener("keydown", onModifier);
+    window.addEventListener("keyup", onModifier);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      window.removeEventListener("keydown", onModifier);
+      window.removeEventListener("keyup", onModifier);
     };
   }, [dragging]);
+
+  // A click anywhere outside the open Folder window closes it. Capture phase: tiles and rooms stop propagation.
+  // Panels, menus and the Access Matrix stay out, since they act on what the window holds.
+  const onOutsideDown = useEffectEvent((event: PointerEvent) => {
+    const outside =
+      openFolder !== null &&
+      event.target instanceof Element &&
+      event.target.closest(".window, [data-folder], [role='dialog'], [role='menu'], .matrix") === null;
+    outsidePress.current = outside ? { x: event.clientX, y: event.clientY } : null;
+  });
+  const onOutsideClick = useEffectEvent((event: MouseEvent) => {
+    const start = outsidePress.current;
+    outsidePress.current = null;
+    if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < SLOP) setOpenFolder(null);
+  });
+  useEffect(() => {
+    window.addEventListener("pointerdown", onOutsideDown, true);
+    window.addEventListener("click", onOutsideClick, true);
+    return () => {
+      window.removeEventListener("pointerdown", onOutsideDown, true);
+      window.removeEventListener("click", onOutsideClick, true);
+    };
+  }, []);
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || renaming || moving !== null) return;
@@ -1010,10 +1106,21 @@ export function RoomsMap(props: RoomsMapProps) {
     return null;
   })();
 
+  const nestingTarget = nestTarget(drag);
+  const nestingText =
+    drag?.kind === "room" && nestingTarget !== null
+      ? (nestRefusal(drag.roomId, nestingTarget) ?? `Nest as folder in ${roomName(nestingTarget)}`)
+      : null;
+  /** The Room that a ⌘+drag of a Room nests in on release. */
+  const nesting =
+    drag?.kind === "room" && nestingTarget !== null && nestRefusal(drag.roomId, nestingTarget) === null
+      ? nestingTarget
+      : null;
+
   return (
     <div
       ref={viewport}
-      className={cx("map dots", dragging && "dragging")}
+      className={cx("map dots", dragging && "dragging", snapped && "snapped")}
       aria-label="Rooms map"
       role="application"
       onPointerDown={(event) => {
@@ -1045,8 +1152,12 @@ export function RoomsMap(props: RoomsMapProps) {
         const target = event.target as Element;
         if (target.closest("[data-card], [data-folder], button, input, .matrix, .who, .window")) return;
         const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
-        const box = roomElement && boxes.find((each) => roomDrop(each.room.id) === roomElement.dataset.drop);
-        if (box) focusRoom(box);
+        const index = roomElement
+          ? boxes.findIndex((each) => roomDrop(each.room.id) === roomElement.dataset.drop)
+          : -1;
+        const box = boxes[index];
+        if (box && phone) snapTo(index);
+        else if (box) focusRoom(box);
         else fit();
       }}
     >
@@ -1095,6 +1206,7 @@ export function RoomsMap(props: RoomsMapProps) {
                 matrixRoomId === box.room.id && "selected",
                 fileOver === box.room.id && "over",
                 drag?.kind === "room" && drag.roomId === box.room.id && "moving",
+                nesting === box.room.id && "over-combine",
               )}
               style={
                 {
@@ -1103,6 +1215,8 @@ export function RoomsMap(props: RoomsMapProps) {
                   width: box.width,
                   height: box.height,
                   ...accentStyle(box.room.id),
+                  ...(drag?.kind === "room" &&
+                    drag.roomId === box.room.id && { "--tilt": `${(drag.tilt * ROOM_TILT).toFixed(2)}deg` }),
                 } as CSSProperties
               }
               data-drop={roomDrop(box.room.id)}
@@ -1129,7 +1243,14 @@ export function RoomsMap(props: RoomsMapProps) {
                     className="room-tab"
                     aria-expanded={box.isPrivate ? undefined : matrixRoomId === box.room.id}
                     onPointerDown={(event) =>
-                      press(event, { kind: "room", roomId: box.room.id, origin: { x: box.x, y: box.y } })
+                      press(event, {
+                        kind: "room",
+                        roomId: box.room.id,
+                        origin: { x: box.x, y: box.y },
+                        tilt: 0,
+                        nest: false,
+                        over: null,
+                      })
                     }
                     onClick={() => {
                       if (justDragged.current) {
@@ -1257,7 +1378,7 @@ export function RoomsMap(props: RoomsMapProps) {
         />
       )}
 
-      {!phone && (
+      {!snapped && (
         <div className="map-tools" role="group" aria-label="Zoom">
           <span className="zoom mono">{Math.round(view.s * 100)}%</span>
           <Button size="sm" icon aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
@@ -1285,6 +1406,12 @@ export function RoomsMap(props: RoomsMapProps) {
           </span>
           <Button icon aria-label="Next room" onClick={() => step(1)}>
             ›
+          </Button>
+          <Button size="sm" icon aria-label="Who" pressed={whoOpen} onClick={() => setWhoOpen(!whoOpen)}>
+            <Icon name="people" />
+          </Button>
+          <Button size="sm" variant="primary" pressed={overview} onClick={showAll}>
+            All
           </Button>
         </nav>
       )}
@@ -1314,6 +1441,15 @@ export function RoomsMap(props: RoomsMapProps) {
             {ghost.face}
           </div>
           <span className="ghost-pill">{ghost.text}</span>
+        </div>
+      )}
+      {nestingText !== null && drag && (
+        <div
+          className={cx("ghost", nesting === null && "blocked")}
+          style={{ left: drag.pointer.x, top: drag.pointer.y }}
+          aria-hidden="true"
+        >
+          <span className="ghost-pill">{nestingText}</span>
         </div>
       )}
       {drag?.kind === "who" && drag.moved && (
