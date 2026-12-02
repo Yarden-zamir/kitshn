@@ -1,6 +1,6 @@
 // Ink-stroke icons in the tick3d style: a 16-unit box, a 1.75 stroke in `currentColor`, round caps and joins.
 // They replace emoji in the UI. Decorative by default (`aria-hidden`): the control around one carries its name.
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { cx } from "./cx.ts";
 
 const ICONS = {
@@ -114,9 +114,32 @@ const ICONS = {
 
 export type IconName = keyof typeof ICONS;
 
+/** The strongest tilt in degrees, for an icon at the left or right edge of the page. */
+const MAX_TILT = 12;
+
+/**
+ * Every icon tilts away from the page center: left of center to the left, right of center to the right. The angle
+ * grows with the distance from the center, up to `MAX_TILT`, times a random 50–100%. Limit: it tilts once when it
+ * mounts, so an icon that moves later (a map pan) keeps its first angle. Revisit if icons should follow their place.
+ */
+function useTilt() {
+  const ref = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    const svg = ref.current;
+    const half = window.innerWidth / 2;
+    if (!svg || half <= 0) return;
+    const box = svg.getBoundingClientRect();
+    const reach = Math.max(-1, Math.min(1, (box.left + box.width / 2 - half) / half));
+    svg.style.rotate = `${(reach * MAX_TILT * (0.5 + Math.random() / 2)).toFixed(1)}deg`;
+  }, []);
+  return ref;
+}
+
 export function Icon({ name, className }: { readonly name: IconName; readonly className?: string }) {
+  const ref = useTilt();
   return (
     <svg
+      ref={ref}
       className={cx("icon", className)}
       viewBox="0 0 16 16"
       fill="none"
