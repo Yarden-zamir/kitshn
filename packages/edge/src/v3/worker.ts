@@ -6,6 +6,7 @@ import { contentSecurityPolicy } from "../core/library.ts";
 import { escapeHtml } from "../core/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import type { CloudflareConfig } from "./kernel/cloudflare.ts";
+import { AGENT_PREFIX, routeAgent, type WorkerLogsApi } from "./kernel/agent-compat.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import { loadGraph } from "./kernel/graph.ts";
@@ -59,6 +60,8 @@ export interface V3Env {
   readonly CLOUDFLARE_ACCOUNT_ID: string;
   readonly CLOUDFLARE_ZONE_ID: string;
   readonly CLOUDFLARE_API_TOKEN?: string;
+  /** K-627: "0" keeps v2 daemons on their release: the Worker sends them no `update` job. Any other value updates them. */
+  readonly KITSHN_V3_DAEMON_UPGRADE?: string;
   /** "1" turns on the Cloudflare reconciler. Off by default: see `createCloudflare`. */
   readonly KITSHN_V3_RECONCILE?: string;
   /** K-1815: the key of the backup passwords. Without it, `backup.run` and `backup.restore` are off. */
@@ -195,7 +198,17 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 
   protected override createConnect(): ConnectConfig {
-    return { hosts: adminHosts(this.env), release: this.env.KITSHN_VERSION };
+    return {
+      hosts: adminHosts(this.env),
+      release: this.env.KITSHN_VERSION,
+      upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
+    };
+  }
+
+  protected override workerLogsApi(): WorkerLogsApi | null {
+    const { env } = this;
+    if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) return null;
+    return { accountId: env.CLOUDFLARE_ACCOUNT_ID, call: cloudflareApi(env.CLOUDFLARE_API_TOKEN).call };
   }
 
   /** The store holds members, so no seed runs again in this instance. */
@@ -405,6 +418,8 @@ export default {
         headers: { "content-type": "text/plain", "cache-control": "no-store" },
       });
     }
+    // Temporary cutover bridge: the v2 `/agent/*` routes of v2 daemons and agent keys (agent-compat.ts).
+    if (url.pathname.startsWith(AGENT_PREFIX)) return routeAgent(request, stub, verify);
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
     return serveAssets(request, env.ASSETS);
