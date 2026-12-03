@@ -6,11 +6,15 @@
 // and nothing while the Pause mode is on. Answers keep the v2 shape `{ error: string }`, which the v2 CLI prints.
 import {
   PLACE_KIND,
+  PRIVATE_ROOM_ID,
   atLeast,
   cardTarget,
   effectiveAudience,
   higherLevel,
+  isActive,
+  isPublic,
   roomTarget,
+  targetKey,
   type CardId,
   type Graph,
   type Level,
@@ -19,8 +23,9 @@ import {
   type Target,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import type { LogAnswer } from "../../core/logs.ts";
+import type { LogAnswer, LogSearch } from "../../core/logs.ts";
 import type { AskOutcome } from "../../core/machine.ts";
+import { RESOURCE_KINDS, type ResourceKind } from "../../core/model.ts";
 import { CfAppData, CF_APP_KIND, type CloudflareApi } from "../plugins/cf-app.ts";
 import { searchWorker } from "../plugins/worker-logs.ts";
 import { cardTitle } from "./graph.ts";
@@ -71,6 +76,8 @@ export interface AgentContext {
   readonly opNames: () => readonly string[];
   /** null: no Cloudflare API token, so no Worker logs. */
   readonly logs: WorkerLogsApi | null;
+  /** The Compose log search of the legacy daemon of a place (`ConnectBridge.legacyLogs`). null: no `/connect`. */
+  readonly composeLogs: ((placeId: CardId, project: string, search: LogSearch) => Promise<LogAnswer>) | null;
 }
 
 /** Routes one v2 `/agent/*` request in the Durable Object. */
@@ -96,15 +103,48 @@ function levelOf(graph: Graph, memberId: MemberId, target: Target, now: number):
   return level;
 }
 
-/** The face that the in-place importer writes on a card body (`faceOf`). */
+/**
+ * The face that the in-place importer writes on a card body (`faceOf`), and the v2 resource that it keeps in `v2`. A
+ * Durable Object that was imported before `faceOf` wrote `status` and `address` has only the `v2` copy.
+ */
 const CardFace = Schema.Struct({
   status: Schema.optionalKey(Schema.String),
   address: Schema.optionalKey(Schema.String),
+  v2: Schema.optionalKey(
+    Schema.Struct({
+      status: Schema.optionalKey(Schema.String),
+      addresses: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
 });
 const decodeFace = Schema.decodeUnknownOption(CardFace);
 
 /** The v2 Everyone circle id, which the v2 CLI reads as "public" (`reachText`). */
 const EVERYONE = { id: "everyone", name: "Everyone" };
+
+type CircleRef = { readonly id: string; readonly name: string };
+
+/**
+ * The circles of a card, as `reachText` of the v2 CLI reads them: its Room, the Member sets of its active card Wires
+ * (the importer gives a v2 circle set the id of its Room), and Everyone when it is public. The Private Room is the v2
+ * tray, so it is no circle. A public Room reads as Everyone only, so the v2 Everyone circle (`circle:everyone`) reads
+ * as public.
+ */
+function cardCircles(graph: Graph, cardId: CardId, now: number): CircleRef[] {
+  const card = graph.cards.get(cardId);
+  if (card === undefined) return [];
+  const circles = new Map<string, CircleRef>();
+  const room = graph.rooms.get(card.roomId);
+  if (card.roomId !== PRIVATE_ROOM_ID && room?.public !== true)
+    circles.set(card.roomId, { id: card.roomId, name: room?.name ?? card.roomId });
+  for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) {
+    const who = graph.members.get(wire.who);
+    if (who?.kind === "set" && isActive(wire, now) && !circles.has(who.id))
+      circles.set(who.id, { id: who.id, name: who.name });
+  }
+  if (isPublic(graph, cardTarget(cardId))) circles.set(EVERYONE.id, EVERYONE);
+  return [...circles.values()];
+}
 
 /**
  * The v2 `AgentState` that `parseState` of the v2 CLI reads: the Rooms and cards that `effectiveAudience` gives the
@@ -123,24 +163,24 @@ export function agentState(
   });
   const cards = [...graph.cards.values()].flatMap((card) => {
     if (levelOf(graph, memberId, cardTarget(card.id), now) === null) return [];
-    const face = Option.getOrElse(decodeFace(card.body), () => ({}));
+    const face: typeof CardFace.Type = Option.getOrElse(decodeFace(card.body), () => ({}));
+    // The same mapping as `faceOf` of the importer.
+    const v2Status = face.v2?.status === "running" ? "online" : face.v2?.status;
     const status =
       card.kind === PLACE_KIND
         ? machineStatus(card.id).online
           ? "online"
           : "offline"
-        : "status" in face && face.status !== undefined
-          ? face.status
-          : "unknown";
+        : (face.status ?? v2Status ?? "unknown");
     return [
       {
         id: card.id,
         kind: card.kind,
         name: cardTitle(card),
-        addresses: "address" in face && face.address !== undefined ? [face.address] : [],
+        addresses: face.address !== undefined ? [face.address] : (face.v2?.addresses ?? []),
         status,
         endsAt: null,
-        circles: [roomRef(card.roomId), ...(card.public ? [EVERYONE] : [])],
+        circles: cardCircles(graph, card.id, now),
       },
     ];
   });
@@ -156,12 +196,23 @@ const LogsBody = Schema.Struct({
   to: Schema.Int,
 });
 
-/** The level that a log read needs: the level of `cf-app.logs`, so the bridge gives no more than v3 itself. */
-const LOGS_LEVEL: Level = "use";
+/**
+ * The level that a log read needs: `use`, the level of `cf-app.logs`, so the bridge gives no more than v3 itself. A v2
+ * kind with no `use` level (every `site.*` kind) made the importer clamp each share to the top level of the kind, so
+ * the top level is enough there, as in v2 (K-1810).
+ */
+function logsLevel(kind: string): Level {
+  const v2Levels: readonly Level[] = Object.hasOwn(RESOURCE_KINDS, kind)
+    ? RESOURCE_KINDS[kind as ResourceKind]
+    : [];
+  const top = v2Levels.at(-1);
+  return top === undefined || atLeast(top, "use") ? "use" : top;
+}
 
 /**
- * K-1810: the Worker logs of a card that the Member uses. Known limits: no rate limit per key (v2 had 30 a minute),
- * no deploy runs, and no Compose logs, which a legacy daemon cannot serve to v3. Revisit only if machines stay on v2.
+ * K-1810: the Worker logs of a card that the Member uses, and the Compose logs of a card whose machine runs a legacy
+ * daemon. Known limits: no rate limit per key (v2 had 30 a minute) and no deploy runs. Revisit only if machines stay
+ * on v2.
  */
 async function agentLogs(request: Request, caller: MemberId, context: AgentContext): Promise<Response> {
   let raw: unknown;
@@ -181,31 +232,45 @@ async function agentLogs(request: Request, caller: MemberId, context: AgentConte
   if (tab === "deploys")
     return v2Error(409, "kitshn v3 keeps no deploy runs for agents. Open the card on the map.");
   if (card.kind === "site.compose")
-    return Response.json({
-      answer: {
-        state: "error",
-        error:
-          "kitshn v3 reads Compose logs through a v3 daemon. Update the daemon of this machine, then try again (K-627).",
-      } satisfies LogAnswer,
-    });
+    return Response.json({ answer: await composeLogs(card, context, { text, from, to }) });
   const script = workerScript(context.sql, card.kind, card.id, card.body);
   if (script === undefined) return v2Error(409, `The card "${cardId}" has no logs (K-1802).`);
   return Response.json({ answer: await searchLogs(context.logs, script, { text, from, to }) });
 }
 
 /**
- * Whether a grant of the Member gives the card at `LOGS_LEVEL` with no op list, no Ask and no passkey: a service
- * token can answer neither an Ask nor a passkey check.
+ * K-1804: the v2 Compose project of a card is its id (`searchCompose` of v2), and only the home machine answers.
+ * Known limit: a v3 daemon serves `compose.logs` itself, so this reads legacy daemons only.
  */
-const usesCard = (graph: Graph, memberId: MemberId, cardId: CardId, now: number) =>
-  effectiveAudience(graph, cardTarget(cardId), now).grants.some(
+function composeLogs(
+  card: { readonly id: CardId; readonly placeId: CardId | null },
+  context: AgentContext,
+  search: LogSearch,
+): Promise<LogAnswer> | LogAnswer {
+  if (card.placeId === null)
+    return { state: "error", error: "The card has no machine, so it has no logs to read." };
+  if (context.composeLogs === null)
+    return { state: "error", error: "This kitshn takes no daemon connections, so it reads no Compose logs." };
+  return context.composeLogs(card.placeId, card.id, search);
+}
+
+/**
+ * Whether a grant of the Member gives the card at `logsLevel` with no op list, no Ask and no passkey: a service token
+ * can answer neither an Ask nor a passkey check. A public card gives no grant, so it alone is not enough.
+ */
+function usesCard(graph: Graph, memberId: MemberId, cardId: CardId, now: number): boolean {
+  const card = graph.cards.get(cardId);
+  if (card === undefined) return false;
+  const level = logsLevel(card.kind);
+  return effectiveAudience(graph, cardTarget(cardId), now).grants.some(
     (grant) =>
       grant.leafId === memberId &&
-      atLeast(grant.level, LOGS_LEVEL) &&
+      atLeast(grant.level, level) &&
       grant.ops === null &&
       grant.asks === null &&
       !grant.needsPasskey,
   );
+}
 
 const decodeApp = Schema.decodeUnknownOption(CfAppData);
 

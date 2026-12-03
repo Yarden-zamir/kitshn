@@ -142,6 +142,19 @@ export function startStorage(storage: DurableObjectStorage, now: number): void {
   migrateV3(storage);
 }
 
+/**
+ * Cutover: a v2 Hibernatable WebSocket that was open before the v3 code start carries neither `DAEMON_TAG` nor
+ * `TAB_TAG`. The auto response answers its pings without waking the object, so it would stay open, and its daemon
+ * offline, for good. 1012 makes the daemon connect again at once, onto v3. Remove with agent-compat.ts.
+ */
+export function closeUntagged(ctx: DurableObjectState): void {
+  for (const socket of ctx.getWebSockets()) {
+    const tags = ctx.getTags(socket);
+    if (!tags.includes(DAEMON_TAG) && !tags.includes(TAB_TAG))
+      socket.close(1012, "Reconnecting after v3 upgrade.");
+  }
+}
+
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
   private cloudflareOnce: CloudflareConfig | null | undefined;
@@ -155,6 +168,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     startStorage(ctx.storage, Date.now());
     // A tab's keepalive gets its answer without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    closeUntagged(ctx);
   }
 
   /**
@@ -295,6 +309,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         machineStatus: (placeId) => this.bridge()?.status(placeId) ?? { online: false, version: null },
         opNames: () => [...opNames, ...this.registry().ops.keys()],
         logs: this.workerLogsApi(),
+        composeLogs: (placeId, project, search) =>
+          this.bridge()?.legacyLogs(placeId, project, search) ??
+          Promise.resolve({ state: "error", error: "This kitshn takes no daemon connections." }),
       });
     const memberId = findLeaf(graph, verifier, externalId);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
@@ -457,10 +474,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
-  private isTab(socket: WebSocket): boolean {
-    return this.ctx.getTags(socket).includes(TAB_TAG);
-  }
-
   /**
    * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), else the next timed Wire. It never
    * moves a pending alarm later, so frequent writes cannot push an earlier expiry away. A Wire expiry that is already
@@ -541,11 +554,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     // Tabs only listen; the auto response answers their pings.
-    if (!this.isDaemon(socket)) {
-      // Pre-cutover v2 Hibernatable WebSockets carry neither tag; close with 1012 so daemons reconnect onto v3.
-      if (!this.isTab(socket)) socket.close(1012, "Reconnecting after v3 upgrade.");
-      return;
-    }
+    if (!this.isDaemon(socket)) return;
     const bridge = this.bridge();
     if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
     await bridge.message(socket, data, () => loadGraph(this.ctx.storage.sql));
