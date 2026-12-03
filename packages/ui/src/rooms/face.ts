@@ -62,6 +62,22 @@ export function kindLabel(kind: string): string {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : null);
+/** The first entry of a list, or the value itself, as trimmed text. */
+const firstText = (value: unknown): string | null => {
+  const first = Array.isArray(value) ? value[0] : value;
+  return typeof first === "string" && first.trim() !== "" ? first.trim() : null;
+};
+
+/**
+ * The web address of a card body, in the order of `cardAddress` in packages/edge/src/v3/kernel/site-meta.ts:
+ * `address` (imported v2 cards), `url`, `hostname`, `hostnames[0]`, then the v2 copy `v2.addresses[0]`.
+ */
+const addressOf = (body: Record<string, unknown>, v2: Record<string, unknown> | null) =>
+  firstText(body.address) ??
+  firstText(body.url) ??
+  firstText(body.hostname) ??
+  firstText(body.hostnames) ??
+  firstText(v2?.addresses);
 
 const iconOf = (own: string | null, kind: string): CardIcon =>
   own !== null ? { kind: "text", text: own } : { kind: "glyph", name: KINDS[kind]?.icon ?? "card" };
@@ -75,12 +91,10 @@ const statusOf = (raw: string | null): DotState => {
 export function cardFace(card: Card): CardFace {
   const body = isRecord(card.body) ? card.body : {};
   const v2 = isRecord(body.v2) ? body.v2 : null;
-  const v2Addresses = Array.isArray(v2?.addresses) ? v2.addresses : null;
-  const firstV2Address = v2Addresses ? text(v2Addresses[0]) : null;
   return {
     title: text(body.title) ?? text(body.name) ?? text(v2?.name) ?? card.id,
     icon: iconOf(text(body.icon), card.kind),
     status: statusOf(text(body.status) ?? text(v2?.status)),
-    address: text(body.address) ?? firstV2Address,
+    address: addressOf(body, v2),
   };
 }

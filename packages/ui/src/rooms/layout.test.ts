@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_LAYOUT, type Layout } from "./grid.ts";
-import { SAVE_DELAY_MS, useSyncedLayout } from "./layout.ts";
+import { ECHO_GRACE_MS, SAVE_DELAY_MS, useSyncedLayout } from "./layout.ts";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -79,12 +79,39 @@ describe("useSyncedLayout", () => {
     expect(x()).toBe(9);
   });
 
-  it("follows the server again after a failed save", async () => {
+  it("goes back to the server layout after a failed save, and follows the server again", async () => {
     const { hook, save, move, wait, x } = mount(at(0));
     save.mockRejectedValueOnce(new Error("offline"));
     await move(2);
     await wait();
+    expect(x()).toBe(0);
     hook.rerender({ server: at(9) });
     expect(x()).toBe(9);
+  });
+
+  it("follows the server again when the echo of its save never comes", async () => {
+    const { hook, move, wait, x } = mount(at(0));
+    await move(2);
+    await wait();
+    // Another tab saved after this one, so this tab sees that layout and never its own echo.
+    hook.rerender({ server: at(7) });
+    expect(x()).toBe(2);
+    await act(async () => vi.advanceTimersByTimeAsync(ECHO_GRACE_MS));
+    expect(x()).toBe(7);
+    hook.rerender({ server: at(9) });
+    expect(x()).toBe(9);
+  });
+
+  it("adopts a layout from another tab that landed while its own save was in flight", async () => {
+    const { hook, save, move, wait, x } = mount(at(0));
+    let answer = () => {};
+    save.mockImplementationOnce(() => new Promise<void>((resolve) => (answer = resolve)));
+    await move(2);
+    await wait();
+    hook.rerender({ server: at(2) });
+    hook.rerender({ server: at(7) });
+    expect(x()).toBe(2);
+    await act(async () => answer());
+    expect(x()).toBe(7);
   });
 });

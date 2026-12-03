@@ -20,8 +20,25 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const changeIdOf = (data: unknown): ChangeId | null =>
   isRecord(data) && typeof data.changeId === "string" ? (data.changeId as ChangeId) : null;
 
-/** The id that the optimistic view gives to a room or Wire that a call creates. Pure, so React may replay it. */
-const optimisticId = (call: Call) => `optimistic-${call.name}`;
+/**
+ * The id that the optimistic view gives to a room or Wire that a call creates. Pure, so React may replay it. The index
+ * in the batch keeps two creates of one batch apart.
+ */
+const optimisticId = (call: Call, index: number) => `optimistic-${call.name}-${index}`;
+
+/** A call of the batch with its place in it, for `optimisticId`. */
+interface Pending {
+  readonly call: Call;
+  readonly index: number;
+}
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** A call that never reached the Worker answers as a failed op, so every caller handles it like a refusal. */
+const unreached = (error: unknown): OpResult<OpName> => ({
+  ok: false,
+  error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
+});
 
 /** The session Undo stack after `call` answered `result`. */
 function undoAfter(
@@ -45,17 +62,28 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [undo, setUndo] = useState<readonly ChangeId[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [live, setLive] = useState<LiveStatus>("connecting");
-  const [view, addOptimistic] = useOptimistic(snapshot, (current: RoomsSnapshot | null, call: Call) =>
-    current === null ? null : applyCall(current, call, optimisticId(call)),
+  const [view, addOptimistic] = useOptimistic(snapshot, (current: RoomsSnapshot | null, { call, index }: Pending) =>
+    current === null ? null : applyCall(current, call, optimisticId(call, index)),
   );
 
-  /** The runs under way. A live event that lands meanwhile waits: the run reloads once when it ends. */
+  /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
   const running = useRef(0);
   const missed = useRef(false);
+  /** The number of the last snapshot load that started. A load that ends after a newer one started is stale. */
+  const loadSeq = useRef(0);
+
+  /** Loads the snapshot. Resolves with null when a newer load started meanwhile, so its answer must not show. */
+  const loadLatest = async (): Promise<RoomsSnapshot | null> => {
+    loadSeq.current += 1;
+    const seq = loadSeq.current;
+    const next = await source.load();
+    return seq === loadSeq.current ? next : null;
+  };
 
   const reload = async () => {
     try {
-      const next = await source.load();
+      const next = await loadLatest();
+      if (next === null) return;
       startTransition(() => {
         setSnapshot(next);
         setLoad({ status: "ready" });
@@ -82,7 +110,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   /**
    * Runs ops in order, with the optimistic result of all of them at once, and stops at the first refusal. The
    * snapshot reloads once at the end, so a batch never draws a half-done state. Resolves with one result per op that
-   * ran: fewer than `calls` after a refusal.
+   * ran: fewer than `calls` after a refusal. A call that does not reach the Worker ends the batch with a failed result
+   * (`unreached`), so `void store.run(...)` leaks no rejection. Only a bug rejects.
    */
   const runBatch = (calls: readonly Call[]): Promise<readonly OpResult<OpName>[]> =>
     new Promise((resolve, reject) => {
@@ -92,30 +121,42 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       }
       running.current += 1;
       startTransition(async () => {
-        for (const call of calls) addOptimistic(call);
+        calls.forEach((call, index) => addOptimistic({ call, index }));
         const results: OpResult<OpName>[] = [];
         try {
           for (const call of calls) {
             // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
-            const result: OpResult<OpName> = await source.call(call.name, call.input as never);
+            const result: OpResult<OpName> = await source
+              .call(call.name, call.input as never)
+              .catch((error: unknown) => unreached(error));
             results.push(result);
             if (!result.ok) break;
           }
-          // The live events that this run missed are in this load too.
-          const stale = results.some((result) => result.ok) || missed.current;
-          missed.current = false;
-          const next = stale ? await source.load() : null;
+          // The live events that this run missed are in this load too. Another run under way leaves them to the
+          // last run, which loads after its own ops.
+          const last = running.current === 1;
+          const stale = results.some((result) => result.ok) || (last && missed.current);
+          if (last) missed.current = false;
+          const reloaded = stale
+            ? await loadLatest().then(
+                (next) => ({ next, failure: null }),
+                (error: unknown) => ({
+                  next: null,
+                  failure: `Could not reload the map: ${message(error)}`,
+                }),
+              )
+            : { next: null, failure: null };
           startTransition(() => {
-            if (next !== null) setSnapshot(next);
-            const last = results.at(-1);
-            if (last !== undefined) setNotice(resultNotice(last));
+            if (reloaded.next !== null) setSnapshot(reloaded.next);
+            const lastResult = results.at(-1);
+            setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );
           });
           resolve(results);
         } catch (error) {
-          setNotice(`The change did not reach kitshn: ${String(error)}`);
+          // Only a bug lands here: the Worker calls and the load above catch their own failures.
           reject(error instanceof Error ? error : new Error(String(error)));
         } finally {
           running.current -= 1;

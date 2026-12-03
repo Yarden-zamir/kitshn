@@ -1361,7 +1361,7 @@ export function RoomsMap(props: RoomsMapProps) {
   };
 
   const copyAddress = (address: string) => {
-    const url = addressUrl(address);
+    const url = addressUrl(address) ?? address;
     if (!navigator.clipboard) {
       store.setNotice("This browser gives no clipboard to the page.");
       return;

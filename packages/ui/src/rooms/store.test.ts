@@ -2,9 +2,84 @@ import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/cl
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "./demo.ts";
+import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, useRooms } from "./store.ts";
 
 const MOVED = ["docs", "pr-412", "pr-415"];
+
+async function mountDemo() {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const hook = renderHook(() => useRooms(source, () => {}));
+  await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+  return { source, hook };
+}
+
+/** A promise and the function that resolves it. */
+function held<T>() {
+  let release: (value: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
+describe("useRooms", () => {
+  it("shows every room that one batch creates, each with its own optimistic id", async () => {
+    const { source, hook } = await mountDemo();
+    const gate = held<void>();
+    const send = source.call;
+    vi.spyOn(source, "call").mockImplementation(async (name, input) => {
+      await gate.promise;
+      return send(name, input);
+    });
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = hook.result.current.runBatch([
+        { name: "room.create", input: { name: "One", parentRoomId: null, public: false } },
+        { name: "room.create", input: { name: "Two", parentRoomId: null, public: false } },
+      ]);
+    });
+    const created = hook.result.current.snapshot?.graph.rooms.filter((room) => room.id.startsWith("optimistic-"));
+    expect(created?.map((room) => room.name)).toEqual(["One", "Two"]);
+    expect(new Set(created?.map((room) => room.id)).size).toBe(2);
+    gate.release();
+    await act(async () => {
+      await done;
+    });
+  });
+
+  it("answers a call that does not reach kitshn as a failed result, with a notice and no rejection", async () => {
+    const { source, hook } = await mountDemo();
+    const before = hook.result.current.snapshot;
+    vi.spyOn(source, "call").mockRejectedValueOnce(new Error("offline"));
+    let result: unknown;
+    await act(async () => {
+      result = await hook.result.current.run("card.set_public", { cardId: "docs" as CardId, public: true });
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: "internal" } });
+    expect(hook.result.current.notice).toContain("offline");
+    expect(hook.result.current.snapshot).toBe(before);
+  });
+
+  it("never shows a snapshot load that ends after a newer load started", async () => {
+    const { source, hook } = await mountDemo();
+    const current = hook.result.current.snapshot;
+    if (current === null) throw new Error("no snapshot");
+    const slow = held<RoomsSnapshot>();
+    vi.spyOn(source, "load")
+      .mockImplementationOnce(() => slow.promise)
+      .mockResolvedValueOnce({ ...current, admin: false });
+    let first: Promise<void> = Promise.resolve();
+    await act(async () => {
+      first = hook.result.current.reload();
+      await hook.result.current.reload();
+    });
+    expect(hook.result.current.snapshot?.admin).toBe(false);
+    await act(async () => {
+      slow.release({ ...current, admin: true });
+      await first;
+    });
+    expect(hook.result.current.snapshot?.admin).toBe(false);
+  });
+});
 
 describe("moveCards", () => {
   it("shows a whole selection moved at once, and reloads once at the end of the batch", async () => {

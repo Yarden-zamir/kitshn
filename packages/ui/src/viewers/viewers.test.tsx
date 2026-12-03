@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { fakeSource, makeAsk } from "../ask/fixture.ts";
 import type { AskId } from "@kitshn/core/client";
-import { AddressPill } from "./AddressPill.tsx";
+import { AddressPill, addressUrl } from "./AddressPill.tsx";
 import { InboxPanel } from "./Inbox.tsx";
 import { LiveStreamViewer, type StreamLine, type StreamSource } from "./LiveStreamViewer.tsx";
 
@@ -77,6 +77,34 @@ describe("AddressPill", () => {
     expect(screen.getByRole("link", { name: "riffle.example.com" }).getAttribute("href")).toBe(
       "https://riffle.example.com",
     );
+  });
+});
+
+describe("addressUrl", () => {
+  it("opens a bare hostname over https and keeps a full http(s) URL", () => {
+    expect(addressUrl("riffle.example.com")).toBe("https://riffle.example.com");
+    expect(addressUrl("http://box.local:8080/x")).toBe("http://box.local:8080/x");
+  });
+
+  it("refuses every other scheme and a malformed address", () => {
+    for (const address of [
+      "data:text/html,<script>alert(1)</script><!--://-->",
+      "javascript:alert(1)//://",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "https://",
+      "host name with spaces",
+    ])
+      expect(addressUrl(address)).toBeNull();
+  });
+});
+
+describe("AddressPill with an address that is no web URL", () => {
+  it("shows the address as plain text with no link", () => {
+    const address = "data:text/html,<script>alert(1)</script><!--://-->";
+    render(<AddressPill address={address} status="online" />);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText(address)).toBeTruthy();
   });
 });
 
