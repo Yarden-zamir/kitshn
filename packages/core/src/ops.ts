@@ -4,14 +4,16 @@ import { Schema } from "effect";
 import { LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const COLON_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-const MEMBER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}$/;
+/** Imported v2 Room (`circle:<id>`) and Wire (`w:<63-char-card>:<63-char-circle>` = up to 129 chars) IDs. */
+const COLON_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
+/** Imported v2 Member IDs include `circle:*`, `repo:owner/name`, and `<actor>/login/<email>` (up to 63+7+320 chars). */
+const MEMBER_ID_PATTERN = /^[^\s\p{Cc}]{1,400}$/u;
 const noDotDot = Schema.makeFilter((value: string) => !value.includes(".."), {
   expected: "an id without '..'",
 });
 const Id = Schema.String.check(Schema.isPattern(ID_PATTERN));
 const ColonId = Schema.String.check(Schema.isPattern(COLON_ID_PATTERN), noDotDot);
-const MemberIdBase = Schema.String.check(Schema.isPattern(MEMBER_ID_PATTERN), noDotDot);
+const MemberIdBase = Schema.String.check(Schema.isPattern(MEMBER_ID_PATTERN));
 
 const RoomId = ColonId.pipe(Schema.brand("RoomId"));
 const CardId = Id.pipe(Schema.brand("CardId"));
