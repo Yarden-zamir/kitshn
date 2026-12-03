@@ -1,0 +1,413 @@
+import { describe, expect, it } from "vitest";
+import { compileAccess } from "./compile.ts";
+import { buildGraph, type Level, type Wire } from "./model.ts";
+import {
+  evaluateAnswer,
+  evaluateRule,
+  kernelRequirements,
+  type AnswerRequest,
+  type KernelCall,
+  type Requirement,
+} from "./rule.ts";
+import { C, M, R, W, card, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
+
+const need = (
+  target: ReturnType<typeof onCard>,
+  level: Level,
+  op: string | null = "files.read",
+): Requirement => ({
+  ...target,
+  level,
+  op,
+});
+
+const verdict = (
+  wires: readonly Wire[],
+  caller: string,
+  requirements: readonly Requirement[],
+  { passkey = false, now = 0 } = {},
+) => evaluateRule(buildGraph(world(wires)), { caller: M(caller), passkey, requirements }, now);
+
+describe("evaluateRule", () => {
+  it("runs on a Wire at or above the level, through inheritance", () => {
+    const wires = [wire("w", onRoom("work"), "team", { level: "use" })];
+    expect(verdict(wires, "alice", [need(onCard("app"), "view")]).verdict).toBe("run");
+    expect(verdict(wires, "bob", [need(onCard("app"), "use")]).verdict).toBe("run");
+    expect(verdict(wires, "bob", [need(onCard("app"), "control")]).verdict).toBe("refuse");
+    expect(verdict(wires, "ci", [need(onCard("app"), "view")]).verdict).toBe("refuse");
+  });
+
+  it("refuses and names the Wires that confer the level", () => {
+    const wires = [
+      wire("ctl", onRoom("work"), "bob", { level: "control" }),
+      wire("view", onCard("doc"), "bob"),
+      wire("other", onCard("app"), "bob", { level: "control" }),
+    ];
+    expect(verdict(wires, "alice", [need(onCard("doc"), "control")])).toEqual({
+      verdict: "refuse",
+      reason: "missing",
+      missing: [{ requirement: need(onCard("doc"), "control"), conferredBy: ["ctl"] }],
+      passkeyHelps: false,
+    });
+  });
+
+  it("limits an ops-scoped Wire to its ops, and never to the full level", () => {
+    const wires = [wire("w", onCard("doc"), "alice", { level: "control", ops: ["exec.run"] })];
+    expect(verdict(wires, "alice", [need(onCard("doc"), "control", "exec.run")]).verdict).toBe("run");
+    expect(verdict(wires, "alice", [need(onCard("doc"), "view", "files.read")]).verdict).toBe("refuse");
+    expect(verdict(wires, "alice", [need(onCard("doc"), "view", null)]).verdict).toBe("refuse");
+  });
+
+  it("asks the approver of an asks Wire, unless a direct Wire covers the call", () => {
+    const asking = wire("ask", onCard("doc"), "ci", { level: "use", asks: "alice" });
+    expect(verdict([asking], "ci", [need(onCard("doc"), "use")])).toEqual({
+      verdict: "ask",
+      pending: [{ requirement: need(onCard("doc"), "use"), approvers: ["alice"] }],
+    });
+    expect(
+      verdict([asking, wire("direct", onCard("doc"), "ci", { level: "use" })], "ci", [
+        need(onCard("doc"), "use"),
+      ]).verdict,
+    ).toBe("run");
+  });
+
+  it("drops an approver set that holds only the caller (no literal self-approval)", () => {
+    expect(
+      verdict([wire("w", onCard("doc"), "alice", { asks: "alice" })], "alice", [need(onCard("doc"), "view")])
+        .verdict,
+    ).toBe("refuse");
+    expect(
+      verdict([wire("w", onCard("doc"), "alice", { asks: "team" })], "alice", [need(onCard("doc"), "view")]),
+    ).toMatchObject({
+      verdict: "ask",
+      pending: [{ approvers: ["team"] }],
+    });
+  });
+
+  it("asks when one requirement asks and refuses when one is missing", () => {
+    const wires = [
+      wire("card", onCard("doc"), "ci", { level: "control" }),
+      wire("room", onRoom("home"), "ci", { level: "control", asks: "alice" }),
+    ];
+    const move = [need(onCard("doc"), "control", "card.move"), need(onRoom("home"), "control", "card.move")];
+    expect(verdict(wires, "ci", move).verdict).toBe("ask");
+    expect(verdict(wires, "ci", [...move, need(onRoom("private"), "control", "card.move")]).verdict).toBe(
+      "refuse",
+    );
+  });
+
+  it("needs a passkey session for a passkey Wire, and tells when a passkey would help", () => {
+    const wires = [wire("w", onCard("doc"), "team", { level: "control", needsPasskey: true })];
+    expect(verdict(wires, "alice", [need(onCard("doc"), "control")])).toMatchObject({
+      verdict: "refuse",
+      passkeyHelps: true,
+    });
+    expect(verdict(wires, "alice", [need(onCard("doc"), "control")], { passkey: true }).verdict).toBe("run");
+  });
+
+  it("gives tokens, repos and places nothing from a passkey Wire, even with a passkey claim", () => {
+    for (const caller of ["ci", "gh", "box"]) {
+      const wires = [wire("w", onCard("doc"), caller, { needsPasskey: true })];
+      expect(verdict(wires, caller, [need(onCard("doc"), "view")], { passkey: true }).verdict).toBe("refuse");
+      expect(verdict(wires, caller, [need(onCard("doc"), "view")])).toMatchObject({ passkeyHelps: false });
+    }
+  });
+
+  it("ends a timed Wire at endsAt", () => {
+    const wires = [wire("w", onCard("doc"), "alice", { endsAt: 50 })];
+    expect(verdict(wires, "alice", [need(onCard("doc"), "view")], { now: 49 }).verdict).toBe("run");
+    expect(verdict(wires, "alice", [need(onCard("doc"), "view")], { now: 50 }).verdict).toBe("refuse");
+  });
+
+  it("throws on a set caller and on a call with no requirement", () => {
+    expect(() => verdict([], "team", [need(onCard("doc"), "view")])).toThrow();
+    expect(() => verdict([], "alice", [])).toThrow();
+  });
+});
+
+describe("evaluateAnswer", () => {
+  const ask = { caller: M("ci"), approverId: M("team"), requirements: [need(onCard("doc"), "use")] };
+  const answer = (wires: readonly Wire[], request: Partial<AnswerRequest>) =>
+    evaluateAnswer(
+      buildGraph(world(wires, { members: [leaf("phone", "token"), set("me", "alice", "phone")] })),
+      { approver: M("alice"), passkey: false, ask, grant: null, ...request },
+      0,
+    );
+  const aliceUse = wire("a", onCard("doc"), "alice", { level: "use" });
+
+  it("runs for an approver in the set with the level", () => {
+    expect(answer([aliceUse], {})).toEqual({ verdict: "run" });
+  });
+
+  it("refuses an approver outside the asks Member", () => {
+    expect(
+      answer([wire("g", onCard("doc"), "gh", { level: "control" })], { approver: M("gh") }),
+    ).toMatchObject({
+      reason: "not-approver",
+    });
+  });
+
+  it("refuses literal self-approval, but lets another leaf of the same person approve", () => {
+    const own = { ...ask, caller: M("alice"), approverId: M("me") };
+    expect(answer([aliceUse], { ask: own })).toMatchObject({ reason: "self-approval" });
+    expect(
+      answer([wire("p", onCard("doc"), "phone", { level: "use" })], { approver: M("phone"), ask: own }),
+    ).toEqual({ verdict: "run" });
+  });
+
+  it("does not chain: an approver who would need to ask cannot approve", () => {
+    expect(answer([wire("a", onCard("doc"), "alice", { level: "use", asks: "bob" })], {})).toMatchObject({
+      reason: "approver-lacks-level",
+    });
+  });
+
+  it("refuses a grant above the approver's own level or scope", () => {
+    const control = { ...onCard("doc"), level: "control", ops: null } as const;
+    expect(answer([aliceUse], { grant: control })).toMatchObject({ reason: "grant-above-approver" });
+    expect(answer([aliceUse], { grant: { ...onRoom("work"), level: "use", ops: null } })).toMatchObject({
+      reason: "grant-above-approver",
+    });
+    expect(answer([wire("a", onCard("doc"), "alice", { level: "use", ops: ["files.read"] })], {})).toEqual({
+      verdict: "run",
+    });
+    expect(
+      answer([wire("a", onCard("doc"), "alice", { level: "use", ops: ["files.read"] })], {
+        grant: { ...onCard("doc"), level: "use", ops: null },
+      }),
+    ).toMatchObject({ reason: "grant-above-approver" });
+    expect(
+      answer([wire("r", onRoom("work"), "alice", { level: "control" })], {
+        grant: { ...onRoom("work"), level: "use", ops: null },
+      }),
+    ).toEqual({ verdict: "run" });
+  });
+});
+
+describe("kernelRequirements", () => {
+  const graph = buildGraph(
+    world([
+      wire("old", onCard("doc"), "alice", { level: "control" }),
+      wire("adminW", onCard("admin"), "alice", { level: "control" }),
+    ]),
+  );
+  const targets = (requirements: readonly Requirement[]) =>
+    requirements.map((r) => `${r.targetKind}:${r.targetId}:${r.level}:${r.op}`);
+
+  it("card.move needs control on the card and on the destination Room", () => {
+    expect(
+      targets(
+        kernelRequirements(graph, { op: "card.move", input: { cardId: C("doc"), toRoomId: R("home") } }),
+      ),
+    ).toEqual(["card:doc:control:card.move", "room:home:control:card.move"]);
+  });
+
+  it("room.move needs control on the Folder and on the destination Room", () => {
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "room.move",
+          input: { roomId: R("proj"), toParentRoomId: R("home") },
+        }),
+      ),
+    ).toEqual(["room:proj:control:room.move", "room:home:control:room.move"]);
+  });
+
+  it("a new top-level Room needs control on admin; a new Folder needs control on its parent", () => {
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "room.create",
+          input: { name: "x", parentRoomId: null, public: false },
+        }),
+      ),
+    ).toEqual(["card:admin:control:room.create"]);
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "room.create",
+          input: { name: "x", parentRoomId: R("work"), public: false },
+        }),
+      ),
+    ).toEqual(["room:work:control:room.create"]);
+    expect(
+      targets(kernelRequirements(graph, { op: "room.turn_into_room", input: { roomId: R("proj") } })),
+    ).toEqual(["room:proj:control:room.turn_into_room", "card:admin:control:room.turn_into_room"]);
+  });
+
+  it("card and Room edits need control on the target; the Private room needs control on admin", () => {
+    const create = (roomId: string, placeId: string | null) =>
+      targets(
+        kernelRequirements(graph, {
+          op: "card.create",
+          input: { kind: "file", roomId: R(roomId), placeId: placeId === null ? null : C(placeId), body: {} },
+        }),
+      );
+    expect(create("work", null)).toEqual(["room:work:control:card.create"]);
+    expect(create("private", null)).toEqual(["card:admin:control:card.create"]);
+    expect(create("work", "box")).toEqual(["room:work:control:card.create", "card:box:control:card.create"]);
+    expect(
+      targets(
+        kernelRequirements(graph, { op: "card.set_data", input: { cardId: C("doc"), data: { a: 1 } } }),
+      ),
+    ).toEqual(["card:doc:control:card.set_data"]);
+    expect(
+      targets(kernelRequirements(graph, { op: "room.rename", input: { roomId: R("proj"), name: "x" } })),
+    ).toEqual(["room:proj:control:room.rename"]);
+    expect(
+      targets(
+        kernelRequirements(graph, { op: "room.set_public", input: { roomId: R("private"), public: true } }),
+      ),
+    ).toEqual(["card:admin:control:room.set_public"]);
+  });
+
+  it("room.delete and card.delete need control on the target; Private stands in as admin", () => {
+    expect(targets(kernelRequirements(graph, { op: "room.delete", input: { roomId: R("proj") } }))).toEqual([
+      "room:proj:control:room.delete",
+    ]);
+    expect(
+      targets(kernelRequirements(graph, { op: "room.delete", input: { roomId: R("private") } })),
+    ).toEqual(["card:admin:control:room.delete"]);
+    expect(targets(kernelRequirements(graph, { op: "card.delete", input: { cardId: C("doc") } }))).toEqual([
+      "card:doc:control:card.delete",
+    ]);
+  });
+
+  it("wire.set needs control on the new target and on the old target of a moved Wire", () => {
+    const fields = {
+      who: M("bob"),
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    } as const;
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "wire.set",
+          input: { ...fields, wireId: null, targetKind: "room", targetId: R("work") },
+        }),
+      ),
+    ).toEqual(["room:work:control:wire.set"]);
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "wire.set",
+          input: { ...fields, wireId: W("old"), targetKind: "room", targetId: R("work") },
+        }),
+      ),
+    ).toEqual(["room:work:control:wire.set", "card:doc:control:wire.set"]);
+    expect(targets(kernelRequirements(graph, { op: "wire.delete", input: { wireId: W("old") } }))).toEqual([
+      "card:doc:control:wire.delete",
+    ]);
+    expect(() => kernelRequirements(graph, { op: "wire.delete", input: { wireId: W("ghost") } })).toThrow();
+  });
+
+  it("member.set and pause.set need control on admin", () => {
+    expect(targets(kernelRequirements(graph, { op: "pause.set", input: { paused: true } }))).toEqual([
+      "card:admin:control:pause.set",
+    ]);
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "member.set",
+          input: { memberId: null, name: "s", kind: "set", memberIds: [] },
+        }),
+      ),
+    ).toEqual(["card:admin:control:member.set"]);
+  });
+
+  it("an ops-scoped Wire on the op passes its gate", () => {
+    const scoped = buildGraph(
+      world([
+        wire("c", onCard("doc"), "ci", { level: "control", ops: ["card.move"] }),
+        wire("r", onRoom("home"), "ci", { level: "control", ops: ["card.move"] }),
+      ]),
+    );
+    const requirements = kernelRequirements(scoped, {
+      op: "card.move",
+      input: { cardId: C("doc"), toRoomId: R("home") },
+    });
+    expect(evaluateRule(scoped, { caller: M("ci"), passkey: false, requirements }, 0).verdict).toBe("run");
+    const setPublic = kernelRequirements(scoped, {
+      op: "card.set_public",
+      input: { cardId: C("doc"), public: true },
+    });
+    expect(
+      evaluateRule(scoped, { caller: M("ci"), passkey: false, requirements: setPublic }, 0).verdict,
+    ).toBe("refuse");
+  });
+
+  it("moving a card into Private only needs control on the card, and folders in Private need admin", () => {
+    expect(
+      targets(
+        kernelRequirements(graph, { op: "card.move", input: { cardId: C("doc"), toRoomId: R("private") } }),
+      ),
+    ).toEqual(["card:doc:control:card.move"]);
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "room.create",
+          input: { name: "Vault", parentRoomId: R("private"), public: false },
+        }),
+      ),
+    ).toEqual(["card:admin:control:room.create"]);
+    expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "room.move",
+          input: { roomId: R("sub"), toParentRoomId: R("private") },
+        }),
+      ),
+    ).toEqual(["room:sub:control:room.move", "card:admin:control:room.move"]);
+  });
+
+  it("lets an owner move, edit and wire cards in Private through full control on admin", () => {
+    const owned = buildGraph(
+      world(
+        [
+          wire("own", onCard("admin"), "alice", { level: "control" }),
+          wire("work", onRoom("work"), "alice", { level: "control" }),
+          wire("bobWork", onRoom("work"), "bob", { level: "control" }),
+          wire("bobAdmin", onCard("admin"), "bob", { level: "control", ops: ["card.move"] }),
+        ],
+        { cards: [card("secret", "private")] },
+      ),
+    );
+    const run = (caller: string, call: KernelCall) =>
+      evaluateRule(
+        owned,
+        { caller: M(caller), passkey: false, requirements: kernelRequirements(owned, call) },
+        0,
+      ).verdict;
+    const out: KernelCall = { op: "card.move", input: { cardId: C("secret"), toRoomId: R("work") } };
+    expect(run("alice", out)).toBe("run");
+    expect(run("alice", { op: "card.set_data", input: { cardId: C("secret"), data: { title: "x" } } })).toBe(
+      "run",
+    );
+    expect(run("alice", { op: "card.set_public", input: { cardId: C("secret"), public: true } })).toBe("run");
+    // An ops-scoped Wire on admin is not full control, so it does not reach Private.
+    expect(run("bob", out)).toBe("refuse");
+  });
+
+  it("keeps the passkey need of the admin Wire, and a direct Wire on a Private card still counts", () => {
+    const owned = buildGraph(
+      world(
+        [
+          wire("own", onCard("admin"), "alice", { level: "control", needsPasskey: true }),
+          wire("direct", onCard("secret"), "bob", { level: "use" }),
+        ],
+        { cards: [card("secret", "private")] },
+      ),
+    );
+    const edit = [need(onCard("secret"), "control", "card.set_data")];
+    const run = (caller: string, passkey: boolean, requirements = edit) =>
+      evaluateRule(owned, { caller: M(caller), passkey, requirements }, 0);
+    expect(run("alice", false)).toMatchObject({ verdict: "refuse", passkeyHelps: true });
+    expect(run("alice", true).verdict).toBe("run");
+    expect(run("bob", false, [need(onCard("secret"), "use")]).verdict).toBe("run");
+    expect(run("bob", false).verdict).toBe("refuse");
+    // Access reads the audience, so the owner gets no visitor reach into Private.
+    expect(compileAccess(owned, C("secret"), 0).allow.map((entry) => entry.leafId)).toEqual(["bob"]);
+  });
+});

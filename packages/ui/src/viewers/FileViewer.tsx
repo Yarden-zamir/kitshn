@@ -1,0 +1,135 @@
+// Drag-and-drop file upload with a local preview before the upload starts.
+import { useEffect, useRef, useState } from "react";
+import { Button } from "../primitives/Button.tsx";
+import { cx } from "../primitives/cx.ts";
+import { Tag } from "../primitives/Tag.tsx";
+
+/** Text files up to this size preview inline. */
+export const TEXT_PREVIEW_BYTES = 256 * 1024;
+
+type Preview =
+  | { readonly kind: "media"; readonly media: "image" | "video" | "audio"; readonly url: string }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "none" };
+
+type Upload =
+  | { readonly status: "idle" }
+  | { readonly status: "sending" }
+  | { readonly status: "done" }
+  | { readonly status: "failed"; readonly message: string };
+
+const MEDIA = ["image", "video", "audio"] as const;
+const isText = (file: File) =>
+  file.type.startsWith("text/") || ["application/json", "image/svg+xml"].includes(file.type);
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"] as const;
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
+}
+
+export interface FileViewerProps {
+  /** null: this card cannot take uploads yet; the viewer still previews. */
+  readonly onUpload: ((file: File) => Promise<void>) | null;
+}
+
+export function FileViewer({ onUpload }: FileViewerProps) {
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<Preview>({ kind: "none" });
+  const [upload, setUpload] = useState<Upload>({ status: "idle" });
+  const [over, setOver] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (preview.kind !== "media") return;
+    return () => URL.revokeObjectURL(preview.url);
+  }, [preview]);
+
+  const pick = (next: File | undefined) => {
+    if (!next) return;
+    setFile(next);
+    setUpload({ status: "idle" });
+    const media = MEDIA.find((kind) => next.type.startsWith(`${kind}/`) && next.type !== "image/svg+xml");
+    if (media) setPreview({ kind: "media", media, url: URL.createObjectURL(next) });
+    else if (isText(next) && next.size <= TEXT_PREVIEW_BYTES)
+      void next.text().then((text) => setPreview({ kind: "text", text }));
+    else setPreview({ kind: "none" });
+  };
+
+  const send = async () => {
+    if (!file || !onUpload) return;
+    setUpload({ status: "sending" });
+    try {
+      await onUpload(file);
+      setUpload({ status: "done" });
+    } catch (error) {
+      setUpload({ status: "failed", message: String(error) });
+    }
+  };
+
+  return (
+    <section className="files" aria-label="File upload">
+      <div
+        className={cx("drop", over && "over")}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setOver(false);
+          pick(event.dataTransfer.files[0]);
+        }}
+      >
+        <span>Drop a file here</span>
+        <Button size="sm" onClick={() => input.current?.click()}>
+          Choose file
+        </Button>
+        <input
+          ref={input}
+          type="file"
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(event) => pick(event.target.files?.[0])}
+        />
+      </div>
+      {file && (
+        <div className="file-card">
+          <div className="file-meta">
+            <strong className="clip">{file.name}</strong>
+            <span className="mono muted">
+              {formatBytes(file.size)} · {file.type || "unknown type"}
+            </span>
+            {upload.status === "done" && <Tag tone="green">UPLOADED</Tag>}
+            {upload.status === "failed" && <Tag tone="coral">FAILED</Tag>}
+          </div>
+          {preview.kind === "media" && preview.media === "image" && (
+            <img className="file-preview" src={preview.url} alt={`Preview of ${file.name}`} />
+          )}
+          {preview.kind === "media" && preview.media === "video" && (
+            <video className="file-preview" src={preview.url} controls />
+          )}
+          {preview.kind === "media" && preview.media === "audio" && <audio src={preview.url} controls />}
+          {preview.kind === "text" && <pre className="file-text mono">{preview.text}</pre>}
+          {preview.kind === "none" && <p className="muted">No preview for this type.</p>}
+          {upload.status === "failed" && <p className="field-error">{upload.message}</p>}
+          {onUpload ? (
+            <Button variant="primary" disabled={upload.status === "sending"} onClick={() => void send()}>
+              {upload.status === "sending" ? "Uploading…" : "Upload"}
+            </Button>
+          ) : (
+            <p className="muted">Uploads arrive with the files plugin.</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

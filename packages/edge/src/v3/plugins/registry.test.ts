@@ -1,0 +1,101 @@
+import { decodeOpInput } from "@kitshn/core";
+import { Schema } from "effect";
+import { describe, expect, it } from "vitest";
+import { cfAccessPlugin } from "./cf-access.ts";
+import { cfAppPlugin } from "./cf-app.ts";
+import { callOp, type Plugin } from "./contract.ts";
+import { filesPlugin } from "./files.ts";
+import { githubPlugin } from "./github.ts";
+import { RegistryError, createRegistry } from "./registry.ts";
+import { storesPlugin } from "./stores.ts";
+import { cardsOf, jwtSigner } from "./testkit.ts";
+
+const noop = callOp({
+  input: Schema.Struct({ cardId: Schema.String }),
+  output: Schema.Struct({}),
+  requires: (input) => [{ targetKind: "card", targetId: input.cardId as never, level: "use" }],
+  run: async () => ({}),
+});
+const plugin = (kind: string, extra: Partial<Plugin> = {}): Plugin => ({ kind, ops: { go: noop }, ...extra });
+
+describe("createRegistry", () => {
+  it("names each op <plugin>.<op> and adds the op name to every requirement", () => {
+    const registry = createRegistry([plugin("demo")]);
+    const call = registry.prepare("demo.go", { cardId: "a" });
+    expect(call.requirements).toEqual([{ targetKind: "card", targetId: "a", level: "use", op: "demo.go" }]);
+  });
+
+  it.each([
+    ["a duplicate plugin kind", [plugin("demo"), plugin("demo")]],
+    ["a kernel op namespace", [plugin("card")]],
+    ["a bad plugin kind", [plugin("Demo")]],
+    ["a bad op name", [{ kind: "demo", ops: { "Go.now": noop } }]],
+    ["a kernel card kind", [plugin("demo", { cards: [{ kind: "admin", title: "A", icon: "a" }] })]],
+    [
+      "a card kind of two plugins",
+      [
+        plugin("one", { cards: [{ kind: "box", title: "Box", icon: "box" }] }),
+        plugin("two", { cards: [{ kind: "box", title: "Box", icon: "box" }] }),
+      ],
+    ],
+  ])("rejects %s", (_name, plugins) => {
+    expect(() => createRegistry(plugins)).toThrow(RegistryError);
+  });
+
+  it("refuses an unknown op and input that does not decode", () => {
+    const registry = createRegistry([plugin("demo")]);
+    expect(() => registry.prepare("demo.nope", {})).toThrow(expect.objectContaining({ code: "not-found" }));
+    expect(() => registry.prepare("demo.go", { cardId: 1 })).toThrow(
+      expect.objectContaining({ code: "invalid" }),
+    );
+  });
+
+  it("registers the 5 built-in plugins with op names that a scoped Wire can name", async () => {
+    const cards = cardsOf();
+    const { keys } = await jwtSigner();
+    const registry = createRegistry([
+      cfAccessPlugin({ teamDomain: "team.example.com", audiences: ["aud"], passkeyAudience: "pk", keys }),
+      githubPlugin({
+        verify: { audience: "https://kit.example.com", ownerIds: ["1"], keys },
+        cards,
+        app: { mintToken: async () => ({ token: "", expiresAt: "" }), rerun: async () => {} },
+        runs: { allow: () => {} },
+      }),
+      storesPlugin({
+        masterKey: "k".repeat(32),
+        cards,
+        rows: { get: () => null, put() {}, delete() {}, keys: () => [] },
+      }),
+      cfAppPlugin({
+        accountId: "acct",
+        cards,
+        api: { call: async () => undefined as never, upload: async () => {} },
+      }),
+      filesPlugin({
+        cards,
+        bucket: {
+          put: async () => null,
+          delete: async () => {},
+          list: async () => ({ objects: [], truncated: false }),
+        },
+      }),
+    ]);
+    const names = [...registry.ops.keys()];
+    expect(names).toContain("cf-app.logs_live");
+    expect(names).toContain("stores.inject");
+    // The kernel decodes Wire ops with its own op name schema; every plugin op must pass it.
+    expect(() =>
+      decodeOpInput("wire.set", {
+        wireId: null,
+        targetKind: "room",
+        targetId: "r",
+        who: "m",
+        level: "use",
+        ops: names,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      }),
+    ).not.toThrow();
+  });
+});

@@ -1,6 +1,6 @@
-name: kitshn 2
+name: kitshn v3
 
-# Checks the TypeScript code of kitshn 2. On main, it also publishes the Worker bundle as the rolling
+# Checks the TypeScript code of kitshn. On main, it also publishes the v3 Worker bundle, daemons and CLI as the rolling
 # release "edge", which the bootstrap script downloads (K-1203).
 on:
   pull_request:
@@ -64,7 +64,7 @@ jobs:
           command -v nft >/dev/null || sudo apt-get install -y -q nftables
           bun -e 'import { HELPER } from "./src/doors.ts"; await Bun.write(`${process.env.RUNNER_TEMP}/doors`, HELPER)'
           sudo sh test/doors-netns.sh "$RUNNER_TEMP/doors"
-      - run: pnpm --filter @kitshn/edge run build
+      - run: pnpm --filter @kitshn/edge run build:v3
       - name: The kitshn types build, and the .d.ts has no imports (K-801)
         working-directory: packages/kitshn
         run: |
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: kitshn-edge
-          path: packages/edge/dist/kitshn-edge.tar.gz
+          path: packages/edge/dist/kitshn-v3-edge.tar.gz
 
   # K-701: the same self-test on a native arm64 runner, for the linux-arm64 daemon.
   selftest-arm64:
@@ -120,15 +120,19 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - name: Build the daemon for each platform (K-601)
+      # `--v3` writes dist/v3 with the file names that join and the daemon update (releaseAsset) download.
+      - name: Build the v3 daemon for each platform (K-601)
         working-directory: packages/daemon
         run: |
           test "$(bun --version)" = "$(cat ../../.bun-version)" || { echo "Bun $(bun --version) is not the Bun of .bun-version"; exit 1; }
-          node scripts/build.ts
-      - name: Build the kitshn CLI and pack the kitshn package (K-801, K-803)
+          node scripts/build.ts --v3
+      # The v3 CLI ships as kitshn.mjs: the deploy workflow downloads that name, and the package bin points to it.
+      - name: Build the v3 kitshn CLI and pack the kitshn package (K-801, K-803)
         working-directory: packages/kitshn
         run: |
           pnpm run build
+          node scripts/build.ts --v3
+          mv dist/kitshn-v3.mjs dist/kitshn.mjs
           pnpm pack --out dist/kitshn.tgz
       # K-723: the schemas of the local socket and the contract tests, for providers in other repos. No registry: a
       # provider depends on the release asset of one edge-<version>.
@@ -156,14 +160,16 @@ jobs:
           # Not "assets/": the repo has a folder of that name.
           out="$RUNNER_TEMP/release"
           mkdir "$out"
-          cp kitshn-edge.tar.gz packages/kitshn/dist/kitshn.mjs packages/kitshn/dist/kitshn.tgz "$out"/
+          # The v3 bundle under the v2 name, which install (K-1203) and rollout (K-636) download.
+          cp kitshn-v3-edge.tar.gz "$out/kitshn-edge.tar.gz"
+          cp packages/kitshn/dist/kitshn.mjs packages/kitshn/dist/kitshn.tgz "$out"/
           cp packages/local/dist/local.tgz "$out/kitshn-local.tgz"
           cp packages/contract/dist/contract.tgz "$out/kitshn-contract-tests.tgz"
           # K-636: kitshn rollout <version> runs the bootstrap of that release.
           cp packages/edge/public/install "$out/kitshn-install.sh"
           # Each daemon is a Bun binary with its runtime inside (85 to 105 MB); gzip takes it to about a third.
           for daemon in kitshn-linux-arm64 kitshn-linux-x64 kitshn-darwin-arm64 kitshn-darwin-x64 kitshn-windows-x64.exe; do
-            gzip -9 -n -c "packages/daemon/dist/$daemon" > "$out/$daemon.gz"
+            gzip -9 -n -c "packages/daemon/dist/v3/$daemon" > "$out/$daemon.gz"
           done
           (cd "$out" && sha256sum * > SHA256SUMS)
           # K-723: a PR build gets its own prerelease and never touches edge-<version> or the rolling edge release.
@@ -171,21 +177,21 @@ jobs:
             tag="pr-$PR-$version"
             if ! gh release view "$tag" >/dev/null 2>&1; then
               gh release create "$tag" "$out"/* --prerelease --latest=false --target "$KITSHN_SHA" \
-                --title "kitshn 2 PR #$PR at $version" --notes "Test build of PR #$PR at $KITSHN_SHA, for provider CI. Not for deploys or daemon updates."
+                --title "kitshn v3 PR #$PR at $version" --notes "Test build of PR #$PR at $KITSHN_SHA, for provider CI. Not for deploys or daemon updates."
             fi
             exit 0
           fi
           # A rerun keeps the files that the first run published; a new build has other hashes.
           if ! gh release view "edge-$version" >/dev/null 2>&1; then
             gh release create "edge-$version" "$out"/* --prerelease --latest=false --target "$KITSHN_SHA" \
-              --title "kitshn 2 $version" --notes "kitshn 2 Worker bundle, daemon and CLI from $KITSHN_SHA."
+              --title "kitshn v3 $version" --notes "kitshn v3 Worker bundle, daemon and CLI from $KITSHN_SHA."
           fi
           if gh release view edge >/dev/null 2>&1; then
             gh release upload edge "$out"/* --clobber
-            gh release edit edge --target "$KITSHN_SHA" --notes "kitshn 2 Worker bundle, daemon and CLI from $KITSHN_SHA."
+            gh release edit edge --target "$KITSHN_SHA" --notes "kitshn v3 Worker bundle, daemon and CLI from $KITSHN_SHA."
           else
             gh release create edge "$out"/* --prerelease --latest=false --target "$KITSHN_SHA" \
-              --title "kitshn 2 edge" --notes "kitshn 2 Worker bundle, daemon and CLI from $KITSHN_SHA."
+              --title "kitshn v3 edge" --notes "kitshn v3 Worker bundle, daemon and CLI from $KITSHN_SHA."
           fi
           # The rolling edge release must not keep the raw daemons of older releases.
           for daemon in kitshn-linux-arm64 kitshn-linux-x64 kitshn-darwin-arm64 kitshn-darwin-x64 kitshn-windows-x64.exe; do

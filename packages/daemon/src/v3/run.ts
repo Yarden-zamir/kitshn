@@ -1,0 +1,79 @@
+// The one way daemon v3 runs programs. Plugins and the backup engine take a `Runner`, so tests inject a fake one and
+// need no Docker, nftables or restic.
+
+export type Argv = readonly [string, ...string[]];
+
+export interface Ran {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export interface RunOptions {
+  readonly stdin?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly cwd?: string;
+}
+
+export interface Runner {
+  /** Runs a program to its end and keeps the end of its output. */
+  run(argv: Argv, options?: RunOptions): Promise<Ran>;
+  /** Runs a program and passes each chunk of its stdout and stderr on; never keeps the bytes. Returns the exit code. */
+  stream(
+    argv: Argv,
+    onChunk: (bytes: Uint8Array) => void,
+    signal: AbortSignal,
+    options?: RunOptions,
+  ): Promise<number | null>;
+}
+
+/** Keeps this many characters of the end of stdout; restic summaries come at the end. */
+const STDOUT_KEEP = 1_000_000;
+const STDERR_KEEP = 8000;
+
+export const bunRunner: Runner = {
+  async run(argv, options = {}) {
+    try {
+      const child = Bun.spawn([...argv], {
+        stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      return { code, stdout: stdout.slice(-STDOUT_KEEP), stderr: stderr.slice(-STDERR_KEEP) };
+    } catch (error) {
+      return { code: null, stdout: "", stderr: String(error) };
+    }
+  },
+  async stream(argv, onChunk, signal, options = {}) {
+    const child = Bun.spawn([...argv], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      signal,
+      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+    });
+    const pump = async (readable: ReadableStream<Uint8Array>) => {
+      for await (const chunk of readable) onChunk(chunk);
+    };
+    await Promise.all([pump(child.stdout), pump(child.stderr)]);
+    return child.exited;
+  },
+};
+
+/** Runs a program and throws with the end of its stderr when it fails. Returns stdout. */
+export async function must(runner: Runner, what: string, argv: Argv, options?: RunOptions): Promise<string> {
+  const ran = await runner.run(argv, options);
+  if (ran.code !== 0)
+    throw new Error(`${what} failed (${String(ran.code)}): ${ran.stderr.trim().slice(-2000)}`);
+  return ran.stdout;
+}
+
+export const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

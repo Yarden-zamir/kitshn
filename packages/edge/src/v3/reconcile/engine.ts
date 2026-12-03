@@ -1,0 +1,530 @@
+// WP2.2: the single Cloudflare reconciler (docs/v3/architecture.md section 1.1). It is the sole writer of DNS, tunnel
+// ingress, Worker routes and Access. It diffs the plan against `cf_objects` and makes the fewest calls that close the
+// gap, so a run with nothing to do makes no call and no SQLite write.
+import type { Graph } from "@kitshn/core/client";
+import { Option, Schema } from "effect";
+import type { CfObject, Json, Wire } from "../db/store.ts";
+import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../migrate/import.ts";
+import { ACCESS_NAME_PREFIX, CF_KINDS, type CfKind, type DesiredCfObject } from "./plan.ts";
+
+/** A refusal or an unclear answer of the Cloudflare API. Status 0 means no answer at all. */
+export class CfApiError extends Error {
+  override readonly name = "CfApiError";
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type ResolvedAppBody = Omit<Extract<DesiredCfObject, { kind: "access_app" }>["body"], "policyKeys"> & {
+  readonly policies: ReadonlyArray<{ readonly id: string; readonly precedence: number }>;
+};
+/** What the engine sends: the plan's body, with the Cloudflare ids of an app's policies in place of their keys. */
+export type CfRequest =
+  | Exclude<DesiredCfObject, { kind: "access_app" }>
+  | { readonly kind: "access_app"; readonly key: string; readonly body: ResolvedAppBody };
+
+/** The Cloudflare API, injected so the engine runs without real calls. Each method is one API call (K-406). */
+export interface CfApiClient {
+  /** Creates the object when `id` is null, else replaces it in place. `aud` is "" for anything but an app. */
+  put(request: CfRequest, id: string | null): Promise<{ readonly id: string; readonly aud: string }>;
+  /** `applied` is the last body that Cloudflare accepted; it names the zone or tunnel of the object. */
+  remove(kind: CfKind, id: string, applied: Json | null): Promise<void>;
+  /** K-409: ends every session of one Access application. */
+  revokeSessions(appId: string): Promise<void>;
+}
+
+/** The `cf_objects` rows, injected so the engine runs without SQLite (`sqlCfObjectStore` is the real one). */
+export interface CfObjectStore {
+  get(kind: string, key: string): CfObject | null;
+  list(kind: string): readonly CfObject[];
+  put(object: CfObject): void;
+  remove(kind: string, key: string): void;
+}
+
+/** K-406: one run makes at most this many calls, under the 50 subrequests of the free plan. */
+export const CALLS_PER_RUN = 40;
+const MINUTE = 60_000;
+/** An unclear answer retries after 1 minute, doubling, at most each hour. A refusal retries each hour. */
+export const BACKOFF_BASE_MS = MINUTE;
+export const BACKOFF_MAX_MS = 60 * MINUTE;
+
+const isTransient = (status: number) => status === 0 || status === 408 || status === 429 || status >= 500;
+export const backoffMs = (status: number, attempts: number) =>
+  isTransient(status) ? Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (attempts - 1)) : BACKOFF_MAX_MS;
+
+/** `applied` of a row: the object in Cloudflare. The importer of WP1.4 writes the same shape without `revoke`. */
+const Applied = Schema.Struct({
+  id: Schema.String,
+  aud: Schema.String,
+  body: Schema.Unknown,
+  /** K-409: the sessions of this application still need to end. */
+  revoke: Schema.optionalKey(Schema.Boolean),
+});
+type Applied = {
+  readonly id: string;
+  readonly aud: string;
+  readonly body: Json | null;
+  readonly revoke: boolean;
+};
+
+/** The `error` column holds JSON, so the backoff survives a restart. A plain text error (v2) counts as one try. */
+const RowError = Schema.fromJsonString(Schema.Struct({ message: Schema.String, attempts: Schema.Number }));
+type RowError = { readonly message: string; readonly attempts: number };
+
+const decodeError = (text: string | null): RowError | null =>
+  text === null
+    ? null
+    : (Option.getOrNull(Schema.decodeUnknownOption(RowError)(text)) ?? { message: text, attempts: 1 });
+
+interface Row {
+  readonly kind: CfKind;
+  readonly key: string;
+  storedDesired: Json | null;
+  desired: DesiredCfObject | null;
+  applied: Applied | null;
+  error: RowError | null;
+  retryAt: number | null;
+  /** The row needs a write to the store. */
+  dirty: boolean;
+  /** The row's `applied` is unreadable; the engine leaves its object alone. */
+  broken: boolean;
+}
+
+const rowId = (kind: string, key: string) => `${kind}\n${key}`;
+
+/** Deep equality of JSON values, regardless of key order. */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left).filter((key) => left[key] !== undefined);
+  if (keys.length !== Object.keys(right).filter((key) => right[key] !== undefined).length) return false;
+  return keys.every((key) => sameJson(left[key], right[key]));
+}
+
+const asJson = (value: unknown) => value as Json;
+const field = (body: Json | null, name: string): Json | undefined =>
+  typeof body === "object" && body !== null && !Array.isArray(body)
+    ? (body as Record<string, Json>)[name]
+    : undefined;
+const policyIds = (body: Json | null): string[] => {
+  const policies = field(body, "policies");
+  return Array.isArray(policies)
+    ? policies.flatMap((policy) => {
+        const id = field(policy, "id");
+        return typeof id === "string" ? [id] : [];
+      })
+    : [];
+};
+const isAccess = (kind: CfKind) => kind === "access_app" || kind === "access_policy";
+const isKitshnName = (body: Json | null) => {
+  const name = field(body, "name");
+  return typeof name === "string" && name.startsWith(ACCESS_NAME_PREFIX);
+};
+
+/** K-409: a policy write lowers access when it drops an include rule or changes anything but the include list. */
+function lowersPolicy(before: Json | null, after: Json): boolean {
+  if (before === null) return false;
+  const rules = (body: Json | null) => {
+    const include = field(body, "include");
+    return Array.isArray(include) ? include : [];
+  };
+  const { include: _a, ...restBefore } = before as Record<string, Json>;
+  const { include: _b, ...restAfter } = after as Record<string, Json>;
+  if (!sameJson(restBefore, restAfter)) return true;
+  return rules(before).some((rule) => !rules(after).some((kept) => sameJson(rule, kept)));
+}
+
+export interface ReconcileInput {
+  readonly desired: readonly DesiredCfObject[];
+  readonly store: CfObjectStore;
+  readonly client: CfApiClient;
+  readonly now: number;
+  readonly maxCalls?: number;
+  /** Card ids whose Access applications must end their sessions (K-409 on Wire expiry). */
+  readonly revokeCards?: readonly string[];
+}
+
+export interface ReconcileResult {
+  readonly calls: number;
+  /** The earliest time this needs another run, for the single DO alarm. `now` when the call budget ran out. */
+  readonly nextRetryAt: number | null;
+  /** Every object equals its plan and no revoke waits. */
+  readonly settled: boolean;
+}
+
+class OutOfCalls extends Error {}
+
+/** Brings Cloudflare to the plan. Transient failures go into `error` and `retry_at`; the run itself never throws them. */
+export async function reconcile({
+  desired,
+  store,
+  client,
+  now,
+  maxCalls = CALLS_PER_RUN,
+  revokeCards = [],
+}: ReconcileInput): Promise<ReconcileResult> {
+  const rows = new Map<string, Row>();
+  for (const kind of CF_KINDS)
+    for (const object of store.list(kind)) {
+      const applied = object.applied === null ? null : Schema.decodeUnknownOption(Applied)(object.applied);
+      const broken = applied !== null && applied._tag === "None";
+      rows.set(rowId(kind, object.key), {
+        kind,
+        key: object.key,
+        storedDesired: object.desired,
+        desired: null,
+        applied:
+          applied === null || applied._tag === "None"
+            ? null
+            : {
+                ...applied.value,
+                body: asJson(applied.value.body ?? null),
+                revoke: applied.value.revoke ?? false,
+              },
+        error: decodeError(object.error),
+        retryAt: object.retryAt,
+        dirty: false,
+        broken,
+      });
+    }
+
+  for (const object of desired) {
+    const id = rowId(object.kind, object.key);
+    let row = rows.get(id);
+    if (row?.desired) throw new Error(`The plan has ${object.kind} ${object.key} twice`);
+    if (row === undefined) {
+      row = {
+        kind: object.kind,
+        key: object.key,
+        storedDesired: null,
+        desired: null,
+        applied: null,
+        error: null,
+        retryAt: null,
+        dirty: true,
+        broken: false,
+      };
+      rows.set(id, row);
+      if (object.kind === "access_app") adopt(store, row);
+    }
+    row.desired = object;
+  }
+
+  for (const row of rows.values()) {
+    const body = row.desired === null ? null : asJson(row.desired.body);
+    // K-407: a change of the plan clears the failure and its backoff, so the new body goes out at once.
+    if (!sameJson(row.storedDesired, body)) {
+      row.storedDesired = body;
+      row.error = null;
+      row.retryAt = null;
+      row.dirty = true;
+    }
+  }
+  for (const cardId of revokeCards)
+    for (const row of rows.values())
+      if (
+        row.kind === "access_app" &&
+        row.key.startsWith(`${cardId}:`) &&
+        row.applied &&
+        !row.applied.revoke
+      ) {
+        row.applied = { ...row.applied, revoke: true };
+        row.dirty = true;
+      }
+
+  let calls = 0;
+  let outOfCalls = false;
+  const call = async <T>(run: () => Promise<T>): Promise<T> => {
+    if (calls >= maxCalls) throw new OutOfCalls();
+    calls += 1;
+    return run();
+  };
+  const fail = (row: Row, message: string, retryAt: number | null) => {
+    if (row.error?.message === message && row.retryAt === retryAt) return;
+    row.error = { message, attempts: (row.error?.attempts ?? 0) + 1 };
+    row.retryAt = retryAt;
+    row.dirty = true;
+  };
+  /** One step of one row. A step that waits for its retry time, or for a call budget, does nothing. */
+  const attempt = async (row: Row, step: () => Promise<void>) => {
+    if (row.broken || outOfCalls || (row.retryAt !== null && row.retryAt > now)) return;
+    // K-408: kitshn never changes, deletes or revokes an Access object that it did not name.
+    if (isAccess(row.kind) && row.applied !== null && !isKitshnName(row.applied.body)) {
+      fail(
+        row,
+        `Refused: the Access object ${row.applied.id} has no name that starts with "${ACCESS_NAME_PREFIX}"`,
+        null,
+      );
+      return;
+    }
+    try {
+      await step();
+      if (row.error !== null || row.retryAt !== null) {
+        row.error = null;
+        row.retryAt = null;
+      }
+      row.dirty = true;
+    } catch (error) {
+      if (error instanceof OutOfCalls) {
+        outOfCalls = true;
+        return;
+      }
+      if (!(error instanceof CfApiError)) throw error;
+      const attempts = (row.error?.attempts ?? 0) + 1;
+      row.error = { message: error.message, attempts };
+      row.retryAt = now + backoffMs(error.status, attempts);
+      row.dirty = true;
+    }
+  };
+  /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
+  const put = async (request: CfRequest, id: string | null) => {
+    try {
+      return await call(() => client.put(request, id));
+    } catch (error) {
+      if (id === null || !(error instanceof CfApiError) || error.status !== 404) throw error;
+      return call(() => client.put(request, null));
+    }
+  };
+  const remove = async (row: Row, applied: Applied) => {
+    try {
+      await call(() => client.remove(row.kind, applied.id, applied.body));
+    } catch (error) {
+      if (!(error instanceof CfApiError) || error.status !== 404) throw error;
+    }
+    row.applied = null;
+  };
+
+  const ofKind = (kind: CfKind) =>
+    [...rows.values()]
+      .filter((row) => row.kind === kind)
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const policyRow = (key: string) => rows.get(rowId("access_policy", key));
+  const appsUsing = (policyId: string) =>
+    ofKind("access_app").filter((app) => policyIds(app.applied?.body ?? null).includes(policyId));
+  /** The app body with policy ids, or null while one of its policies has no id yet (the app waits, fails closed). */
+  const resolve = (object: Extract<DesiredCfObject, { kind: "access_app" }>): ResolvedAppBody | null => {
+    const ids = object.body.policyKeys.map((key) => policyRow(key)?.applied?.id ?? null);
+    if (ids.some((id) => id === null)) return null;
+    const { policyKeys: _, ...rest } = object.body;
+    return { ...rest, policies: ids.map((id, index) => ({ id: id as string, precedence: index + 1 })) };
+  };
+  /** Hostnames that a kitshn Access application guards in Cloudflare. */
+  const appliedDomains = () =>
+    new Set(
+      ofKind("access_app").flatMap((app) => {
+        const body = app.applied?.body ?? null;
+        const domain = field(body, "domain");
+        return typeof domain === "string" && isKitshnName(body) ? [domain] : [];
+      }),
+    );
+  const reachable = () => {
+    const hosts = new Set<string>();
+    for (const row of [...ofKind("dns"), ...ofKind("worker_route")]) if (row.applied) hosts.add(row.key);
+    for (const row of ofKind("tunnel_ingress")) {
+      const ingress = field(row.applied?.body ?? null, "ingress");
+      if (Array.isArray(ingress))
+        for (const rule of ingress) {
+          const hostname = field(rule, "hostname");
+          if (typeof hostname === "string") hosts.add(hostname);
+        }
+    }
+    return hosts;
+  };
+
+  // Creates and updates: policies, then apps, then what makes a hostname reachable.
+  for (const row of ofKind("access_policy")) {
+    const object = row.desired;
+    if (object?.kind !== "access_policy" || sameJson(object.body, row.applied?.body)) continue;
+    await attempt(row, async () => {
+      const before = row.applied;
+      const result = await put(object, before?.id ?? null);
+      row.applied = {
+        id: result.id,
+        aud: result.aud,
+        body: asJson(object.body),
+        revoke: before?.revoke ?? false,
+      };
+      if (before !== null && lowersPolicy(before.body, asJson(object.body)))
+        for (const app of appsUsing(before.id))
+          if (app.applied) {
+            app.applied = { ...app.applied, revoke: true };
+            app.dirty = true;
+          }
+    });
+  }
+  for (const row of ofKind("access_app")) {
+    const object = row.desired;
+    if (object?.kind !== "access_app") continue;
+    const body = resolve(object);
+    if (body === null || sameJson(body, row.applied?.body)) continue;
+    await attempt(row, async () => {
+      const before = row.applied;
+      // Adopted and existing apps change in place, so the id and the audience tag (AUD) stay (section 7).
+      const result = await put({ kind: "access_app", key: object.key, body }, before?.id ?? null);
+      const dropped = policyIds(before?.body ?? null).some(
+        (id) => !body.policies.some((policy) => policy.id === id),
+      );
+      row.applied = {
+        id: result.id,
+        // Cloudflare never changes the AUD of an app; keeping the known one guards against an answer without it.
+        aud: before?.aud || result.aud,
+        body: asJson(body),
+        revoke: (before?.revoke ?? false) || dropped,
+      };
+    });
+  }
+  for (const kind of ["tunnel_ingress", "dns", "worker_route"] as const) {
+    const guarded = appliedDomains();
+    for (const row of ofKind(kind)) {
+      const object = row.desired;
+      if (object === null || object.kind === "access_app" || sameJson(object.body, row.applied?.body))
+        continue;
+      // A hostname becomes reachable only once its Access application exists (fails closed). Ingress alone reaches
+      // nothing without its DNS record.
+      if (kind !== "tunnel_ingress" && !guarded.has(row.key)) continue;
+      await attempt(row, async () => {
+        const result = await put(object, row.applied?.id ?? null);
+        row.applied = { id: result.id, aud: result.aud, body: asJson(object.body), revoke: false };
+      });
+    }
+  }
+
+  // Deletes in the reverse order (K-410): routes and records, then apps nothing reaches, then unused policies.
+  for (const kind of ["worker_route", "tunnel_ingress", "dns"] as const)
+    for (const row of ofKind(kind)) {
+      const applied = row.applied;
+      if (row.desired === null && applied !== null) await attempt(row, () => remove(row, applied));
+    }
+  const stillReached = reachable();
+  for (const row of ofKind("access_app")) {
+    const applied = row.applied;
+    if (row.desired !== null || applied === null) continue;
+    const domain = field(applied.body, "domain");
+    if (typeof domain === "string" && stillReached.has(domain)) continue;
+    await attempt(row, () => remove(row, applied));
+  }
+  for (const row of ofKind("access_policy")) {
+    const applied = row.applied;
+    if (row.desired !== null || applied === null || appsUsing(applied.id).length > 0) continue;
+    await attempt(row, () => remove(row, applied));
+  }
+
+  // K-409: an app ends its sessions after the write that took the access away, so a revoked visitor cannot log in again.
+  for (const row of ofKind("access_app")) {
+    const applied = row.applied;
+    if (applied === null || !applied.revoke) continue;
+    const object = row.desired;
+    if (object?.kind === "access_app") {
+      const body = resolve(object);
+      const policiesDone = object.body.policyKeys.every((key) => {
+        const policy = policyRow(key);
+        return (
+          policy?.desired !== undefined &&
+          policy.desired !== null &&
+          sameJson(policy.desired.body, policy.applied?.body)
+        );
+      });
+      if (body === null || !sameJson(body, applied.body) || !policiesDone) continue;
+    }
+    await attempt(row, async () => {
+      await call(() => client.revokeSessions(applied.id));
+      row.applied = { ...applied, revoke: false };
+    });
+  }
+
+  let nextRetryAt: number | null = outOfCalls ? now : null;
+  let settled = !outOfCalls;
+  for (const row of rows.values()) {
+    if (row.retryAt !== null)
+      nextRetryAt = nextRetryAt === null ? row.retryAt : Math.min(nextRetryAt, row.retryAt);
+    const body =
+      row.desired === null
+        ? null
+        : row.desired.kind === "access_app"
+          ? resolve(row.desired)
+          : row.desired.body;
+    if (
+      (row.desired === null) !== (row.applied === null) ||
+      (row.applied && (row.applied.revoke || !sameJson(body, row.applied.body)))
+    )
+      settled = false;
+    if (!row.dirty) continue;
+    if (row.desired === null && row.applied === null && row.error === null) store.remove(row.kind, row.key);
+    else
+      store.put({
+        kind: row.kind,
+        key: row.key,
+        desired: row.storedDesired,
+        applied: row.applied === null ? null : asJson(row.applied),
+        error: row.error === null ? null : JSON.stringify(row.error),
+        retryAt: row.retryAt,
+      });
+  }
+  return { calls, nextRetryAt, settled };
+}
+
+/** Section 7: an app that the v2 importer adopted keeps its id and AUD, so tunnels that check the AUD never break. */
+function adopt(store: CfObjectStore, row: Row) {
+  const legacyKey = `app:${row.key}`;
+  const legacy = store.get(LEGACY_ACCESS_KIND, legacyKey);
+  if (legacy?.applied == null) return;
+  const applied = Schema.decodeUnknownOption(Applied)(legacy.applied);
+  if (applied._tag === "None" || !isKitshnName(asJson(applied.value.body ?? null))) return;
+  row.applied = {
+    id: applied.value.id,
+    aud: applied.value.aud,
+    body: asJson(applied.value.body),
+    revoke: false,
+  };
+  // The new row owns the object now, so nothing else ever deletes it through the old row.
+  store.remove(LEGACY_ACCESS_KIND, legacyKey);
+}
+
+/** The part of an expired Wire that says which cards it reached. */
+export type ExpiredWire = Pick<Wire, "targetKind" | "targetId" | "ops" | "asks">;
+
+/** The cards whose Access an expired Wire fed: only Wires that `compileAccess` lets through give a session. */
+export function cardsReachedBy(graph: Graph, expired: readonly ExpiredWire[]): string[] {
+  const cards = new Set<string>();
+  for (const wire of expired) {
+    if (wire.ops !== null || wire.asks !== null) continue;
+    for (const card of graph.cards.values()) {
+      const room = graph.rooms.get(card.roomId);
+      const reached =
+        wire.targetKind === "card"
+          ? card.id === wire.targetId
+          : card.roomId === wire.targetId || room?.parentRoomId === wire.targetId;
+      if (reached) cards.add(card.id);
+    }
+  }
+  return [...cards].sort();
+}
+
+export interface ExpiryInput extends Omit<ReconcileInput, "revokeCards"> {
+  readonly graph: Graph;
+  readonly expired: readonly ExpiredWire[];
+}
+
+/**
+ * K-409, the hook of the DO alarm (`KitshnV3.revokeSessions`): writes the plan without the expired Wires, then ends
+ * the sessions of each application that they reached. `desired` must come from a plan at `now`, past each end. A
+ * throw keeps the Wires, so the alarm tries again.
+ */
+export async function revokeSessionsForExpiredWires(input: ExpiryInput): Promise<ReconcileResult> {
+  const cards = cardsReachedBy(input.graph, input.expired);
+  const result = await reconcile({ ...input, revokeCards: cards });
+  const left = cards.flatMap((cardId) =>
+    input.store
+      .list("access_app")
+      .filter((row) => row.key.startsWith(`${cardId}:`) && field(row.applied, "revoke") === true),
+  );
+  if (left.length > 0)
+    throw new Error(`K-409: the sessions of ${left.map((row) => row.key).join(", ")} have not ended yet`);
+  return result;
+}

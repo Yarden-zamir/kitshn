@@ -1,6 +1,20 @@
 # AGENTS.md
 
-## kitshn 2 (TypeScript)
+## kitshn v3 (active rewrite branch)
+- This branch (`v3`) is the from-scratch rewrite of kitshn. Old kitshn 2 code on `main` is reference only (bug fixes only on `main`).
+- Read first:
+  - [docs/v3/pillars.md](docs/v3/pillars.md) — Core pillars and non-negotiable values.
+  - [docs/v3/architecture.md](docs/v3/architecture.md) — Full from-scratch specification (4 nouns + `public: boolean`, 8-capability plugin contract, relational SQLite DO schema, typed `OpRegistry`, React 19 UI, mobile `/ask/<askId>` Approval UI, Logs/Backups rethink, cutover plan).
+  - [docs/v3/roadmap.md](docs/v3/roadmap.md) — Work packages (WP1–WP5) and deliverables.
+  - [docs/v3/migration.md](docs/v3/migration.md) — Live v2 → v3 in-place migration, compatibility bridges, env vars, and recovery procedure.
+  - [docs/v3/WORKFLOW.md](docs/v3/WORKFLOW.md) — Multi-agent orchestration, worktrees, testing tiers, and merge flow.
+- Local skills in `.claude/skills/`:
+  - `kitshn-ui` — Reconciled tick3d neo-brutalism UI standard (`12px`/`8px`/`5px`/`4px` radius grammar, React 19 + pure CSS tokens). Mandatory for all UI work.
+  - `kitshn-pr-flow` — Branch to merged PR (self-save `PLAN.md` + draft PR checklist, delete `PLAN.md` before final commit, `### Decisions` block, `pnpm run check`, `scripts/queue-pr.sh`).
+  - `kitshn-coordinate` — Coordinator rules for briefing/watching Opus subagents and protecting live Cloudflare/Access state.
+- Knowledge lives in three places only: this file, `.claude/skills/`, and `docs/`. Never touch live Cloudflare, Access, DNS, Tunnels, or production machines from subagents.
+
+## kitshn 2 (reference on `main`)
 - This repo is kitshn 2. KitSHn 1 lives in `Yarden-zamir/kitshn-1`. [docs/README.md](docs/README.md) is the index of the docs and of the numbered `K-` requirements. `docs/internals/overview.md` has the parts, the request paths and the budget.
 - It is a pnpm workspace: `packages/edge` is the Worker, its Durable Object and the map UI (Preact). `packages/kitshn` is the recipe package and CLI for app repos (`defineApp`, `defineApps`, `kitshn check`, `kitshn deploy`). `packages/daemon` is the machine daemon; `node packages/daemon/scripts/build.ts [linux-arm64]` compiles it with Bun into `packages/daemon/dist/`. Run `pnpm install`, then `pnpm run check` (format, lint, typecheck, tests) before a push. The daemon tests run on Bun, so `bun` must be on the path. CI runs the same in `.github/workflows/edge.yml`.
 - `src/core` is pure logic shared by the Worker and the UI: the model, changes and the K-105 guard, placement, visitor levels and the Access compile. Test it there. Tests in `packages/edge/test` run the Worker and its Durable Object in workerd (`@cloudflare/vitest-plugin`); they sign Access tokens with a test key, so a route test goes through the real JWT check. `src/core/schema.ts` decodes wire input with Effect Schema and keeps the UI bundle free of `effect`.

@@ -1,0 +1,121 @@
+// The Worker side of the kernel: it verifies the caller, applies the passkey route (K-1723), and forwards the
+// request to the one Durable Object with the verified identity in a header that it alone sets.
+import { VERIFIERS, type OpError, type Verifier } from "@kitshn/core";
+import { Schema } from "effect";
+import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
+import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
+import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
+
+export const CALLER_HEADER = "x-kitshn-v3-caller";
+export const PASSKEY_PREFIX = "/op/passkey/";
+
+/** What an identity verifier proved (plugin capability 8). */
+export interface Identity {
+  readonly verifier: Verifier;
+  readonly externalId: string;
+  /** The session came through the passkey Access app. Only `/op/passkey/*` turns it into `passkey: true`. */
+  readonly passkeyApp: boolean;
+}
+
+/** An identity verifier with the preview flag of the call: `createV3Verifier` chains the edge plugins. */
+export type Verify = (request: Request) => Promise<VerifiedIdentity | null>;
+
+export interface V3VerifierConfig {
+  readonly access: CfAccessConfig;
+  /** null: no GitHub owner is trusted yet, so no repo leaf can sign in. */
+  readonly github: GithubVerifyConfig | null;
+}
+
+/**
+ * The default verifier chain: `cf-access` (person and token), then `github` (repo, with the preview actor gate).
+ * Known limit: the Worker has no `isAllowedRun` of its own, because allowed runs live in the Durable Object. Pass one
+ * in `github` until the Worker reads them. Revisit when `github.rerun_on_allow` runs end to end.
+ */
+export function createV3Verifier(config: V3VerifierConfig): Verify {
+  const access = cfAccessPlugin(config.access).verifier;
+  if (access === undefined) throw new Error("The cf-access plugin has no verifier");
+  const chain: IdentityVerifier[] = [
+    access,
+    ...(config.github === null ? [] : [githubVerifier(config.github)]),
+  ];
+  return async (request) => {
+    for (const verifier of chain) {
+      const identity = await verifier.verify(request);
+      if (identity !== null) return identity;
+    }
+    return null;
+  };
+}
+
+/** The identity that the Durable Object trusts: the Worker is the only way in. */
+export const ForwardedCaller = Schema.Struct({
+  verifier: Schema.Literals(VERIFIERS),
+  externalId: Schema.String,
+  passkey: Schema.Boolean,
+  /** A pull request run (section 2.4): plugin ops get it in their caller and apply their preview rules. */
+  preview: Schema.Boolean,
+});
+
+export const STATE_PATH = "/api/state";
+export const LAYOUT_PATH = "/api/layout";
+export const ASKS_PREFIX = "/api/asks/";
+/** The Ask route that `@kitshn/ui` reads (`ask/source.ts`); the Durable Object serves it as `ASKS_PREFIX`. */
+export const ASKS_ALIAS_PREFIX = "/asks/";
+/** The daemon WebSocket (connect.ts). */
+export const CONNECT_PATH = "/connect";
+/** The operational routes of parity.ts: each root and every path below it. */
+export const PARITY_ROOTS = [
+  "/api/changes",
+  "/api/jobs",
+  "/api/notifications",
+  "/api/push",
+  "/api/sessions",
+  "/api/machines",
+  "/api/library",
+] as const;
+
+export const isParityPath = (path: string) =>
+  PARITY_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
+
+export const isKernelPath = (path: string) =>
+  path.startsWith("/op/") ||
+  path === "/mcp" ||
+  path === "/ws" ||
+  path === CONNECT_PATH ||
+  path === STATE_PATH ||
+  path === LAYOUT_PATH ||
+  path.startsWith(ASKS_PREFIX) ||
+  path.startsWith(ASKS_ALIAS_PREFIX) ||
+  isParityPath(path);
+
+/** The error answer of every kernel route. */
+export const error = (status: number, code: OpError["code"], message: string) =>
+  Response.json({ ok: false, error: { code, message } }, { status });
+
+const refuse = (status: number, code: "refused" | "passkey", message: string) =>
+  Response.json({ ok: false, error: { code, message } }, { status });
+
+/** Forwards a kernel request to `stub`, or returns null for a path the kernel does not own. */
+export async function routeKernel(
+  request: Request,
+  stub: { fetch(request: Request): Promise<Response> },
+  verify: Verify,
+): Promise<Response | null> {
+  const path = new URL(request.url).pathname;
+  if (!isKernelPath(path)) return null;
+  const identity = await verify(request);
+  if (identity === null) return refuse(401, "refused", "Sign in first.");
+  const passkeyRoute = path.startsWith(PASSKEY_PREFIX);
+  // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
+  if (passkeyRoute && !identity.passkeyApp)
+    return refuse(403, "passkey", "This route needs a session of the passkey Access app.");
+  const caller: typeof ForwardedCaller.Type = {
+    verifier: identity.verifier,
+    externalId: identity.externalId,
+    passkey: passkeyRoute,
+    preview: identity.preview,
+  };
+  const headers = new Headers(request.headers);
+  headers.set(CALLER_HEADER, JSON.stringify(caller));
+  return stub.fetch(new Request(request, { headers }));
+}

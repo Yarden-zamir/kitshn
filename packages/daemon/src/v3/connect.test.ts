@@ -1,0 +1,301 @@
+import { connectText, newMachineKey, verifyText, type MachinePrivateKey } from "@kitshn/edge/machine";
+import type { ServerWebSocket } from "bun";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { type ConnectionDeps, type JobRunner, PluginStates, PROTOCOL_ERROR, connect } from "./connect.ts";
+import { AccessTable, GrantTable } from "./grants.ts";
+import { ReachTable } from "./link.ts";
+import { type MachinePlugin, PluginHost } from "./plugin.ts";
+import {
+  V3_PROTOCOL,
+  decodeDaemonMessage,
+  decodeFrame,
+  type DaemonV3Message,
+  type JobCommand,
+} from "./protocol.ts";
+import { C, owner, until } from "./testkit.ts";
+
+/** A Worker that records what the daemon sends and lets the test send to it. */
+function fakeWorker() {
+  const texts: DaemonV3Message[] = [];
+  const frames: Array<{ stream: number; text: string }> = [];
+  const seen: { headers: Headers | null; closed: number | null } = { headers: null, closed: null };
+  let socket: ServerWebSocket<unknown> | null = null;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request, bunServer) {
+      seen.headers = request.headers;
+      return bunServer.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 });
+    },
+    websocket: {
+      open(ws) {
+        socket = ws;
+      },
+      message(_ws, message) {
+        if (typeof message === "string") texts.push(decodeDaemonMessage(JSON.parse(message)));
+        else {
+          const { stream, bytes } = decodeFrame(new Uint8Array(message));
+          frames.push({ stream, text: new TextDecoder().decode(bytes) });
+        }
+      },
+      close(_ws, code) {
+        seen.closed = code;
+      },
+    },
+  });
+  onTestFinished(() => void server.stop(true));
+  return {
+    server: `http://127.0.0.1:${server.port}`,
+    texts,
+    frames,
+    seen,
+    send: (message: unknown) => socket!.send(JSON.stringify(message)),
+    open: () => socket !== null,
+    async next<T extends DaemonV3Message["type"]>(
+      type: T,
+      from = 0,
+    ): Promise<Extract<DaemonV3Message, { type: T }>> {
+      await until(() => texts.slice(from).some((message) => message.type === type), `a ${type} message`);
+      return texts.slice(from).find((message) => message.type === type) as Extract<
+        DaemonV3Message,
+        { type: T }
+      >;
+    },
+  };
+}
+
+const demo: MachinePlugin = {
+  name: "demo",
+  version: "1.0.0",
+  exposures: () => [
+    { kind: "tunnel", cardId: C("app"), hostname: "app.example.com", service: { kind: "port", port: 3000 } },
+  ],
+  ops: {
+    "demo.echo": {
+      mode: "call",
+      level: "use",
+      run: async (context) => ({ echo: context.input, card: context.cardId }),
+    },
+    "demo.fail": {
+      mode: "call",
+      level: "use",
+      run: async () => {
+        throw new Error("it broke");
+      },
+    },
+    "demo.tail": {
+      mode: "stream",
+      level: "use",
+      async run(context, sink) {
+        sink.write(new TextEncoder().encode("one\n"));
+        sink.write(new TextEncoder().encode("two\n"));
+        if ((context.input as { follow: boolean }).follow)
+          await new Promise((resolve) => sink.signal.addEventListener("abort", resolve));
+      },
+    },
+  },
+};
+
+async function setup(options: { key?: MachinePrivateKey | null; jobs?: JobRunner } = {}) {
+  const worker = fakeWorker();
+  const key = options.key === undefined ? await newMachineKey() : options.key;
+  const grants = new GrantTable();
+  const states = new PluginStates();
+  const deps: ConnectionDeps = {
+    identity: { server: worker.server, machineId: "m1", key, clientId: "cid", clientSecret: "secret" },
+    version: "3.0.0-test",
+    os: "test",
+    host: new PluginHost([demo]),
+    grants,
+    access: new AccessTable(),
+    reach: new ReachTable(),
+    states,
+    jobs: options.jobs ?? { run: async () => ({ ok: true, output: "done" }) },
+    log: () => {},
+  };
+  let connection: Parameters<NonNullable<Parameters<typeof connect>[1]>>[0] | null = null;
+  const closed = connect(deps, (opened) => (connection = opened));
+  await until(worker.open, "the WebSocket");
+  return { worker, key, grants, states, closed, connection: () => connection! };
+}
+
+/** Runs the handshake and returns the index after the first status. */
+async function handshake(worker: ReturnType<typeof fakeWorker>) {
+  worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
+  const answer = await worker.next("answer");
+  worker.send({ type: "accepted", fingerprint: "fp", protocol: V3_PROTOCOL });
+  await worker.next("exposures");
+  return answer;
+}
+
+describe("/connect handshake (K-1704)", () => {
+  it("opens with the Access token, signs the challenge for this host and names protocol 3", async () => {
+    const { worker, key } = await setup();
+    const answer = await handshake(worker);
+    expect(worker.seen.headers?.get("cf-access-client-id")).toBe("cid");
+    expect(worker.seen.headers?.get("cf-access-client-secret")).toBe("secret");
+    expect(answer.protocol).toBe(V3_PROTOCOL);
+    expect(await verifyText(key!.x, connectText(worker.server, "m1", "c-123"), answer.signature)).toBe(true);
+    const status = await worker.next("status");
+    expect(status.plugins).toEqual([
+      {
+        plugin: "demo",
+        version: "1.0.0",
+        external: false,
+        ops: [
+          { name: "demo.echo", mode: "call", level: "use" },
+          { name: "demo.fail", mode: "call", level: "use" },
+          { name: "demo.tail", mode: "stream", level: "use" },
+        ],
+      },
+    ]);
+    expect((await worker.next("exposures")).exposures).toHaveLength(1);
+  });
+
+  it("gives status only without a key, and closes on a message before accepted", async () => {
+    const { worker, closed } = await setup({ key: null });
+    worker.send({ type: "challenge", challenge: "c", fingerprint: null });
+    worker.send({ type: "grants", tables: [], hash: "h" });
+    expect(await closed).toBe(PROTOCOL_ERROR);
+    expect(worker.texts.some((message) => message.type === "answer")).toBe(false);
+  });
+
+  it("closes on a message that does not decode", async () => {
+    const { worker, closed } = await setup();
+    await handshake(worker);
+    worker.send({ type: "op", id: "1", op: "not an op" });
+    expect(await closed).toBe(PROTOCOL_ERROR);
+  });
+});
+
+describe("/connect after accepted", () => {
+  it("syncs the grant table and the plugin state", async () => {
+    const { worker, grants, states } = await setup();
+    await handshake(worker);
+    worker.send({
+      type: "grants",
+      tables: [
+        {
+          cardId: "app",
+          public: false,
+          rows: [
+            { leafId: "ann", verifier: "person", externalId: "ann@x.io", level: "use", needsPasskey: false },
+          ],
+        },
+      ],
+      hash: "h1",
+    });
+    worker.send({ type: "state", plugin: "demo", blob: { want: 1 }, rev: "r1" });
+    await until(() => grants.hash === "h1" && states.get("demo") !== null);
+    expect(
+      grants.check(C("app"), { verifier: "person", externalId: "ann@x.io", passkey: false }, "use"),
+    ).toBe(true);
+    expect(states.get("demo")).toEqual({ blob: { want: 1 }, rev: "r1" });
+  });
+
+  it("answers call ops with their result or their error", async () => {
+    const { worker } = await setup();
+    await handshake(worker);
+    const from = worker.texts.length;
+    worker.send({ type: "op", id: "o1", op: "demo.echo", cardId: "app", caller: owner, input: { a: 1 } });
+    worker.send({ type: "op", id: "o2", op: "demo.fail", cardId: null, caller: owner, input: null });
+    worker.send({ type: "op", id: "o3", op: "nope.run", cardId: null, caller: owner, input: null });
+    await until(() => worker.texts.slice(from).filter((message) => message.type === "result").length === 3);
+    const results = worker.texts.slice(from).filter((message) => message.type === "result");
+    expect(results).toContainEqual({
+      type: "result",
+      id: "o1",
+      ok: true,
+      data: { echo: { a: 1 }, card: "app" },
+    });
+    expect(results).toContainEqual({ type: "result", id: "o2", ok: false, error: "it broke" });
+    expect(results).toContainEqual({
+      type: "result",
+      id: "o3",
+      ok: false,
+      error: "no plugin nope runs on this machine",
+    });
+  });
+
+  it("multiplexes streams as binary frames, ends them, and stops a stream that the Worker closes", async () => {
+    const { worker } = await setup();
+    await handshake(worker);
+    worker.send({
+      type: "stream-open",
+      stream: 7,
+      op: "demo.tail",
+      cardId: "app",
+      caller: owner,
+      input: { follow: false },
+    });
+    worker.send({
+      type: "stream-open",
+      stream: 8,
+      op: "demo.tail",
+      cardId: "app",
+      caller: owner,
+      input: { follow: true },
+    });
+    const end = await worker.next("stream-end");
+    expect(end).toEqual({ type: "stream-end", stream: 7, error: null });
+    await until(() => worker.frames.filter((frame) => frame.stream === 8).length === 2);
+    expect(worker.frames.filter((frame) => frame.stream === 7).map((frame) => frame.text)).toEqual([
+      "one\n",
+      "two\n",
+    ]);
+    worker.send({ type: "stream-close", stream: 8 });
+    worker.send({ type: "op", id: "after", op: "demo.echo", cardId: null, caller: owner, input: null });
+    await until(() => worker.texts.some((message) => message.type === "result"));
+    // A stream that the Worker closed gets no end.
+    expect(worker.texts.filter((message) => message.type === "stream-end")).toHaveLength(1);
+  });
+
+  it("runs jobs one after another and reports each result", async () => {
+    const order: string[] = [];
+    const jobs: JobRunner = {
+      async run(command: JobCommand) {
+        order.push(`start ${command.kind}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push(`end ${command.kind}`);
+        if (command.kind === "restore") throw new Error("restore broke");
+        return { ok: true, output: command.kind };
+      },
+    };
+    const { worker } = await setup({ jobs });
+    await handshake(worker);
+    worker.send({ type: "job", id: 1, command: { kind: "update", version: "3.0.1" } });
+    worker.send({
+      type: "job",
+      id: 2,
+      command: {
+        kind: "restore",
+        cardId: "app",
+        runId: "r1",
+        beforeRunId: "r2",
+        password: "pw",
+        paths: ["data"],
+      },
+    });
+    await until(() => worker.texts.filter((message) => message.type === "jobResult").length === 2);
+    expect(order).toEqual(["start update", "end update", "start restore", "end restore"]);
+    expect(worker.texts.filter((message) => message.type === "jobResult")).toEqual([
+      { type: "jobResult", id: 1, result: { ok: true, output: "update" } },
+      { type: "jobResult", id: 2, result: { ok: false, output: "restore broke" } },
+    ]);
+  });
+
+  it("asks the Worker to store a plugin state and waits for its answer", async () => {
+    const { worker, connection } = await setup();
+    await handshake(worker);
+    const stored = connection().setState("demo", { want: 2 });
+    const request = await worker.next("state-set");
+    expect(request).toMatchObject({ plugin: "demo", blob: { want: 2 } });
+    worker.send({ type: "request-answer", requestId: request.requestId, error: null });
+    await expect(stored).resolves.toBeUndefined();
+    const from = worker.texts.length;
+    const refused = connection().setState("demo", "x");
+    const second = await worker.next("state-set", from);
+    worker.send({ type: "request-answer", requestId: second.requestId, error: "too big" });
+    await expect(refused).rejects.toThrow("too big");
+  });
+});

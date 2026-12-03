@@ -1,0 +1,584 @@
+// The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel, the dialogs, the `⌘K` palette and the
+// toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
+import {
+  GraphError,
+  buildGraph,
+  cardTarget,
+  type Card,
+  type CardId,
+  type ChangeId,
+  type Graph,
+  type MemberId,
+  type RoomId,
+} from "@kitshn/core/client";
+import { useEffect, useRef, useState } from "react";
+import { useNow } from "../ask/AskApp.tsx";
+import type { AskView } from "../ask/model.ts";
+import type { LiveStatus } from "../lib/ws.ts";
+import { Button } from "../primitives/Button.tsx";
+import { Dot, type DotState } from "../primitives/Dot.tsx";
+import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
+import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
+import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import { Toast, ToastRegion } from "../primitives/Toast.tsx";
+import { Tooltip } from "../primitives/Tooltip.tsx";
+import {
+  activityLabel,
+  activityOf,
+  activityTone,
+  byCard,
+  DONE_SHOWN_MS,
+  isRunning,
+  type Activity,
+} from "../rooms/activity.ts";
+import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
+import { useSyncedLayout } from "../rooms/layout.ts";
+import { cardFace } from "../rooms/face.ts";
+import { MemberEditor } from "../rooms/MemberEditor.tsx";
+import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
+import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
+import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
+import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
+import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
+import { moveCard, useRooms } from "../rooms/store.ts";
+import { AddressPill } from "../viewers/AddressPill.tsx";
+import { FileViewer, formatBytes } from "../viewers/FileViewer.tsx";
+import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
+import { LiveStreamViewer } from "../viewers/LiveStreamViewer.tsx";
+import { StoreEditor } from "../viewers/StoreEditor.tsx";
+import { isStoreCard } from "../viewers/stores.ts";
+import { BackupsPanel } from "../panels/BackupsPanel.tsx";
+import { HistoryPanel } from "../panels/HistoryPanel.tsx";
+import { LibraryPanel } from "../panels/LibraryPanel.tsx";
+import { MachinesPanel } from "../panels/MachinesPanel.tsx";
+import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels/PauseDialog.tsx";
+import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
+import { SettingsPanel } from "../panels/SettingsPanel.tsx";
+import { Palette, type PaletteEntry } from "./Palette.tsx";
+import { applyTheme, readTheme, type Theme } from "./theme.ts";
+
+const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }> = {
+  connecting: { dot: "unknown", text: "Connecting" },
+  open: { dot: "online", text: "Live" },
+  closed: { dot: "offline", text: "Offline" },
+};
+
+/** The theme button turns Auto → Light → Dark → Auto. */
+const THEMES = {
+  system: { label: "Auto", icon: "auto", next: "light" },
+  light: { label: "Light", icon: "sun", next: "dark" },
+  dark: { label: "Dark", icon: "moon", next: "system" },
+} as const satisfies Record<Theme, { label: string; icon: IconName; next: Theme }>;
+
+/** Card kinds that hold a file, so their panel shows the upload viewer. */
+const FILE_KINDS = new Set(["file", "site"]);
+/** The card kind that a file dropped on the map makes (the `files` plugin). */
+const FILE_KIND = "file";
+const CLOCK_MS = 30_000;
+
+/** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
+const PANELS = {
+  history: { label: "History", admin: true, keywords: "changes undo" },
+  backups: { label: "Backups", admin: false, keywords: "restore snapshot jobs" },
+  machines: { label: "Machines", admin: true, keywords: "join add machine daemon" },
+  library: { label: "Library", admin: false, keywords: "files sites" },
+  ports: { label: "Ports & repos", admin: false, keywords: "door port repo preview runs allow" },
+  settings: {
+    label: "Settings",
+    admin: false,
+    keywords: "push notifications mute snooze sign out everywhere",
+  },
+} as const satisfies Record<
+  string,
+  { readonly label: string; readonly admin: boolean; readonly keywords: string }
+>;
+type PanelName = keyof typeof PANELS;
+const PANEL_NAMES = Object.keys(PANELS) as PanelName[];
+
+/** The theme that `Toggle theme` turns to: the opposite of what shows now. */
+function otherTheme(theme: Theme): Theme {
+  const dark =
+    theme === "system" ? window.matchMedia("(prefers-color-scheme: dark)").matches : theme === "dark";
+  return dark ? "light" : "dark";
+}
+
+function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
+  try {
+    return buildGraph(input);
+  } catch (error) {
+    if (error instanceof GraphError) return error;
+    throw error;
+  }
+}
+
+export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
+  const [theme, setTheme] = useState<Theme>(readTheme);
+  const [search, setSearch] = useState("");
+  const [asks, setAsks] = useState<readonly AskView[]>([]);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [askToast, setAskToast] = useState<AskView | null>(null);
+  const [openCard, setOpenCard] = useState<CardId | null>(null);
+  const [newRoom, setNewRoom] = useState(false);
+  /** The Member editor: `member: null` makes a new Member. */
+  const [memberEdit, setMemberEdit] = useState<{ readonly member: MemberId | null } | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [panel, setPanel] = useState<PanelName | null>(null);
+  const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
+  const [pauseOpen, setPauseOpen] = useState(false);
+  /** The card that a panel points at on the map. */
+  const [spotlight, setSpotlight] = useState<CardId | null>(null);
+  const panelButton = useRef<HTMLButtonElement>(null);
+  /** Jobs and uploads by id, the last changed last. */
+  const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
+  const map = useRef<RoomsMapHandle>(null);
+  const now = useNow(CLOCK_MS);
+
+  const putActivity = (activity: Activity) => {
+    setActivities((current) => {
+      const next = new Map(current);
+      next.delete(activity.id);
+      return next.set(activity.id, activity);
+    });
+    // A success shows for a moment; a failure stays until the next job of the card replaces it.
+    if (activity.state === "succeeded")
+      setTimeout(
+        () =>
+          setActivities((current) => {
+            if (current.get(activity.id) !== activity) return current;
+            const next = new Map(current);
+            next.delete(activity.id);
+            return next;
+          }),
+        DONE_SHOWN_MS,
+      );
+  };
+
+  const loadInbox = async (announce: string | null) => {
+    try {
+      const list = await source.inbox();
+      setAsks(list);
+      if (announce !== null) setAskToast(list.find((ask) => ask.id === announce) ?? null);
+    } catch (error) {
+      store.setNotice(`Could not load the Inbox: ${String(error)}`);
+    }
+  };
+  const onEvent = (event: LiveEvent) => {
+    if (event.type === "ask.created") void loadInbox(event.askId);
+    if (event.type === "ask.answered") void loadInbox(null);
+    if (event.type === "job.updated") putActivity(activityOf(event));
+  };
+  const store = useRooms(source, onEvent);
+  const [layout, setLayout] = useSyncedLayout(
+    store.snapshot?.layout ?? null,
+    // Only an admin writes the shared layout; a non-admin arranges the map in this tab only.
+    store.snapshot?.admin === true ? source.saveLayout : null,
+    store.setNotice,
+  );
+
+  useEffect(() => {
+    void loadInbox(null);
+    // Loads once per source; later changes arrive as live events.
+  }, [source]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const changeTheme = (next: Theme) => {
+    applyTheme(next);
+    setTheme(next);
+  };
+  /** `pause.set` outside the optimistic view: its answer may ask for the passkey route, which the dialog offers. */
+  const setPause: SetPause = async (input, passkey) => {
+    const result = await source.call("pause.set", input, { passkey });
+    if (result.ok) await store.reload();
+    return result;
+  };
+  /** One overlay at a time on the right: a panel, the Inbox or a card. */
+  const openPanel = (name: PanelName) => {
+    setInboxOpen(false);
+    setOpenCard(null);
+    setPanel(name);
+  };
+  const closePanel = () => {
+    setPanel(null);
+    setSpotlight(null);
+  };
+  const openCardPanel = (cardId: CardId) => {
+    closePanel();
+    setInboxOpen(false);
+    setOpenCard(cardId);
+  };
+  const openInbox = () => {
+    closePanel();
+    setOpenCard(null);
+    setAskToast(null);
+    setInboxOpen(true);
+  };
+
+  /** Each dropped file becomes a `file` card in the Room, then its bytes upload (`files.publish`). */
+  const dropFiles = async (roomId: RoomId, files: readonly File[]) => {
+    for (const file of files) {
+      const created = await store.run("card.create", {
+        kind: FILE_KIND,
+        roomId,
+        placeId: null,
+        body: { hostname: null, title: file.name, name: file.name.slice(0, 200) },
+      });
+      // A refusal already shows as the map notice.
+      if (!created.ok) return;
+      const upload = { id: `upload-${created.data.cardId}`, cardId: created.data.cardId, kind: "upload" };
+      putActivity({ ...upload, state: "running", text: file.name });
+      try {
+        await source.upload(created.data.cardId, file);
+        putActivity({ ...upload, state: "succeeded", text: formatBytes(file.size) });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        putActivity({ ...upload, state: "failed", text: message });
+        store.setNotice(`Could not upload ${file.name}: ${message}`);
+      }
+    }
+  };
+
+  const snapshot = store.snapshot;
+  const graph = snapshot === null ? null : graphOf(snapshot.graph);
+  const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
+  const pauseMode = snapshot?.pauseMode ?? "off";
+  const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
+  const ready = graph === null || graph instanceof GraphError ? null : graph;
+  const card = openCard === null ? undefined : ready?.cards.get(openCard);
+  const cardActivity = byCard(activities.values());
+  const looseJobs = [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length;
+
+  const paletteEntries = (graph: Graph): PaletteEntry[] => [
+    { id: "new-room", group: "Action", label: "New Room", run: () => setNewRoom(true) },
+    { id: "new-member", group: "Action", label: "New Member", run: () => setMemberEdit({ member: null }) },
+    {
+      id: "pause",
+      group: "Action",
+      label: pauseMode === "off" ? "Pause or lock down" : "Resume",
+      keywords: "pause lockdown resume big red button",
+      run: () => setPauseOpen(true),
+    },
+    ...shownPanels.map((name): PaletteEntry => ({
+      id: `panel:${name}`,
+      group: "Action",
+      label: `Open ${PANELS[name].label}`,
+      keywords: PANELS[name].keywords,
+      run: () => openPanel(name),
+    })),
+    { id: "inbox", group: "Action", label: "Open Inbox", keywords: "asks", run: openInbox },
+    { id: "fit", group: "Action", label: "Fit map", run: () => map.current?.fit() },
+    {
+      id: "theme",
+      group: "Action",
+      label: "Toggle theme",
+      keywords: "dark light",
+      run: () => changeTheme(otherTheme(theme)),
+    },
+    ...[...graph.rooms.values()].map((room): PaletteEntry => ({
+      id: `room:${room.id}`,
+      group: "Room",
+      label: roomLabel(graph, room),
+      run: () => map.current?.focusRoom(room.id),
+    })),
+    ...[...graph.cards.values()].map((each): PaletteEntry => {
+      const face = cardFace(each);
+      return {
+        id: `card:${each.id}`,
+        group: "Card",
+        label: face.title,
+        keywords: `${each.kind} ${face.address ?? ""}`,
+        run: () => {
+          map.current?.focusRoom(each.roomId);
+          openCardPanel(each.id);
+        },
+      };
+    }),
+    ...[...graph.members.values()].map((member): PaletteEntry => ({
+      id: `member:${member.id}`,
+      group: "Member",
+      label: member.name,
+      keywords: member.kind === "set" ? "set" : member.verifier,
+      run: () => map.current?.highlight(member.id),
+    })),
+  ];
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <span className="brand">
+          <Logo />
+          kitshn
+        </span>
+        <span className="live">
+          <Dot state={status.dot} label={status.text} />
+          <span aria-hidden="true">{status.text}</span>
+        </span>
+        {looseJobs > 0 && (
+          <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
+        )}
+        <input
+          className="field top-search"
+          type="search"
+          aria-label="Search cards"
+          placeholder="Search cards…"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        <Tooltip content="Find a Room, card, Member or action (⌘K).">
+          <Button
+            size="sm"
+            icon
+            aria-label="Find"
+            aria-keyshortcuts="Meta+K Control+K"
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Icon name="search" />
+          </Button>
+        </Tooltip>
+        <span className="grow" />
+        <Button size="sm" variant="primary" disabled={ready === null} onClick={() => setNewRoom(true)}>
+          + Room
+        </Button>
+        <Button
+          ref={panelButton}
+          size="sm"
+          aria-haspopup="menu"
+          aria-expanded={panelMenu !== null}
+          disabled={ready === null}
+          onClick={() => {
+            const rect = panelButton.current?.getBoundingClientRect();
+            setPanelMenu(panelMenu || !rect ? null : { x: rect.left, y: rect.bottom + 4 });
+          }}
+        >
+          Panels ▾
+        </Button>
+        <Button size="sm" pressed={inboxOpen} onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}>
+          Inbox <span className="badge">{asks.length}</span>
+        </Button>
+        <Tooltip content="Undo your last change on the map.">
+          <Button size="sm" disabled={!store.canUndo} onClick={store.undo}>
+            Undo
+          </Button>
+        </Tooltip>
+        <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
+          <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
+        </Tooltip>
+        <Tooltip content={`Theme: ${THEMES[theme].label}. Click for ${THEMES[THEMES[theme].next].label}.`}>
+          <Button
+            size="sm"
+            icon
+            aria-label={`Theme: ${THEMES[theme].label}`}
+            onClick={() => changeTheme(THEMES[theme].next)}
+          >
+            <Icon name={THEMES[theme].icon} />
+          </Button>
+        </Tooltip>
+        <a className="btn sm" href={demo ? "?" : "?demo=1"} aria-pressed={demo}>
+          Demo
+        </a>
+      </header>
+      {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
+
+      {store.load.status === "failed" ? (
+        <main className="map dots map-message">
+          <p>Could not load the map: {store.load.message}</p>
+          <div className="map-actions">
+            <Button onClick={() => void store.reload()}>Retry</Button>
+            {!demo && (
+              <a className="btn" href="?demo=1">
+                Open Demo
+              </a>
+            )}
+          </div>
+        </main>
+      ) : graph instanceof GraphError ? (
+        <main className="map dots map-message">
+          <p>The map data is broken: {graph.message}</p>
+        </main>
+      ) : snapshot === null || ready === null ? (
+        <main className="map dots map-message">
+          <p className="label">Loading the map…</p>
+        </main>
+      ) : (
+        <main className="stage">
+          <RoomsMap
+            graph={ready}
+            snapshot={snapshot}
+            layout={layout}
+            onLayout={setLayout}
+            search={search}
+            spotlight={spotlight}
+            now={now}
+            store={store}
+            activity={cardActivity}
+            onOpenCard={openCardPanel}
+            onEditMember={(member) => setMemberEdit({ member })}
+            onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
+            ref={map}
+          />
+          {panel === "history" && (
+            <HistoryPanel
+              source={source.panels}
+              graph={ready}
+              undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
+              onShowCard={(cardId) => {
+                const target = ready.cards.get(cardId);
+                if (target) map.current?.focusRoom(target.roomId);
+                setSpotlight(cardId);
+              }}
+              onClose={closePanel}
+            />
+          )}
+          {panel === "backups" && <BackupsPanel source={source.panels} graph={ready} onClose={closePanel} />}
+          {panel === "machines" && (
+            <MachinesPanel source={source.panels} origin={window.location.origin} onClose={closePanel} />
+          )}
+          {panel === "library" && (
+            <LibraryPanel
+              source={source.panels}
+              onOpenCard={openCardPanel}
+              deleteCard={(cardId) => store.run("card.delete", { cardId })}
+              onClose={closePanel}
+            />
+          )}
+          {panel === "ports" && (
+            <PortsReposPanel
+              source={source.panels}
+              graph={ready}
+              setPublic={(cardId, open) => store.run("card.set_public", { cardId, public: open })}
+              onClose={closePanel}
+            />
+          )}
+          {panel === "settings" && (
+            <SettingsPanel source={source.panels} admin={snapshot.admin} now={now} onClose={closePanel} />
+          )}
+          {inboxOpen && <InboxPanel asks={asks} source={source.asks} onClose={() => setInboxOpen(false)} />}
+          {card && (
+            <CardPanel
+              // One panel per card: its matrix, editors and log stream start fresh for another card.
+              key={card.id}
+              card={card}
+              graph={ready}
+              snapshot={snapshot}
+              now={now}
+              store={store}
+              source={source}
+              activity={cardActivity.get(card.id)}
+              onClose={() => setOpenCard(null)}
+            />
+          )}
+        </main>
+      )}
+
+      {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
+      {ready && snapshot && memberEdit && (
+        <MemberEditor
+          key={memberEdit.member ?? "new"}
+          graph={ready}
+          snapshot={snapshot}
+          member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
+          runCall={store.runCall}
+          onClose={() => setMemberEdit(null)}
+        />
+      )}
+      {snapshot && pauseOpen && (
+        <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />
+      )}
+      {panelMenu && (
+        <MenuPopover
+          label="Panels"
+          anchor={panelMenu}
+          opener={panelButton}
+          onClose={(refocus) => {
+            setPanelMenu(null);
+            if (refocus) panelButton.current?.focus();
+          }}
+          items={shownPanels.map((name) => ({
+            id: name,
+            label: PANELS[name].label,
+            onSelect: () => openPanel(name),
+          }))}
+        />
+      )}
+      {ready && paletteOpen && (
+        <Palette entries={paletteEntries(ready)} onClose={() => setPaletteOpen(false)} />
+      )}
+
+      {askToast && !inboxOpen && (
+        <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
+      )}
+      {store.notice !== null && (
+        <ToastRegion>
+          <Toast onDismiss={() => store.setNotice(null)}>{store.notice}</Toast>
+        </ToastRegion>
+      )}
+    </div>
+  );
+}
+
+interface CardPanelProps {
+  readonly card: Card;
+  readonly graph: Graph;
+  readonly snapshot: RoomsSnapshot;
+  readonly now: number;
+  readonly store: ReturnType<typeof useRooms>;
+  readonly source: RoomsSource;
+  readonly activity: Activity | undefined;
+  readonly onClose: () => void;
+}
+
+/**
+ * One card: its address, its job, its Room, its Access Matrix, its live logs and, by kind, the store editor or the
+ * upload viewer.
+ */
+function CardPanel({ card, graph, snapshot, now, store, source, activity, onClose }: CardPanelProps) {
+  const face = cardFace(card);
+  const logs = source.logs(card.id);
+  return (
+    <OverlayPanel heading={face.title} onClose={onClose}>
+      <div className="card-panel">
+        <div className="card-panel-row">
+          <Tag>{card.kind}</Tag>
+          <Dot state={face.status} />
+          <span className="muted">{face.status}</span>
+          {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
+        </div>
+        {face.address !== null && <AddressPill address={face.address} status={face.status} />}
+        {activity && (
+          <p className="card-panel-row" role="status">
+            <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
+            {activity.text !== null && <span className="mono">{activity.text}</span>}
+          </p>
+        )}
+        <div className="label">Room</div>
+        <MoveTo
+          graph={graph}
+          card={card}
+          onMove={(toRoomId) => void moveCard(store, graph, card, toRoomId)}
+        />
+        <AccessMatrix
+          graph={graph}
+          snapshot={snapshot}
+          target={cardTarget(card.id)}
+          now={now}
+          runCall={store.runCall}
+          dropTier={null}
+          highlight={null}
+        />
+        {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
+        {logs && <LiveStreamViewer source={logs} label={`Logs of ${face.title}`} />}
+        {FILE_KINDS.has(card.kind) && <FileViewer onUpload={(file) => source.upload(card.id, file)} />}
+      </div>
+    </OverlayPanel>
+  );
+}

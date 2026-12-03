@@ -1,0 +1,820 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
+import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { getCard, getJob, putCard } from "../src/v3/db/store.ts";
+import { backupPassword } from "../src/v3/kernel/backup.ts";
+import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
+import type { V3State } from "../src/v3/kernel/state.ts";
+import { routeKernel } from "../src/v3/kernel/router.ts";
+import worker, { type V3Env, v3Verifier } from "../src/v3/worker.ts";
+import { ADMIN_RESOURCE_ID, type Actor, type Circle, type Resource, actorIdOf } from "../src/core/model.ts";
+import { seed } from "../src/core/seed.ts";
+import { getMeta, putMeta } from "../src/v3/db/store.ts";
+import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { IMPORTED_KEY } from "../src/v3/migrate/import.ts";
+import { serveHost } from "../src/v3/worker.ts";
+import { migrate } from "../src/worker/migrations.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+
+/** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */
+
+const v3Env = env as unknown as V3Env;
+const HOST = "kit.example.com";
+const MACHINE_CLIENT_ID = "vps-1.access";
+
+type Who = "dev" | "owner" | "partner" | "machine";
+
+/** A request of `who`. `dev` is the localhost dev identity (owner@example.com), which also seeds the demo map. */
+async function request(who: Who, path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  if (who === "owner" || who === "partner")
+    headers.set("cf-access-jwt-assertion", await accessToken("admin-aud", { email: `${who}@example.com` }));
+  if (who === "machine")
+    headers.set(
+      "cf-access-jwt-assertion",
+      await accessToken("connect-aud", { common_name: MACHINE_CLIENT_ID }),
+    );
+  const origin = who === "dev" ? "http://localhost" : `https://${HOST}`;
+  return new Request(`${origin}${path}`, { ...init, headers });
+}
+
+const send = async (who: Who, path: string, init: RequestInit = {}) =>
+  worker.fetch(await request(who, path, init), v3Env);
+
+const op = async (who: Who, name: string, input: unknown) => {
+  const response = await send(who, `/op/${name}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return { status: response.status, body: (await response.json()) as { ok: boolean; data?: unknown } };
+};
+
+const state = async (who: Who) => {
+  const response = await send(who, "/api/state");
+  expect(response.status).toBe(200);
+  return (await response.json()) as V3State;
+};
+
+async function until(check: () => boolean, what: string) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/**
+ * Seeds the demo map through a localhost request, then gives the place `vps-1` the machine of the in-place importer:
+ * its service token and a new key. Returns the private key, as the daemon keeps it.
+ */
+async function seedWithMachine() {
+  await state("dev");
+  const key = await newMachineKey();
+  const fingerprint = await fingerprintOf(key.x);
+  await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+    const sql = durable.storage.sql;
+    const place = getCard(sql, "vps-1");
+    if (place === null) throw new Error("the demo map has no vps-1");
+    putCard(sql, {
+      ...place,
+      body: {
+        name: "vps-1",
+        machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "public", publicKey: key.x, fingerprint } },
+      },
+    });
+  });
+  return key;
+}
+
+type Message = Record<string, unknown> & { type: string };
+
+/** A fake daemon on `/connect`: it records JSON messages and binary frames. */
+async function connect() {
+  const response = await send("machine", "/connect", { headers: { upgrade: "websocket" } });
+  const socket = response.webSocket;
+  if (!socket) throw new Error(`no socket: ${response.status} ${await response.text()}`);
+  socket.accept();
+  const messages: Message[] = [];
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data === "string") messages.push(JSON.parse(event.data) as Message);
+  });
+  const next = async (type: string, after = 0) => {
+    await until(() => messages.slice(after).some((message) => message.type === type), type);
+    return messages.slice(after).find((message) => message.type === type)!;
+  };
+  return { socket, messages, next, send: (message: unknown) => socket.send(JSON.stringify(message)) };
+}
+
+/** Signs the challenge with `key`, as the daemon does (K-1704). */
+async function sendAnswer(
+  daemon: Awaited<ReturnType<typeof connect>>,
+  key: Awaited<ReturnType<typeof newMachineKey>>,
+  protocol?: string,
+) {
+  const challenge = await daemon.next("challenge");
+  const signature = await signText(key, connectText(HOST, "vps-1", String(challenge["challenge"])));
+  daemon.send({ type: "answer", signature, ...(protocol === undefined ? {} : { protocol }) });
+}
+
+async function answer(
+  daemon: Awaited<ReturnType<typeof connect>>,
+  key: Awaited<ReturnType<typeof newMachineKey>>,
+  protocol?: string,
+) {
+  await sendAnswer(daemon, key, protocol);
+  return daemon.next("accepted");
+}
+
+beforeEach(() => stubAccessCerts());
+
+describe("demo map and per-viewer state", () => {
+  it("seeds the demo map on localhost and shows the owner the whole graph", async () => {
+    const owner = await state("dev");
+    expect(owner.rooms.map((room) => room.id).sort()).toEqual(
+      ["databases", "dev", "family", PRIVATE_ROOM_ID, "prod"].sort(),
+    );
+    expect(owner.cards.map((card) => card.id)).toContain("my-secrets");
+    expect(owner.members.map((member) => member.kind === "leaf" && member.externalId)).toContain(
+      "owner@example.com",
+    );
+    expect(owner.pendingAsksCount).toBe(2);
+    // The same person through Access on the real host sees the same map.
+    expect((await state("owner")).cards.length).toBe(owner.cards.length);
+  });
+
+  it("shows a non-admin only what they reach, and no other person", async () => {
+    await state("dev");
+    const partner = await state("partner");
+    expect(partner.rooms.map((room) => room.id).sort()).toEqual(["family", "prod"]);
+    expect(partner.cards.map((card) => card.id).sort()).toEqual(["groceries", "minecraft", "photos"]);
+    expect(partner.wires.map((wire) => wire.id).sort()).toEqual([
+      "w-household-family",
+      "w-partner-minecraft",
+    ]);
+    const people = partner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
+    expect(people).toEqual(["partner@example.com"]);
+    expect(partner.memberEdges).toEqual([{ setId: "household", memberId: "partner" }]);
+    expect(partner.uiLayout).toEqual({});
+  });
+
+  it("refuses a caller with no identity on the real host", async () => {
+    expect((await worker.fetch(new Request(`https://${HOST}/api/state`), v3Env)).status).toBe(401);
+  });
+});
+
+describe("Asks", () => {
+  it("serves an Ask at /api/asks/:askId and at the /asks/:askId alias", async () => {
+    await state("dev");
+    const api = await send("dev", "/api/asks/ask-groceries-public");
+    const alias = await send("dev", "/asks/ask-groceries-public");
+    expect(api.status).toBe(200);
+    expect(alias.status).toBe(200);
+    expect(await alias.json()).toEqual(await api.json());
+    // An Ask that the viewer neither made nor can answer reads as missing on both routes.
+    expect((await send("partner", "/asks/ask-groceries-public")).status).toBe(404);
+  });
+});
+
+describe("/connect", () => {
+  it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    const accepted = await answer(daemon, key, "3.0.0");
+    expect(accepted).toMatchObject({ protocol: "3.0.0", fingerprint: await fingerprintOf(key.x) });
+    const grants = await daemon.next("grants");
+    const tables = grants["tables"] as { cardId: string; public: boolean }[];
+    expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft"]);
+
+    const seen = daemon.messages.length;
+    expect((await op("owner", "card.set_public", { cardId: "minecraft", public: true })).status).toBe(200);
+    const pushed = await daemon.next("grants", seen);
+    expect(pushed["hash"]).not.toBe(grants["hash"]);
+    expect((pushed["tables"] as typeof tables).find((table) => table.cardId === "minecraft")?.public).toBe(
+      true,
+    );
+    daemon.socket.close();
+  });
+
+  it("gives a daemon of protocol 2 only its update job (K-627)", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key);
+    daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
+    const job = await daemon.next("job");
+    expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
+    expect(daemon.messages.some((message) => message.type === "grants")).toBe(false);
+    daemon.socket.close();
+  });
+
+  it("refuses a daemon whose answer carries a wrong signature", async () => {
+    await seedWithMachine();
+    const daemon = await connect();
+    const closed = new Promise<number>((resolve) =>
+      daemon.socket.addEventListener("close", (event) => resolve(event.code)),
+    );
+    await sendAnswer(daemon, await newMachineKey(), "3.0.0");
+    expect(await closed).toBe(4400);
+    expect(daemon.messages.some((message) => message.type === "accepted")).toBe(false);
+  });
+
+  it("forwards machine ops after the one rule, and streams their bytes", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          ops: [
+            { name: "compose.logs", mode: "call", level: "use" },
+            { name: "compose.logs_live", mode: "stream", level: "use" },
+            { name: "compose.remove", mode: "call", level: "control" },
+          ],
+        },
+      ],
+    });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type === "op")
+        daemon.send({
+          type: "result",
+          id: message["id"],
+          ok: true,
+          data: { text: `logs of ${String(message["cardId"])}` },
+        });
+      if (message.type === "stream-open") {
+        const stream = Number(message["stream"]);
+        daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
+        daemon.send({ type: "stream-end", stream, error: null });
+      }
+    });
+    await daemon.next("grants");
+
+    // partner holds `family` at `use` through the household set.
+    const logs = await op("partner", "compose.logs", { cardId: "groceries", tail: 10 });
+    expect(logs).toEqual({ status: 200, body: { ok: true, data: { text: "logs of groceries" } } });
+    const forwarded = daemon.messages.find((message) => message.type === "op")!;
+    expect(forwarded).toMatchObject({
+      op: "compose.logs",
+      cardId: "groceries",
+      caller: { leafId: "partner", verifier: "person", externalId: "partner@example.com" },
+      input: { cardId: "groceries", tail: 10 },
+    });
+
+    const live = await send("partner", "/op/compose.logs_live", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cardId: "groceries" }),
+    });
+    expect(live.status).toBe(200);
+    expect(new TextDecoder().decode(await live.arrayBuffer())).toBe("line 1\n");
+
+    // `control` is more than `use`: the rule refuses before anything reaches the daemon.
+    const ops = daemon.messages.filter((message) => message.type === "op").length;
+    const remove = await op("partner", "compose.remove", { cardId: "groceries", volumes: false });
+    expect(remove.status).toBe(403);
+    expect(daemon.messages.filter((message) => message.type === "op").length).toBe(ops);
+
+    // A card that no connected machine runs reads as an unknown op.
+    expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);
+    daemon.socket.close();
+  });
+});
+describe("backup.run and backup.restore", () => {
+  const jobOf = (id: string) =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => getJob(durable.storage.sql, id));
+  /** The job once the daemon's `jobResult` ended it. */
+  async function ended(id: string) {
+    for (let tries = 0; tries < 200; tries++) {
+      const job = await jobOf(id);
+      if (job !== null && job.state !== "running") return job;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`job ${id} did not end`);
+  }
+
+  it("answers 503 while the machine is offline, and needs control on the card", async () => {
+    await seedWithMachine();
+    const offline = await op("owner", "backup.run", { cardId: "groceries" });
+    expect(offline.status).toBe(503);
+    expect(offline.body).toMatchObject({ ok: false, error: { code: "offline" } });
+    expect((await op("partner", "backup.run", { cardId: "groceries" })).status).toBe(403);
+  });
+
+  it("records a job, sends it over /connect, and ends it with the daemon's jobResult", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    await daemon.next("grants");
+
+    const started = await op("owner", "backup.run", { cardId: "groceries" });
+    expect(started.status).toBe(200);
+    const { jobId, runId } = started.body.data as { jobId: string; runId: string };
+    const job = await daemon.next("job");
+    expect(job).toEqual({
+      type: "job",
+      id: Number(jobId),
+      command: {
+        kind: "backup",
+        cardId: "groceries",
+        runId,
+        password: await backupPassword("test-backup-key", "groceries"),
+        bucketBytes: 0,
+        prune: expect.any(Boolean),
+      },
+    });
+    expect(await jobOf(jobId)).toMatchObject({ kind: "backup", state: "running", placeId: "vps-1" });
+    const report = {
+      snapshotId: "snap-1",
+      sizeBytes: 10,
+      addedBytes: 1,
+      mode: "two-pass",
+      pauseMs: 5,
+      paths: ["data"],
+      kept: [runId],
+    };
+    daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "done", backup: report } });
+    expect(await ended(jobId)).toMatchObject({
+      state: "succeeded",
+      summary: "done",
+      progress: { runId, ...report },
+    });
+
+    const seen = daemon.messages.length;
+    const restore = await op("owner", "backup.restore", { cardId: "groceries", runId, paths: ["data"] });
+    expect(restore.status).toBe(200);
+    const restoreJob = await daemon.next("job", seen);
+    expect(restoreJob["command"]).toMatchObject({ kind: "restore", runId, paths: ["data"] });
+    const restoreId = (restore.body.data as { jobId: string }).jobId;
+    daemon.send({ type: "jobResult", id: restoreJob["id"], result: { ok: false, output: "disk full" } });
+    expect(await ended(restoreId)).toMatchObject({ kind: "restore", state: "failed", summary: "disk full" });
+    daemon.socket.close();
+  });
+});
+
+describe("@kitshn/ui assets", () => {
+  /** An ASSETS binding that answers with the path it was asked for. */
+  const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+  const { ASSETS: _bound, ...withoutAssets } = v3Env;
+  const page = async (path: string, withAssets = true) => {
+    const env: V3Env = withAssets ? { ...withoutAssets, ASSETS: assets } : withoutAssets;
+    const response = await worker.fetch(await request("owner", path), env);
+    return { status: response.status, text: await response.text() };
+  };
+
+  it("serves /ask/<askId> as ask.html, other paths as themselves, and keeps the kernel routes", async () => {
+    expect(await page("/ask/ask-groceries-public")).toEqual({ status: 200, text: "/ask.html" });
+    expect(await page("/")).toEqual({ status: 200, text: "/" });
+    expect(await page("/assets/index.js")).toEqual({ status: 200, text: "/assets/index.js" });
+    expect(await page("/ask/")).toEqual({ status: 200, text: "/ask/" });
+    expect((await page("/api/state")).text).not.toBe("/api/state");
+    expect((await page("/", false)).status).toBe(404);
+  });
+});
+
+describe("first-owner bootstrap", () => {
+  it("seeds OWNER_EMAILS as the owners of admin into an empty store, once", async () => {
+    // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.
+    const object = v3Env.KITSHN.getByName(crypto.randomUUID());
+    const verify = v3Verifier(v3Env);
+    const call = async (who: Who, path: string, init: RequestInit = {}) => {
+      const routed = await routeKernel(await request(who, path, init), object, verify);
+      if (routed === null) throw new Error(`no kernel route for ${path}`);
+      return routed;
+    };
+    const stateOf = async (who: Who) => (await (await call(who, "/api/state")).json()) as V3State;
+
+    const owner = await stateOf("owner");
+    expect(owner.rooms.map((room) => room.id)).toEqual([PRIVATE_ROOM_ID]);
+    expect(owner.cards).toMatchObject([{ id: "admin", kind: "admin", roomId: PRIVATE_ROOM_ID }]);
+    const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
+    expect(emails.sort()).toEqual(["owner@example.com", "second@example.com"]);
+    expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
+    expect(owner.wires).toMatchObject([
+      {
+        targetKind: "card",
+        targetId: "admin",
+        who: "owners",
+        level: "control",
+        ops: null,
+        asks: null,
+        endsAt: null,
+      },
+    ]);
+    // The owner acts at once, and nobody else gets in.
+    const created = await call("owner", "/op/room.create", {
+      method: "POST",
+      body: JSON.stringify({ name: "Home", parentRoomId: null, public: false }),
+    });
+    expect(created.status).toBe(200);
+    expect((await call("partner", "/api/state")).status).toBe(403);
+    // A seeded store seeds nothing more, not even the localhost demo.
+    expect((await stateOf("dev")).cards.map((card) => card.id)).toEqual(["admin"]);
+  });
+});
+
+describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () => {
+  it("locks down, and shows the mode to every person", async () => {
+    await state("dev");
+    expect((await op("owner", "pause.set", { paused: true, lockdown: true })).status).toBe(200);
+    expect((await state("partner")).pauseMode).toBe("lockdown");
+    expect((await op("partner", "pause.set", { paused: false })).status).toBe(403);
+    expect((await op("owner", "pause.set", { paused: false })).status).toBe(200);
+    expect((await state("owner")).pauseMode).toBe("off");
+  });
+
+  it("lets the owner move a card out of Private, and keeps the layout for owners", async () => {
+    await state("dev");
+    const created = await op("owner", "card.create", {
+      kind: "file",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      body: { hostname: null, name: "draft.txt" },
+    });
+    const cardId = (created.body.data as { cardId: string }).cardId;
+    expect((await op("partner", "card.move", { cardId, toRoomId: "family" })).status).toBe(403);
+    expect((await op("owner", "card.move", { cardId, toRoomId: "dev" })).status).toBe(200);
+    const layout = (who: Who) =>
+      send(who, "/api/layout", { method: "PUT", body: JSON.stringify({ scope: "map", body: {} }) });
+    expect((await layout("partner")).status).toBe(403);
+    expect((await layout("owner")).status).toBe(200);
+  });
+
+  it("serves an Ask with the names, reason and window that /ask/<askId> shows", async () => {
+    await state("dev");
+    const ask = await (await send("owner", "/api/asks/ask-groceries-public")).json();
+    expect(ask).toMatchObject({
+      callerName: "Groceries agent",
+      callerVerifier: "token",
+      cardId: "groceries",
+      roomName: "Family",
+      reason: "Share the shopping list with the family for the weekend.",
+      requestedDuration: "1h",
+      approverName: "Owner",
+      chosenDuration: null,
+    });
+  });
+
+  it("serves the parity routes through the production Worker", async () => {
+    const key = await seedWithMachine();
+    const machines = async () =>
+      (
+        (await (await send("owner", "/api/machines")).json()) as {
+          machines: { id: string; online: boolean }[];
+        }
+      ).machines;
+    expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: false })]);
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: true })]);
+    daemon.socket.close();
+    expect((await send("partner", "/api/machines")).status).toBe(403);
+
+    const library = (await (await send("partner", "/api/library")).json()) as {
+      items: { id: string; url: string }[];
+    };
+    expect(library.items).toEqual([
+      expect.objectContaining({ id: "photos", url: "https://photos.example.com" }),
+    ]);
+    expect((await send("owner", "/api/changes")).status).toBe(200);
+    expect((await send("partner", "/api/changes")).status).toBe(403);
+    expect((await send("partner", "/api/jobs")).status).toBe(200);
+    const feed = (await (await send("owner", "/api/notifications")).json()) as { events: { kind: string }[] };
+    expect(feed.events.filter((event) => event.kind === "ask")).toHaveLength(2);
+    expect(await (await send("partner", "/api/push")).json()).toEqual({ vapidPublicKey: null, devices: [] });
+    // The reconciler is off in this Worker, so a sign-out has no application to end.
+    const signOut = await send("owner", "/api/sessions/sign-out-all", { method: "POST" });
+    expect(await signOut.json()).toEqual({ ok: true, data: { revoked: [], left: [] } });
+  });
+});
+
+describe("production cutover", () => {
+  const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
+  const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
+  const page = (id: string, name: string): Resource => ({
+    id,
+    kind: "page",
+    name,
+    addresses: [`pages.example.com/${name}`],
+    status: "running",
+    group: null,
+    machine: null,
+  });
+
+  /** The live v2 Durable Object: the real v2 migrations, owner and Everyone circles, two pages, a job, an Access app. */
+  function seedV2(sql: SqlStorage) {
+    migrate((query) => void sql.exec(query), 0);
+    const initial = seed(["owner@example.com"], HOST);
+    const body = (table: string, id: string, value: unknown) =>
+      sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
+    for (const actor of initial.actors) body("actors", actor.id, actor);
+    for (const circle of initial.circles) body("circles", circle.id, circle);
+    // The Everyone circle (at x 760) makes `hello` public; `notes` stays in Owner.
+    const cards: Array<[Resource, { x: number; y: number }]> = [
+      [initial.resources[0]!, initial.places[0]![1]],
+      [page(PUBLIC_PAGE, "hello"), { x: 760, y: 0 }],
+      [page(PRIVATE_PAGE, "notes"), { x: 0, y: -100 }],
+    ];
+    for (const [card, point] of cards) {
+      body("resources", card.id, card);
+      sql.exec("INSERT INTO places (id, x, y) VALUES (?, ?, ?)", card.id, point.x, point.y);
+      if (card.kind !== "page") continue;
+      sql.exec(
+        "INSERT INTO library (id, kind, title, size, content_type, created_at) VALUES (?, 'page', ?, 5, 'text/html', 0)",
+        card.id,
+        card.name,
+      );
+      sql.exec(
+        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', ?, ?)",
+        card.name,
+        card.id,
+      );
+    }
+    sql.exec(
+      "INSERT INTO access_objects (key, cf_id, aud, body, tried, error) VALUES (?, 'app-1', 'aud-1', ?, '', NULL)",
+      `app:${ADMIN_RESOURCE_ID}:${HOST}`,
+      JSON.stringify({ name: "kitshn admin" }),
+    );
+    sql.exec(
+      `INSERT INTO jobs (machine_id, labels, command, state, created_at, expires_at, actor, visitor, output)
+       VALUES ('m1', '[]', '{}', 'done', 0, 0, '{}', '{}', '')`,
+    );
+  }
+
+  /** A Durable Object that holds the v2 state of `seedV2` (and `more`) only, restarted, so its next start imports it. */
+  async function liveV2Object(more: (sql: SqlStorage) => void = () => undefined) {
+    const name = crypto.randomUUID();
+    const first = v3Env.KITSHN.getByName(name);
+    // The first access starts v3 on an empty store; drop those tables, so the object holds v2 state only, then restart.
+    await runInDurableObject(first, async (_, durable) => {
+      await durable.storage.deleteAll();
+      seedV2(durable.storage.sql);
+      more(durable.storage.sql);
+    });
+    await runInDurableObject(first, (_, durable) => durable.abort("restart")).catch(() => undefined);
+    // A stub of an aborted object stays broken, so the Worker of the cutover gets a new one.
+    return v3Env.KITSHN.getByName(name);
+  }
+
+  it("imports the live v2 Durable Object on its first start and serves its sites, pages and offline page", async () => {
+    const object = await liveV2Object();
+
+    // The first request starts the new instance, which imports the v2 state in place.
+    const routed = await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env));
+    expect(routed?.status).toBe(200);
+    const owner = (await routed!.json()) as V3State;
+    expect(owner.rooms.map((room) => room.id).sort()).toEqual(
+      ["circle:everyone", "circle:owner", PRIVATE_ROOM_ID].sort(),
+    );
+    expect(owner.cards.map((card) => card.id).sort()).toEqual(
+      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE].sort(),
+    );
+    expect(owner.wires.length).toBeGreaterThan(0);
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      expect(getMeta(sql, IMPORTED_KEY)).not.toBeNull();
+      // The v2 jobs stay next to the v3 ones.
+      expect(sql.exec("SELECT count(*) AS n FROM v2_jobs").one()["n"]).toBe(1);
+      expect(sql.exec("SELECT count(*) AS n FROM jobs").one()["n"]).toBe(0);
+      // A site card that the files plugin published after the cutover.
+      putCard(sql, {
+        id: "docs",
+        kind: "site",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: true,
+        body: { hostname: "docs.example.com" },
+      });
+    });
+
+    const bucket = v3Env.BUCKET!;
+    await bucket.put("files/docs/index.html", "<h1>docs</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    await bucket.put("files/docs/guide/index.html", "<h1>guide</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
+    await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
+    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+    const env: V3Env = { ...v3Env, ASSETS: assets };
+    const get = async (url: string) => {
+      const response = await serveHost(new Request(url), env, object);
+      return {
+        status: response.status,
+        type: response.headers.get("content-type"),
+        text: await response.text(),
+      };
+    };
+
+    expect(await get("https://docs.example.com/")).toEqual({
+      status: 200,
+      type: "text/html",
+      text: "<h1>docs</h1>",
+    });
+    expect((await get("https://docs.example.com/guide")).text).toBe("<h1>guide</h1>");
+    expect((await get("https://docs.example.com/missing.css")).status).toBe(404);
+    // v2 pages keep their address; a private one stays closed to an anonymous visitor.
+    expect(await get("https://pages.example.com/hello")).toEqual({
+      status: 200,
+      type: "text/html; charset=utf-8",
+      text: "<h1>hello</h1>",
+    });
+    expect((await get(`https://pages.example.com/${PUBLIC_PAGE}`)).text).toBe("<h1>hello</h1>");
+    expect((await get("https://pages.example.com/notes")).status).toBe(403);
+    expect((await get("http://pages.example.com/hello")).status).toBe(308);
+    // A live site without a card goes to its origin; the stubbed fetch fails, as a down tunnel does.
+    expect(await get("https://shop.example.com/")).toMatchObject({ status: 503, text: "/offline.html" });
+
+    // The Approval page of the admin host.
+    const ask = await worker.fetch(await request("owner", "/ask/ask-1"), env);
+    expect(await ask.text()).toBe("/ask.html");
+  });
+  it("opens private v2 pages and files to the people who hold them, by their v2 memberships (K-1004)", async () => {
+    const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
+    const PLAN_FILE = "defghjkmnpqrstuvwxyz";
+    const partner: Actor = {
+      id: actorIdOf({ _tag: "login", email: "partner@example.com" }),
+      name: "partner@example.com",
+      credentials: [{ _tag: "login", email: "partner@example.com" }],
+    };
+    const friends: Circle = {
+      id: "friends",
+      name: "Friends",
+      color: "#FFD43B",
+      level: "view",
+      members: [{ _tag: "actor", actorId: partner.id }],
+      match: "any",
+      needsPasskey: false,
+      endsAt: null,
+      x: 2000,
+      y: 0,
+      r: 100,
+    };
+    const object = await liveV2Object((sql) => {
+      const body = (table: string, id: string, value: unknown) =>
+        sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
+      body("actors", partner.id, partner);
+      body("circles", friends.id, friends);
+      body("resources", PLANS_PAGE, page(PLANS_PAGE, "plans"));
+      const file: Resource = {
+        ...page(PLAN_FILE, "plan"),
+        kind: "file",
+        addresses: ["files.example.com/plan"],
+      };
+      body("resources", PLAN_FILE, file);
+      sql.exec(
+        `INSERT INTO library (id, kind, title, file_name, size, content_type, created_at)
+         VALUES (?, 'page', 'plans', NULL, 5, 'text/html', 0), (?, 'file', 'plan', 'plan.txt', 5, 'text/plain', 0)`,
+        PLANS_PAGE,
+        PLAN_FILE,
+      );
+      sql.exec(
+        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', 'plans', ?), ('file', 'plan', ?)",
+        PLANS_PAGE,
+        PLAN_FILE,
+      );
+      // Migration 50 of kitshn 2: explicit memberships. `notes` sits inside Everyone, but its membership is Owner.
+      sql.exec("UPDATE places SET x = 760, y = 0 WHERE id = ?", PRIVATE_PAGE);
+      sql.exec("CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+      const memberships: Array<[string, string[]]> = [
+        [ADMIN_RESOURCE_ID, ["owner"]],
+        [PUBLIC_PAGE, ["everyone"]],
+        [PRIVATE_PAGE, ["owner"]],
+        [PLANS_PAGE, ["friends"]],
+        [PLAN_FILE, ["friends"]],
+      ];
+      for (const [id, circles] of memberships) body("memberships", id, circles);
+    });
+    const bucket = v3Env.BUCKET!;
+    await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
+    await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
+    await bucket.put(`pages/${PLANS_PAGE}.html`, "<h1>plans</h1>");
+    await bucket.put(`files/${PLAN_FILE}/plan.txt`, "plan");
+    const env: V3Env = {
+      ...v3Env,
+      PAGES_LOGIN_AUD: "pages-login-aud",
+      PAGES_PASSKEY_AUD: "pages-passkey-aud",
+      FILES_LOGIN_AUD: "files-login-aud",
+      FILES_PASSKEY_AUD: "files-passkey-aud",
+    };
+    type Login = { aud: string; email: string; issuedAt?: number; cookie?: string };
+    const get = async (url: string, login?: Login) => {
+      const headers = new Headers();
+      if (login !== undefined) {
+        const token = await accessToken(
+          login.aud,
+          { email: login.email },
+          login.issuedAt === undefined ? {} : { issuedAt: login.issuedAt },
+        );
+        if (login.cookie === undefined) headers.set("cf-access-jwt-assertion", token);
+        else headers.set("cookie", `other=1; ${login.cookie}=${token}`);
+      }
+      const response = await serveHost(new Request(url, { headers }), env, object);
+      return { status: response.status, text: await response.text() };
+    };
+    const ownerPasskey = { aud: "pages-passkey-aud", email: "OWNER@example.com" };
+
+    // The import read the memberships: `notes` is private although it sits inside Everyone.
+    expect((await get("https://pages.example.com/notes")).status).toBe(403);
+    // The Owner circle needs a passkey: a plain login does not open `notes`, the passkey login does.
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "pages-login-aud" })).status,
+    ).toBe(403);
+    expect(await get("https://pages.example.com/notes", ownerPasskey)).toEqual({
+      status: 200,
+      text: "<h1>notes</h1>",
+    });
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, cookie: "CF_Authorization" })).status,
+    ).toBe(200);
+    expect(
+      (
+        await get("https://pages.example.com/notes", {
+          ...ownerPasskey,
+          cookie: "__Host-kitshn-passkey-token",
+        })
+      ).status,
+    ).toBe(200);
+    // A person who holds nothing, and a token of an app that does not cover the host, stay out.
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, email: "partner@example.com" }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "files-passkey-aud" })).status,
+    ).toBe(403);
+    // Friends needs no passkey: a plain login opens its page and its file.
+    const partner1 = { aud: "pages-login-aud", email: "partner@example.com" };
+    expect(await get("https://pages.example.com/plans", partner1)).toEqual({
+      status: 200,
+      text: "<h1>plans</h1>",
+    });
+    expect(await get("https://files.example.com/plan", { ...partner1, aud: "files-login-aud" })).toEqual({
+      status: 200,
+      text: "plan",
+    });
+    expect((await get("https://files.example.com/plan")).status).toBe(403);
+
+    // K-110: a login from before "Sign out everywhere" counts as anonymous.
+    const now = Math.floor(Date.now() / 1000);
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
+    );
+    expect((await get("https://pages.example.com/plans", { ...partner1, issuedAt: now - 120 })).status).toBe(
+      403,
+    );
+    expect((await get("https://pages.example.com/plans", partner1)).status).toBe(200);
+
+    // A pause closes private content; lockdown closes public content too.
+    await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"));
+    expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
+    expect((await get("https://pages.example.com/hello")).status).toBe(200);
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
+    );
+    expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
+    expect((await get("https://pages.example.com/hello")).status).toBe(403);
+  });
+
+  it("serves /join/version, /deploy/version, and /join/windows.ps1 on the admin host (K-617, K-625)", async () => {
+    const assets: Fetcher = {
+      fetch: async (input: RequestInfo | URL) => {
+        const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+        if (u.pathname === "/join.ps1") return new Response("# ps1 join\n", { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+    } as Fetcher;
+    const workerEnv: V3Env = {
+      ...v3Env,
+      KITSHN_HOST: "kit.example.com",
+      KITSHN_VERSION: "abc123def456",
+      ASSETS: assets,
+    };
+    const joinVersion = await worker.fetch(new Request("https://kit.example.com/join/version"), workerEnv);
+    expect(joinVersion.status).toBe(200);
+    expect(await joinVersion.text()).toBe("abc123def456\n");
+    expect(joinVersion.headers.get("cache-control")).toBe("no-store");
+
+    const deployVersion = await worker.fetch(
+      new Request("https://kit.example.com/deploy/version"),
+      workerEnv,
+    );
+    expect(deployVersion.status).toBe(200);
+    expect(await deployVersion.text()).toBe("abc123def456\n");
+
+    const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
+    expect(winJoin.status).toBe(200);
+    expect(await winJoin.text()).toBe("# ps1 join\n");
+  });
+});

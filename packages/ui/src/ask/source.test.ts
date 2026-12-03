@@ -1,0 +1,111 @@
+// @vitest-environment node
+import type { AskId } from "@kitshn/core/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXPIRES_AT, askBody, routeFetch } from "../lib/kernel-fixture.ts";
+import { decodeAsk } from "../lib/kernel.ts";
+import { httpSource, pendingAskViews, toAskView } from "./source.ts";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const view = (ask: Record<string, unknown>) => toAskView(decodeAsk(ask));
+
+/** A fetch over `routes` that records each path, so a test can prove which reads ran. */
+function stubFetch(routes: Readonly<Record<string, unknown>>) {
+  const fetch = vi.fn(routeFetch(routes));
+  vi.stubGlobal("fetch", fetch);
+  return () => fetch.mock.calls.map(([url]) => String(url));
+}
+
+describe("toAskView", () => {
+  it("takes the names, the reason and the requested window from askView, and binds the kernel text", () => {
+    expect(view(askBody())).toEqual({
+      id: "ask-1",
+      caller: { id: "claude", name: "claude-laptop", verifier: "token" },
+      approver: "Family",
+      card: { id: "riffle", name: "Riffle" },
+      room: { id: "home-lab", name: "Home lab" },
+      op: "compose.deploy",
+      level: "use",
+      command: 'compose.deploy {"cardId":"riffle"}',
+      reason: "Ship the feed fix.",
+      requested: "1h",
+      needsPasskey: true,
+      expiresAt: EXPIRES_AT,
+      state: { status: "pending" },
+    });
+  });
+
+  it("an Ask on a Room has no card, and a set caller has no verifier", () => {
+    const room = { targetKind: "room", targetId: "attic", level: "control", op: null };
+    const ask = view(
+      askBody({
+        caller: "bo",
+        callerName: "bo",
+        callerVerifier: null,
+        pending: [{ requirement: room, needsPasskey: false }],
+        cardId: null,
+        cardName: null,
+        roomId: "attic",
+        roomName: "Attic",
+      }),
+    );
+    expect(ask.caller).toEqual({ id: "bo", name: "bo", verifier: null });
+    expect(ask.card).toBeNull();
+    expect(ask.room).toEqual({ id: "attic", name: "Attic" });
+    expect(ask.level).toBe("control");
+    expect(ask.needsPasskey).toBe(false);
+  });
+
+  it("names the answerer and the chosen window of an answered Ask", () => {
+    expect(view(askBody({ state: "expired" })).state).toEqual({ status: "expired" });
+    expect(view(askBody({ state: "denied", answeredBy: "ana", answeredByName: "Ana" })).state).toEqual({
+      status: "denied",
+      by: "Ana",
+      byYou: false,
+    });
+    expect(
+      view(askBody({ state: "approved", answeredBy: "ana", answeredByName: "Ana", chosenDuration: "24h" }))
+        .state,
+    ).toEqual({
+      status: "approved",
+      by: "Ana",
+      byYou: false,
+      choice: { duration: "24h", targetScope: "card", opScope: "op" },
+      wire: { kind: "unknown" },
+    });
+  });
+
+  it("refuses a body that is not an enriched kernel Ask", () => {
+    expect(() => view(askBody({ state: "maybe" }))).toThrow(/not a kernel Ask/);
+    expect(() => view(askBody({ requestedDuration: "2h" }))).toThrow(/not a kernel Ask/);
+    const { callerName: _callerName, ...bare } = askBody();
+    expect(() => view(bare)).toThrow(/not a kernel Ask/);
+  });
+});
+
+describe("httpSource", () => {
+  it("loads the queue from the Ask routes alone, with no read of /api/state", async () => {
+    const other = askBody({ id: "ask-2" });
+    const paths = stubFetch({ "/api/asks/pending": { asks: [askBody(), other] }, "/api/asks/ask-2": other });
+    const queue = await httpSource.load("ask-2" as AskId);
+    expect(queue.map((ask) => [ask.id, ask.caller.name, ask.card?.name])).toEqual([
+      ["ask-1", "claude-laptop", "Riffle"],
+      ["ask-2", "claude-laptop", "Riffle"],
+    ]);
+    expect((await pendingAskViews()).map((ask) => ask.id)).toEqual(["ask-1", "ask-2"]);
+    expect(paths()).not.toContain("/api/state");
+  });
+
+  it("puts an Ask from /api/asks/<askId> that is no longer pending in front, and skips one that is missing", async () => {
+    stubFetch({
+      "/api/asks/pending": { asks: [askBody({ id: "ask-2" })] },
+      "/api/asks/ask-1": askBody({ state: "denied", answeredBy: "ana", answeredByName: "Ana" }),
+    });
+    const queue = await httpSource.load("ask-1" as AskId);
+    expect(queue.map((ask) => [ask.id, ask.state.status])).toEqual([
+      ["ask-1", "denied"],
+      ["ask-2", "pending"],
+    ]);
+    expect((await httpSource.load("gone" as AskId)).map((ask) => ask.id)).toEqual(["ask-2"]);
+  });
+});

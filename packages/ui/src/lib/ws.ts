@@ -1,0 +1,78 @@
+// The live socket: one Hibernatable WebSocket per open tab (docs/v3/pillars.md section 1). It reconnects with
+// backoff and hands each parsed message to the caller, who narrows it.
+import { useEffect, useEffectEvent, useState } from "react";
+
+export type LiveStatus = "connecting" | "open" | "closed";
+
+export interface LiveOptions {
+  readonly url: string;
+  readonly onMessage: (message: unknown) => void;
+  readonly onStatus?: (status: LiveStatus) => void;
+  /** Tests pass a fake. */
+  readonly socket?: (url: string) => WebSocket;
+  readonly minDelayMs?: number;
+  readonly maxDelayMs?: number;
+}
+
+export interface LiveConnection {
+  readonly close: () => void;
+}
+
+export const liveUrl = (location: Pick<Location, "protocol" | "host">) =>
+  `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+
+export const backoffMs = (attempt: number, minMs: number, maxMs: number) =>
+  Math.min(maxMs, minMs * 2 ** attempt);
+
+export function connectLive(options: LiveOptions): LiveConnection {
+  const { url, onMessage, onStatus, minDelayMs = 500, maxDelayMs = 30_000 } = options;
+  const open = options.socket ?? ((target: string) => new WebSocket(target));
+  let attempt = 0;
+  let stopped = false;
+  let socket: WebSocket | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
+    onStatus?.("connecting");
+    const current = open(url);
+    socket = current;
+    current.onopen = () => {
+      attempt = 0;
+      onStatus?.("open");
+    };
+    // A message that is not JSON is a server bug: JSON.parse throws and the error reaches the console.
+    current.onmessage = (event: MessageEvent) => onMessage(JSON.parse(String(event.data)));
+    current.onclose = () => {
+      if (socket !== current) return;
+      socket = null;
+      onStatus?.("closed");
+      if (stopped) return;
+      retry = setTimeout(connect, backoffMs(attempt, minDelayMs, maxDelayMs));
+      attempt += 1;
+    };
+  };
+  connect();
+
+  return {
+    close() {
+      stopped = true;
+      if (retry !== null) clearTimeout(retry);
+      const current = socket;
+      socket = null;
+      current?.close();
+      onStatus?.("closed");
+    },
+  };
+}
+
+/** Keeps a live socket open while the component is mounted and `enabled` is true. */
+export function useLive(onMessage: (message: unknown) => void, enabled = true): LiveStatus {
+  const [status, setStatus] = useState<LiveStatus>(enabled ? "connecting" : "closed");
+  const handle = useEffectEvent(onMessage);
+  useEffect(() => {
+    if (!enabled) return;
+    const connection = connectLive({ url: liveUrl(window.location), onMessage: handle, onStatus: setStatus });
+    return connection.close;
+  }, [enabled]);
+  return status;
+}

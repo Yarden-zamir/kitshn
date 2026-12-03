@@ -1,0 +1,412 @@
+// The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
+// Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
+// identity and the demo map. It replaces the v2 Worker in place: the same script name, the same `KITSHN` binding of the
+// `Kitshn` class, and a Durable Object that imports its v2 state on its first start (`startStorage`).
+import { contentSecurityPolicy } from "../core/library.ts";
+import { escapeHtml } from "../core/html.ts";
+import { seedDemoV3 } from "./demo/seed.ts";
+import type { CloudflareConfig } from "./kernel/cloudflare.ts";
+import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
+import { KitshnV3 } from "./kernel/do.ts";
+import { loadGraph } from "./kernel/graph.ts";
+import { ownerEmails, seedOwners } from "./kernel/owners.ts";
+import type { ContentAnswer } from "./kernel/content.ts";
+import { createV3Verifier, routeKernel, type Verify } from "./kernel/router.ts";
+import {
+  accessKeys,
+  cfAccessPlugin,
+  contentTokens,
+  verifyContentLogin,
+  type CfAccessConfig,
+  type ContentAudiences,
+  type ContentLogin,
+} from "./plugins/cf-access.ts";
+import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
+import type { Plugin } from "./plugins/contract.ts";
+import { filesPlugin, r2Bucket } from "./plugins/files.ts";
+import { githubAppClient, githubPlugin, type GithubVerifyConfig } from "./plugins/github.ts";
+import { sqlAllowedRuns, sqlCards, sqlValues } from "./plugins/sql.ts";
+import { storesPlugin } from "./plugins/stores.ts";
+import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
+
+export interface V3Env {
+  /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
+  readonly KITSHN: DurableObjectNamespace<ProductionKitshnV3>;
+  /** The built UI. Missing in local Worker development, where `@kitshn/ui` runs on its own dev server. */
+  readonly ASSETS?: Fetcher;
+  /** The admin host, for example `kitshn.example.com` (K-1208). */
+  readonly KITSHN_HOST: string;
+  /** K-1209: the old admin host, only during a host move. */
+  readonly KITSHN_OLD_HOST?: string;
+  readonly KITSHN_ZONE: string;
+  /** K-617: the release of this Worker. A daemon of another protocol updates to it (K-627). */
+  readonly KITSHN_VERSION: string;
+  readonly ACCESS_TEAM_DOMAIN: string;
+  readonly ACCESS_ADMIN_AUD: string;
+  /** K-604: the Access application of `/connect` (machine service tokens). */
+  readonly ACCESS_CONNECT_AUD: string;
+  readonly ACCESS_AGENT_AUD?: string;
+  readonly ACCESS_DEVICE_AUD?: string;
+  /** K-1723: the passkey Access application in front of `/op/passkey/*`. */
+  readonly ACCESS_PASSKEY_AUD?: string;
+  /** The v2 name of the passkey Access application (K-1723), which the bootstrap still sets. */
+  readonly ACCESS_FRESH_AUD?: string;
+  /** K-1004: the login Access applications of `pages.<zone>` and `files.<zone>`: `/login`, and `/login/passkey`. */
+  readonly PAGES_LOGIN_AUD?: string;
+  readonly PAGES_PASSKEY_AUD?: string;
+  readonly FILES_LOGIN_AUD?: string;
+  readonly FILES_PASSKEY_AUD?: string;
+  readonly CLOUDFLARE_ACCOUNT_ID: string;
+  readonly CLOUDFLARE_ZONE_ID: string;
+  readonly CLOUDFLARE_API_TOKEN?: string;
+  /** "1" turns on the Cloudflare reconciler. Off by default: see `createCloudflare`. */
+  readonly KITSHN_V3_RECONCILE?: string;
+  /** K-1815: the key of the backup passwords. Without it, `backup.run` and `backup.restore` are off. */
+  readonly KITSHN_BACKUP_KEY?: string;
+  /** The master key of `secret-store` cards (at least 32 characters). Without it, the `stores` plugin is off. */
+  readonly KITSHN_STORES_KEY?: string;
+  readonly BUCKET?: R2Bucket;
+  readonly GITHUB_APP_ID?: string;
+  readonly GITHUB_APP_KEY?: string;
+  /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Empty: no repo signs in. */
+  readonly DEPLOY_OWNER_IDS?: string;
+  /** Comma-separated emails. A fresh, empty store seeds them as the owners of `admin` (K-105). */
+  readonly OWNER_EMAILS?: string;
+  /** Local development only: the email to act as. Honoured only on localhost. */
+  readonly DEV_IDENTITY?: string;
+  /** Local development only: "1" seeds the demo map into an empty store. Honoured only on localhost. */
+  readonly DEV_DEMO?: string;
+}
+
+/** The script name that the bootstrap uploads (wrangler.v3.jsonc `name`); it serves R2 files and the offline page. */
+const EDGE_SCRIPT = "kitshn";
+
+const isLocalhost = (request: Request) => {
+  const { hostname } = new URL(request.url);
+  return hostname === "localhost" || hostname === "127.0.0.1";
+};
+
+/** The Access settings, or null while no team domain or admin AUD tag is set, as in local development. */
+function accessConfig(env: V3Env): CfAccessConfig | null {
+  if (env.ACCESS_TEAM_DOMAIN === "" || env.ACCESS_ADMIN_AUD === "") return null;
+  const audiences = [
+    env.ACCESS_ADMIN_AUD,
+    env.ACCESS_CONNECT_AUD,
+    env.ACCESS_AGENT_AUD,
+    env.ACCESS_DEVICE_AUD,
+  ];
+  return {
+    teamDomain: env.ACCESS_TEAM_DOMAIN,
+    audiences: audiences.filter((aud): aud is string => aud !== undefined && aud !== ""),
+    passkeyAudience: env.ACCESS_PASSKEY_AUD || env.ACCESS_FRESH_AUD || null,
+  };
+}
+
+const ownerIds = (env: V3Env) =>
+  (env.DEPLOY_OWNER_IDS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
+
+function githubVerifyConfig(env: V3Env): GithubVerifyConfig | null {
+  const owners = ownerIds(env);
+  return owners.length === 0 ? null : { audience: `https://${env.KITSHN_HOST}`, ownerIds: owners };
+}
+
+/** The verifier chain, then the dev identity on localhost when no verifier proves the request. */
+export function v3Verifier(env: V3Env): Verify {
+  const access = accessConfig(env);
+  const chain = access === null ? null : createV3Verifier({ access, github: githubVerifyConfig(env) });
+  return async (request) => {
+    const identity = chain === null ? null : await chain(request);
+    if (identity !== null) return identity;
+    const email = env.DEV_IDENTITY?.trim().toLowerCase() ?? "";
+    if (email === "" || !isLocalhost(request)) return null;
+    // The dev identity counts as a passkey login, so `/op/passkey/*` works in local development.
+    return { verifier: "person", externalId: email, passkeyApp: true, preview: false };
+  };
+}
+
+/**
+ * K-1209: the admin host, then the old one during a host move. An old host outside the kitshn zone does not count, so
+ * a broken value fails closed.
+ */
+export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | "KITSHN_ZONE">): string[] {
+  const trimmed = (env.KITSHN_OLD_HOST ?? "").trim().toLowerCase();
+  const old = trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
+  return old !== "" && old !== env.KITSHN_HOST && old.endsWith(`.${env.KITSHN_ZONE}`)
+    ? [env.KITSHN_HOST, old]
+    : [env.KITSHN_HOST];
+}
+
+export class ProductionKitshnV3 extends KitshnV3<V3Env> {
+  /** Each plugin whose bindings are set. A plugin without its secret stays off, so its ops are unknown (fail closed). */
+  protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
+    const { env } = this;
+    const cards = sqlCards(sql);
+    const plugins: Plugin[] = [];
+    const access = accessConfig(env);
+    if (access !== null) plugins.push(cfAccessPlugin(access));
+    const verify = githubVerifyConfig(env);
+    if (verify !== null && env.GITHUB_APP_ID && env.GITHUB_APP_KEY) {
+      const runs = sqlAllowedRuns(sql);
+      plugins.push(
+        githubPlugin({
+          verify: { ...verify, isAllowedRun: async (repo, runId) => runs.has(repo, runId) },
+          cards,
+          app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
+          runs,
+        }),
+      );
+    }
+    if (env.KITSHN_STORES_KEY)
+      plugins.push(storesPlugin({ masterKey: env.KITSHN_STORES_KEY, cards, rows: sqlValues(sql) }));
+    if (env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID)
+      plugins.push(
+        cfAppPlugin({
+          accountId: env.CLOUDFLARE_ACCOUNT_ID,
+          api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
+          cards,
+        }),
+      );
+    if (env.BUCKET) plugins.push(filesPlugin({ bucket: r2Bucket(env.BUCKET), cards }));
+    return plugins;
+  }
+
+  /**
+   * The reconciler runs only with `KITSHN_V3_RECONCILE=1`, an API token and a zone. Service token ids come from token
+   * leaves and place cards (`serviceTokenIds`); a token without one stays out of Access policies and the run logs it.
+   */
+  protected override createCloudflare(): CloudflareConfig | null {
+    const { env } = this;
+    if (env.KITSHN_V3_RECONCILE !== "1" || !env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_ZONE_ID === "")
+      return null;
+    const machines = () => placeMachines(loadGraph(this.ctx.storage.sql));
+    return {
+      client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
+      zoneId: env.CLOUDFLARE_ZONE_ID,
+      edgeScript: EDGE_SCRIPT,
+      tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
+    };
+  }
+
+  protected override backupKey(): string | null {
+    return this.env.KITSHN_BACKUP_KEY || null;
+  }
+
+  protected override createConnect(): ConnectConfig {
+    return { hosts: adminHosts(this.env), release: this.env.KITSHN_VERSION };
+  }
+
+  /** The store holds members, so no seed runs again in this instance. */
+  private seeded = false;
+
+  override async fetch(request: Request): Promise<Response> {
+    // A seed runs before any other request reads the store, so two first requests cannot both seed. The localhost demo
+    // wins over the owner bootstrap; both seed only an empty store.
+    if (!this.seeded) await this.ctx.blockConcurrencyWhile(() => this.seedOnce(request));
+    return super.fetch(request);
+  }
+
+  private async seedOnce(request: Request): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    if (sql.exec("SELECT id FROM members LIMIT 1").toArray().length > 0) {
+      this.seeded = true;
+      return;
+    }
+    if (this.env.DEV_DEMO === "1" && isLocalhost(request)) await seedDemoV3(this.ctx.storage, Date.now());
+    else {
+      const emails = ownerEmails(this.env.OWNER_EMAILS);
+      if (emails.length > 0) seedOwners(this.ctx.storage, emails, Date.now());
+    }
+  }
+}
+
+/** The live v2 class name. A Worker upload binds `KITSHN` to it, so the v3 class takes its place and its storage. */
+export { ProductionKitshnV3 as Kitshn };
+
+/** The statuses of an origin that does not answer: Cloudflare and tunnel errors, and a plain 502 or 503. */
+const ORIGIN_DOWN: ReadonlySet<number> = new Set([502, 503, 521, 522, 523, 530]);
+
+const text = (body: string, status: number) =>
+  new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+
+/**
+ * K-1108: the offline page of a site whose origin does not answer. Known limit: it names no reason and no last seen
+ * time, as v3 keeps no offline routes yet. Revisit when the reconciler writes offline fallbacks.
+ */
+async function offlinePage(hostname: string, env: V3Env): Promise<Response> {
+  const page = await env.ASSETS?.fetch(new Request(new URL("/offline.html", `https://${env.KITSHN_HOST}`)));
+  if (page === undefined || !page.ok) return text(`${hostname} does not answer.`, 503);
+  const html = (await page.text())
+    .replaceAll("{{site}}", escapeHtml(hostname))
+    .replaceAll("{{reason}}", "The machine of this site does not answer.")
+    .replaceAll("{{seen}}", "at an unknown time");
+  return new Response(html, {
+    status: 503,
+    headers: { "content-type": "text/html; charset=utf-8", "retry-after": "60", "cache-control": "no-store" },
+  });
+}
+
+const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
+
+/** One Access key set per team in this isolate, so its key cache lives as long as the isolate. */
+const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
+
+const nonEmpty = (values: ReadonlyArray<string | undefined>) =>
+  values.filter((value): value is string => value !== undefined && value !== "");
+
+/**
+ * The Access apps whose tokens prove a visitor of a content host. A v2 page or file: the admin app and the login apps
+ * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; none of them proves a passkey.
+ */
+async function contentAudiences(
+  env: V3Env,
+  library: "page" | "file" | null,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<ContentAudiences> {
+  if (library === "page")
+    return {
+      login: nonEmpty([env.ACCESS_ADMIN_AUD, env.PAGES_LOGIN_AUD]),
+      passkey: env.PAGES_PASSKEY_AUD || null,
+    };
+  if (library === "file")
+    return {
+      login: nonEmpty([env.ACCESS_ADMIN_AUD, env.FILES_LOGIN_AUD]),
+      passkey: env.FILES_PASSKEY_AUD || null,
+    };
+  return { login: nonEmpty([env.ACCESS_ADMIN_AUD, ...(await stub.contentAudiences())]), passkey: null };
+}
+
+/** The person of a content read, from its Access tokens. Null without Access, without a token, or for a bad token. */
+async function contentViewer(
+  request: Request,
+  env: V3Env,
+  library: "page" | "file" | null,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<ContentLogin | null> {
+  const tokens = contentTokens(request);
+  if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return null;
+  let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
+  if (keys === undefined)
+    contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
+  return verifyContentLogin(tokens, {
+    teamDomain: env.ACCESS_TEAM_DOMAIN,
+    keys,
+    audiences: await contentAudiences(env, library, stub),
+  });
+}
+
+async function fromBucket(
+  request: Request,
+  env: V3Env,
+  answer: Extract<ContentAnswer, { kind: "objects" }>,
+  v2: boolean,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
+  if (env.BUCKET === undefined)
+    return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+  for (const key of answer.keys) {
+    const object = request.method === "HEAD" ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
+    if (object === null) continue;
+    const headers = new Headers({
+      "content-type": answer.contentType ?? object.httpMetadata?.contentType ?? "application/octet-stream",
+      "content-length": String(object.size),
+      etag: object.httpEtag,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-cache",
+    });
+    if (answer.fileName !== null)
+      headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(answer.fileName)}`);
+    // K-1004: a v2 page or file keeps its sandbox and stays out of shared caches, as the v2 Worker served it.
+    if (v2) {
+      headers.set("content-security-policy", contentSecurityPolicy(adminHosts(env)));
+      headers.set("referrer-policy", "no-referrer");
+      headers.set("cache-control", "private, no-store");
+    }
+    return new Response(hasBody(object) ? object.body : null, { headers });
+  }
+  return text("Not found.", 404);
+}
+
+/**
+ * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
+ * offline page while that origin is down.
+ */
+export async function serveHost(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const library =
+    url.hostname === `pages.${env.KITSHN_ZONE}`
+      ? "page"
+      : url.hostname === `files.${env.KITSHN_ZONE}`
+        ? "file"
+        : null;
+  // K-1116: a page or a file opens over HTTPS only. 308 keeps the method.
+  if (library !== null && url.protocol === "http:") {
+    url.protocol = "https:";
+    return Response.redirect(url.toString(), 308);
+  }
+  const answer = await stub.content(
+    library === null
+      ? { kind: "host", hostname: url.hostname, pathname: url.pathname }
+      : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
+    await contentViewer(request, env, library, stub),
+  );
+  if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
+  if (answer.kind === "private")
+    return text("This address is private. Sign in with an account that holds it.", 403);
+  if (library !== null) return text(`kitshn has no ${library} here.`, 404);
+  const origin = await fetch(request).catch(() => null);
+  if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
+  await origin?.body?.cancel();
+  return offlinePage(url.hostname, env);
+}
+
+/** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */
+export const ASK_PAGE = "/ask.html";
+const ASK_ROUTE = "/ask/";
+
+/**
+ * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; every other path
+ * gets its asset, or `index.html` through the SPA fallback of `wrangler.v3.jsonc`.
+ */
+export function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> | Response {
+  if (assets === undefined) return new Response("Not found", { status: 404 });
+  const url = new URL(request.url);
+  if (url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length)
+    return assets.fetch(new Request(new URL(ASK_PAGE, url), request));
+  return assets.fetch(request);
+}
+
+/** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
+const verifiers = new WeakMap<V3Env, Verify>();
+
+export default {
+  async fetch(request: Request, env: V3Env): Promise<Response> {
+    let verify = verifiers.get(env);
+    if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
+    const url = new URL(request.url);
+    const stub = env.KITSHN.getByName("kitshn");
+    if (!isLocalhost(request) && !adminHosts(env).includes(url.hostname))
+      return serveHost(request, env, stub);
+    // K-625: the Windows join script, below the public Access path `/join`, so the bootstrap needs no new application.
+    if (url.pathname === "/join/windows.ps1" && request.method === "GET")
+      return serveAssets(new Request(new URL("/join.ps1", url.origin)), env.ASSETS);
+    // K-617: the release that machines and deploy workflows download. Both paths are public in Access.
+    if (
+      (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
+      request.method === "GET"
+    ) {
+      return new Response(`${env.KITSHN_VERSION}\n`, {
+        headers: { "content-type": "text/plain", "cache-control": "no-store" },
+      });
+    }
+    const kernel = await routeKernel(request, stub, verify);
+    if (kernel !== null) return kernel;
+    return serveAssets(request, env.ASSETS);
+  },
+} satisfies ExportedHandler<V3Env>;

@@ -1,0 +1,170 @@
+// Fakes for the reconciler tests: a graph builder, an in-memory `cf_objects` store and a recording Cloudflare client.
+import {
+  buildGraph,
+  type Card,
+  type CardId,
+  type Graph,
+  type Member,
+  type MemberId,
+  type PauseMode,
+  type Room,
+  type RoomId,
+  type Wire,
+  type WireId,
+} from "@kitshn/core/client";
+import type { CfObject, Json } from "../db/store.ts";
+import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
+import { planDesired, type Exposure, type ExposureTarget } from "./plan.ts";
+import type { CfKind } from "./plan.ts";
+
+export const ZONE = "zone-1";
+export const EDGE_SCRIPT = "kitshn";
+export const T0 = 1_000_000_000_000;
+export const HOUR = 60 * 60 * 1000;
+
+const room = (id: string, isPublic = false): Room => ({
+  id: id as RoomId,
+  parentRoomId: null,
+  name: id,
+  public: isPublic,
+});
+const person = (id: string): Member => ({
+  kind: "leaf",
+  id: id as MemberId,
+  name: id,
+  verifier: "person",
+  externalId: `${id}@example.com`,
+});
+
+export const wire = (
+  id: string,
+  target: { card: string } | { room: string },
+  who: string,
+  more: Partial<Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">> & { asks?: string } = {},
+): Wire => ({
+  ...("card" in target
+    ? { targetKind: "card" as const, targetId: target.card as CardId }
+    : { targetKind: "room" as const, targetId: target.room as RoomId }),
+  id: id as WireId,
+  who: who as MemberId,
+  level: more.level ?? "view",
+  ops: more.ops ?? null,
+  needsPasskey: more.needsPasskey ?? false,
+  asks: more.asks === undefined ? null : (more.asks as MemberId),
+  endsAt: more.endsAt ?? null,
+});
+
+/** Room `work` holds card `site`; `alice`, `bob` and `carol` are people and `ci` is a token. */
+export function world(wires: readonly Wire[], options: { publicSite?: boolean } = {}): Graph {
+  const site: Card = {
+    id: "site" as CardId,
+    kind: "compose-app",
+    placeId: null,
+    roomId: "work" as RoomId,
+    public: options.publicSite ?? false,
+    body: null,
+  };
+  return buildGraph({
+    rooms: [room("work")],
+    cards: [site],
+    wires,
+    members: [
+      person("alice"),
+      person("bob"),
+      person("carol"),
+      { kind: "leaf", id: "ci" as MemberId, name: "ci", verifier: "token", externalId: "client-ci" },
+    ],
+  });
+}
+
+export const exposure = (
+  target: ExposureTarget = {
+    kind: "tunnel",
+    tunnelId: "tun-1",
+    service: "http://localhost:8080",
+    offline: false,
+  },
+  hostname = "site.example.com",
+): Exposure => ({ cardId: "site" as CardId, hostname, zoneId: ZONE, target });
+
+export const plan = (graph: Graph, exposures: readonly Exposure[], now = T0, pauseMode: PauseMode = "off") =>
+  planDesired({
+    graph,
+    exposures,
+    now,
+    edgeScript: EDGE_SCRIPT,
+    serviceTokenId: (clientId) => (clientId === "client-ci" ? "token-ci" : null),
+    pauseMode,
+  });
+
+export class MemoryStore implements CfObjectStore {
+  readonly rows = new Map<string, CfObject>();
+  writes = 0;
+  constructor(rows: readonly CfObject[] = []) {
+    for (const row of rows) this.rows.set(`${row.kind}\n${row.key}`, row);
+  }
+  get(kind: string, key: string) {
+    return this.rows.get(`${kind}\n${key}`) ?? null;
+  }
+  list(kind: string) {
+    return [...this.rows.values()].filter((row) => row.kind === kind);
+  }
+  put(object: CfObject) {
+    this.writes += 1;
+    this.rows.set(`${object.kind}\n${object.key}`, object);
+  }
+  remove(kind: string, key: string) {
+    this.writes += 1;
+    this.rows.delete(`${kind}\n${key}`);
+  }
+}
+
+export type Call =
+  | {
+      readonly op: "put";
+      readonly kind: CfKind;
+      readonly key: string;
+      readonly id: string | null;
+      readonly body: Json;
+    }
+  | { readonly op: "remove"; readonly kind: CfKind; readonly id: string }
+  | { readonly op: "revoke"; readonly id: string };
+
+/** Records each call. `fail` answers the next matching calls with an error status instead. */
+export class FakeCloudflare implements CfApiClient {
+  readonly calls: Call[] = [];
+  private next = 0;
+  private failures: Array<{ readonly match: (call: Call) => boolean; readonly status: number }> = [];
+
+  fail(match: (call: Call) => boolean, status: number) {
+    this.failures.push({ match, status });
+  }
+  heal() {
+    this.failures = [];
+  }
+  private record(call: Call) {
+    this.calls.push(call);
+    const failure = this.failures.find((each) => each.match(call));
+    if (failure) throw new CfApiError(failure.status, `fake ${failure.status}`);
+  }
+  async put(request: CfRequest, id: string | null) {
+    this.record({ op: "put", kind: request.kind, key: request.key, id, body: request.body as Json });
+    this.next += 1;
+    return {
+      id: id ?? `${request.kind}-${this.next}`,
+      aud: request.kind === "access_app" ? `aud-${this.next}` : "",
+    };
+  }
+  async remove(kind: CfKind, id: string) {
+    this.record({ op: "remove", kind, id });
+  }
+  async revokeSessions(appId: string) {
+    this.record({ op: "revoke", id: appId });
+  }
+  /** The calls since the last `take`, as short labels such as `put access_app`. */
+  take(): string[] {
+    const labels = this.calls.map((call) => (call.op === "revoke" ? "revoke" : `${call.op} ${call.kind}`));
+    this.calls.length = 0;
+    return labels;
+  }
+}

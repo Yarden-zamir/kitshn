@@ -1,0 +1,88 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { CliError } from "../cli-error.ts";
+import { askLink, credentials, opClient } from "./client.ts";
+import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Reply } from "./testkit.ts";
+
+const TOKEN = { KITSHN_TOKEN: "id:secret" };
+let server: FakeKitshn;
+afterEach(() => server.close());
+
+async function clientFor(answer: Reply) {
+  server = await fakeKitshn(() => answer);
+  return opClient(server.url, credentials(server.url, TOKEN));
+}
+
+describe("opClient", () => {
+  it("Run: posts JSON to /op/<name> with the service token and returns the data", async () => {
+    const client = await clientFor(run({ changeId: "c1" }));
+    const answer = await client.call("card.move", { cardId: "a", toRoomId: "r" });
+    expect(answer).toEqual({ ok: true, data: { changeId: "c1" } });
+    const [call] = server.calls;
+    expect(call?.path).toBe("/op/card.move");
+    expect(call?.input).toEqual({ cardId: "a", toRoomId: "r" });
+    expect(call?.headers["cf-access-client-id"]).toBe("id");
+    expect(call?.headers["cf-access-client-secret"]).toBe("secret");
+  });
+
+  it("routes a passkey call through /op/passkey/<name>", async () => {
+    const client = await clientFor(run({}));
+    await client.call("pause.set", { paused: true }, { passkey: true });
+    expect(server.calls[0]?.path).toBe("/op/passkey/pause.set");
+  });
+
+  it("Ask: returns the askId, and askLink gives its mobile Approval page", async () => {
+    const client = await clientFor(ask("ask-1"));
+    expect(await client.call("compose.deploy", {})).toEqual({ ok: false, askId: "ask-1" });
+    expect(askLink(server.url, "ask-1")).toBe(`${server.url}/ask/ask-1`);
+  });
+
+  it("Refuse: returns the error", async () => {
+    const client = await clientFor(refuse("Refused: needs control on card:a."));
+    expect(await client.call("card.move", {})).toEqual({
+      ok: false,
+      error: { code: "refused", message: "Refused: needs control on card:a." },
+    });
+  });
+
+  it("returns the bytes of a stream op", async () => {
+    const client = await clientFor({ bytes: "line 1\nline 2\n" });
+    const answer = await client.call("exec.run", { argv: ["ls"] });
+    if (!answer.ok || !("stream" in answer)) throw new Error("expected a stream");
+    expect(await new Response(answer.stream).text()).toBe("line 1\nline 2\n");
+  });
+
+  it("sends a byte body with its input in the x-kitshn-input header", async () => {
+    const client = await clientFor(run({ key: "files/f/a.txt" }));
+    const input = { cardId: "f", path: "café/🍲.txt", contentType: "text/plain" };
+    await client.call("files.publish", input, { body: new Blob(["hello"]) });
+    const [call] = server.calls;
+    expect(call?.input).toEqual(input);
+    expect(call?.body.toString()).toBe("hello");
+    expect(call?.headers["content-length"]).toBe("5");
+  });
+
+  it("throws on an answer that is not an op result", async () => {
+    const client = await clientFor({ json: { hello: 1 } });
+    await expect(client.call("card.move", {})).rejects.toBeInstanceOf(CliError);
+  });
+});
+
+describe("credentials", () => {
+  it("takes the GitHub OIDC token for the server's origin and keeps it", async () => {
+    server = await fakeKitshn(() => ({ json: { value: "jwt" } }));
+    const env = {
+      ACTIONS_ID_TOKEN_REQUEST_URL: `${server.url}/token?api-version=2.0`,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request",
+    };
+    const headers = credentials("https://kit.example.com/x", env);
+    expect(await headers()).toEqual({ authorization: "Bearer jwt" });
+    await headers();
+    expect(server.calls).toHaveLength(1);
+    expect(server.calls[0]?.query.get("audience")).toBe("https://kit.example.com");
+    expect(server.calls[0]?.headers.authorization).toBe("bearer request");
+  });
+
+  it("fails with no credential", () => {
+    expect(() => credentials("https://kit.example.com", {})).toThrow(CliError);
+  });
+});

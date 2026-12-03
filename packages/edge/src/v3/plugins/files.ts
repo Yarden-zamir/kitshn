@@ -1,0 +1,149 @@
+// The `files` edge plugin: `file` and `site` cards in R2 with an `r2` exposure, and the ops `publish` and `delete`.
+// `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
+// publish replaces the old bytes in place and every address stays the same.
+import { cardTarget, type CardId } from "@kitshn/core";
+import { Schema } from "effect";
+import { CardIdSchema, PluginError, callOp, readCard, type CardReader, type Plugin } from "./contract.ts";
+
+export const FILE_KIND = "file";
+export const SITE_KIND = "site";
+const FILES_KINDS = [FILE_KIND, SITE_KIND];
+
+/** The R2 calls of the plugin. An `R2Bucket` is one (`r2Bucket` checks it); tests pass a fake. */
+export interface Bucket {
+  put(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: { readonly httpMetadata: { readonly contentType: string } },
+  ): Promise<unknown>;
+  delete(keys: string | string[]): Promise<void>;
+  list(options: { readonly prefix: string; readonly cursor?: string }): Promise<{
+    readonly objects: readonly { readonly key: string }[];
+    readonly truncated: boolean;
+    readonly cursor?: string;
+  }>;
+}
+
+export const r2Bucket = (bucket: R2Bucket): Bucket => bucket;
+
+const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253));
+const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
+
+/** `name`: the one object name of a `file` card; a `site` card ignores it. */
+export const FilesData = Schema.Struct({ hostname: Schema.NullOr(Hostname), name: Schema.optionalKey(Name) });
+
+/** All objects of a card live under one prefix, which is also the target of its exposure. */
+export const cardPrefix = (cardId: CardId) => `files/${cardId}/`;
+
+/** A relative path of a site: no empty, `.` or `..` segment, no backslash and no control character. */
+export const isRelativePath = (path: string) =>
+  path.length > 0 &&
+  path.length <= 512 &&
+  ![...path].some((char) => char === "\\" || char.charCodeAt(0) < 0x20 || char === "\u007f") &&
+  !path.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
+
+function checkPath(path: string): string {
+  if (!isRelativePath(path))
+    throw new PluginError("invalid", `${JSON.stringify(path)} is not a relative path.`);
+  return path;
+}
+
+/** R2 deletes at most this many keys in one call. */
+const DELETE_BATCH = 1000;
+
+export interface FilesConfig {
+  readonly bucket: Bucket;
+  readonly cards: CardReader;
+}
+
+export function filesPlugin(config: FilesConfig): Plugin {
+  const { bucket } = config;
+
+  /** The object key of a path on a card: a `file` has one object and takes no path, a `site` needs one. */
+  function objectKey(cardId: CardId, path: string | null): string {
+    const { card, data } = readCard(config.cards, cardId, FILES_KINDS, FilesData);
+    if (card.kind === FILE_KIND) {
+      if (path !== null) throw new PluginError("invalid", "A file card has one object; send no path.");
+      if (data.name === undefined) throw new Error(`The file card ${cardId} has no name.`);
+      return `${cardPrefix(cardId)}${checkPath(data.name)}`;
+    }
+    if (path === null) throw new PluginError("invalid", "A site card needs the path of the object.");
+    return `${cardPrefix(cardId)}${checkPath(path)}`;
+  }
+
+  /** Lists every key first, so a delete never moves the list under its own cursor. */
+  async function deleteAll(prefix: string) {
+    const keys: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await bucket.list({ prefix, ...(cursor === undefined ? {} : { cursor }) });
+      keys.push(...page.objects.map((object) => object.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor !== undefined);
+    for (let start = 0; start < keys.length; start += DELETE_BATCH)
+      await bucket.delete(keys.slice(start, start + DELETE_BATCH));
+  }
+
+  const card = (kind: string, title: string, icon: string) => ({
+    kind,
+    title,
+    icon,
+    summarize(body: unknown) {
+      const { hostname } = Schema.decodeUnknownSync(FilesData)(body);
+      return {
+        status: "unknown" as const,
+        facts: hostname === null ? [] : [{ label: "Address", value: hostname }],
+      };
+    },
+  });
+
+  return {
+    kind: "files",
+    cards: [card(FILE_KIND, "File", "file"), card(SITE_KIND, "Site", "globe")],
+    exposures: {
+      kinds: ["r2"],
+      desired(card) {
+        const { hostname } = Schema.decodeUnknownSync(FilesData)(card.body);
+        return hostname === null
+          ? []
+          : [{ hostname, target: { kind: "r2", prefix: cardPrefix(card.id) }, offlineFallback: false }];
+      },
+    },
+    ops: {
+      /**
+       * Streams the raw request body into R2. R2 needs the length of a stream: the kernel passes the body of an upload
+       * request with a Content-Length.
+       */
+      publish: callOp({
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          path: Schema.NullOr(Schema.String),
+          contentType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+        }),
+        output: Schema.Struct({ key: Schema.String }),
+        requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
+        body: "bytes",
+        async run(context, input) {
+          if (context.body === null)
+            throw new PluginError("invalid", "A publish needs the file as its body.");
+          const key = objectKey(input.cardId, input.path);
+          await bucket.put(key, context.body, { httpMetadata: { contentType: input.contentType } });
+          return { key };
+        },
+      }),
+      /** `path: null` deletes every object of the card. */
+      delete: callOp({
+        input: Schema.Struct({ cardId: CardIdSchema, path: Schema.NullOr(Schema.String) }),
+        output: Schema.Struct({}),
+        requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
+        async run(_context, input) {
+          if (input.path === null) {
+            readCard(config.cards, input.cardId, FILES_KINDS, FilesData);
+            await deleteAll(cardPrefix(input.cardId));
+          } else await bucket.delete(objectKey(input.cardId, input.path));
+          return {};
+        },
+      }),
+    },
+  };
+}

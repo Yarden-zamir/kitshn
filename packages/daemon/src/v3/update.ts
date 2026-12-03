@@ -1,0 +1,300 @@
+// The self-update of daemon v3: the `update` job (K-612, K-617) and the watch of a new daemon (K-629). The swap, the
+// marker and the start gate are the ones of kitshn 2 (`../update.ts`), so a v2 daemon that installs v3 at the cutover
+// and a v3 daemon that installs the next release keep the same way back.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { restartSoon } from "../restart.ts";
+import { type Platform, expectedHash, releaseAsset, releaseFiles } from "../service.ts";
+import {
+  type InstallFiles,
+  UPDATE_STABLE_MS,
+  type UpdateMarker,
+  dropStep,
+  installUpdate,
+  markerPath,
+  nextBinaryName,
+  readMarker,
+  restorePrevious,
+  runStep,
+  writeMarker,
+} from "../update.ts";
+import type { JobOutcome } from "./connect.ts";
+import { errorText } from "./run.ts";
+
+type Download =
+  | { readonly ok: true; readonly files: ReadonlyArray<Uint8Array> }
+  | { readonly ok: false; readonly reason: string };
+
+/** The outside world of the `update` job, so a test runs it with no network and no real binary. */
+export interface UpdateIo {
+  /** K-617: the files of `edge-<version>`, in the order of `names`. */
+  readonly download: (version: string, names: ReadonlyArray<string>) => Promise<Download>;
+  /** Writes the new binary as an executable file, in place of a leftover one. */
+  readonly writeBinary: (path: string, bytes: Uint8Array) => void;
+  readonly files: InstallFiles;
+  /** K-601: exits soon, so the service manager starts the new binary. */
+  readonly restart: () => void;
+  readonly log: (text: string) => void;
+}
+
+export interface UpdateTarget {
+  /** The running binary. */
+  readonly binary: string;
+  /** The release of the running binary, or `dev` from source. */
+  readonly version: string;
+  readonly os: Platform;
+  readonly arch: string;
+}
+
+/** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
+const isRelease = (version: string) =>
+  version.length === 12 && [...version].every((char) => "0123456789abcdef".includes(char));
+
+/**
+ * K-612, K-617, K-629: the `update` job. It downloads the daemon of `edge-<version>`, checks it against the release's
+ * SHA256SUMS, swaps it in through `installUpdate` (start check, marker, previous binary kept), and restarts.
+ * `pending` says that the last update waits for its confirmation, so its way back stays.
+ */
+export function selfUpdater(
+  io: UpdateIo,
+  target: UpdateTarget,
+  pending: () => boolean,
+): (version: string) => Promise<JobOutcome> {
+  const failed = (output: string): JobOutcome => ({ ok: false, output });
+  /** True from the start of a download until the restart, so two updates never share the `.new` file. */
+  let busy = false;
+
+  async function install(version: string): Promise<JobOutcome> {
+    const name = `${releaseAsset(target.os, target.arch)}.gz`;
+    const download = await io.download(version, ["SHA256SUMS", name]);
+    if (!download.ok) return failed(download.reason);
+    const [sums, packed] = download.files;
+    if (sums === undefined || packed === undefined)
+      throw new Error("the download answered fewer files than it was asked for.");
+    const expected = expectedHash(new TextDecoder().decode(sums), name);
+    const actual = createHash("sha256").update(packed).digest("hex");
+    if (expected === null || expected !== actual)
+      return failed(`${name} of edge-${version} does not match its SHA256SUMS.`);
+    const windows = target.os === "win32";
+    const next = nextBinaryName(target.binary, windows);
+    io.writeBinary(next, gunzipSync(packed));
+    const refused = await installUpdate(io.files, {
+      binary: target.binary,
+      next,
+      windows,
+      // Known limit: daemon v3 sends the job result before the restart, and the v3 Worker reads the release from
+      // `status`, so the marker names no job. Revisit when the Worker keeps update jobs in its `jobs` table.
+      jobId: 0,
+      from: target.version,
+      to: version,
+      now: Date.now(),
+      // Known limit: K-636 checks the providers of kitshn 2. The v3 plugins are built in; revisit when external
+      // plugins on the plugin socket must come back before an update counts.
+      providers: [],
+    });
+    if (refused !== null) return failed(refused);
+    io.log(`updated ${target.version} to ${version}; restarting`);
+    io.restart();
+    return {
+      ok: true,
+      output: `Installed edge-${version}; the daemon restarts. edge-${target.version} comes back if the new daemon does not stay connected to kitshn.`,
+    };
+  }
+
+  return async (version) => {
+    if (!isRelease(version)) return failed(`kitshn named no valid release (${version}).`);
+    // A daemon run from source has the runtime as its binary; replacing that would break the runtime.
+    if (target.version === "dev") return failed("This daemon runs from source; update it from the repo.");
+    if (version === target.version) return { ok: true, output: `Already at ${version}.` };
+    if (busy) return failed("Another update of this daemon runs now.");
+    if (pending()) return failed("The last update of this daemon waits for its confirmation.");
+    busy = true;
+    try {
+      const outcome = await install(version);
+      // After a swap the daemon restarts, so it stays busy until it exits.
+      if (!outcome.ok) busy = false;
+      return outcome;
+    } catch (error) {
+      busy = false;
+      return failed(`The update failed: ${errorText(error)}`);
+    }
+  };
+}
+
+/** The file work of the watch, so a test runs it on a fake folder. */
+export interface WatchIo {
+  readonly read: () => UpdateMarker | null;
+  readonly write: (marker: UpdateMarker) => void;
+  readonly remove: () => void;
+  /** K-629: puts `marker.previous` back in place of the running binary. */
+  readonly restorePrevious: (marker: UpdateMarker) => Promise<void>;
+  readonly restart: () => void;
+  readonly log: (text: string) => void;
+}
+
+/**
+ * K-629: the watch of a new daemon after the start gate let it run. Until kitshn accepts a connection, a timer rolls it
+ * back at the deadline. After that, the connection must stay up for UPDATE_STABLE_MS before the update counts. A
+ * connection that drops sooner counts as a failed start (`dropStep`).
+ */
+export class UpdateWatch {
+  #marker: UpdateMarker | null = null;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly io: WatchIo,
+    private readonly version: string,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** True while a new daemon waits for its confirmation. */
+  get pending() {
+    return this.#marker !== null;
+  }
+
+  start() {
+    const marker = this.io.read();
+    const step = runStep(marker, this.version);
+    if (step.kind === "none" || marker === null) return;
+    if (step.kind === "report") {
+      // Known limit: the v3 Worker takes no late job result, so the reason goes to the log only.
+      this.io.log(`the update to edge-${marker.to} failed: ${step.reason}`);
+      this.io.remove();
+      return;
+    }
+    this.#marker = marker;
+    this.#deadline(marker);
+  }
+
+  accepted() {
+    if (this.#marker === null) return;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => this.#confirm(), UPDATE_STABLE_MS);
+  }
+
+  dropped() {
+    const marker = this.#marker;
+    if (marker === null) return;
+    clearTimeout(this.#timer);
+    const step = dropStep(marker, this.now());
+    if (step.kind === "roll-back") return void this.#rollBack(marker, step.reason);
+    this.#marker = step.marker;
+    try {
+      this.io.write(step.marker);
+    } catch (error) {
+      return void this.#rollBack(step.marker, `kitshn could not write update.json (${errorText(error)}).`);
+    }
+    this.#deadline(step.marker);
+  }
+
+  stop() {
+    clearTimeout(this.#timer);
+  }
+
+  #deadline(marker: UpdateMarker) {
+    this.#timer = setTimeout(
+      () => void this.#rollBack(marker, "The new daemon did not reach kitshn within 5 minutes."),
+      Math.max(0, marker.deadline - this.now()),
+    );
+  }
+
+  #confirm() {
+    const marker = this.#marker;
+    if (marker === null) return;
+    this.#marker = null;
+    this.io.remove();
+    this.io.log(`edge-${marker.to} stayed connected; edge-${marker.from} stays at ${marker.previous}`);
+  }
+
+  async #rollBack(marker: UpdateMarker, reason: string) {
+    clearTimeout(this.#timer);
+    this.#marker = null;
+    this.io.log(`the update to edge-${marker.to} failed: ${reason} edge-${marker.from} comes back.`);
+    try {
+      this.io.write({ ...marker, state: "rolled-back", reason });
+    } catch (error) {
+      // The previous daemon then reports that it started on another release than the marker names.
+      this.io.log(`update.json was not written: ${errorText(error)}`);
+    }
+    try {
+      await this.io.restorePrevious(marker);
+    } catch (error) {
+      // This daemon keeps running, so the marker goes and the next update can run.
+      this.io.log(`the previous daemon could not come back: ${errorText(error)}`);
+      this.io.remove();
+      return;
+    }
+    this.io.restart();
+  }
+}
+
+/** The real files, network and restart of the update job and the watch. */
+export function nodeUpdateIo(
+  data: string,
+  os: Platform,
+  log: (text: string) => void,
+): { readonly update: UpdateIo; readonly watch: WatchIo } {
+  const restart = () => restartSoon(os, log);
+  const remove = () => rmSync(markerPath(data), { force: true });
+  return {
+    update: {
+      async download(version, names) {
+        const answer = await releaseFiles(version, names, log);
+        if (!answer.ok) return answer;
+        const files = await Promise.all(
+          answer.responses.map(async (response) => new Uint8Array(await response.arrayBuffer())),
+        );
+        return { ok: true, files };
+      },
+      writeBinary(path, bytes) {
+        // A leftover file keeps its old mode, so start fresh and set the mode explicitly.
+        rmSync(path, { force: true });
+        writeFileSync(path, bytes);
+        chmodSync(path, 0o755);
+      },
+      files: {
+        rename: renameSync,
+        copy: (from, to) => {
+          copyFileSync(from, to);
+          chmodSync(to, 0o755);
+        },
+        remove: (path) => rmSync(path, { force: true }),
+        version: (binary) => {
+          const check = spawnSync(binary, ["version"], {
+            encoding: "utf8",
+            timeout: 30_000,
+            windowsHide: true,
+          });
+          if (check.status === 0) return { ok: true, version: check.stdout.trim() };
+          return {
+            ok: false,
+            error: check.error
+              ? String(check.error)
+              : `exit ${check.status}, ${(check.stdout + check.stderr).trim().slice(-300)}`,
+          };
+        },
+        writeMarker: (marker) => writeMarker(data, marker),
+        removeMarker: remove,
+      },
+      restart,
+      log,
+    },
+    watch: {
+      read: () => readMarker(data, log),
+      write: (marker) => writeMarker(data, marker),
+      remove,
+      restorePrevious: (marker) =>
+        restorePrevious(
+          { rename: renameSync },
+          process.execPath,
+          marker.previous,
+          os === "win32",
+          Date.now(),
+        ),
+      restart,
+      log,
+    },
+  };
+}

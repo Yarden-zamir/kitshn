@@ -1,0 +1,334 @@
+// The wire contract of daemon v3 (docs/v3/architecture.md sections 1.2, 3 and 4). Two links use it:
+// 1. `/connect`: one WebSocket from the daemon to the Worker. JSON text frames carry control messages. Binary frames
+//    carry the bytes of streams (`<plugin>.logs_live`, `exec.run`): a 4-byte big-endian stream id, then the bytes.
+// 2. The local plugin socket: newline-delimited JSON between the daemon and external plugin processes.
+// Both sides decode with these schemas, so the Worker side of `/connect` can import them when it lands.
+import { LEVELS, REACH_VERIFIERS, VERIFIERS, type DaemonGrants } from "@kitshn/core/client";
+import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
+import { Schema } from "effect";
+
+/** The protocol that the daemon names in its `answer`. A Worker that sees another major uses the legacy subset. */
+export const V3_PROTOCOL = "3.0.0";
+
+const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
+const CardId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/)).pipe(
+  Schema.brand("CardId"),
+);
+const MemberId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/)).pipe(
+  Schema.brand("MemberId"),
+);
+const Level = Schema.Literals(LEVELS);
+const StreamId = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffff_ffff }));
+const Hash = Schema.String.check(Schema.isMaxLength(128));
+
+/** A plugin name: lowercase, the part of an op name before the dot. */
+export const PLUGIN_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+const PluginName = Schema.String.check(Schema.isPattern(PLUGIN_NAME));
+/** A namespaced op name, as `@kitshn/core` checks it: `<plugin>.<op>`. */
+const OpName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/));
+
+/** The plugin of an op name: the part before the first dot. */
+export const pluginOf = (op: string) => op.slice(0, op.indexOf("."));
+
+/** Capability 2: one op of a plugin, with the level that the `/op` rule requires on its target card. */
+export const OpSpec = Schema.Struct({
+  name: OpName,
+  mode: Schema.Literals(["call", "stream"]),
+  level: Level,
+});
+export type OpSpec = typeof OpSpec.Type;
+
+/** The verified Member that called an op. The Worker ran the one rule before it sent the op. */
+export const Caller = Schema.Struct({
+  leafId: MemberId,
+  verifier: Schema.Literals(VERIFIERS),
+  externalId: Text,
+});
+export type Caller = typeof Caller.Type;
+
+/** K-706: the grant table of one card, as `daemonGrants` in `@kitshn/core` computes it. */
+export const CardGrants = Schema.Struct({
+  cardId: CardId,
+  public: Schema.Boolean,
+  rows: Schema.Array(
+    Schema.Struct({
+      leafId: MemberId,
+      verifier: Schema.Literals(REACH_VERIFIERS),
+      externalId: Text,
+      level: Level,
+      needsPasskey: Schema.Boolean,
+    }),
+  ),
+});
+// The decoded table is the core type, so `placeGrantTable` output and this schema cannot drift apart.
+const _grantsMatchCore: DaemonGrants = {} as typeof CardGrants.Type;
+void _grantsMatchCore;
+
+/** K-1723: the Access applications of one card. A passkey application proves a passkey login. */
+export const CardAccess = Schema.Struct({
+  cardId: CardId,
+  audiences: Schema.Array(Schema.Struct({ aud: Text, passkey: Schema.Boolean })),
+});
+export type CardAccess = typeof CardAccess.Type;
+
+/** Path A: a card on another machine that this machine reaches, and the address of its exposure. */
+export const Peer = Schema.Struct({ cardId: CardId, machineId: Text, address: Text });
+export type Peer = typeof Peer.Type;
+
+/** A Unix socket path, or a loopback port. */
+const Service = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("unix"), path: Text }),
+  Schema.Struct({
+    kind: Schema.Literal("port"),
+    port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 })),
+  }),
+]);
+export type Service = typeof Service.Type;
+
+const DnsRecord = Schema.Union([
+  Schema.Struct({ type: Schema.Literals(["A", "AAAA"]), name: Text, content: Text }),
+  Schema.Struct({
+    type: Schema.Literal("SRV"),
+    name: Text,
+    target: Text,
+    port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 })),
+  }),
+]);
+export type DnsRecord = typeof DnsRecord.Type;
+
+/** Capability 3: what the Cloudflare reconciler makes for a card of this machine. */
+export const Exposure = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("tunnel"), cardId: CardId, hostname: Text, service: Service }),
+  Schema.Struct({ kind: Schema.Literal("dns"), cardId: CardId, records: Schema.Array(DnsRecord) }),
+]);
+export type Exposure = typeof Exposure.Type;
+
+/** A backup or restore job of the kernel `jobs` table (section 4). */
+const BackupCommand = Schema.Struct({
+  kind: Schema.Literal("backup"),
+  cardId: CardId,
+  runId: CardId,
+  /** K-1815: the repository password. It comes only with the job and is never written to disk. */
+  password: Text,
+  /** K-1818: the size of the bucket that the last daily run measured. */
+  bucketBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  prune: Schema.Boolean,
+});
+const RestoreCommand = Schema.Struct({
+  kind: Schema.Literal("restore"),
+  cardId: CardId,
+  runId: CardId,
+  /** K-1820: the run that keeps the state from before the restore. */
+  beforeRunId: CardId,
+  password: Text,
+  paths: Schema.Array(Text).check(Schema.isMinLength(1)),
+});
+/** Legacy subset: the one job that a daemon of any protocol still gets (K-724), so it can update itself. */
+const UpdateCommand = Schema.Struct({ kind: Schema.Literal("update"), version: Text });
+export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand]);
+export type JobCommand = typeof JobCommand.Type;
+
+const Unknown = Schema.Unknown;
+
+/** Messages from the Worker to the daemon. */
+export const WorkerMessage = Schema.Union([
+  /** K-1704: the first message. The legacy subset keeps its shape. */
+  Schema.Struct({ type: Schema.Literal("challenge"), challenge: Text, fingerprint: Schema.NullOr(Text) }),
+  Schema.Struct({ type: Schema.Literal("accepted"), fingerprint: Text, protocol: Text }),
+  /** K-706: every card of this place, from `placeGrantTable`, on connect and on each change. */
+  Schema.Struct({ type: Schema.Literal("grants"), tables: Schema.Array(CardGrants), hash: Hash }),
+  Schema.Struct({
+    type: Schema.Literal("access"),
+    teamDomain: Text,
+    cards: Schema.Array(CardAccess),
+    hash: Hash,
+  }),
+  Schema.Struct({ type: Schema.Literal("reach"), peers: Schema.Array(Peer), hash: Hash }),
+  /** Capability 2, `call`: the daemon answers with `result` and the same id. */
+  Schema.Struct({
+    type: Schema.Literal("op"),
+    id: Text,
+    op: OpName,
+    cardId: Schema.NullOr(CardId),
+    caller: Caller,
+    input: Unknown,
+  }),
+  /** Capability 2, `stream`: the daemon sends binary frames with this stream id, then `stream-end`. */
+  Schema.Struct({
+    type: Schema.Literal("stream-open"),
+    stream: StreamId,
+    op: OpName,
+    cardId: Schema.NullOr(CardId),
+    caller: Caller,
+    input: Unknown,
+  }),
+  /** The viewer left: the daemon stops the stream and sends no `stream-end`. */
+  Schema.Struct({ type: Schema.Literal("stream-close"), stream: StreamId }),
+  Schema.Struct({ type: Schema.Literal("job"), id: Schema.Int, command: JobCommand }),
+  /** Capability 5: the opaque desired state of one plugin on this machine. */
+  Schema.Struct({
+    type: Schema.Literal("state"),
+    plugin: PluginName,
+    blob: Unknown,
+    rev: Schema.NullOr(Text),
+  }),
+  Schema.Struct({ type: Schema.Literal("request-answer"), requestId: Text, error: Schema.NullOr(Text) }),
+]);
+export type WorkerMessage = typeof WorkerMessage.Type;
+
+export const BackupReport = Schema.Struct({
+  snapshotId: Text,
+  sizeBytes: Schema.Number,
+  addedBytes: Schema.Number,
+  /** How the paths stayed consistent: a `dump`, a quiesced second pass, or one pass of a running workload. */
+  mode: Schema.Literals(["dump", "two-pass", "live"]),
+  pauseMs: Schema.Number,
+  paths: Schema.Array(Text),
+  /** K-1817: the runs that the repository holds after the retention. */
+  kept: Schema.Array(Text),
+});
+export type BackupReport = typeof BackupReport.Type;
+
+export const PluginReport = Schema.Struct({
+  plugin: PluginName,
+  version: Text,
+  external: Schema.Boolean,
+  ops: Schema.Array(OpSpec),
+});
+export type PluginReport = typeof PluginReport.Type;
+
+/** Messages from the daemon to the Worker. */
+export const DaemonV3Message = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("answer"), signature: Text, protocol: Text }),
+  Schema.Struct({
+    type: Schema.Literal("status"),
+    version: Text,
+    os: Text,
+    plugins: Schema.Array(PluginReport),
+  }),
+  Schema.Struct({ type: Schema.Literal("exposures"), exposures: Schema.Array(Exposure) }),
+  Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
+  Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
+  Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),
+  Schema.Struct({
+    type: Schema.Literal("jobResult"),
+    id: Schema.Int,
+    result: Schema.Struct({
+      ok: Schema.Boolean,
+      output: Schema.String,
+      backup: Schema.optionalKey(BackupReport),
+    }),
+  }),
+  Schema.Struct({ type: Schema.Literal("state-set"), requestId: Text, plugin: PluginName, blob: Unknown }),
+  Schema.Struct({
+    type: Schema.Literal("card-status"),
+    cardId: CardId,
+    status: Schema.Literals(["online", "offline"]),
+  }),
+  /** K-1610: a Path A call with an audit name, and the status of its answer. Never its body. */
+  Schema.Struct({ type: Schema.Literal("link-audit"), cardId: CardId, name: Text, status: Schema.Int }),
+]);
+export type DaemonV3Message = typeof DaemonV3Message.Type;
+
+/**
+ * Cutover (section 7, step 4): the messages that the new Worker keeps for a daemon of protocol 2, so it can update
+ * itself. They are the v2 types, so this subset changes when the v2 protocol changes: `challenge`, `accepted`,
+ * the `update` job from the Worker, and `answer`, `status` and `jobResult` from the daemon.
+ */
+export type LegacyWorkerMessage =
+  | Extract<ServerToDaemon, { type: "challenge" | "accepted" }>
+  | (Extract<ServerToDaemon, { type: "job" }> & { readonly command: { readonly kind: "update" } });
+export type LegacyDaemonMessage = Extract<DaemonMessage, { type: "answer" | "status" | "jobResult" }>;
+
+// The v3 handshake and update job keep the legacy shapes, so one Worker path serves both protocols.
+const _challengeIsLegacy: LegacyWorkerMessage = {} as Extract<
+  WorkerMessage,
+  { type: "challenge" | "accepted" }
+>;
+void _challengeIsLegacy;
+
+export const decodeWorkerMessage = Schema.decodeUnknownSync(WorkerMessage);
+export const decodeDaemonMessage = Schema.decodeUnknownSync(DaemonV3Message);
+
+/** Binary frames of `/connect`: a 4-byte big-endian stream id, then the bytes. */
+export function encodeFrame(stream: number, bytes: Uint8Array): Uint8Array {
+  const frame = new Uint8Array(4 + bytes.byteLength);
+  new DataView(frame.buffer).setUint32(0, stream);
+  frame.set(bytes, 4);
+  return frame;
+}
+
+export function decodeFrame(frame: Uint8Array): { stream: number; bytes: Uint8Array } {
+  if (frame.byteLength < 4) throw new Error(`a stream frame of ${frame.byteLength} bytes has no stream id`);
+  const stream = new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0);
+  return { stream, bytes: frame.subarray(4) };
+}
+
+// ---- The local plugin socket (newline-delimited JSON) ----
+
+const Base64 = Schema.String;
+
+/** Messages from an external plugin process to the daemon. Requests carry an `id`; the daemon answers with `reply`. */
+export const PluginMessage = Schema.Union([
+  /** The first message: the plugin's name and ops. A name of a built-in plugin is refused. */
+  Schema.Struct({
+    type: Schema.Literal("register"),
+    id: Text,
+    plugin: PluginName,
+    version: Text,
+    ops: Schema.Array(OpSpec),
+  }),
+  /** Capability 4: may the visitor with these identity headers reach the card at this level? */
+  Schema.Struct({
+    type: Schema.Literal("check"),
+    id: Text,
+    cardId: CardId,
+    level: Level,
+    headers: Schema.Record(Schema.String, Schema.String),
+  }),
+  /** Path A: where the link proxy reaches a peer card. The plugin holds no credential. */
+  Schema.Struct({ type: Schema.Literal("link"), id: Text, cardId: CardId }),
+  /** Capability 5: store the plugin's opaque desired state. */
+  Schema.Struct({ type: Schema.Literal("state-set"), id: Text, blob: Unknown }),
+  /** Capability 3: the plugin's whole list of tunnel exposures. */
+  Schema.Struct({
+    type: Schema.Literal("expose"),
+    id: Text,
+    exposures: Schema.Array(
+      Schema.Struct({ kind: Schema.Literal("tunnel"), cardId: CardId, hostname: Text, service: Service }),
+    ),
+  }),
+  /** The answer to an `op` of the daemon. */
+  Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
+  Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
+  Schema.Struct({ type: Schema.Literal("stream-data"), stream: StreamId, data: Base64 }),
+  Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),
+]);
+export type PluginMessage = typeof PluginMessage.Type;
+
+/** Messages from the daemon to an external plugin process. */
+export type DaemonToPlugin =
+  | { readonly type: "reply"; readonly id: string; readonly ok: true; readonly data: unknown }
+  | { readonly type: "reply"; readonly id: string; readonly ok: false; readonly error: string }
+  | {
+      readonly type: "op";
+      readonly id: string;
+      readonly op: string;
+      readonly cardId: string | null;
+      readonly caller: Caller;
+      readonly input: unknown;
+    }
+  | {
+      readonly type: "stream-open";
+      readonly stream: number;
+      readonly op: string;
+      readonly cardId: string | null;
+      readonly caller: Caller;
+      readonly input: unknown;
+    }
+  | { readonly type: "stream-close"; readonly stream: number }
+  /** Capability 4: these cards have new grants; the plugin checks open sessions again. */
+  | { readonly type: "grants-changed"; readonly cardIds: readonly string[] }
+  | { readonly type: "state"; readonly blob: unknown; readonly rev: string | null };
+
+export const decodePluginMessage = Schema.decodeUnknownSync(PluginMessage);

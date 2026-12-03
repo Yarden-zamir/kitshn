@@ -1,0 +1,223 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT, runCli } from "./cli.ts";
+import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
+
+let dir: string;
+let server: FakeKitshn;
+let out: string[];
+let err: string[];
+let bytes: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "kitshn-v3-"));
+  out = [];
+  err = [];
+  bytes = "";
+});
+afterEach(async () => {
+  rmSync(dir, { recursive: true, force: true });
+  await server?.close();
+});
+
+function files(entries: Record<string, string>) {
+  for (const [path, text] of Object.entries(entries)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+}
+
+const recipe = (apps: string) =>
+  `import { defineApps } from "kitshn";\nexport default defineApps(${apps});\n`;
+
+async function cli(argv: string[], answer: (call: Recorded) => Reply, env: Record<string, string> = {}) {
+  server = await fakeKitshn(answer);
+  return runCli(argv, {
+    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
+    cwd: dir,
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+    write: (chunk) => (bytes += new TextDecoder().decode(chunk)),
+  });
+}
+
+const op = (name: string) => server.calls.find((call) => call.path === `/op/${name}`);
+
+describe("kitshn check", () => {
+  it("prints each app's plugin and card", async () => {
+    files({ "kitshn.config.ts": recipe(`{ web: { site: { output: "dist" } } }`) });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+    expect(out).toEqual(["web: files → web"]);
+  });
+
+  it("takes an absolute --dir as is", async () => {
+    files({ "kitshn.config.ts": recipe(`{ web: { site: { output: "dist" } } }`) });
+    const code = await runCli(["check", "--dir", dir], {
+      env: {},
+      cwd: "/elsewhere",
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+      write: () => {},
+    });
+    expect(code).toBe(EXIT.ok);
+  });
+
+  it("fails with the issues of an invalid recipe", async () => {
+    files({ "kitshn.config.ts": recipe(`{ web: { compose: { file: "compose.yaml" } } }`) });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("web.compose.hostname");
+  });
+});
+
+describe("kitshn deploy", () => {
+  const apps = `{
+    web: {
+      compose: { file: "compose.yaml", hostname: "web.example.com" },
+      stores: { "web-secrets": { kind: "secret-store", keys: ["DB"] }, flags: { kind: "value-store" } },
+      previews: { stores: { "web-secrets": "preview-secrets", flags: null } },
+      backup: { paths: [], dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"], service: "app" },
+    },
+    docs: { site: { output: "dist" }, needs: { apps: ["web"] } },
+    mc: { ports: { hostname: "mc.example.com", port: 25565, protocol: "tcp" }, backup: { paths: ["world"] } },
+    nix: { plugin: { kind: "nix", config: { flake: ".#app" } } },
+  }`;
+  const repo = {
+    "kitshn.config.ts": recipe(apps),
+    "compose.yaml": "services: {}\n",
+    "dist/index.html": "<h1>hi</h1>",
+    "dist/css/site.css": "h1{}",
+    "dist/.env": "SECRET=1",
+  };
+
+  const answer = (call: Recorded): Reply => {
+    if (call.path === "/op/stores.inject")
+      return run({
+        values: (call.input as { cardId: string }).cardId === "flags" ? { BETA: "1" } : { DB: "pw" },
+      });
+    if (call.path === "/op/files.publish") return run({ key: "files/docs/x" });
+    return run({});
+  };
+
+  it("dispatches each app to its plugin's deploy op", async () => {
+    files(repo);
+    expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
+    expect(op("compose.deploy")?.input).toEqual({
+      cardId: "web",
+      compose: "services: {}\n",
+      env: { DB: "pw", BETA: "1" },
+      hostname: "web.example.com",
+      port: null,
+      dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+    });
+    const published = server.calls.filter((call) => call.path === "/op/files.publish");
+    expect(published.map((call) => call.input)).toEqual([
+      { cardId: "docs", path: "css/site.css", contentType: "text/css; charset=utf-8" },
+      { cardId: "docs", path: "index.html", contentType: "text/html; charset=utf-8" },
+    ]);
+    expect(published[1]?.body.toString()).toBe("<h1>hi</h1>");
+    expect(op("ports.set")?.input).toMatchObject({ cardId: "mc", srv: null, backup: { folder: "world" } });
+    expect(op("nix.deploy")?.input).toEqual({
+      cardId: "nix",
+      config: { flake: ".#app" },
+      env: {},
+      backup: null,
+    });
+  });
+
+  it("swaps and drops stores in a pull request run", async () => {
+    files(repo);
+    await cli(["deploy", "--app", "web"], answer, { GITHUB_EVENT_NAME: "pull_request" });
+    const injected = server.calls.filter((call) => call.path === "/op/stores.inject");
+    expect(injected.map((call) => call.input)).toEqual([{ cardId: "preview-secrets", keys: ["DB"] }]);
+  });
+
+  it("prints the /ask link of an Ask, skips the apps that need it, and exits 3", async () => {
+    files(repo);
+    const code = await cli(["deploy"], (call) =>
+      call.path === "/op/compose.deploy" ? ask("ask-7") : answer(call),
+    );
+    expect(code).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain(`${server.url}/ask/ask-7`);
+    expect(err.join("\n")).toContain("[docs] not deployed, because it needs web");
+    expect(op("files.publish")).toBeUndefined();
+    expect(op("nix.deploy")).toBeDefined();
+  });
+
+  it("exits 1 when an op is refused", async () => {
+    files(repo);
+    const code = await cli(["deploy", "--app", "nix"], () => refuse("Refused: needs control on card:nix."));
+    expect(code).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("needs control on card:nix");
+  });
+});
+
+describe("kitshn logs", () => {
+  it("calls <plugin>.logs with the plugin of the card's app", async () => {
+    files({
+      "kitshn.config.ts": recipe(`{ web: { compose: { file: "c.yaml", hostname: "w.example.com" } } }`),
+    });
+    expect(await cli(["logs", "web", "--tail", "50"], () => run({ text: "a\nb\n" }))).toBe(EXIT.ok);
+    expect(op("compose.logs")?.input).toEqual({ cardId: "web", tail: 50 });
+    expect(out).toEqual(["a\nb"]);
+  });
+
+  it("streams <plugin>.logs_live with --live", async () => {
+    expect(await cli(["logs", "box", "--plugin", "nix", "--live"], () => ({ bytes: "live\n" }))).toBe(
+      EXIT.ok,
+    );
+    expect(server.calls[0]?.path).toBe("/op/nix.logs_live");
+    expect(bytes).toBe("live\n");
+  });
+
+  it("needs --plugin without a recipe", async () => {
+    expect(await cli(["logs", "box"], () => run(null))).toBe(EXIT.usage);
+  });
+});
+
+describe("kitshn share", () => {
+  it("publishes a file and prints its address", async () => {
+    files({ "clip.mp4": "video" });
+    const code = await cli(["share", "clip.mp4", "--card", "clip", "--hostname", "clip.example.com"], () =>
+      run({ key: "files/clip/clip.mp4" }),
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(op("files.publish")?.input).toEqual({ cardId: "clip", path: null, contentType: "video/mp4" });
+    expect(out).toEqual(["https://clip.example.com/clip.mp4"]);
+  });
+
+  it("shares a local port and prints its address", async () => {
+    const code = await cli(
+      ["share", "localhost:3000", "--card", "dev", "--hostname", "dev.example.com"],
+      () => run({ online: false }),
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(op("localhost.share")?.input).toEqual({ cardId: "dev", hostname: "dev.example.com", port: 3000 });
+    expect(out).toEqual(["https://dev.example.com"]);
+    expect(err.join("\n")).toContain("nothing listens on port 3000");
+  });
+});
+
+describe("kitshn op", () => {
+  it("calls any op and prints its data", async () => {
+    const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`], () =>
+      run({ changeId: "c" }),
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(server.calls[0]?.input).toEqual({ cardId: "a", toRoomId: "r" });
+    expect(JSON.parse(out.join("\n"))).toEqual({ changeId: "c" });
+  });
+
+  it("writes the bytes of a stream op", async () => {
+    expect(await cli(["op", "exec.run", `{"cardId":"box","argv":["ls"]}`], () => ({ bytes: "a b\n" }))).toBe(
+      EXIT.ok,
+    );
+    expect(bytes).toBe("a b\n");
+  });
+
+  it("refuses input that is not JSON", async () => {
+    expect(await cli(["op", "card.move", "{"], () => run(null))).toBe(EXIT.usage);
+    expect(server.calls).toHaveLength(0);
+  });
+});

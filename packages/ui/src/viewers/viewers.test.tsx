@@ -1,0 +1,97 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { fakeSource, makeAsk } from "../ask/fixture.ts";
+import type { AskId } from "@kitshn/core/client";
+import { AddressPill } from "./AddressPill.tsx";
+import { InboxPanel } from "./Inbox.tsx";
+import { LiveStreamViewer, type StreamLine, type StreamSource } from "./LiveStreamViewer.tsx";
+
+function controlled() {
+  let push: (line: StreamLine) => void = () => {};
+  let end: (state: "done" | "failed") => void = () => {};
+  const stop = vi.fn();
+  const source: StreamSource = (onLine, onEnd) => {
+    push = onLine;
+    end = onEnd;
+    return stop;
+  };
+  return {
+    source,
+    stop,
+    line: (text: string, tone: StreamLine["tone"] = "plain") => act(() => push({ at: 0, text, tone })),
+    end: (state: "done" | "failed") => act(() => end(state)),
+  };
+}
+
+describe("LiveStreamViewer", () => {
+  it("shows lines as they arrive, then the end state as text", () => {
+    const stream = controlled();
+    render(<LiveStreamViewer source={stream.source} label="Logs" />);
+    expect(screen.getByText("LIVE")).toBeTruthy();
+    stream.line("pull image");
+    stream.line("env changed", "warn");
+    expect(screen.getByRole("log").textContent).toContain("pull image");
+    expect(screen.getByText("env changed").closest(".stream-line")?.classList.contains("warn")).toBe(true);
+    stream.end("failed");
+    expect(screen.getByText("FAILED")).toBeTruthy();
+  });
+
+  it("filters by search and counts the matches", async () => {
+    const stream = controlled();
+    render(<LiveStreamViewer source={stream.source} label="Logs" />);
+    stream.line("layer 1 done");
+    stream.line("start web");
+    stream.line("layer 2 done");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search Logs" }), "LAYER");
+    expect(screen.getByText("2 of 3 lines")).toBeTruthy();
+    expect(screen.getByRole("log").querySelectorAll("mark")).toHaveLength(2);
+  });
+
+  it("turns Follow off when the reader scrolls up, and stops the stream on unmount", async () => {
+    const stream = controlled();
+    const { unmount } = render(<LiveStreamViewer source={stream.source} label="Logs" />);
+    const follow = screen.getByRole("switch", { name: "Follow" }) as HTMLInputElement;
+    expect(follow.checked).toBe(true);
+    const log = screen.getByRole("log");
+    Object.defineProperties(log, {
+      scrollHeight: { value: 1000, configurable: true },
+      clientHeight: { value: 200, configurable: true },
+    });
+    log.scrollTop = 100;
+    act(() => log.dispatchEvent(new Event("scroll")));
+    expect(follow.checked).toBe(false);
+    unmount();
+    expect(stream.stop).toHaveBeenCalledOnce();
+  });
+});
+
+describe("AddressPill", () => {
+  it("copies the full URL in one click", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<AddressPill address="riffle.example.com" status="online" />);
+    await userEvent.click(screen.getByRole("button", { name: "Copy https://riffle.example.com" }));
+    expect(writeText).toHaveBeenCalledWith("https://riffle.example.com");
+    expect(screen.getByText("Copied")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "riffle.example.com" }).getAttribute("href")).toBe(
+      "https://riffle.example.com",
+    );
+  });
+});
+
+describe("Inbox", () => {
+  it("embeds the Approval card for the queue", async () => {
+    const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId })];
+    const { source } = fakeSource(asks);
+    render(<InboxPanel asks={asks} source={source} onClose={() => {}} />);
+    expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
+    expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
+  });
+
+  it("says when no Ask waits", () => {
+    render(<InboxPanel asks={[]} source={fakeSource([]).source} onClose={() => {}} />);
+    expect(screen.getByText("No asks wait for you.")).toBeTruthy();
+  });
+});

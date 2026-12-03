@@ -1,0 +1,313 @@
+// Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
+// ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
+import type { CardId } from "@kitshn/core/client";
+import { getJson, isRecord } from "../lib/kernel.ts";
+import { callPluginOp, pluginData } from "../lib/op.ts";
+
+export interface Change {
+  readonly id: string;
+  readonly at: number;
+  readonly memberName: string;
+  /** The kernel text of the change, such as `card.move riffle to games`. */
+  readonly summary: string;
+  /** This change is an Undo of that change. */
+  readonly undoes: string | null;
+  /** A later change undid this one. */
+  readonly undoneBy: string | null;
+}
+
+export interface Job {
+  readonly id: string;
+  readonly cardId: string | null;
+  /** `deploy`, `backup`, `restore`, `exec.run` or `teardown`. */
+  readonly kind: string;
+  readonly state: string;
+  readonly callerName: string;
+  /** The reason of a failure, or the report of a run. */
+  readonly summary: string | null;
+  readonly createdAt: number;
+  /** The run ids of a backup or restore and, once a backup ends, its report (`BackupReport` of the daemon). */
+  readonly progress: Readonly<Record<string, unknown>> | null;
+}
+
+export interface Machine {
+  readonly id: CardId;
+  readonly name: string;
+  readonly roomId: string;
+  readonly online: boolean;
+  readonly version: string | null;
+}
+
+export interface JoinToken {
+  /** Shown once: the Worker keeps only its hash. */
+  readonly token: string;
+  readonly expiresAt: number;
+}
+
+export interface LibraryItem {
+  readonly id: CardId;
+  readonly kind: string;
+  readonly name: string;
+  readonly public: boolean;
+  /** null: the card has no hostname. */
+  readonly url: string | null;
+  readonly size: number | null;
+}
+
+export const NOTIFICATION_KINDS = ["ask", "job", "machine"] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+/** Epoch ms of the end of a snooze, or `forever` for a mute. */
+export type MuteUntil = number | "forever";
+
+export interface Notification {
+  readonly id: string;
+  readonly kind: NotificationKind;
+  /** null: a state that holds now, such as a machine that is offline. */
+  readonly at: number | null;
+  readonly title: string;
+  readonly muted: boolean;
+}
+
+export interface NotificationFeed {
+  readonly events: readonly Notification[];
+  readonly mutes: Partial<Record<NotificationKind, MuteUntil>>;
+}
+
+export interface PushDevice {
+  readonly id: string;
+  readonly endpoint: string;
+  readonly label: string | null;
+  readonly createdAt: number;
+}
+
+export interface PushState {
+  /** null: the Worker has no VAPID key, so no browser can subscribe. */
+  readonly vapidPublicKey: string | null;
+  readonly devices: readonly PushDevice[];
+}
+
+/** What `POST /api/push/subscribe` takes: the `toJSON()` of a browser push subscription. */
+export interface NewPushDevice {
+  readonly endpoint: string;
+  readonly keys: { readonly p256dh: string; readonly auth: string };
+  readonly label?: string;
+}
+
+export interface SignOutResult {
+  /** The kitshn Access applications whose sessions ended. */
+  readonly revoked: readonly string[];
+  /** The ones that a second press must retry. */
+  readonly left: readonly string[];
+}
+
+/** A pull request run of a repo card that the preview gate blocked. */
+export interface WaitingRun {
+  readonly cardId: CardId;
+  readonly runId: string;
+  readonly actor: string;
+  readonly title: string;
+}
+
+/** The snapshot that a succeeded backup job left: its restic run id and the paths that it holds. */
+export interface RestorePoint {
+  readonly runId: string;
+  readonly paths: readonly string[];
+}
+
+/** The restore point of a job, or null when it is not a succeeded backup with a run id and paths. */
+export function restorePointOf(job: Job): RestorePoint | null {
+  if (job.kind !== "backup" || job.state !== "succeeded" || job.progress === null) return null;
+  const { runId, paths } = job.progress;
+  if (typeof runId !== "string" || !Array.isArray(paths) || paths.length === 0) return null;
+  return paths.every((path) => typeof path === "string") ? { runId, paths } : null;
+}
+
+export interface BackupActions {
+  /** `backup.run`: the daemon of the card's machine backs it up now. */
+  readonly backup: (cardId: CardId) => Promise<void>;
+  /** `backup.restore`: the daemon first keeps the current state as a run (K-1820), then restores `point`. */
+  readonly restore: (cardId: CardId, point: RestorePoint) => Promise<void>;
+}
+
+export interface PanelsSource {
+  /** The newest changes first; `cardId` keeps the ones that touch that card. */
+  readonly changes: (cardId: CardId | null) => Promise<readonly Change[]>;
+  readonly jobs: () => Promise<readonly Job[]>;
+  readonly machines: () => Promise<readonly Machine[]>;
+  readonly joinToken: (name: string | null) => Promise<JoinToken>;
+  readonly library: () => Promise<readonly LibraryItem[]>;
+  /** Deletes every uploaded object of a `file` or `site` card (`files.delete`). The card stays. */
+  readonly deleteFiles: (cardId: CardId) => Promise<void>;
+  readonly notifications: () => Promise<NotificationFeed>;
+  /** `until: null` ends a mute or snooze. */
+  readonly mute: (kind: NotificationKind, until: MuteUntil | null) => Promise<void>;
+  readonly push: () => Promise<PushState>;
+  readonly subscribePush: (device: NewPushDevice) => Promise<void>;
+  readonly removePush: (id: string) => Promise<void>;
+  readonly signOutAll: () => Promise<SignOutResult>;
+  readonly waitingRuns: () => Promise<readonly WaitingRun[]>;
+  /** Lets a blocked run through the preview gate and reruns it (`github.rerun_on_allow`). */
+  readonly allowRun: (cardId: CardId, runId: string) => Promise<void>;
+  readonly backups: BackupActions;
+}
+
+/** The kind of a job that the Backups panel shows. */
+export const BACKUP_KINDS = new Set(["backup", "restore"]);
+
+// ── Decoders ────────────────────────────────────────────────────────────────
+
+type Check = (value: unknown) => boolean;
+const str: Check = (value) => typeof value === "string";
+const num: Check = (value) => typeof value === "number";
+const bool: Check = (value) => typeof value === "boolean";
+const orNull =
+  (check: Check): Check =>
+  (value) =>
+    value === null || check(value);
+
+/** A list under `key` of `path`'s body whose entries hold each field of `shape`. Other fields pass as they are. */
+function listOf<T>(body: unknown, key: string, path: string, shape: Readonly<Record<string, Check>>): T[] {
+  const list = isRecord(body) ? body[key] : undefined;
+  if (!Array.isArray(list)) throw new Error(`${path}: no ${key} list`);
+  for (const entry of list) {
+    const bad = isRecord(entry) ? Object.keys(shape).find((field) => !shape[field]?.(entry[field])) : "entry";
+    if (bad !== undefined) throw new Error(`${path}: a ${key} entry has a bad ${bad}`);
+  }
+  return list as T[];
+}
+
+const isKind = (value: unknown): value is NotificationKind =>
+  NOTIFICATION_KINDS.some((kind) => kind === value);
+const isMuteUntil = (value: unknown) => value === "forever" || typeof value === "number";
+
+export function decodeFeed(body: unknown): NotificationFeed {
+  const path = "/api/notifications";
+  const events = listOf<Notification>(body, "events", path, {
+    id: str,
+    kind: isKind,
+    at: orNull(num),
+    title: str,
+    muted: bool,
+  });
+  const mutes = isRecord(body) ? body.mutes : undefined;
+  if (!isRecord(mutes) || !Object.entries(mutes).every(([kind, until]) => isKind(kind) && isMuteUntil(until)))
+    throw new Error(`${path}: bad mutes`);
+  return { events, mutes };
+}
+
+export function decodePush(body: unknown): PushState {
+  const path = "/api/push";
+  const devices = listOf<PushDevice>(body, "devices", path, {
+    id: str,
+    endpoint: str,
+    label: orNull(str),
+    createdAt: num,
+  });
+  const key = isRecord(body) ? body.vapidPublicKey : undefined;
+  if (key !== null && typeof key !== "string") throw new Error(`${path}: bad vapidPublicKey`);
+  return { vapidPublicKey: key, devices };
+}
+
+// ── HTTP ────────────────────────────────────────────────────────────────────
+
+/** Sends an action route. Answers its `data`; a refusal throws with the Worker's message. */
+async function act(method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> {
+  const response = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    ...(body === undefined
+      ? {}
+      : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  const answer: unknown = await response.json().catch(() => null);
+  if (isRecord(answer) && answer.ok === true) return answer.data;
+  const message = isRecord(answer) && isRecord(answer.error) ? answer.error.message : null;
+  throw new Error(typeof message === "string" ? message : `${path}: HTTP ${response.status}`);
+}
+
+export const httpPanelsSource: PanelsSource = {
+  async changes(cardId) {
+    const path = `/api/changes${cardId === null ? "" : `?cardId=${encodeURIComponent(cardId)}`}`;
+    return listOf<Change>(await getJson(path), "changes", "/api/changes", {
+      id: str,
+      at: num,
+      memberName: str,
+      summary: str,
+      undoes: orNull(str),
+      undoneBy: orNull(str),
+    });
+  },
+  jobs: async () =>
+    listOf<Job>(await getJson("/api/jobs"), "jobs", "/api/jobs", {
+      id: str,
+      cardId: orNull(str),
+      kind: str,
+      state: str,
+      callerName: str,
+      summary: orNull(str),
+      createdAt: num,
+      progress: orNull(isRecord),
+    }),
+  machines: async () =>
+    listOf<Machine>(await getJson("/api/machines"), "machines", "/api/machines", {
+      id: str,
+      name: str,
+      roomId: str,
+      online: bool,
+      version: orNull(str),
+    }),
+  async joinToken(name) {
+    const data = await act("POST", "/api/machines/join-token", name === null ? {} : { name });
+    if (!isRecord(data) || typeof data.token !== "string" || typeof data.expiresAt !== "number")
+      throw new Error("/api/machines/join-token: no token");
+    return { token: data.token, expiresAt: data.expiresAt };
+  },
+  library: async () =>
+    listOf<LibraryItem>(await getJson("/api/library"), "items", "/api/library", {
+      id: str,
+      kind: str,
+      name: str,
+      public: bool,
+      url: orNull(str),
+      size: orNull(num),
+    }),
+  async deleteFiles(cardId) {
+    pluginData(await callPluginOp("files.delete", { cardId, path: null }));
+  },
+  notifications: async () => decodeFeed(await getJson("/api/notifications")),
+  async mute(kind, until) {
+    await act("POST", "/api/notifications/mute", { kind, until });
+  },
+  push: async () => decodePush(await getJson("/api/push")),
+  async subscribePush(device) {
+    await act("POST", "/api/push/subscribe", device);
+  },
+  async removePush(id) {
+    await act("DELETE", `/api/push/${encodeURIComponent(id)}`);
+  },
+  async signOutAll() {
+    const data = await act("POST", "/api/sessions/sign-out-all");
+    const names = (value: unknown) => Array.isArray(value) && value.every((each) => typeof each === "string");
+    if (!isRecord(data) || !names(data.revoked) || !names(data.left))
+      throw new Error("/api/sessions/sign-out-all: bad answer");
+    return data as unknown as SignOutResult;
+  },
+  // Known limit: the Worker records no blocked run, so the list is empty and a run id comes from its GitHub page.
+  // Revisit when the github plugin stores blocked runs.
+  waitingRuns: async () => [],
+  async allowRun(cardId, runId) {
+    pluginData(await callPluginOp("github.rerun_on_allow", { cardId, runId }));
+  },
+  backups: {
+    async backup(cardId) {
+      pluginData(await callPluginOp("backup.run", { cardId }));
+    },
+    async restore(cardId, { runId, paths }) {
+      pluginData(await callPluginOp("backup.restore", { cardId, runId, paths }));
+    },
+  },
+};
+
+/** The command that joins a machine with a join token (the K-602 join script). */
+export const joinCommand = (origin: string, token: string) =>
+  `curl -fsSL ${origin}/join | sh -s -- ${token} ${origin}`;

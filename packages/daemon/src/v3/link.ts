@@ -1,0 +1,265 @@
+// Path A (docs/v3/architecture.md section 3): the link proxy. A local plugin such as T3 reaches a card on another
+// machine through this daemon, which adds the machine's Access service token. The plugin holds no credential.
+// A request to `/<cardId>/<path>` goes to `https://<address of the card>/<path>`, only for a card in the reach list
+// that the Worker pushed. HTTP streams both ways; a WebSocket upgrade becomes a byte tunnel. Ported from the K-1609
+// proxy of kitshn 2, with the card id in place of `<provider>/<machine id>`.
+import type { CardId } from "@kitshn/core/client";
+import { once } from "node:events";
+import { chmodSync, rmSync } from "node:fs";
+import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
+import { type Socket, connect as connectTcp, createServer as createListener } from "node:net";
+import { Readable, type Writable } from "node:stream";
+import { connect as connectTls } from "node:tls";
+import type { Peer } from "./protocol.ts";
+import { errorText } from "./run.ts";
+
+/** The peer cards that this machine reaches, as the Worker pushed them. */
+export class ReachTable {
+  #peers = new Map<CardId, Peer>();
+
+  replace(peers: readonly Peer[]) {
+    this.#peers = new Map(peers.map((peer) => [peer.cardId, peer]));
+  }
+
+  get(cardId: CardId): Peer | null {
+    return this.#peers.get(cardId) ?? null;
+  }
+}
+
+export interface LinkToken {
+  readonly clientId: string;
+  readonly clientSecret: string;
+}
+
+/** K-621: at most this many connections at once, and a connection that sends nothing in this time closes. */
+const LINK_CONNECTIONS = 64;
+const LINK_FIRST_BYTE_MS = 30_000;
+
+/** K-1610: the tool name of a forwarded call for History. The proxy reads it and never passes it on. */
+export const AUDIT_HEADER = "kitshn-audit-name";
+
+const HOP_HEADERS: ReadonlySet<string> = new Set([
+  "host",
+  "connection",
+  "content-length",
+  "keep-alive",
+  "transfer-encoding",
+]);
+
+/** Where a link request goes, or why it cannot. */
+export function linkTarget(
+  reach: ReachTable,
+  url: URL,
+  scheme: "https" | "http",
+): { readonly cardId: CardId; readonly target: URL } | { readonly error: string; readonly status: number } {
+  const [, cardId = "", ...rest] = url.pathname.split("/");
+  const peer = reach.get(cardId as CardId);
+  if (peer === null) return { error: `this machine reaches no card ${cardId}.`, status: 403 };
+  const target = new URL(`${scheme}://${peer.address}/${rest.join("/")}${url.search}`);
+  // A path cannot change the host: the proxy reaches only the card's own address.
+  if (target.host !== peer.address) return { error: `${url.pathname} leaves ${peer.address}.`, status: 400 };
+  return { cardId: peer.cardId, target };
+}
+
+/** K-1610: a tool name for History: one word of at most 100 characters, else none. */
+export const auditName = (value: string | readonly string[] | undefined): string | null =>
+  typeof value === "string" &&
+  value !== "" &&
+  value.length <= 100 &&
+  value.trim() === value &&
+  !value.includes(" ")
+    ? value
+    : null;
+
+const setsAccessSession = (cookie: string) => cookie.trimStart().startsWith("CF_Authorization=");
+
+/** The cookies of a `Cookie` header without `CF_Authorization`, or null when none is left. */
+export function withoutAccessCookie(cookie: string): string | null {
+  const kept = cookie
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part !== "" && !part.startsWith("CF_Authorization="));
+  return kept.length > 0 ? kept.join("; ") : null;
+}
+
+/**
+ * The headers that go on: never the caller's own Access headers or session cookie, nor the headers of one hop. The
+ * machine token goes last, so the peer sees this machine and nothing else.
+ */
+export function linkHeaders(rawHeaders: readonly string[], token: LinkToken): Array<[string, string]> {
+  const headers: Array<[string, string]> = [];
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    const name = rawHeaders[index]!;
+    const value = rawHeaders[index + 1]!;
+    const lower = name.toLowerCase();
+    if (lower.startsWith("cf-access-") || lower === AUDIT_HEADER || HOP_HEADERS.has(lower)) continue;
+    if (lower === "cookie") {
+      const kept = withoutAccessCookie(value);
+      if (kept) headers.push([name, kept]);
+      continue;
+    }
+    headers.push([name, value]);
+  }
+  headers.push(["CF-Access-Client-Id", token.clientId], ["CF-Access-Client-Secret", token.clientSecret]);
+  return headers;
+}
+
+async function forwardBody(body: AsyncIterable<Uint8Array>, response: Writable, signal: AbortSignal) {
+  for await (const chunk of body) if (!response.write(chunk)) await once(response, "drain", { signal });
+  response.end();
+}
+
+export interface LinkOptions {
+  readonly reach: ReachTable;
+  readonly token: () => LinkToken | null;
+  readonly log: (text: string) => void;
+  /** K-1610: each forwarded call with its tool name (or `METHOD:/path`) and its status, 0 when the link failed. */
+  readonly audit?: (cardId: CardId, name: string, status: number) => void;
+  /** `http` only in tests. */
+  readonly scheme?: "https" | "http";
+}
+
+const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
+
+/**
+ * Serves the link proxy on a Unix socket of mode 0600 in the daemon's private folder, or a Windows named pipe (which
+ * gives access only to its owner, SYSTEM and Administrators). A `node:net` listener takes each connection and gives
+ * it to the HTTP server, which never listens itself, so the same code serves a pipe. Known limit: only the daemon
+ * user reaches the socket; the shared-folder socket for other local users (K-701) comes back when a plugin needs it.
+ */
+export function serveLinks(path: string, options: LinkOptions): Promise<{ readonly stop: () => void }> {
+  const scheme = options.scheme ?? "https";
+  const refuse = (response: ServerResponse, status: number, error: string) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error }));
+  };
+  const forward = async (request: IncomingMessage, response: ServerResponse) => {
+    const url = new URL(request.url ?? "/", "http://link");
+    const found = linkTarget(options.reach, url, scheme);
+    if ("error" in found) return refuse(response, found.status, found.error);
+    const token = options.token();
+    if (!token) return refuse(response, 503, "the daemon has no machine token.");
+    const method = request.method ?? "GET";
+    // A call without a valid tool name goes to History under its method and path, never its query.
+    const rest = url.pathname.split("/").slice(2).join("/");
+    const name = auditName(request.headers[AUDIT_HEADER]) ?? `${method}:/${rest}`.slice(0, 100);
+    const audit = (status: number) => options.audit?.(found.cardId, name, status);
+    const controller = new AbortController();
+    const cancel = () => {
+      if (!response.writableFinished) controller.abort();
+    };
+    response.once("close", cancel);
+    try {
+      const answer = await fetch(found.target, {
+        method,
+        headers: linkHeaders(request.rawHeaders, token),
+        redirect: "manual",
+        signal: controller.signal,
+        // The bytes go on as the peer sends them, so a compressed answer keeps its own encoding header.
+        decompress: false,
+        ...(method === "GET" || method === "HEAD"
+          ? {}
+          : { body: Readable.toWeb(request) as ReadableStream, duplex: "half" }),
+      } as RequestInit);
+      const headers: Array<[string, string]> = [];
+      for (const [header, value] of answer.headers)
+        if (header !== "set-cookie" && !HOP_HEADERS.has(header)) headers.push([header, value]);
+      for (const cookie of answer.headers.getSetCookie())
+        if (!setsAccessSession(cookie)) headers.push(["set-cookie", cookie]);
+      response.writeHead(answer.status, headers.flat());
+      audit(answer.status);
+      if (answer.body) await forwardBody(answer.body, response, controller.signal);
+      else response.end();
+    } catch (error) {
+      if (!response.headersSent) audit(0);
+      if (!controller.signal.aborted) {
+        options.log(`link: ${found.target.host} failed: ${errorText(error)}`);
+        if (response.headersSent) response.destroy();
+        else refuse(response, 502, "the link to the other machine failed.");
+      }
+    } finally {
+      response.off("close", cancel);
+    }
+  };
+  const server = createServer((request, response) => void forward(request, response));
+  server.on("upgrade", (request: IncomingMessage, client: Socket, head: Buffer) => {
+    const found = linkTarget(options.reach, new URL(request.url ?? "/", "http://link"), scheme);
+    const token = options.token();
+    if ("error" in found || !token) {
+      client.end(`HTTP/1.1 ${"error" in found ? found.status : 503} Refused\r\nConnection: close\r\n\r\n`);
+      return;
+    }
+    const { target } = found;
+    const port = Number(target.port || (scheme === "https" ? 443 : 80));
+    const upstream =
+      scheme === "https"
+        ? connectTls({ host: target.hostname, port, servername: target.hostname })
+        : connectTcp({ host: target.hostname, port });
+    upstream.once(scheme === "https" ? "secureConnect" : "connect", () => {
+      const lines = [
+        `GET ${target.pathname}${target.search} HTTP/1.1`,
+        `Host: ${target.host}`,
+        "Connection: Upgrade",
+      ];
+      for (const [header, value] of linkHeaders(request.rawHeaders, token)) lines.push(`${header}: ${value}`);
+      upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+      if (head.length > 0) upstream.write(head);
+      tunnelAnswer(upstream, client);
+      client.pipe(upstream);
+    });
+    const close = () => {
+      upstream.destroy();
+      client.destroy();
+    };
+    upstream.on("error", (error: Error) => {
+      options.log(`link: ${target.host} failed: ${errorText(error)}`);
+      close();
+    });
+    client.on("error", close);
+    client.on("close", () => upstream.destroy());
+    upstream.on("close", () => client.destroy());
+  });
+  const listener = createListener((socket) => {
+    // A connection that never sends a byte holds a pipe instance for nothing.
+    const quiet = setTimeout(() => socket.destroy(), LINK_FIRST_BYTE_MS);
+    socket.once("data", () => clearTimeout(quiet));
+    socket.on("close", () => clearTimeout(quiet));
+    socket.on("error", () => socket.destroy());
+    server.emit("connection", socket);
+  });
+  listener.maxConnections = LINK_CONNECTIONS;
+  if (!isPipe(path)) rmSync(path, { force: true });
+  return new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(path, () => {
+      if (!isPipe(path)) chmodSync(path, 0o600);
+      resolve({
+        stop: () => {
+          listener.close();
+          server.close();
+        },
+      });
+    });
+  });
+}
+
+/** The answer head of an upgrade goes back without an Access session cookie; the bytes after it go on as they come. */
+function tunnelAnswer(upstream: Socket, client: Socket) {
+  let head = Buffer.alloc(0);
+  const onData = (chunk: Buffer) => {
+    head = Buffer.concat([head, chunk]);
+    const end = head.indexOf("\r\n\r\n");
+    if (end < 0) return;
+    upstream.off("data", onData);
+    const lines = head
+      .subarray(0, end)
+      .toString("latin1")
+      .split("\r\n")
+      .filter((line) => !(line.toLowerCase().startsWith("set-cookie:") && setsAccessSession(line.slice(11))));
+    client.write(Buffer.from(`${lines.join("\r\n")}\r\n\r\n`, "latin1"));
+    const rest = head.subarray(end + 4);
+    if (rest.length > 0) client.write(rest);
+    upstream.pipe(client);
+  };
+  upstream.on("data", onData);
+}

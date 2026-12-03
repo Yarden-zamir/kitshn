@@ -1,0 +1,24 @@
+{
+  "name": "@kitshn/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The pure core of kitshn v3: the four nouns, the one audience engine and rule, the Access compiler, K-105 and the OpRegistry.",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "effect": "4.0.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2",
+    "vitest": "5.0.5"
+  }
+}

@@ -1,0 +1,276 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { GrantTable } from "./grants.ts";
+import { PluginHost, type StreamSink } from "./plugin.ts";
+import { composePlugin } from "./plugins/compose.ts";
+import { execPlugin } from "./plugins/exec.ts";
+import { localhostPlugin } from "./plugins/localhost.ts";
+import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
+import type { Caller } from "./protocol.ts";
+import { C, fakeRunner, owner, tempFolder } from "./testkit.ts";
+
+const at = (cardId: string | null, input: unknown, caller: Caller = owner) => ({
+  cardId: cardId === null ? null : C(cardId),
+  caller,
+  input,
+});
+
+function collect() {
+  const chunks: string[] = [];
+  const controller = new AbortController();
+  const sink: StreamSink = {
+    write: (bytes) => chunks.push(new TextDecoder().decode(bytes)),
+    signal: controller.signal,
+  };
+  return { chunks, sink, controller };
+}
+
+describe("compose plugin", () => {
+  const deployInput = {
+    compose: "services:\n  web:\n    image: nginx\n",
+    env: { TOKEN: "s3cret" },
+    hostname: "app.example.com",
+    port: null,
+    dump: { service: "db", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+  };
+
+  it("deploys on a Unix socket by default, with values only in the environment, and exposes it", async () => {
+    const data = tempFolder();
+    const { runner, calls } = fakeRunner();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
+      service: { kind: string; path: string };
+    };
+    expect(result.service.kind).toBe("unix");
+    expect(result.service.path.endsWith("/app.sock")).toBe(true);
+    expect(calls[0]?.argv).toEqual([
+      "docker",
+      "compose",
+      "-p",
+      "shop",
+      "-f",
+      "compose.yaml",
+      "up",
+      "-d",
+      "--remove-orphans",
+    ]);
+    expect(calls[0]?.options?.env).toMatchObject({
+      TOKEN: "s3cret",
+      KITSHN_SOCKET_DIR: join(result.service.path, ".."),
+    });
+    expect(readFileSync(join(data, "apps", "shop", "compose.yaml"), "utf8")).toBe(deployInput.compose);
+    expect(readFileSync(join(data, "apps", "shop", "kitshn.json"), "utf8")).not.toContain("s3cret");
+    expect(host.exposures()).toEqual([
+      { kind: "tunnel", cardId: "shop", hostname: "app.example.com", service: result.service },
+    ]);
+  });
+
+  it("exposes nothing when `up` fails, and refuses a card id that Docker cannot name", async () => {
+    const data = tempFolder();
+    const { runner } = fakeRunner((command) =>
+      command.includes(" up ") ? { code: 1, stderr: "pull failed" } : undefined,
+    );
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow("pull failed");
+    expect(host.exposures()).toEqual([]);
+    await expect(host.call("compose.deploy", at("Shop", deployInput))).rejects.toThrow(
+      "not a valid Compose project name",
+    );
+    await expect(
+      host.call("compose.deploy", at("shop", { ...deployInput, hostname: "Not A Host" })),
+    ).rejects.toThrow();
+  });
+
+  it("reads logs, streams live logs and removes the app", async () => {
+    const data = tempFolder();
+    const { runner, commands } = fakeRunner((command) =>
+      command.includes(" logs ") ? { stdout: "web | ready\n" } : undefined,
+    );
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await host.call("compose.deploy", at("shop", { ...deployInput, port: 8080 }));
+    expect(host.exposures()[0]).toMatchObject({ service: { kind: "port", port: 8080 } });
+    expect(await host.call("compose.logs", at("shop", { tail: 50 }))).toEqual({ text: "web | ready\n" });
+    const { chunks, sink } = collect();
+    await host.stream("compose.logs_live", at("shop", null), sink);
+    expect(chunks).toEqual(["web | ready\n"]);
+    await host.call("compose.remove", at("shop", { volumes: false }));
+    expect(commands()).toContain("docker compose -p shop down --remove-orphans");
+    expect(host.exposures()).toEqual([]);
+  });
+
+  it("backs up volumes and the data folder, with a dump, and pauses only a running app", async () => {
+    const data = tempFolder();
+    let running = "abc\n";
+    const { runner } = fakeRunner((command) => {
+      if (command.startsWith("docker volume ls")) return { stdout: "shop_db\n" };
+      if (command.includes(" ps ")) return { stdout: running };
+    });
+    const plugin = composePlugin({ data, runner });
+    const host = new PluginHost([plugin]);
+    await host.call("compose.deploy", at("shop", deployInput));
+    mkdirSync(join(data, "apps", "shop", "data"));
+    const hook = await host.backupHook(C("shop"));
+    expect(hook.paths).toEqual([
+      { name: "volume-shop_db", volume: "shop_db" },
+      { name: "data", folder: join(data, "apps", "shop", "data") },
+    ]);
+    expect(hook.dump).toEqual([
+      "docker",
+      "compose",
+      "-p",
+      "shop",
+      "exec",
+      "-T",
+      "db",
+      ...deployInput.dump.command,
+    ]);
+    expect(hook.quiesce).toEqual(["docker", "compose", "-p", "shop", "pause"]);
+    expect(hook.resume).toEqual(["docker", "compose", "-p", "shop", "unpause"]);
+    running = "";
+    expect((await host.backupHook(C("shop"))).quiesce).toBeUndefined();
+    expect(await plugin.backup!(C("other"))).toBeNull();
+  });
+});
+
+describe("localhost plugin", () => {
+  it("shares a port as a tunnel exposure, reports online and offline, and stops", async () => {
+    const data = tempFolder();
+    let listening = true;
+    const plugin = localhostPlugin({ data, probe: async () => listening });
+    const host = new PluginHost([plugin]);
+    expect(
+      await host.call("localhost.share", at("dev", { hostname: "dev.example.com", port: 5173 })),
+    ).toEqual({ online: true });
+    expect(host.exposures()).toEqual([
+      { kind: "tunnel", cardId: "dev", hostname: "dev.example.com", service: { kind: "port", port: 5173 } },
+    ]);
+    listening = false;
+    expect(await plugin.statuses()).toEqual([{ cardId: "dev", status: "offline" }]);
+    await host.call("localhost.stop", at("dev", null));
+    expect(host.exposures()).toEqual([]);
+    await expect(host.call("localhost.stop", at("dev", null))).rejects.toThrow("not shared");
+  });
+});
+
+describe("ports plugin (K-2005)", () => {
+  const minecraft = {
+    hostname: "mc.example.com",
+    port: 25565,
+    protocol: "tcp",
+    srv: "minecraft",
+    backup: {
+      folder: "/srv/mc/world",
+      dump: null,
+      quiesce: ["rcon", "save-off"],
+      resume: ["rcon", "save-on"],
+      stop: null,
+      start: null,
+    },
+  };
+
+  function setup() {
+    const data = tempFolder();
+    const fake = fakeRunner();
+    const grants = new GrantTable();
+    grants.replace([{ cardId: C("mc"), public: false, rows: [] }], "h");
+    const host = new PluginHost([
+      portsPlugin({
+        data,
+        runner: fake.runner,
+        grants,
+        publicAddresses: async () => ({ v4: "203.0.113.7", v6: "2001:db8::7" }),
+        log: () => {},
+      }),
+    ]);
+    const lastScript = () => fake.calls.at(-1)?.options?.stdin ?? "";
+    return { host, grants, lastScript, fake };
+  }
+
+  it("declares A, AAAA and SRV records and gates the port", async () => {
+    const { host, lastScript } = setup();
+    await host.call("ports.set", at("mc", minecraft));
+    expect(host.exposures()).toEqual([
+      {
+        kind: "dns",
+        cardId: "mc",
+        records: [
+          { type: "A", name: "mc.example.com", content: "203.0.113.7" },
+          { type: "AAAA", name: "mc.example.com", content: "2001:db8::7" },
+          { type: "SRV", name: "_minecraft._tcp.mc.example.com", target: "mc.example.com", port: 25565 },
+        ],
+      },
+    ]);
+    expect(lastScript()).toContain("tcp dport 25565 drop");
+  });
+
+  it("opens a door for a person's address, times it out in nftables, and needs none on a public card", async () => {
+    const { host, grants, lastScript, fake } = setup();
+    await host.call("ports.set", at("mc", minecraft));
+    expect(await host.call("ports.open_door", at("mc", { ip: "198.51.100.4" }))).toEqual({
+      open: true,
+      door: true,
+      seconds: DOOR_SECONDS,
+    });
+    expect(lastScript()).toContain(`elements = { 198.51.100.4 timeout ${DOOR_SECONDS}s }`);
+    await expect(host.call("ports.open_door", at("mc", { ip: "nope" }))).rejects.toThrow("not an IP address");
+    const token: Caller = { ...owner, verifier: "token" };
+    await expect(host.call("ports.open_door", at("mc", { ip: "198.51.100.4" }, token))).rejects.toThrow(
+      "only a person",
+    );
+    const runs = fake.calls.length;
+    grants.replace([{ cardId: C("mc"), public: true, rows: [] }], "h2");
+    expect(fake.calls.length).toBe(runs + 1);
+    expect(lastScript()).not.toContain("dport 25565");
+    expect(await host.call("ports.open_door", at("mc", { ip: "198.51.100.5" }))).toEqual({
+      open: true,
+      door: false,
+    });
+  });
+
+  it("gives a backup hook for the world folder and removes the card with its doors", async () => {
+    const { host, lastScript } = setup();
+    await host.call("ports.set", at("mc", minecraft));
+    expect(await host.backupHook(C("mc"))).toEqual({
+      paths: [{ name: "world", folder: "/srv/mc/world" }],
+      quiesce: ["rcon", "save-off"],
+      resume: ["rcon", "save-on"],
+    });
+    await host.call("ports.remove", at("mc", null));
+    expect(host.exposures()).toEqual([]);
+    expect(lastScript()).not.toContain("25565");
+    await expect(host.call("ports.remove", at("mc", null))).rejects.toThrow("not a port card");
+  });
+});
+
+describe("exec plugin (Path B)", () => {
+  it("streams the bytes of a run and fails on a non-zero exit", async () => {
+    const { runner, calls } = fakeRunner((command) =>
+      command === "false" ? { code: 3 } : { stdout: "hi\n" },
+    );
+    const host = new PluginHost([execPlugin({ runner })]);
+    const { chunks, sink } = collect();
+    await host.stream("exec.run", at("mac", { argv: ["echo", "hi"], cwd: "/tmp", env: { A: "1" } }), sink);
+    expect(chunks).toEqual(["hi\n"]);
+    expect(calls[0]?.options).toEqual({ cwd: "/tmp", env: { A: "1" } });
+    await expect(
+      host.stream("exec.run", at("mac", { argv: ["false"], cwd: null, env: {} }), sink),
+    ).rejects.toThrow("exited with 3");
+    await expect(host.call("exec.run", at("mac", {}))).rejects.toThrow("is a stream op");
+  });
+
+  it("runs a real command with the Bun runner", async () => {
+    const { bunRunner } = await import("./run.ts");
+    const host = new PluginHost([execPlugin({ runner: bunRunner })]);
+    const { chunks, sink } = collect();
+    await host.stream(
+      "exec.run",
+      at("mac", { argv: ["sh", "-c", "printf out; printf err >&2"], cwd: null, env: {} }),
+      sink,
+    );
+    // stdout and stderr interleave in any order; both arrive, and nothing else.
+    const output = chunks.join("");
+    expect(output).toHaveLength(6);
+    expect(output.replace("out", "").replace("err", "")).toBe("");
+  });
+});

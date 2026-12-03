@@ -1,0 +1,215 @@
+// The operational panels in `?demo=1`, opened from the topbar Panels menu and the ⌘K palette of the whole app.
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../app/App.tsx";
+import { demoRoomsSource } from "../rooms/demo.ts";
+import type { RoomsSource } from "../rooms/source.ts";
+
+beforeEach(() => localStorage.clear());
+
+function renderApp(patch: (source: RoomsSource) => RoomsSource = (source) => source) {
+  const source = patch(demoRoomsSource({ latencyMs: 0, live: false }));
+  const call = vi.spyOn(source, "call");
+  render(<App demo source={source} />);
+  return { call, source };
+}
+
+async function openPanel(label: string) {
+  await screen.findByRole("region", { name: "Room Games" });
+  await userEvent.click(screen.getByRole("button", { name: "Panels ▾" }));
+  await userEvent.click(
+    within(screen.getByRole("menu", { name: "Panels" })).getByRole("menuitem", { name: label }),
+  );
+  return screen.getByRole("dialog", { name: label });
+}
+
+describe("History", () => {
+  it("searches, filters by card, points at the card on the map, and undoes one change", async () => {
+    const { call } = renderApp();
+    const panel = await openPanel("History");
+    const list = await within(panel).findByRole("list", { name: "Changes" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+
+    await userEvent.type(within(panel).getByRole("searchbox", { name: "Search History" }), "trek");
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.getAttribute("aria-label")),
+    ).toEqual(["card.set_public trek-site true"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Undo card.set_public trek-site true" }));
+    expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
+    await userEvent.clear(within(panel).getByRole("searchbox", { name: "Search History" }));
+    expect(await within(panel).findByText("change.undo change-seed-2")).toBeTruthy();
+    expect(within(panel).getByText("UNDONE")).toBeTruthy();
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Card: all ▾" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "minecraft" }));
+    await waitFor(() =>
+      expect(
+        within(panel)
+          .getAllByRole("listitem")
+          .map((item) => item.getAttribute("aria-label")),
+      ).toEqual(["wire.set w-mc-sam on card:minecraft"]),
+    );
+    await userEvent.click(within(panel).getByRole("button", { name: "Show minecraft on map" }));
+    expect(screen.getByRole("button", { name: /^minecraft/ }).classList.contains("lit")).toBe(true);
+  });
+});
+
+describe("Backups", () => {
+  it("lists backup and restore runs by card, without deploys, and starts a backup", async () => {
+    renderApp();
+    const panel = await openPanel("Backups");
+    const riffle = await within(panel).findByRole("region", { name: "Backups of riffle" });
+    expect(within(riffle).getAllByText("backup · succeeded")).toHaveLength(2);
+    expect(within(panel).queryByText(/deploy/)).toBeNull();
+    expect(within(panel).getByText(/snapshot 3\.4 GB/)).toBeTruthy();
+    expect(within(panel).getByText("backup · failed").className).toContain("coral");
+    await userEvent.click(within(riffle).getByRole("button", { name: "Back up now" }));
+    expect(await within(riffle).findByText("backup · running")).toBeTruthy();
+    expect(within(panel).getByText("Backup of riffle started.")).toBeTruthy();
+    await userEvent.click(within(riffle).getAllByRole("button", { name: "Restore…" })[0]!);
+    await userEvent.click(within(riffle).getByRole("button", { name: "Restore" }));
+    expect(await within(riffle).findByText("restore · running")).toBeTruthy();
+  });
+});
+
+describe("Machines", () => {
+  it("shows each machine LED and makes a join command that shows once", async () => {
+    renderApp();
+    const panel = await openPanel("Machines");
+    const studio = await within(panel).findByRole("listitem", { name: "studio" });
+    expect(within(studio).getByRole("img", { name: "online" })).toBeTruthy();
+    expect(within(studio).getByText("3.0.0")).toBeTruthy();
+    expect(
+      within(within(panel).getByRole("listitem", { name: "pi" })).getByRole("img", { name: "offline" }),
+    ).toBeTruthy();
+
+    await userEvent.click(within(panel).getByRole("button", { name: "+ Add machine" }));
+    const join = await screen.findByRole("dialog", { name: "Add a machine" });
+    await userEvent.type(within(join).getByLabelText("Name (optional)"), "garage");
+    await userEvent.click(within(join).getByRole("button", { name: "Make join command" }));
+    const command = await within(join).findByLabelText("Join command");
+    expect(command.textContent).toBe(
+      `curl -fsSL ${window.location.origin}/join | sh -s -- kjt_demo0001 ${window.location.origin}`,
+    );
+    expect(within(join).getByText(/shows only once/)).toBeTruthy();
+    expect(within(join).getByRole("button", { name: "Copy the join command" })).toBeTruthy();
+    await userEvent.click(within(join).getByRole("button", { name: "Done" }));
+    expect(screen.queryByLabelText("Join command")).toBeNull();
+  });
+});
+
+describe("Library", () => {
+  it("searches files and sites, opens one as a card, and deletes its files after a confirm", async () => {
+    renderApp();
+    const panel = await openPanel("Library");
+    const list = await within(panel).findByRole("list", { name: "Files and sites" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.getAttribute("aria-label")),
+    ).toEqual(["trek-site", "notes.html", "trip.mp4"]);
+    const trek = within(list).getByRole("listitem", { name: "trek-site" });
+    expect(within(trek).getByText("PUBLIC")).toBeTruthy();
+    expect(within(trek).getByRole("link", { name: "https://trek.example.com" })).toBeTruthy();
+
+    await userEvent.type(within(panel).getByRole("searchbox", { name: "Search the Library" }), "trip");
+    const trip = within(list).getByRole("listitem", { name: "trip.mp4" });
+    await userEvent.click(within(trip).getByRole("button", { name: "Delete files…" }));
+    await userEvent.click(within(trip).getByRole("button", { name: "Delete files" }));
+    expect(await within(panel).findByText("Deleted the files of trip.mp4.")).toBeTruthy();
+
+    await userEvent.click(within(trip).getByRole("button", { name: "Open" }));
+    expect(screen.getByRole("dialog", { name: "trip.mp4" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Library" })).toBeNull();
+  });
+});
+
+describe("Ports & repos", () => {
+  it("opens a port door through card.set_public and allows a waiting preview run", async () => {
+    const { call } = renderApp();
+    const panel = await openPanel("Ports & repos");
+    const minecraft = within(panel).getByRole("listitem", { name: "minecraft" });
+    const door = within(minecraft).getByRole("switch", { name: "Door open" }) as HTMLInputElement;
+    expect(door.checked).toBe(false);
+    await userEvent.click(door);
+    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "minecraft", public: true });
+    await waitFor(() => expect(door.checked).toBe(true));
+
+    const repo = within(panel).getByRole("generic", { name: "Repo example/riffle" });
+    const run = await within(repo).findByRole("listitem", { name: "PR #88 Fix feed paging" });
+    expect(within(run).getByText(/octo-contrib/)).toBeTruthy();
+    await userEvent.click(within(run).getByRole("button", { name: "Allow" }));
+    expect(await within(repo).findByText("Run 9120044711 reruns with the preview gate open.")).toBeTruthy();
+    expect(await within(repo).findByText("No preview run waits.")).toBeTruthy();
+  });
+});
+
+describe("Settings", () => {
+  it("removes a push device, snoozes and unmutes a kind, and signs out everywhere after a confirm", async () => {
+    renderApp();
+    const panel = await openPanel("Settings");
+    const devices = await within(panel).findByRole("list", { name: "Push devices" });
+    await userEvent.click(within(devices).getByRole("button", { name: "Remove" }));
+    expect(await within(panel).findByText("No device gets pushes.")).toBeTruthy();
+
+    const asks = await within(panel).findByRole("listitem", { name: "Asks" });
+    await userEvent.click(within(asks).getByRole("button", { name: "Snooze 1h" }));
+    expect(await within(asks).findByText(/^Snoozed until/)).toBeTruthy();
+    const feed = within(panel).getByRole("list", { name: "Feed" });
+    expect(within(feed).getByText("MUTED")).toBeTruthy();
+    await userEvent.click(within(asks).getByRole("button", { name: "Unmute" }));
+    expect(await within(asks).findByText("On")).toBeTruthy();
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Sign out everywhere…" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Yes, sign out everywhere" }));
+    expect(await within(panel).findByText("Signed out of 3 sites.")).toBeTruthy();
+  });
+});
+
+describe("panel menu", () => {
+  it("opens a panel from ⌘K", async () => {
+    renderApp();
+    await screen.findByRole("region", { name: "Room Games" });
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    await userEvent.type(within(palette).getByRole("combobox"), "open library");
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "Library" })).toBeTruthy();
+  });
+
+  it("hides the admin panels and Sign out everywhere from a viewer who is not an admin", async () => {
+    renderApp((source) => ({
+      ...source,
+      load: async () => ({ ...(await source.load()), admin: false }),
+    }));
+    await screen.findByRole("region", { name: "Room Games" });
+    await userEvent.click(screen.getByRole("button", { name: "Panels ▾" }));
+    const items = within(screen.getByRole("menu", { name: "Panels" })).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Backups",
+      "Library",
+      "Ports & repos",
+      "Settings",
+    ]);
+    await userEvent.click(items[3]!);
+    const panel = screen.getByRole("dialog", { name: "Settings" });
+    await within(panel).findByRole("list", { name: "Feed" });
+    expect(within(panel).queryByRole("region", { name: "Sign out everywhere" })).toBeNull();
+  });
+
+  it("renders no native title and no <select> in any panel or the pause dialog", async () => {
+    renderApp();
+    const labels = ["History", "Backups", "Machines", "Library", "Ports & repos", "Settings"];
+    for (const label of labels) {
+      const panel = await openPanel(label);
+      await waitFor(() => expect(within(panel).queryByText(/^Loading/)).toBeNull());
+      expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
+    }
+    await userEvent.click(screen.getByRole("button", { name: "■ Pause…" }));
+    await screen.findByRole("dialog", { name: "Pause kitshn" });
+    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
+  });
+});

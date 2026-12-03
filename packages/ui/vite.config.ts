@@ -1,0 +1,67 @@
+import babel from "@rolldown/plugin-babel";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
+import type { Plugin } from "vite";
+import { defineConfig } from "vitest/config";
+import { bundleGuard } from "./bundle-guard.ts";
+
+const page = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+
+/** In dev, serves `ask.html` for `/ask/<askId>`, as the Worker does in production. */
+function askRoute(): Plugin {
+  return {
+    name: "kitshn-ask-route",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url?.startsWith("/ask/")) {
+          const query = req.url.indexOf("?");
+          req.url = `/ask.html${query === -1 ? "" : req.url.slice(query)}`;
+        }
+        next();
+      });
+    },
+  };
+}
+
+// React Compiler for the main app. The ask route is a small tree with nothing to memoize, and the compiler
+// output costs about 2.5 KB gzip there, so it stays out (bundle-guard.ts enforces the ask budget).
+const preset = reactCompilerPreset();
+const compiler = {
+  ...preset,
+  rolldown: {
+    ...preset.rolldown,
+    filter: { ...preset.rolldown?.filter, id: { exclude: ["**/src/ask/**", "**/src/ask-main.tsx"] } },
+  },
+};
+
+/**
+ * `pnpm --filter @kitshn/edge dev:v3`: the v3 Worker that serves the kernel routes in development. Set
+ * `KITSHN_DEV_WORKER` when it runs on another port (`dev:v3 --port <n>`).
+ */
+const WORKER = process.env.KITSHN_DEV_WORKER ?? "http://127.0.0.1:8787";
+
+export default defineConfig({
+  plugins: [react(), babel({ presets: [compiler] }), askRoute(), bundleGuard()],
+  appType: "mpa",
+  // The kernel routes of packages/edge/src/v3/kernel/router.ts (`isKernelPath`). `/ask/<askId>` stays here.
+  server: {
+    proxy: {
+      "/api": WORKER,
+      "/op": WORKER,
+      "/asks": WORKER,
+      "/mcp": WORKER,
+      "/ws": { target: WORKER, ws: true },
+    },
+  },
+  build: {
+    rolldownOptions: {
+      input: { index: page("index.html"), ask: page("ask.html") },
+      output: { codeSplitting: { groups: [{ name: "vendor", test: /node_modules/ }] } },
+    },
+  },
+  test: {
+    environment: "happy-dom",
+    include: ["src/**/*.test.{ts,tsx}"],
+    setupFiles: ["src/test-setup.ts"],
+  },
+});

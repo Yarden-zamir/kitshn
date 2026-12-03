@@ -1,0 +1,156 @@
+// The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
+import {
+  adminCard,
+  cardTarget,
+  effectiveAudience,
+  leavesOf,
+  roomTarget,
+  targetKey,
+  type Card,
+  type Graph,
+  type Member,
+  type MemberId,
+  type PauseMode,
+  type Room,
+  type Target,
+  type Wire,
+} from "@kitshn/core";
+import { Schema } from "effect";
+import * as store from "../db/store.ts";
+import { answerableAsks } from "./asks.ts";
+import { pauseModeOf } from "./op.ts";
+
+/**
+ * What the map draws for one viewer: the whole graph for an admin, else the part that the viewer reaches. It never
+ * holds a store value: those stay in `values` and leave only through the `stores` ops.
+ */
+export interface V3State {
+  readonly rooms: readonly Room[];
+  readonly cards: readonly Card[];
+  readonly members: readonly Member[];
+  readonly memberEdges: readonly { readonly setId: MemberId; readonly memberId: MemberId }[];
+  readonly wires: readonly Wire[];
+  /** Each `ui_layout` scope with its body. */
+  readonly uiLayout: Readonly<Record<string, store.Json>>;
+  /** `pauseMode !== "off"`, kept for readers that know only Pause. */
+  readonly paused: boolean;
+  readonly pauseMode: PauseMode;
+  /** The viewer is an owner of admin: the UI offers admin-only actions, such as the layout write, only then. */
+  readonly admin: boolean;
+  /** The pending Asks that this viewer can answer. */
+  readonly pendingAsksCount: number;
+}
+
+/** The map is for people. Tokens, repos and places call ops through `/op` and `/mcp`. */
+export const canReadState = (graph: Graph, memberId: MemberId) => {
+  const member = graph.members.get(memberId);
+  return member?.kind === "leaf" && member.verifier === "person";
+};
+
+/** An admin holds the admin card at full `control`: no op list and no Ask. They see the whole graph. */
+export function isAdmin(graph: Graph, viewer: MemberId, now: number): boolean {
+  const admin = adminCard(graph);
+  return (
+    admin !== null &&
+    effectiveAudience(graph, cardTarget(admin.id), now).grants.some(
+      (grant) =>
+        grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
+    )
+  );
+}
+
+/**
+ * The part of the graph that a non-admin reaches, from `effectiveAudience` (pillar 2):
+ * - cards and Rooms that are public or that a Wire gives the viewer, with the Room (and parent Room) of each such card;
+ * - the Wires that give the viewer something, and the Wires on what the viewer controls in full;
+ * - the viewer, and the Members that those Wires name.
+ * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
+ * Access Matrix of a non-admin needs them.
+ */
+export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
+  const controlled = new Set<string>();
+  const reach = (target: Target) => {
+    const audience = effectiveAudience(graph, target, now);
+    const mine = audience.grants.filter((grant) => grant.leafId === viewer);
+    if (mine.some((grant) => grant.level === "control" && grant.ops === null))
+      controlled.add(targetKey(target));
+    return audience.publicView || mine.length > 0;
+  };
+  const cards = [...graph.cards.values()].filter((card) => reach(cardTarget(card.id)));
+  const roomIds = new Set(cards.map((card) => card.roomId));
+  for (const room of graph.rooms.values()) if (reach(roomTarget(room.id))) roomIds.add(room.id);
+  // A Set visits what the loop adds; a parent is top-level (depth ≤ 1), so it adds nothing more.
+  for (const id of roomIds) {
+    const parent = graph.rooms.get(id)?.parentRoomId ?? null;
+    if (parent !== null) roomIds.add(parent);
+  }
+  const shownTargets = new Set([
+    ...cards.map((card) => targetKey(cardTarget(card.id))),
+    ...[...roomIds].map((id) => targetKey(roomTarget(id))),
+  ]);
+  // An expired Wire that the alarm has not deleted yet names a target that the viewer no longer reaches.
+  const wires = [...graph.wires.values()].filter(
+    (wire) =>
+      shownTargets.has(targetKey(wire)) &&
+      (leavesOf(graph, wire.who).has(viewer) || controlled.has(targetKey(wire))),
+  );
+  const memberIds = new Set<MemberId>([viewer]);
+  for (const wire of wires) {
+    memberIds.add(wire.who);
+    if (wire.asks !== null) memberIds.add(wire.asks);
+  }
+  return {
+    rooms: [...graph.rooms.values()].filter((room) => roomIds.has(room.id)),
+    cards,
+    wires,
+    members: [...graph.members.values()].filter((member) => memberIds.has(member.id)),
+  };
+}
+
+export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
+  const admin = isAdmin(graph, viewer, now);
+  const { rooms, cards, wires, members } = admin
+    ? {
+        rooms: [...graph.rooms.values()],
+        cards: [...graph.cards.values()],
+        wires: [...graph.wires.values()],
+        members: [...graph.members.values()],
+      }
+    : visibleGraph(graph, viewer, now);
+  const shown = new Set(members.map((member) => member.id));
+  const pauseMode = pauseModeOf(sql);
+  // Known limit: a layout body is opaque grid data that names cards and Rooms, so only an admin gets it. Revisit
+  // when the layout has a schema that a per-viewer filter can read.
+  const uiLayout: Record<string, store.Json> = {};
+  if (admin)
+    for (const { scope } of sql.exec<{ scope: string }>("SELECT scope FROM ui_layout ORDER BY scope")) {
+      const body = store.getLayout(sql, scope);
+      if (body !== null) uiLayout[scope] = body;
+    }
+  return {
+    rooms,
+    cards,
+    members,
+    memberEdges: members.flatMap((member) =>
+      member.kind === "set"
+        ? member.memberIds
+            .filter((memberId) => shown.has(memberId))
+            .map((memberId) => ({ setId: member.id, memberId }))
+        : [],
+    ),
+    wires,
+    uiLayout,
+    paused: pauseMode !== "off",
+    pauseMode,
+    admin,
+    pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
+  };
+}
+
+/** A layout body is grid data only. The cap keeps one tab from filling the Durable Object. */
+export const LAYOUT_MAX_CHARS = 256 * 1024;
+
+export const LayoutWrite = Schema.Struct({
+  scope: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  body: Schema.Unknown,
+});

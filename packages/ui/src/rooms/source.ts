@@ -1,0 +1,128 @@
+// Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
+import type { CardId, GraphInput, OpInput, OpName, OpResult, PauseMode } from "@kitshn/core/client";
+import type { AskView } from "../ask/model.ts";
+import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
+import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord } from "../lib/kernel.ts";
+import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
+import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
+import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
+import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
+import { httpStores, type StoresSource } from "../viewers/stores.ts";
+import { decodeLayout, type Layout } from "./grid.ts";
+
+/** One op call. The union keeps `name` and `input` in step. */
+export type Call = { readonly [K in OpName]: { readonly name: K; readonly input: OpInput<K> } }[OpName];
+
+export interface RoomsSnapshot {
+  readonly graph: GraphInput;
+  /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
+  readonly pauseMode: PauseMode;
+  /** The viewer is an owner of admin: only then the map saves its layout and offers admin panels. */
+  readonly admin: boolean;
+  /** The `ui_layout` body of the map scope. */
+  readonly layout: Layout;
+}
+
+/** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
+export type LiveEvent =
+  | { readonly type: "graph.changed"; readonly changeId: string | null }
+  | { readonly type: "layout.changed"; readonly scope: string }
+  | { readonly type: "ask.created"; readonly askId: string }
+  | { readonly type: "ask.answered"; readonly askId: string; readonly state: "approved" | "denied" }
+  | {
+      readonly type: "job.updated";
+      readonly jobId: string;
+      readonly state: string;
+      /** null: the job runs on no card. */
+      readonly cardId: string | null;
+      readonly kind: string;
+      /** The progress line; null when the op reports none. */
+      readonly progress: string | null;
+    };
+
+export interface RoomsSource {
+  readonly load: () => Promise<RoomsSnapshot>;
+  /** Stores the map arrangement. It never changes access. */
+  readonly saveLayout: (layout: Layout) => Promise<void>;
+  /** `passkey` routes the call through the passkey Access app (K-1723). */
+  readonly call: <K extends OpName>(
+    name: K,
+    input: OpInput<K>,
+    options?: Pick<CallOpOptions, "passkey">,
+  ) => Promise<OpResult<K>>;
+  /** Calls `onEvent` for each live event and `onStatus` when the socket opens or drops. Returns the unsubscribe. */
+  readonly subscribe: (
+    onEvent: (event: LiveEvent) => void,
+    onStatus: (status: LiveStatus) => void,
+  ) => () => void;
+  readonly asks: AskSource;
+  /** The reads and actions of the operational panels. */
+  readonly panels: PanelsSource;
+  /** The pending Asks that this viewer can answer. */
+  readonly inbox: () => Promise<readonly AskView[]>;
+  /** The live log stream of a card, or null when the source has none. */
+  readonly logs: (cardId: CardId) => StreamSource | null;
+  /** The `stores` plugin ops of secret and value store cards. */
+  readonly stores: StoresSource;
+  /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
+  readonly upload: (cardId: CardId, file: File) => Promise<void>;
+}
+
+const EVENT_TYPES = [
+  "graph.changed",
+  "layout.changed",
+  "ask.created",
+  "ask.answered",
+  "job.updated",
+] as const;
+
+export const isLiveEvent = (value: unknown): value is LiveEvent =>
+  isRecord(value) && EVENT_TYPES.some((type) => type === value.type);
+
+/** The Rooms snapshot of a `GET /api/state` body. */
+export function snapshotOf(body: unknown): RoomsSnapshot {
+  const state = decodeState(body);
+  return {
+    graph: graphOf(state),
+    pauseMode: state.pauseMode,
+    admin: state.admin,
+    layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
+  };
+}
+
+export const httpRoomsSource: RoomsSource = {
+  load: async () => snapshotOf(await getJson("/api/state")),
+  async saveLayout(layout) {
+    const response = await fetch("/api/layout", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scope: LAYOUT_SCOPE, body: layout }),
+    });
+    if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
+  },
+  call: (name, input, options) => callOp(name, input, options),
+  subscribe(onEvent, onStatus) {
+    const connection = connectLive({
+      url: liveUrl(window.location),
+      onMessage(message) {
+        if (isLiveEvent(message)) onEvent(message);
+      },
+      onStatus,
+    });
+    return connection.close;
+  },
+  asks: httpSource,
+  panels: httpPanelsSource,
+  inbox: pendingAskViews,
+  logs: () => null,
+  stores: httpStores,
+  async upload(cardId, file) {
+    const input = {
+      cardId,
+      path: null,
+      contentType: file.type === "" ? "application/octet-stream" : file.type,
+    };
+    pluginData(await callPluginOp("files.publish", input, file));
+  },
+};

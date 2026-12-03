@@ -1,0 +1,95 @@
+// Test fixture: bodies as the KitshnV3 Durable Object sends them (kernel/state.ts `readState`, kernel/asks.ts
+// `askView`), for a viewer who is not an admin.
+
+/** `GET /api/state`. The set `family` names `bo`, whom this viewer does not see, so `memberEdges` leaves `bo` out. */
+export const stateBody = () => ({
+  rooms: [{ id: "home-lab", parentRoomId: null, name: "Home lab", public: false }],
+  cards: [
+    {
+      id: "riffle",
+      kind: "compose-app",
+      placeId: null,
+      roomId: "home-lab",
+      public: false,
+      body: { title: "Riffle" },
+    },
+  ],
+  members: [
+    { kind: "leaf", id: "ana", name: "Ana", verifier: "person", externalId: "ana@example.com" },
+    { kind: "set", id: "family", name: "Family", memberIds: ["ana", "bo"] },
+    { kind: "leaf", id: "claude", name: "claude-laptop", verifier: "token", externalId: "client-1" },
+  ],
+  memberEdges: [{ setId: "family", memberId: "ana" }],
+  wires: [
+    {
+      id: "w-home",
+      targetKind: "room",
+      targetId: "home-lab",
+      who: "family",
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    },
+    {
+      id: "w-claude",
+      targetKind: "card",
+      targetId: "riffle",
+      who: "claude",
+      level: "use",
+      ops: ["compose.deploy"],
+      needsPasskey: false,
+      asks: "family",
+      endsAt: null,
+    },
+  ],
+  uiLayout: { map: { version: 1, rooms: { "home-lab": { x: 40, y: 80, cols: 4 } }, slots: {}, windows: {} } },
+  paused: false,
+  pauseMode: "off",
+  admin: false,
+  pendingAsksCount: 1,
+});
+
+const requirement = { targetKind: "card", targetId: "riffle", level: "use", op: null } as const;
+
+export const EXPIRES_AT = Date.UTC(2026, 11, 1, 13, 0, 0);
+
+/** One `askView`: `claude` asks the set `family` to deploy `riffle`, and a passkey Wire covers it. */
+export const askBody = (overrides: Record<string, unknown> = {}) => ({
+  id: "ask-1",
+  caller: "claude",
+  callerName: "claude-laptop",
+  callerVerifier: "token",
+  approver: "family",
+  approverName: "Family",
+  op: "compose.deploy",
+  text: 'compose.deploy {"cardId":"riffle"}',
+  requirements: [requirement],
+  pending: [{ requirement, needsPasskey: true }],
+  cardId: "riffle",
+  cardName: "Riffle",
+  roomId: "home-lab",
+  roomName: "Home lab",
+  reason: "Ship the feed fix.",
+  requestedDuration: "1h",
+  answeredBy: null,
+  answeredByName: null,
+  chosenDuration: null,
+  state: "pending",
+  createdAt: EXPIRES_AT - 60 * 60_000,
+  expiresAt: EXPIRES_AT,
+  ...overrides,
+});
+
+/** A fetch that answers each path from `routes`, and 404 for any other path. */
+export function routeFetch(routes: Readonly<Record<string, unknown>>) {
+  return async (url: string | URL | Request) => {
+    const path = String(url);
+    return path in routes
+      ? new Response(JSON.stringify(routes[path]), { status: 200 })
+      : new Response(JSON.stringify({ ok: false, error: { code: "not-found", message: path } }), {
+          status: 404,
+        });
+  };
+}

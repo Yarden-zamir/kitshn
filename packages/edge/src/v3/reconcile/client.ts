@@ -1,0 +1,93 @@
+// The real `CfApiClient` on the Cloudflare REST API, and the `cf_objects` store on the Durable Object SQLite.
+import { cfObjectsOfKind, deleteCfObject, getCfObject, putCfObject, type Json } from "../db/store.ts";
+import { cloudflare, CloudflareError } from "../plugins/cloudflare.ts";
+import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
+import type { CfKind } from "./plan.ts";
+
+export type Api = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
+
+/** The Cloudflare API with an API token. A `CloudflareError` becomes a `CfApiError` with its status. */
+export const tokenApi =
+  (token: string): Api =>
+  async (method, path, body) => {
+    try {
+      return await cloudflare(token, method, path, body);
+    } catch (error) {
+      if (error instanceof CloudflareError) throw new CfApiError(error.status, error.message);
+      throw error;
+    }
+  };
+
+const CATCH_ALL = { service: "http_status:404" } as const;
+
+const text = (body: Json | null, name: string): string => {
+  const value =
+    typeof body === "object" && body !== null && !Array.isArray(body)
+      ? (body as Readonly<Record<string, Json>>)[name]
+      : undefined;
+  if (typeof value !== "string") throw new Error(`The applied body has no ${name}`);
+  return value;
+};
+
+export function cloudflareClient(api: Api, accountId: string): CfApiClient {
+  const account = `/accounts/${accountId}`;
+  const upsert = async (path: string, id: string | null, body: unknown) => {
+    const result = await api<{ id: string; aud?: string }>(
+      id === null ? "POST" : "PUT",
+      id === null ? path : `${path}/${id}`,
+      body,
+    );
+    return { id: result.id, aud: result.aud ?? "" };
+  };
+  const tunnelConfig = (tunnelId: string, ingress: readonly unknown[]) =>
+    api("PUT", `${account}/cfd_tunnel/${tunnelId}/configurations`, {
+      config: { ingress: [...ingress, CATCH_ALL] },
+    });
+
+  return {
+    async put(request: CfRequest, id: string | null) {
+      switch (request.kind) {
+        case "access_policy":
+          return upsert(`${account}/access/policies`, id, request.body);
+        case "access_app":
+          return upsert(`${account}/access/apps`, id, request.body);
+        case "dns": {
+          const { zoneId, ...record } = request.body;
+          return upsert(`/zones/${zoneId}/dns_records`, id, record);
+        }
+        case "worker_route": {
+          const { zoneId, ...route } = request.body;
+          return upsert(`/zones/${zoneId}/workers/routes`, id, route);
+        }
+        case "tunnel_ingress":
+          // A remotely managed tunnel has one configuration; its id is the tunnel id.
+          await tunnelConfig(request.body.tunnelId, request.body.ingress);
+          return { id: request.body.tunnelId, aud: "" };
+      }
+    },
+    async remove(kind: CfKind, id: string, applied: Json | null) {
+      switch (kind) {
+        case "access_policy":
+          return void (await api("DELETE", `${account}/access/policies/${id}`));
+        case "access_app":
+          return void (await api("DELETE", `${account}/access/apps/${id}`));
+        case "dns":
+          return void (await api("DELETE", `/zones/${text(applied, "zoneId")}/dns_records/${id}`));
+        case "worker_route":
+          return void (await api("DELETE", `/zones/${text(applied, "zoneId")}/workers/routes/${id}`));
+        case "tunnel_ingress":
+          return void (await tunnelConfig(id, []));
+      }
+    },
+    async revokeSessions(appId: string) {
+      await api("POST", `${account}/access/apps/${appId}/revoke_tokens`);
+    },
+  };
+}
+
+export const sqlCfObjectStore = (sql: SqlStorage): CfObjectStore => ({
+  get: (kind, key) => getCfObject(sql, kind, key),
+  list: (kind) => cfObjectsOfKind(sql, kind),
+  put: (object) => putCfObject(sql, object),
+  remove: (kind, key) => deleteCfObject(sql, kind, key),
+});
