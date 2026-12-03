@@ -18,12 +18,16 @@ import { placeMachines } from "./connect.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
 import { commit, pauseModeOf } from "./op.ts";
 import { hex, readBody, sha256Hex } from "./parity.ts";
-import { error } from "./router.ts";
+import { error, PASSKEY_PREFIX } from "./router.ts";
 
 export const JOIN_EXCHANGE_PATH = "/join/exchange";
 export const JOIN_REKEY_PATH = "/join/rekey";
-/** The owner route that makes a rekey code: `/api/machines/<placeId>/reset-key`. */
-const MACHINES_PREFIX = "/api/machines/";
+/**
+ * The owner routes that raise access: `<prefix>join-token` and `<prefix><placeId>/reset-key`. The passkey prefix sits
+ * behind the passkey Access app, for an admin Wire that needs a passkey (K-1723).
+ */
+const MACHINES_PREFIXES = ["/api/machines/", `${PASSKEY_PREFIX}machines/`] as const;
+const JOIN_TOKEN_NAME = "join-token";
 const RESET_KEY_SUFFIX = "/reset-key";
 
 const JOIN_KIND = "join";
@@ -89,11 +93,17 @@ const answer = (response: Response, changeId: ChangeId | null = null, reconnect:
   reconnect,
 });
 
-/** The place id of a reset-key path, or null for another path. */
-export function resetKeyPlace(path: string): CardId | null {
-  if (!path.startsWith(MACHINES_PREFIX) || !path.endsWith(RESET_KEY_SUFFIX)) return null;
-  const id = decodeURIComponent(path.slice(MACHINES_PREFIX.length, -RESET_KEY_SUFFIX.length));
-  return id === "" || id.includes("/") ? null : (id as CardId);
+export type MachineAdminRoute = { readonly kind: "join" } | { readonly kind: "reset"; readonly placeId: CardId };
+
+/** The owner route of a path that mints a join code or resets a key, or null for another path. */
+export function machineAdminRoute(path: string): MachineAdminRoute | null {
+  const prefix = MACHINES_PREFIXES.find((candidate) => path.startsWith(candidate));
+  if (prefix === undefined) return null;
+  const rest = path.slice(prefix.length);
+  if (rest === JOIN_TOKEN_NAME) return { kind: "join" };
+  if (!rest.endsWith(RESET_KEY_SUFFIX)) return null;
+  const id = decodeURIComponent(rest.slice(0, -RESET_KEY_SUFFIX.length));
+  return id === "" || id.includes("/") ? null : { kind: "reset", placeId: id as CardId };
 }
 
 /** Drops the records of one kind that ended, and the ones that `drop` names, so the rows stay few without a sweep. */

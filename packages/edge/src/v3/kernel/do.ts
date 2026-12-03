@@ -70,9 +70,9 @@ import {
   JOIN_REKEY_PATH,
   exchangeJoin,
   exchangeRekey,
+  machineAdminRoute,
   mintJoin,
   resetKey,
-  resetKeyPlace,
   type JoinAnswer,
   type JoinContext,
 } from "./join.ts";
@@ -172,7 +172,7 @@ function adminRefusal(graph: Graph, viewer: MemberId, passkey: boolean, now: num
   if (grants.length === 0) return error(403, "refused", "Only an owner of admin reads or does this.");
   return grants.some((grant) => !grant.needsPasskey || passkey)
     ? null
-    : error(403, "passkey", "Your admin Wire needs a passkey login for this.");
+    : error(403, "passkey", `Your admin Wire needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`);
 }
 
 const statusOf = (result: AnyOpResult) =>
@@ -507,6 +507,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     const now = Date.now();
 
+    // Before the op dispatch: `/op/passkey/machines/*` is the passkey path of these routes (K-1723), not an op.
+    const machineRoute = machineAdminRoute(path);
+    if (machineRoute !== null) {
+      if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
+      // A machine join and a new key raise access, so they need what an admin op needs: a passkey where the Wire asks one.
+      const refused = adminRefusal(graph, memberId, caller.passkey, now);
+      if (refused !== null) return refused;
+      return machineRoute.kind === "join"
+        ? mintJoin(request, this.joinContext(graph, now), memberId)
+        : this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
+    }
     if (path.startsWith("/op/")) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
       const name = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
@@ -563,15 +574,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       )
         return error(404, "not-found", "No such Ask.");
       return Response.json(askView(ask, graph, now));
-    }
-    const resetPlace = resetKeyPlace(path);
-    if ((path === "/api/machines/join-token" || resetPlace !== null) && request.method === "POST") {
-      // A machine join and a new key raise access, so they need what an admin op needs: a passkey where the Wire asks one.
-      const refused = adminRefusal(graph, memberId, caller.passkey, now);
-      if (refused !== null) return refused;
-      return resetPlace === null
-        ? mintJoin(request, this.joinContext(graph, now), memberId)
-        : this.settle(await resetKey(resetPlace, this.joinContext(graph, now), memberId));
     }
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");

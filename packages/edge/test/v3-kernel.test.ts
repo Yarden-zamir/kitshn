@@ -1212,6 +1212,25 @@ describe("parity routes", () => {
     const reset = await send(object, "ana", "POST", "/api/machines/vps/reset-key", {});
     expect(reset.status).toBe(403);
     expect(reset.body.error?.code).toBe("passkey");
+
+    // K-1723: the same routes under /op/passkey/machines/ count the passkey, only through the passkey app.
+    const passkeyRoute = async (path: string, passkeyApp: boolean) => {
+      const response = await request(object, "ana", path, { method: "POST", body: "{}" }, passkeyApp);
+      return { status: response.status, body: (await response.json()) as OpAnswer };
+    };
+    const noApp = await passkeyRoute("/op/passkey/machines/join-token", false);
+    expect([noApp.status, noApp.body.error?.code]).toEqual([403, "passkey"]);
+    const resetNoApp = await passkeyRoute("/op/passkey/machines/vps/reset-key", false);
+    expect([resetNoApp.status, resetNoApp.body.error?.code]).toEqual([403, "passkey"]);
+    const passkeyMint = await passkeyRoute("/op/passkey/machines/join-token", true);
+    expect(passkeyMint.status).toBe(201);
+    const code = String(passkeyMint.body.data?.token);
+    const { x: publicKey } = await newMachineKey();
+    const joined = await publicJoin(object, "/join/exchange", { code, publicKey });
+    const placeId = (await openJoin(code, joined.body as { iv: string; sealed: string })).machineId;
+    const rekeyed = await passkeyRoute(`/op/passkey/machines/${encodeURIComponent(placeId)}/reset-key`, true);
+    expect(rekeyed.status).toBe(201);
+    expect(String(rekeyed.body.data?.code)).toMatch(/^kjr_/);
   });
 
   it("GET /api/machines and POST /api/machines/join-token, for owners of admin only", async () => {

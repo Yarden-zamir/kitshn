@@ -425,6 +425,36 @@ describe("over the Worker", () => {
     );
   });
 
+  it("Machines sends a join token and a reset again through /op/passkey/machines/* when the admin Wire needs a passkey (K-1723)", async () => {
+    const passkey = { ok: false, error: { code: "passkey", message: "Your admin Wire needs a passkey login." } };
+    const http = worker({
+      "GET /api/machines": {
+        machines: [{ id: "pi", name: "pi", roomId: "machines", online: true, version: "3.0.0" }],
+      },
+      "POST /api/machines/join-token": passkey,
+      "POST /op/passkey/machines/join-token": { ok: true, data: { token: "kjt_abc", expiresAt: NOW + 3_600_000 } },
+      "POST /api/machines/pi/reset-key": passkey,
+      "POST /op/passkey/machines/pi/reset-key": {
+        ok: true,
+        data: { machineId: "pi", code: "kjr_x", expiresAt: NOW + 3_600_000, command: "kitshn rekey kjr_x" },
+      },
+    });
+    render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
+    const pi = await screen.findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
+    expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe("kitshn rekey kjr_x");
+    await userEvent.click(screen.getByRole("button", { name: "+ Add machine" }));
+    await userEvent.type(screen.getByLabelText("Name (optional)"), "pi{Enter}");
+    await screen.findByLabelText("Join command");
+    expect(http.sent.slice(1)).toEqual([
+      { route: "POST /api/machines/pi/reset-key", body: null },
+      { route: "POST /op/passkey/machines/pi/reset-key", body: null },
+      { route: "POST /api/machines/join-token", body: { name: "pi" } },
+      { route: "POST /op/passkey/machines/join-token", body: { name: "pi" } },
+    ]);
+  });
+
   it("shows a failed read with Retry", async () => {
     worker({ "GET /api/library": { wrong: [] } });
     render(<LibraryPanel source={source} onOpenCard={noop} deleteCard={vi.fn()} onClose={noop} />);
