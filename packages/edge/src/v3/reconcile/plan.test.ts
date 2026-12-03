@@ -311,19 +311,16 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       { hostname: "gone.example.com", service: "http://localhost:1" },
     ];
     const result = plan(graph, exposures, T0, "off", {
-      tunnels: placed(applied, {
-        "money.example.com": "money",
-        "groceries.example.com": "money",
-        "never.example.com": "money",
-      }),
+      tunnels: placed(applied, { "money.example.com": "money", "groceries.example.com": "money" }),
     });
     expect(result.heldTunnels).toEqual([]);
-    expect(result.keptHostnames).toEqual(["groceries.example.com", "never.example.com"]);
+    expect(result.keptHostnames).toEqual(["groceries.example.com"]);
     const rules = ingressOf(result.objects)[0]?.body.ingress ?? [];
+    // The path rule keeps the AUD of its own application; the host rule takes the check of its card.
     expect(rules.map((rule) => [rule.hostname, rule.path ?? null, rule.check])).toEqual([
       ["dev.example.com", null, { app: "site:dev.example.com" }],
       ["groceries.example.com", "^/api(/|$)", { aud: "aud-api" }],
-      ["groceries.example.com", null, { aud: "aud-groceries" }],
+      ["groceries.example.com", null, { app: "money:groceries.example.com" }],
       ["money.example.com", null, { app: "money:money.example.com" }],
       ["t3-vps.example.com", null, { app: "t3:t3-vps.example.com" }],
       ["tick3d.example.com", null, null],
@@ -361,16 +358,59 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(ofKind(result.objects, "dns")).toEqual([]);
   });
 
-  it("holds a tunnel that would lose every route while its place holds cards, and not once the place is empty", () => {
+  it("holds a tunnel that would lose every route while its place holds cards, and keeps its DNS records", () => {
     const applied = [{ hostname: "t3-mac.example.com", service: "http://localhost:3773" }];
     const held = plan(graph, [], T0, "off", { tunnels: placed(applied) });
     expect(held.heldTunnels.map((each) => each.tunnelId)).toEqual(["tun-1"]);
     expect(ingressOf(held.objects)).toEqual([]);
+    expect(held.keptHostnames).toEqual(["t3-mac.example.com"]);
 
-    // A place whose tunnel had no route needs no hold, and an empty place lets its routes go.
-    expect(plan(graph, [], T0, "off", { tunnels: placed([]) }).heldTunnels).toEqual([]);
-    expect(plan(graph, [], T0, "off", { tunnels: placed(null) }).heldTunnels).toEqual([]);
+    // A known ingress with no route may be older than the tunnel, so it holds too.
+    expect(plan(graph, [], T0, "off", { tunnels: placed([]) }).heldTunnels).toHaveLength(1);
+    expect(plan(graph, [], T0, "off", { tunnels: placed(null) }).heldTunnels).toHaveLength(1);
+    // An empty place lets its routes go.
     expect(plan(graph, []).heldTunnels).toEqual([]);
+  });
+
+  it("holds a tunnel whose known ingress lacks a rule of an unreported placed hostname, and keeps every record", () => {
+    const applied = [
+      { hostname: "groceries.example.com", service: "unix:/g.sock" },
+      { hostname: "gone.example.com", service: "http://localhost:1" },
+    ];
+    const result = plan(graph, exposures, T0, "off", {
+      tunnels: placed(applied, { "groceries.example.com": "money", "never.example.com": "money" }),
+    });
+    expect(ingressOf(result.objects)).toEqual([]);
+    expect(result.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
+    expect(result.heldTunnels[0]?.reason).toContain("never.example.com");
+    // Reported hostnames keep their planned DNS; the engine must not hold those.
+    expect(result.keptHostnames).toEqual(["gone.example.com", "groceries.example.com", "never.example.com"]);
+  });
+
+  it("gives a kept host rule the check of its card: none while public, its app while private", () => {
+    const applied = [
+      {
+        hostname: "t3-mac.example.com",
+        service: "http://localhost:3773",
+        originRequest: { access: { required: true as const, teamName: "team", audTag: ["aud-stale"] } },
+      },
+    ];
+    const checkOf = (isPublic: boolean) =>
+      ingressOf(
+        plan(
+          world([wire("a", { room: "work" }, "alice")], {
+            cards: [{ id: "t3", kind: "t3-app", public: isPublic }],
+          }),
+          [],
+          T0,
+          "off",
+          {
+            tunnels: placed(applied, { "t3-mac.example.com": "t3" }),
+          },
+        ).objects,
+      )[0]?.body.ingress.map((rule) => rule.check);
+    expect(checkOf(false)).toEqual([{ app: "t3:t3-mac.example.com" }]);
+    expect(checkOf(true)).toEqual([null]);
   });
 
   it("keeps no hostname that an exposure claims, also on another tunnel or a Worker", () => {

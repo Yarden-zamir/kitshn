@@ -52,6 +52,14 @@ export interface CfApiClient {
   listAccessApps(): Promise<readonly AccessAppListing[]>;
 }
 
+/** An Access application with a kitshn name as Cloudflare lists it (#348). */
+export type KitshnAppListing = {
+  readonly id: string;
+  readonly aud: string;
+  readonly name: string;
+  readonly domain: string;
+};
+
 /** The `cf_objects` rows, injected so the engine runs without SQLite (`sqlCfObjectStore` is the real one). */
 export interface CfObjectStore {
   get(kind: string, key: string): CfObject | null;
@@ -170,6 +178,11 @@ export interface ReconcileInput {
   readonly heldTunnels?: readonly string[];
   /** #348: hostnames whose DNS record stays as it is in this run (`Plan.keptHostnames`). */
   readonly keptHostnames?: readonly string[];
+  /**
+   * #348: the Access applications with a kitshn name in Cloudflare. A desired app with no row adopts the one of its
+   * name and domain, so a create never fails on a domain that Cloudflare holds already.
+   */
+  readonly kitshnApps?: readonly KitshnAppListing[];
 }
 
 export interface ReconcileResult {
@@ -192,10 +205,12 @@ export async function reconcile({
   revokeCards = [],
   heldTunnels = [],
   keptHostnames = [],
+  kitshnApps = [],
 }: ReconcileInput): Promise<ReconcileResult> {
+  const kept = new Set(keptHostnames.map((hostname) => hostname.toLowerCase()));
   const isHeld = (kind: CfKind, key: string) =>
     (kind === "tunnel_ingress" && heldTunnels.includes(key)) ||
-    (kind === "dns" && keptHostnames.includes(key));
+    (kind === "dns" && kept.has(key.toLowerCase()));
   const rows = new Map<string, Row>();
   for (const kind of CF_KINDS)
     for (const object of store.list(kind)) {
@@ -240,11 +255,22 @@ export async function reconcile({
         held: false,
       };
       rows.set(id, row);
-      if (object.kind === "access_app") adopt(store, row);
+      if (object.kind === "access_app") {
+        adopt(store, row);
+        if (row.applied === null) adoptListed(row, object.body, kitshnApps, rows);
+      }
     }
     if (isHeld(object.kind, object.key))
       throw new Error(`The plan holds ${object.kind} ${object.key} and wants it too`);
     row.desired = object;
+  }
+  // #348: a record that no plan wants and that points at a held tunnel stays too, also when the plan knows no
+  // hostname of that tunnel (the plugins of its cards name none in their bodies).
+  const heldTargets = new Set(heldTunnels.map((tunnelId) => `${tunnelId}.cfargotunnel.com`));
+  for (const row of rows.values()) {
+    const content = field(row.applied?.body ?? null, "content");
+    if (row.kind === "dns" && row.desired === null && typeof content === "string" && heldTargets.has(content))
+      row.held = true;
   }
 
   for (const row of rows.values()) {
@@ -572,6 +598,29 @@ function adopt(store: CfObjectStore, row: Row) {
   };
   // The new row owns the object now, so nothing else ever deletes it through the old row.
   store.remove(LEGACY_ACCESS_KIND, legacyKey);
+}
+
+/**
+ * #348: a desired app with no row takes the Cloudflare app of its name and domain, when no other row owns it, so it
+ * changes in place and keeps its AUD (as `adopt` does). Its policies are replaced by the plan's on the next write.
+ */
+function adoptListed(
+  row: Row,
+  body: Pick<Extract<DesiredCfObject, { kind: "access_app" }>["body"], "name" | "domain">,
+  listed: readonly KitshnAppListing[],
+  rows: ReadonlyMap<string, Row>,
+) {
+  const owned = new Set(
+    [...rows.values()].flatMap((each) => (each.applied === null ? [] : [each.applied.id])),
+  );
+  const app = listed.find(
+    (each) =>
+      each.name === body.name &&
+      each.domain.toLowerCase() === body.domain.toLowerCase() &&
+      !owned.has(each.id),
+  );
+  if (app === undefined) return;
+  row.applied = { id: app.id, aud: app.aud, body: { name: app.name, domain: app.domain }, revoke: false };
 }
 
 /** The part of an expired Wire that says which cards it reached. */

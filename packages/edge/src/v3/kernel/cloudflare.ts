@@ -11,6 +11,7 @@ import {
   reconcile,
   revokeSessionsForExpiredWires,
   type CfApiClient,
+  type KitshnAppListing,
   type ReconcileResult,
 } from "../reconcile/engine.ts";
 import {
@@ -22,7 +23,7 @@ import {
   type PlanInput,
   type PlacedTunnel,
 } from "../reconcile/plan.ts";
-import { placeMachines } from "./connect.ts";
+import { placeMachines, tunnelHostProblem } from "./connect.ts";
 import { cardHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -37,6 +38,10 @@ export interface CloudflareConfig {
   readonly tunnelOf: (placeId: CardId) => string | null;
   /** K-603: the Access team of the origin checks, the first label of `ACCESS_TEAM_DOMAIN`. null: no check. */
   readonly teamName: string | null;
+  /** The DNS zone of tunnel hostnames (`tunnelHostProblem`). null: no card body names one (#348). */
+  readonly zone: string | null;
+  /** The lowercase hosts of kitshn itself, which no card body may hold on a tunnel (#348). */
+  readonly reservedHosts: ReadonlySet<string>;
 }
 
 /** The cloudflared ingress service of a daemon exposure. */
@@ -123,8 +128,11 @@ const V2Instances = Schema.Struct({
 });
 const decodeInstances = Schema.decodeUnknownOption(V2Instances);
 
-/** The hostnames that the tunnel of the place of a card serves for it. */
-function placedHostnames(card: Card): string[] {
+/**
+ * The hostnames that the tunnel of the place of a card serves for it: those of its body that a daemon exposure could
+ * claim too (`tunnelHostProblem`), so no outside URL or host of kitshn gets an Access application.
+ */
+function placedHostnames(card: Card, config: CloudflareConfig): string[] {
   const instances = Option.match(decodeInstances(card.body), {
     onNone: () => [],
     onSome: (body) => body.v2.instances,
@@ -132,7 +140,10 @@ function placedHostnames(card: Card): string[] {
   const elsewhere = new Set(
     instances.filter((each) => each.machine !== card.placeId).map((each) => each.address.toLowerCase()),
   );
-  return cardHostnames(card.body).filter((hostname) => !elsewhere.has(hostname));
+  return cardHostnames(card.body).filter(
+    (hostname) =>
+      !elsewhere.has(hostname) && tunnelHostProblem(hostname, config.zone, config.reservedHosts) === null,
+  );
 }
 
 const IngressRule = Schema.Struct({
@@ -204,7 +215,7 @@ export function placedTunnels(
     const tunnelId = config.tunnelOf(card.placeId);
     if (tunnelId === null) continue;
     const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Map<string, CardId>() };
-    for (const hostname of placedHostnames(card))
+    for (const hostname of placedHostnames(card, config))
       if (!claimed.has(hostname)) {
         claimed.add(hostname);
         entry.hosts.set(hostname, card.id);
@@ -215,11 +226,14 @@ export function placedTunnels(
   for (const [tunnelId, { placeId, hosts }] of placed) {
     const written = appliedRules(sql, tunnelId);
     const older = v2Rules(sql, placeId);
-    const writtenHosts = new Set((written ?? []).map((rule) => rule.hostname));
+    const writtenHosts = new Set((written ?? []).map((rule) => rule.hostname.toLowerCase()));
     const applied =
       written === null && older === null
         ? null
-        : [...(written ?? []), ...(older ?? []).filter((rule) => !writtenHosts.has(rule.hostname))];
+        : [
+            ...(written ?? []),
+            ...(older ?? []).filter((rule) => !writtenHosts.has(rule.hostname.toLowerCase())),
+          ];
     tunnels.set(tunnelId, { placed: hosts, applied });
   }
   return tunnels;
@@ -244,26 +258,51 @@ const AccessApp = Schema.Struct({
   self_hosted_domains: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   policies: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ decision: Schema.String })))),
 });
-const decodeApp = Schema.decodeUnknownOption(AccessApp);
+const decodeApp = Schema.decodeUnknownOption(
+  Schema.Struct({ ...AccessApp.fields, id: Schema.optionalKey(Schema.String) }),
+);
+const KitshnApp = Schema.Struct({
+  id: Schema.String,
+  aud: Schema.String,
+  name: Schema.String,
+  domain: Schema.String,
+});
 const decodeAppsCache = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ at: Schema.Number, apps: Schema.Array(CachedApp) })),
+  Schema.fromJsonString(
+    Schema.Struct({ at: Schema.Number, apps: Schema.Array(CachedApp), kitshn: Schema.Array(KitshnApp) }),
+  ),
 );
 
+/** The Access applications that one reconciler run reads. */
+export interface ListedAccessApps {
+  /** K-1623: the path applications that kitshn did not make. */
+  readonly foreign: readonly AccessAppListing[];
+  /** #348: the applications with a kitshn name, which the engine adopts when it has no row for one. */
+  readonly kitshn: readonly KitshnAppListing[];
+}
+
 /**
- * K-1623: the path applications that kitshn did not make, from the cache of at most `ACCESS_APPS_MS`. A failed read
- * keeps the old list; with none, the answer is null, so the plan holds every tunnel.
+ * The Access applications of the account, from the cache of at most `ACCESS_APPS_MS`. A failed read keeps the old
+ * lists; with none, the answer is null, so the plan holds every tunnel.
  */
-export async function foreignAccessApps(
+export async function listedAccessApps(
   sql: SqlStorage,
   client: CfApiClient,
   now: number,
-): Promise<readonly AccessAppListing[] | null> {
+): Promise<ListedAccessApps | null> {
   const text = store.getMeta(sql, ACCESS_APPS_KEY);
   const cached = text === null ? null : Option.getOrNull(decodeAppsCache(text));
-  if (cached !== null && cached.at + ACCESS_APPS_MS > now) return cached.apps;
+  const lists = (from: { apps: readonly AccessAppListing[]; kitshn: readonly KitshnAppListing[] }) => ({
+    foreign: from.apps,
+    kitshn: from.kitshn,
+  });
+  if (cached !== null && cached.at + ACCESS_APPS_MS > now) return lists(cached);
   try {
-    const apps = (await client.listAccessApps())
-      .flatMap((app) => Option.toArray(decodeApp(app)))
+    const all = (await client.listAccessApps()).flatMap((app) => Option.toArray(decodeApp(app)));
+    const kitshn = all.flatMap(({ id, aud, name, domain }) =>
+      id !== undefined && name.startsWith(ACCESS_NAME_PREFIX) ? [{ id, aud, name, domain }] : [],
+    );
+    const apps = all
       .filter(
         (app) =>
           !app.name.startsWith(ACCESS_NAME_PREFIX) &&
@@ -276,11 +315,11 @@ export async function foreignAccessApps(
         ...(self_hosted_domains == null ? {} : { self_hosted_domains }),
         ...(policies == null ? {} : { policies: policies.map(({ decision }) => ({ decision })) }),
       }));
-    store.putMeta(sql, ACCESS_APPS_KEY, JSON.stringify({ at: now, apps }));
-    return apps;
+    store.putMeta(sql, ACCESS_APPS_KEY, JSON.stringify({ at: now, apps, kitshn }));
+    return { foreign: apps, kitshn };
   } catch (error) {
     console.warn(`v3 could not read the Access applications (K-1623): ${String(error)}`);
-    return cached?.apps ?? null;
+    return cached === null ? null : lists(cached);
   }
 }
 
@@ -333,8 +372,12 @@ export async function reconcileCloudflare(input: {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
   const tunnels = placedTunnels(sql, graph, config);
-  const hasTunnels = tunnels.size > 0 || exposures.some((exposure) => exposure.target.kind === "tunnel");
-  const accessApps = hasTunnels ? await foreignAccessApps(sql, config.client, now) : [];
+  // Every exposure and every placed card may need an Access application, which the engine may adopt.
+  const listed =
+    tunnels.size > 0 || exposures.length > 0
+      ? await listedAccessApps(sql, config.client, now)
+      : { foreign: [], kitshn: [] };
+  const accessApps = listed?.foreign ?? null;
   const plan = planDesired({
     graph,
     exposures,
@@ -361,6 +404,7 @@ export async function reconcileCloudflare(input: {
     now,
     heldTunnels: plan.heldTunnels.map((held) => held.tunnelId),
     keptHostnames: plan.keptHostnames,
+    kitshnApps: listed?.kitshn ?? [],
   };
   const result = await (expired.length === 0
     ? reconcile(run)
