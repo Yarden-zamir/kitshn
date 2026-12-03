@@ -543,6 +543,7 @@ if [ "$(printf '%s' "$scripts" | jq -r --arg s "$SCRIPT" 'map(select(.id == $s))
   migrations=null
 fi
 # run_worker_first: the offline routes of live sites (K-1108) need the Worker before the map's assets.
+# html_handling none: the v3 Worker serves /ask.html for /ask/<askId>; the default would redirect it to /ask.
 metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --argjson migrations "$migrations" \
   --arg host "$KITSHN_HOST" --arg old_host "$KITSHN_OLD_HOST" --arg login_pages "$LOGIN_PAGES" --arg team "$TEAM" --arg admin_aud "$ADMIN_AUD" --arg connect_aud "$CONNECT_AUD" --arg agent_aud "$AGENT_AUD" --arg device_aud "$DEVICE_AUD" --arg fresh_aud "$FRESH_AUD" \
   --arg owners "$KITSHN_OWNER_EMAILS" --arg devices "${KITSHN_OWNER_DEVICES:-}" --arg account "$ACCOUNT" \
@@ -556,7 +557,7 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
     observability: {enabled: true},
     compatibility_date: $date,
     compatibility_flags: ["nodejs_compat"],
-    assets: {jwt: $jwt, config: {not_found_handling: "single-page-application", run_worker_first: true}},
+    assets: {jwt: $jwt, config: {not_found_handling: "single-page-application", html_handling: "none", run_worker_first: true}},
     bindings: [
       {type: "assets", name: "ASSETS"},
       {type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn"},

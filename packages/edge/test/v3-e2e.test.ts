@@ -9,6 +9,12 @@ import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import worker, { type V3Env, v3Verifier } from "../src/v3/worker.ts";
+import { ADMIN_RESOURCE_ID, type Resource } from "../src/core/model.ts";
+import { seed } from "../src/core/seed.ts";
+import { getMeta } from "../src/v3/db/store.ts";
+import { IMPORTED_KEY } from "../src/v3/migrate/import.ts";
+import { serveHost } from "../src/v3/worker.ts";
+import { migrate } from "../src/worker/migrations.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 /** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */
@@ -487,5 +493,143 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     // The reconciler is off in this Worker, so a sign-out has no application to end.
     const signOut = await send("owner", "/api/sessions/sign-out-all", { method: "POST" });
     expect(await signOut.json()).toEqual({ ok: true, data: { revoked: [], left: [] } });
+  });
+});
+
+describe("production cutover", () => {
+  const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
+  const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
+  const page = (id: string, name: string): Resource => ({
+    id,
+    kind: "page",
+    name,
+    addresses: [`pages.example.com/${name}`],
+    status: "running",
+    group: null,
+    machine: null,
+  });
+
+  /** The live v2 Durable Object: the real v2 migrations, owner and Everyone circles, two pages, a job, an Access app. */
+  function seedV2(sql: SqlStorage) {
+    migrate((query) => void sql.exec(query), 0);
+    const initial = seed(["owner@example.com"], HOST);
+    const body = (table: string, id: string, value: unknown) =>
+      sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
+    for (const actor of initial.actors) body("actors", actor.id, actor);
+    for (const circle of initial.circles) body("circles", circle.id, circle);
+    // The Everyone circle (at x 760) makes `hello` public; `notes` stays in Owner.
+    const cards: Array<[Resource, { x: number; y: number }]> = [
+      [initial.resources[0]!, initial.places[0]![1]],
+      [page(PUBLIC_PAGE, "hello"), { x: 760, y: 0 }],
+      [page(PRIVATE_PAGE, "notes"), { x: 0, y: -100 }],
+    ];
+    for (const [card, point] of cards) {
+      body("resources", card.id, card);
+      sql.exec("INSERT INTO places (id, x, y) VALUES (?, ?, ?)", card.id, point.x, point.y);
+      if (card.kind !== "page") continue;
+      sql.exec(
+        "INSERT INTO library (id, kind, title, size, content_type, created_at) VALUES (?, 'page', ?, 5, 'text/html', 0)",
+        card.id,
+        card.name,
+      );
+      sql.exec(
+        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', ?, ?)",
+        card.name,
+        card.id,
+      );
+    }
+    sql.exec(
+      "INSERT INTO access_objects (key, cf_id, aud, body, tried, error) VALUES (?, 'app-1', 'aud-1', ?, '', NULL)",
+      `app:${ADMIN_RESOURCE_ID}:${HOST}`,
+      JSON.stringify({ name: "kitshn admin" }),
+    );
+    sql.exec(
+      `INSERT INTO jobs (machine_id, labels, command, state, created_at, expires_at, actor, visitor, output)
+       VALUES ('m1', '[]', '{}', 'done', 0, 0, '{}', '{}', '')`,
+    );
+  }
+
+  it("imports the live v2 Durable Object on its first start and serves its sites, pages and offline page", async () => {
+    const name = crypto.randomUUID();
+    const first = v3Env.KITSHN.getByName(name);
+    // The first access starts v3 on an empty store; drop those tables, so the object holds v2 state only, then restart.
+    await runInDurableObject(first, async (_, durable) => {
+      await durable.storage.deleteAll();
+      seedV2(durable.storage.sql);
+    });
+    await runInDurableObject(first, (_, durable) => durable.abort("restart")).catch(() => undefined);
+    // A stub of an aborted object stays broken, so the Worker of the cutover gets a new one.
+    const object = v3Env.KITSHN.getByName(name);
+
+    // The first request starts the new instance, which imports the v2 state in place.
+    const routed = await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env));
+    expect(routed?.status).toBe(200);
+    const owner = (await routed!.json()) as V3State;
+    expect(owner.rooms.map((room) => room.id).sort()).toEqual(
+      ["circle:everyone", "circle:owner", PRIVATE_ROOM_ID].sort(),
+    );
+    expect(owner.cards.map((card) => card.id).sort()).toEqual(
+      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE].sort(),
+    );
+    expect(owner.wires.length).toBeGreaterThan(0);
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      expect(getMeta(sql, IMPORTED_KEY)).not.toBeNull();
+      // The v2 jobs stay next to the v3 ones.
+      expect(sql.exec("SELECT count(*) AS n FROM v2_jobs").one()["n"]).toBe(1);
+      expect(sql.exec("SELECT count(*) AS n FROM jobs").one()["n"]).toBe(0);
+      // A site card that the files plugin published after the cutover.
+      putCard(sql, {
+        id: "docs",
+        kind: "site",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: true,
+        body: { hostname: "docs.example.com" },
+      });
+    });
+
+    const bucket = v3Env.BUCKET!;
+    await bucket.put("files/docs/index.html", "<h1>docs</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    await bucket.put("files/docs/guide/index.html", "<h1>guide</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
+    await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
+    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+    const env: V3Env = { ...v3Env, ASSETS: assets };
+    const get = async (url: string) => {
+      const response = await serveHost(new Request(url), env, object);
+      return {
+        status: response.status,
+        type: response.headers.get("content-type"),
+        text: await response.text(),
+      };
+    };
+
+    expect(await get("https://docs.example.com/")).toEqual({
+      status: 200,
+      type: "text/html",
+      text: "<h1>docs</h1>",
+    });
+    expect((await get("https://docs.example.com/guide")).text).toBe("<h1>guide</h1>");
+    expect((await get("https://docs.example.com/missing.css")).status).toBe(404);
+    // v2 pages keep their address; a private one stays closed until v3 can check its visitor.
+    expect(await get("https://pages.example.com/hello")).toEqual({
+      status: 200,
+      type: "text/html; charset=utf-8",
+      text: "<h1>hello</h1>",
+    });
+    expect((await get(`https://pages.example.com/${PUBLIC_PAGE}`)).text).toBe("<h1>hello</h1>");
+    expect((await get("https://pages.example.com/notes")).status).toBe(403);
+    expect((await get("http://pages.example.com/hello")).status).toBe(308);
+    // A live site without a card goes to its origin; the stubbed fetch fails, as a down tunnel does.
+    expect(await get("https://shop.example.com/")).toMatchObject({ status: 503, text: "/offline.html" });
+
+    // The Approval page of the admin host.
+    const ask = await worker.fetch(await request("owner", "/ask/ask-1"), env);
+    expect(await ask.text()).toBe("/ask.html");
   });
 });

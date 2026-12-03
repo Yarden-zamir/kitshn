@@ -65,6 +65,7 @@ jobs:
           bun -e 'import { HELPER } from "./src/doors.ts"; await Bun.write(`${process.env.RUNNER_TEMP}/doors`, HELPER)'
           sudo sh test/doors-netns.sh "$RUNNER_TEMP/doors"
       - run: pnpm --filter @kitshn/edge run build
+      - run: pnpm --filter @kitshn/edge run build:v3
       - name: The kitshn types build, and the .d.ts has no imports (K-801)
         working-directory: packages/kitshn
         run: |

@@ -244,7 +244,8 @@ async function fromBucket(
   v2: boolean,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
-  if (env.BUCKET === undefined) return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+  if (env.BUCKET === undefined)
+    return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
   for (const key of answer.keys) {
     const object = request.method === "HEAD" ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
     if (object === null) continue;
@@ -296,7 +297,10 @@ export async function serveHost(
   );
   if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
   if (answer.kind === "private")
-    return text("This address is private. kitshn serves only public pages, files and sites here for now.", 403);
+    return text(
+      "This address is private. kitshn serves only public pages, files and sites here for now.",
+      403,
+    );
   if (library !== null) return text(`kitshn has no ${library} here.`, 404);
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;

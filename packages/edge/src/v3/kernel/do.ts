@@ -113,7 +113,9 @@ export function startStorage(storage: DurableObjectStorage, now: number): void {
   const sql = storage.sql;
   const tables = new Set(
     sql
-      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'resources')")
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'resources')",
+      )
       .toArray()
       .map((row) => row.name),
   );

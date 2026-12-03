@@ -43,7 +43,8 @@ export const isRelativePath = (path: string) =>
   !path.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
 
 function checkPath(path: string): string {
-  if (!isRelativePath(path)) throw new PluginError("invalid", `${JSON.stringify(path)} is not a relative path.`);
+  if (!isRelativePath(path))
+    throw new PluginError("invalid", `${JSON.stringify(path)} is not a relative path.`);
   return path;
 }
 
