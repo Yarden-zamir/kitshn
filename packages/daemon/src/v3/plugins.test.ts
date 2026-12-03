@@ -248,7 +248,7 @@ describe("exec plugin (Path B)", () => {
     const { runner, calls } = fakeRunner((command) =>
       command === "false" ? { code: 3 } : { stdout: "hi\n" },
     );
-    const host = new PluginHost([execPlugin({ runner })]);
+    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
     const { chunks, sink } = collect();
     await host.stream("exec.run", at("mac", { argv: ["echo", "hi"], cwd: "/tmp", env: { A: "1" } }), sink);
     expect(chunks).toEqual(["hi\n"]);
@@ -261,7 +261,7 @@ describe("exec plugin (Path B)", () => {
 
   it("passes stdin to exec.run", async () => {
     const { runner, calls } = fakeRunner();
-    const host = new PluginHost([execPlugin({ runner })]);
+    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
     const { sink } = collect();
     await host.stream("exec.run", at("mac", { argv: ["cat"], cwd: null, env: {}, stdin: "hello" }), sink);
     expect(calls[0]?.options).toEqual({ env: {}, stdin: "hello" });
@@ -272,7 +272,7 @@ describe("exec plugin (Path B)", () => {
     const { runner, calls } = fakeRunner((command) =>
       command === "big" ? { stdout: big, stderr: "late" } : { stdout: "out", stderr: "err", code: 3 },
     );
-    const host = new PluginHost([execPlugin({ runner })]);
+    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
     const input = { argv: ["tool"], cwd: "/srv", env: { A: "1" }, stdin: "in" };
     expect(await host.call("exec.call", at("mac", input))).toEqual({
       exitCode: 3,
@@ -293,7 +293,7 @@ describe("exec plugin (Path B)", () => {
 
   it("runs exec.call for real: stdin in, exit code and both outputs out, and stops at its timeout", async () => {
     const { bunRunner } = await import("./run.ts");
-    const host = new PluginHost([execPlugin({ runner: bunRunner })]);
+    const host = new PluginHost([execPlugin({ runner: bunRunner, machineId: "mac" })]);
     const script = "cat; printf ' err' >&2; exit 7";
     expect(
       await host.call(
@@ -306,9 +306,36 @@ describe("exec plugin (Path B)", () => {
     ).rejects.toThrow("longer than 50 ms");
   });
 
+  it("runs exec ops only on the place card of this machine", async () => {
+    const { runner, calls } = fakeRunner();
+    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
+    const input = { argv: ["id"], cwd: null, env: {} };
+    await expect(host.call("exec.call", at("app-on-mac", input))).rejects.toThrow(
+      "only on the place card mac",
+    );
+    await expect(host.call("exec.call", at(null, input))).rejects.toThrow("only on the place card mac");
+    await expect(host.stream("exec.run", at("app-on-mac", input), collect().sink)).rejects.toThrow(
+      "only on the place card mac",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("ends exec.call at its timeout even when a grandchild keeps the output open", async () => {
+    const { bunRunner } = await import("./run.ts");
+    const host = new PluginHost([execPlugin({ runner: bunRunner, machineId: "mac" })]);
+    const started = Date.now();
+    await expect(
+      host.call(
+        "exec.call",
+        at("mac", { argv: ["sh", "-c", "sleep 5 & printf hi; wait"], cwd: null, env: {}, timeoutMs: 100 }),
+      ),
+    ).rejects.toThrow("longer than 100 ms");
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
   it("runs a real command with the Bun runner", async () => {
     const { bunRunner } = await import("./run.ts");
-    const host = new PluginHost([execPlugin({ runner: bunRunner })]);
+    const host = new PluginHost([execPlugin({ runner: bunRunner, machineId: "mac" })]);
     const { chunks, sink } = collect();
     await host.stream(
       "exec.run",

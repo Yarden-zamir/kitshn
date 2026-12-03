@@ -2,7 +2,7 @@
 // own hostname. The v2 pages and files of `pages.<zone>` and `files.<zone>` keep their addresses (K-1003), so no
 // published link breaks at the cutover.
 import { cardTarget, effectiveAudience, isPublic, type CardId } from "@kitshn/core";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "../../core/library.ts";
 import * as store from "../db/store.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
@@ -17,17 +17,23 @@ export type ContentRequest =
   | { readonly kind: "page" | "file"; readonly segment: string };
 
 export type ContentAnswer =
-  /** The first key that R2 has answers. `contentType` null: use the type that the upload stored. */
+  /**
+   * The first key that R2 has answers. `contentType` null: use the type that the upload stored. `public`: anyone may
+   * read it, so a shared cache may keep it; a private answer must stay out of every shared cache.
+   */
   | {
       readonly kind: "objects";
       readonly keys: readonly string[];
       readonly contentType: string | null;
       readonly fileName: string | null;
+      readonly public: boolean;
     }
   /** A card owns the address, but nobody may read it without a login. */
   | { readonly kind: "private" }
   /** No card owns the address. */
-  | { readonly kind: "none" };
+  | { readonly kind: "none" }
+  /** The cards of the address are broken (two claim it, or a body does not decode); the reason goes to the log. */
+  | { readonly kind: "broken"; readonly reason: string };
 
 const NONE: ContentAnswer = { kind: "none" };
 
@@ -36,6 +42,9 @@ const NONE: ContentAnswer = { kind: "none" };
  * sign-out still holds after the import. A content login from before it counts as anonymous (K-1004).
  */
 export const SIGNED_OUT_KEY = "signed_out_at";
+
+/** K-110: the last "Sign out everywhere", in ms; 0 when there was none. */
+export const signedOutAt = (sql: SqlStorage) => Number(store.getMeta(sql, SIGNED_OUT_KEY) ?? 0);
 
 /** Who asks for content: the person that the Worker verified from an Access token, or null for an anonymous visitor. */
 export interface ContentViewer {
@@ -47,17 +56,17 @@ export interface ContentViewer {
  * A public card answers anyone, except in `lockdown`. A private card answers a person who holds it in full (no op list,
  * no Ask) while the Pause mode is off. A Wire that needs a passkey opens only to a login of the passkey app.
  */
-function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): boolean {
+function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "public" | "private" | false {
   const graph = loadGraph(sql);
   const id = cardId as CardId;
   if (!graph.cards.has(id)) return false;
   const pauseMode = pauseModeOf(sql);
-  if (isPublic(graph, cardTarget(id)) && pauseMode !== "lockdown") return true;
+  if (isPublic(graph, cardTarget(id)) && pauseMode !== "lockdown") return "public";
   const { login } = viewer;
   if (login === null || pauseMode !== "off") return false;
-  if (login.issuedAt * 1000 < Number(store.getMeta(sql, SIGNED_OUT_KEY) ?? 0)) return false;
+  if (login.issuedAt * 1000 < signedOutAt(sql)) return false;
   const email = login.email.toLowerCase();
-  return effectiveAudience(graph, cardTarget(id), viewer.now).grants.some(
+  const holds = effectiveAudience(graph, cardTarget(id), viewer.now).grants.some(
     (grant) =>
       grant.verifier === "person" &&
       grant.externalId === email &&
@@ -65,6 +74,7 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): boole
       grant.asks === null &&
       (!grant.needsPasskey || login.passkey),
   );
+  return holds ? "private" : false;
 }
 
 /** The keys of a site path: the object itself, and `index.html` for a folder or a path without an extension. */
@@ -95,18 +105,22 @@ function hostContent(
       hostname.toLowerCase(),
     )
     .toArray();
-  if (rows.length > 1) throw new Error(`Several cards claim ${hostname}.`);
+  if (rows.length > 1) return { kind: "broken", reason: `several cards claim ${hostname}` };
   const [row] = rows;
   if (row === undefined) return NONE;
   const card = store.getCard(sql, row.id);
-  if (card === null) throw new Error(`The card ${row.id} went away during the read.`);
-  if (!readable(sql, card.id, viewer)) return { kind: "private" };
-  const data = Schema.decodeUnknownSync(FilesData)(card.body);
+  if (card === null) return NONE;
+  const access = readable(sql, card.id, viewer);
+  if (access === false) return { kind: "private" };
+  const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(card.body));
+  if (data === null) return { kind: "broken", reason: `the card ${card.id} has a body that is no file data` };
   const prefix = cardPrefix(card.id as CardId);
+  const objects = { contentType: null, public: access === "public" } as const;
   if (card.kind === SITE_KIND)
-    return { kind: "objects", keys: siteKeys(prefix, pathname), contentType: null, fileName: null };
-  if (data.name === undefined) throw new Error(`The file card ${card.id} has no name.`);
-  return { kind: "objects", keys: [`${prefix}${data.name}`], contentType: null, fileName: data.name };
+    return { kind: "objects", keys: siteKeys(prefix, pathname), fileName: null, ...objects };
+  // A file card with no upload yet has nothing to serve.
+  if (data.name === undefined) return { kind: "objects", keys: [], fileName: null, ...objects };
+  return { kind: "objects", keys: [`${prefix}${data.name}`], fileName: data.name, ...objects };
 }
 
 type LibraryRow = {
@@ -143,13 +157,15 @@ function libraryContent(
     .exec<LibraryRow>("SELECT id, kind, file_name, content_type, current_slot FROM library WHERE id = ?", id)
     .toArray();
   if (row === undefined || row.kind !== kind) return NONE;
-  if (!readable(sql, row.id, viewer)) return { kind: "private" };
+  const access = readable(sql, row.id, viewer);
+  if (access === false) return { kind: "private" };
   const key = objectKey({ id: row.id, kind, fileName: row.file_name, slot: row.current_slot === 1 ? 1 : 0 });
   return {
     kind: "objects",
     keys: [key],
     contentType: kind === "page" ? "text/html; charset=utf-8" : row.content_type,
     fileName: kind === "file" ? row.file_name : null,
+    public: access === "public",
   };
 }
 

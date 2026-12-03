@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ACCESS_JWT_HEADER, cfAccessPlugin } from "./cf-access.ts";
+import { ACCESS_JWT_HEADER, cfAccessPlugin, verifyContentLogin } from "./cf-access.ts";
 import { jwtSigner } from "./testkit.ts";
 
 const TEAM = "team.example.com";
@@ -10,7 +10,7 @@ async function setup() {
   const plugin = cfAccessPlugin({
     teamDomain: TEAM,
     audiences: ["admin-aud", "agent-aud"],
-    passkeyAudience: "passkey-aud",
+    passkeyAudiences: ["passkey-aud"],
     keys: signer.keys,
   });
   const verify = (token: string) =>
@@ -66,10 +66,24 @@ describe("cf-access", () => {
     expect(await verify("not-a-jwt")).toBeNull();
   });
 
+  it("K-110: a content token from before the last sign-out counts as no token", async () => {
+    const { keys, sign } = await jwtSigner();
+    const token = await sign({ email: "ann@example.com" }, ISSUER, "login-aud");
+    const login = (signedOutAt: number) =>
+      verifyContentLogin([token], {
+        teamDomain: TEAM,
+        keys,
+        audiences: { login: ["login-aud"], passkey: [] },
+        signedOutAt,
+      });
+    expect(await login(0)).toMatchObject({ email: "ann@example.com", passkey: false });
+    expect(await login(Date.now() + 60_000)).toBeNull();
+  });
+
   it("rejects a passkey AUD tag that is also a plain login tag", async () => {
     const { keys } = await jwtSigner();
     expect(() =>
-      cfAccessPlugin({ teamDomain: TEAM, audiences: ["a"], passkeyAudience: "a", keys }),
+      cfAccessPlugin({ teamDomain: TEAM, audiences: ["a"], passkeyAudiences: ["a"], keys }),
     ).toThrow();
   });
 });

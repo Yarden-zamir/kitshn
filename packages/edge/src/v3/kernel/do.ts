@@ -31,7 +31,13 @@ import { isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
 import { answerableAsks, argsHash, askView } from "./asks.ts";
-import { accessAudiences, resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
+import {
+  accessAudiences,
+  resolveContent,
+  signedOutAt,
+  type ContentAnswer,
+  type ContentRequest,
+} from "./content.ts";
 import { backupPlugin } from "./backup.ts";
 import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
@@ -47,10 +53,11 @@ import {
 import type { Broadcast, LiveEvent } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
-import { handleMcp, mcpTools } from "./mcp.ts";
+import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
   commit,
+  pauseModeOf,
   runOp,
   type AnyOpResult,
   type AskHint,
@@ -69,6 +76,7 @@ import {
   type JoinAnswer,
   type JoinContext,
 } from "./join.ts";
+import { isReservedPluginName } from "./kinds.ts";
 import { parityRoute } from "./parity.ts";
 import {
   ASKS_ALIAS_PREFIX,
@@ -93,7 +101,7 @@ import {
   refreshMeta,
   type Fetcher,
 } from "./site-meta.ts";
-import { LAYOUT_MAX_CHARS, LayoutWrite, canReadState, isAdmin, readState } from "./state.ts";
+import { LAYOUT_MAX_CHARS, LayoutWrite, adminGrants, canReadState, isAdmin, readState } from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -134,7 +142,8 @@ function askHint(request: Request): AskHint | string {
  * plugin call (`pluginCardRefusal` in op.ts checks what it may do).
  */
 interface OpCaller {
-  readonly memberId: MemberId;
+  /** null: an attested subject that has no leaf yet, on a request that makes none (an Ask read, an MCP read). */
+  readonly memberId: MemberId | null;
   readonly labels: Readonly<Record<string, string>> | null;
   readonly plugin: PluginCaller | null;
 }
@@ -156,6 +165,15 @@ const STATUS: Record<OpError["code"], number> = {
   "not-found": 404,
   internal: 500,
 };
+
+/** Why an owner route refuses the viewer, or null: it needs a full admin grant, with a passkey login where the Wire asks one. */
+function adminRefusal(graph: Graph, viewer: MemberId, passkey: boolean, now: number): Response | null {
+  const grants = adminGrants(graph, viewer, now);
+  if (grants.length === 0) return error(403, "refused", "Only an owner of admin reads or does this.");
+  return grants.some((grant) => !grant.needsPasskey || passkey)
+    ? null
+    : error(403, "passkey", "Your admin Wire needs a passkey login for this.");
+}
 
 const statusOf = (result: AnyOpResult) =>
   result.ok ? 200 : "askId" in result ? 202 : STATUS[result.error.code];
@@ -404,6 +422,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return resolveContent(this.ctx.storage.sql, request, { login, now: Date.now() });
   }
 
+  /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */
+  signedOutAt(): number {
+    return signedOutAt(this.ctx.storage.sql);
+  }
+
   /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
   contentAudiences(): string[] {
     return accessAudiences(this.ctx.storage.sql);
@@ -456,9 +479,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const opPath = path.startsWith("/op/") || path === "/mcp";
     // A machine, or a plugin subject of it, reads the Asks that its calls made (`ask-status` of the plugin socket).
     const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX) && path !== "/api/asks/pending";
-    const resolved = await this.callerOf(request, graph, forwarded.value, opPath, askRead);
+    const mcpBody =
+      path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
+    // Only a call that can run an op makes the leaf of a new attested subject.
+    const makesLeaf = path.startsWith("/op/") || (path === "/mcp" && isToolCall(mcpBody));
+    const resolved = await this.callerOf(request, graph, forwarded.value, { opPath, askRead, makesLeaf });
     if (resolved instanceof Response) return resolved;
-    const { memberId, labels, plugin } = resolved;
+    const { labels, plugin } = resolved;
+    if (resolved.memberId === null) {
+      // An attested subject with no leaf never called an op: it made no Ask, and it runs no MCP tool.
+      if (path !== "/mcp") return error(404, "not-found", "No such Ask.");
+      if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
+      const reply = await handleMcp(mcpBody, mcpTools(this.registry()), () => {
+        throw new Error("an MCP read ran a tool");
+      });
+      return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
+    }
+    const memberId = resolved.memberId;
     const hint = path.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
     const caller: Caller = {
@@ -489,15 +526,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === "/mcp") {
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
       if (plugin !== null) return error(403, "refused", "A plugin call without a subject goes to /op.");
-      const body = await readJson(request);
       const tools = mcpTools(this.registry());
-      const reply = await handleMcp(Option.getOrNull(body), tools, (name, input) =>
-        this.op(caller, name, input),
-      );
+      const reply = await handleMcp(mcpBody, tools, (name, input) => this.op(caller, name, input));
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
     }
     if (path === "/ws") {
-      if (request.headers.get("upgrade") !== "websocket")
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
         return error(426, "invalid", "Expected a WebSocket.");
       const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
       this.ctx.acceptWebSocket(server, [TAB_TAG, memberId]);
@@ -530,15 +564,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(404, "not-found", "No such Ask.");
       return Response.json(askView(ask, graph, now));
     }
-    if (path === "/api/machines/join-token" && request.method === "POST")
-      return isAdmin(graph, memberId, now)
-        ? mintJoin(request, this.joinContext(graph, now), memberId)
-        : error(403, "refused", "Only an owner of admin reads or does this.");
     const resetPlace = resetKeyPlace(path);
-    if (resetPlace !== null && request.method === "POST")
-      return isAdmin(graph, memberId, now)
-        ? this.settle(await resetKey(resetPlace, this.joinContext(graph, now), memberId))
-        : error(403, "refused", "Only an owner of admin reads or does this.");
+    if ((path === "/api/machines/join-token" || resetPlace !== null) && request.method === "POST") {
+      // A machine join and a new key raise access, so they need what an admin op needs: a passkey where the Wire asks one.
+      const refused = adminRefusal(graph, memberId, caller.passkey, now);
+      if (refused !== null) return refused;
+      return resetPlace === null
+        ? mintJoin(request, this.joinContext(graph, now), memberId)
+        : this.settle(await resetKey(resetPlace, this.joinContext(graph, now), memberId));
+    }
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
       // The same op and rule as `/op/plugins.list`, with the bare answer of a read route.
@@ -599,14 +633,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     request: Request,
     graph: Graph,
     identity: { readonly verifier: Verifier; readonly externalId: string },
-    opPath: boolean,
-    askRead: boolean,
+    path: { readonly opPath: boolean; readonly askRead: boolean; readonly makesLeaf: boolean },
   ): Promise<OpCaller | Response> {
+    const { opPath, askRead } = path;
     const attest = request.headers.get(ATTEST_HEADER);
     const plugin = request.headers.get(PLUGIN_HEADER);
     const own = findLeaf(graph, identity.verifier, identity.externalId);
-    const machine =
+    const client =
       identity.verifier === "token" && own === null ? placeOfClient(graph, identity.externalId) : null;
+    // K-1708: a machine with no key (a reset key that waits for `kitshn rekey`) acts as no one until it has one.
+    const machine = client?.key === null ? null : client;
     const machinePath = opPath || askRead;
     if (attest !== null || plugin !== null) {
       if (!(opPath || (askRead && plugin === null)))
@@ -619,7 +655,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(
           403,
           "refused",
-          `Only a machine's own service token sends ${ATTEST_HEADER} or ${PLUGIN_HEADER}.`,
+          `Only a machine's own service token, of a machine with a key, sends ${ATTEST_HEADER} or ${PLUGIN_HEADER}.`,
         );
       if (attest !== null && plugin !== null)
         return error(400, "invalid", `Send ${ATTEST_HEADER} or ${PLUGIN_HEADER}, not both.`);
@@ -633,14 +669,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!check.ok) return error(403, "refused", `The attestation is not valid: ${check.reason}.`);
       if (check.payload.placeId !== machine.placeId)
         return error(403, "refused", "The attestation names another machine than its service token.");
-      return {
-        memberId: await this.attestedLeaf(check.payload),
-        labels: check.payload.labels ?? null,
-        plugin: null,
-      };
+      const leaf = await this.attestedLeaf(check.payload, path.makesLeaf);
+      if (leaf === "paused")
+        return error(423, "paused", "kitshn is paused, so it makes no new attested Member.");
+      return { memberId: leaf, labels: check.payload.labels ?? null, plugin: null };
     }
     if (plugin !== null && !PLUGIN_NAME.test(plugin))
       return error(400, "invalid", `${PLUGIN_HEADER} holds no plugin name.`);
+    // The header is not signed, so it must name an external plugin that runs on that machine now, and never one whose
+    // name owns a card kind of kitshn itself.
+    if (
+      plugin !== null &&
+      machine !== null &&
+      (isReservedPluginName(plugin) || this.bridge()?.hasExternalPlugin(machine.placeId, plugin) !== true)
+    )
+      return error(403, "refused", `No external plugin ${plugin} runs on this machine now.`);
     const memberId =
       own ?? (machinePath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
@@ -656,10 +699,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
    * the Who drawer name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
    * of that group (`attestedGroupId`), which the first such leaf makes. Only the first call does this, so a leaf that
-   * an owner took out of the set stays out. Known limit: the leaf stays after its last token expires; an owner deletes
-   * it like any other Member.
+   * an owner took out of the set stays out. A read (`create` false) makes no leaf and gets null; a pause makes none
+   * either (K-1504), as a new Member can raise access. Known limit: the leaf stays after its last token expires; an
+   * owner deletes it like any other Member.
    */
-  private async attestedLeaf(payload: AttestPayload): Promise<MemberId> {
+  private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
     const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
     const { group } = payload;
@@ -670,6 +714,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const graph = loadGraph(sql);
       const found = findLeaf(graph, "place", externalId);
       if (found !== null) return { memberId: found, changeId: null };
+      if (!create) return { memberId: null, changeId: null };
+      if (pauseModeOf(sql) !== "off") return { memberId: "paused" as const, changeId: null };
       const place = graph.cards.get(payload.placeId as CardId);
       const machineLeaf = findLeaf(graph, "place", payload.placeId);
       if (place === undefined || machineLeaf === null)
@@ -817,13 +863,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
-  /** K-706: a failed push is logged; the next graph change or reconnect sends the table again. */
+  /**
+   * K-706: a failed push is logged; the next graph change or reconnect sends the table again. `waitUntil` keeps the
+   * object awake until the push ends, so a request that ends first never cuts it off.
+   */
   private pushGrants(): void {
     const bridge = this.bridge();
     if (bridge === null) return;
-    bridge.pushGrants(loadGraph(this.ctx.storage.sql), Date.now()).catch((pushError: unknown) => {
-      console.error("v3 grant push failed", pushError);
-    });
+    this.ctx.waitUntil(
+      bridge.pushGrants(loadGraph(this.ctx.storage.sql), Date.now()).catch((pushError: unknown) => {
+        console.error("v3 grant push failed", pushError);
+      }),
+    );
   }
 
   private isDaemon(socket: WebSocket): boolean {

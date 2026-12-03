@@ -439,11 +439,27 @@ describe("local plugin socket", () => {
       hostname: "t3.example.com",
       service: { kind: "port", port: 3773 },
     };
+    // A placed card that kitshn never let the plugin change as its own takes no exposure of it.
+    client.send({ type: "expose", id: "e0", exposures: [tunnel] });
+    expect(await client.reply("e0")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("own cards"),
+    });
+    client.send({ type: "call-op", id: "o1", op: "card.set_data", input: { cardId: "t3", data: { a: 1 } } });
+    await client.reply("o1");
     client.send({ type: "expose", id: "e1", exposures: [tunnel] });
     await client.reply("e1");
     expect(host.exposures()).toEqual([tunnel]);
     client.send({ type: "expose", id: "e2", exposures: [{ ...tunnel, cardId: "elsewhere" }] });
     expect(await client.reply("e2")).toMatchObject({ ok: false });
+    // A socket path could name Docker or kitshn's own sockets.
+    const docker = { ...tunnel, service: { kind: "unix", path: "/var/run/docker.sock" } };
+    client.send({ type: "expose", id: "e3", exposures: [docker] });
+    expect(await client.reply("e3")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("loopback port"),
+    });
+    expect(host.exposures()).toEqual([tunnel]);
     client.send({ type: "state-set", id: "s1", blob: {} });
     expect(await client.reply("s1")).toMatchObject({
       ok: false,
@@ -513,7 +529,7 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
     });
   });
 
-  it("reads the status of an Ask as the attested subject or as the machine", async () => {
+  it("reads the status of an Ask as the attested subject only", async () => {
     const view = {
       id: "ask/1",
       state: "approved",
@@ -537,10 +553,10 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
     expect(calls[0]?.headers.get("cf-access-client-id")).toBe("m1-client");
     const check = await verifyAttestation(calls[0]!.headers.get("x-kitshn-attest")!, () => key!.x, 1_000_001);
     expect(check).toMatchObject({ ok: true, payload: { subject: "thread-1" } });
+    // A call without a subject makes no Ask, so a read without one would only see Asks of the machine or another plugin.
     client.send({ type: "ask-status", id: "q2", askId: "ask/1" });
-    await client.reply("q2");
-    expect(calls[1]?.headers.get("x-kitshn-attest")).toBeNull();
-    expect(calls[1]?.headers.get("x-kitshn-plugin")).toBeNull();
+    expect(await client.reply("q2")).toMatchObject({ ok: false, error: expect.stringContaining("subject") });
+    expect(calls).toHaveLength(1);
   });
 
   it("answers a missing Ask with its code", async () => {
@@ -549,7 +565,7 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
     const client = pluginClient(path);
     client.send(t3);
     await client.reply("1");
-    client.send({ type: "ask-status", id: "q1", askId: "gone" });
+    client.send({ type: "ask-status", id: "q1", askId: "gone", subject: "thread-1" });
     expect(await client.reply("q1")).toMatchObject({ ok: false, code: "not-found" });
   });
 

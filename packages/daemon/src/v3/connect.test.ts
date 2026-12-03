@@ -80,6 +80,9 @@ function fakeWorker() {
   };
 }
 
+/** The cards of the `demo.wait` ops that started, and of those whose signal aborted. */
+const waits = { started: [] as Array<string | null>, aborted: [] as Array<string | null> };
+
 const demo: MachinePlugin = {
   name: "demo",
   version: "1.0.0",
@@ -91,6 +94,18 @@ const demo: MachinePlugin = {
       mode: "call",
       level: "use",
       run: async (context) => ({ echo: context.input, card: context.cardId }),
+    },
+    "demo.wait": {
+      mode: "call",
+      level: "use",
+      run: (context) =>
+        new Promise((resolve) => {
+          waits.started.push(context.cardId);
+          context.signal?.addEventListener("abort", () => {
+            waits.aborted.push(context.cardId);
+            resolve(null);
+          });
+        }),
     },
     "demo.fail": {
       mode: "call",
@@ -175,6 +190,7 @@ describe("/connect handshake (K-1704)", () => {
         external: false,
         ops: [
           { name: "demo.echo", mode: "call", level: "use" },
+          { name: "demo.wait", mode: "call", level: "use" },
           { name: "demo.fail", mode: "call", level: "use" },
           { name: "demo.tail", mode: "stream", level: "use" },
         ],
@@ -349,6 +365,16 @@ describe("/connect after accepted", () => {
       ok: false,
       error: "no plugin nope runs on this machine",
     });
+  });
+
+  it("stops an op that still runs when the connection closes, as nobody waits for its answer", async () => {
+    const { worker, connection } = await setup();
+    await handshake(worker);
+    worker.send({ type: "op", id: "w1", op: "demo.wait", cardId: "waiting", caller: owner, input: null });
+    await until(() => waits.started.includes("waiting"), "the op to start");
+    expect(waits.aborted).not.toContain("waiting");
+    connection().close();
+    await until(() => waits.aborted.includes("waiting"), "the op to stop");
   });
 
   it("multiplexes streams as binary frames, ends them, and stops a stream that the Worker closes", async () => {

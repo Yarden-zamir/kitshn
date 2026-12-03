@@ -41,6 +41,10 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
     .map(({ name, op }) => tool(name, op.input)),
 ];
 
+/** Whether a JSON-RPC message calls a tool, so it can run an op. Every other method only reads. */
+export const isToolCall = (body: unknown) =>
+  typeof body === "object" && body !== null && (body as { method?: unknown }).method === "tools/call";
+
 type Id = string | number | null;
 const failure = (id: Id, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
 const success = (id: Id, result: object) => ({ jsonrpc: "2.0", id, result });

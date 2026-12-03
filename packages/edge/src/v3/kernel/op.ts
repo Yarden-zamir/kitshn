@@ -69,6 +69,8 @@ import {
 import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
 import { loadGraph, serviceTokenIdOf } from "./graph.ts";
+import { cardHostnames, claimedHostnames } from "./hosts.ts";
+import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "./kinds.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -107,17 +109,26 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * Why a bare plugin call may not run, or null when it may run without the one rule. It acts as its machine, so it
  * reaches only the plugin's own cards on that machine: `card.create` of one of its kinds in Private, on that place and
  * not public, and `card.set_data` or `card.delete` of such a card. The machine owns those cards, so no Wire is needed.
- * Pause, the input schema and K-105 still apply. A missing card is `not-found`, as for any caller.
+ * A card kind of kitshn itself is never the plugin's own, and a body may not name a hostname that another card holds
+ * (`claimed`), so a plugin cannot take over or block the hostname of another card. Pause, the input schema and K-105
+ * still apply. A missing card is `not-found`, as for any caller.
  */
 export function pluginCardRefusal(
   graph: Graph,
   plugin: PluginCaller,
   call: AnyCall,
   rawInput: unknown,
+  claimed: ReadonlyMap<string, CardId>,
 ): OpFailure | null {
   const { name, placeId } = plugin;
   const refuse = (why: string) => new OpFailure("refused", `The plugin ${name} ${why}`);
-  const owns = (kind: string) => pluginOwnsKind(name, kind);
+  if (isReservedPluginName(name)) return refuse("has a name that owns a card kind of kitshn itself.");
+  const owns = (kind: string) => pluginOwnsKind(name, kind) && !BUILT_IN_CARD_KINDS.has(kind);
+  const takenHost = (body: unknown, cardId: CardId | null) =>
+    cardHostnames(body).find((host) => {
+      const holder = claimed.get(host);
+      return holder !== undefined && holder !== cardId;
+    });
   switch (call.op) {
     case "card.create": {
       const { kind, roomId } = call.input;
@@ -127,15 +138,17 @@ export function pluginCardRefusal(
       // `card.create` takes no `public`: a card starts private. A caller that asks for more is refused, not ignored.
       if (isRecord(rawInput) && rawInput["public"] !== undefined && rawInput["public"] !== false)
         return refuse("creates only cards that are not public.");
-      return null;
+      const taken = takenHost(call.input.body, null);
+      return taken === undefined ? null : refuse(`cannot name ${taken}: another card holds it.`);
     }
     case "card.set_data":
     case "card.delete": {
       const card = graph.cards.get(call.input.cardId);
       if (card === undefined) return new OpFailure("not-found", `No card ${call.input.cardId}.`);
-      return card.placeId === placeId && owns(card.kind)
-        ? null
-        : refuse(`reaches only its own cards of the kind ${name} or ${name}-<name> on ${placeId}.`);
+      if (card.placeId !== placeId || !owns(card.kind))
+        return refuse(`reaches only its own cards of the kind ${name} or ${name}-<name> on ${placeId}.`);
+      const taken = call.op === "card.set_data" ? takenHost(call.input.data, card.id) : undefined;
+      return taken === undefined ? null : refuse(`cannot name ${taken}: another card holds it.`);
     }
     default:
       return refuse(`without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`);
@@ -251,7 +264,7 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
 
   if (caller.plugin !== null) {
     // Checked on the graph that the write uses, with no await in between.
-    const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput);
+    const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput, claimedHostnames(sql, graph));
     if (refused !== null) throw refused;
   }
   if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now);

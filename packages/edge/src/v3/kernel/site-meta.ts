@@ -20,6 +20,8 @@ export const HTML_MAX_BYTES = 256 * 1024;
 export const FAVICON_MAX_BYTES = ICON_LIMIT;
 
 const TEXT_MAX_CHARS = 1000;
+/** kitshn tries at most this many favicon addresses of one page, so a page cannot make it fetch without end. */
+export const MAX_ICON_CANDIDATES = 5;
 
 /** Names that never resolve to a public site: local, private and reserved suffixes (RFC 6761, RFC 8375). */
 const PRIVATE_SUFFIXES = [
@@ -293,9 +295,12 @@ export function frameCheck(
           reason: `Its Content-Security-Policy frame-ancestors does not allow ${adminHost ?? "kitshn"}.`,
         };
   }
-  const frameOptions = headers.get("x-frame-options")?.trim().toUpperCase() ?? "";
-  if (frameOptions === "DENY" || frameOptions === "SAMEORIGIN")
-    return { frameable: false, reason: `It sends X-Frame-Options: ${frameOptions}.` };
+  // A server can send the header twice, which `Headers` joins with a comma; any blocking value blocks.
+  const frameOptions = (headers.get("x-frame-options") ?? "")
+    .split(",")
+    .map((value) => value.trim().toUpperCase());
+  const blocking = frameOptions.find((value) => value === "DENY" || value === "SAMEORIGIN");
+  if (blocking !== undefined) return { frameable: false, reason: `It sends X-Frame-Options: ${blocking}.` };
   return { frameable: true, reason: null };
 }
 
@@ -315,7 +320,8 @@ async function storeFavicon(
   allowHttp: boolean,
   signal: AbortSignal,
 ): Promise<boolean> {
-  for (const candidate of candidates) {
+  for (const candidate of candidates.slice(0, MAX_ICON_CANDIDATES)) {
+    if (signal.aborted) break;
     if (urlProblem(candidate, allowHttp) !== null) continue;
     const fetched = await fetchSafe(context.fetcher, candidate, allowHttp, signal);
     if (fetched.kind !== "ok") continue;
@@ -391,7 +397,11 @@ export async function refreshMeta(
       url: url.href,
       title: parsed?.title ?? null,
       description: parsed?.description ?? null,
-      ogImage: image?.protocol === "https:" ? image.href : null,
+      // The UI loads the image itself, so it passes the same check as every address that kitshn fetches.
+      ogImage:
+        image !== null && image.protocol === "https:" && urlProblem(image, false) === null
+          ? image.href
+          : null,
       faviconUrl: favicon ? faviconPath(cardId) : null,
       frameable: response.ok && frame.frameable,
       frameReason: frame.reason ?? (response.ok ? null : `It answered HTTP ${response.status}.`),

@@ -217,6 +217,13 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   });
   const fingerprint = await fingerprintOf(publicKey);
   const name = record.name ?? "machine";
+  // A pause can start while Cloudflare makes the machine; the new machine waits for Resume too (K-1504). No await
+  // comes between this check and the write.
+  if (pauseModeOf(sql) !== "off") {
+    await made.undo();
+    store.putPluginKv(sql, JOIN_KIND, hash, blob);
+    return answer(refuse(423, "kitshn is paused, so no machine joins."));
+  }
   let changeId: ChangeId;
   try {
     changeId = storage.transactionSync(() => {
@@ -305,6 +312,9 @@ export async function exchangeRekey(request: Request, context: JoinContext): Pro
   const hash = await sha256Hex(input.value.code);
   const fingerprint = await fingerprintOf(publicKey);
   // No await from here on, so no other request uses the same code in between.
+  // A new key gives the machine its access back, so it waits for Resume (K-1504); the code stays valid.
+  if (pauseModeOf(sql) !== "off")
+    return answer(refuse(423, "kitshn is paused, so no machine gets a new key."));
   const graph = loadGraph(sql);
   const blob = store.getPluginKv(sql, REKEY_KIND, hash);
   if (blob === null) return answer(refuse(404, "This rekey code is not valid, or someone used it already."));

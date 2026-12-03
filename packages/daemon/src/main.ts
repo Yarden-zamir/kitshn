@@ -360,6 +360,12 @@ async function rekeyCommand(code: string | undefined) {
     rmSync(codeKeyFile, { force: true });
     fail(body?.error ?? `the server answered ${response.status}.`);
   }
+  // A daemon v3 promotes machine.key.rekey itself (`signingKey`) when the next challenge names it, and kitshn makes it
+  // connect again (K-1708). A rename here would race that promotion, so the key waits for the daemon.
+  if (pathFacts(join(paths.data, "plugins.sock"))?.socket === true) {
+    console.log(`Saved the new key ${body?.fingerprint}. The daemon v3 takes it when it connects again.`);
+    return;
+  }
   renameSync(codeKeyFile, keyFile);
   console.log(`Saved the new key ${body?.fingerprint} in ${keyFile}.`);
   const answer = await ask({ id: "1", type: "reconnect" });

@@ -1182,6 +1182,36 @@ describe("parity routes", () => {
     const signedOut = await send(object, "ana", "POST", "/api/sessions/sign-out-all");
     expect(signedOut.body).toEqual({ ok: true, data: { revoked: ["app:app.example.com"], left: [] } });
     expect(await cfTake(object)).toEqual(["revoke"]);
+    // The v2 apps that the importer adopted end too; their policies are no apps.
+    await inDb(object, (sql) => {
+      const adopted = (key: string, id: string) =>
+        sql.exec(
+          "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('cf-access', ?, NULL, ?)",
+          key,
+          JSON.stringify({ id, aud: `aud-${id}` }),
+        );
+      adopted("app:old:old.example.com", "cf-old");
+      adopted("policy:old", "cf-policy");
+    });
+    const again = await send(object, "ana", "POST", "/api/sessions/sign-out-all");
+    expect(again.body).toEqual({
+      ok: true,
+      data: { revoked: ["app:app.example.com", "app:old:old.example.com"], left: [] },
+    });
+    expect(await cfTake(object)).toEqual(["revoke", "revoke"]);
+  });
+
+  it("needs a passkey for a join code or a reset key when the admin Wire asks one", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-owner", { targetKind: "card", targetId: "admin", needsPasskey: true })),
+    );
+    const minted = await send(object, "ana", "POST", "/api/machines/join-token", {});
+    expect(minted.status).toBe(403);
+    expect(minted.body.error?.code).toBe("passkey");
+    const reset = await send(object, "ana", "POST", "/api/machines/vps/reset-key", {});
+    expect(reset.status).toBe(403);
+    expect(reset.body.error?.code).toBe("passkey");
   });
 
   it("GET /api/machines and POST /api/machines/join-token, for owners of admin only", async () => {
@@ -1304,6 +1334,10 @@ describe("parity routes", () => {
     );
     // A code of another machine refuses, and stays valid for its own machine.
     expect((await rekey("other")).status).toBe(403);
+    // A new key gives the machine its access back, so it waits for Resume; the code stays valid.
+    await op(object, "ana", "pause.set", { paused: true });
+    expect((await rekey()).status).toBe(423);
+    await op(object, "ana", "pause.set", { paused: false });
     const done = await rekey();
     expect(done.status).toBe(200);
     expect(done.body).toEqual({ machineId: placeId, fingerprint: await fingerprintOf(newKey) });

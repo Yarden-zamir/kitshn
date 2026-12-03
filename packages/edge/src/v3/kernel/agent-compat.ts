@@ -13,6 +13,7 @@ import {
   higherLevel,
   isActive,
   isPublic,
+  leavesOf,
   roomTarget,
   targetKey,
   type CardId,
@@ -124,19 +125,23 @@ type CircleRef = { readonly id: string; readonly name: string };
  * The circles of a card, as `reachText` of the v2 CLI reads them: its Room, the Member sets of its active card Wires
  * (the importer gives a v2 circle set the id of its Room), and Everyone when it is public. The Private Room is the v2
  * tray, so it is no circle. A public Room reads as Everyone only, so the v2 Everyone circle (`circle:everyone`) reads
- * as public.
+ * as public. A Member set shows only to a viewer in it, or to one who controls the card in full, as on the map.
  */
-function cardCircles(graph: Graph, cardId: CardId, now: number): CircleRef[] {
+function cardCircles(graph: Graph, cardId: CardId, viewer: MemberId, now: number): CircleRef[] {
   const card = graph.cards.get(cardId);
   if (card === undefined) return [];
   const circles = new Map<string, CircleRef>();
   const room = graph.rooms.get(card.roomId);
   if (card.roomId !== PRIVATE_ROOM_ID && room?.public !== true)
     circles.set(card.roomId, { id: card.roomId, name: room?.name ?? card.roomId });
+  const controls = effectiveAudience(graph, cardTarget(cardId), now).grants.some(
+    (grant) =>
+      grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
+  );
   for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) {
     const who = graph.members.get(wire.who);
-    if (who?.kind === "set" && isActive(wire, now) && !circles.has(who.id))
-      circles.set(who.id, { id: who.id, name: who.name });
+    if (who?.kind !== "set" || !isActive(wire, now) || circles.has(who.id)) continue;
+    if (controls || leavesOf(graph, who.id).has(viewer)) circles.set(who.id, { id: who.id, name: who.name });
   }
   if (isPublic(graph, cardTarget(cardId))) circles.set(EVERYONE.id, EVERYONE);
   return [...circles.values()];
@@ -176,7 +181,7 @@ export function agentState(
         addresses: face.address !== undefined ? [face.address] : (face.v2?.addresses ?? []),
         status,
         endsAt: null,
-        circles: cardCircles(graph, card.id, now),
+        circles: cardCircles(graph, card.id, memberId, now),
       },
     ];
   });

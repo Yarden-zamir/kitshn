@@ -851,6 +851,14 @@ describe("@kitshn/ui assets", () => {
     return { status: response.status, text: await response.text() };
   };
 
+  it("forbids every other site to frame the map and the Approval page", async () => {
+    for (const path of ["/", "/ask/ask-groceries-public"]) {
+      const response = await worker.fetch(await request("owner", path), { ...withoutAssets, ASSETS: assets });
+      expect(response.headers.get("x-frame-options"), path).toBe("DENY");
+      expect(response.headers.get("content-security-policy"), path).toContain("frame-ancestors 'none'");
+    }
+  });
+
   it("serves /ask/<askId> as ask.html, other paths as themselves, and keeps the kernel routes", async () => {
     expect(await page("/ask/ask-groceries-public")).toEqual({ status: 200, text: "/ask.html" });
     expect(await page("/")).toEqual({ status: 200, text: "/" });
@@ -858,6 +866,21 @@ describe("@kitshn/ui assets", () => {
     expect(await page("/ask/")).toEqual({ status: 200, text: "/ask/" });
     expect((await page("/api/state")).text).not.toBe("/api/state");
     expect((await page("/", false)).status).toBe(404);
+  });
+});
+
+describe("host move (K-1209)", () => {
+  it("takes every AUD tag of a comma-separated ACCESS_*_AUD, so the apps of both hosts stay valid", async () => {
+    const verify = v3Verifier({ ...v3Env, ACCESS_ADMIN_AUD: "old-admin-aud, admin-aud" });
+    const of = async (aud: string) =>
+      verify(
+        new Request(`https://${HOST}/api/state`, {
+          headers: { "cf-access-jwt-assertion": await accessToken(aud, { email: "owner@example.com" }) },
+        }),
+      );
+    expect(await of("old-admin-aud")).toMatchObject({ verifier: "person", externalId: "owner@example.com" });
+    expect(await of("admin-aud")).toMatchObject({ verifier: "person" });
+    expect(await of("other-aud")).toBeNull();
   });
 });
 
@@ -1119,6 +1142,48 @@ describe("production cutover", () => {
     const ask = await worker.fetch(await request("owner", "/ask/ask-1"), env);
     expect(await ask.text()).toBe("/ask.html");
   });
+  it("keeps a private card answer out of shared caches, and answers 503 for a hostname that two cards claim", async () => {
+    await state("dev");
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const site = (id: string, hostname: string, isPublic: boolean) =>
+      runInDurableObject(object, (_, durable) =>
+        putCard(durable.storage.sql, {
+          id,
+          kind: "site",
+          placeId: null,
+          roomId: "family",
+          public: isPublic,
+          body: { hostname },
+        }),
+      );
+    await site("family-notes", "family-notes.example.com", false);
+    await site("family-open", "family-open.example.com", true);
+    const bucket = v3Env.BUCKET!;
+    for (const id of ["family-notes", "family-open"])
+      await bucket.put(`files/${id}/index.html`, "<h1>hi</h1>", {
+        httpMetadata: { contentType: "text/html" },
+      });
+    const partner = await accessToken("admin-aud", { email: "partner@example.com" });
+    const get = (host: string) =>
+      serveHost(
+        new Request(`https://${host}/`, { headers: { "cf-access-jwt-assertion": partner } }),
+        v3Env,
+        object,
+      );
+    const notes = await get("family-notes.example.com");
+    expect(notes.status).toBe(200);
+    expect(notes.headers.get("cache-control")).toBe("private, no-store");
+    await notes.body?.cancel();
+    const open = await get("family-open.example.com");
+    expect(open.headers.get("cache-control")).toBe("no-cache");
+    await open.body?.cancel();
+    await site("family-copy", "Family-Notes.example.com", false);
+    const broken = await get("family-notes.example.com");
+    expect(broken.status).toBe(503);
+    // The reason names cards, so the visitor does not get it.
+    expect(await broken.text()).not.toContain("family-copy");
+  });
+
   it("upgrades an older import on its next start: native app cards with their logs, static sites on their origin", async () => {
     const AGENT_CLIENT_ID = "deploy-agent.access";
     const deployer: Actor = {
@@ -1410,6 +1475,23 @@ describe("production cutover", () => {
       403,
     );
     expect((await get("https://pages.example.com/plans", partner1)).status).toBe(200);
+    // A stale cookie from before the sign-out never hides a fresh login of the same request.
+    const stale = await accessToken(
+      "pages-login-aud",
+      { email: "partner@example.com" },
+      { issuedAt: now - 120 },
+    );
+    const fresh = await accessToken("pages-login-aud", { email: "partner@example.com" });
+    const both = await serveHost(
+      new Request("https://pages.example.com/plans", {
+        // The header comes first, so the stale token is the one that the request names first.
+        headers: { "cf-access-jwt-assertion": stale, cookie: `CF_Authorization=${fresh}` },
+      }),
+      env,
+      object,
+    );
+    expect(both.status).toBe(200);
+    await both.body?.cancel();
 
     // A pause closes private content; lockdown closes public content too.
     await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"));
@@ -1539,6 +1621,28 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await subLeaf("agents")).toBe(leafId);
   });
 
+  it("makes no attested leaf on an Ask read, an MCP read, or during a pause", async () => {
+    const key = await seedWithMachine();
+    const token = await attest(key, "reader");
+    const headers = { "x-kitshn-attest": token };
+    expect((await send("machine", "/api/asks/ask-1", { headers })).status).toBe(404);
+    for (const method of ["ping", "tools/list"]) {
+      const read = await send("machine", "/mcp", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+      });
+      expect(read.status, method).toBe(200);
+    }
+    expect(await subLeaf("reader")).toBeNull();
+    await inDurable((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
+    expect((await call("machine", "room.rename", { roomId: "dev", name: "x" }, headers)).status).toBe(423);
+    expect(await subLeaf("reader")).toBeNull();
+    await inDurable((sql) => putMeta(sql, PAUSE_MODE_KEY, "off"));
+    await call("machine", "room.rename", { roomId: "dev", name: "x" }, headers);
+    expect(await subLeaf("reader")).not.toBeNull();
+  });
+
   it("refuses a forged, expired or foreign attestation, and an attestation of a person", async () => {
     const key = await seedWithMachine();
     const input = { roomId: "dev", name: "never" };
@@ -1606,9 +1710,26 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(bare.status).toBe(403);
   });
 
+  /** A v3 daemon of vps-1 that reports `plugins` as its external plugins, as after their `register`. */
+  const registered = async (key: Key, plugins: readonly string[]) => {
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: plugins.map((plugin) => ({ plugin, version: "1.0.0", external: true, ops: [] })),
+    });
+    await daemon.next("grants");
+    // The status lands after the grants push; give the Durable Object a moment to store its plugin list.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return daemon;
+  };
+
   it("lets a bare plugin call run its own cards in Private on its machine with no Wire, and nothing else", async () => {
-    await seedWithMachine();
+    const key = await seedWithMachine();
     await addSecondMachine();
+    const daemon = await registered(key, ["t3"]);
     // A Wire of the machine on dev changes nothing: a bare call never goes beyond Private.
     await wire("w-vps1-dev-bare", "vps-1", "dev");
     await inDurable((sql) =>
@@ -1659,6 +1780,13 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect((await call("machine", "card.set_data", { cardId, data: { title: "Thread" } }, bare)).status).toBe(
       200,
     );
+    // A body cannot take the hostname of another card, in any case.
+    expect(await refused("card.create", create({ body: { hostname: "Groceries.Example.com" } }))).toContain(
+      "another card holds it",
+    );
+    expect(await refused("card.set_data", { cardId, data: { address: "groceries.example.com" } })).toContain(
+      "another card holds it",
+    );
     // Pause still holds a bare call.
     await inDurable((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
     expect((await call("machine", "card.create", create(), bare)).status).toBe(423);
@@ -1666,6 +1794,51 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect((await call("machine", "card.delete", { cardId }, bare)).status).toBe(200);
     // A person cannot claim to be a plugin.
     expect((await call("owner", "card.create", create(), bare)).status).toBe(403);
+    daemon.socket.close();
+  });
+
+  it("refuses a bare plugin call of a plugin that does not run on the machine, or that has a built-in name", async () => {
+    const key = await seedWithMachine();
+    const create = (kind: string) => ({ kind, roomId: PRIVATE_ROOM_ID, placeId: "vps-1", body: {} });
+    // No daemon is connected, so no plugin runs: the unsigned header proves nothing.
+    const offline = await call("machine", "card.create", create("t3-app"), { "x-kitshn-plugin": "t3" });
+    expect(offline.status).toBe(403);
+    expect(offline.body.error?.message).toContain("No external plugin t3");
+    const daemon = await registered(key, ["t3", "compose", "cf"]);
+    for (const [plugin, kind] of [
+      ["claude-proxy", "claude-proxy"],
+      ["compose", "compose-app"],
+      ["cf", "cf-app"],
+    ] as const) {
+      const answer = await call("machine", "card.create", create(kind), { "x-kitshn-plugin": plugin });
+      expect(answer.status, plugin).toBe(403);
+    }
+    expect((await call("machine", "card.create", create("t3-app"), { "x-kitshn-plugin": "t3" })).status).toBe(
+      200,
+    );
+    daemon.socket.close();
+  });
+
+  it("gives a machine with no key neither its place leaf nor plugin calls (K-1708)", async () => {
+    await seedWithMachine();
+    await inDurable((sql) => {
+      const place = getCard(sql, "vps-1")!;
+      putCard(sql, {
+        ...place,
+        body: { name: "vps-1", machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "waiting" } } },
+      });
+    });
+    await wire("w-vps1-dev-keyless", "vps-1", "dev");
+    const renamed = await call("machine", "room.rename", { roomId: "dev", name: "Dev by a reset machine" });
+    expect(renamed.status).toBe(403);
+    const bare = await call(
+      "machine",
+      "card.create",
+      { kind: "t3-app", roomId: PRIVATE_ROOM_ID, placeId: "vps-1", body: {} },
+      { "x-kitshn-plugin": "t3" },
+    );
+    expect(bare.status).toBe(403);
+    expect((await send("machine", "/agent/state")).status).toBe(403);
   });
 
   it("pushes access, reach and the places of machine grants on accept", async () => {
@@ -1702,6 +1875,21 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         public: false,
         body: {},
       });
+      // The link proxy sends the machine's credentials to the address, so none of these may become one.
+      for (const [id, address] of [
+        ["peer-outside", "steal.attacker.net"],
+        ["peer-url", "https://peer-url.example.com/x"],
+        ["peer-admin", "kit.example.com"],
+        ["peer-copy", "peer.example.com"],
+      ] as const)
+        putCard(sql, {
+          id,
+          kind: "t3-app",
+          placeId: "vps-2",
+          roomId: "dev",
+          public: false,
+          body: { address },
+        });
       const tunnel = { cardId: "peer-t3", hostname: "t3.example.com", service: { kind: "port", port: 3773 } };
       putPluginKv(
         sql,
@@ -2056,6 +2244,16 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       status: 200,
       body: { ok: true, data: { exitCode: 0, stdout: "hi", stderr: "", truncated: false } },
     });
+    // exec runs only on the place card: a grant on a card of that machine never runs a command.
+    const sent = daemon.messages.filter((message) => message.type === "op").length;
+    const elsewhere = await op("owner", "exec.call", {
+      cardId: "groceries",
+      argv: ["id"],
+      cwd: null,
+      env: {},
+    });
+    expect(elsewhere.status).toBe(404);
+    expect(daemon.messages.filter((message) => message.type === "op")).toHaveLength(sent);
     const jobs = await inDurable((sql) =>
       sql
         .exec<{ kind: string; state: string }>("SELECT kind, state FROM jobs WHERE card_id = 'vps-1'")

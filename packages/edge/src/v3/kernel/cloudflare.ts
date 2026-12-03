@@ -33,8 +33,9 @@ const ingressOf = (service: Service) =>
 /**
  * The exposures of every card whose plugin declares them, then the tunnel exposures that daemons reported (`daemon`,
  * from `daemonTunnels`). A card whose body does not decode loses its exposures, so its hostnames close and the rest of
- * the map still reconciles; the error goes to the log. A daemon exposure of a hostname that another exposure claims
- * stays out, so it can never take a hostname away or stop the plan.
+ * the map still reconciles; the error goes to the log. A hostname that two cards declare stays with the first card
+ * in id order, and a daemon exposure of a hostname that another exposure claims stays out, so no card can take a
+ * hostname away or stop the plan. Hostnames compare in lowercase.
  * Known limit: `offline` is always false, because the kernel has no machine state yet (K-1108). Revisit with WP3.
  */
 export function exposuresOf(
@@ -43,16 +44,21 @@ export function exposuresOf(
   config: CloudflareConfig,
   daemon: readonly (DaemonTunnel & { readonly placeId: CardId })[] = [],
 ): Exposure[] {
-  const declared = declaredExposures(graph, registry, config);
-  const claimed = new Set(declared.map((exposure) => exposure.hostname));
+  const claimed = new Set<string>();
+  const declared = declaredExposures(graph, registry, config).filter(({ cardId, hostname }) => {
+    const host = hostname.toLowerCase();
+    if (!claimed.has(host)) return claimed.add(host);
+    console.warn(`v3 exposure ${hostname} of ${cardId} is claimed already; it stays out`);
+    return false;
+  });
   const reported = daemon.flatMap(({ placeId, cardId, hostname, service }): Exposure[] => {
-    if (claimed.has(hostname)) {
+    if (claimed.has(hostname.toLowerCase())) {
       console.warn(`v3 daemon exposure ${hostname} of ${cardId} is claimed already; it stays out`);
       return [];
     }
     const tunnelId = config.tunnelOf(placeId);
     if (tunnelId === null) return [];
-    claimed.add(hostname);
+    claimed.add(hostname.toLowerCase());
     const target = { kind: "tunnel", tunnelId, service: ingressOf(service), offline: false } as const;
     return [{ cardId, hostname, zoneId: config.zoneId, target }];
   });

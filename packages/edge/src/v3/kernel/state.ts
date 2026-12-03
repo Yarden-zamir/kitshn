@@ -47,17 +47,19 @@ export const canReadState = (graph: Graph, memberId: MemberId) => {
   return member?.kind === "leaf" && member.verifier === "person";
 };
 
-/** An admin holds the admin card at full `control`: no op list and no Ask. They see the whole graph. */
-export function isAdmin(graph: Graph, viewer: MemberId, now: number): boolean {
+/** The grants that make the viewer an admin: the admin card at full `control`, with no op list and no Ask. */
+export function adminGrants(graph: Graph, viewer: MemberId, now: number) {
   const admin = adminCard(graph);
-  return (
-    admin !== null &&
-    effectiveAudience(graph, cardTarget(admin.id), now).grants.some(
-      (grant) =>
-        grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
-    )
+  if (admin === null) return [];
+  return effectiveAudience(graph, cardTarget(admin.id), now).grants.filter(
+    (grant) =>
+      grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
   );
 }
+
+/** An admin holds the admin card at full `control`: no op list and no Ask. They see the whole graph. */
+export const isAdmin = (graph: Graph, viewer: MemberId, now: number): boolean =>
+  adminGrants(graph, viewer, now).length > 0;
 
 /**
  * The part of the graph that a non-admin reaches, from `effectiveAudience` (pillar 2):
@@ -72,7 +74,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   const reach = (target: Target) => {
     const audience = effectiveAudience(graph, target, now);
     const mine = audience.grants.filter((grant) => grant.leafId === viewer);
-    if (mine.some((grant) => grant.level === "control" && grant.ops === null))
+    if (mine.some((grant) => grant.level === "control" && grant.ops === null && grant.asks === null))
       controlled.add(targetKey(target));
     return audience.publicView || mine.length > 0;
   };
