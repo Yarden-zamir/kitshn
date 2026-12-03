@@ -15,13 +15,19 @@ export interface RunOptions {
   readonly cwd?: string;
 }
 
+/** Which output of a program a chunk of `Runner.stream` comes from. */
+export type Output = "stdout" | "stderr";
+
 export interface Runner {
   /** Runs a program to its end and keeps the end of its output. */
   run(argv: Argv, options?: RunOptions): Promise<Ran>;
-  /** Runs a program and passes each chunk of its stdout and stderr on; never keeps the bytes. Returns the exit code. */
+  /**
+   * Runs a program and passes each chunk of its stdout and stderr on; never keeps the bytes. `options.stdin` is
+   * written to the program, then its stdin closes. Returns the exit code.
+   */
   stream(
     argv: Argv,
-    onChunk: (bytes: Uint8Array) => void,
+    onChunk: (bytes: Uint8Array, output: Output) => void,
     signal: AbortSignal,
     options?: RunOptions,
   ): Promise<number | null>;
@@ -53,17 +59,17 @@ export const bunRunner: Runner = {
   },
   async stream(argv, onChunk, signal, options = {}) {
     const child = Bun.spawn([...argv], {
-      stdin: "ignore",
+      stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
       stdout: "pipe",
       stderr: "pipe",
       signal,
       ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
       ...(options.cwd ? { cwd: options.cwd } : {}),
     });
-    const pump = async (readable: ReadableStream<Uint8Array>) => {
-      for await (const chunk of readable) onChunk(chunk);
+    const pump = async (readable: ReadableStream<Uint8Array>, output: Output) => {
+      for await (const chunk of readable) onChunk(chunk, output);
     };
-    await Promise.all([pump(child.stdout), pump(child.stderr)]);
+    await Promise.all([pump(child.stdout, "stdout"), pump(child.stderr, "stderr")]);
     return child.exited;
   },
 };

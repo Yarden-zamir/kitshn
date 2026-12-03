@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { GrantTable } from "./grants.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
 import { composePlugin } from "./plugins/compose.ts";
-import { execPlugin } from "./plugins/exec.ts";
+import { CALL_OUTPUT_MAX_BYTES, execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
 import type { Caller } from "./protocol.ts";
@@ -257,6 +257,53 @@ describe("exec plugin (Path B)", () => {
       host.stream("exec.run", at("mac", { argv: ["false"], cwd: null, env: {} }), sink),
     ).rejects.toThrow("exited with 3");
     await expect(host.call("exec.run", at("mac", {}))).rejects.toThrow("is a stream op");
+  });
+
+  it("passes stdin to exec.run", async () => {
+    const { runner, calls } = fakeRunner();
+    const host = new PluginHost([execPlugin({ runner })]);
+    const { sink } = collect();
+    await host.stream("exec.run", at("mac", { argv: ["cat"], cwd: null, env: {}, stdin: "hello" }), sink);
+    expect(calls[0]?.options).toEqual({ env: {}, stdin: "hello" });
+  });
+
+  it("answers exec.call with the exit code, stdout and stderr, and keeps at most 256 KiB", async () => {
+    const big = "x".repeat(CALL_OUTPUT_MAX_BYTES);
+    const { runner, calls } = fakeRunner((command) =>
+      command === "big" ? { stdout: big, stderr: "late" } : { stdout: "out", stderr: "err", code: 3 },
+    );
+    const host = new PluginHost([execPlugin({ runner })]);
+    const input = { argv: ["tool"], cwd: "/srv", env: { A: "1" }, stdin: "in" };
+    expect(await host.call("exec.call", at("mac", input))).toEqual({
+      exitCode: 3,
+      stdout: "out",
+      stderr: "err",
+      truncated: false,
+    });
+    expect(calls[0]?.options).toEqual({ cwd: "/srv", env: { A: "1" }, stdin: "in" });
+    expect(await host.call("exec.call", at("mac", { argv: ["big"], cwd: null, env: {} }))).toEqual({
+      exitCode: 0,
+      stdout: big,
+      stderr: "",
+      truncated: true,
+    });
+    await expect(host.call("exec.call", at("mac", { argv: [], cwd: null, env: {} }))).rejects.toThrow();
+    await expect(host.stream("exec.call", at("mac", input), collect().sink)).rejects.toThrow("is a call op");
+  });
+
+  it("runs exec.call for real: stdin in, exit code and both outputs out, and stops at its timeout", async () => {
+    const { bunRunner } = await import("./run.ts");
+    const host = new PluginHost([execPlugin({ runner: bunRunner })]);
+    const script = "cat; printf ' err' >&2; exit 7";
+    expect(
+      await host.call(
+        "exec.call",
+        at("mac", { argv: ["sh", "-c", script], cwd: null, env: {}, stdin: "hi" }),
+      ),
+    ).toEqual({ exitCode: 7, stdout: "hi", stderr: " err", truncated: false });
+    await expect(
+      host.call("exec.call", at("mac", { argv: ["sleep", "5"], cwd: null, env: {}, timeoutMs: 50 })),
+    ).rejects.toThrow("longer than 50 ms");
   });
 
   it("runs a real command with the Bun runner", async () => {

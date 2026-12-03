@@ -4,9 +4,10 @@
 // - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from
 //   the Worker to it, and pushes `reach-changed` with each new peer list.
 // - `check` verifies a visitor's Access token and answers from the grant table; `grants-changed` says when to ask again.
-// - `link` names the link proxy for a peer card (Path A). `state-set` and `state` carry the opaque desired state.
+// - `link` names the link proxy for a peer card (Path A). `state-set` and `state` carry the opaque desired state, of
+//   this machine or shared by the plugin on every machine.
 // - `attest` signs a token for one subject of the plugin; `call-op` calls `/op` as that subject, or, with no subject,
-//   only the plugin's own card lifecycle ops as the machine.
+//   only the plugin's own card lifecycle ops as the machine. `ask-status` reads an Ask that a `call-op` made.
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 import type { CardId } from "@kitshn/core/client";
 import {
@@ -17,14 +18,16 @@ import {
   pluginOwnsKind,
   signAttestation,
 } from "@kitshn/edge/attest";
+import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
-import { chmodSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type Socket, createServer } from "node:net";
 import type { Connection, MachineIdentity, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import type { ExternalPlugin, OpContext, PluginHost, StreamSink } from "./plugin.ts";
 import {
+  type AskStatus,
   type Attested,
   type Checked,
   type DaemonToPlugin,
@@ -99,6 +102,33 @@ class AskedError extends Error {
   }
 }
 
+/** kitshn refused a request; `code` is its error code, such as `not-found`, or null when it named none. */
+class KitshnError extends Error {
+  constructor(
+    message: string,
+    readonly code: string | null,
+  ) {
+    super(message);
+  }
+}
+
+/** The fields of `GET /api/asks/<askId>` (`askView` of the Worker) that `ask-status` answers with. */
+const AskView = Schema.Struct({
+  id: Schema.String,
+  state: Schema.String,
+  answeredBy: Schema.NullOr(Schema.String),
+  chosenDuration: Schema.NullOr(Schema.String),
+  expiresAt: Schema.Number,
+});
+const decodeAskView = Schema.decodeUnknownOption(AskView);
+
+/** The refusal of a kitshn answer that is not `ok`, with its error code. */
+function refusal(what: string, body: unknown, status: number): KitshnError {
+  const error = isRecord(body) && isRecord(body["error"]) ? body["error"] : {};
+  const message = typeof error["message"] === "string" ? error["message"] : `kitshn answered HTTP ${status}`;
+  return new KitshnError(`${what}: ${message}`, typeof error["code"] === "string" ? error["code"] : null);
+}
+
 type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => void };
 type OpenStream = { sink: StreamSink; resolve: () => void; reject: (error: Error) => void };
 
@@ -129,7 +159,7 @@ class PluginSession {
     id: string,
     result:
       | { ok: true; data: unknown }
-      | { ok: false; error: string }
+      | { ok: false; error: string; code?: string }
       | { ok: false; error: string; askId: string },
   ) {
     this.#send({ type: "reply", id, ...result });
@@ -171,16 +201,18 @@ class PluginSession {
         case "state-set": {
           const worker = this.deps.worker();
           if (worker === null) throw new Error("the daemon is not connected to kitshn");
-          await worker.setState(name, message.blob, message.expectedRev);
+          await worker.setState(name, message.blob, message.expectedRev, message.scope ?? "machine");
           return this.#reply(message.id, { ok: true, data: null });
         }
         case "attest":
           return this.#reply(message.id, {
             ok: true,
-            data: await this.#attest(name, message.subject, message.labels, message.ttlMs),
+            data: await this.#attest(name, message, message.ttlMs),
           });
         case "call-op":
           return this.#reply(message.id, { ok: true, data: await this.#callOp(name, message) });
+        case "ask-status":
+          return this.#reply(message.id, { ok: true, data: await this.#askStatus(name, message) });
         case "expose":
           for (const exposure of message.exposures)
             if (!this.deps.grants.has(exposure.cardId))
@@ -212,6 +244,8 @@ class PluginSession {
       if (!("id" in message)) return;
       if (error instanceof AskedError)
         this.#reply(message.id, { ok: false, error: error.message, askId: error.askId });
+      else if (error instanceof KitshnError && error.code !== null)
+        this.#reply(message.id, { ok: false, error: error.message, code: error.code });
       else this.#reply(message.id, { ok: false, error: errorText(error) });
     }
   }
@@ -243,20 +277,26 @@ class PluginSession {
     this.#cleanups.push(
       () => this.deps.host.unregisterExternal(name),
       this.deps.grants.onChange((cardIds) => this.#send({ type: "grants-changed", cardIds })),
-      this.deps.states.onChange((plugin) => {
-        const state = this.deps.states.get(plugin);
-        if (plugin === name && state) this.#send({ type: "state", ...state });
+      this.deps.states.onChange((plugin, scope) => {
+        const state = this.deps.states.get(plugin, scope);
+        if (plugin === name && state) this.#send({ type: "state", ...state, scope });
       }),
       this.deps.reach.onChange((peers) => this.#send({ type: "reach-changed", peers })),
     );
+    const { machineId, machineName, zone } = this.deps.status();
     const registered: Registered = {
       protocol: V3_PROTOCOL,
       linkSocket: this.deps.linkSocket,
       peers: this.deps.reach.list(),
+      machineId,
+      machineName,
+      zone,
     };
     this.#reply(message.id, { ok: true, data: registered });
-    const state = this.deps.states.get(name);
-    if (state) this.#send({ type: "state", ...state });
+    for (const scope of ["machine", "shared"] as const) {
+      const state = this.deps.states.get(name, scope);
+      if (state) this.#send({ type: "state", ...state, scope });
+    }
   }
 
   async #check(message: Extract<PluginMessage, { type: "check" }>): Promise<Checked> {
@@ -272,8 +312,11 @@ class PluginSession {
 
   async #attest(
     plugin: string,
-    subject: string,
-    labels: Readonly<Record<string, string>> | undefined,
+    claim: {
+      readonly subject: string;
+      readonly labels?: Readonly<Record<string, string>> | undefined;
+      readonly group?: string | undefined;
+    },
     ttlMs: number | undefined,
   ): Promise<Attested> {
     const { identity } = this.deps;
@@ -282,42 +325,86 @@ class PluginSession {
       throw new Error("this machine has no machine.key, so it cannot attest. Use kitshn rekey <code> first.");
     const now = (this.deps.now ?? Date.now)();
     const placeId = identity.machineId;
-    const { token, exp } = await signAttestation(key, { placeId, plugin, subject, labels }, now, ttlMs);
+    const { subject, labels, group } = claim;
+    const { token, exp } = await signAttestation(
+      key,
+      { placeId, plugin, subject, labels, group },
+      now,
+      ttlMs,
+    );
     return { token, exp, externalId: attestedExternalId(placeId, plugin, subject) };
+  }
+
+  /** The headers of a request to kitshn: the machine's Access service token, and an attestation of `subject`. */
+  async #kitshnHeaders(
+    plugin: string,
+    claim: {
+      readonly subject?: string | undefined;
+      readonly labels?: Readonly<Record<string, string>> | undefined;
+      readonly group?: string | undefined;
+    },
+  ): Promise<Record<string, string>> {
+    const { identity } = this.deps;
+    const headers: Record<string, string> = {
+      "CF-Access-Client-Id": identity.clientId,
+      "CF-Access-Client-Secret": identity.clientSecret,
+    };
+    const { subject } = claim;
+    if (subject !== undefined)
+      headers[ATTEST_HEADER] = (await this.#attest(plugin, { ...claim, subject }, CALL_ATTEST_TTL_MS)).token;
+    return headers;
   }
 
   /** `POST /op/<op>` as the attested subject, or as the machine for the plugin's own cards. Returns the op data. */
   async #callOp(plugin: string, message: Extract<PluginMessage, { type: "call-op" }>): Promise<unknown> {
-    const { identity } = this.deps;
-    const headers: Record<string, string> = {
-      "content-type": "application/json",
-      "CF-Access-Client-Id": identity.clientId,
-      "CF-Access-Client-Secret": identity.clientSecret,
-    };
+    const headers = await this.#kitshnHeaders(plugin, message);
+    headers["content-type"] = "application/json";
     if (message.subject === undefined) {
       const problem = bareCallProblem(plugin, message.op, message.input);
       if (problem !== null) throw new Error(problem);
       headers[PLUGIN_HEADER] = plugin;
-    } else {
-      const { token } = await this.#attest(plugin, message.subject, message.labels, CALL_ATTEST_TTL_MS);
-      headers[ATTEST_HEADER] = token;
     }
     if (message.reason !== undefined) headers[ASK_REASON_HEADER] = encodeURIComponent(message.reason);
-    const response = await (this.deps.fetch ?? fetch)(new URL(`/op/${message.op}`, identity.server), {
-      method: "POST",
-      headers,
-      body: JSON.stringify(message.input ?? null),
-    });
+    const response = await (this.deps.fetch ?? fetch)(
+      new URL(`/op/${message.op}`, this.deps.identity.server),
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(message.input ?? null),
+      },
+    );
     const body: unknown = await response.json().catch(() => null);
     if (!isRecord(body))
       throw new Error(`${message.op}: kitshn answered HTTP ${response.status} with no op result.`);
     if (body["ok"] === true) return body["data"] ?? null;
     if (typeof body["askId"] === "string")
       throw new AskedError(`${message.op} waits for an approver (Ask ${body["askId"]}).`, body["askId"]);
-    const error = isRecord(body["error"]) ? body["error"]["message"] : undefined;
-    throw new Error(
-      `${message.op}: ${typeof error === "string" ? error : `kitshn answered HTTP ${response.status}`}`,
+    throw refusal(message.op, body, response.status);
+  }
+
+  /** `GET /api/asks/<askId>` as the attested subject or as the machine: the state of an Ask that a `call-op` made. */
+  async #askStatus(
+    plugin: string,
+    message: Extract<PluginMessage, { type: "ask-status" }>,
+  ): Promise<AskStatus> {
+    const headers = await this.#kitshnHeaders(plugin, message);
+    const what = `Ask ${message.askId}`;
+    const response = await (this.deps.fetch ?? fetch)(
+      new URL(`/api/asks/${encodeURIComponent(message.askId)}`, this.deps.identity.server),
+      { headers },
     );
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw refusal(what, body, response.status);
+    const view = decodeAskView(body);
+    if (view._tag === "None")
+      throw new Error(`${what}: kitshn answered in a shape that this daemon does not know.`);
+    const { id, state, answeredBy, chosenDuration, expiresAt } = view.value;
+    return {
+      id,
+      state,
+      answer: answeredBy === null ? null : { by: answeredBy, duration: chosenDuration },
+      expiresAt,
+    };
   }
 
   #link(cardId: CardId) {
@@ -372,12 +459,55 @@ class PluginSession {
 
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
 
+/** Who may open the plugin socket: the daemon user only (0600), or also one group (0660). */
+export interface SocketAccess {
+  readonly mode: 0o600 | 0o660;
+  /** The group of the socket file; null keeps the daemon user's group. */
+  readonly group: number | null;
+}
+
+export const OWNER_ONLY: SocketAccess = { mode: 0o600, group: null };
+
+const SOCKET_MODES = { "0600": 0o600, "0660": 0o660 } as const;
+
+/**
+ * The access of the plugin socket from `KITSHN_PLUGINS_SOCKET_MODE` or `pluginsSocketMode` of machine.json (`0600` or
+ * `0660`), and `KITSHN_PLUGINS_SOCKET_GROUP` or `pluginsSocketGroup` (a group name or a numeric gid). The environment
+ * wins. A group makes the mode 0660. Any other mode, such as `0666`, throws, so no setting opens the socket to every
+ * user (K-006). `groupId` resolves a group name, or returns null for an unknown one.
+ */
+export function socketAccess(
+  settings: { readonly mode: unknown; readonly group: unknown },
+  groupId: (name: string) => number | null,
+): SocketAccess {
+  const { mode, group } = settings;
+  if (mode !== undefined && (typeof mode !== "string" || !Object.hasOwn(SOCKET_MODES, mode)))
+    throw new Error(`the plugin socket mode is 0600 or 0660, not ${String(mode)}.`);
+  if (group !== undefined && typeof group !== "string" && typeof group !== "number")
+    throw new Error("the plugin socket group is a group name or a numeric gid.");
+  const text = group === undefined ? "" : String(group).trim();
+  if (text === "") {
+    const chosen = mode === undefined ? OWNER_ONLY.mode : SOCKET_MODES[mode as keyof typeof SOCKET_MODES];
+    return { mode: chosen, group: null };
+  }
+  if (mode === "0600") throw new Error("a plugin socket group needs the mode 0660.");
+  const numeric = Number(text);
+  const gid =
+    Number.isSafeInteger(numeric) && numeric >= 0 && String(numeric) === text ? numeric : groupId(text);
+  if (gid === null) throw new Error(`the plugin socket group ${text} does not exist on this machine.`);
+  return { mode: 0o660, group: gid };
+}
+
 /**
  * Serves the plugin socket on `path`: a Unix socket of mode 0600 in the daemon's private folder, or a named pipe.
- * Known limit: only processes of the daemon user connect; a check of the peer's user id (K-701) comes back when an
- * external plugin runs as another user.
+ * With `access` of 0660, the processes of one group connect too (startDaemon puts such a socket in its own folder).
+ * Known limit: no check of the peer's user id (K-701); the file mode is the only gate.
  */
-export function servePlugins(path: string, deps: SocketDeps): Promise<{ readonly stop: () => void }> {
+export function servePlugins(
+  path: string,
+  deps: SocketDeps,
+  access: SocketAccess = OWNER_ONLY,
+): Promise<{ readonly stop: () => void }> {
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -388,7 +518,11 @@ export function servePlugins(path: string, deps: SocketDeps): Promise<{ readonly
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(path, () => {
-      if (!isPipe(path)) chmodSync(path, 0o600);
+      if (!isPipe(path)) {
+        // The daemon keeps the socket; only its group changes.
+        if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+        chmodSync(path, access.mode);
+      }
       resolve({
         stop: () => {
           for (const socket of sockets) socket.destroy();

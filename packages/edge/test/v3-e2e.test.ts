@@ -1,4 +1,4 @@
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { signAttestation } from "../src/core/attest.ts";
@@ -9,12 +9,24 @@ import {
   getCard,
   getJob,
   getMember,
+  getPluginKv,
+  membersOf,
   putCard,
   putMember,
+  putPluginKv,
   putWire,
+  removeMemberEdge,
   type Json,
 } from "../src/v3/db/store.ts";
-import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "../src/v3/kernel/connect.ts";
+import {
+  ConnectBridge,
+  DAEMON_EXPOSURES_KIND,
+  DAEMON_TAG,
+  type ConnectConfig,
+} from "../src/v3/kernel/connect.ts";
+import type { CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
+import { attestedGroupId } from "../src/v3/kernel/do.ts";
+import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "../src/core/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
@@ -40,18 +52,22 @@ import { accessToken, stubAccessCerts } from "./access.ts";
 const v3Env = env as unknown as V3Env;
 const HOST = "kit.example.com";
 const MACHINE_CLIENT_ID = "vps-1.access";
+const MACHINE2_CLIENT_ID = "vps-2.access";
 
-type Who = "dev" | "owner" | "partner" | "machine";
+type Who = "dev" | "owner" | "partner" | "machine" | "machine2";
+type MachineWho = Extract<Who, "machine" | "machine2">;
 
 /** A request of `who`. `dev` is the localhost dev identity (owner@example.com), which also seeds the demo map. */
 async function request(who: Who, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   if (who === "owner" || who === "partner")
     headers.set("cf-access-jwt-assertion", await accessToken("admin-aud", { email: `${who}@example.com` }));
-  if (who === "machine")
+  if (who === "machine" || who === "machine2")
     headers.set(
       "cf-access-jwt-assertion",
-      await accessToken("connect-aud", { common_name: MACHINE_CLIENT_ID }),
+      await accessToken("connect-aud", {
+        common_name: who === "machine" ? MACHINE_CLIENT_ID : MACHINE2_CLIENT_ID,
+      }),
     );
   const origin = who === "dev" ? "http://localhost" : `https://${HOST}`;
   return new Request(`${origin}${path}`, { ...init, headers });
@@ -109,8 +125,8 @@ async function seedWithMachine() {
 type Message = Record<string, unknown> & { type: string };
 
 /** A fake daemon on `/connect`: it records JSON messages and binary frames. */
-async function connect() {
-  const response = await send("machine", "/connect", { headers: { upgrade: "websocket" } });
+async function connect(who: MachineWho = "machine") {
+  const response = await send(who, "/connect", { headers: { upgrade: "websocket" } });
   const socket = response.webSocket;
   if (!socket) throw new Error(`no socket: ${response.status} ${await response.text()}`);
   socket.accept();
@@ -130,9 +146,10 @@ async function sendAnswer(
   daemon: Awaited<ReturnType<typeof connect>>,
   key: Awaited<ReturnType<typeof newMachineKey>>,
   protocol?: string,
+  placeId = "vps-1",
 ) {
   const challenge = await daemon.next("challenge");
-  const signature = await signText(key, connectText(HOST, "vps-1", String(challenge["challenge"])));
+  const signature = await signText(key, connectText(HOST, placeId, String(challenge["challenge"])));
   daemon.send({ type: "answer", signature, ...(protocol === undefined ? {} : { protocol }) });
 }
 
@@ -140,9 +157,38 @@ async function answer(
   daemon: Awaited<ReturnType<typeof connect>>,
   key: Awaited<ReturnType<typeof newMachineKey>>,
   protocol?: string,
+  placeId = "vps-1",
 ) {
-  await sendAnswer(daemon, key, protocol);
+  await sendAnswer(daemon, key, protocol, placeId);
   return daemon.next("accepted");
+}
+
+/** Adds the place `vps-2` with the machine of `MACHINE2_CLIENT_ID` and a new key, and returns that key. */
+async function addSecondMachine() {
+  const key = await newMachineKey();
+  const fingerprint = await fingerprintOf(key.x);
+  await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+    const sql = durable.storage.sql;
+    putCard(sql, {
+      id: "vps-2",
+      kind: "place",
+      placeId: null,
+      roomId: "prod",
+      public: false,
+      body: {
+        name: "vps-2",
+        machine: { clientId: MACHINE2_CLIENT_ID, key: { kind: "public", publicKey: key.x, fingerprint } },
+      },
+    });
+    putMember(sql, {
+      id: "vps-2",
+      kind: "leaf",
+      verifier: "place",
+      externalId: "vps-2",
+      body: { name: "vps-2" },
+    });
+  });
+  return key;
 }
 
 beforeEach(() => stubAccessCerts());
@@ -1546,27 +1592,80 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       reason: "tidy the map",
       labels: { agent: "codex" },
     });
+    // The subject reads its own Ask with its attestation (`ask-status` of the plugin socket).
+    const own = await send("machine", `/api/asks/${asked.body.askId}`, {
+      headers: { "x-kitshn-attest": token },
+    });
+    expect(own.status).toBe(200);
+    expect(await own.json()).toMatchObject({ id: asked.body.askId, state: "pending", answeredBy: null });
+    // The machine itself neither made nor answers it, so it reads as missing; a bare plugin call reads no Ask.
+    expect((await send("machine", `/api/asks/${asked.body.askId}`)).status).toBe(404);
+    const bare = await send("machine", `/api/asks/${asked.body.askId}`, {
+      headers: { "x-kitshn-plugin": "t3" },
+    });
+    expect(bare.status).toBe(403);
   });
 
-  it("lets a bare plugin call reach only the plugin's own card lifecycle", async () => {
+  it("lets a bare plugin call run its own cards in Private on its machine with no Wire, and nothing else", async () => {
     await seedWithMachine();
+    await addSecondMachine();
+    // A Wire of the machine on dev changes nothing: a bare call never goes beyond Private.
     await wire("w-vps1-dev-bare", "vps-1", "dev");
+    await inDurable((sql) =>
+      putCard(sql, {
+        id: "t3-other",
+        kind: "t3-app",
+        placeId: "vps-2",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      }),
+    );
     const bare = { "x-kitshn-plugin": "t3" };
-    const create = (kind: string) => ({ kind, roomId: "dev", placeId: null, body: {} });
-    const made = await call("machine", "card.create", create("t3-thread"), bare);
+    const create = (more: Record<string, unknown> = {}) => ({
+      kind: "t3-app",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: "vps-1",
+      body: { title: "T3" },
+      ...more,
+    });
+    const made = await call("machine", "card.create", create(), bare);
     expect(made.status).toBe(200);
     const cardId = (made.body.data as { cardId: string }).cardId;
-    expect((await call("machine", "card.create", create("compose-app"), bare)).status).toBe(403);
-    expect(
-      (await call("machine", "card.set_data", { cardId: "groceries", data: { a: 1 } }, bare)).status,
-    ).toBe(403);
-    expect((await call("machine", "room.rename", { roomId: "dev", name: "no" }, bare)).status).toBe(403);
+    expect(await inDurable((sql) => getCard(sql, cardId))).toMatchObject({
+      kind: "t3-app",
+      placeId: "vps-1",
+      roomId: PRIVATE_ROOM_ID,
+      public: false,
+    });
+    const refused = async (name: string, input: unknown) => {
+      const answer = await call("machine", name, input, bare);
+      expect(answer.status, `${name} ${JSON.stringify(input)}`).toBe(403);
+      return answer.body.error?.message ?? "";
+    };
+    expect(await refused("card.create", create({ roomId: "dev" }))).toContain("only in private");
+    expect(await refused("card.create", create({ public: true }))).toContain("not public");
+    expect(await refused("card.create", create({ placeId: null }))).toContain("own machine");
+    expect(await refused("card.create", create({ placeId: "vps-2" }))).toContain("own machine");
+    expect(await refused("card.create", create({ kind: "compose-app" }))).toContain("t3-<name>");
+    expect(await refused("card.create", create({ kind: "claude-proxy" }))).toContain("t3-<name>");
+    expect(await refused("card.set_data", { cardId: "groceries", data: { a: 1 } })).toContain("own cards");
+    expect(await refused("card.set_data", { cardId: "t3-other", data: { a: 1 } })).toContain("own cards");
+    expect(await refused("card.delete", { cardId: "t3-other" })).toContain("own cards");
+    expect(await refused("room.rename", { roomId: "dev", name: "no" })).toContain("without a subject");
+    expect(await refused("card.set_public", { cardId, public: true })).toContain("without a subject");
+    const missing = await call("machine", "card.set_data", { cardId: "t3-gone", data: { a: 1 } }, bare);
+    expect(missing).toMatchObject({ status: 404, body: { ok: false, error: { code: "not-found" } } });
     expect((await call("machine", "card.set_data", { cardId, data: { title: "Thread" } }, bare)).status).toBe(
       200,
     );
+    // Pause still holds a bare call.
+    await inDurable((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
+    expect((await call("machine", "card.create", create(), bare)).status).toBe(423);
+    await inDurable((sql) => putMeta(sql, PAUSE_MODE_KEY, "off"));
     expect((await call("machine", "card.delete", { cardId }, bare)).status).toBe(200);
     // A person cannot claim to be a plugin.
-    expect((await call("owner", "card.create", create("t3-thread"), bare)).status).toBe(403);
+    expect((await call("owner", "card.create", create(), bare)).status).toBe(403);
   });
 
   it("pushes access, reach and the places of machine grants on accept", async () => {
@@ -1595,6 +1694,21 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         public: false,
         body: { hostname: "peer.example.com" },
       });
+      putCard(sql, {
+        id: "peer-t3",
+        kind: "t3-app",
+        placeId: "vps-2",
+        roomId: "dev",
+        public: false,
+        body: {},
+      });
+      const tunnel = { cardId: "peer-t3", hostname: "t3.example.com", service: { kind: "port", port: 3773 } };
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "vps-2",
+        new TextEncoder().encode(JSON.stringify([tunnel])).buffer as ArrayBuffer,
+      );
       sql.exec(
         "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, NULL, ?)",
         "groceries:groceries.example.com",
@@ -1616,7 +1730,21 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
     });
     expect((await daemon.next("reach"))["peers"]).toEqual([
-      { cardId: "peer-app", machineId: "vps-2", address: "peer.example.com" },
+      {
+        cardId: "peer-app",
+        machineId: "vps-2",
+        address: "peer.example.com",
+        kind: "compose-app",
+        level: "control",
+      },
+      // No address in its body: the hostname of its daemon exposure stands in.
+      {
+        cardId: "peer-t3",
+        machineId: "vps-2",
+        address: "t3.example.com",
+        kind: "t3-app",
+        level: "control",
+      },
     ]);
     // A graph change that leaves them alone sends no second access or reach push.
     const seen = daemon.messages.length;
@@ -1641,6 +1769,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       plugin: "t3",
       blob: { threads: 1 },
       rev: "1",
+      scope: "machine",
     });
     const seen = daemon.messages.length;
     daemon.send({
@@ -1659,7 +1788,280 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     daemon.socket.close();
     const next = await connect();
     await answer(next, key, "3.0.0");
-    expect(await next.next("state")).toEqual({ type: "state", plugin: "t3", blob: { threads: 2 }, rev: "2" });
+    expect(await next.next("state")).toEqual({
+      type: "state",
+      plugin: "t3",
+      blob: { threads: 2 },
+      rev: "2",
+      scope: "machine",
+    });
     next.socket.close();
+  });
+
+  it("pushes a shared plugin state to every daemon, and keeps machine state to its own machine", async () => {
+    const key1 = await seedWithMachine();
+    const key2 = await addSecondMachine();
+    const one = await connect();
+    await answer(one, key1, "3.0.0");
+    const two = await connect("machine2");
+    await answer(two, key2, "3.0.0", "vps-2");
+    const states = (daemon: typeof one) =>
+      daemon.messages.filter((message) => message.type === "state" && message["plugin"] === "board");
+    one.send({ type: "state-set", requestId: "r1", plugin: "board", blob: { owners: 1 }, scope: "shared" });
+    expect((await one.next("request-answer"))["error"]).toBeNull();
+    const shared = { type: "state", plugin: "board", blob: { owners: 1 }, rev: "1", scope: "shared" };
+    await until(() => states(one).length === 1 && states(two).length === 1, "the shared state on both");
+    expect(states(one)).toEqual([shared]);
+    expect(states(two)).toEqual([shared]);
+    // The same compare-and-swap: a stale revision is refused.
+    two.send({
+      type: "state-set",
+      requestId: "r2",
+      plugin: "board",
+      blob: {},
+      expectedRev: null,
+      scope: "shared",
+    });
+    expect((await two.next("request-answer"))["error"]).toContain("revision 1");
+    two.send({
+      type: "state-set",
+      requestId: "r3",
+      plugin: "board",
+      blob: { owners: 2 },
+      expectedRev: "1",
+      scope: "shared",
+    });
+    await until(() => states(one).length === 2 && states(two).length === 2, "rev 2 on both");
+    expect(states(one)[1]).toMatchObject({ rev: "2", scope: "shared" });
+    // A machine state of the same plugin goes to its own machine only.
+    two.send({ type: "state-set", requestId: "r4", plugin: "board", blob: { mine: true } });
+    await until(() => states(two).length === 3, "the machine state of vps-2");
+    expect(states(two)[2]).toEqual({
+      type: "state",
+      plugin: "board",
+      blob: { mine: true },
+      rev: "1",
+      scope: "machine",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(states(one)).toHaveLength(2);
+    one.socket.close();
+    two.socket.close();
+    // The next connection of vps-1 gets the shared state, and not the machine state of vps-2.
+    const again = await connect();
+    await answer(again, key1, "3.0.0");
+    await again.next("state");
+    expect(states(again)).toEqual([{ ...shared, blob: { owners: 2 }, rev: "2" }]);
+    again.socket.close();
+  });
+
+  it("puts a new attested subject in its group once, so it gets the group's grants and never the machine's", async () => {
+    const key = await seedWithMachine();
+    // The machine holds control on dev; no subject inherits it.
+    await wire("w-vps1-dev-group", "vps-1", "dev");
+    const token = async (subject: string) =>
+      (await signAttestation(key, { placeId: "vps-1", plugin: "t3", subject, group: "agents" }, Date.now()))
+        .token;
+    const rename = async (subject: string, roomId: string) =>
+      (
+        await call(
+          "machine",
+          "room.rename",
+          { roomId, name: `${roomId} by ${subject}` },
+          {
+            "x-kitshn-attest": await token(subject),
+          },
+        )
+      ).status;
+    expect(await rename("thread-1", "dev")).toBe(403);
+    const groupId = await attestedGroupId("vps-1", "t3", "agents");
+    const leaf1 = await subLeaf("thread-1");
+    expect(await inDurable((sql) => getMember(sql, groupId))).toMatchObject({
+      kind: "set",
+      body: { name: "vps-1/t3:agents" },
+    });
+    expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([leaf1]);
+    // An owner wires the group once; each thread gets that grant and nothing of the machine.
+    await wire("w-agents-family", groupId, "family");
+    expect(await rename("thread-1", "family")).toBe(200);
+    expect(await rename("thread-2", "family")).toBe(200);
+    expect(await rename("thread-2", "dev")).toBe(403);
+    const leaf2 = await subLeaf("thread-2");
+    expect([...(await inDurable((sql) => membersOf(sql, groupId)))].sort()).toEqual([leaf1, leaf2].sort());
+    // An owner takes thread-1 out; its next calls never put it back.
+    await inDurable((sql) => removeMemberEdge(sql, groupId, leaf1!));
+    expect(await rename("thread-1", "family")).toBe(403);
+    expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([leaf2]);
+  });
+
+  it("takes the tunnel exposures of a daemon that the rules allow, reconciles them, and pushes their Access app", async () => {
+    const key = await seedWithMachine();
+    await addSecondMachine();
+    await inDurable((sql) => {
+      putCard(sql, {
+        id: "t3-app",
+        kind: "t3-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+      putCard(sql, {
+        id: "t3-far",
+        kind: "t3-app",
+        placeId: "vps-2",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+      // vps-2 already exposes far.example.com, so no other card takes it.
+      const far = { cardId: "t3-far", hostname: "far.example.com", service: { kind: "port", port: 3773 } };
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "vps-2",
+        new TextEncoder().encode(JSON.stringify([far])).buffer as ArrayBuffer,
+      );
+    });
+    const fake = new FakeCloudflare();
+    type WithCloudflare = { cloudflareOnce: CloudflareConfig | null | undefined };
+    let original: WithCloudflare["cloudflareOnce"];
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+      original = (instance as unknown as WithCloudflare).cloudflareOnce;
+      (instance as unknown as WithCloudflare).cloudflareOnce = {
+        client: fake,
+        zoneId: "zone-1",
+        edgeScript: "kitshn",
+        tunnelOf: (placeId) => (placeId === "vps-1" ? "tun-1" : null),
+      };
+    });
+    try {
+      const daemon = await connect();
+      expect(await answer(daemon, key, "3.0.0")).toMatchObject({ machineName: "vps-1", zone: "example.com" });
+      await daemon.next("grants");
+      const tunnel = (cardId: string, hostname: string) => ({
+        kind: "tunnel",
+        cardId,
+        hostname,
+        service: { kind: "port", port: 3773 },
+      });
+      const sock = {
+        ...tunnel("t3-app", "sock.example.com"),
+        service: { kind: "unix", path: "/run/t3.sock" },
+      };
+      daemon.send({
+        type: "exposures",
+        exposures: [
+          tunnel("t3-app", "app.example.com"),
+          sock,
+          tunnel("t3-far", "other.example.com"),
+          tunnel("t3-app", "far.example.com"),
+          tunnel("t3-app", "t3.evil.com"),
+          tunnel("t3-app", "example.com"),
+          tunnel("t3-app", "kit.example.com"),
+          tunnel("t3-app", "pages.example.com"),
+          tunnel("t3-app", "groceries.example.com"),
+          tunnel("t3-app", "Bad_Name.example.com"),
+          { kind: "dns", cardId: "t3-app", records: [] },
+        ],
+      });
+      const stored = async () =>
+        inDurable((sql) => {
+          const blob = getPluginKv(sql, DAEMON_EXPOSURES_KIND, "vps-1");
+          return blob === null ? null : (JSON.parse(new TextDecoder().decode(blob)) as unknown);
+        });
+      for (let i = 0; i < 100 && (await stored()) === null; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(await stored()).toEqual([
+        { cardId: "t3-app", hostname: "app.example.com", service: { kind: "port", port: 3773 } },
+        { cardId: "t3-app", hostname: "sock.example.com", service: { kind: "unix", path: "/run/t3.sock" } },
+      ]);
+      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      const ingress = fake.calls.find((each) => each.op === "put" && each.kind === "tunnel_ingress");
+      expect(ingress?.op === "put" ? ingress.body : null).toMatchObject({
+        tunnelId: "tun-1",
+        ingress: [
+          { hostname: "app.example.com", service: "http://localhost:3773" },
+          { hostname: "sock.example.com", service: "unix:/run/t3.sock" },
+        ],
+      });
+      // The new Access apps reach the daemon, so its `check` verifies visitors of the card.
+      await until(
+        () =>
+          daemon.messages.some(
+            (message) =>
+              message.type === "access" &&
+              (message["cards"] as Array<{ cardId: string }>).some((card) => card.cardId === "t3-app"),
+          ),
+        "the access push of t3-app",
+      );
+      const access = daemon.messages.filter((message) => message.type === "access").at(-1)!;
+      const t3 = (access["cards"] as Array<{ cardId: string; audiences: Array<{ aud: string }> }>).find(
+        (card) => card.cardId === "t3-app",
+      );
+      expect(t3?.audiences).toHaveLength(2);
+      // The same list again changes nothing, so no second reconciler run is due.
+      const puts = fake.calls.length;
+      daemon.send({ type: "exposures", exposures: [sock, tunnel("t3-app", "app.example.com")] });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(fake.calls.length).toBe(puts);
+      // A card that goes away loses its exposure at once.
+      await inDurable((sql) => sql.exec("DELETE FROM cards WHERE id = 't3-app'"));
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), async (instance) => {
+        (instance as unknown as { reconcileAgain: boolean }).reconcileAgain = true;
+      });
+      fake.take();
+      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      expect(fake.take()).toContain("remove access_app");
+      daemon.socket.close();
+    } finally {
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+        (instance as unknown as WithCloudflare).cloudflareOnce = original;
+      });
+    }
+  });
+
+  it("records an exec.call job like exec.run", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "exec",
+          version: "3.1.0",
+          external: false,
+          ops: [{ name: "exec.call", mode: "call", level: "control" }],
+        },
+      ],
+    });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type === "op")
+        daemon.send({
+          type: "result",
+          id: message["id"],
+          ok: true,
+          data: { exitCode: 0, stdout: "hi", stderr: "", truncated: false },
+        });
+    });
+    await daemon.next("grants");
+    // The status lands after the grants push; give the Durable Object a moment to store its op list.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const ran = await op("owner", "exec.call", { cardId: "vps-1", argv: ["echo", "hi"], cwd: null, env: {} });
+    expect(ran).toEqual({
+      status: 200,
+      body: { ok: true, data: { exitCode: 0, stdout: "hi", stderr: "", truncated: false } },
+    });
+    const jobs = await inDurable((sql) =>
+      sql
+        .exec<{ kind: string; state: string }>("SELECT kind, state FROM jobs WHERE card_id = 'vps-1'")
+        .toArray(),
+    );
+    expect(jobs).toEqual([{ kind: "exec.run", state: "succeeded" }]);
+    daemon.socket.close();
   });
 });

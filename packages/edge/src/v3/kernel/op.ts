@@ -50,6 +50,7 @@ import {
   type WireId,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../../core/attest.ts";
 import * as store from "../db/store.ts";
 import { PluginError, type OpContext } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
@@ -89,6 +90,56 @@ export interface Caller {
   readonly preview: boolean;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
+  /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
+  readonly plugin: PluginCaller | null;
+}
+
+/** The plugin of a bare plugin call, and the place whose service token sent it. `memberId` is that place's leaf. */
+export interface PluginCaller {
+  readonly name: string;
+  readonly placeId: CardId;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Why a bare plugin call may not run, or null when it may run without the one rule. It acts as its machine, so it
+ * reaches only the plugin's own cards on that machine: `card.create` of one of its kinds in Private, on that place and
+ * not public, and `card.set_data` or `card.delete` of such a card. The machine owns those cards, so no Wire is needed.
+ * Pause, the input schema and K-105 still apply. A missing card is `not-found`, as for any caller.
+ */
+export function pluginCardRefusal(
+  graph: Graph,
+  plugin: PluginCaller,
+  call: AnyCall,
+  rawInput: unknown,
+): OpFailure | null {
+  const { name, placeId } = plugin;
+  const refuse = (why: string) => new OpFailure("refused", `The plugin ${name} ${why}`);
+  const owns = (kind: string) => pluginOwnsKind(name, kind);
+  switch (call.op) {
+    case "card.create": {
+      const { kind, roomId } = call.input;
+      if (!owns(kind)) return refuse(`creates only cards of the kind ${name} or ${name}-<name>.`);
+      if (call.input.placeId !== placeId) return refuse(`creates cards only on its own machine ${placeId}.`);
+      if (roomId !== PRIVATE_ROOM_ID) return refuse(`creates cards only in ${PRIVATE_ROOM_ID}.`);
+      // `card.create` takes no `public`: a card starts private. A caller that asks for more is refused, not ignored.
+      if (isRecord(rawInput) && rawInput["public"] !== undefined && rawInput["public"] !== false)
+        return refuse("creates only cards that are not public.");
+      return null;
+    }
+    case "card.set_data":
+    case "card.delete": {
+      const card = graph.cards.get(call.input.cardId);
+      if (card === undefined) return new OpFailure("not-found", `No card ${call.input.cardId}.`);
+      return card.placeId === placeId && owns(card.kind)
+        ? null
+        : refuse(`reaches only its own cards of the kind ${name} or ${name}-<name> on ${placeId}.`);
+    }
+    default:
+      return refuse(`without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`);
+  }
 }
 
 /** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
@@ -164,6 +215,11 @@ export async function runOp(
   plugins: PluginRun | null = null,
 ): Promise<OpOutcome> {
   try {
+    if (caller.plugin !== null && !(BARE_PLUGIN_OPS as readonly string[]).includes(name))
+      throw new OpFailure(
+        "refused",
+        `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`,
+      );
     if (!isOpName(name) && plugins !== null && plugins.registry.ops.has(name))
       return await runPlugin(storage, caller, name, rawInput, now, plugins);
     return await run(storage, caller, name, rawInput, now);
@@ -193,6 +249,11 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", "kitshn is paused.");
 
+  if (caller.plugin !== null) {
+    // Checked on the graph that the write uses, with no await in between.
+    const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput);
+    if (refused !== null) throw refused;
+  }
   if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now);
   if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
 
@@ -200,7 +261,10 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId)
       : kernelRequirements(graph, call);
-  const gated = gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
+  const gated =
+    caller.plugin !== null
+      ? ({ kind: "run", approval: null } as const)
+      : gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
   const data = storage.transactionSync(() => {

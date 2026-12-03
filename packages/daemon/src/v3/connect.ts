@@ -12,6 +12,7 @@ import type { PluginHost, StreamSink } from "./plugin.ts";
 import {
   type DaemonV3Message,
   type JobCommand,
+  type StateScope,
   V3_PROTOCOL,
   type WorkerMessage,
   decodeWorkerMessage,
@@ -42,21 +43,21 @@ export interface JobRunner {
   run(command: JobCommand): Promise<JobOutcome>;
 }
 
-/** Capability 5: the last desired state of each plugin that the Worker pushed. */
+/** Capability 5: the last desired state of each plugin in each scope that the Worker pushed. */
 export class PluginStates {
   readonly #states = new Map<string, { blob: unknown; rev: string | null }>();
-  readonly #listeners = new Set<(plugin: string) => void>();
+  readonly #listeners = new Set<(plugin: string, scope: StateScope) => void>();
 
-  get(plugin: string) {
-    return this.#states.get(plugin) ?? null;
+  get(plugin: string, scope: StateScope) {
+    return this.#states.get(`${scope}:${plugin}`) ?? null;
   }
 
-  set(plugin: string, blob: unknown, rev: string | null) {
-    this.#states.set(plugin, { blob, rev });
-    for (const listener of this.#listeners) listener(plugin);
+  set(plugin: string, scope: StateScope, blob: unknown, rev: string | null) {
+    this.#states.set(`${scope}:${plugin}`, { blob, rev });
+    for (const listener of this.#listeners) listener(plugin, scope);
   }
 
-  onChange(listener: (plugin: string) => void): () => void {
+  onChange(listener: (plugin: string, scope: StateScope) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
@@ -73,8 +74,14 @@ export interface ConnectionDeps {
   readonly states: PluginStates;
   readonly jobs: JobRunner;
   readonly log: (text: string) => void;
-  /** K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. */
-  readonly onAccepted?: () => void;
+  /**
+   * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
+   * the place card and the DNS zone of tunnel exposures, when the Worker sends them.
+   */
+  readonly onAccepted?: (accepted: {
+    readonly machineName: string | null;
+    readonly zone: string | null;
+  }) => void;
 }
 
 /** What the connection needs of a WebSocket. Tests pass a real one against a fake Worker. */
@@ -141,7 +148,7 @@ export class Connection {
       this.#phase = "accepted";
       this.#sendStatus();
       this.#send({ type: "exposures", exposures: this.deps.host.exposures() });
-      this.deps.onAccepted?.();
+      this.deps.onAccepted?.({ machineName: message.machineName ?? null, zone: message.zone ?? null });
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -193,7 +200,7 @@ export class Connection {
         deps.reach.replace(message.peers);
         return;
       case "state":
-        deps.states.set(message.plugin, message.blob, message.rev);
+        deps.states.set(message.plugin, message.scope ?? "machine", message.blob, message.rev);
         return;
       case "request-answer": {
         const pending = this.#requests.get(message.requestId);
@@ -266,10 +273,16 @@ export class Connection {
   }
 
   /**
-   * Capability 5: asks the Worker to store a plugin's opaque state. Resolves when the Worker answers. With
-   * `expectedRev`, the Worker refuses the write when the stored revision is another one (null: no state yet).
+   * Capability 5: asks the Worker to store a plugin's opaque state of this machine, or the shared one of every machine.
+   * Resolves when the Worker answers. With `expectedRev`, the Worker refuses the write when the stored revision is
+   * another one (null: no state yet).
    */
-  setState(plugin: string, blob: unknown, expectedRev?: string | null): Promise<void> {
+  setState(
+    plugin: string,
+    blob: unknown,
+    expectedRev?: string | null,
+    scope: StateScope = "machine",
+  ): Promise<void> {
     if (this.#phase !== "accepted") return Promise.reject(new Error("the daemon is not connected to kitshn"));
     const requestId = `r${this.#nextRequest++}`;
     return new Promise((resolve, reject) => {
@@ -280,6 +293,8 @@ export class Connection {
         plugin,
         blob,
         ...(expectedRev === undefined ? {} : { expectedRev }),
+        // A machine state names no scope, so a Worker from before shared state still reads it.
+        ...(scope === "machine" ? {} : { scope }),
       });
     });
   }
