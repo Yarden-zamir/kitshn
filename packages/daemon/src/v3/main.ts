@@ -31,6 +31,8 @@ machine.json when KITSHN_SERVER is not set, and needs one identity:
   --as-machine           the whole machine, with the token of machine.json
 The machine token goes only to the server of machine.json. A user that cannot read machine.json sends a command
 with KITSHN_ATTEST or KITSHN_ATTEST_FILE through the daemon on KITSHN_PLUGINS_SOCKET, which adds the machine token.
+With no --socket, no KITSHN_PLUGINS_SOCKET and no socket of its own, it uses /run/kitshn-plugins/plugins.sock when that exists.
+For now, kitshn logs with no identity reads compose logs as the whole machine, as kitshn 2 did.
 join, rekey, service, doors, exec and skill are the commands of the kitshn 2 CLI.`;
 
 /** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */
@@ -54,6 +56,8 @@ export interface DaemonConfig {
   readonly server: string | null;
   /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows. */
   readonly pluginSocket: string;
+  /** `--socket` or `KITSHN_PLUGINS_SOCKET` named `pluginSocket`, so the CLI never looks for another socket. */
+  readonly pluginSocketNamed: boolean;
 }
 
 export type Command =
@@ -79,6 +83,7 @@ export type Command =
       readonly argv: readonly string[];
       readonly machineFile: string;
       readonly pluginSocket: string;
+      readonly pluginSocketNamed: boolean;
     }
   | { readonly kind: "version"; readonly json: boolean }
   | { readonly kind: "help"; readonly app: boolean }
@@ -119,6 +124,7 @@ export function parseCommand(
       argv,
       machineFile: paths.config,
       pluginSocket: pluginSocketOf(os, env, paths.data),
+      pluginSocketNamed: Boolean(env["KITSHN_PLUGINS_SOCKET"]),
     };
   }
   // K-1705: kitshn 2 rotates the key over its own local socket; daemon v3 has no rotation message yet.
@@ -172,6 +178,7 @@ export function parseCommand(
     server,
     // `KITSHN_LOCAL_SOCKET` names the kitshn 2 socket (`kitshn.sock`), never the plugin socket.
     pluginSocket: values.socket ?? pluginSocketOf(os, env, data),
+    pluginSocketNamed: values.socket !== undefined || Boolean(env["KITSHN_PLUGINS_SOCKET"]),
   };
   if (name === "run") return { kind: "run", config };
   if (name === "status") return { kind: name, config, json: values.json ?? false };

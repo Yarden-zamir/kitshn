@@ -12,6 +12,7 @@
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
+//   With no attestation, it forwards only the compose log reads, as the machine (logs-bridge.ts).
 import type { CardId, DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
@@ -31,6 +32,7 @@ import { type Socket, createServer } from "node:net";
 import type { Connection, MachineIdentity, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
+import { logsBridgeProblem } from "./logs-bridge.ts";
 import type { ExternalPlugin, OpContext, PluginHost, StreamSink } from "./plugin.ts";
 import {
   type AskStatus,
@@ -536,12 +538,33 @@ class PluginSession {
    * The request of a `forward`, or why the daemon refuses it. The attestation must carry a valid signature of this
    * machine's key, must not be expired, and must name a plugin that this machine allows. The caller sends no
    * credential of its own: the daemon adds the machine's Access service token, and the attestation goes on with it,
-   * so kitshn acts as the attested subject alone and never as the machine.
+   * so kitshn acts as the attested subject alone and never as the machine. A forward with no attestation reaches only
+   * the ops of the logs bridge (`logsBridgeProblem`), as the machine.
    */
   async #forwardCheck(
     message: Extract<PluginMessage, { type: "forward" }>,
   ): Promise<{ readonly url: URL; readonly headers: Record<string, string> } | string> {
     const { identity, allowedPlugins } = this.deps;
+    const url = forwardTarget(identity.server, message.path);
+    if (typeof url === "string") return url;
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(message.headers)) {
+      const lower = name.toLowerCase();
+      if (!FORWARD_HEADERS.has(lower))
+        return `the daemon forwards no ${name} header: it adds the credentials itself.`;
+      headers[lower] = value;
+    }
+    const machineToken = {
+      ...headers,
+      "CF-Access-Client-Id": identity.clientId,
+      "CF-Access-Client-Secret": identity.clientSecret,
+    };
+    if (message.attest === undefined) {
+      const problem = logsBridgeProblem(url, identity.server);
+      if (problem !== null) return problem;
+      this.deps.log(`forwarded ${url.pathname} with no attestation, as the machine (kitshn logs)`);
+      return { url, headers: machineToken };
+    }
     const key = identity.attestKey();
     if (key === null)
       return "this machine has no machine.key, so it cannot check an attestation. Use kitshn rekey <code> first.";
@@ -554,24 +577,7 @@ class PluginSession {
     if (!check.ok) return `the attestation is not valid: ${check.reason}.`;
     if (!allowedPlugins.has(check.payload.plugin))
       return `the attestation names the plugin ${check.payload.plugin}, which this machine does not allow.`;
-    const url = forwardTarget(identity.server, message.path);
-    if (typeof url === "string") return url;
-    const headers: Record<string, string> = {};
-    for (const [name, value] of Object.entries(message.headers)) {
-      const lower = name.toLowerCase();
-      if (!FORWARD_HEADERS.has(lower))
-        return `the daemon forwards no ${name} header: it adds the credentials itself.`;
-      headers[lower] = value;
-    }
-    return {
-      url,
-      headers: {
-        ...headers,
-        "CF-Access-Client-Id": identity.clientId,
-        "CF-Access-Client-Secret": identity.clientSecret,
-        [ATTEST_HEADER]: message.attest,
-      },
-    };
+    return { url, headers: { ...machineToken, [ATTEST_HEADER]: message.attest } };
   }
 
   /**

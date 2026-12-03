@@ -19,6 +19,7 @@ import {
 } from "./client.ts";
 import {
   FIELD_TARGETS,
+  PLUGIN_KIND,
   cardOf,
   pluginFieldOf,
   pluginKindOf,
@@ -341,7 +342,11 @@ async function logs(client: OpClient, io: CliIo, cardId: string, kind: string, l
 
 /** The plugin kind of a card: `--plugin`, else the app of the recipe in `dir` that deploys to the card. */
 function kindOfCard(dir: string, cardId: string, flag: string | undefined): string {
-  if (flag !== undefined) return flag;
+  // The kind goes into the op path, so `card.delete#` must never reach /op/card.delete.
+  if (flag !== undefined)
+    return PLUGIN_KIND.test(flag)
+      ? flag
+      : usage(`--plugin takes a plugin kind, such as compose, not ${flag}.`);
   if (!existsSync(join(dir, "kitshn.config.ts")))
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
   const entry = Object.entries(loadApps(dir)).find(([key, app]) => cardOf(key, app) === cardId);

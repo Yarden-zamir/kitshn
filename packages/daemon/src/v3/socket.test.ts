@@ -994,6 +994,56 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     expect(s.calls).toEqual([]);
   });
 
+  it("forwards only the reads of kitshn logs with no attestation, as the machine", async () => {
+    const s = await setup(null);
+    const unattested = (message: { path: string; headers?: Record<string, string> }) => {
+      const client = pluginClient(s.path);
+      client.send({ type: "forward", headers: { "content-type": "application/json" }, ...message });
+      client.send({ type: "forward-data", data: Buffer.from('{"cardId":"app"}').toString("base64") });
+      client.send({ type: "forward-end" });
+      return client.closed.then(() => client.received);
+    };
+    for (const path of ["/op/compose.logs", "/op/compose.logs_live"])
+      expect((await unattested({ path })).at(-1)).toEqual({ type: "forward-end", error: null });
+    expect(s.calls.map((call) => call.url)).toEqual([
+      "https://kit.example/op/compose.logs",
+      "https://kit.example/op/compose.logs_live",
+    ]);
+    for (const call of s.calls)
+      expect(Object.fromEntries(call.headers)).toEqual({
+        "content-type": "application/json",
+        "cf-access-client-id": "m1-client",
+        "cf-access-client-secret": "m1-secret",
+      });
+    const cases: Array<[{ path: string; headers?: Record<string, string> }, RegExp]> = [
+      [
+        { path: "/op/compose.deploy" },
+        /reaches only compose.logs and compose.logs_live, not \/op\/compose.deploy/,
+      ],
+      [{ path: "/op/exec.call" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/exec.run" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/card.delete" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/state.read" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/cf-app.logs" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/mcp" }, /reaches only .*, not \/mcp\./],
+      [{ path: "/op/passkey/compose.logs" }, /no passkey op/],
+      [{ path: "/op/compose.logs?x=1" }, /no query or fragment/],
+      [{ path: "/op/compose.logs/" }, /only \/op\/<op> and \/mcp/],
+      [{ path: "/op/COMPOSE.logs" }, /only \/op\/<op> and \/mcp/],
+      [
+        { path: "/op/compose.logs", headers: { "x-kitshn-plugin": "compose.x" } },
+        /no x-kitshn-plugin header/,
+      ],
+      [{ path: "/op/compose.logs", headers: { "x-kitshn-attest": "a.b" } }, /no x-kitshn-attest header/],
+    ];
+    for (const [message, error] of cases)
+      expect((await unattested(message))[0]).toMatchObject({
+        type: "forward-end",
+        error: expect.stringMatching(error),
+      });
+    expect(s.calls).toHaveLength(2);
+  });
+
   it("forwards /mcp", async () => {
     const s = await setup(null);
     const attest = (await signAttestation(s.key!, claim, NOW)).token;

@@ -174,6 +174,13 @@ describe("kitshn logs", () => {
   it("needs --plugin without a recipe", async () => {
     expect(await cli(["logs", "box"], () => run(null))).toBe(EXIT.usage);
   });
+
+  it("refuses a --plugin that is no plugin kind, so it never changes the op path", async () => {
+    for (const kind of ["card.delete#", "card.delete?", "card/x", "Compose"])
+      expect(await cli(["logs", "box", "--plugin", kind], () => run(null))).toBe(EXIT.usage);
+    expect(server.calls).toEqual([]);
+    expect(err.at(-1)).toContain("--plugin takes a plugin kind");
+  });
 });
 
 describe("kitshn share", () => {

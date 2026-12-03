@@ -18,7 +18,14 @@ import { PluginStates } from "./connect.ts";
 import { allowedPlugins, groupIdOf, prepareSocketFolder, readIdentity, startDaemon } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
-import { type MachineIo, machineEnv, runMachineCommand } from "./machine-cli.ts";
+import {
+  AS_MACHINE,
+  GROUP_PLUGIN_SOCKET,
+  type MachineIo,
+  daemonSocketOf,
+  machineEnv,
+  runMachineCommand,
+} from "./machine-cli.ts";
 import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main.ts";
 import { PluginHost } from "./plugin.ts";
 import { V3_PROTOCOL } from "./protocol.ts";
@@ -36,6 +43,7 @@ describe("the command of a daemon v3 start", () => {
         keyFile: "/home/u/.config/kitshn/machine.key",
         server: null,
         pluginSocket: "/home/u/.local/share/kitshn/plugins.sock",
+        pluginSocketNamed: false,
       },
     });
   });
@@ -128,6 +136,7 @@ describe("the command of a daemon v3 start", () => {
       argv: ["op", "card.move", "{}"],
       machineFile: "/h/.config/kitshn/machine.json",
       pluginSocket: "/h/.local/share/kitshn/plugins.sock",
+      pluginSocketNamed: false,
     });
     expect(
       parseCommand(
@@ -136,10 +145,18 @@ describe("the command of a daemon v3 start", () => {
         "linux",
         "/h",
       ),
-    ).toMatchObject({ kind: "app", pluginSocket: "/run/kitshn-plugins/plugins.sock" });
+    ).toMatchObject({
+      kind: "app",
+      pluginSocket: "/run/kitshn-plugins/plugins.sock",
+      pluginSocketNamed: true,
+    });
     // An empty variable counts as unset.
     expect(parseCommand(["logs", "app"], { KITSHN_PLUGINS_SOCKET: "" }, "linux", "/h")).toMatchObject({
       pluginSocket: "/h/.local/share/kitshn/plugins.sock",
+      pluginSocketNamed: false,
+    });
+    expect(parseCommand(["state", "--socket", "/nonexistent.sock"], {}, "linux", "/h")).toMatchObject({
+      config: { pluginSocket: "/nonexistent.sock", pluginSocketNamed: true },
     });
     expect(parseCommand(["state"], { KITSHN_SERVER: "" }, "linux", "/h")).toMatchObject({
       config: { server: null },
@@ -283,6 +300,7 @@ function joined(env: Record<string, string> = {}, answers: Record<string, unknow
     argv,
     machineFile: join(folder, "machine.json"),
     pluginSocket: join(folder, "plugins.sock"),
+    pluginSocketNamed: false,
   });
   return { folder, io, out, err, calls, command, app };
 }
@@ -629,6 +647,78 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(m.err.at(-1)).toBe("kitshn: acting as machine m1 (--as-machine)");
   });
 
+  it("reads logs as the machine with no identity, and nothing else (kitshn logs bridge)", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose", "--tail", "30"]), m.io)).toBe(
+      0,
+    );
+    expect(m.calls).toEqual([
+      {
+        url: "https://kit.example/op/compose.logs",
+        headers: { ...token, "content-type": "application/json" },
+        body: '{"cardId":"app","tail":30}',
+      },
+    ]);
+    expect(m.err).toEqual(["kitshn: acting as machine m1 (kitshn logs with no identity)"]);
+    // The bridge holds only when logs is the command, even if another argument says logs.
+    for (const argv of [
+      ["op", "card.delete", '{"cardId":"app"}'],
+      ["op", "--body", "logs", "card.delete"],
+      ["deploy"],
+      ["share", "logs", "--card", "app", "--hostname", "x.kit.example"],
+    ]) {
+      expect(await runMachineCommand(m.app(argv), m.io)).toBe(1);
+      expect(m.err.at(-1)).toContain(
+        "Set KITSHN_ATTEST, KITSHN_ATTEST_FILE, KITSHN_TOKEN, or pass --as-machine",
+      );
+    }
+    expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
+    expect(m.calls).toHaveLength(1);
+    // An identity of the environment wins, and the machine token goes to no other server.
+    const own = joined({ KITSHN_TOKEN: "own-id:own-secret" });
+    expect(await runMachineCommand(own.app(["logs", "app", "--plugin", "compose"]), own.io)).toBe(0);
+    expect(own.calls[0]?.headers).toMatchObject({ "cf-access-client-id": "own-id" });
+    expect(own.err).toEqual([]);
+    const away = joined();
+    expect(
+      await runMachineCommand(
+        away.app(["logs", "app", "--plugin", "compose", "--server", "https://evil.example"]),
+        away.io,
+      ),
+    ).toBe(1);
+    expect(away.calls).toEqual([]);
+  });
+
+  it("sends the machine token of the logs bridge to no other op, whatever --plugin names", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "card.delete#"]), m.io)).toBe(2);
+    expect(m.err.at(-1)).toContain("--plugin takes a plugin kind");
+    for (const kind of ["cf-app", "card", "exec"]) {
+      expect(await runMachineCommand(m.app(["logs", "app", "--plugin", kind]), m.io)).toBe(1);
+      expect(m.err.at(-1)).toBe(
+        `kitshn: kitshn logs with no identity reaches only compose.logs and compose.logs_live, not /op/${kind}.logs. Set KITSHN_ATTEST or KITSHN_ATTEST_FILE.`,
+      );
+    }
+    expect(m.calls).toEqual([]);
+    // With an identity of its own, logs of another plugin still go out.
+    const attested = joined({ KITSHN_ATTEST: "payload.signature" });
+    expect(await runMachineCommand(attested.app(["logs", "app", "--plugin", "cf-app"]), attested.io)).toBe(0);
+    expect(attested.calls.map((call) => call.url)).toEqual(["https://kit.example/op/cf-app.logs"]);
+  });
+
+  it("never falls back to the logs bridge when KITSHN_ATTEST_FILE is empty or missing", async () => {
+    const env: Record<string, string> = {};
+    const m = joined(env);
+    env["KITSHN_ATTEST_FILE"] = join(m.folder, "attest");
+    writeFileSync(env["KITSHN_ATTEST_FILE"], "\n");
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("which is empty");
+    env["KITSHN_ATTEST_FILE"] = join(m.folder, "missing");
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("cannot be read");
+    expect(m.calls).toEqual([]);
+  });
+
   it("sends KITSHN_ATTEST with the machine token, so kitshn acts as the attested subject", async () => {
     const m = joined({ KITSHN_ATTEST: "payload.signature" });
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
@@ -669,21 +759,15 @@ describe("the commands that call kitshn on a joined machine", () => {
 
   it("keeps a credential of the environment, and never sends the machine token to another server", async () => {
     const quiet = () => {};
-    expect(machineEnv(null, { KITSHN_TOKEN: "a:b" }, machine, false, quiet)).toMatchObject({
+    expect(machineEnv(null, { KITSHN_TOKEN: "a:b" }, machine, null, quiet).env).toMatchObject({
       KITSHN_SERVER: machine.server,
       KITSHN_TOKEN: "a:b",
     });
     const oidc = { ACTIONS_ID_TOKEN_REQUEST_URL: "https://gh", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t" };
-    expect(machineEnv(null, oidc, machine, false, quiet)["KITSHN_TOKEN"]).toBeUndefined();
-    expect(() => machineEnv("https://evil.example", {}, machine, true, quiet)).toThrow(/only to/);
+    expect(machineEnv(null, oidc, machine, null, quiet).env["KITSHN_TOKEN"]).toBeUndefined();
+    expect(() => machineEnv("https://evil.example", {}, machine, AS_MACHINE, quiet)).toThrow(/only to/);
     expect(() =>
-      machineEnv(
-        null,
-        { KITSHN_SERVER: "https://evil.example", KITSHN_ATTEST: "x.y" },
-        machine,
-        false,
-        quiet,
-      ),
+      machineEnv(null, { KITSHN_SERVER: "https://evil.example", KITSHN_ATTEST: "x.y" }, machine, null, quiet),
     ).toThrow(/only to/);
     const m = joined();
     expect(
@@ -756,6 +840,60 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     ]);
   });
 
+  it("kitshn logs with no identity goes through the daemon as the machine, and nothing else does", async () => {
+    const encoder = new TextEncoder();
+    const m = await agentUser("missing", {
+      "/op/compose.logs": () => Response.json({ ok: true, data: { text: "line 1\n" } }),
+      "/op/compose.logs_live": () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode("live 1\n"));
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/plain" } },
+        ),
+    });
+    delete m.env["KITSHN_ATTEST_FILE"];
+    const written: string[] = [];
+    const io = { ...m.io, write: (bytes: Uint8Array) => void written.push(new TextDecoder().decode(bytes)) };
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose", "--tail", "30"]), io)).toBe(
+      0,
+    );
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose", "--live"]), io)).toBe(0);
+    expect(m.out.at(-1)).toBe("line 1");
+    expect(written.join("")).toBe("live 1\n");
+    const socket = join(m.folder, "plugins.sock");
+    expect(m.err).toEqual([
+      `kitshn: acting as machine m1 through ${socket} (kitshn logs with no identity)`,
+      `kitshn: acting as machine m1 through ${socket} (kitshn logs with no identity)`,
+    ]);
+    expect(m.sent.map(({ url, body }) => ({ url, body }))).toEqual([
+      { url: "https://kit.example/op/compose.logs", body: '{"cardId":"app","tail":30}' },
+      { url: "https://kit.example/op/compose.logs_live", body: '{"cardId":"app"}' },
+    ]);
+    for (const request of m.sent) {
+      expect(request.headers).toMatchObject({
+        "cf-access-client-id": "cid",
+        "cf-access-client-secret": "sec",
+      });
+      expect(request.headers["x-kitshn-attest"]).toBeUndefined();
+    }
+    // Another plugin's logs need an attestation: the daemon refuses them.
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "exec"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toBe(
+      `kitshn: the daemon on ${socket} refused the request: kitshn logs with no identity reaches only compose.logs and compose.logs_live, not /op/exec.logs. Set KITSHN_ATTEST or KITSHN_ATTEST_FILE.`,
+    );
+    // An empty KITSHN_ATTEST_FILE fails closed, with no fallback to the bridge.
+    m.env["KITSHN_ATTEST_FILE"] = join(m.folder, "attest");
+    writeFileSync(m.env["KITSHN_ATTEST_FILE"], "");
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("which is empty");
+    expect(m.sent).toHaveLength(2);
+    expect(m.calls).toEqual([]);
+  });
+
   it("kitshn ops lists the MCP tools through the daemon", async () => {
     const m = await agentUser("missing", {
       "/mcp": () => Response.json({ result: { tools: [{ name: "card.move" }] } }),
@@ -786,7 +924,7 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     const file = join(m.folder, "machine.json");
     const missing = `kitshn: this machine has not joined yet (${file} is missing)`;
     delete m.env["KITSHN_ATTEST_FILE"];
-    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(1);
+    expect(await runMachineCommand(m.app(["op", "card.move", "{}"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toBe(
       `${missing}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
     );
@@ -795,7 +933,11 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     expect(await runMachineCommand(m.app(["op", "card.move", "{}", "--as-machine"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toContain("--as-machine needs a joined machine");
     m.env["KITSHN_ATTEST"] = m.token;
-    const away = { ...m.app(["op", "card.move", "{}"]), pluginSocket: join(m.folder, "none.sock") };
+    const away = {
+      ...m.app(["op", "card.move", "{}"]),
+      pluginSocket: join(m.folder, "none.sock"),
+      pluginSocketNamed: true,
+    };
     expect(await runMachineCommand(away, m.io)).toBe(1);
     expect(m.err.at(-1)).toBe(
       `${missing}, and no daemon answers on ${join(m.folder, "none.sock")}. Set KITSHN_PLUGINS_SOCKET to the plugin socket of the daemon.`,
@@ -826,6 +968,17 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     expect(m.err.at(-1)).toContain("which cannot be read");
     expect(m.calls).toHaveLength(1);
     expect(m.sent).toEqual([]);
+  });
+
+  it("finds the group socket of the split-user setup only when no flag or variable names a socket", () => {
+    const own = { pluginSocket: "/home/t3/.local/share/kitshn/plugins.sock", pluginSocketNamed: false };
+    const exists = (present: string[]) => (path: string) => present.includes(path);
+    expect(daemonSocketOf(own, exists([GROUP_PLUGIN_SOCKET]))).toBe(GROUP_PLUGIN_SOCKET);
+    expect(daemonSocketOf(own, exists([own.pluginSocket, GROUP_PLUGIN_SOCKET]))).toBe(own.pluginSocket);
+    expect(daemonSocketOf(own, exists([]))).toBe(own.pluginSocket);
+    // --socket or KITSHN_PLUGINS_SOCKET always wins, even when it is missing, so the error names it.
+    const named = { pluginSocket: "/nonexistent.sock", pluginSocketNamed: true };
+    expect(daemonSocketOf(named, exists([GROUP_PLUGIN_SOCKET]))).toBe("/nonexistent.sock");
   });
 
   it.skipIf(isRoot)("names an unreadable machine.json in its error", async () => {
