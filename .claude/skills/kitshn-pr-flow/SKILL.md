@@ -28,9 +28,9 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 7. **Mark ready, get reviewed, then queue:**
    - Delete `PLAN.md` if still present, push final commit, verify `pnpm run check` is green.
    - Run `gh pr ready <n>`.
-   - **Do not queue or enable auto-merge until 2 independent Codex Terra reviews approve the final PR head SHA** (see `.claude/skills/kitshn-coordinate/SKILL.md`). Delegated children end with `FINAL REPORT` naming the PR URL, head SHA, and checks state so the coordinator runs the two reviews.
-   - If fixes are pushed after queueing or approval, dequeue the PR first via GraphQL `dequeuePullRequest` (if queued), push the fixes, and obtain two fresh approvals on the new head SHA before re-queueing.
-   - Once both reviews approve the final head SHA, the coordinator (or the author after explicit coordinator go-ahead) runs `scripts/queue-pr.sh <n>` (enables auto-merge and handles GitHub merge-queue quirks). Do not use `--admin` (coordinator only).
+   - **Do not queue or enable auto-merge before coordinator go-ahead** (see `.claude/skills/kitshn-coordinate/SKILL.md` for the 1× Neon medium review policy). Delegated children end with `FINAL REPORT` naming the PR URL, head SHA, and checks state so the coordinator can review and merge or give go-ahead.
+   - If fixes are pushed after queueing, dequeue the PR first via GraphQL `dequeuePullRequest`, push the fixes, and let the coordinator decide whether another review round is warranted before re-queueing.
+   - Once approved/cleared, the coordinator (or the author after explicit coordinator go-ahead) runs `scripts/queue-pr.sh <n>` (enables auto-merge and handles GitHub merge-queue quirks). Do not use `--admin` (coordinator only).
    - Call `watch_pull_request` on the PR URL (unless you are a delegated child — children never watch).
 8. **When base moves:** a PR does not have to be up to date with `v3`/`main`. Only if new commits conflict or change behavior you depend on, merge `origin/v3` (merge, not rebase), adapt, re-run `pnpm run check`, and push.
 
@@ -44,4 +44,4 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 ## Merge queue traps
 
 - An `UNMERGEABLE` queue entry conflicts with a PR ahead of it in the queue, not with base. Check with `git merge-tree`.
-- Pushing to a branch that is currently in a merge queue fails (`protected branch hook declined`). Dequeue it first via GraphQL `dequeuePullRequest`, push the fixes, obtain two fresh Codex Terra approvals on the new head SHA, and only then re-run `scripts/queue-pr.sh <n>` (coordinator, or author after explicit coordinator go-ahead).
+- Pushing to a branch that is currently in a merge queue fails (`protected branch hook declined`). Dequeue it first via GraphQL `dequeuePullRequest`, push the fixes, and get coordinator go-ahead (with a fresh Neon medium review if warranted) before re-running `scripts/queue-pr.sh <n>`.
