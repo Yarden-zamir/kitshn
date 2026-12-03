@@ -2,11 +2,13 @@
 import { ASK_DURATIONS, isOpName, leavesOf, type MemberId, type OpError } from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
 import { Option, Schema } from "effect";
-import { migrateV3 } from "../db/schema.ts";
+import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import { ACCESS_KIND, importV2 } from "../migrate/import.ts";
 import type { Plugin } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { answerableAsks, askView } from "./asks.ts";
+import { resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
 import { reconcileCloudflare, type CloudflareConfig } from "./cloudflare.ts";
 import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "./connect.ts";
@@ -99,6 +101,43 @@ const answer = (outcome: OpOutcome) =>
     ? Response.json(outcome.result, { status: statusOf(outcome.result) })
     : new Response(outcome.stream, { headers: { "content-type": "application/octet-stream" } });
 
+const count = (sql: SqlStorage, query: string, ...bindings: SqlStorageValue[]) =>
+  sql.exec<{ n: number }>(query, ...bindings).one().n;
+
+/**
+ * Cutover (docs/v3/architecture.md section 7): the first start of v3 code on the live v2 Durable Object imports the v2
+ * state in place, before `migrateV3` meets the v2 tables of the same names (such as `jobs`). A failed import throws and
+ * rolls back, so the object never serves half of the v2 state.
+ */
+export function startStorage(storage: DurableObjectStorage, now: number): void {
+  const sql = storage.sql;
+  const tables = new Set(
+    sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'resources')")
+      .toArray()
+      .map((row) => row.name),
+  );
+  const isV3 = tables.has("meta") && store.getMeta(sql, V3_VERSION_KEY) !== null;
+  if (!isV3 && tables.has("resources")) {
+    const report = importV2(storage, now);
+    if (report.status !== "imported")
+      throw new Error(`The Durable Object has v2 tables, but the v2 import says ${report.status}.`);
+    console.log(
+      JSON.stringify({
+        event: "v3-import",
+        v2SchemaVersion: report.v2SchemaVersion,
+        rooms: count(sql, "SELECT count(*) AS n FROM rooms"),
+        cards: count(sql, "SELECT count(*) AS n FROM cards"),
+        members: count(sql, "SELECT count(*) AS n FROM members"),
+        wires: count(sql, "SELECT count(*) AS n FROM wires"),
+        adopted: count(sql, "SELECT count(*) AS n FROM cf_objects WHERE kind = ?", ACCESS_KIND),
+        unmapped: report.unmapped.length,
+      }),
+    );
+  }
+  migrateV3(storage);
+}
+
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
   private cloudflareOnce: CloudflareConfig | null | undefined;
@@ -108,7 +147,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    migrateV3(ctx.storage);
+    // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
+    startStorage(ctx.storage, Date.now());
     // A tab's keepalive gets its answer without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -184,6 +224,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (registryError instanceof RegistryError) return edge;
       throw registryError;
     }
+  }
+
+  /** RPC of the Worker: the R2 objects that answer a request on a host that is not the admin host. */
+  content(request: ContentRequest): ContentAnswer {
+    return resolveContent(this.ctx.storage.sql, request);
   }
 
   override async fetch(request: Request): Promise<Response> {

@@ -1,12 +1,16 @@
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
-// identity and the demo map.
+// identity and the demo map. It replaces the v2 Worker in place: the same script name, the same `KITSHN` binding of the
+// `Kitshn` class, and a Durable Object that imports its v2 state on its first start (`startStorage`).
+import { contentSecurityPolicy } from "../core/library.ts";
+import { escapeHtml } from "../core/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import type { CloudflareConfig } from "./kernel/cloudflare.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
+import type { ContentAnswer } from "./kernel/content.ts";
 import { createV3Verifier, routeKernel, type Verify } from "./kernel/router.ts";
 import { cfAccessPlugin, type CfAccessConfig } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
@@ -18,7 +22,8 @@ import { storesPlugin } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 
 export interface V3Env {
-  readonly KITSHN_V3: DurableObjectNamespace<ProductionKitshnV3>;
+  /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
+  readonly KITSHN: DurableObjectNamespace<ProductionKitshnV3>;
   /** The built UI. Missing in local Worker development, where `@kitshn/ui` runs on its own dev server. */
   readonly ASSETS?: Fetcher;
   /** The admin host, for example `kitshn.example.com` (K-1208). */
@@ -36,6 +41,8 @@ export interface V3Env {
   readonly ACCESS_DEVICE_AUD?: string;
   /** K-1723: the passkey Access application in front of `/op/passkey/*`. */
   readonly ACCESS_PASSKEY_AUD?: string;
+  /** The v2 name of the passkey Access application (K-1723), which the bootstrap still sets. */
+  readonly ACCESS_FRESH_AUD?: string;
   readonly CLOUDFLARE_ACCOUNT_ID: string;
   readonly CLOUDFLARE_ZONE_ID: string;
   readonly CLOUDFLARE_API_TOKEN?: string;
@@ -78,7 +85,7 @@ function accessConfig(env: V3Env): CfAccessConfig | null {
   return {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     audiences: audiences.filter((aud): aud is string => aud !== undefined && aud !== ""),
-    passkeyAudience: env.ACCESS_PASSKEY_AUD || null,
+    passkeyAudience: env.ACCESS_PASSKEY_AUD || env.ACCESS_FRESH_AUD || null,
   };
 }
 
@@ -202,6 +209,101 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 }
 
+/** The live v2 class name. A Worker upload binds `KITSHN` to it, so the v3 class takes its place and its storage. */
+export { ProductionKitshnV3 as Kitshn };
+
+/** The statuses of an origin that does not answer: Cloudflare and tunnel errors, and a plain 502 or 503. */
+const ORIGIN_DOWN: ReadonlySet<number> = new Set([502, 503, 521, 522, 523, 530]);
+
+const text = (body: string, status: number) =>
+  new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+
+/**
+ * K-1108: the offline page of a site whose origin does not answer. Known limit: it names no reason and no last seen
+ * time, as v3 keeps no offline routes yet. Revisit when the reconciler writes offline fallbacks.
+ */
+async function offlinePage(hostname: string, env: V3Env): Promise<Response> {
+  const page = await env.ASSETS?.fetch(new Request(new URL("/offline.html", `https://${env.KITSHN_HOST}`)));
+  if (page === undefined || !page.ok) return text(`${hostname} does not answer.`, 503);
+  const html = (await page.text())
+    .replaceAll("{{site}}", escapeHtml(hostname))
+    .replaceAll("{{reason}}", "The machine of this site does not answer.")
+    .replaceAll("{{seen}}", "at an unknown time");
+  return new Response(html, {
+    status: 503,
+    headers: { "content-type": "text/html; charset=utf-8", "retry-after": "60", "cache-control": "no-store" },
+  });
+}
+
+const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
+
+async function fromBucket(
+  request: Request,
+  env: V3Env,
+  answer: Extract<ContentAnswer, { kind: "objects" }>,
+  v2: boolean,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
+  if (env.BUCKET === undefined) return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+  for (const key of answer.keys) {
+    const object = request.method === "HEAD" ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
+    if (object === null) continue;
+    const headers = new Headers({
+      "content-type": answer.contentType ?? object.httpMetadata?.contentType ?? "application/octet-stream",
+      "content-length": String(object.size),
+      etag: object.httpEtag,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-cache",
+    });
+    if (answer.fileName !== null)
+      headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(answer.fileName)}`);
+    // K-1004: a v2 page or file keeps its sandbox and stays out of shared caches, as the v2 Worker served it.
+    if (v2) {
+      headers.set("content-security-policy", contentSecurityPolicy(adminHosts(env)));
+      headers.set("referrer-policy", "no-referrer");
+      headers.set("cache-control", "private, no-store");
+    }
+    return new Response(hasBody(object) ? object.body : null, { headers });
+  }
+  return text("Not found.", 404);
+}
+
+/**
+ * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
+ * offline page while that origin is down.
+ */
+export async function serveHost(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const library =
+    url.hostname === `pages.${env.KITSHN_ZONE}`
+      ? "page"
+      : url.hostname === `files.${env.KITSHN_ZONE}`
+        ? "file"
+        : null;
+  // K-1116: a page or a file opens over HTTPS only. 308 keeps the method.
+  if (library !== null && url.protocol === "http:") {
+    url.protocol = "https:";
+    return Response.redirect(url.toString(), 308);
+  }
+  const answer = await stub.content(
+    library === null
+      ? { kind: "host", hostname: url.hostname, pathname: url.pathname }
+      : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
+  );
+  if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
+  if (answer.kind === "private")
+    return text("This address is private. kitshn serves only public pages, files and sites here for now.", 403);
+  if (library !== null) return text(`kitshn has no ${library} here.`, 404);
+  const origin = await fetch(request).catch(() => null);
+  if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
+  await origin?.body?.cancel();
+  return offlinePage(url.hostname, env);
+}
+
 /** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */
 export const ASK_PAGE = "/ask.html";
 const ASK_ROUTE = "/ask/";
@@ -225,7 +327,9 @@ export default {
   async fetch(request: Request, env: V3Env): Promise<Response> {
     let verify = verifiers.get(env);
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
-    const stub = env.KITSHN_V3.getByName("kitshn");
+    const stub = env.KITSHN.getByName("kitshn");
+    if (!isLocalhost(request) && !adminHosts(env).includes(new URL(request.url).hostname))
+      return serveHost(request, env, stub);
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
     return serveAssets(request, env.ASSETS);

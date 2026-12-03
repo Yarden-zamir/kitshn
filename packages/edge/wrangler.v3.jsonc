@@ -17,8 +17,8 @@
     "html_handling": "none",
     "run_worker_first": true,
   },
-  "durable_objects": { "bindings": [{ "name": "KITSHN_V3", "class_name": "ProductionKitshnV3" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProductionKitshnV3"] }],
+  "durable_objects": { "bindings": [{ "name": "KITSHN", "class_name": "Kitshn" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Kitshn"] }],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "kitshn" }],
   "vars": {
     "KITSHN_HOST": "localhost",

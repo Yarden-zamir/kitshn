@@ -67,7 +67,7 @@ async function seedWithMachine() {
   await state("dev");
   const key = await newMachineKey();
   const fingerprint = await fingerprintOf(key.x);
-  await runInDurableObject(v3Env.KITSHN_V3.getByName("kitshn"), (_, durable) => {
+  await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
     const sql = durable.storage.sql;
     const place = getCard(sql, "vps-1");
     if (place === null) throw new Error("the demo map has no vps-1");
@@ -284,7 +284,7 @@ describe("/connect", () => {
 });
 describe("backup.run and backup.restore", () => {
   const jobOf = (id: string) =>
-    runInDurableObject(v3Env.KITSHN_V3.getByName("kitshn"), (_, durable) => getJob(durable.storage.sql, id));
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => getJob(durable.storage.sql, id));
   /** The job once the daemon's `jobResult` ended it. */
   async function ended(id: string) {
     for (let tries = 0; tries < 200; tries++) {
@@ -377,7 +377,7 @@ describe("@kitshn/ui assets", () => {
 describe("first-owner bootstrap", () => {
   it("seeds OWNER_EMAILS as the owners of admin into an empty store, once", async () => {
     // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.
-    const object = v3Env.KITSHN_V3.getByName(crypto.randomUUID());
+    const object = v3Env.KITSHN.getByName(crypto.randomUUID());
     const verify = v3Verifier(v3Env);
     const call = async (who: Who, path: string, init: RequestInit = {}) => {
       const routed = await routeKernel(await request(who, path, init), object, verify);
