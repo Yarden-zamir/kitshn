@@ -517,18 +517,32 @@ export function servePlugins(
   if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(path, () => {
-      if (!isPipe(path)) {
-        // The daemon keeps the socket; only its group changes.
-        if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
-        chmodSync(path, access.mode);
-      }
-      resolve({
-        stop: () => {
-          for (const socket of sockets) socket.destroy();
-          server.close();
-        },
+    // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
+    const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
+    try {
+      server.listen(path, () => {
+        if (!isPipe(path)) {
+          try {
+            // Lock to 0600 first, assign the group, then open to 0660 when requested.
+            chmodSync(path, 0o600);
+            if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+            if (access.mode !== 0o600) chmodSync(path, access.mode);
+          } catch (error) {
+            server.close();
+            rmSync(path, { force: true });
+            reject(error);
+            return;
+          }
+        }
+        resolve({
+          stop: () => {
+            for (const socket of sockets) socket.destroy();
+            server.close();
+          },
+        });
       });
-    });
+    } finally {
+      if (prevUmask !== null) process.umask(prevUmask);
+    }
   });
 }

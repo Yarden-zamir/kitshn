@@ -1,11 +1,12 @@
 import { verifyAttestation } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
-import { statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates, type Connection } from "./connect.ts";
+import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
@@ -675,5 +676,98 @@ describe("Path A link proxy", () => {
     expect(audits).toEqual([{ cardId: "peer", name: "threads.create", status: 201 }]);
     const refused = await fetch("http://link/stranger/x", { unix: socket });
     expect(refused.status).toBe(403);
+  });
+
+  it("computes linkSocketPath and rejects collisions with plugins.sock", () => {
+    expect(linkSocketPath("/var/lib/kitshn", "/run/kitshn-plugins/plugins.sock", OWNER_ONLY, "linux")).toBe(
+      "/var/lib/kitshn/link.sock",
+    );
+    expect(
+      linkSocketPath(
+        "/var/lib/kitshn",
+        "/run/kitshn-plugins/plugins.sock",
+        { mode: 0o660, group: 1005 },
+        "linux",
+      ),
+    ).toBe("/run/kitshn-plugins/link.sock");
+    expect(
+      linkSocketPath("C:\\kitshn", "\\\\.\\pipe\\kitshn-plugins", { mode: 0o660, group: 1005 }, "win32"),
+    ).toBe("\\\\.\\pipe\\kitshn-link");
+    expect(() =>
+      linkSocketPath(
+        "/var/lib/kitshn",
+        "/run/kitshn-plugins/link.sock",
+        { mode: 0o660, group: 1005 },
+        "linux",
+      ),
+    ).toThrow(/collides with link\.sock/);
+    expect(() => linkSocketPath("/var/lib/kitshn", "/var/lib/kitshn/link.sock", OWNER_ONLY, "linux")).toThrow(
+      /collides with link\.sock/,
+    );
+    const root = tempFolder();
+    const data = join(root, "data");
+    mkdirSync(data);
+    const alias = join(root, "data-alias");
+    symlinkSync(data, alias);
+    expect(() => linkSocketPath(data, join(alias, "link.sock"), OWNER_ONLY, "linux")).toThrow(
+      /collides with link\.sock/,
+    );
+    const sub = join(data, "sub");
+    mkdirSync(sub);
+    const pivot = join(root, "pivot");
+    symlinkSync(sub, pivot);
+    expect(() => linkSocketPath(data, `${pivot}/../link.sock`, OWNER_ONLY, "linux")).toThrow(
+      /collides with link\.sock/,
+    );
+  });
+
+  it("serves link.sock with mode 0660 and group, and cleans up if chown fails", async () => {
+    const folder = tempFolder();
+    const gid = process.getgid!();
+    const socket = join(folder, "link.sock");
+    const peer = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response("ok-group-link"),
+    });
+    onTestFinished(() => void peer.stop(true));
+    const reach = new ReachTable();
+    reach.replace([{ cardId: C("peer"), machineId: "m2", address: `127.0.0.1:${peer.port}` }]);
+    const links = await serveLinks(
+      socket,
+      {
+        reach,
+        token: () => ({ clientId: "id", clientSecret: "secret" }),
+        log: () => {},
+        audit: () => {},
+        scheme: "http",
+      },
+      { mode: 0o660, group: gid },
+    );
+    onTestFinished(() => links.stop());
+    const stats = statSync(socket);
+    expect(stats.mode & 0o777).toBe(0o660);
+    expect(stats.gid).toBe(gid);
+    const res = await fetch("http://link/peer/ping", { unix: socket });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("ok-group-link");
+
+    // Non-root chown to an unowned gid fails cleanly: rejects promise and removes socket.
+    if (process.getuid?.() !== 0) {
+      const badSocket = join(folder, "bad-link.sock");
+      await expect(
+        serveLinks(
+          badSocket,
+          {
+            reach,
+            token: () => ({ clientId: "id", clientSecret: "secret" }),
+            log: () => {},
+            audit: () => {},
+          },
+          { mode: 0o660, group: 0 },
+        ),
+      ).rejects.toThrow();
+      expect(existsSync(badSocket)).toBe(false);
+    }
   });
 });

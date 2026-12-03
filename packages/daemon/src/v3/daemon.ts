@@ -3,7 +3,19 @@
 // stays the release binary until the cutover (docs/v3/roadmap.md, WP5) switches the release to `--v3`.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import {
+  type Stats,
+  chmodSync,
+  chownSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
@@ -111,28 +123,263 @@ export function groupIdOf(name: string, groupFile = "/etc/group"): number | null
   return null;
 }
 
+const MAX_ANCESTOR_SYMLINKS = 40;
+
+function checkDirEntry(path: string, lst: Stats, access: SocketAccess, uid: number | undefined): void {
+  if (!lst.isDirectory()) throw new Error(`ancestor ${path} of the plugin socket is not a directory.`);
+  const sticky = (lst.mode & 0o1000) !== 0;
+  const worldWritable = (lst.mode & 0o002) !== 0;
+  const groupWritable = (lst.mode & 0o020) !== 0;
+  const foreignOwner = uid !== undefined && lst.uid !== 0 && lst.uid !== uid;
+  if (((worldWritable || groupWritable) && !sticky) || foreignOwner)
+    throw new Error(
+      `ancestor folder ${path} of the plugin socket is writable by another user; place the socket under a trusted root- or daemon-owned directory such as /run/kitshn.`,
+    );
+  if (
+    access.group !== null &&
+    (lst.mode & 0o001) === 0 &&
+    !(lst.gid === access.group && (lst.mode & 0o010) !== 0)
+  )
+    throw new Error(
+      `ancestor folder ${path} of the plugin socket is not traversable by group ${access.group}.`,
+    );
+}
+
 /**
- * Makes the folder of a group socket. The processes of the group need to pass through the folder, and the data folder
- * stays 0700 because `machine.key`, `machine.json` and the backups live there. So a group socket in the data folder
- * throws. A missing folder is made with mode 0750 and the socket's group; an existing folder stays as it is, because
- * it can be a system folder such as /tmp.
+ * Rejects an ancestor directory that another non-root user could use to rename or replace our socket folder
+ * (non-sticky world- or group-writable dirs, or dirs owned by another non-root user), and checks that the configured
+ * group can traverse every existing ancestor. Walks components left-to-right using filesystem semantics so intermediate
+ * symlinks are expanded and validated before any subsequent `..` is applied, checking symlink ownership and every
+ * directory along the resolved target chain.
  */
-export function prepareSocketFolder(socket: string, data: string, access: SocketAccess): void {
+function checkAncestors(folder: string, access: SocketAccess, uid = process.getuid?.()): void {
+  checkDirEntry("/", lstatSync("/"), access, uid);
+  const stack: string[] = [];
+  const pending: Array<{ seg: string; fromSymlink: boolean }> = dirname(folder)
+    .split("/")
+    .filter((s) => s !== "")
+    .map((seg) => ({ seg, fromSymlink: false }));
+  let symlinks = 0;
+
+  while (pending.length > 0) {
+    const item = pending.shift()!;
+    if (item.seg === "" || item.seg === ".") continue;
+    if (item.seg === "..") {
+      stack.pop();
+      continue;
+    }
+    const next = "/" + [...stack, item.seg].join("/");
+    let lst: Stats;
+    try {
+      lst = lstatSync(next);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" && !item.fromSymlink && pending.every((p) => !p.fromSymlink && p.seg !== ".."))
+        return;
+      throw new Error(
+        `ancestor ${next} of the plugin socket cannot be read: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    if (lst.isSymbolicLink()) {
+      if (uid !== undefined && lst.uid !== 0 && lst.uid !== uid)
+        throw new Error(
+          `ancestor symlink ${next} of the plugin socket is owned by another user; place the socket under a trusted root- or daemon-owned directory such as /run/kitshn.`,
+        );
+      if (++symlinks > MAX_ANCESTOR_SYMLINKS)
+        throw new Error(`ancestor symlink ${next} of the plugin socket exceeds symlink depth limit.`);
+      const raw = readlinkSync(next);
+      const parts = raw
+        .split("/")
+        .filter((s) => s !== "")
+        .map((seg) => ({ seg, fromSymlink: true }));
+      if (raw.startsWith("/")) stack.length = 0;
+      pending.unshift(...parts);
+    } else {
+      checkDirEntry(next, lst, access, uid);
+      stack.push(item.seg);
+    }
+  }
+}
+
+/** Creates each missing directory segment up to `folder`, setting group ownership and explicit mode 0750 on every segment. */
+function makeGroupFolders(folder: string, access: SocketAccess): void {
+  const missing: string[] = [];
+  let cur = folder;
+  while (!existsSync(cur)) {
+    missing.push(cur);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  for (const dir of missing.reverse()) {
+    mkdirSync(dir, { mode: 0o750 });
+    if (access.group !== null) chownSync(dir, process.getuid?.() ?? -1, access.group);
+    // Apply 0750 explicitly so a restrictive process umask (e.g. 0077) cannot strip group traversal,
+    // while preserving an inherited setgid bit when access.group is null so nested dirs and sockets keep the gid.
+    const setgid = access.group === null ? lstatSync(dir).mode & 0o2000 : 0;
+    chmodSync(dir, setgid | 0o750);
+  }
+}
+
+/**
+ * Effective group a 0660 socket will inherit when no explicit group is configured.
+ * Walks to the nearest existing ancestor directory so missing folders created beneath a setgid parent (or on
+ * macOS/BSD, where new entries inherit the parent's gid) validate against the group the new folder and sockets
+ * will actually inherit.
+ */
+function effectiveSocketGroup(folder: string, access: SocketAccess): number | null {
+  if (access.group !== null) return access.group;
+  let cur = folder;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (existsSync(cur)) {
+    const real = resolveRealDir(cur) ?? cur;
+    const st = lstatSync(real);
+    if (st.isDirectory() && (process.platform === "darwin" || (st.mode & 0o2000) !== 0)) return st.gid;
+  }
+  return process.getgid?.() ?? null;
+}
+
+/**
+ * Makes or checks the folder of a group socket. The processes of the group need to pass through the folder, and the
+ * data folder stays 0700 because `machine.key`, `machine.json` and the backups live there. So a group socket in the
+ * data folder (including through a symlink) throws. A missing folder is made with mode 0750 and the socket's group; an
+ * existing folder must be a real directory owned by the daemon user, not writable by group or others (so shared
+ * directories such as `/tmp` are refused), traversable by the configured (or inherited) group, and under
+ * non-attacker-writable ancestors.
+ */
+export function prepareSocketFolder(
+  socket: string,
+  data: string,
+  access: SocketAccess,
+  selfUid = process.getuid?.(),
+): void {
   if (access.mode === OWNER_ONLY.mode) return;
+  if (socket.split("/").includes(".."))
+    throw new Error(`the plugin socket path ${socket} must not contain '..' segments.`);
   const folder = dirname(resolve(socket));
-  if (folder === resolve(data))
+  const dataPath = resolve(data);
+  if (folder === dataPath)
     throw new Error(
       `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
     );
-  if (existsSync(folder)) return;
-  mkdirSync(folder, { recursive: true, mode: 0o750 });
-  if (access.group !== null) chownSync(folder, process.getuid?.() ?? -1, access.group);
+  const checkAccess: SocketAccess = {
+    mode: access.mode,
+    group: effectiveSocketGroup(folder, access),
+  };
+  checkAncestors(folder, checkAccess, selfUid);
+  if (existsSync(folder)) {
+    const stat = lstatSync(folder);
+    if (!stat.isDirectory() || stat.isSymbolicLink())
+      throw new Error(`the plugin socket folder ${folder} must be a real directory, not a symlink.`);
+    if (selfUid !== undefined && stat.uid !== selfUid)
+      throw new Error(`the plugin socket folder ${folder} must be owned by the daemon user.`);
+    if ((stat.mode & 0o022) !== 0)
+      throw new Error(
+        `the plugin socket folder ${folder} must not be group- or world-writable (use mode 0750).`,
+      );
+    if (
+      checkAccess.group !== null &&
+      (stat.mode & 0o001) === 0 &&
+      !(stat.gid === checkAccess.group && (stat.mode & 0o010) !== 0)
+    )
+      throw new Error(
+        `the plugin socket folder ${folder} is not traversable by group ${checkAccess.group} (expected group ${checkAccess.group} with mode 0750).`,
+      );
+    if (existsSync(dataPath) && realpathSync(folder) === realpathSync(dataPath))
+      throw new Error(
+        `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
+      );
+    return;
+  }
+  makeGroupFolders(folder, access);
+}
+
+/**
+ * Resolves a POSIX path component by component in filesystem order (expanding each symlink before applying
+ * subsequent `..`), without Node/Bun's `path.resolve` pre-collapsing `symlink/..`. Returns null if any
+ * component cannot be stat'd or exceeds MAX_ANCESTOR_SYMLINKS.
+ */
+function resolveRealDir(path: string): string | null {
+  const raw = path.startsWith("/") ? path : `${process.cwd()}/${path}`;
+  const stack: string[] = [];
+  const pending = raw.split("/").filter((s) => s !== "");
+  let symlinks = 0;
+  while (pending.length > 0) {
+    const seg = pending.shift()!;
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      stack.pop();
+      continue;
+    }
+    const next = "/" + [...stack, seg].join("/");
+    let lst: Stats;
+    try {
+      lst = lstatSync(next);
+    } catch {
+      return null;
+    }
+    if (lst.isSymbolicLink()) {
+      if (++symlinks > MAX_ANCESTOR_SYMLINKS) return null;
+      const target = readlinkSync(next);
+      const parts = target.split("/").filter((s) => s !== "");
+      if (target.startsWith("/")) stack.length = 0;
+      pending.unshift(...parts);
+    } else {
+      stack.push(seg);
+    }
+  }
+  return "/" + stack.join("/");
+}
+
+/**
+ * Resolves a socket path (or its existing parent directory) using filesystem component semantics before appending
+ * the basename, so symlinked aliases — including paths with an intermediate symlink followed by `..` — are detected.
+ */
+function canonicalSocketPath(path: string): string {
+  const existing = resolveRealDir(path);
+  if (existing !== null) return existing;
+  const trimmed = path.replace(/\/+$/, "");
+  const slash = trimmed.lastIndexOf("/");
+  const dir = slash < 0 ? "." : slash === 0 ? "/" : trimmed.slice(0, slash);
+  const base = slash < 0 ? trimmed : trimmed.slice(slash + 1);
+  if (base !== "" && base !== "." && base !== "..") {
+    const realDir = resolveRealDir(dir);
+    if (realDir !== null) return join(realDir, base);
+  }
+  return resolve(path);
+}
+
+/**
+ * Where the Path A link proxy listens. In group-socket mode, it sits next to `plugins.sock` in the group folder
+ * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 and claude-proxy can reach peers.
+ */
+export function linkSocketPath(
+  data: string,
+  pluginSocket: string,
+  access: SocketAccess,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") return "\\\\.\\pipe\\kitshn-link";
+  const linkPath =
+    access.mode === OWNER_ONLY.mode
+      ? join(data, "link.sock")
+      : join(dirname(resolve(pluginSocket)), "link.sock");
+  if (canonicalSocketPath(linkPath) === canonicalSocketPath(pluginSocket))
+    throw new Error(
+      `the plugin socket path ${pluginSocket} collides with link.sock. Name the plugin socket plugins.sock instead.`,
+    );
+  return linkPath;
 }
 
 /** Starts the daemon and returns its stop function. */
 export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const { identity, data, log } = options;
-  // The link socket, the plugin socket and the backups live here, for the daemon user only.
+  // Backups live here, and in default 0600 mode the link and plugin sockets do too; stays 0700 for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
   const pluginAccess = options.pluginSocketAccess ?? OWNER_ONLY;
   if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);
@@ -163,40 +410,50 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   /** The title of the place card and the zone from the last `accepted`. */
   let machineName = identity.machineId;
   let zone: string | null = null;
-  const linkSocket = process.platform === "win32" ? "\\\\.\\pipe\\kitshn-link" : join(data, "link.sock");
-  const links = await serveLinks(linkSocket, {
-    reach,
-    token: () => identity,
-    log,
-    audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
-  });
-  const plugins = await servePlugins(
-    options.pluginSocket,
+  const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
+  const links = await serveLinks(
+    linkSocket,
     {
-      host,
-      grants,
-      access,
       reach,
-      states,
-      worker: () => current,
-      linkSocket,
-      identity,
-      allowedPlugins: options.allowedPlugins,
+      token: () => identity,
       log,
-      status: () => ({
-        version: options.version,
-        protocol: V3_PROTOCOL,
-        connected: accepted,
-        machineId: identity.machineId,
-        machineName,
-        zone,
-        server: identity.server,
-        plugins: host.report(),
-        grantsCount: grants.size,
-      }),
+      audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
     },
     pluginAccess,
   );
+  let plugins: Awaited<ReturnType<typeof servePlugins>>;
+  try {
+    plugins = await servePlugins(
+      options.pluginSocket,
+      {
+        host,
+        grants,
+        access,
+        reach,
+        states,
+        worker: () => current,
+        linkSocket,
+        identity,
+        allowedPlugins: options.allowedPlugins,
+        log,
+        status: () => ({
+          version: options.version,
+          protocol: V3_PROTOCOL,
+          connected: accepted,
+          machineId: identity.machineId,
+          machineName,
+          zone,
+          server: identity.server,
+          plugins: host.report(),
+          grantsCount: grants.size,
+        }),
+      },
+      pluginAccess,
+    );
+  } catch (err) {
+    links.stop();
+    throw err;
+  }
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {

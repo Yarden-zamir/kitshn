@@ -5,13 +5,14 @@
 // proxy of kitshn 2, with the card id in place of `<provider>/<machine id>`.
 import type { CardId } from "@kitshn/core/client";
 import { once } from "node:events";
-import { chmodSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { type Socket, connect as connectTcp, createServer as createListener } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
 import type { Peer } from "./protocol.ts";
 import { errorText } from "./run.ts";
+import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
@@ -136,12 +137,17 @@ export interface LinkOptions {
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
 
 /**
- * Serves the link proxy on a Unix socket of mode 0600 in the daemon's private folder, or a Windows named pipe (which
- * gives access only to its owner, SYSTEM and Administrators). A `node:net` listener takes each connection and gives
- * it to the HTTP server, which never listens itself, so the same code serves a pipe. Known limit: only the daemon
- * user reaches the socket; the shared-folder socket for other local users (K-701) comes back when a plugin needs it.
+ * Serves the link proxy on a Unix socket (mode 0600 in the daemon's private folder by default, or mode 0660 in the
+ * group socket folder when `access` enables group plugins) or a Windows named pipe (which gives access only to its
+ * owner, SYSTEM and Administrators). A `node:net` listener takes each connection and gives it to the HTTP server,
+ * which never listens itself, so the same code serves a pipe. Known limit: in 0660 mode, file mode and group
+ * membership are the gate (no K-701 peer uid check).
  */
-export function serveLinks(path: string, options: LinkOptions): Promise<{ readonly stop: () => void }> {
+export function serveLinks(
+  path: string,
+  options: LinkOptions,
+  access: SocketAccess = OWNER_ONLY,
+): Promise<{ readonly stop: () => void }> {
   const scheme = options.scheme ?? "https";
   const refuse = (response: ServerResponse, status: number, error: string) => {
     response.writeHead(status, { "content-type": "application/json" });
@@ -245,15 +251,33 @@ export function serveLinks(path: string, options: LinkOptions): Promise<{ readon
   if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
     listener.once("error", reject);
-    listener.listen(path, () => {
-      if (!isPipe(path)) chmodSync(path, 0o600);
-      resolve({
-        stop: () => {
-          listener.close();
-          server.close();
-        },
+    // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
+    const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
+    try {
+      listener.listen(path, () => {
+        if (!isPipe(path)) {
+          try {
+            chmodSync(path, 0o600);
+            if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+            if (access.mode !== 0o600) chmodSync(path, access.mode);
+          } catch (error) {
+            listener.close();
+            server.close();
+            rmSync(path, { force: true });
+            reject(error);
+            return;
+          }
+        }
+        resolve({
+          stop: () => {
+            listener.close();
+            server.close();
+          },
+        });
       });
-    });
+    } finally {
+      if (prevUmask !== null) process.umask(prevUmask);
+    }
   });
 }
 

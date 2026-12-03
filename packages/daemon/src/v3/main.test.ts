@@ -1,8 +1,19 @@
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  lchownSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
-import { allowedPlugins, groupIdOf, prepareSocketFolder, readIdentity } from "./daemon.ts";
+import { allowedPlugins, groupIdOf, prepareSocketFolder, readIdentity, startDaemon } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { type MachineIo, machineEnv, runMachineCommand } from "./machine-cli.ts";
@@ -265,14 +276,192 @@ describe("the folder of a group plugin socket", () => {
   });
 
   it("makes a missing socket folder 0750, and leaves an existing one alone", () => {
-    const root = tempFolder();
+    // Use /tmp (traversable by all groups) instead of os.tmpdir() (0700 per-user dir on macOS).
+    const root = mkdtempSync("/tmp/kitshn-group-test-");
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    chmodSync(root, 0o755);
     const made = join(root, "run", "kitshn");
-    prepareSocketFolder(join(made, "plugins.sock"), join(root, "data"), group);
+    const prevUmask = process.umask(0o077);
+    try {
+      prepareSocketFolder(join(made, "plugins.sock"), join(root, "data"), group);
+    } finally {
+      process.umask(prevUmask);
+    }
+    expect(statSync(join(root, "run")).mode & 0o777).toBe(0o750);
     expect(statSync(made).mode & 0o777).toBe(0o750);
+
+    const trustedParent = join(root, "real-parent");
+    mkdirSync(trustedParent, { mode: 0o755 });
+    const symlinkParent = join(root, "link-parent");
+    symlinkSync(trustedParent, symlinkParent);
+    const underLink = join(symlinkParent, "kitshn-sock");
+    prepareSocketFolder(join(underLink, "plugins.sock"), join(root, "data"), group);
+    expect(statSync(underLink).mode & 0o777).toBe(0o750);
     const existing = join(root, "shared");
     mkdirSync(existing, { mode: 0o755 });
     prepareSocketFolder(join(existing, "plugins.sock"), join(root, "data"), group);
     expect(statSync(existing).mode & 0o777).toBe(0o755);
+
+    const worldWritable = join(root, "world");
+    mkdirSync(worldWritable, { mode: 0o755 });
+    chmodSync(worldWritable, 0o777);
+    expect(() => prepareSocketFolder(join(worldWritable, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not be group- or world-writable/,
+    );
+
+    const groupWritable = join(root, "grp-w");
+    mkdirSync(groupWritable, { mode: 0o755 });
+    chmodSync(groupWritable, 0o770);
+    expect(() => prepareSocketFolder(join(groupWritable, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not be group- or world-writable/,
+    );
+
+    const linkDir = join(root, "symlink-dir");
+    symlinkSync(existing, linkDir);
+    expect(() => prepareSocketFolder(join(linkDir, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not a symlink/,
+    );
+
+    const wrongGroup = join(root, "wrong-group");
+    mkdirSync(wrongGroup, { mode: 0o750 });
+    chmodSync(wrongGroup, 0o750);
+    const otherGid = (process.getgid!() + 1) % 60000;
+    expect(() =>
+      prepareSocketFolder(join(wrongGroup, "plugins.sock"), join(root, "data"), {
+        mode: 0o660,
+        group: otherGid,
+      }),
+    ).toThrow(/not traversable by group/);
+
+    // Symlink whose resolved target sits under an untraversable or writable ancestor must be rejected.
+    const privateParent = join(root, "private-parent");
+    mkdirSync(privateParent, { mode: 0o700 });
+    chmodSync(privateParent, 0o700);
+    const safeInsidePrivate = join(privateParent, "safe");
+    mkdirSync(safeInsidePrivate, { mode: 0o755 });
+    chmodSync(safeInsidePrivate, 0o755);
+    const linkToPrivate = join(root, "link-to-private");
+    symlinkSync(safeInsidePrivate, linkToPrivate);
+    expect(() =>
+      prepareSocketFolder(join(linkToPrivate, "kitshn", "plugins.sock"), join(root, "data"), {
+        mode: 0o660,
+        group: otherGid,
+      }),
+    ).toThrow(/not traversable by group/);
+
+    const writableParent = join(root, "writable-parent");
+    mkdirSync(writableParent, { mode: 0o755 });
+    chmodSync(writableParent, 0o777);
+    const safeInsideWritable = join(writableParent, "safe");
+    mkdirSync(safeInsideWritable, { mode: 0o755 });
+    const linkToWritable = join(root, "link-to-writable");
+    symlinkSync(safeInsideWritable, linkToWritable);
+    expect(() =>
+      prepareSocketFolder(join(linkToWritable, "kitshn", "plugins.sock"), join(root, "data"), group),
+    ).toThrow(/writable by another user/);
+
+    // Symlink target containing an intermediate symlink followed by `..` must follow filesystem semantics,
+    // not lexical normalization (e.g. safe/pivot/../good where pivot -> writableParent/child reaches writableParent/good).
+    const safePivotDir = join(root, "safe-pivot");
+    mkdirSync(safePivotDir, { mode: 0o755 });
+    mkdirSync(join(safePivotDir, "good"), { mode: 0o755 });
+    const writableGood = join(writableParent, "good");
+    mkdirSync(writableGood, { mode: 0o755 });
+    symlinkSync(safeInsideWritable, join(safePivotDir, "pivot"));
+    const pivotLink = join(root, "pivot-link");
+    symlinkSync("safe-pivot/pivot/../good", pivotLink);
+    expect(() =>
+      prepareSocketFolder(join(pivotLink, "kitshn", "plugins.sock"), join(root, "data"), group),
+    ).toThrow(/writable by another user/);
+
+    // Attacker-owned symlink inside a sticky directory (/tmp) must be rejected even if its target is trusted.
+    const attackerLink = join("/tmp", `kitshn-attacker-link-${process.pid}-${Date.now()}`);
+    symlinkSync(trustedParent, attackerLink);
+    onTestFinished(() => rmSync(attackerLink, { force: true }));
+    const selfUid = process.getuid!();
+    if (selfUid === 0) lchownSync(attackerLink, 65534, 65534);
+    const simulatedDaemonUid = selfUid === 0 ? 0 : selfUid + 1;
+    expect(() =>
+      prepareSocketFolder(
+        join(attackerLink, "kitshn", "plugins.sock"),
+        join(root, "data"),
+        group,
+        simulatedDaemonUid,
+      ),
+    ).toThrow(/symlink .* owned by another user/);
+
+    // Even when access.group is null (mode 0660 with inherited group), an inaccessible 0700 ancestor
+    // or inaccessible 0700 existing socket folder must be rejected.
+    const privateAncestor = join(root, "private-anc");
+    mkdirSync(privateAncestor, { mode: 0o700 });
+    chmodSync(privateAncestor, 0o700);
+    expect(() =>
+      prepareSocketFolder(join(privateAncestor, "kitshn", "plugins.sock"), join(root, "data"), group),
+    ).toThrow(/not traversable by group/);
+
+    const privateFolder = join(root, "private-folder");
+    mkdirSync(privateFolder, { mode: 0o700 });
+    chmodSync(privateFolder, 0o700);
+    expect(() => prepareSocketFolder(join(privateFolder, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not traversable by group/,
+    );
+
+    // Missing socket folder under a setgid parent with a gid different from process.getgid():
+    // must validate against the inherited gid, accepting valid traversal and rejecting ancestors blocked to it.
+    const primaryGid = process.getgid?.();
+    const altGid = process.getgroups?.().find((g) => g !== primaryGid);
+    if (altGid !== undefined && primaryGid !== undefined) {
+      const setgidParent = join(root, "setgid-parent");
+      mkdirSync(setgidParent, { mode: 0o750 });
+      chownSync(setgidParent, selfUid, altGid);
+      chmodSync(setgidParent, 0o2750);
+      const createdUnderSetgid = join(setgidParent, "sub", "kitshn");
+      prepareSocketFolder(join(createdUnderSetgid, "plugins.sock"), join(root, "data"), group);
+      expect(statSync(createdUnderSetgid).gid).toBe(altGid);
+      expect(statSync(createdUnderSetgid).mode & 0o777).toBe(0o750);
+      if (process.platform === "linux") expect(statSync(createdUnderSetgid).mode & 0o2000).toBe(0o2000);
+      // Restart against the now-existing folder must still validate cleanly against the inherited gid.
+      prepareSocketFolder(join(createdUnderSetgid, "plugins.sock"), join(root, "data"), group);
+
+      const blockedOuter = join(root, "blocked-outer");
+      mkdirSync(blockedOuter, { mode: 0o750 });
+      chownSync(blockedOuter, selfUid, primaryGid);
+      chmodSync(blockedOuter, 0o750);
+      const innerSetgid = join(blockedOuter, "inner-setgid");
+      mkdirSync(innerSetgid, { mode: 0o750 });
+      chownSync(innerSetgid, selfUid, altGid);
+      chmodSync(innerSetgid, 0o2750);
+      expect(() =>
+        prepareSocketFolder(join(innerSetgid, "kitshn", "plugins.sock"), join(root, "data"), group),
+      ).toThrow(new RegExp(`not traversable by group ${altGid}`));
+    }
+  });
+
+  it("stops link.sock if servePlugins fails during startDaemon", async () => {
+    const root = tempFolder();
+    const data = join(root, "data");
+    const badPluginSocket = join(root, "already-a-dir");
+    mkdirSync(badPluginSocket, { mode: 0o700 });
+    await expect(
+      startDaemon({
+        version: "test",
+        data,
+        pluginSocket: badPluginSocket,
+        publicAddresses: async () => ({ v4: null, v6: null }),
+        update: async () => ({ ok: true, output: "" }),
+        identity: {
+          server: "https://kit.example",
+          machineId: "m1",
+          clientId: "c",
+          clientSecret: "s",
+          signingKey: async () => null,
+          attestKey: () => null,
+        },
+        allowedPlugins: new Set(),
+        log: () => {},
+      }),
+    ).rejects.toThrow();
+    expect(existsSync(join(data, "link.sock"))).toBe(false);
   });
 
   it("finds a group id in the group file", () => {
