@@ -12,14 +12,33 @@ import {
   type Resource,
   actorIdOf,
   machineActorId,
+  membershipsFromGeometry,
 } from "../src/core/model.ts";
 import { seed } from "../src/core/seed.ts";
 import { serviceTokenIds } from "../src/v3/kernel/cloudflare.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
-import { stateRows, getCard, getCfObject, getMeta, getPluginKv, wiresOn } from "../src/v3/db/store.ts";
+import {
+  addChange,
+  deleteWire,
+  getCard,
+  getCfObject,
+  getMeta,
+  getPluginKv,
+  putCard,
+  putWire,
+  stateRows,
+  wiresOn,
+} from "../src/v3/db/store.ts";
 import { type AllowedDiff, verifyImport } from "../src/v3/migrate/diff.ts";
 import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
-import { ACCESS_KIND, type MigrationReport, importV2, roomIdOf } from "../src/v3/migrate/import.ts";
+import {
+  ACCESS_KIND,
+  type MigrationReport,
+  NATIVE_UPGRADE_KEY,
+  importV2,
+  roomIdOf,
+  upgradeImportedV2,
+} from "../src/v3/migrate/import.ts";
 import { migrate } from "../src/worker/migrations.ts";
 import type { V3Migrate } from "./v3-migrate-worker.ts";
 
@@ -120,6 +139,7 @@ const circles: Circle[] = [
     { endsAt: NOW + 60 * MINUTE, members: [{ _tag: "everyone" }, actor(friend.id)] },
   ),
   circle("agents", { x: 2400, y: 0, r: 100 }, { level: "use", members: [actor(agent.id)] }),
+  circle("ops", { x: -1100, y: 200, r: 100 }, { level: "control", members: [actor(ci.id)] }),
 ];
 
 const resource = (id: string, kind: Resource["kind"], rest: Partial<Resource> = {}): Resource => ({
@@ -162,6 +182,9 @@ const cards: Array<[Resource, { x: number; y: number }]> = [
     }),
     { x: -900, y: 150 },
   ], // friends, and Owner by K-719
+  [resource("app", "site.compose", { machine: machine.id }), { x: -1050, y: 150 }], // ops (control) and friends (use)
+  [resource("api", "site.worker"), { x: -650, y: 100 }], // friends (use), deployed as kitshn-api
+  [resource("draft", "site.worker", { addresses: [] }), { x: -650, y: -50 }], // friends (use), never deployed
 ];
 
 /** A v2 database from the real v2 migrations, with every kind of row that the importer reads or must keep. */
@@ -178,6 +201,11 @@ function seedV2(storage: DurableObjectStorage) {
     sql.exec("INSERT INTO places (id, x, y) VALUES (?, ?, ?)", card.id, point.x, point.y);
   }
   body("share_settings", "wiki/friends", { level: null, endsAt: NOW + 30 * MINUTE });
+  sql.exec(
+    `INSERT INTO deploys (id, repo, environment, resource_id, address, script, kind, sha, state, expires_at, app)
+     VALUES ('d1', 'o/api', 'prod', 'api', 'api.example.com', 'kitshn-api-old', 'deploy', 'a', 'done', 1, 'worker'),
+            ('d2', 'o/api', 'prod', 'api', 'api.example.com', 'kitshn-api', 'deploy', 'b', 'done', 2, 'worker')`,
+  );
   sql.exec("INSERT INTO card_ends (id, ends_at, set_by) VALUES ('demo', ?, NULL)", NOW + 120 * MINUTE);
   body("stacks", "s1", { id: "s1", name: "sites", members: ["blog", "demo"] });
   sql.exec(
@@ -371,6 +399,131 @@ describe("importV2", () => {
       });
       expect(getCard(sql, machine.id)?.kind).toBe("place");
       expect(wiresOn(sql, "card", "wiki")).toMatchObject([{ level: "view", endsAt: NOW + 30 * MINUTE }]);
+    });
+  });
+
+  it("imports Compose and Worker apps as native v3 cards at the real levels of their circles", async () => {
+    await withDb((storage) => {
+      seedV2(storage);
+      imported(importV2(storage, NOW));
+      const sql = storage.sql;
+      const face = { status: "online", address: "app.example.com" };
+      // v2 clamped both shares to `view`; v3 keeps `control` of ops (its Room) and `use` of friends (a card Wire).
+      expect(getCard(sql, "app")).toMatchObject({
+        kind: "compose-app",
+        placeId: machine.id,
+        roomId: roomIdOf("ops"),
+        body: { name: "app", title: "app", ...face, project: "app", v2: { kind: "site.compose" } },
+      });
+      expect(wiresOn(sql, "room", roomIdOf("ops"))).toMatchObject([
+        { who: roomIdOf("ops"), level: "control" },
+      ]);
+      expect(wiresOn(sql, "card", "app")).toMatchObject([{ who: roomIdOf("friends"), level: "use" }]);
+      expect(getCard(sql, "api")).toMatchObject({
+        kind: "cf-app",
+        roomId: roomIdOf("friends"),
+        body: {
+          title: "api",
+          status: "online",
+          address: "api.example.com",
+          script: "kitshn-api",
+          hostnames: [],
+        },
+      });
+      // A Worker with no deploy has no script, so it stays a v2 card with its face.
+      expect(getCard(sql, "draft")).toMatchObject({
+        kind: "site.worker",
+        roomId: roomIdOf("friends"),
+        body: { title: "draft", status: "online" },
+      });
+      // An origin-served static site keeps its kind, so R2 never answers its address.
+      expect(getCard(sql, "blog")).toMatchObject({
+        kind: "site.static",
+        body: { title: "blog", address: "blog.example.com" },
+      });
+      expect(getMeta(sql, NATIVE_UPGRADE_KEY)).toBe(String(NOW));
+      expect(upgradeImportedV2(storage, NOW)).toEqual({ status: "already-upgraded" });
+    });
+  });
+
+  it("upgrades a store of an older import once, by its v2 memberships, and keeps rows that v3 changed", async () => {
+    await withDb((storage) => {
+      seedV2(storage);
+      const sql = storage.sql;
+      imported(importV2(storage, NOW));
+      // The older import: v2 kinds, a v2 copy only, and every share of a v2 app clamped to `view` in Private.
+      sql.exec("DELETE FROM meta WHERE key = ?", NATIVE_UPGRADE_KEY);
+      for (const [id, kind] of [
+        ["app", "site.compose"],
+        ["api", "site.worker"],
+      ] as const) {
+        const card = getCard(sql, id)!;
+        putCard(sql, { ...card, kind, roomId: "private", body: { name: id, v2: { kind } } });
+        for (const circleId of id === "app" ? ["ops", "friends"] : ["friends"])
+          putWire(sql, {
+            id: `w:${id}:${circleId}`,
+            targetKind: "card",
+            targetId: id,
+            who: roomIdOf(circleId),
+            level: "view",
+            ops: null,
+            needsPasskey: false,
+            asks: null,
+            endsAt: null,
+          });
+      }
+      // v3 edits since the import: `both` got a new title, and the friends Wire of `app` was deleted.
+      const both = getCard(sql, "both")!;
+      putCard(sql, { ...both, body: { title: "edited" } });
+      deleteWire(sql, "w:app:friends");
+      addChange(sql, {
+        at: NOW,
+        member: "owner",
+        summary: "edits",
+        patch: [
+          { table: "cards", id: "both", before: null },
+          { table: "wires", id: "w:app:friends", before: null },
+        ],
+        undoes: null,
+      });
+      // Migration 50 of kitshn 2: the explicit circles of each card. `draft` sits in friends, but its membership is ops.
+      const v2Circles = new Map(circles.map((each) => [each.id, each]));
+      const memberships = membershipsFromGeometry(
+        v2Circles,
+        new Map(cards.map(([card, point]) => [card.id, point])),
+      );
+      for (const [id, held] of memberships)
+        sql.exec(
+          "INSERT INTO memberships (id, body) VALUES (?, ?)",
+          id,
+          JSON.stringify(id === "draft" ? ["ops"] : held),
+        );
+
+      const report = upgradeImportedV2(storage, NOW + MINUTE);
+      expect(report).toMatchObject({
+        status: "upgraded",
+        upgradedAt: NOW + MINUTE,
+        removedWires: ["w:api:friends", "w:app:ops"],
+        kept: ["cards/both", "wires/w:app:friends"],
+      });
+      expect(getCard(sql, "app")).toMatchObject({ kind: "compose-app", roomId: roomIdOf("ops") });
+      expect(getCard(sql, "api")).toMatchObject({ kind: "cf-app", body: { script: "kitshn-api" } });
+      expect(getCard(sql, "draft")?.roomId).toBe(roomIdOf("ops"));
+      expect(getCard(sql, "both")?.body).toEqual({ title: "edited" });
+      // A Wire that v3 deleted stays deleted.
+      expect(wiresOn(sql, "card", "app")).toEqual([]);
+      expect(wiresOn(sql, "card", "api")).toEqual([]);
+      expect(checkK105(buildGraph(readV3GraphInput(sql)), NOW).ok).toBe(true);
+
+      const rows = stateRows(sql);
+      expect(upgradeImportedV2(storage, NOW + 2 * MINUTE)).toEqual({ status: "already-upgraded" });
+      expect(stateRows(sql)).toEqual(rows);
+    });
+  });
+
+  it("upgrades only a store that an import made", async () => {
+    await withDb((storage) => {
+      expect(upgradeImportedV2(storage, NOW)).toEqual({ status: "not-imported" });
     });
   });
 
