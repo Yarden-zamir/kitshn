@@ -1,7 +1,9 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
-import type { CardId, Graph } from "@kitshn/core";
+import type { Card, CardId, Graph } from "@kitshn/core";
+import { Option, Schema } from "effect";
 import type { Service } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
+import { COMPOSE_APP_KIND } from "../migrate/import.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
@@ -11,7 +13,15 @@ import {
   type CfApiClient,
   type ReconcileResult,
 } from "../reconcile/engine.ts";
-import { planDesired, type Exposure, type PlanInput } from "../reconcile/plan.ts";
+import {
+  ACCESS_NAME_PREFIX,
+  planDesired,
+  type AccessAppListing,
+  type CloudflaredRule,
+  type Exposure,
+  type PlanInput,
+  type TunnelSites,
+} from "../reconcile/plan.ts";
 import { daemonTunnels, placeMachines, type DaemonTunnel } from "./connect.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -24,6 +34,8 @@ export interface CloudflareConfig {
   readonly edgeScript: string;
   /** The tunnel of a place card. null keeps the tunnel exposures of that place out of Cloudflare (fails closed). */
   readonly tunnelOf: (placeId: CardId) => string | null;
+  /** K-603: the Access team of the origin checks, the first label of `ACCESS_TEAM_DOMAIN`. null: no check. */
+  readonly teamName: string | null;
 }
 
 /** The cloudflared ingress service of a daemon exposure. */
@@ -45,7 +57,7 @@ export function exposuresOf(
 ): Exposure[] {
   const declared = declaredExposures(graph, registry, config);
   const claimed = new Set(declared.map((exposure) => exposure.hostname));
-  const reported = daemon.flatMap(({ placeId, cardId, hostname, service }): Exposure[] => {
+  const reported = daemon.flatMap(({ placeId, cardId, hostname, service, httpHostHeader }): Exposure[] => {
     if (claimed.has(hostname)) {
       console.warn(`v3 daemon exposure ${hostname} of ${cardId} is claimed already; it stays out`);
       return [];
@@ -53,7 +65,13 @@ export function exposuresOf(
     const tunnelId = config.tunnelOf(placeId);
     if (tunnelId === null) return [];
     claimed.add(hostname);
-    const target = { kind: "tunnel", tunnelId, service: ingressOf(service), offline: false } as const;
+    const target = {
+      kind: "tunnel",
+      tunnelId,
+      service: ingressOf(service),
+      offline: false,
+      ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
+    } as const;
     return [{ cardId, hostname, zoneId: config.zoneId, target }];
   });
   return [...declared, ...reported];
@@ -88,6 +106,177 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
       }
     });
   });
+}
+
+/** #348: the kinds of cards that a tunnel of their place serves under their hostnames. */
+const TUNNEL_SITE_KINDS: ReadonlySet<string> = new Set([COMPOSE_APP_KIND, "site.compose", "site.live"]);
+
+/** The hostnames on the body of a site card: v3 `hostname`, the face `address`, and the v2 `addresses`. */
+const SiteBody = Schema.Struct({
+  hostname: Schema.optionalKey(Schema.String),
+  address: Schema.optionalKey(Schema.String),
+  v2: Schema.optionalKey(
+    Schema.Struct({
+      addresses: Schema.optionalKey(Schema.Array(Schema.String)),
+      /** K-824: an instance on another machine serves its own address there. */
+      instances: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ machine: Schema.String, address: Schema.String })),
+      ),
+    }),
+  ),
+});
+const decodeSiteBody = Schema.decodeUnknownOption(SiteBody);
+
+function siteHostnames(card: Card): string[] {
+  const body = decodeSiteBody(card.body);
+  if (Option.isNone(body)) {
+    console.error(
+      `v3 site card ${card.id} has a body with no readable hostnames; its tunnel rules are not guarded`,
+    );
+    return [];
+  }
+  const { hostname, address, v2 } = body.value;
+  const elsewhere = new Set(
+    (v2?.instances ?? []).filter((each) => each.machine !== card.placeId).map((each) => each.address),
+  );
+  return [hostname, address, ...(v2?.addresses ?? [])].filter(
+    (each): each is string => each !== undefined && !elsewhere.has(each),
+  );
+}
+
+const IngressRule = Schema.Struct({
+  hostname: Schema.String,
+  path: Schema.optionalKey(Schema.String),
+  service: Schema.String,
+  originRequest: Schema.optionalKey(
+    Schema.Struct({
+      httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
+      access: Schema.optionalKey(
+        Schema.Struct({
+          required: Schema.Literal(true),
+          teamName: Schema.String,
+          audTag: Schema.Array(Schema.String),
+        }),
+      ),
+    }),
+  ),
+});
+const decodeRule = Schema.decodeUnknownOption(IngressRule);
+/** The host rules of an ingress list; the catch-all has no hostname, so it stays out. */
+const rulesOf = (ingress: unknown): CloudflaredRule[] | null =>
+  Array.isArray(ingress) ? ingress.flatMap((rule) => Option.toArray(decodeRule(rule))) : null;
+
+const fieldOf = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+
+/** The ingress that the reconciler last wrote to a tunnel, or null when it wrote none. */
+function appliedRules(sql: SqlStorage, tunnelId: string): CloudflaredRule[] | null {
+  const applied = store.getCfObject(sql, "tunnel_ingress", tunnelId)?.applied ?? null;
+  return rulesOf(fieldOf(fieldOf(applied, "body"), "ingress"));
+}
+
+/**
+ * The ingress that kitshn 2 last wrote to the tunnel of a machine, from the v2 `tunnel_objects` table that the import
+ * keeps. Known limit: it can be older than the tunnel. Revisit when the v2 tables go.
+ */
+function v2Rules(sql: SqlStorage, machineId: string): CloudflaredRule[] | null {
+  const table = sql
+    .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tunnel_objects'")
+    .toArray();
+  if (table.length === 0) return null;
+  const [row] = sql
+    .exec<{ applied: string }>("SELECT applied FROM tunnel_objects WHERE machine_id = ?", machineId)
+    .toArray();
+  if (row === undefined || row.applied === "") return null;
+  try {
+    return rulesOf(fieldOf(fieldOf(JSON.parse(row.applied), "config"), "ingress"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * #348: per tunnel, the hostnames of its placed site cards and the rules that it holds now: those that the reconciler
+ * wrote, then the kitshn 2 rules of hostnames that it did not write.
+ */
+export function tunnelSites(
+  sql: SqlStorage,
+  graph: Graph,
+  config: CloudflareConfig,
+): Map<string, TunnelSites> {
+  const placed = new Map<string, { placeId: CardId; hosts: Set<string> }>();
+  for (const card of graph.cards.values()) {
+    if (!TUNNEL_SITE_KINDS.has(card.kind) || card.placeId === null) continue;
+    const tunnelId = config.tunnelOf(card.placeId);
+    if (tunnelId === null) continue;
+    const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Set<string>() };
+    for (const hostname of siteHostnames(card)) entry.hosts.add(hostname);
+    placed.set(tunnelId, entry);
+  }
+  const tunnels = new Map<string, TunnelSites>();
+  for (const [tunnelId, { placeId, hosts }] of placed) {
+    const written = appliedRules(sql, tunnelId);
+    const older = v2Rules(sql, placeId);
+    const writtenHosts = new Set((written ?? []).map((rule) => rule.hostname));
+    const applied =
+      written === null && older === null
+        ? null
+        : [...(written ?? []), ...(older ?? []).filter((rule) => !writtenHosts.has(rule.hostname))];
+    tunnels.set(tunnelId, { placed: hosts, applied });
+  }
+  return tunnels;
+}
+
+/** The `meta` key of the Access applications that K-1623 reads, and when kitshn read them. */
+const ACCESS_APPS_KEY = "v3_cf_access_apps";
+/** K-1623: kitshn reads the Access applications again at most this often, as kitshn 2 did. */
+export const ACCESS_APPS_MS = 10 * 60_000;
+
+const AccessApp = Schema.Struct({
+  name: Schema.String,
+  domain: Schema.String,
+  aud: Schema.String,
+  self_hosted_domains: Schema.optionalKey(Schema.Array(Schema.String)),
+  policies: Schema.optionalKey(Schema.Array(Schema.Struct({ decision: Schema.String }))),
+});
+const decodeApp = Schema.decodeUnknownOption(AccessApp);
+const decodeAppsCache = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ at: Schema.Number, apps: Schema.Array(AccessApp) })),
+);
+
+/**
+ * K-1623: the path applications that kitshn did not make, from the cache of at most `ACCESS_APPS_MS`. A failed read
+ * keeps the old list; with none, the answer is null, so the plan holds every tunnel.
+ */
+export async function foreignAccessApps(
+  sql: SqlStorage,
+  client: CfApiClient,
+  now: number,
+): Promise<readonly AccessAppListing[] | null> {
+  const text = store.getMeta(sql, ACCESS_APPS_KEY);
+  const cached = text === null ? null : Option.getOrNull(decodeAppsCache(text));
+  if (cached !== null && cached.at + ACCESS_APPS_MS > now) return cached.apps;
+  try {
+    const apps = (await client.listAccessApps())
+      .flatMap((app) => Option.toArray(decodeApp(app)))
+      .filter(
+        (app) =>
+          !app.name.startsWith(ACCESS_NAME_PREFIX) &&
+          [app.domain, ...(app.self_hosted_domains ?? [])].some((domain) => domain.includes("/")),
+      )
+      .map(({ name, domain, aud, self_hosted_domains, policies }) => ({
+        name,
+        domain,
+        aud,
+        ...(self_hosted_domains === undefined ? {} : { self_hosted_domains }),
+        ...(policies === undefined ? {} : { policies: policies.map(({ decision }) => ({ decision })) }),
+      }));
+    store.putMeta(sql, ACCESS_APPS_KEY, JSON.stringify({ at: now, apps }));
+    return apps;
+  } catch (error) {
+    console.warn(`v3 could not read the Access applications (K-1623): ${String(error)}`);
+    return cached?.apps ?? null;
+  }
 }
 
 /**
@@ -137,16 +326,32 @@ export async function reconcileCloudflare(input: {
   readonly expired: readonly store.Wire[];
 }): Promise<ReconcileResult> {
   const { sql, graph, registry, config, now, expired } = input;
+  const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
+  const tunnels = tunnelSites(sql, graph, config);
+  const hasTunnels = tunnels.size > 0 || exposures.some((exposure) => exposure.target.kind === "tunnel");
   const plan = planDesired({
     graph,
-    exposures: exposuresOf(graph, registry, config, daemonTunnels(sql, graph)),
+    exposures,
     now,
     edgeScript: config.edgeScript,
     serviceTokenId: serviceTokenIds(sql, graph),
     pauseMode: pauseModeOf(sql),
+    teamName: config.teamName,
+    accessApps: hasTunnels ? await foreignAccessApps(sql, config.client, now) : [],
+    tunnels,
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);
-  const run = { desired: plan.objects, store: sqlCfObjectStore(sql), client: config.client, now };
+  for (const { tunnelId, reason } of plan.heldTunnels)
+    console.warn(`v3 leaves the ingress of tunnel ${tunnelId} as it is: ${reason}`);
+  if (plan.keptHosts.length > 0)
+    console.warn(`v3 keeps the ingress of placed cards that no daemon reports: ${plan.keptHosts.join(", ")}`);
+  const run = {
+    desired: plan.objects,
+    store: sqlCfObjectStore(sql),
+    client: config.client,
+    now,
+    heldTunnels: plan.heldTunnels.map((held) => held.tunnelId),
+  };
   return expired.length === 0 ? reconcile(run) : revokeSessionsForExpiredWires({ ...run, graph, expired });
 }

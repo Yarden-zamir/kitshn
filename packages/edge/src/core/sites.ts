@@ -1,5 +1,15 @@
 // K-1131, K-619: what the owner or an agent pasted as a site, and the running servers that a daemon reports.
 // Pure, so the map, the daemon and the CLI read the same forms.
+import { fnv } from "./model.ts";
+
+/**
+ * K-1104: the card id of the live site `name` of a machine. A long id keeps a hash of the machine and the name
+ * instead of being cut, so two sites never meet. The daemon names the same id (`packages/daemon/src/v3/legacy-sites.ts`).
+ */
+export const liveSiteId = (machineId: string, name: string) => {
+  const full = `live-${machineId}-${name}`;
+  return full.length <= 63 ? full : `live-${fnv(`${machineId}/${name}`)}-${name}`.slice(0, 63);
+};
 
 /** K-1131: what kitshn understood from a pasted site. */
 export type SiteInput =

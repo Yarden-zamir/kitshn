@@ -14,8 +14,14 @@ import {
 } from "@kitshn/core/client";
 import type { CfObject, Json } from "../db/store.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
-import { planDesired, type Exposure, type ExposureTarget } from "./plan.ts";
-import type { CfKind } from "./plan.ts";
+import {
+  planDesired,
+  type AccessAppListing,
+  type CfKind,
+  type Exposure,
+  type ExposureTarget,
+  type PlanInput,
+} from "./plan.ts";
 
 export const ZONE = "zone-1";
 export const EDGE_SCRIPT = "kitshn";
@@ -58,7 +64,14 @@ export const wire = (
  * Room `work` holds card `site` and the place card `mac`; `alice`, `bob` and `carol` are people, `ci` is a token, `mac`
  * is the machine of the place `mac`, and `mac-web` is an attested sub-identity of it.
  */
-export function world(wires: readonly Wire[], options: { publicSite?: boolean } = {}): Graph {
+export function world(
+  wires: readonly Wire[],
+  options: {
+    publicSite?: boolean;
+    /** More cards in room `work`, placed on `mac`. */
+    cards?: ReadonlyArray<{ readonly id: string; readonly kind: string; readonly public?: boolean }>;
+  } = {},
+): Graph {
   const site: Card = {
     id: "site" as CardId,
     kind: "compose-app",
@@ -68,9 +81,16 @@ export function world(wires: readonly Wire[], options: { publicSite?: boolean } 
     body: null,
   };
   const mac: Card = { ...site, id: "mac" as CardId, kind: "place", public: false };
+  const more = (options.cards ?? []).map((card): Card => ({
+    ...site,
+    id: card.id as CardId,
+    kind: card.kind,
+    placeId: "mac" as CardId,
+    public: card.public ?? false,
+  }));
   return buildGraph({
     rooms: [room("work")],
-    cards: [site, mac],
+    cards: [site, mac, ...more],
     wires,
     members: [
       person("alice"),
@@ -99,8 +119,18 @@ export const exposure = (
   hostname = "site.example.com",
 ): Exposure => ({ cardId: "site" as CardId, hostname, zoneId: ZONE, target });
 
-export const plan = (graph: Graph, exposures: readonly Exposure[], now = T0, pauseMode: PauseMode = "off") =>
+export const plan = (
+  graph: Graph,
+  exposures: readonly Exposure[],
+  now = T0,
+  pauseMode: PauseMode = "off",
+  more: Partial<Pick<PlanInput, "teamName" | "accessApps" | "tunnels">> = {},
+) =>
   planDesired({
+    teamName: "team",
+    accessApps: [],
+    tunnels: new Map(),
+    ...more,
     graph,
     exposures,
     now,
@@ -177,6 +207,13 @@ export class FakeCloudflare implements CfApiClient {
   }
   async revokeSessions(appId: string) {
     this.record({ op: "revoke", id: appId });
+  }
+  /** K-1623: what `listAccessApps` answers, and how often it ran (not in `calls`, so call lists stay short). */
+  accessApps: AccessAppListing[] = [];
+  lists = 0;
+  async listAccessApps() {
+    this.lists += 1;
+    return this.accessApps;
   }
   /** The calls since the last `take`, as short labels such as `put access_app`. */
   take(): string[] {

@@ -202,6 +202,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       zoneId: env.CLOUDFLARE_ZONE_ID,
       edgeScript: EDGE_SCRIPT,
       tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
+      teamName: env.ACCESS_TEAM_DOMAIN.split(".")[0] || null,
     };
   }
 

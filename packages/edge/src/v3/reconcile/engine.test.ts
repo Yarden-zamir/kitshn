@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { CardId } from "@kitshn/core/client";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { BACKOFF_BASE_MS, reconcile, revokeSessionsForExpiredWires } from "./engine.ts";
 import type { Exposure } from "./plan.ts";
-import { FakeCloudflare, HOUR, MemoryStore, T0, exposure, plan, wire, world } from "./testkit.ts";
+import { FakeCloudflare, HOUR, MemoryStore, T0, ZONE, exposure, plan, wire, world } from "./testkit.ts";
 
 const tunnel = (offline: boolean) =>
   exposure({ kind: "tunnel", tunnelId: "tun-1", service: "http://localhost:8080", offline });
@@ -116,7 +117,8 @@ describe("reconcile", () => {
 
     cf.heal();
     const healed = await run(undefined, undefined, T0 + 3 * BACKOFF_BASE_MS);
-    expect(cf.take()).toEqual(["put access_app", "put dns"]);
+    // The ingress gets its Access check once the app exists (K-603).
+    expect(cf.take()).toEqual(["put access_app", "put tunnel_ingress", "put dns"]);
     expect(healed).toMatchObject({ nextRetryAt: null, settled: true });
     expect(store.get("access_app", "site:site.example.com")?.error).toBeNull();
   });
@@ -222,5 +224,107 @@ describe("revokeSessionsForExpiredWires (K-409)", () => {
       now,
     });
     expect(cf.take()).toEqual([]);
+  });
+});
+
+describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
+  const graph = world([wire("a", { room: "work" }, "alice")], {
+    cards: [
+      { id: "money", kind: "compose-app" },
+      { id: "tick3d", kind: "compose-app", public: true },
+    ],
+  });
+  const at = (cardId: string, hostname: string, more: { httpHostHeader?: "localhost" } = {}): Exposure => ({
+    cardId: cardId as CardId,
+    hostname,
+    zoneId: ZONE,
+    target: { kind: "tunnel", tunnelId: "tun-1", service: `unix:/s/${cardId}.sock`, offline: false, ...more },
+  });
+  const exposures = [
+    at("money", "money.example.com"),
+    at("tick3d", "tick3d.example.com"),
+    at("site", "dev.example.com", { httpHostHeader: "localhost" }),
+  ];
+  const putIngress = (cf: FakeCloudflare) =>
+    cf.calls.flatMap((call) => (call.op === "put" && call.kind === "tunnel_ingress" ? [call.body] : []));
+
+  it("checks the AUD of each private app that Cloudflare holds, and never a public one", async () => {
+    const store = new MemoryStore();
+    const cf = new FakeCloudflare();
+    const result = await reconcile({ desired: plan(graph, exposures).objects, store, client: cf, now: T0 });
+    const aud = (key: string) => applied(store, "access_app", key)?.aud ?? "";
+    const check = (key: string) => ({ access: { required: true, teamName: "team", audTag: [aud(key)] } });
+    expect(aud("money:money.example.com")).not.toBe("");
+    expect(putIngress(cf)).toEqual([
+      {
+        tunnelId: "tun-1",
+        ingress: [
+          {
+            hostname: "dev.example.com",
+            service: "unix:/s/site.sock",
+            originRequest: { httpHostHeader: "localhost", ...check("site:dev.example.com") },
+          },
+          {
+            hostname: "money.example.com",
+            service: "unix:/s/money.sock",
+            originRequest: check("money:money.example.com"),
+          },
+          { hostname: "tick3d.example.com", service: "unix:/s/tick3d.sock" },
+        ],
+      },
+    ]);
+    expect(result.settled).toBe(true);
+    cf.calls.length = 0;
+    expect(
+      (await reconcile({ desired: plan(graph, exposures).objects, store, client: cf, now: T0 })).calls,
+    ).toBe(0);
+  });
+
+  it("writes no check without a team name", async () => {
+    const cf = new FakeCloudflare();
+    const desired = plan(graph, exposures, T0, "off", { teamName: null }).objects;
+    await reconcile({ desired, store: new MemoryStore(), client: cf, now: T0 });
+    expect(putIngress(cf)[0]).toMatchObject({
+      ingress: [
+        { hostname: "dev.example.com", originRequest: { httpHostHeader: "localhost" } },
+        { hostname: "money.example.com" },
+        { hostname: "tick3d.example.com" },
+      ],
+    });
+    expect(JSON.stringify(putIngress(cf))).not.toContain("audTag");
+  });
+
+  it("neither writes nor deletes a held tunnel, which an unheld plan would wipe", async () => {
+    const before = {
+      tunnelId: "tun-1",
+      ingress: [{ hostname: "groceries.example.com", service: "unix:/g.sock" }],
+    };
+    const row = {
+      kind: "tunnel_ingress",
+      key: "tun-1",
+      desired: null,
+      applied: { id: "tun-1", aud: "", body: before },
+      error: null,
+      retryAt: null,
+    };
+    const held = plan(graph, [], T0, "off", {
+      tunnels: new Map([["tun-1", { placed: new Set(["groceries.example.com"]), applied: null }]]),
+    });
+    expect(held.heldTunnels.map((each) => each.tunnelId)).toEqual(["tun-1"]);
+    const store = new MemoryStore([row]);
+    const cf = new FakeCloudflare();
+    const result = await reconcile({
+      desired: held.objects,
+      store,
+      client: cf,
+      now: T0,
+      heldTunnels: held.heldTunnels.map((each) => each.tunnelId),
+    });
+    expect(cf.take()).toEqual([]);
+    expect(store.get("tunnel_ingress", "tun-1")).toEqual(row);
+    expect(result.settled).toBe(true);
+
+    await reconcile({ desired: plan(graph, []).objects, store, client: cf, now: T0 });
+    expect(cf.take()).toEqual(["remove tunnel_ingress"]);
   });
 });

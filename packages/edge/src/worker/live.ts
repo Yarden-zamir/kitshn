@@ -1,7 +1,7 @@
 import { ACCESS_NAME_PREFIX } from "../core/access.ts";
 import { RESERVED_SITE_NAMES } from "../core/library.ts";
 import type { LiveSiteReport } from "../core/machine.ts";
-import { type Resource, fnv } from "../core/model.ts";
+import type { Resource } from "../core/model.ts";
 import { type AccessRow, appliesBypass } from "./access-sync.ts";
 
 /** One live site of a machine (K-1104), as the Durable Object keeps it. */
@@ -28,11 +28,7 @@ export interface LiveSite {
 export const LIVE_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const TARGET = /^(http:\/\/localhost:(\d{1,5})|unix:\/[^\s]{1,200})$/;
 
-/** A long id keeps a hash of the machine and the name instead of being cut, so two sites never meet. */
-export const liveSiteId = (machineId: string, name: string) => {
-  const full = `live-${machineId}-${name}`;
-  return full.length <= 63 ? full : `live-${fnv(`${machineId}/${name}`)}-${name}`.slice(0, 63);
-};
+export { liveSiteId } from "../core/sites.ts";
 
 /** Checks the sites that a daemon reports. Returns the valid ones and a reason for each refused one. */
 export function parseSites(value: unknown): { sites: Array<LiveSiteReport>; refused: Array<string> } {

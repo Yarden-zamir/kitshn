@@ -24,6 +24,8 @@ export type ExposureTarget =
       readonly service: string;
       /** K-1108: the origin is down or a deploy job runs, so a route of the kitshn Worker answers first. */
       readonly offline: boolean;
+      /** K-1105: a dev server gets the Host header `localhost`. */
+      readonly httpHostHeader?: "localhost";
     }
   | { readonly kind: "worker"; readonly script: string }
   /** The kitshn Worker serves the file from R2. */
@@ -52,7 +54,62 @@ export interface PlanInput {
   readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null;
   /** `lockdown` closes public cards: no Bypass policy, so every hostname asks for an Access login. */
   readonly pauseMode: PauseMode;
+  /** K-603: the Access team of the origin checks (`<team>.cloudflareaccess.com`). null: no rule gets a check. */
+  readonly teamName: string | null;
+  /** K-1623: the Access applications of the account. null: kitshn could not read them, so every tunnel holds. */
+  readonly accessApps: readonly AccessAppListing[] | null;
+  /** #348: per tunnel, the hostnames of placed site cards and the ingress that Cloudflare holds now. */
+  readonly tunnels: ReadonlyMap<string, TunnelSites>;
 }
+
+/**
+ * #348: the hostnames that placed site cards (`compose-app`, `site.live`, ...) hold on one tunnel, and the rules that
+ * the tunnel has now. `applied` is null when kitshn does not know them.
+ */
+export interface TunnelSites {
+  readonly placed: ReadonlySet<string>;
+  readonly applied: readonly CloudflaredRule[] | null;
+}
+
+/** K-1623: one Access application as Cloudflare lists it, with the fields that the path rules read. */
+export interface AccessAppListing {
+  readonly name: string;
+  readonly domain: string;
+  readonly aud: string;
+  readonly self_hosted_domains?: readonly string[];
+  readonly policies?: ReadonlyArray<{ readonly decision: string }>;
+}
+
+/**
+ * K-603: the Access check of an ingress rule. `app`: the key of a kitshn application; the engine puts in its AUD once
+ * Cloudflare holds it with no Bypass. `aud`: the AUD of an application that kitshn did not make (K-1623).
+ */
+export type IngressCheck = { readonly app: string } | { readonly aud: string };
+
+export type IngressRule = {
+  readonly hostname: string;
+  /** K-1623: a cloudflared path expression (`ingressPath`). */
+  readonly path?: string;
+  readonly service: string;
+  /** K-1105 */
+  readonly httpHostHeader?: "localhost";
+  readonly check: IngressCheck | null;
+};
+
+/** A rule as cloudflared takes it, and as `cf_objects` keeps the applied ingress. */
+export type CloudflaredRule = {
+  readonly hostname: string;
+  readonly path?: string;
+  readonly service: string;
+  readonly originRequest?: {
+    readonly httpHostHeader?: "localhost";
+    readonly access?: {
+      readonly required: true;
+      readonly teamName: string;
+      readonly audTag: readonly string[];
+    };
+  };
+};
 
 export type DnsBody = {
   readonly zoneId: string;
@@ -62,10 +119,11 @@ export type DnsBody = {
   readonly proxied: true;
   readonly comment: "kitshn";
 };
-/** The client appends the catch-all `http_status:404` rule. */
+/** The client appends the catch-all `http_status:404` rule. The engine turns each rule into a `CloudflaredRule`. */
 export type IngressBody = {
   readonly tunnelId: string;
-  readonly ingress: ReadonlyArray<{ readonly hostname: string; readonly service: string }>;
+  readonly teamName: string | null;
+  readonly ingress: readonly IngressRule[];
 };
 export type RouteBody = { readonly zoneId: string; readonly pattern: string; readonly script: string };
 
@@ -120,6 +178,10 @@ export interface Plan {
   readonly objects: readonly DesiredCfObject[];
   /** `token:<client id>` and `place:<place id>` entries with no service token id. They get no rule, so they fail closed. */
   readonly missingTokens: readonly string[];
+  /** #348: tunnels whose ingress the engine must neither write nor delete in this run, and why. */
+  readonly heldTunnels: ReadonlyArray<{ readonly tunnelId: string; readonly reason: string }>;
+  /** #348: `<tunnel> <hostname>` of applied rules that the plan kept, because no exposure reports their placed card. */
+  readonly keptHosts: readonly string[];
 }
 
 const PASSKEY_MFA = {
@@ -140,6 +202,50 @@ export const SESSION_STEP_MS = 15 * MINUTE;
 
 /** The access application of one hostname of one card. v2 used `app:<card>:<address>` (adopted by the engine). */
 export const appKey = (cardId: CardId, hostname: string) => `${cardId}:${hostname}`;
+
+/**
+ * K-1623: the paths on `host` of applications that kitshn did not make. A path of an application with a Bypass policy
+ * comes with no Access token, so it gets no check; any other path comes with its own application's token. Longest
+ * first, as cloudflared takes the first rule that matches.
+ */
+export function foreignPaths(
+  apps: readonly AccessAppListing[],
+  host: string,
+): Array<{ readonly path: string; readonly aud: string | null }> {
+  return apps
+    .filter((app) => !app.name.startsWith(ACCESS_NAME_PREFIX))
+    .flatMap((app) => {
+      const bypass = (app.policies ?? []).some((policy) => policy.decision === "bypass");
+      return [...new Set([app.domain, ...(app.self_hosted_domains ?? [])])]
+        .filter((domain) => domain.startsWith(`${host}/`))
+        .map((domain) => ({ path: domain.slice(host.length), aud: bypass ? null : app.aud }));
+    })
+    .sort((a, b) => b.path.length - a.path.length || byText(a.path, b.path));
+}
+
+/**
+ * K-1623: the cloudflared path rule of an Access application path. `*` matches anything, and a path without one also
+ * covers the paths below it, as Access does. cloudflared takes a regular expression.
+ */
+export function ingressPath(path: string): string {
+  const pattern = path
+    .split("*")
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return path.endsWith("*") ? `^${pattern}` : `^${pattern}(/|$)`;
+}
+
+/** #348: an applied rule, kept as it is. Its check names the AUD that Cloudflare holds. */
+const keptRule = (rule: CloudflaredRule): IngressRule => {
+  const aud = rule.originRequest?.access?.audTag[0];
+  return {
+    hostname: rule.hostname,
+    ...(rule.path === undefined ? {} : { path: rule.path }),
+    service: rule.service,
+    ...(rule.originRequest?.httpHostHeader === undefined ? {} : { httpHostHeader: "localhost" as const }),
+    check: aud === undefined ? null : { aud },
+  };
+};
 
 const formatDuration = (ms: number) =>
   ms % (60 * MINUTE) === 0 ? `${ms / (60 * MINUTE)}h` : `${ms / MINUTE}m`;
@@ -223,11 +329,15 @@ export function planDesired({
   edgeScript,
   serviceTokenId,
   pauseMode,
+  teamName,
+  accessApps,
+  tunnels,
 }: PlanInput): Plan {
   const objects: DesiredCfObject[] = [];
   const missingTokens = new Set<string>();
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
-  const ingress = new Map<string, Array<{ hostname: string; service: string }>>();
+  /** The host rule of each tunnel exposure; the path rules come later. */
+  const ingress = new Map<string, IngressRule[]>();
   const hostnames = new Set<string>();
 
   for (const { cardId, hostname, zoneId, target } of exposures) {
@@ -270,7 +380,13 @@ export function planDesired({
       case "tunnel":
         ingress.set(target.tunnelId, [
           ...(ingress.get(target.tunnelId) ?? []),
-          { hostname, service: target.service },
+          {
+            hostname,
+            service: target.service,
+            ...(target.httpHostHeader === undefined ? {} : { httpHostHeader: target.httpHostHeader }),
+            // K-403: a Bypass application issues no token, so its rule gets no check.
+            check: compiled.access.bypass ? null : { app: appKey(cardId, hostname) },
+          },
         ]);
         objects.push(dns("CNAME", `${target.tunnelId}.cfargotunnel.com`));
         // K-1108: the route goes in front while the origin is down; DNS and ingress stay, so the way back is one call.
@@ -288,13 +404,53 @@ export function planDesired({
         break;
     }
   }
-  for (const [tunnelId, rules] of ingress)
-    objects.push({
-      kind: "tunnel_ingress",
-      key: tunnelId,
-      body: { tunnelId, ingress: rules.sort((a, b) => byText(a.hostname, b.hostname)) },
-    });
+  const heldTunnels: Array<{ tunnelId: string; reason: string }> = [];
+  const keptHosts: string[] = [];
+  for (const tunnelId of unique([...ingress.keys(), ...tunnels.keys()])) {
+    const hostRules = ingress.get(tunnelId) ?? [];
+    const sites = tunnels.get(tunnelId);
+    const reported = new Set(hostRules.map((rule) => rule.hostname));
+    const missing = [...(sites?.placed ?? [])].filter((hostname) => !reported.has(hostname)).sort(byText);
+    // K-1623: without the list, a write could drop the path rules of other applications.
+    if (accessApps === null) {
+      heldTunnels.push({ tunnelId, reason: "kitshn could not read the Access applications (K-1623)" });
+      continue;
+    }
+    // #348: a site card on the machine that no exposure reports never loses the rule that serves it now.
+    const applied = sites?.applied ?? null;
+    if (missing.length > 0 && applied === null) {
+      heldTunnels.push({
+        tunnelId,
+        reason: `no exposure reports ${missing.join(", ")}, and kitshn does not know the ingress of the tunnel`,
+      });
+      continue;
+    }
+    const kept = missing.flatMap((hostname) =>
+      (applied ?? []).filter((rule) => rule.hostname === hostname).map(keptRule),
+    );
+    keptHosts.push(...unique(kept.map((rule) => rule.hostname)).map((hostname) => `${tunnelId} ${hostname}`));
+    // K-1623: cloudflared takes the first rule that matches, so the paths of other applications come first, each with
+    // its own check; the host keeps kitshn's. The sort is stable, so each host keeps its paths in front.
+    const rules = [
+      ...hostRules.flatMap((rule) => [
+        ...foreignPaths(accessApps, rule.hostname).map((item): IngressRule => ({
+          ...rule,
+          path: ingressPath(item.path),
+          check: item.aud === null ? null : { aud: item.aud },
+        })),
+        rule,
+      ]),
+      ...kept,
+    ].sort((a, b) => byText(a.hostname, b.hostname));
+    if (rules.length > 0)
+      objects.push({ kind: "tunnel_ingress", key: tunnelId, body: { tunnelId, teamName, ingress: rules } });
+  }
 
   objects.sort((a, b) => PHASE[a.kind] - PHASE[b.kind] || byText(a.key, b.key));
-  return { objects, missingTokens: [...missingTokens].sort(byText) };
+  return {
+    objects,
+    missingTokens: [...missingTokens].sort(byText),
+    heldTunnels,
+    keptHosts: keptHosts.sort(byText),
+  };
 }

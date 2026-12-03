@@ -97,7 +97,13 @@ export const PLUGIN_STATE_MAX_BYTES = 256 * 1024;
 export const DAEMON_EXPOSURES_KIND = "daemon-exposures";
 
 /** A tunnel exposure that the daemon of a place reported and the Worker accepted (`acceptExposures`). */
-const DaemonTunnel = Schema.Struct({ cardId: CardIdSchema, hostname: Schema.String, service: Service });
+const DaemonTunnel = Schema.Struct({
+  cardId: CardIdSchema,
+  hostname: Schema.String,
+  service: Service,
+  /** K-1105: a dev server gets the Host header `localhost`. */
+  httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
+});
 export type DaemonTunnel = typeof DaemonTunnel.Type;
 const decodeTunnels = Schema.decodeUnknownSync(Schema.Array(DaemonTunnel));
 
@@ -128,7 +134,7 @@ export function acceptExposures(
   const dropped: string[] = [];
   for (const exposure of reported) {
     if (exposure.kind !== "tunnel") continue;
-    const { cardId, hostname, service } = exposure;
+    const { cardId, hostname, service, httpHostHeader } = exposure;
     const owner = claimed.get(hostname);
     const problem =
       graph.cards.get(cardId)?.placeId !== placeId
@@ -149,7 +155,7 @@ export function acceptExposures(
       continue;
     }
     claimed.set(hostname, cardId);
-    accepted.push({ cardId, hostname, service });
+    accepted.push({ cardId, hostname, service, ...(httpHostHeader === undefined ? {} : { httpHostHeader }) });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
   return { accepted: accepted.sort((a, b) => (order(a) < order(b) ? -1 : 1)), dropped };

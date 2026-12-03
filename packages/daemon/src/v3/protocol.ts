@@ -137,7 +137,14 @@ export type DnsRecord = typeof DnsRecord.Type;
 
 /** Capability 3: what the Cloudflare reconciler makes for a card of this machine. */
 export const Exposure = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("tunnel"), cardId: CardId, hostname: Text, service: Service }),
+  Schema.Struct({
+    kind: Schema.Literal("tunnel"),
+    cardId: CardId,
+    hostname: Text,
+    service: Service,
+    /** K-1105: a dev server gets the Host header `localhost`. */
+    httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
+  }),
   Schema.Struct({ kind: Schema.Literal("dns"), cardId: CardId, records: Schema.Array(DnsRecord) }),
 ]);
 export type Exposure = typeof Exposure.Type;
