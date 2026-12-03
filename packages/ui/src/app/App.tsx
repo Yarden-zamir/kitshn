@@ -33,6 +33,9 @@ import {
   type Activity,
 } from "../rooms/activity.ts";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
+import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
+import { displayOf } from "../rooms/display.ts";
+import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { cardFace } from "../rooms/face.ts";
 import { GroupPanel, PromoteWires } from "../rooms/GroupPanel.tsx";
@@ -511,6 +514,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               store={store}
               source={source}
               activity={cardActivity.get(card.id)}
+              layout={layout}
+              onLayout={setLayout}
               onClose={closeCardPanel}
             />
           )}
@@ -583,14 +588,28 @@ interface CardPanelProps {
   readonly store: ReturnType<typeof useRooms>;
   readonly source: RoomsSource;
   readonly activity: Activity | undefined;
+  /** The map layout, for the card's Display settings and tile size. */
+  readonly layout: Layout;
+  readonly onLayout: (update: (current: Layout) => Layout) => void;
   readonly onClose: () => void;
 }
 
 /**
- * One card: its address, its job, its Room, its Access Matrix, its live logs and, by kind, the store editor or the
- * upload viewer.
+ * One card: its address and site preview, its job, its Room, its Display settings, its Access Matrix, its live logs
+ * and, by kind, the store editor or the upload viewer.
  */
-function CardPanel({ card, graph, snapshot, now, store, source, activity, onClose }: CardPanelProps) {
+function CardPanel({
+  card,
+  graph,
+  snapshot,
+  now,
+  store,
+  source,
+  activity,
+  layout,
+  onLayout,
+  onClose,
+}: CardPanelProps) {
   const face = cardFace(card);
   const logs = source.logs(card.id);
   return (
@@ -603,6 +622,15 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
         </div>
         {face.address !== null && <AddressPill address={face.address} status={face.status} />}
+        {face.address !== null && (
+          <CardSitePreview
+            card={card}
+            address={face.address}
+            siteMeta={source.siteMeta}
+            display={displayOf(layout, card)}
+            onNotice={store.setNotice}
+          />
+        )}
         {activity && (
           <p className="card-panel-row" role="status">
             <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
@@ -614,6 +642,13 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
           graph={graph}
           current={card.roomId}
           onMove={(toRoomId) => void moveCards(store, graph, [card], toRoomId)}
+        />
+        <CardDisplaySettings
+          graph={graph}
+          card={card}
+          layout={layout}
+          onLayout={onLayout}
+          saves={snapshot.admin}
         />
         <PromoteWires graph={graph} now={now} store={store} card={card} />
         <AccessMatrix

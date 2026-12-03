@@ -533,17 +533,21 @@
   font-size: 11px;
   color: var(--muted);
 }
-.tile.s2x1 .tile-icon {
+.tile.s2x1 .tile-icon,
+.tile.s3x1 .tile-icon {
   width: 32px;
   height: 32px;
   font-size: 19px;
 }
-.tile.machine.s2x1 {
+.tile.machine.s2x1,
+.tile.machine.s3x1 {
   color: #f4f4ef;
   background: #19191b;
 }
 .tile.machine.s2x1 .tile-sub,
-.tile.machine.s2x1 .kind-tag {
+.tile.machine.s2x1 .kind-tag,
+.tile.machine.s3x1 .tile-sub,
+.tile.machine.s3x1 .kind-tag {
   color: #a3a3aa;
   background: transparent;
 }
@@ -595,6 +599,47 @@
   width: 78%;
   background: var(--green);
   border: var(--bw) solid var(--border);
+}
+/* The site favicon in the icon chip, in place of the type glyph. */
+.favicon {
+  display: block;
+  width: 70%;
+  height: 70%;
+  object-fit: contain;
+}
+/* The site description over the artwork, 2 lines (3 on a tall tile). */
+.art-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.tile.s2x3 .art-desc,
+.tile.s3x3 .art-desc {
+  -webkit-line-clamp: 4;
+}
+/* The social image of the site, with its description beside it. */
+.tile-art.tile-og {
+  padding: 0 12px 0 0;
+}
+.og-thumb {
+  flex: none;
+  align-self: stretch;
+  width: 48%;
+  object-fit: cover;
+  border-right: var(--bw) solid var(--border);
+}
+.tile-live {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #ffffff;
 }
 .art-job {
   position: absolute;
@@ -1523,4 +1568,137 @@ button.chip:hover .chip-tag {
 /* A change that takes access away: a coral edge, the text stays ink for contrast. */
 .plan .plan-warn {
   border-left-color: var(--coral);
+}
+
+/* --- site previews: a live frame under a click shield, or the social preview --------------------------- */
+.site-frame {
+  position: relative;
+  overflow: hidden;
+  background: #ffffff;
+}
+.site-frame iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 0;
+  background: #ffffff;
+  transform-origin: 0 0;
+}
+/* A tile renders the site at twice its size and scales it down: a wider layout with text that still reads. */
+.site-frame.tile {
+  position: absolute;
+  inset: 0;
+}
+.site-frame.tile iframe {
+  width: 200%;
+  height: 200%;
+  transform: scale(0.5);
+}
+.site-frame.detail {
+  aspect-ratio: 16 / 10;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.site-frame.detail iframe {
+  width: 160%;
+  height: 160%;
+  transform: scale(0.625);
+}
+.site-frame.unlocked {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+/* The click shield: a click and a drag reach the tile, a double-click unlocks the site. */
+.site-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.site-done {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: var(--bw) solid #19191b;
+  border-radius: var(--r-ctl);
+  box-shadow: 2px 2px 0 0 #19191b;
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring);
+}
+.site-done:hover {
+  transform: translate(-1px, -1px);
+}
+.site-done:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.site-done:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.site-preview,
+.card-site,
+.card-display {
+  display: grid;
+  gap: 8px;
+}
+.site-summary {
+  display: grid;
+  overflow: hidden;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.site-og {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.91 / 1;
+  object-fit: cover;
+  border-bottom: var(--bw) solid var(--border);
+}
+.site-summary-text {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+}
+.site-desc,
+.site-reason {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.site-desc {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.site-reason {
+  font-size: 12px;
+}
+.display-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.display-label {
+  min-width: 92px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-done {
+    transition: none;
+  }
 }

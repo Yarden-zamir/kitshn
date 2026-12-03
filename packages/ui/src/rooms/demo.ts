@@ -32,8 +32,11 @@ import {
   type StoresSource,
 } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
+import { demoFetchMeta } from "./demo-meta.ts";
+import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
+import { createSiteMetaStore } from "./site-meta.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
 const MINUTE = 60_000;
@@ -536,6 +539,12 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
     inbox: async () => demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
     logs: () => demoLogs,
     stores,
+    siteMeta: createSiteMetaStore(
+      demoFetchMeta((cardId) => {
+        const found = snapshot.graph.cards.find((each) => each.id === cardId);
+        return found ? cardFace(found).address : null;
+      }, wait),
+    ),
     async upload() {
       // The demo keeps no bytes: the card shows the upload state, and the panel previews the file locally.
       await wait();

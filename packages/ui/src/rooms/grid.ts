@@ -17,8 +17,8 @@ export const MOBILE_BREAKPOINT = 720;
 /** The outer band of a card that pushes it aside. The inner 48% is the Folder target. */
 export const EDGE_RATIO = 0.26;
 
-/** The three card footprints. A 1-wide card is always 1 high. */
-export type Span = { readonly w: 1; readonly h: 1 } | { readonly w: 2; readonly h: 1 | 2 };
+/** The card footprints, up to `3×3`. A 1-wide card is always 1 high. */
+export type Span = { readonly w: 1; readonly h: 1 } | { readonly w: 2 | 3; readonly h: 1 | 2 | 3 };
 
 export interface Cell {
   readonly col: number;
@@ -41,7 +41,8 @@ export const roomWidth = (cols: number) => PAD * 2 + gridWidth(cols);
 export const roomHeight = (rows: number) => HEAD + PAD * 2 + gridHeight(rows);
 export const cellOrigin = ({ col, row }: Cell) => ({ x: col * (CELL_W + GAP), y: row * (CELL_H + GAP) });
 
-export const toSpan = (w: number, h: number): Span => (w >= 2 ? { w: 2, h: h >= 2 ? 2 : 1 } : { w: 1, h: 1 });
+export const toSpan = (w: number, h: number): Span =>
+  w >= 2 ? { w: w >= 3 ? 3 : 2, h: h >= 3 ? 3 : h >= 2 ? 2 : 1 } : { w: 1, h: 1 };
 
 const overlaps = (a: GridRect, b: GridRect) =>
   a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
@@ -166,7 +167,7 @@ export function computePushLayout(rects: readonly GridRect[], cols: number, movi
 export function snapSpan(dx: number, dy: number, start: Span, cols: number): Span {
   const w = start.w + Math.round(dx / (CELL_W + GAP));
   const h = start.h + Math.round(dy / (CELL_H + GAP));
-  return cols < 2 ? { w: 1, h: 1 } : toSpan(w, h);
+  return toSpan(Math.min(w, cols), h);
 }
 
 export interface PackItem {
@@ -183,10 +184,11 @@ export function packGrid(items: readonly PackItem[], cols: number, minRows = 1) 
     const saved = item.saved;
     const rect = saved && { id: item.id, col: saved.col, row: saved.row, w: saved.w, h: saved.h };
     if (rect && fits(placed, rect, cols)) placed.push(rect);
-    else rest.push(item);
+    // A saved slot that no longer fits keeps its size and flows to the first free cell.
+    else rest.push(saved ? { ...item, span: toSpan(saved.w, saved.h) } : item);
   }
   for (const item of rest) {
-    const span = item.span.w > cols ? toSpan(1, 1) : item.span;
+    const span = toSpan(Math.min(item.span.w, cols), item.span.h);
     placed.push({ id: item.id, ...firstFree(placed, item.id, span.w, span.h, cols), w: span.w, h: span.h });
   }
   const rows = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), minRows);
@@ -275,15 +277,33 @@ export interface WindowPlace {
   readonly rows: number;
 }
 
-/** The `ui_layout` body: canvas positions only. Slot keys are core `targetKey`s (`card:<id>`, `room:<id>`). */
+export const ICON_MODES = ["auto", "favicon", "type"] as const;
+export type IconMode = (typeof ICON_MODES)[number];
+/** `auto` follows the global preference and the size of the tile; `on` and `off` override both. */
+export const SHOW_MODES = ["auto", "on", "off"] as const;
+export type ShowMode = (typeof SHOW_MODES)[number];
+
+/** How one card tile shows its site. Visual only, like the rest of `ui_layout`. A missing field means `auto`. */
+export interface CardDisplay {
+  readonly iconMode?: IconMode;
+  readonly livePreview?: ShowMode;
+  readonly showAddress?: boolean;
+  readonly showDescription?: ShowMode;
+}
+
+/**
+ * The `ui_layout` body: canvas positions and card display settings. Slot and display keys are core `targetKey`s
+ * (`card:<id>`, `room:<id>`).
+ */
 export interface Layout {
   readonly version: 1;
   readonly rooms: Readonly<Record<string, RoomPlace>>;
   readonly slots: Readonly<Record<string, Slot>>;
   readonly windows: Readonly<Record<string, WindowPlace>>;
+  readonly display: Readonly<Record<string, CardDisplay>>;
 }
 
-export const EMPTY_LAYOUT: Layout = { version: 1, rooms: {}, slots: {}, windows: {} };
+export const EMPTY_LAYOUT: Layout = { version: 1, rooms: {}, slots: {}, windows: {}, display: {} };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -298,6 +318,23 @@ function entries<T>(value: unknown, decode: (entry: Record<string, unknown>) => 
     if (decoded !== null) out[key] = decoded;
   }
   return out;
+}
+
+const oneOf = <T extends string>(options: readonly T[], value: unknown): T | undefined =>
+  options.find((option) => option === value);
+
+/** The known fields of a stored display entry; an entry with none drops out. */
+function decodeDisplay(entry: Record<string, unknown>): CardDisplay | null {
+  const iconMode = oneOf(ICON_MODES, entry.iconMode);
+  const livePreview = oneOf(SHOW_MODES, entry.livePreview);
+  const showDescription = oneOf(SHOW_MODES, entry.showDescription);
+  const display: CardDisplay = {
+    ...(iconMode && { iconMode }),
+    ...(livePreview && { livePreview }),
+    ...(typeof entry.showAddress === "boolean" && { showAddress: entry.showAddress }),
+    ...(showDescription && { showDescription }),
+  };
+  return Object.keys(display).length === 0 ? null : display;
 }
 
 /**
@@ -321,5 +358,7 @@ export function decodeLayout(value: unknown): Layout {
         ? { x, y, cols, rows }
         : null,
     ),
+    // Bodies from before the display settings have no `display`: every card then shows `auto`.
+    display: entries(value.display, decodeDisplay),
   };
 }

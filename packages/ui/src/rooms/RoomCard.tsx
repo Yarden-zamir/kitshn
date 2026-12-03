@@ -1,5 +1,6 @@
 import type { Card, Level, Room } from "@kitshn/core/client";
-import type { PointerEvent, ReactElement, ReactNode } from "react";
+import { useState, type PointerEvent, type ReactElement, type ReactNode } from "react";
+import { useUiPrefs } from "../lib/prefs.ts";
 import { cx } from "../primitives/cx.ts";
 import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
@@ -7,8 +8,11 @@ import type { MenuAnchor } from "../primitives/Menu.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { activityLabel, activityTone, type Activity } from "./activity.ts";
-import { CELL_H, CELL_W, cellOrigin, spanPx, type GridRect } from "./grid.ts";
+import { PLAIN_LOOK, frameSrc, tileLook, type TileLook } from "./display.ts";
+import { CELL_H, CELL_W, cellOrigin, spanPx, toSpan, type CardDisplay, type GridRect } from "./grid.ts";
 import { cardFace, kindLabel, type CardIcon } from "./face.ts";
+import { OgImage, SiteFrame } from "./SitePreview.tsx";
+import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
 export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
 /** The machine card kind: its wide tile renders as a dark rack. */
@@ -33,6 +37,15 @@ const place = (rect: GridRect, pushedTo: TileProps["pushedTo"]) => {
 /** A card icon: the ink glyph of its kind, or the icon text that a plugin names. */
 export const glyph = (icon: CardIcon) =>
   icon.kind === "glyph" ? <Icon name={icon.name} /> : <span className="glyph-text">{icon.text}</span>;
+
+/** The favicon of the card's site in the icon chip; the type glyph when there is none or it fails to load. */
+function TileGlyph({ icon, favicon }: { readonly icon: CardIcon; readonly favicon: string | null }) {
+  const [broken, setBroken] = useState<string | null>(null);
+  if (favicon === null || broken === favicon) return glyph(icon);
+  return (
+    <img className="favicon" src={favicon} alt="" draggable={false} onError={() => setBroken(favicon)} />
+  );
+}
 
 export const PUBLIC_TIP = "Public — anyone with the link can view";
 export const RESIZE_TIP = "Drag to resize tile";
@@ -84,17 +97,29 @@ export interface TileFaceProps {
   readonly marks?: ReactNode;
   /** Tooltips on the icon and the status LED. The drag ghost shows none. */
   readonly tips: boolean;
+  /** How the tile shows its site. The drag ghost shows the plain face. */
+  readonly site?: TileSite;
 }
 
-/** The inside of a card tile by footprint (`1×1`, `2×1`, `2×2`). The drag ghost shows the same face. */
-export function TileFace({ card, w, h, activity, marks, tips }: TileFaceProps) {
+export interface TileSite {
+  readonly look: TileLook;
+  readonly meta: SiteMeta | null;
+  /** The address that a live frame loads; null for a card with no site. */
+  readonly src: string | null;
+}
+
+const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
+
+/** The inside of a card tile by footprint: `1×1`, one row high (`2×1`, `3×1`), or larger. The drag ghost shows the same face. */
+export function TileFace({ card, w, h, activity, marks, tips, site = PLAIN_SITE }: TileFaceProps) {
   const face = cardFace(card);
   const kind = kindLabel(card.kind);
+  const { look, meta } = site;
   const icon = tip(
     tips,
     kind,
     <span className="tile-icon" aria-hidden="true">
-      {glyph(face.icon)}
+      <TileGlyph icon={face.icon} favicon={look.favicon} />
     </span>,
   );
   const status = tip(
@@ -118,12 +143,22 @@ export function TileFace({ card, w, h, activity, marks, tips }: TileFaceProps) {
   if (h === 1)
     return (
       <>
-        {card.kind !== MACHINE_KIND && chromeBar(face.address ?? card.kind)}
+        {card.kind !== MACHINE_KIND && look.showAddress && chromeBar(face.address ?? card.kind)}
         <span className="tile-body">
           {icon}
           <span className="tile-text">
             <span className="tile-name clip">{face.title}</span>
-            {activity ? jobTag(activity, true) : <span className="tile-sub">{face.address ?? kindTag}</span>}
+            {activity ? (
+              jobTag(activity, true)
+            ) : (
+              <span className="tile-sub">
+                {look.subDescription && meta?.description != null
+                  ? meta.description
+                  : look.showAddress
+                    ? (face.address ?? kindTag)
+                    : kindTag}
+              </span>
+            )}
           </span>
           <span className="tile-marks">
             {marks}
@@ -132,23 +167,40 @@ export function TileFace({ card, w, h, activity, marks, tips }: TileFaceProps) {
         </span>
       </>
     );
+  const artIcon = tip(
+    tips,
+    kind,
+    <span className="art-icon" aria-hidden="true">
+      <TileGlyph icon={face.icon} favicon={look.favicon} />
+    </span>,
+  );
+  const description = meta?.description ?? null;
   return (
     <>
-      {chromeBar(face.address ?? card.kind)}
-      <span className="tile-art">
-        {tip(
-          tips,
-          kind,
-          <span className="art-icon" aria-hidden="true">
-            {glyph(face.icon)}
-          </span>,
-        )}
-        <span className="art-lines" aria-hidden="true">
-          <i />
-          <i />
-          <i />
+      {look.showAddress && chromeBar(face.address ?? card.kind)}
+      {look.body === "live" && site.src !== null ? (
+        <div className="tile-live">
+          <SiteFrame src={site.src} title={face.title} variant="tile" />
+        </div>
+      ) : look.body === "image" && meta?.ogImage != null ? (
+        <span className="tile-art tile-og">
+          <OgImage className="og-thumb" src={meta.ogImage} />
+          {description !== null && <span className="art-desc">{description}</span>}
         </span>
-      </span>
+      ) : (
+        <span className="tile-art">
+          {artIcon}
+          {look.body === "description" && description !== null ? (
+            <span className="art-desc">{description}</span>
+          ) : (
+            <span className="art-lines" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
+        </span>
+      )}
       {activity && <span className="art-job">{jobTag(activity, true)}</span>}
       <span className="tile-titlebar">
         <span className="tile-name clip">{face.title}</span>
@@ -177,11 +229,21 @@ export interface RoomCardProps extends TileProps {
   readonly onOpen: () => void;
   /** Opens the card menu at a viewport point: right-click, the context menu key, or `⋯`. */
   readonly onMenu: (anchor: MenuAnchor) => void;
+  /** The per-card display settings from `ui_layout`. */
+  readonly display: CardDisplay | undefined;
+  readonly siteMeta: SiteMetaStore;
 }
 
 export function RoomCard(props: RoomCardProps) {
   const { card, rect, activity } = props;
   const face = cardFace(card);
+  const prefs = useUiPrefs();
+  const meta = readyMeta(useSiteMeta(props.siteMeta, card.id, face.address).state);
+  const site: TileSite = {
+    look: tileLook(face.address, toSpan(rect.w, rect.h), props.display, prefs, meta),
+    meta,
+    src: face.address === null ? null : frameSrc(face.address, meta),
+  };
   const style = place(rect, props.pushedTo);
   const below = (element: Element) => {
     const box = element.getBoundingClientRect();
@@ -234,6 +296,7 @@ export function RoomCard(props: RoomCardProps) {
           h={rect.h}
           activity={activity}
           tips
+          site={site}
           marks={
             <>
               {reachMark(props.reach)}

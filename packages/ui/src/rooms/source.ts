@@ -9,6 +9,7 @@ import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
+import { createSiteMetaStore, httpFetchMeta, type SiteMetaStore } from "./site-meta.ts";
 
 /** One op call. The union keeps `name` and `input` in step. */
 export type Call = { readonly [K in OpName]: { readonly name: K; readonly input: OpInput<K> } }[OpName];
@@ -66,6 +67,8 @@ export interface RoomsSource {
   readonly stores: StoresSource;
   /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
   readonly upload: (cardId: CardId, file: File) => Promise<void>;
+  /** The metadata of each card's web address, cached for the page. */
+  readonly siteMeta: SiteMetaStore;
 }
 
 const EVENT_TYPES = [
@@ -117,6 +120,7 @@ export const httpRoomsSource: RoomsSource = {
   inbox: pendingAskViews,
   logs: () => null,
   stores: httpStores,
+  siteMeta: createSiteMetaStore(httpFetchMeta),
   async upload(cardId, file) {
     const input = {
       cardId,

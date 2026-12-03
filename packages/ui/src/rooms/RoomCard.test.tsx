@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "./demo.ts";
 import { PUBLIC_TIP, RESIZE_TIP } from "./RoomCard.tsx";
@@ -32,5 +32,54 @@ describe("card tile tooltips", () => {
     await userEvent.hover(within(trek).getByText("PUBLIC"));
     expect((await screen.findByRole("tooltip")).textContent).toBe(PUBLIC_TIP);
     expect(document.querySelectorAll(".map [title], .map select")).toHaveLength(0);
+  });
+});
+
+describe("card tile site display", () => {
+  const panel = () => screen.getByRole("dialog", { name: "trek-site" });
+  const openTrek = async () => {
+    fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
+    return within(await screen.findByRole("region", { name: "Display" }));
+  };
+
+  it("shows the favicon in the icon chip, falls back to the type icon, and keeps the type tooltip", async () => {
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    const trek = tile(/^trek-site/);
+    const favicon = await vi.waitFor(() => {
+      const found = trek.querySelector<HTMLImageElement>(".tile-icon img.favicon");
+      if (!found) throw new Error("no favicon yet");
+      return found;
+    });
+    expect(favicon.getAttribute("alt")).toBe("");
+    expect(tipOf(trek.querySelector(".tile-icon"))).toBe("Static site");
+    fireEvent.error(favicon);
+    expect(trek.querySelector(".tile-icon img")).toBeNull();
+    expect(trek.querySelector(".tile-icon .icon")).not.toBeNull();
+  });
+
+  it("follows the Icon setting of the card, and a preset size turns on the live preview", async () => {
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    await vi.waitFor(() => expect(tile(/^trek-site/).querySelector("img.favicon")).not.toBeNull());
+    const display = await openTrek();
+    await userEvent.click(
+      within(display.getByRole("group", { name: "Icon" })).getByRole("button", { name: "Type" }),
+    );
+    expect(tile(/^trek-site/).querySelector("img.favicon")).toBeNull();
+
+    expect(tile(/^trek-site/).querySelector("iframe")).toBeNull();
+    await userEvent.click(
+      within(display.getByRole("group", { name: "Tile size" })).getByRole("button", { name: "3 by 2" }),
+    );
+    expect(tile(/^trek-site/).classList.contains("s3x2")).toBe(true);
+    expect(tile(/^trek-site/).querySelector("iframe")).not.toBeNull();
+    await userEvent.click(
+      within(display.getByRole("group", { name: "Live preview" })).getByRole("button", { name: "Off" }),
+    );
+    expect(tile(/^trek-site/).querySelector("iframe")).toBeNull();
+    expect(tile(/^trek-site/).querySelector(".og-thumb")).not.toBeNull();
+    expect(within(panel()).getByRole("region", { name: "Site of trek-site" })).toBeTruthy();
+    expect(document.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });

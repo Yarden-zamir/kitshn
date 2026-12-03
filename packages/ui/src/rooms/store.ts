@@ -104,6 +104,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     canUndo: undo.length > 0,
     notice,
     setNotice,
+    /** The site metadata cache of the source, for the tiles and the card panel. */
+    siteMeta: source.siteMeta,
   };
 }
 
