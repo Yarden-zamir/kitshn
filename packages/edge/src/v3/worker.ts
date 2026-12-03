@@ -389,9 +389,22 @@ export default {
   async fetch(request: Request, env: V3Env): Promise<Response> {
     let verify = verifiers.get(env);
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
+    const url = new URL(request.url);
     const stub = env.KITSHN.getByName("kitshn");
-    if (!isLocalhost(request) && !adminHosts(env).includes(new URL(request.url).hostname))
+    if (!isLocalhost(request) && !adminHosts(env).includes(url.hostname))
       return serveHost(request, env, stub);
+    // K-625: the Windows join script, below the public Access path `/join`, so the bootstrap needs no new application.
+    if (url.pathname === "/join/windows.ps1" && request.method === "GET")
+      return serveAssets(new Request(new URL("/join.ps1", url.origin)), env.ASSETS);
+    // K-617: the release that machines and deploy workflows download. Both paths are public in Access.
+    if (
+      (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
+      request.method === "GET"
+    ) {
+      return new Response(`${env.KITSHN_VERSION}\n`, {
+        headers: { "content-type": "text/plain", "cache-control": "no-store" },
+      });
+    }
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
     return serveAssets(request, env.ASSETS);

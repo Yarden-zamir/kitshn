@@ -786,4 +786,35 @@ describe("production cutover", () => {
     expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
     expect((await get("https://pages.example.com/hello")).status).toBe(403);
   });
+
+  it("serves /join/version, /deploy/version, and /join/windows.ps1 on the admin host (K-617, K-625)", async () => {
+    const assets: Fetcher = {
+      fetch: async (input: RequestInfo | URL) => {
+        const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+        if (u.pathname === "/join.ps1") return new Response("# ps1 join\n", { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+    } as Fetcher;
+    const workerEnv: V3Env = {
+      ...v3Env,
+      KITSHN_HOST: "kit.example.com",
+      KITSHN_VERSION: "abc123def456",
+      ASSETS: assets,
+    };
+    const joinVersion = await worker.fetch(new Request("https://kit.example.com/join/version"), workerEnv);
+    expect(joinVersion.status).toBe(200);
+    expect(await joinVersion.text()).toBe("abc123def456\n");
+    expect(joinVersion.headers.get("cache-control")).toBe("no-store");
+
+    const deployVersion = await worker.fetch(
+      new Request("https://kit.example.com/deploy/version"),
+      workerEnv,
+    );
+    expect(deployVersion.status).toBe(200);
+    expect(await deployVersion.text()).toBe("abc123def456\n");
+
+    const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
+    expect(winJoin.status).toBe(200);
+    expect(await winJoin.text()).toBe("# ps1 join\n");
+  });
 });
