@@ -13,6 +13,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
@@ -124,14 +125,16 @@ export function groupIdOf(name: string, groupFile = "/etc/group"): number | null
 /**
  * Rejects an ancestor directory that another non-root user could use to rename or replace our socket folder
  * (non-sticky world- or group-writable dirs, or dirs owned by another non-root user), and checks that the configured
- * group can traverse every existing ancestor.
+ * group can traverse every existing ancestor. Follows trusted symlinks on ancestors (such as `/var -> /private/var`
+ * on macOS) and validates the resolved directory target.
  */
 function checkAncestors(folder: string, access: SocketAccess): void {
   const uid = process.getuid?.();
   let cur = dirname(folder);
   while (true) {
     if (existsSync(cur)) {
-      const st = lstatSync(cur);
+      const target = realpathSync(cur);
+      const st = statSync(target);
       const sticky = (st.mode & 0o1000) !== 0;
       const worldWritable = (st.mode & 0o002) !== 0;
       const groupWritable = (st.mode & 0o020) !== 0;
@@ -152,6 +155,24 @@ function checkAncestors(folder: string, access: SocketAccess): void {
     const parent = dirname(cur);
     if (parent === cur) break;
     cur = parent;
+  }
+}
+
+/** Creates each missing directory segment up to `folder`, setting group ownership and explicit mode 0750 on every segment. */
+function makeGroupFolders(folder: string, access: SocketAccess): void {
+  const missing: string[] = [];
+  let cur = folder;
+  while (!existsSync(cur)) {
+    missing.push(cur);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  for (const dir of missing.reverse()) {
+    mkdirSync(dir, { mode: 0o750 });
+    if (access.group !== null) chownSync(dir, process.getuid?.() ?? -1, access.group);
+    // Apply 0750 explicitly so a restrictive process umask (e.g. 0077) cannot strip group traversal.
+    chmodSync(dir, 0o750);
   }
 }
 
@@ -196,10 +217,7 @@ export function prepareSocketFolder(socket: string, data: string, access: Socket
       );
     return;
   }
-  mkdirSync(folder, { recursive: true, mode: 0o750 });
-  if (access.group !== null) chownSync(folder, process.getuid?.() ?? -1, access.group);
-  // Apply 0750 explicitly so a restrictive process umask (e.g. 0077) cannot strip group traversal.
-  chmodSync(folder, 0o750);
+  makeGroupFolders(folder, access);
 }
 
 /**

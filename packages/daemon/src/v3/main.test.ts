@@ -273,7 +273,16 @@ describe("the folder of a group plugin socket", () => {
     } finally {
       process.umask(prevUmask);
     }
+    expect(statSync(join(root, "run")).mode & 0o777).toBe(0o750);
     expect(statSync(made).mode & 0o777).toBe(0o750);
+
+    const trustedParent = join(root, "real-parent");
+    mkdirSync(trustedParent, { mode: 0o755 });
+    const symlinkParent = join(root, "link-parent");
+    symlinkSync(trustedParent, symlinkParent);
+    const underLink = join(symlinkParent, "kitshn-sock");
+    prepareSocketFolder(join(underLink, "plugins.sock"), join(root, "data"), group);
+    expect(statSync(underLink).mode & 0o777).toBe(0o750);
     const existing = join(root, "shared");
     mkdirSync(existing, { mode: 0o755 });
     prepareSocketFolder(join(existing, "plugins.sock"), join(root, "data"), group);
