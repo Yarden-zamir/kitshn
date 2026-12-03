@@ -269,6 +269,29 @@ describe("selection", () => {
     expect(await within(await room("Machines")).findByRole("button", { name: /^docs/ })).toBeTruthy();
   });
 
+  it("holds up to four real cards in the ghost stack, and hides the ⋯ of the lifted tiles", async () => {
+    renderApp();
+    const machines = await room("Machines");
+    const picks = [/^minecraft/, /^docs/, /^config/, /^example\/riffle/, /^notes\.html/];
+    click(tile(picks[0] ?? /^minecraft/), { shiftKey: true });
+    for (const pick of picks.slice(1)) click(tile(pick), { metaKey: true });
+    hold(tile(/^minecraft/), machines);
+    const stack = document.querySelectorAll(".ghost-stack .ghost-card");
+    expect(stack).toHaveLength(4);
+    // The lead, under the pointer, paints last and carries the count.
+    const lead = stack[stack.length - 1];
+    expect(lead?.classList.contains("lead")).toBe(true);
+    expect(lead?.textContent).toContain("minecraft");
+    expect(lead?.querySelector(".ghost-count")?.textContent).toBe("5");
+    expect(document.querySelectorAll(".ghost-stack .behind")).toHaveLength(3);
+    expect(ghostPill()).toBe("Move 5 cards to Machines");
+    const more = (name: RegExp) => tile(name).nextElementSibling;
+    expect(tile(/^docs/).classList.contains("lifted")).toBe(true);
+    expect(more(/^docs/)?.classList.contains("shown")).toBe(false);
+    release();
+    await waitFor(() => expect(more(/^docs/)?.classList.contains("shown")).toBe(true));
+  });
+
   it("makes the selection public, groups it into a Folder, and moves it to a Room", async () => {
     const { call } = renderApp();
     await room("Sites");

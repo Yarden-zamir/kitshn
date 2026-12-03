@@ -105,7 +105,7 @@ import {
   type WhoPick,
 } from "./model.ts";
 import { displayOf } from "./display.ts";
-import { FolderFace, FolderTile, RoomCard, TileFace } from "./RoomCard.tsx";
+import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
@@ -197,10 +197,10 @@ interface Ghost {
   readonly roomId: RoomId;
   readonly isPublic: boolean;
   readonly tone: "sum" | "group" | null;
-  readonly folder: boolean;
-  /** The cards that the drop moves: a selection drags as one ghost with a count. */
-  readonly count: number;
-  readonly face: ReactNode;
+  /** The tile under the pointer, on top of the stack. */
+  readonly lead: ReactNode;
+  /** The other cards that the drop moves, tucked behind the lead in a rough hand-held stack, nearest first. */
+  readonly behind: readonly Card[];
   readonly text: string;
 }
 
@@ -213,6 +213,8 @@ const BLOOM_MS = 440;
 const MATRIX_W = 376;
 /** The widest drag ghost card, in screen pixels. */
 const GHOST_MAX_W = 220;
+/** The cards of a selection drag that show behind the lead card. The `.behind-<n>` offsets in rooms.css match. */
+const GHOST_BEHIND = 3;
 /** The accent of each top-level room, in turn. Private has none: it stays flush. */
 const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 const STEP_X = CELL_W + GAP;
@@ -328,7 +330,10 @@ export interface RoomsMapProps {
   /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
   readonly spotlight?: CardId | null;
   readonly now: number;
-  readonly store: Pick<ReturnType<typeof useRooms>, "run" | "runCall" | "setNotice" | "siteMeta">;
+  readonly store: Pick<
+    ReturnType<typeof useRooms>,
+    "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta"
+  >;
   /** The job or upload that runs on each card. */
   readonly activity: ReadonlyMap<CardId, Activity>;
   /** The selected cards: a click selects one and opens it, Shift, ⌘ or Ctrl and a click or a marquee select several. */
@@ -1451,9 +1456,18 @@ export function RoomsMap(props: RoomsMapProps) {
         roomId: intent && "roomId" in intent ? intent.roomId : card.roomId,
         isPublic: card.public,
         tone: sums ? "sum" : intent?.kind === "folder-new" ? "group" : null,
-        folder: false,
-        count: group.length + 1,
-        face: <TileFace card={card} w={span.w} h={span.h} activity={undefined} tips={false} />,
+        lead: (
+          <GhostTile
+            card={card}
+            span={span}
+            display={displayOf(layout, card)}
+            siteMeta={store.siteMeta}
+            className="lead"
+          >
+            {group.length > 0 && <span className="ghost-count">{group.length + 1}</span>}
+          </GhostTile>
+        ),
+        behind: group.slice(0, GHOST_BEHIND),
         text: group.length > 0 ? groupGhostText([card, ...group], intent) : ghostText(card, intent, sums),
       };
     }
@@ -1461,15 +1475,22 @@ export function RoomsMap(props: RoomsMapProps) {
       const { room, cards, rect } = drag.folder;
       const parent = room.parentRoomId;
       if (parent === null) throw new Error(`ghost: Folder ${room.id} has no parent Room`);
+      const span = toSpan(rect.w, rect.h);
       return {
-        span: toSpan(rect.w, rect.h),
+        span,
         tilt: drag.tilt,
         roomId: drag.intent?.roomId ?? parent,
         isPublic: room.public,
         tone: null,
-        folder: true,
-        count: 1,
-        face: <FolderFace room={room} cards={cards} w={rect.w} />,
+        lead: (
+          <div
+            className={cx("tile ghost-card lead folder", `s${span.w}x${span.h}`)}
+            style={{ width: spanPx(span.w, CELL_W), height: spanPx(span.h, CELL_H) }}
+          >
+            <FolderFace room={room} cards={cards} w={rect.w} />
+          </div>
+        ),
+        behind: [],
         text: folderGhostText(room, drag.intent),
       };
     }
@@ -1500,6 +1521,8 @@ export function RoomsMap(props: RoomsMapProps) {
       className={cx(
         "map dots",
         dragging && "dragging",
+        // A card or a Folder in the hand: the tiles under it take no hover, so none lifts or shows `⋯` on the way.
+        (drag?.kind === "card" || drag?.kind === "folder") && drag.moved && "carrying",
         mode === "hand" && !phone && "hand",
         space && "space",
         (drag?.kind === "pan" || drag?.kind === "pinch") && "panning",
@@ -1889,18 +1912,29 @@ export function RoomsMap(props: RoomsMapProps) {
           aria-hidden="true"
         >
           <div
-            className={cx("tile ghost-card", ghost.folder && "folder", `s${ghost.span.w}x${ghost.span.h}`)}
+            className="ghost-stack"
             style={
               {
-                width: spanPx(ghost.span.w, CELL_W),
-                height: spanPx(ghost.span.h, CELL_H),
                 "--tilt": `${ghost.tilt.toFixed(1)}deg`,
                 "--fit": Math.min(1, GHOST_MAX_W / spanPx(ghost.span.w, CELL_W)),
               } as CSSProperties
             }
           >
-            {ghost.face}
-            {ghost.count > 1 && <span className="ghost-count">{ghost.count}</span>}
+            {/* The farthest card first, so each nearer card and the lead paint over it. Keys by card: no remount
+                on a pointer move, so the gather plays once and the favicons never reload. */}
+            {ghost.behind
+              .map((card, index) => (
+                <GhostTile
+                  key={card.id}
+                  card={card}
+                  span={ghost.span}
+                  display={displayOf(layout, card)}
+                  siteMeta={store.siteMeta}
+                  className={`behind behind-${index + 1}`}
+                />
+              ))
+              .reverse()}
+            {ghost.lead}
           </div>
           <span className="ghost-pill">{ghost.text}</span>
         </div>

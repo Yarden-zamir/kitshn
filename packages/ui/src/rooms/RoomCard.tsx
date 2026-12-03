@@ -9,7 +9,16 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { activityLabel, activityTone, type Activity } from "./activity.ts";
 import { PLAIN_LOOK, frameSrc, tileLook, type TileLook } from "./display.ts";
-import { CELL_H, CELL_W, cellOrigin, spanPx, toSpan, type CardDisplay, type GridRect } from "./grid.ts";
+import {
+  CELL_H,
+  CELL_W,
+  cellOrigin,
+  spanPx,
+  toSpan,
+  type CardDisplay,
+  type GridRect,
+  type Span,
+} from "./grid.ts";
 import { cardFace, kindLabel, type CardIcon } from "./face.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
@@ -97,7 +106,7 @@ export interface TileFaceProps {
   readonly marks?: ReactNode;
   /** Tooltips on the icon and the status LED. The drag ghost shows none. */
   readonly tips: boolean;
-  /** How the tile shows its site. The drag ghost shows the plain face. */
+  /** How the tile shows its site. The drag ghost shows it with no live frame. */
   readonly site?: TileSite;
 }
 
@@ -234,16 +243,62 @@ export interface RoomCardProps extends TileProps {
   readonly siteMeta: SiteMetaStore;
 }
 
+/** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
+function useTileSite(
+  card: Card,
+  span: Span,
+  display: CardDisplay | undefined,
+  siteMeta: SiteMetaStore,
+): TileSite {
+  const address = cardFace(card).address;
+  const prefs = useUiPrefs();
+  const meta = readyMeta(useSiteMeta(siteMeta, card.id, address).state);
+  return {
+    look: tileLook(address, span, display, prefs, meta),
+    meta,
+    src: address === null ? null : frameSrc(address, meta),
+  };
+}
+
+export interface GhostTileProps {
+  readonly card: Card;
+  /** The footprint of the stack: every card in it takes the footprint of the card under the pointer. */
+  readonly span: Span;
+  readonly display: CardDisplay | undefined;
+  readonly siteMeta: SiteMetaStore;
+  readonly className?: string;
+  /** Drawn over the face: the count of the cards that the drag moves. */
+  readonly children?: ReactNode;
+}
+
+/**
+ * One card of the drag ghost: the face of its tile with the same favicon and metadata, from the cache that the tile
+ * already filled. No live frame: a frame would load again and flash blank in the hand.
+ */
+export function GhostTile({ card, span, display, siteMeta, className, children }: GhostTileProps) {
+  const site = useTileSite(card, span, display, siteMeta);
+  return (
+    <div
+      className={cx("tile ghost-card", `s${span.w}x${span.h}`, className)}
+      style={{ width: spanPx(span.w, CELL_W), height: spanPx(span.h, CELL_H) }}
+    >
+      <TileFace
+        card={card}
+        w={span.w}
+        h={span.h}
+        activity={undefined}
+        tips={false}
+        site={{ ...site, src: null }}
+      />
+      {children}
+    </div>
+  );
+}
+
 export function RoomCard(props: RoomCardProps) {
   const { card, rect, activity } = props;
   const face = cardFace(card);
-  const prefs = useUiPrefs();
-  const meta = readyMeta(useSiteMeta(props.siteMeta, card.id, face.address).state);
-  const site: TileSite = {
-    look: tileLook(face.address, toSpan(rect.w, rect.h), props.display, prefs, meta),
-    meta,
-    src: face.address === null ? null : frameSrc(face.address, meta),
-  };
+  const site = useTileSite(card, toSpan(rect.w, rect.h), props.display, props.siteMeta);
   const style = place(rect, props.pushedTo);
   const below = (element: Element) => {
     const box = element.getBoundingClientRect();
@@ -316,7 +371,8 @@ export function RoomCard(props: RoomCardProps) {
       {/* A sibling, not a child: a button inside the tile button would be a nested control. */}
       <button
         type="button"
-        className={cx("tile-more", props.selected && "shown")}
+        // A lifted tile rides in the drag ghost, so its `⋯` hides until the drop.
+        className={cx("tile-more", !props.lifted && props.selected && "shown")}
         style={{ left: style.left + 4, top: style.top + 4 }}
         aria-label={`Actions for ${face.title}`}
         aria-haspopup="menu"
