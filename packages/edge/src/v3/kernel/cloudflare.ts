@@ -3,7 +3,6 @@ import type { Card, CardId, Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Service } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
-import { COMPOSE_APP_KIND } from "../migrate/import.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
@@ -21,7 +20,7 @@ import {
   type CloudflaredRule,
   type Exposure,
   type PlanInput,
-  type TunnelSites,
+  type PlacedTunnel,
 } from "../reconcile/plan.ts";
 import { placeMachines } from "./connect.ts";
 import { cardHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
@@ -47,7 +46,7 @@ const ingressOf = (service: Service) =>
 /**
  * The exposures of every card whose plugin declares them, then the tunnel exposures that daemons reported (`daemon`,
  * from `daemonTunnels`). A card whose body does not decode loses its exposures, so its hostnames close and the rest of
- * the map still reconciles; the error goes to the log. A hostname that two cards declare stays with the first card
+ * the map still reconciles; the error goes to the log. A placed card keeps its hostnames through `placedTunnels` (#348). A hostname that two cards declare stays with the first card
  * in id order, and a daemon exposure of a hostname that another exposure claims stays out, so no card can take a
  * hostname away or stop the plan. Hostnames compare in lowercase.
  * Known limit: `offline` is always false, because the kernel has no machine state yet (K-1108). Revisit with WP3.
@@ -116,9 +115,6 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
   });
 }
 
-/** #348: the kinds of cards that a tunnel of their place serves under their hostnames. */
-const TUNNEL_SITE_KINDS: ReadonlySet<string> = new Set([COMPOSE_APP_KIND, "site.compose", "site.live"]);
-
 /** K-824: the instances of a v2 Compose card; an instance on another machine serves its own address there. */
 const V2Instances = Schema.Struct({
   v2: Schema.Struct({
@@ -127,8 +123,8 @@ const V2Instances = Schema.Struct({
 });
 const decodeInstances = Schema.decodeUnknownOption(V2Instances);
 
-/** The hostnames that the tunnel of the place of a site card serves for it. */
-function siteHostnames(card: Card): string[] {
+/** The hostnames that the tunnel of the place of a card serves for it. */
+function placedHostnames(card: Card): string[] {
   const instances = Option.match(decodeInstances(card.body), {
     onNone: () => [],
     onSome: (body) => body.v2.instances,
@@ -191,24 +187,31 @@ function v2Rules(sql: SqlStorage, machineId: string): CloudflaredRule[] | null {
 }
 
 /**
- * #348: per tunnel, the hostnames of its placed site cards and the rules that it holds now: those that the reconciler
- * wrote, then the kitshn 2 rules of hostnames that it did not write.
+ * #348: per tunnel, the hostnames of every card that its place holds, of any kind (a site, a T3 app, a plugin card),
+ * and the rules that it holds now: those that the reconciler wrote, then the kitshn 2 rules of hostnames that it did
+ * not write. A place with no card besides its place card gets no entry. A hostname that two cards name stays with the
+ * first card in graph order, as in `claimedHostnames`.
  */
-export function tunnelSites(
+export function placedTunnels(
   sql: SqlStorage,
   graph: Graph,
   config: CloudflareConfig,
-): Map<string, TunnelSites> {
-  const placed = new Map<string, { placeId: CardId; hosts: Set<string> }>();
+): Map<string, PlacedTunnel> {
+  const placed = new Map<string, { placeId: CardId; hosts: Map<string, CardId> }>();
+  const claimed = new Set<string>();
   for (const card of graph.cards.values()) {
-    if (!TUNNEL_SITE_KINDS.has(card.kind) || card.placeId === null) continue;
+    if (card.placeId === null || card.placeId === card.id) continue;
     const tunnelId = config.tunnelOf(card.placeId);
     if (tunnelId === null) continue;
-    const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Set<string>() };
-    for (const hostname of siteHostnames(card)) entry.hosts.add(hostname);
+    const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Map<string, CardId>() };
+    for (const hostname of placedHostnames(card))
+      if (!claimed.has(hostname)) {
+        claimed.add(hostname);
+        entry.hosts.set(hostname, card.id);
+      }
     placed.set(tunnelId, entry);
   }
-  const tunnels = new Map<string, TunnelSites>();
+  const tunnels = new Map<string, PlacedTunnel>();
   for (const [tunnelId, { placeId, hosts }] of placed) {
     const written = appliedRules(sql, tunnelId);
     const older = v2Rules(sql, placeId);
@@ -329,7 +332,7 @@ export async function reconcileCloudflare(input: {
 }): Promise<ReconcileResult> {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
-  const tunnels = tunnelSites(sql, graph, config);
+  const tunnels = placedTunnels(sql, graph, config);
   const hasTunnels = tunnels.size > 0 || exposures.some((exposure) => exposure.target.kind === "tunnel");
   const accessApps = hasTunnels ? await foreignAccessApps(sql, config.client, now) : [];
   const plan = planDesired({
@@ -349,7 +352,7 @@ export async function reconcileCloudflare(input: {
     console.warn(`v3 leaves the ingress of tunnel ${tunnelId} as it is: ${reason}`);
   if (plan.keptHostnames.length > 0)
     console.warn(
-      `v3 keeps the ingress and DNS of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
+      `v3 keeps the ingress, DNS and Access of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
     );
   const run = {
     desired: plan.objects,

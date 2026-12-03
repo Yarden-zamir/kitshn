@@ -14,7 +14,7 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
    - Converts v2 Circles → Rooms, `Everyone` → `public: boolean` (view-only), Actors → leaf/set Members, Machines → `place` cards + leaf Members, Repos → lower-case `repo` leaf Members, and card/circle positions → `ui_layout`. A v2 database with the `memberships` table (kitshn 2 Migration 50) places each card in the circles of its membership, not of its position.
    - Gives each card native v3 kinds and a face (`title`, `name`, `status`, `address`) on its body: `site.compose` → `compose-app` (with `project`), `site.worker` with a deployed script → `cf-app` (with `script` and empty `hostnames`, so the reconciler leaves the v2 Worker routes alone). `site.static` stays `site.static`, because its address goes to its own origin, not to R2.
    - **Adopts existing Cloudflare Access App IDs & AUD tags** into `cf_objects` so tunnel ingress stays alive without recreating Access apps.
-   - Keeps the v2 `tunnel_objects` rows. The reconciler copies a rule from them for each placed site card that no daemon reports (#348).
+   - Keeps the v2 `tunnel_objects` rows. The reconciler copies a rule from them for each hostname of a placed card that no daemon reports (#348).
    - **Preserves secrets & operational state:** VAPID keys (`push_vapid_jwk`), pass keys, sealed GitHub tokens, push subscriptions (carried into `plugin_kv` under `push`), and v2 pause state (`keep-public` → `pause`, `lockdown` → `lockdown`).
    - Validates the resulting graph with `@kitshn/core`'s `buildGraph` and `checkK105`. Any failure rolls back the entire transaction cleanly.
 2. **Idempotence:** On every subsequent wake, `v3_schema_version` is already set, so `importV2` is skipped.

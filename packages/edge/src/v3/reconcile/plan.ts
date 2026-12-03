@@ -58,16 +58,17 @@ export interface PlanInput {
   readonly teamName: string | null;
   /** K-1623: the Access applications of the account. null: kitshn could not read them, so every tunnel holds. */
   readonly accessApps: readonly AccessAppListing[] | null;
-  /** #348: per tunnel, the hostnames of placed site cards and the ingress that Cloudflare holds now. */
-  readonly tunnels: ReadonlyMap<string, TunnelSites>;
+  /** #348: per tunnel whose place holds a card, the hostnames of its placed cards and the ingress of the tunnel now. */
+  readonly tunnels: ReadonlyMap<string, PlacedTunnel>;
 }
 
 /**
- * #348: the hostnames that placed site cards (`compose-app`, `site.live`, ...) hold on one tunnel, and the rules that
- * the tunnel has now. `applied` is null when kitshn does not know them.
+ * #348: the cards that the place of one tunnel holds, of any kind. A tunnel has an entry only while its place holds a
+ * card besides its place card. `placed` maps each lowercase hostname in the body of a placed card to that card.
+ * `applied` holds the rules of the tunnel now, or null when kitshn does not know them.
  */
-export interface TunnelSites {
-  readonly placed: ReadonlySet<string>;
+export interface PlacedTunnel {
+  readonly placed: ReadonlyMap<string, CardId>;
   readonly applied: readonly CloudflaredRule[] | null;
 }
 
@@ -181,8 +182,8 @@ export interface Plan {
   /** #348: tunnels whose ingress the engine must neither write nor delete in this run, and why. */
   readonly heldTunnels: ReadonlyArray<{ readonly tunnelId: string; readonly reason: string }>;
   /**
-   * #348: the hostnames of placed site cards that no exposure reports. The engine keeps their DNS records, and the plan
-   * keeps their applied ingress rules.
+   * #348: the hostnames of placed cards that no exposure reports. The engine keeps their DNS records. The plan keeps
+   * their applied ingress rules and their Access applications and policies, which follow the Wires as usual.
    */
   readonly keptHostnames: readonly string[];
 }
@@ -347,10 +348,8 @@ export function planDesired({
   const ingress = new Map<string, IngressRule[]>();
   const hostnames = new Set<string>();
 
-  for (const { cardId, hostname, zoneId, target } of exposures) {
-    if (hostnames.has(hostname)) throw new Error(`Two exposures claim ${hostname}`);
-    hostnames.add(hostname);
-    const card = getCard(graph, cardId);
+  /** The Access application of one hostname of one card, and the policies of the card once. */
+  const guard = (cardId: CardId, hostname: string): AccessPolicy => {
     let compiled = accessOf.get(cardId);
     if (compiled === undefined) {
       const access = compileAccess(graph, cardId, now, pauseMode);
@@ -366,11 +365,18 @@ export function planDesired({
         name: `${ACCESS_NAME_PREFIX}${hostname}`,
         type: "self_hosted",
         domain: hostname,
-        session_duration: sessionDuration(card.kind, compiled.access, now),
+        session_duration: sessionDuration(getCard(graph, cardId).kind, compiled.access, now),
         same_site_cookie_attribute: "lax",
         policyKeys: compiled.policyKeys,
       },
     });
+    return compiled.access;
+  };
+
+  for (const { cardId, hostname, zoneId, target } of exposures) {
+    if (hostnames.has(hostname)) throw new Error(`Two exposures claim ${hostname}`);
+    hostnames.add(hostname);
+    const access = guard(cardId, hostname);
 
     const dns = (type: DnsBody["type"], content: string): DesiredCfObject => ({
       kind: "dns",
@@ -392,7 +398,7 @@ export function planDesired({
             service: target.service,
             ...(target.httpHostHeader === undefined ? {} : { httpHostHeader: target.httpHostHeader }),
             // K-403: a Bypass application issues no token, so its rule gets no check.
-            check: compiled.access.bypass ? null : { app: appKey(cardId, hostname) },
+            check: access.bypass ? null : { app: appKey(cardId, hostname) },
           },
         ]);
         objects.push(dns("CNAME", `${target.tunnelId}.cfargotunnel.com`));
@@ -413,28 +419,38 @@ export function planDesired({
   }
   const heldTunnels: Array<{ tunnelId: string; reason: string }> = [];
   const keptHostnames: string[] = [];
+  // Any exposure counts, also one on another tunnel or a Worker: the plan wants its DNS record, so the engine must
+  // not keep it.
+  const exposed = new Set([...hostnames].map((hostname) => hostname.toLowerCase()));
   for (const tunnelId of unique([...ingress.keys(), ...tunnels.keys()])) {
     const hostRules = ingress.get(tunnelId) ?? [];
-    const sites = tunnels.get(tunnelId);
-    const reported = new Set(hostRules.map((rule) => rule.hostname.toLowerCase()));
-    const missing = [...(sites?.placed ?? [])].filter((hostname) => !reported.has(hostname)).sort(byText);
-    keptHostnames.push(...missing);
+    const placedTunnel = tunnels.get(tunnelId);
+    const missing = [...(placedTunnel?.placed ?? [])]
+      .filter(([hostname]) => !exposed.has(hostname))
+      .sort(([a], [b]) => byText(a, b));
+    // #348: a placed card keeps the Access application of a hostname that its plugin does not report now, so a late
+    // plugin after a daemon restart never finds it gone, and its policies still follow the Wires.
+    for (const [hostname, cardId] of missing) {
+      if (keptHostnames.includes(hostname)) throw new Error(`Two placed cards claim ${hostname}`);
+      keptHostnames.push(hostname);
+      guard(cardId, hostname);
+    }
     // K-1623: without the list, a write could drop the path rules of other applications.
     if (accessApps === null) {
       heldTunnels.push({ tunnelId, reason: "kitshn could not read the Access applications (K-1623)" });
       continue;
     }
-    // #348: a site card on the machine that no exposure reports never loses the rule that serves it now.
-    const applied = sites?.applied ?? null;
+    // #348: a placed card that no exposure reports never loses the rule that serves it now.
+    const applied = placedTunnel?.applied ?? null;
     if (missing.length > 0 && applied === null) {
       heldTunnels.push({
         tunnelId,
-        reason: `no exposure reports ${missing.join(", ")}, and kitshn does not know the ingress of the tunnel`,
+        reason: `no exposure reports ${missing.map(([hostname]) => hostname).join(", ")}, and kitshn does not know the ingress of the tunnel`,
       });
       continue;
     }
-    const kept = missing.flatMap((hostname) =>
-      (applied ?? []).filter((rule) => rule.hostname === hostname).map(keptRule),
+    const kept = missing.flatMap(([hostname]) =>
+      (applied ?? []).filter((rule) => rule.hostname.toLowerCase() === hostname).map(keptRule),
     );
     // K-1623: cloudflared takes the first rule that matches, so the paths of other applications come first, each with
     // its own check; the host keeps kitshn's. The sort is stable, so each host keeps its paths in front.
@@ -449,6 +465,17 @@ export function planDesired({
       ]),
       ...kept,
     ].sort((a, b) => byText(a.hostname, b.hostname));
+    // #348: the circuit breaker. A place that still holds cards never loses every route of its tunnel at once, even
+    // when no card body names the hostnames (a plugin that has not reconnected yet). Known limit: when a person removes
+    // the last hostname but keeps the cards, the stale rules stay until a card goes or a hostname comes back. Revisit
+    // if a machine needs a tunnel with no route while it holds cards.
+    if (rules.length === 0 && placedTunnel !== undefined && (applied?.length ?? 0) > 0) {
+      heldTunnels.push({
+        tunnelId,
+        reason: "the plan drops every route of the tunnel while its place still holds cards",
+      });
+      continue;
+    }
     if (rules.length > 0)
       objects.push({ kind: "tunnel_ingress", key: tunnelId, body: { tunnelId, teamName, ingress: rules } });
   }

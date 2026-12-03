@@ -29,7 +29,7 @@ import {
   ACCESS_APPS_MS,
   foreignAccessApps,
   reconcileCloudflare,
-  tunnelSites,
+  placedTunnels,
   type CloudflareConfig,
 } from "../src/v3/kernel/cloudflare.ts";
 import { attestedGroupId } from "../src/v3/kernel/do.ts";
@@ -2239,9 +2239,20 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), async (instance) => {
         (instance as unknown as { reconcileAgain: boolean }).reconcileAgain = true;
       });
+      const again = () =>
+        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), async (instance) => {
+          (instance as unknown as { reconcileAgain: boolean }).reconcileAgain = true;
+        });
       fake.take();
       await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
-      expect(fake.take()).toContain("remove access_app");
+      // vps-1 still holds groceries, so its tunnel never loses every route at once (#348). The records go, and the
+      // Access apps stay while the held tunnel still routes their hostnames.
+      expect(fake.take()).toEqual(["remove dns", "remove dns"]);
+      // Once vps-1 holds no card, its routes and the Access apps of the card go.
+      await inDurable((sql) => sql.exec("UPDATE cards SET place_id = NULL WHERE place_id = 'vps-1'"));
+      await again();
+      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      expect(fake.take()).toEqual(expect.arrayContaining(["remove tunnel_ingress", "remove access_app"]));
       daemon.socket.close();
     } finally {
       await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
@@ -2306,18 +2317,18 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
   });
 });
 
-describe("tunnel rules of placed site cards (#348)", () => {
+describe("tunnel rules of placed cards (#348)", () => {
   const inDurable = <T>(work: (sql: SqlStorage) => T) =>
     runInDurableObject(v3Env.KITSHN.getByName("kitshn-348"), (_, durable) => work(durable.storage.sql));
   const config: CloudflareConfig = {
     client: new FakeCloudflare(),
     zoneId: "zone-1",
     edgeScript: "kitshn",
-    tunnelOf: (placeId) => (placeId === "vps-1" ? "tun-1" : null),
+    tunnelOf: (placeId) => (placeId === "vps-1" ? "tun-1" : placeId === "vps-3" ? "tun-3" : null),
     teamName: "team",
   };
 
-  it("reads the hostnames of placed site cards, and the rules of kitshn 2 that the reconciler did not write", async () => {
+  it("reads the hostnames of placed cards of any kind, and the rules of kitshn 2 that the reconciler did not write", async () => {
     const sites = await inDurable((sql) => {
       const card = (id: string, kind: string, placeId: string | null, body: Json) =>
         putCard(sql, { id, kind, placeId, roomId: PRIVATE_ROOM_ID, public: false, body });
@@ -2333,6 +2344,10 @@ describe("tunnel rules of placed site cards (#348)", () => {
       });
       card("atuin", "site.live", "vps-1", { address: "atuin.example.com" });
       card("t3", "t3-app", "vps-1", { hostname: "t3-vps.example.com" });
+      card("proxy", "claude-proxy-endpoint", "vps-1", { address: "https://Claude-Proxy.example.com/v1" });
+      // A place whose cards name no hostname still counts, so its tunnel never loses every route at once.
+      card("vps-3", "place", null, {});
+      card("t3-mac", "t3-app", "vps-3", {});
       card("far", "compose-app", "vps-2", { hostname: "far.example.com" });
       const rule = (hostname: string, service: string) => ({ hostname, service });
       putCfObject(sql, {
@@ -2368,15 +2383,18 @@ describe("tunnel rules of placed site cards (#348)", () => {
         JSON.stringify(v2),
         JSON.stringify(v2),
       );
-      return tunnelSites(sql, loadGraph(sql), config);
+      return placedTunnels(sql, loadGraph(sql), config);
     });
-    expect([...sites.keys()]).toEqual(["tun-1"]);
+    expect([...sites.keys()].sort()).toEqual(["tun-1", "tun-3"]);
+    expect(sites.get("tun-3")?.placed.size).toBe(0);
     const tunnel = sites.get("tun-1")!;
-    expect([...tunnel.placed].sort()).toEqual([
-      "atuin.example.com",
-      "money-old.example.com",
-      "money.example.com",
-    ]);
+    expect(Object.fromEntries(tunnel.placed)).toEqual({
+      "atuin.example.com": "atuin",
+      "claude-proxy.example.com": "proxy",
+      "money-old.example.com": "money",
+      "money.example.com": "money",
+      "t3-vps.example.com": "t3",
+    });
     expect(tunnel.applied).toEqual([
       { hostname: "money.example.com", service: "unix:/v3" },
       {

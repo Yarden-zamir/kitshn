@@ -6,7 +6,7 @@ import {
   planDesired,
   type AccessAppListing,
   type DesiredCfObject,
-  type TunnelSites,
+  type PlacedTunnel,
 } from "./plan.ts";
 import { EDGE_SCRIPT, HOUR, T0, ZONE, exposure, plan, wire, world } from "./testkit.ts";
 
@@ -234,8 +234,11 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     { name: "Other host", domain: "other.example.com/mcp", aud: "aud-other" },
   ];
   const ingressOf = (objects: readonly DesiredCfObject[]) => ofKind(objects, "tunnel_ingress");
-  const placed = (applied: TunnelSites["applied"], ...hosts: string[]) =>
-    new Map([["tun-1", { placed: new Set(hosts), applied }]]);
+  /** The tunnel of `mac` with each hostname of a placed card, mapped to its card. */
+  const placed = (applied: PlacedTunnel["applied"], hosts: Record<string, string> = {}) =>
+    new Map<string, PlacedTunnel>([
+      ["tun-1", { placed: new Map(Object.entries(hosts) as Array<[string, CardId]>), applied }],
+    ]);
 
   it("puts the paths of other applications first, checks private hosts, and leaves public hosts unchecked", () => {
     const result = plan(graph, exposures, T0, "off", { accessApps });
@@ -308,7 +311,11 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       { hostname: "gone.example.com", service: "http://localhost:1" },
     ];
     const result = plan(graph, exposures, T0, "off", {
-      tunnels: placed(applied, "money.example.com", "groceries.example.com", "never.example.com"),
+      tunnels: placed(applied, {
+        "money.example.com": "money",
+        "groceries.example.com": "money",
+        "never.example.com": "money",
+      }),
     });
     expect(result.heldTunnels).toEqual([]);
     expect(result.keptHostnames).toEqual(["groceries.example.com", "never.example.com"]);
@@ -324,18 +331,69 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
   });
 
   it("holds a tunnel whose rules are unknown while a placed card goes unreported, or without the Access list", () => {
-    const unknown = plan(graph, [exposures[1]!], T0, "off", { tunnels: placed(null, "money.example.com") });
+    const unknown = plan(graph, [exposures[1]!], T0, "off", {
+      tunnels: placed(null, { "money.example.com": "money" }),
+    });
     expect(ingressOf(unknown.objects)).toEqual([]);
     expect(unknown.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
     expect(unknown.heldTunnels[0]?.reason).toContain("money.example.com");
 
     // A placed card that is reported needs nothing from the tunnel.
-    const reported = plan(graph, exposures, T0, "off", { tunnels: placed(null, "money.example.com") });
+    const reported = plan(graph, exposures, T0, "off", {
+      tunnels: placed(null, { "money.example.com": "money" }),
+    });
     expect(reported.heldTunnels).toEqual([]);
     expect(ingressOf(reported.objects)).toHaveLength(1);
 
     const noList = plan(graph, exposures, T0, "off", { accessApps: null });
     expect(ingressOf(noList.objects)).toEqual([]);
     expect(noList.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
+  });
+
+  it("guards a kept hostname with its Access application and the policies of its card, and with no DNS record", () => {
+    const result = plan(graph, [], T0, "off", {
+      tunnels: placed([], { "t3-mac.example.com": "t3" }),
+    });
+    expect(result.keptHostnames).toEqual(["t3-mac.example.com"]);
+    expect(ofKind(result.objects, "access_app").map((app) => [app.key, app.body.policyKeys])).toEqual([
+      ["t3:t3-mac.example.com", ["t3:people"]],
+    ]);
+    expect(ofKind(result.objects, "dns")).toEqual([]);
+  });
+
+  it("holds a tunnel that would lose every route while its place holds cards, and not once the place is empty", () => {
+    const applied = [{ hostname: "t3-mac.example.com", service: "http://localhost:3773" }];
+    const held = plan(graph, [], T0, "off", { tunnels: placed(applied) });
+    expect(held.heldTunnels.map((each) => each.tunnelId)).toEqual(["tun-1"]);
+    expect(ingressOf(held.objects)).toEqual([]);
+
+    // A place whose tunnel had no route needs no hold, and an empty place lets its routes go.
+    expect(plan(graph, [], T0, "off", { tunnels: placed([]) }).heldTunnels).toEqual([]);
+    expect(plan(graph, [], T0, "off", { tunnels: placed(null) }).heldTunnels).toEqual([]);
+    expect(plan(graph, []).heldTunnels).toEqual([]);
+  });
+
+  it("keeps no hostname that an exposure claims, also on another tunnel or a Worker", () => {
+    const result = plan(graph, [exposure({ kind: "r2" }, "money.example.com")], T0, "off", {
+      tunnels: placed([], { "money.example.com": "money" }),
+    });
+    expect(result.keptHostnames).toEqual([]);
+  });
+});
+
+describe("planDesired kept hostnames", () => {
+  it("refuses two placed cards that claim one hostname", () => {
+    const tunnel = (cardId: string) => ({
+      placed: new Map([["x.example.com", cardId as CardId]]),
+      applied: [],
+    });
+    expect(() =>
+      plan(world([], { cards: [{ id: "a", kind: "t3-app" }] }), [], T0, "off", {
+        tunnels: new Map([
+          ["tun-1", tunnel("a")],
+          ["tun-2", tunnel("site")],
+        ]),
+      }),
+    ).toThrow(/x\.example\.com/);
   });
 });
