@@ -519,9 +519,17 @@ export function servePlugins(
     server.once("error", reject);
     server.listen(path, () => {
       if (!isPipe(path)) {
-        // The daemon keeps the socket; only its group changes.
-        if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
-        chmodSync(path, access.mode);
+        try {
+          // Lock to 0600 first, assign the group, then open to 0660 when requested.
+          chmodSync(path, 0o600);
+          if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+          if (access.mode !== 0o600) chmodSync(path, access.mode);
+        } catch (error) {
+          server.close();
+          rmSync(path, { force: true });
+          reject(error);
+          return;
+        }
       }
       resolve({
         stop: () => {

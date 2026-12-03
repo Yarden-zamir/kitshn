@@ -137,10 +137,11 @@ export interface LinkOptions {
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
 
 /**
- * Serves the link proxy on a Unix socket of mode 0600 in the daemon's private folder, or a Windows named pipe (which
- * gives access only to its owner, SYSTEM and Administrators). A `node:net` listener takes each connection and gives
- * it to the HTTP server, which never listens itself, so the same code serves a pipe. Known limit: only the daemon
- * user reaches the socket; the shared-folder socket for other local users (K-701) comes back when a plugin needs it.
+ * Serves the link proxy on a Unix socket (mode 0600 in the daemon's private folder by default, or mode 0660 in the
+ * group socket folder when `access` enables group plugins) or a Windows named pipe (which gives access only to its
+ * owner, SYSTEM and Administrators). A `node:net` listener takes each connection and gives it to the HTTP server,
+ * which never listens itself, so the same code serves a pipe. Known limit: in 0660 mode, file mode and group
+ * membership are the gate (no K-701 peer uid check).
  */
 export function serveLinks(
   path: string,
@@ -252,8 +253,17 @@ export function serveLinks(
     listener.once("error", reject);
     listener.listen(path, () => {
       if (!isPipe(path)) {
-        if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
-        chmodSync(path, access.mode);
+        try {
+          chmodSync(path, 0o600);
+          if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+          if (access.mode !== 0o600) chmodSync(path, access.mode);
+        } catch (error) {
+          listener.close();
+          server.close();
+          rmSync(path, { force: true });
+          reject(error);
+          return;
+        }
       }
       resolve({
         stop: () => {

@@ -3,7 +3,17 @@
 // stays the release binary until the cutover (docs/v3/roadmap.md, WP5) switches the release to `--v3`.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
@@ -112,19 +122,36 @@ export function groupIdOf(name: string, groupFile = "/etc/group"): number | null
 }
 
 /**
- * Makes the folder of a group socket. The processes of the group need to pass through the folder, and the data folder
- * stays 0700 because `machine.key`, `machine.json` and the backups live there. So a group socket in the data folder
- * throws. A missing folder is made with mode 0750 and the socket's group; an existing folder stays as it is, because
- * it can be a system folder such as /tmp.
+ * Makes or checks the folder of a group socket. The processes of the group need to pass through the folder, and the
+ * data folder stays 0700 because `machine.key`, `machine.json` and the backups live there. So a group socket in the
+ * data folder (including through a symlink) throws. A missing folder is made with mode 0750 and the socket's group; an
+ * existing folder must be a real directory owned by the daemon user and not writable by group or others (so shared
+ * directories such as `/tmp` are refused).
  */
 export function prepareSocketFolder(socket: string, data: string, access: SocketAccess): void {
   if (access.mode === OWNER_ONLY.mode) return;
   const folder = dirname(resolve(socket));
-  if (folder === resolve(data))
+  const dataPath = resolve(data);
+  if (folder === dataPath)
     throw new Error(
       `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
     );
-  if (existsSync(folder)) return;
+  if (existsSync(folder)) {
+    const stat = lstatSync(folder);
+    if (!stat.isDirectory() || stat.isSymbolicLink())
+      throw new Error(`the plugin socket folder ${folder} must be a real directory, not a symlink.`);
+    if (process.getuid !== undefined && stat.uid !== process.getuid())
+      throw new Error(`the plugin socket folder ${folder} must be owned by the daemon user.`);
+    if ((stat.mode & 0o022) !== 0)
+      throw new Error(
+        `the plugin socket folder ${folder} must not be group- or world-writable (use mode 0750).`,
+      );
+    if (existsSync(dataPath) && realpathSync(folder) === realpathSync(dataPath))
+      throw new Error(
+        `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
+      );
+    return;
+  }
   mkdirSync(folder, { recursive: true, mode: 0o750 });
   if (access.group !== null) chownSync(folder, process.getuid?.() ?? -1, access.group);
 }
@@ -140,15 +167,21 @@ export function linkSocketPath(
   platform: NodeJS.Platform = process.platform,
 ): string {
   if (platform === "win32") return "\\\\.\\pipe\\kitshn-link";
-  return access.mode === OWNER_ONLY.mode
-    ? join(data, "link.sock")
-    : join(dirname(resolve(pluginSocket)), "link.sock");
+  const linkPath =
+    access.mode === OWNER_ONLY.mode
+      ? join(data, "link.sock")
+      : join(dirname(resolve(pluginSocket)), "link.sock");
+  if (resolve(linkPath) === resolve(pluginSocket))
+    throw new Error(
+      `the plugin socket path ${pluginSocket} collides with link.sock. Name the plugin socket plugins.sock instead.`,
+    );
+  return linkPath;
 }
 
 /** Starts the daemon and returns its stop function. */
 export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const { identity, data, log } = options;
-  // The link socket, the plugin socket and the backups live here, for the daemon user only.
+  // Backups live here, and in default 0600 mode the link and plugin sockets do too; stays 0700 for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
   const pluginAccess = options.pluginSocketAccess ?? OWNER_ONLY;
   if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);

@@ -1,4 +1,4 @@
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
@@ -273,6 +273,26 @@ describe("the folder of a group plugin socket", () => {
     mkdirSync(existing, { mode: 0o755 });
     prepareSocketFolder(join(existing, "plugins.sock"), join(root, "data"), group);
     expect(statSync(existing).mode & 0o777).toBe(0o755);
+
+    const worldWritable = join(root, "world");
+    mkdirSync(worldWritable, { mode: 0o755 });
+    chmodSync(worldWritable, 0o777);
+    expect(() => prepareSocketFolder(join(worldWritable, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not be group- or world-writable/,
+    );
+
+    const groupWritable = join(root, "grp-w");
+    mkdirSync(groupWritable, { mode: 0o755 });
+    chmodSync(groupWritable, 0o770);
+    expect(() => prepareSocketFolder(join(groupWritable, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not be group- or world-writable/,
+    );
+
+    const linkDir = join(root, "symlink-dir");
+    symlinkSync(existing, linkDir);
+    expect(() => prepareSocketFolder(join(linkDir, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not a symlink/,
+    );
   });
 
   it("finds a group id in the group file", () => {

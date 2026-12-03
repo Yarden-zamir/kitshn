@@ -1,7 +1,7 @@
 import { verifyAttestation } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -678,7 +678,7 @@ describe("Path A link proxy", () => {
     expect(refused.status).toBe(403);
   });
 
-  it("places link.sock next to plugins.sock with mode 0660 in group-socket mode", async () => {
+  it("computes linkSocketPath and rejects collisions with plugins.sock", () => {
     expect(linkSocketPath("/var/lib/kitshn", "/run/kitshn-plugins/plugins.sock", OWNER_ONLY, "linux")).toBe(
       "/var/lib/kitshn/link.sock",
     );
@@ -693,17 +693,39 @@ describe("Path A link proxy", () => {
     expect(
       linkSocketPath("C:\\kitshn", "\\\\.\\pipe\\kitshn-plugins", { mode: 0o660, group: 1005 }, "win32"),
     ).toBe("\\\\.\\pipe\\kitshn-link");
+    expect(() =>
+      linkSocketPath(
+        "/var/lib/kitshn",
+        "/run/kitshn-plugins/link.sock",
+        { mode: 0o660, group: 1005 },
+        "linux",
+      ),
+    ).toThrow(/collides with link\.sock/);
+    expect(() => linkSocketPath("/var/lib/kitshn", "/var/lib/kitshn/link.sock", OWNER_ONLY, "linux")).toThrow(
+      /collides with link\.sock/,
+    );
+  });
 
+  it("serves link.sock with mode 0660 and group, and cleans up if chown fails", async () => {
     const folder = tempFolder();
     const gid = process.getgid!();
     const socket = join(folder, "link.sock");
+    const peer = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response("ok-group-link"),
+    });
+    onTestFinished(() => void peer.stop(true));
+    const reach = new ReachTable();
+    reach.replace([{ cardId: C("peer"), machineId: "m2", address: `127.0.0.1:${peer.port}` }]);
     const links = await serveLinks(
       socket,
       {
-        reach: new ReachTable(),
+        reach,
         token: () => ({ clientId: "id", clientSecret: "secret" }),
         log: () => {},
         audit: () => {},
+        scheme: "http",
       },
       { mode: 0o660, group: gid },
     );
@@ -711,5 +733,26 @@ describe("Path A link proxy", () => {
     const stats = statSync(socket);
     expect(stats.mode & 0o777).toBe(0o660);
     expect(stats.gid).toBe(gid);
+    const res = await fetch("http://link/peer/ping", { unix: socket });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("ok-group-link");
+
+    // Non-root chown to an unowned gid fails cleanly: rejects promise and removes socket.
+    if (process.getuid?.() !== 0) {
+      const badSocket = join(folder, "bad-link.sock");
+      await expect(
+        serveLinks(
+          badSocket,
+          {
+            reach,
+            token: () => ({ clientId: "id", clientSecret: "secret" }),
+            log: () => {},
+            audit: () => {},
+          },
+          { mode: 0o660, group: 0 },
+        ),
+      ).rejects.toThrow();
+      expect(existsSync(badSocket)).toBe(false);
+    }
   });
 });
