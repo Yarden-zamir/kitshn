@@ -415,10 +415,13 @@ describe("the folder of a group plugin socket", () => {
       mkdirSync(setgidParent, { mode: 0o750 });
       chownSync(setgidParent, selfUid, altGid);
       chmodSync(setgidParent, 0o2750);
-      const createdUnderSetgid = join(setgidParent, "kitshn");
+      const createdUnderSetgid = join(setgidParent, "sub", "kitshn");
       prepareSocketFolder(join(createdUnderSetgid, "plugins.sock"), join(root, "data"), group);
       expect(statSync(createdUnderSetgid).gid).toBe(altGid);
       expect(statSync(createdUnderSetgid).mode & 0o777).toBe(0o750);
+      if (process.platform === "linux") expect(statSync(createdUnderSetgid).mode & 0o2000).toBe(0o2000);
+      // Restart against the now-existing folder must still validate cleanly against the inherited gid.
+      prepareSocketFolder(join(createdUnderSetgid, "plugins.sock"), join(root, "data"), group);
 
       const blockedOuter = join(root, "blocked-outer");
       mkdirSync(blockedOuter, { mode: 0o750 });

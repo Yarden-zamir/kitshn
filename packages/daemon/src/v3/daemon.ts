@@ -215,8 +215,10 @@ function makeGroupFolders(folder: string, access: SocketAccess): void {
   for (const dir of missing.reverse()) {
     mkdirSync(dir, { mode: 0o750 });
     if (access.group !== null) chownSync(dir, process.getuid?.() ?? -1, access.group);
-    // Apply 0750 explicitly so a restrictive process umask (e.g. 0077) cannot strip group traversal.
-    chmodSync(dir, 0o750);
+    // Apply 0750 explicitly so a restrictive process umask (e.g. 0077) cannot strip group traversal,
+    // while preserving an inherited setgid bit when access.group is null so nested dirs and sockets keep the gid.
+    const setgid = access.group === null ? lstatSync(dir).mode & 0o2000 : 0;
+    chmodSync(dir, setgid | 0o750);
   }
 }
 
