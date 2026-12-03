@@ -9,9 +9,11 @@ import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import worker, { type V3Env, v3Verifier } from "../src/v3/worker.ts";
-import { ADMIN_RESOURCE_ID, type Resource } from "../src/core/model.ts";
+import { ADMIN_RESOURCE_ID, type Actor, type Circle, type Resource, actorIdOf } from "../src/core/model.ts";
 import { seed } from "../src/core/seed.ts";
-import { getMeta } from "../src/v3/db/store.ts";
+import { getMeta, putMeta } from "../src/v3/db/store.ts";
+import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { IMPORTED_KEY } from "../src/v3/migrate/import.ts";
 import { serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/worker/migrations.ts";
@@ -549,17 +551,23 @@ describe("production cutover", () => {
     );
   }
 
-  it("imports the live v2 Durable Object on its first start and serves its sites, pages and offline page", async () => {
+  /** A Durable Object that holds the v2 state of `seedV2` (and `more`) only, restarted, so its next start imports it. */
+  async function liveV2Object(more: (sql: SqlStorage) => void = () => undefined) {
     const name = crypto.randomUUID();
     const first = v3Env.KITSHN.getByName(name);
     // The first access starts v3 on an empty store; drop those tables, so the object holds v2 state only, then restart.
     await runInDurableObject(first, async (_, durable) => {
       await durable.storage.deleteAll();
       seedV2(durable.storage.sql);
+      more(durable.storage.sql);
     });
     await runInDurableObject(first, (_, durable) => durable.abort("restart")).catch(() => undefined);
     // A stub of an aborted object stays broken, so the Worker of the cutover gets a new one.
-    const object = v3Env.KITSHN.getByName(name);
+    return v3Env.KITSHN.getByName(name);
+  }
+
+  it("imports the live v2 Durable Object on its first start and serves its sites, pages and offline page", async () => {
+    const object = await liveV2Object();
 
     // The first request starts the new instance, which imports the v2 state in place.
     const routed = await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env));
@@ -616,7 +624,7 @@ describe("production cutover", () => {
     });
     expect((await get("https://docs.example.com/guide")).text).toBe("<h1>guide</h1>");
     expect((await get("https://docs.example.com/missing.css")).status).toBe(404);
-    // v2 pages keep their address; a private one stays closed until v3 can check its visitor.
+    // v2 pages keep their address; a private one stays closed to an anonymous visitor.
     expect(await get("https://pages.example.com/hello")).toEqual({
       status: 200,
       type: "text/html; charset=utf-8",
@@ -631,5 +639,151 @@ describe("production cutover", () => {
     // The Approval page of the admin host.
     const ask = await worker.fetch(await request("owner", "/ask/ask-1"), env);
     expect(await ask.text()).toBe("/ask.html");
+  });
+  it("opens private v2 pages and files to the people who hold them, by their v2 memberships (K-1004)", async () => {
+    const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
+    const PLAN_FILE = "defghjkmnpqrstuvwxyz";
+    const partner: Actor = {
+      id: actorIdOf({ _tag: "login", email: "partner@example.com" }),
+      name: "partner@example.com",
+      credentials: [{ _tag: "login", email: "partner@example.com" }],
+    };
+    const friends: Circle = {
+      id: "friends",
+      name: "Friends",
+      color: "#FFD43B",
+      level: "view",
+      members: [{ _tag: "actor", actorId: partner.id }],
+      match: "any",
+      needsPasskey: false,
+      endsAt: null,
+      x: 2000,
+      y: 0,
+      r: 100,
+    };
+    const object = await liveV2Object((sql) => {
+      const body = (table: string, id: string, value: unknown) =>
+        sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
+      body("actors", partner.id, partner);
+      body("circles", friends.id, friends);
+      body("resources", PLANS_PAGE, page(PLANS_PAGE, "plans"));
+      const file: Resource = {
+        ...page(PLAN_FILE, "plan"),
+        kind: "file",
+        addresses: ["files.example.com/plan"],
+      };
+      body("resources", PLAN_FILE, file);
+      sql.exec(
+        `INSERT INTO library (id, kind, title, file_name, size, content_type, created_at)
+         VALUES (?, 'page', 'plans', NULL, 5, 'text/html', 0), (?, 'file', 'plan', 'plan.txt', 5, 'text/plain', 0)`,
+        PLANS_PAGE,
+        PLAN_FILE,
+      );
+      sql.exec(
+        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', 'plans', ?), ('file', 'plan', ?)",
+        PLANS_PAGE,
+        PLAN_FILE,
+      );
+      // Migration 50 of kitshn 2: explicit memberships. `notes` sits inside Everyone, but its membership is Owner.
+      sql.exec("UPDATE places SET x = 760, y = 0 WHERE id = ?", PRIVATE_PAGE);
+      sql.exec("CREATE TABLE memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+      const memberships: Array<[string, string[]]> = [
+        [ADMIN_RESOURCE_ID, ["owner"]],
+        [PUBLIC_PAGE, ["everyone"]],
+        [PRIVATE_PAGE, ["owner"]],
+        [PLANS_PAGE, ["friends"]],
+        [PLAN_FILE, ["friends"]],
+      ];
+      for (const [id, circles] of memberships) body("memberships", id, circles);
+    });
+    const bucket = v3Env.BUCKET!;
+    await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
+    await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
+    await bucket.put(`pages/${PLANS_PAGE}.html`, "<h1>plans</h1>");
+    await bucket.put(`files/${PLAN_FILE}/plan.txt`, "plan");
+    const env: V3Env = {
+      ...v3Env,
+      PAGES_LOGIN_AUD: "pages-login-aud",
+      PAGES_PASSKEY_AUD: "pages-passkey-aud",
+      FILES_LOGIN_AUD: "files-login-aud",
+      FILES_PASSKEY_AUD: "files-passkey-aud",
+    };
+    type Login = { aud: string; email: string; issuedAt?: number; cookie?: string };
+    const get = async (url: string, login?: Login) => {
+      const headers = new Headers();
+      if (login !== undefined) {
+        const token = await accessToken(
+          login.aud,
+          { email: login.email },
+          login.issuedAt === undefined ? {} : { issuedAt: login.issuedAt },
+        );
+        if (login.cookie === undefined) headers.set("cf-access-jwt-assertion", token);
+        else headers.set("cookie", `other=1; ${login.cookie}=${token}`);
+      }
+      const response = await serveHost(new Request(url, { headers }), env, object);
+      return { status: response.status, text: await response.text() };
+    };
+    const ownerPasskey = { aud: "pages-passkey-aud", email: "OWNER@example.com" };
+
+    // The import read the memberships: `notes` is private although it sits inside Everyone.
+    expect((await get("https://pages.example.com/notes")).status).toBe(403);
+    // The Owner circle needs a passkey: a plain login does not open `notes`, the passkey login does.
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "pages-login-aud" })).status,
+    ).toBe(403);
+    expect(await get("https://pages.example.com/notes", ownerPasskey)).toEqual({
+      status: 200,
+      text: "<h1>notes</h1>",
+    });
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, cookie: "CF_Authorization" })).status,
+    ).toBe(200);
+    expect(
+      (
+        await get("https://pages.example.com/notes", {
+          ...ownerPasskey,
+          cookie: "__Host-kitshn-passkey-token",
+        })
+      ).status,
+    ).toBe(200);
+    // A person who holds nothing, and a token of an app that does not cover the host, stay out.
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, email: "partner@example.com" }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "files-passkey-aud" })).status,
+    ).toBe(403);
+    // Friends needs no passkey: a plain login opens its page and its file.
+    const partner1 = { aud: "pages-login-aud", email: "partner@example.com" };
+    expect(await get("https://pages.example.com/plans", partner1)).toEqual({
+      status: 200,
+      text: "<h1>plans</h1>",
+    });
+    expect(await get("https://files.example.com/plan", { ...partner1, aud: "files-login-aud" })).toEqual({
+      status: 200,
+      text: "plan",
+    });
+    expect((await get("https://files.example.com/plan")).status).toBe(403);
+
+    // K-110: a login from before "Sign out everywhere" counts as anonymous.
+    const now = Math.floor(Date.now() / 1000);
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
+    );
+    expect((await get("https://pages.example.com/plans", { ...partner1, issuedAt: now - 120 })).status).toBe(
+      403,
+    );
+    expect((await get("https://pages.example.com/plans", partner1)).status).toBe(200);
+
+    // A pause closes private content; lockdown closes public content too.
+    await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"));
+    expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
+    expect((await get("https://pages.example.com/hello")).status).toBe(200);
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
+    );
+    expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
+    expect((await get("https://pages.example.com/hello")).status).toBe(403);
   });
 });

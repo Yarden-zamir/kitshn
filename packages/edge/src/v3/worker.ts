@@ -12,7 +12,15 @@ import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import type { ContentAnswer } from "./kernel/content.ts";
 import { createV3Verifier, routeKernel, type Verify } from "./kernel/router.ts";
-import { cfAccessPlugin, type CfAccessConfig } from "./plugins/cf-access.ts";
+import {
+  accessKeys,
+  cfAccessPlugin,
+  contentTokens,
+  verifyContentLogin,
+  type CfAccessConfig,
+  type ContentAudiences,
+  type ContentLogin,
+} from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin } from "./plugins/contract.ts";
 import { filesPlugin, r2Bucket } from "./plugins/files.ts";
@@ -43,6 +51,11 @@ export interface V3Env {
   readonly ACCESS_PASSKEY_AUD?: string;
   /** The v2 name of the passkey Access application (K-1723), which the bootstrap still sets. */
   readonly ACCESS_FRESH_AUD?: string;
+  /** K-1004: the login Access applications of `pages.<zone>` and `files.<zone>`: `/login`, and `/login/passkey`. */
+  readonly PAGES_LOGIN_AUD?: string;
+  readonly PAGES_PASSKEY_AUD?: string;
+  readonly FILES_LOGIN_AUD?: string;
+  readonly FILES_PASSKEY_AUD?: string;
   readonly CLOUDFLARE_ACCOUNT_ID: string;
   readonly CLOUDFLARE_ZONE_ID: string;
   readonly CLOUDFLARE_API_TOKEN?: string;
@@ -237,6 +250,53 @@ async function offlinePage(hostname: string, env: V3Env): Promise<Response> {
 
 const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 
+/** One Access key set per team in this isolate, so its key cache lives as long as the isolate. */
+const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
+
+const nonEmpty = (values: ReadonlyArray<string | undefined>) =>
+  values.filter((value): value is string => value !== undefined && value !== "");
+
+/**
+ * The Access apps whose tokens prove a visitor of a content host. A v2 page or file: the admin app and the login apps
+ * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; none of them proves a passkey.
+ */
+async function contentAudiences(
+  env: V3Env,
+  library: "page" | "file" | null,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<ContentAudiences> {
+  if (library === "page")
+    return {
+      login: nonEmpty([env.ACCESS_ADMIN_AUD, env.PAGES_LOGIN_AUD]),
+      passkey: env.PAGES_PASSKEY_AUD || null,
+    };
+  if (library === "file")
+    return {
+      login: nonEmpty([env.ACCESS_ADMIN_AUD, env.FILES_LOGIN_AUD]),
+      passkey: env.FILES_PASSKEY_AUD || null,
+    };
+  return { login: nonEmpty([env.ACCESS_ADMIN_AUD, ...(await stub.contentAudiences())]), passkey: null };
+}
+
+/** The person of a content read, from its Access tokens. Null without Access, without a token, or for a bad token. */
+async function contentViewer(
+  request: Request,
+  env: V3Env,
+  library: "page" | "file" | null,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<ContentLogin | null> {
+  const tokens = contentTokens(request);
+  if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return null;
+  let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
+  if (keys === undefined)
+    contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
+  return verifyContentLogin(tokens, {
+    teamDomain: env.ACCESS_TEAM_DOMAIN,
+    keys,
+    audiences: await contentAudiences(env, library, stub),
+  });
+}
+
 async function fromBucket(
   request: Request,
   env: V3Env,
@@ -294,13 +354,11 @@ export async function serveHost(
     library === null
       ? { kind: "host", hostname: url.hostname, pathname: url.pathname }
       : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
+    await contentViewer(request, env, library, stub),
   );
   if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
   if (answer.kind === "private")
-    return text(
-      "This address is private. kitshn serves only public pages, files and sites here for now.",
-      403,
-    );
+    return text("This address is private. Sign in with an account that holds it.", 403);
   if (library !== null) return text(`kitshn has no ${library} here.`, 404);
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
