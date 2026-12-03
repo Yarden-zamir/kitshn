@@ -8,5 +8,5 @@ export {
   type Backup,
   type RecipeIssue,
 } from "./recipe.ts";
-export { askLink, opClient, type OpAnswer, type OpClient } from "./client.ts";
-export { runCli, EXIT, type CliIo } from "./cli.ts";
+export { askLink, credentials, opClient, type OpAnswer, type OpClient } from "./client.ts";
+export { runCli, EXIT, USAGE, type CliIo } from "./cli.ts";

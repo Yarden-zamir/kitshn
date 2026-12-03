@@ -42,6 +42,11 @@ export class GrantTable {
     return () => this.#listeners.delete(listener);
   }
 
+  /** The number of cards that the table names. */
+  get size(): number {
+    return this.#tables.size;
+  }
+
   get(cardId: CardId): DaemonGrants | null {
     return this.#tables.get(cardId) ?? null;
   }

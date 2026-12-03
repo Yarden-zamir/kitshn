@@ -1,5 +1,6 @@
 // The daemon v3 binary starts here (`node scripts/build.ts --v3`). K-629: the update gate runs before the daemon
-// modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small.
+// modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
+// every command but `run` and `version` loads its modules when it runs.
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
@@ -10,9 +11,20 @@ declare const KITSHN_VERSION: string;
 const VERSION = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
 
 export const USAGE = `usage: kitshn run [--data <folder>] [--config <machine.json>] [--server <url>] [--socket <path>]
+       kitshn status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]
+                                               this machine, its key and its daemon (asks the plugin socket)
+       kitshn state [--json] [--config <machine.json>] [--server <url>]
+                                               the state that kitshn shows this machine (/api/state)
+       kitshn ops [--json] [--config <machine.json>] [--server <url>]
+                                               the ops that this machine can call (/mcp tools/list)
        kitshn version [--json]
-Environment: KITSHN_SERVER and KITSHN_LOCAL_SOCKET stand for --server and --socket; the flags win.
-The other commands are those of the kitshn 2 CLI: kitshn --help lists them.`;
+Environment: KITSHN_SERVER and KITSHN_PLUGINS_SOCKET stand for --server and --socket; the flags win.
+On a joined machine, every command that calls kitshn takes the server and the machine token from machine.json when
+KITSHN_SERVER and KITSHN_TOKEN are not set. The machine token goes only to the server of machine.json.
+join, rekey, service, doors, exec and skill are the commands of the kitshn 2 CLI.`;
+
+/** The commands of the v3 app CLI (`runCli` of the `kitshn` package). */
+const APP_COMMANDS: ReadonlySet<string> = new Set(["check", "deploy", "logs", "share", "try", "op"]);
 
 export interface DaemonConfig {
   readonly os: Platform;
@@ -24,19 +36,24 @@ export interface DaemonConfig {
   readonly keyFile: string;
   /** The kitshn server, in place of the one in `machineFile`; null keeps that one. */
   readonly server: string | null;
-  /** The plugin socket; null keeps the default of `startDaemon`. */
-  readonly pluginSocket: string | null;
+  /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows. */
+  readonly pluginSocket: string;
 }
 
 export type Command =
   | { readonly kind: "run"; readonly config: DaemonConfig }
+  | { readonly kind: "status" | "state" | "ops"; readonly config: DaemonConfig; readonly json: boolean }
+  /** A command of the v3 app CLI, with the machine file that gives it the server and the token. */
+  | { readonly kind: "app"; readonly argv: readonly string[]; readonly machineFile: string }
   | { readonly kind: "version"; readonly json: boolean }
-  | { readonly kind: "help" }
-  /** Every other command: the kitshn 2 CLI runs it, so the binary stays a drop-in for `~/.local/bin/kitshn`. */
+  | { readonly kind: "help"; readonly app: boolean }
+  /** join, rekey, service and the other kitshn 2 commands: the kitshn 2 CLI runs them. */
   | { readonly kind: "cli" }
+  | { readonly kind: "fail"; readonly error: string }
   | { readonly kind: "usage"; readonly error: string };
 
 const isPlatform = (os: string): os is Platform => os === "linux" || os === "darwin" || os === "win32";
+const isHelp = (args: readonly string[]) => args.includes("--help") || args.includes("-h");
 
 /** The command of this start from its arguments and environment. The defaults are the paths of kitshn 2. */
 export function parseCommand(
@@ -51,8 +68,22 @@ export function parseCommand(
     if (rest.length > 0 && !json) return { kind: "usage", error: `unexpected argument ${rest.join(" ")}` };
     return { kind: "version", json };
   }
-  if (name !== "run") return { kind: "cli" };
-  if (rest.includes("--help") || rest.includes("-h")) return { kind: "help" };
+  if (name === undefined || name === "help" || name === "--help" || name === "-h")
+    return { kind: "help", app: false };
+  if (APP_COMMANDS.has(name)) {
+    if (isHelp(rest)) return { kind: "help", app: true };
+    if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no machine paths for ${os}` };
+    const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
+    return { kind: "app", argv, machineFile: paths.config };
+  }
+  // K-1705: kitshn 2 rotates the key over its own local socket; daemon v3 has no rotation message yet.
+  if (name === "rotate-key")
+    return {
+      kind: "fail",
+      error: "daemon v3 cannot rotate its key yet. Use Reset key on the map, then kitshn rekey <code>.",
+    };
+  if (name !== "run" && name !== "status" && name !== "state" && name !== "ops") return { kind: "cli" };
+  if (isHelp(rest)) return { kind: "help", app: false };
   let parsed;
   try {
     parsed = parseArgs({
@@ -63,6 +94,7 @@ export function parseCommand(
         config: { type: "string" },
         server: { type: "string" },
         socket: { type: "string" },
+        json: { type: "boolean" },
       },
     });
   } catch (error) {
@@ -70,9 +102,10 @@ export function parseCommand(
   }
   if (parsed.positionals.length > 0)
     return { kind: "usage", error: `unexpected argument ${parsed.positionals.join(" ")}` };
+  const { values } = parsed;
+  if (name === "run" && values.json !== undefined) return { kind: "usage", error: "run takes no --json" };
   if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no daemon for ${os}` };
 
-  const { values } = parsed;
   const server = values.server ?? env["KITSHN_SERVER"] ?? null;
   if (server !== null) {
     const protocol = URL.canParse(server) ? new URL(server).protocol : null;
@@ -82,17 +115,21 @@ export function parseCommand(
   const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
   const path = os === "win32" ? win32 : posix;
   const machineFile = values.config ?? paths.config;
-  return {
-    kind: "run",
-    config: {
-      os,
-      data: values.data ?? paths.data,
-      machineFile,
-      keyFile: path.join(path.dirname(machineFile), "machine.key"),
-      server,
-      pluginSocket: values.socket ?? env["KITSHN_LOCAL_SOCKET"] ?? null,
-    },
+  const data = values.data ?? paths.data;
+  const config: DaemonConfig = {
+    os,
+    data,
+    machineFile,
+    keyFile: path.join(path.dirname(machineFile), "machine.key"),
+    server,
+    // `KITSHN_LOCAL_SOCKET` names the kitshn 2 socket (`kitshn.sock`), never the plugin socket.
+    pluginSocket:
+      values.socket ??
+      env["KITSHN_PLUGINS_SOCKET"] ??
+      (os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : path.join(data, "plugins.sock")),
   };
+  if (name === "run") return { kind: "run", config };
+  return { kind: name, config, json: values.json ?? false };
 }
 
 export interface Runtime {
@@ -134,15 +171,29 @@ async function main() {
         command.json ? versionJson(VERSION, (await import("./protocol.ts")).V3_PROTOCOL, 3) : VERSION,
       );
       return;
-    case "help":
-      console.log(USAGE);
+    case "help": {
+      const app = (await import("kitshn/v3")).USAGE;
+      console.log(command.app ? app : `${USAGE}\n${app}`);
       return;
+    }
+    case "status":
+    case "state":
+    case "ops":
+    case "app": {
+      const cli = await import("./machine-cli.ts");
+      process.exit(await cli.runMachineCommand(command, cli.processIo(VERSION)));
+      return;
+    }
     case "cli":
       // The kitshn 2 CLI reads process.argv itself. It loads only here, so `kitshn run` keeps its small start (K-629).
-      // Known limit: the commands that ask the daemon over the kitshn 2 local socket (`provider`, `status`, `logs`,
-      // `publish`, `git-credential` and more) find no daemon, because daemon v3 serves only its plugin socket.
-      // Revisit when the local-socket shim of docs/v3/architecture.md section 7, step 4 lands.
+      // Known limit: the kitshn 2 commands that ask the daemon over the kitshn 2 local socket (`provider`, `publish`,
+      // `git-credential` and more) find no daemon, because daemon v3 serves only its plugin socket. Revisit when the
+      // local-socket shim of docs/v3/architecture.md section 7, step 4 lands.
       await import("../main.ts");
+      return;
+    case "fail":
+      console.error(`kitshn: ${command.error}`);
+      process.exit(1);
       return;
     case "usage":
       // C6 of the UX audit: bad arguments exit 2, with the next step.

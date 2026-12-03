@@ -4,6 +4,7 @@
 // - The first message is `register`. The daemon then routes the plugin's ops from the Worker to it.
 // - `check` verifies a visitor's Access token and answers from the grant table; `grants-changed` says when to ask again.
 // - `link` names the link proxy for a peer card (Path A). `state-set` and `state` carry the opaque desired state.
+// - `status` needs no `register`: `kitshn status` asks it and closes.
 import type { CardId } from "@kitshn/core/client";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, rmSync } from "node:fs";
@@ -12,7 +13,13 @@ import type { Connection, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import type { ExternalPlugin, OpContext, PluginHost, StreamSink } from "./plugin.ts";
-import { type DaemonToPlugin, type PluginMessage, V3_PROTOCOL, decodePluginMessage } from "./protocol.ts";
+import {
+  type DaemonToPlugin,
+  type LocalStatus,
+  type PluginMessage,
+  V3_PROTOCOL,
+  decodePluginMessage,
+} from "./protocol.ts";
 import { errorText } from "./run.ts";
 
 /** A plugin that sends a line longer than this is cut off: no message of the contract needs more. */
@@ -29,6 +36,8 @@ export interface SocketDeps {
   /** The socket or pipe of the link proxy (link.ts). */
   readonly linkSocket: string;
   readonly log: (text: string) => void;
+  /** The answer to a `status` message (`kitshn status`). */
+  readonly status: () => LocalStatus;
   readonly keys?: (teamDomain: string) => JWTVerifyGetKey;
 }
 
@@ -86,6 +95,7 @@ class PluginSession {
       return this.#drop(`sent a message that the contract does not allow: ${errorText(error)}`);
     }
     if (message.type === "register") return this.#register(message);
+    if (message.type === "status") return this.#reply(message.id, { ok: true, data: this.deps.status() });
     const name = this.#name;
     if (name === null) return this.#drop(`sent ${message.type} before register`);
     try {

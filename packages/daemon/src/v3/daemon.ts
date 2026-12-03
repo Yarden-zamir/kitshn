@@ -2,10 +2,11 @@
 // backup engine and the `/connect` loop. `main.ts` loads this file after the start gate. The v2 entry (`../entry.ts`)
 // stays the release binary until the cutover (docs/v3/roadmap.md, WP5) switches the release to `--v3`.
 import type { CardId } from "@kitshn/core/client";
-import { parsePrivateKey } from "@kitshn/edge/machine";
-import { existsSync, readFileSync } from "node:fs";
+import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { publicAddresses } from "../doors.ts";
+import { keyPlan } from "../keys.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
 import {
   type Connection,
@@ -23,6 +24,7 @@ import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Runner, bunRunner } from "./run.ts";
 import { servePlugins } from "./socket.ts";
+import { V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
@@ -63,8 +65,8 @@ export interface DaemonOptions {
   readonly runner?: Runner;
   /** How often the daemon probes shared localhost ports. Local only: the Worker never polls. */
   readonly probeMs?: number;
-  /** The plugin socket; `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows, when absent. */
-  readonly pluginSocket?: string | null;
+  /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows (main.ts). */
+  readonly pluginSocket: string;
   /** K-629: kitshn accepted a connection. */
   readonly onAccepted?: () => void;
   /** K-629: a connection that kitshn accepted closed. */
@@ -96,6 +98,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   await finishRestores(env, log);
 
   let current: Connection | null = null;
+  /** Whether kitshn accepted the current connection. */
+  let accepted = false;
   const linkSocket = process.platform === "win32" ? "\\\\.\\pipe\\kitshn-link" : join(data, "link.sock");
   const links = await serveLinks(linkSocket, {
     reach,
@@ -103,10 +107,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     log,
     audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
   });
-  const pluginSocket =
-    options.pluginSocket ??
-    (process.platform === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : join(data, "plugins.sock"));
-  const plugins = await servePlugins(pluginSocket, {
+  const plugins = await servePlugins(options.pluginSocket, {
     host,
     grants,
     access,
@@ -115,6 +116,15 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     worker: () => current,
     linkSocket,
     log,
+    status: () => ({
+      version: options.version,
+      protocol: V3_PROTOCOL,
+      connected: accepted,
+      machineId: identity.machineId,
+      server: identity.server,
+      plugins: host.report(),
+      grantsCount: grants.size,
+    }),
   });
 
   const lastStatus = new Map<CardId, "online" | "offline">();
@@ -129,8 +139,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   }, options.probeMs ?? 15_000);
 
   const stopping = new AbortController();
-  /** Whether kitshn accepted the current connection. */
-  let accepted = false;
   void connectLoop(
     {
       identity,
@@ -167,6 +175,41 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   };
 }
 
+/** K-1702: the key in a file, or null when the file is missing. A broken file throws (K-006). */
+function readKeyFile(file: string): MachinePrivateKey | null {
+  if (!existsSync(file)) return null;
+  const key = parsePrivateKey(JSON.parse(readFileSync(file, "utf8")));
+  if (key === null)
+    throw new Error(`${file} holds no Ed25519 key. Use Reset key on the map, then kitshn rekey <code>.`);
+  return key;
+}
+
+/**
+ * K-1703 to K-1706: the key that signs a challenge that names the key `expected`, picked as kitshn 2 picks it. A
+ * pending key that kitshn took becomes `machine.key` first: `machine.key.rekey` from `kitshn join` or `kitshn rekey`,
+ * or `machine.key.next` from a kitshn 2 rotation. A rotation that kitshn never took goes. A key from a code stays
+ * until a challenge names it, so a code that kitshn refused never replaces a valid key.
+ */
+export async function signingKey(keyFile: string, expected: string): Promise<MachinePrivateKey | null> {
+  const files = { next: `${keyFile}.next`, fromCode: `${keyFile}.rekey` } as const;
+  const fingerprint = async (file: string) => {
+    const key = readKeyFile(file);
+    return key === null ? null : fingerprintOf(key.x);
+  };
+  const plan = keyPlan(expected, {
+    current: await fingerprint(keyFile),
+    next: await fingerprint(files.next),
+    fromCode: await fingerprint(files.fromCode),
+  });
+  if (plan.promote !== null) {
+    renameSync(files[plan.promote], keyFile);
+    // The writer made the file 0600; a copy by hand may not have.
+    if (process.platform !== "win32") chmodSync(keyFile, 0o600);
+  }
+  if (plan.dropNext) rmSync(files.next, { force: true });
+  return readKeyFile(keyFile);
+}
+
 /** K-602, K-1702, K-1708: the identity of this machine from its join. A broken file stops the daemon (K-006). */
 export function readIdentity(
   config: Pick<DaemonConfig, "machineFile" | "keyFile" | "server">,
@@ -180,18 +223,12 @@ export function readIdentity(
       throw new Error(`${config.machineFile} has no ${name}. Join the machine again.`);
     return value;
   };
-  let key = null;
-  if (existsSync(config.keyFile)) {
-    key = parsePrivateKey(JSON.parse(readFileSync(config.keyFile, "utf8")));
-    if (key === null)
-      throw new Error(
-        `${config.keyFile} holds no Ed25519 key. Use Reset key on the map, then kitshn rekey <code>.`,
-      );
-  }
+  // K-006: a broken key file stops the daemon at its start, not at its first challenge.
+  for (const file of [config.keyFile, `${config.keyFile}.next`, `${config.keyFile}.rekey`]) readKeyFile(file);
   return {
     server: config.server ?? text("server"),
     machineId: text("machineId"),
-    key,
+    signingKey: (expected) => signingKey(config.keyFile, expected),
     clientId: text("clientId"),
     clientSecret: text("clientSecret"),
   };
@@ -205,7 +242,7 @@ export async function startMachine(
 ): Promise<() => void> {
   const identity = readIdentity(config);
   log(
-    `machine ${identity.machineId} connects to ${identity.server}${identity.key === null ? " with no key, so it gets status only (K-1708)" : ""}`,
+    `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets status only (K-1708)"}`,
   );
   const io = nodeUpdateIo(config.data, config.os, log);
   const watch = new UpdateWatch(io.watch, version);

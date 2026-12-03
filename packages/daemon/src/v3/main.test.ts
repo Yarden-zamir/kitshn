@@ -1,8 +1,15 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { PluginStates } from "./connect.ts";
 import { readIdentity } from "./daemon.ts";
+import { AccessTable, GrantTable } from "./grants.ts";
+import { ReachTable } from "./link.ts";
+import { type MachineIo, machineEnv, runMachineCommand } from "./machine-cli.ts";
 import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main.ts";
+import { PluginHost } from "./plugin.ts";
+import { V3_PROTOCOL } from "./protocol.ts";
+import { servePlugins } from "./socket.ts";
 import { tempFolder } from "./testkit.ts";
 
 describe("the command of a daemon v3 start", () => {
@@ -15,7 +22,7 @@ describe("the command of a daemon v3 start", () => {
         machineFile: "/home/u/.config/kitshn/machine.json",
         keyFile: "/home/u/.config/kitshn/machine.key",
         server: null,
-        pluginSocket: null,
+        pluginSocket: "/home/u/.local/share/kitshn/plugins.sock",
       },
     });
   });
@@ -33,7 +40,7 @@ describe("the command of a daemon v3 start", () => {
         "--socket",
         "/s.sock",
       ],
-      { KITSHN_SERVER: "https://b.example", KITSHN_LOCAL_SOCKET: "/env.sock" },
+      { KITSHN_SERVER: "https://b.example", KITSHN_PLUGINS_SOCKET: "/env.sock" },
       "darwin",
       "/Users/u",
     );
@@ -43,18 +50,27 @@ describe("the command of a daemon v3 start", () => {
     expect(
       parseCommand(
         ["run"],
-        { KITSHN_SERVER: "https://b.example", KITSHN_LOCAL_SOCKET: "/env.sock" },
+        { KITSHN_SERVER: "https://b.example", KITSHN_PLUGINS_SOCKET: "/env.sock" },
         "linux",
         "/h",
       ),
     ).toMatchObject({ config: { server: "https://b.example", pluginSocket: "/env.sock" } });
   });
 
+  it("never reads the kitshn 2 socket of KITSHN_LOCAL_SOCKET as the plugin socket", () => {
+    expect(
+      parseCommand(["status"], { KITSHN_LOCAL_SOCKET: "/run/kitshn.sock" }, "linux", "/h"),
+    ).toMatchObject({
+      kind: "status",
+      config: { pluginSocket: "/h/.local/share/kitshn/plugins.sock" },
+    });
+  });
+
   it("uses Windows paths on Windows", () => {
     expect(
       parseCommand(["run", "--config", "C:\\k\\machine.json"], {}, "win32", "C:\\Users\\u"),
     ).toMatchObject({
-      config: { keyFile: "C:\\k\\machine.key" },
+      config: { keyFile: "C:\\k\\machine.key", pluginSocket: "\\\\.\\pipe\\kitshn-plugins" },
     });
   });
 
@@ -62,7 +78,7 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["version"], {}, "linux")).toEqual({ kind: "version", json: false });
     expect(parseCommand(["--version"], {}, "linux")).toEqual({ kind: "version", json: false });
     expect(parseCommand(["version", "--json"], {}, "linux")).toEqual({ kind: "version", json: true });
-    expect(parseCommand(["run", "--help"], {}, "linux")).toEqual({ kind: "help" });
+    expect(parseCommand(["run", "--help"], {}, "linux")).toEqual({ kind: "help", app: false });
     for (const argv of [
       ["version", "x"],
       ["--version", "--json"],
@@ -74,8 +90,24 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["run"], {}, "freebsd", "/h").kind).toBe("usage");
   });
 
-  it("gives every other command to the kitshn 2 CLI, with its own flags, so the binary replaces kitshn 2", () => {
-    for (const argv of [[], ["--help"], ["provider"], ["expose", "3000", "--name", "x"], ["status"]])
+  it("runs status, state, ops and the app CLI natively, and gives the kitshn 2 commands to the kitshn 2 CLI", () => {
+    expect(parseCommand(["status", "--json"], {}, "linux", "/h")).toMatchObject({
+      kind: "status",
+      json: true,
+    });
+    expect(parseCommand(["state"], {}, "linux", "/h")).toMatchObject({ kind: "state", json: false });
+    expect(parseCommand(["ops", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "ops", json: true });
+    expect(parseCommand(["op", "card.move", "{}"], {}, "linux", "/h")).toEqual({
+      kind: "app",
+      argv: ["op", "card.move", "{}"],
+      machineFile: "/h/.config/kitshn/machine.json",
+    });
+    for (const argv of [[], ["--help"], ["status", "--help"], ["run", "-h"]])
+      expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "help", app: false });
+    expect(parseCommand(["op", "--help"], {}, "linux", "/h")).toEqual({ kind: "help", app: true });
+    expect(parseCommand(["rotate-key"], {}, "linux", "/h").kind).toBe("fail");
+    expect(parseCommand(["status", "x"], {}, "linux", "/h").kind).toBe("usage");
+    for (const argv of [["join", "code"], ["rekey", "code"], ["service", "install"], ["provider"]])
       expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "cli" });
   });
 });
@@ -125,7 +157,7 @@ describe("the identity of the machine (K-602, K-1708)", () => {
     const machineFile = join(folder, "machine.json");
     const keyFile = join(folder, "machine.key");
     writeFileSync(machineFile, JSON.stringify(secrets));
-    expect(readIdentity({ machineFile, keyFile, server: null })).toEqual({ ...secrets, key: null });
+    expect(readIdentity({ machineFile, keyFile, server: null })).toMatchObject(secrets);
     expect(readIdentity({ machineFile, keyFile, server: "http://localhost:8787" }).server).toBe(
       "http://localhost:8787",
     );
@@ -141,5 +173,130 @@ describe("the identity of the machine (K-602, K-1708)", () => {
     writeFileSync(machineFile, JSON.stringify(secrets));
     writeFileSync(keyFile, JSON.stringify({ kty: "OKP" }));
     expect(() => readIdentity({ machineFile, keyFile, server: null })).toThrow(/no Ed25519 key/);
+  });
+});
+
+const machine = { server: "https://kit.example", machineId: "m1", clientId: "cid", clientSecret: "sec" };
+
+/** A joined machine in a temporary folder, and the io of one command that records its output and its calls. */
+function joined(env: Record<string, string> = {}) {
+  const folder = tempFolder();
+  writeFileSync(join(folder, "machine.json"), JSON.stringify(machine));
+  const out: string[] = [];
+  const err: string[] = [];
+  const calls: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+  const io: MachineIo = {
+    version: "3.0.0-test",
+    env,
+    cwd: folder,
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+    write: () => {},
+    statusTimeoutMs: 500,
+    fetch: async (url, init) => {
+      calls.push({ url: url.href, headers: init.headers as Record<string, string>, body: init.body });
+      const result =
+        url.pathname === "/mcp"
+          ? { result: { tools: [{ name: "card.move" }] } }
+          : { ok: true, data: { done: 1 } };
+      return Response.json(result);
+    },
+  };
+  const command = (argv: string[]) => {
+    const parsed = parseCommand(
+      [...argv, "--config", join(folder, "machine.json"), "--data", folder],
+      {},
+      "linux",
+      folder,
+    );
+    if (parsed.kind !== "status" && parsed.kind !== "state" && parsed.kind !== "ops")
+      throw new Error(parsed.kind);
+    return parsed;
+  };
+  const app = (argv: string[]) => ({ kind: "app" as const, argv, machineFile: join(folder, "machine.json") });
+  return { folder, io, out, err, calls, command, app };
+}
+
+describe("kitshn status (no kitshn 2 socket)", () => {
+  it("reads machine.json and asks the daemon on the plugin socket", async () => {
+    const m = joined();
+    const server = await servePlugins(join(m.folder, "plugins.sock"), {
+      host: new PluginHost([]),
+      grants: new GrantTable(),
+      access: new AccessTable(),
+      reach: new ReachTable(),
+      states: new PluginStates(),
+      worker: () => null,
+      linkSocket: join(m.folder, "link.sock"),
+      log: () => {},
+      status: () => ({
+        version: "3.0.0-test",
+        protocol: V3_PROTOCOL,
+        connected: true,
+        machineId: "m1",
+        server: machine.server,
+        plugins: [],
+        grantsCount: 2,
+      }),
+    });
+    onTestFinished(() => server.stop());
+    expect(await runMachineCommand(m.command(["status", "--json"]), m.io)).toBe(0);
+    expect(JSON.parse(m.out[0]!)).toMatchObject({
+      machineId: "m1",
+      server: machine.server,
+      fingerprint: null,
+      daemon: { connected: true, grantsCount: 2 },
+    });
+    expect(await runMachineCommand(m.command(["status"]), m.io)).toBe(0);
+    expect(m.out[1]).toContain("kitshn   connected");
+  });
+
+  it("exits 1 when no daemon answers, and when the machine has not joined", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.command(["status"]), m.io)).toBe(1);
+    expect(m.out[0]).toContain("daemon   not running");
+    const empty = tempFolder();
+    const command = parseCommand(["status", "--config", join(empty, "machine.json")], {}, "linux", empty);
+    if (command.kind !== "status") throw new Error(command.kind);
+    expect(await runMachineCommand(command, m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("has not joined");
+  });
+});
+
+describe("the commands that call kitshn on a joined machine", () => {
+  const token = { "cf-access-client-id": "cid", "cf-access-client-secret": "sec" };
+
+  it("kitshn op and kitshn logs take the server and the machine token from machine.json", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
+    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(0);
+    expect(m.calls.map((call) => call.url)).toEqual([
+      "https://kit.example/op/card.move",
+      "https://kit.example/op/compose.logs",
+    ]);
+    for (const call of m.calls) expect(call.headers).toMatchObject(token);
+  });
+
+  it("kitshn ops lists the MCP tools", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.command(["ops"]), m.io)).toBe(0);
+    expect(m.out).toEqual(["card.move"]);
+    expect(m.calls[0]).toMatchObject({ url: "https://kit.example/mcp", headers: token });
+  });
+
+  it("keeps a token of the environment, and never sends the machine token to another server", async () => {
+    expect(machineEnv(null, { KITSHN_TOKEN: "a:b" }, machine)).toMatchObject({
+      KITSHN_SERVER: machine.server,
+      KITSHN_TOKEN: "a:b",
+    });
+    expect(machineEnv("https://evil.example", {}, machine)["KITSHN_TOKEN"]).toBeUndefined();
+    expect(
+      machineEnv(null, { KITSHN_SERVER: "https://evil.example" }, machine)["KITSHN_TOKEN"],
+    ).toBeUndefined();
+    const m = joined();
+    expect(
+      await runMachineCommand(m.app(["op", "card.move", "--server", "https://evil.example"]), m.io),
+    ).toBe(1);
+    expect(m.calls).toEqual([]);
   });
 });

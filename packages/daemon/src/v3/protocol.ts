@@ -312,8 +312,23 @@ export const PluginMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
   Schema.Struct({ type: Schema.Literal("stream-data"), stream: StreamId, data: Base64 }),
   Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),
+  /** `kitshn status`: a read-only question that needs no `register`. The daemon answers with `LocalStatus`. */
+  Schema.Struct({ type: Schema.Literal("status"), id: Text }),
 ]);
 export type PluginMessage = typeof PluginMessage.Type;
+
+/** The answer of the daemon to a `status` message on the plugin socket. */
+export interface LocalStatus {
+  readonly version: string;
+  readonly protocol: typeof V3_PROTOCOL;
+  /** Whether kitshn accepted the current `/connect` connection. */
+  readonly connected: boolean;
+  readonly machineId: string;
+  readonly server: string;
+  readonly plugins: readonly PluginReport[];
+  /** The cards that the grant table names: the cards that kitshn placed on this machine. */
+  readonly grantsCount: number;
+}
 
 /** Messages from the daemon to an external plugin process. */
 export type DaemonToPlugin =
