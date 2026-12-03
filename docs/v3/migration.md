@@ -47,31 +47,65 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
 | `KITSHN_HOST`, `KITSHN_ZONE`, `KITSHN_VERSION` | Yes | Already set on live Worker. |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_ADMIN_AUD`, `ACCESS_CONNECT_AUD` | Yes | Already set on live Worker. |
 | `ACCESS_PASSKEY_AUD` | Optional | Falls back to existing `ACCESS_FRESH_AUD`. |
-| `KITSHN_STORES_KEY` | Optional (32+ chars) | Master key for AES-256-GCM `secret-store` cards. Without it, `stores` plugin stays off (fail closed). |
-| `KITSHN_V3_RECONCILE` | Optional (`"1"`) | Enables the single Cloudflare reconciler. Keep unset during initial smoke check, then set to `"1"`. |
+| `KITSHN_STORES_KEY` | Optional (32+ chars) | Master key for AES-256-GCM `secret-store` cards. Without it, `stores` plugin stays off (fail closed). A shorter key fails each `stores` op. |
+| `KITSHN_V3_RECONCILE` | Optional (`"1"`) | Enables the single Cloudflare reconciler. It also needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE_ID`. Keep unset during initial smoke check, then set to `"1"`. |
 | `KITSHN_BACKUP_KEY`, `CLOUDFLARE_API_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_KEY`, `DEPLOY_OWNER_IDS`, `OWNER_EMAILS` | Existing | Preserved from v2 Worker. |
 
 ---
 
-## 5. Cutover & recovery procedure
+## 5. Live cutover & post-cutover runbook
 
-### Build & deploy
-1. Build the v3 Worker + UI release bundle:
-   ```bash
-   pnpm --filter @kitshn/edge run build:v3
-   ```
-   Produces `packages/edge/dist/kitshn-v3-edge.tar.gz` (`worker.js`, `@kitshn/ui/dist` assets, `join`, `join.ps1`, `install`, `offline.html`, `assets.json`, `version`).
-2. Build v3 daemon binaries (for K-627 self-update):
-   ```bash
-   node packages/daemon/scripts/build.ts --v3
-   ```
-3. Upload `kitshn-v3-edge.tar.gz` via the bootstrap (`KITSHN_BUNDLE=packages/edge/dist/kitshn-v3-edge.tar.gz`) or Cloudflare Workers API.
-4. Verify live:
-   - Open `https://<KITSHN_HOST>/` (Rooms map loads from `/api/state`, live WS connects).
-   - Open `https://<KITSHN_HOST>/ask/<id>` on mobile.
-   - Verify an existing published R2 site still serves `200 OK`.
-   - Confirm all machines reconnect on `/connect` and self-update to v3.
-   - Enable `KITSHN_V3_RECONCILE=1` and verify Access policies reconcile cleanly.
+### What the merge of `v3` into `main` ships
+The `release` job of `.github/workflows/edge.yml` publishes `edge-<version>` (the first 12 hex digits of the commit) and updates the rolling `edge` release. The release names stay the v2 names, so `install`, `join` and the v2 daemon update find the v3 files:
 
-### Recovery
-- **Immediate rollback:** Restore the Durable Object to a point before the cutover with Point-in-Time Recovery (PITR, 30 days), then redeploy the last v2 `kitshn-edge.tar.gz` bundle. A v2 bundle alone is not enough: `importV2` renames the v2 `jobs` table to `v2_jobs`, and v2 code then reads the v3 `jobs` table. The daily R2 `state/<date>.json.gz` export (K-1821) is the second fallback.
+| Asset | Content |
+| --- | --- |
+| `kitshn-edge.tar.gz` | The v3 Worker + UI bundle (`build:v3`, `kitshn-v3-edge.tar.gz` in the build). |
+| `kitshn-<os>-<cpu>.gz`, `kitshn-windows-x64.exe.gz` | The v3 daemons (`node scripts/build.ts --v3` in `packages/daemon`). |
+| `kitshn.mjs`, `kitshn.tgz` | The v3 CLI (`node scripts/build.ts --v3` in `packages/kitshn`). |
+| `kitshn-install.sh`, `SHA256SUMS` | The bootstrap of this release, and the hashes of all assets. |
+
+### Preconditions
+1. Pin the shared deploy workflow of each app repo off `@main` (section 3).
+2. Confirm that the daily R2 `state/<date>.json.gz` export (K-1821) of today exists.
+3. Write down the current release (`curl https://<KITSHN_HOST>/join/version`). Rollback needs it.
+
+### Deploy the v3 Worker
+1. Merge `v3` into `main`. Wait until the `release` job publishes `edge-<version>`.
+2. Run the bootstrap of that release on a machine with the account API token:
+   ```bash
+   curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge-<version>/kitshn-install.sh | \
+     CLOUDFLARE_API_TOKEN=... KITSHN_HOST=<KITSHN_HOST> KITSHN_OWNER_EMAILS=<owner emails> \
+     KITSHN_BUNDLE=https://github.com/Yarden-zamir/kitshn/releases/download/edge-<version>/kitshn-edge.tar.gz sh
+   ```
+   The bootstrap keeps the script name `kitshn`, the `KITSHN` binding of the class `Kitshn` and every `secret_text` binding. It sets `KITSHN_VERSION` to `<version>`.
+3. On its first start, the live Durable Object upgrades in place (section 1): `importV2` runs in one transaction. It renames each v2 table whose name a v3 table takes to `v2_<name>` (`jobs` → `v2_jobs`), keeps the other v2 tables, runs `migrateV3` and writes the v3 rows. A failed import rolls back and the Durable Object does not start. The Worker logs one `v3-import` event with the counts of rooms, cards, members, wires, adopted Access objects and unmapped v2 entries.
+
+### Worker variables and secrets
+Section 4 lists the variables. Set the new ones (`KITSHN_STORES_KEY`, `KITSHN_V3_RECONCILE`, optionally `ACCESS_PASSKEY_AUD`) as Worker secrets (`secret_text`): a later bootstrap run keeps secrets but replaces every `plain_text` binding. Set a secret with the same API call that the bootstrap uses:
+```bash
+curl -fsS -X PUT "https://api.cloudflare.com/client/v4/accounts/<account id>/workers/scripts/kitshn/secrets" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+  --data '{"name":"KITSHN_V3_RECONCILE","text":"1","type":"secret_text"}'
+```
+
+### Daemon auto-upgrade (K-627 bridge)
+1. A v2 daemon connects to `/connect` and reports its version. The v3 Worker answers `accepted` and sends one `update` job to `KITSHN_VERSION`.
+2. The v2 daemon downloads `kitshn-<os>-<cpu>.gz` of `edge-<version>`, checks it against `SHA256SUMS`, keeps the previous binary and restarts.
+3. The v3 daemon confirms the update when it reaches kitshn again. If it does not reach kitshn within 5 minutes, the previous daemon comes back (K-629).
+4. A daemon that is offline at the cutover gets its `update` job on its next connection. The Worker sends one `update` job per connection, so a failed update retries on the next reconnect.
+
+### Verify
+1. `curl https://<KITSHN_HOST>/join/version` and `curl https://<KITSHN_HOST>/deploy/version` answer `<version>`. The join scripts read the first, and the app repo deploy workflow reads the second.
+2. Open `https://<KITSHN_HOST>/`. The Rooms map loads from `/api/state` and the live WebSocket connects.
+3. Open `https://<KITSHN_HOST>/ask/<askId>` on a phone.
+4. Check that a public published R2 site and file still answer `200`.
+5. Check that each machine reconnects and reports `<version>`. Watch the Worker logs for `v3 legacy update of <placeId>: failed`.
+6. Set `KITSHN_V3_RECONCILE=1`. Check that the reconciler run ends without errors and that a visitor of a room still signs in.
+
+### Rollback
+1. Restore the Durable Object to a time before the cutover with Point-in-Time Recovery (PITR, 30 days).
+2. Run the bootstrap of the previous release (step 3 of the preconditions) with its `kitshn-install.sh` and `kitshn-edge.tar.gz`.
+3. A v2 bundle alone is not enough: `importV2` renamed the v2 `jobs` table to `v2_jobs`, and v2 code then reads the v3 `jobs` table.
+4. The daily R2 `state/<date>.json.gz` export (K-1821) is the second fallback.
+5. Daemons that already run v3 speak protocol 3. Check that each machine connects to the v2 Worker again, and join a machine again if it does not.
