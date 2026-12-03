@@ -4,14 +4,15 @@ import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { exitLog, updateGate } from "../boot.ts";
-import { type Platform, pathsFor } from "../service.ts";
+import { type Platform, pathsFor, versionJson } from "../service.ts";
 
 declare const KITSHN_VERSION: string;
 const VERSION = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
 
 export const USAGE = `usage: kitshn run [--data <folder>] [--config <machine.json>] [--server <url>] [--socket <path>]
-       kitshn version
-Environment: KITSHN_SERVER and KITSHN_LOCAL_SOCKET stand for --server and --socket; the flags win.`;
+       kitshn version [--json]
+Environment: KITSHN_SERVER and KITSHN_LOCAL_SOCKET stand for --server and --socket; the flags win.
+The other commands are those of the kitshn 2 CLI: kitshn --help lists them.`;
 
 export interface DaemonConfig {
   readonly os: Platform;
@@ -29,7 +30,10 @@ export interface DaemonConfig {
 
 export type Command =
   | { readonly kind: "run"; readonly config: DaemonConfig }
-  | { readonly kind: "version" }
+  | { readonly kind: "version"; readonly json: boolean }
+  | { readonly kind: "help" }
+  /** Every other command: the kitshn 2 CLI runs it, so the binary stays a drop-in for `~/.local/bin/kitshn`. */
+  | { readonly kind: "cli" }
   | { readonly kind: "usage"; readonly error: string };
 
 const isPlatform = (os: string): os is Platform => os === "linux" || os === "darwin" || os === "win32";
@@ -41,10 +45,18 @@ export function parseCommand(
   os: string,
   home?: string,
 ): Command {
+  const [name, ...rest] = argv;
+  if (name === "--version" || name === "-v" || name === "version") {
+    const json = rest.length === 1 && rest[0] === "--json" && name === "version";
+    if (rest.length > 0 && !json) return { kind: "usage", error: `unexpected argument ${rest.join(" ")}` };
+    return { kind: "version", json };
+  }
+  if (name !== "run") return { kind: "cli" };
+  if (rest.includes("--help") || rest.includes("-h")) return { kind: "help" };
   let parsed;
   try {
     parsed = parseArgs({
-      args: [...argv],
+      args: rest,
       allowPositionals: true,
       options: {
         data: { type: "string" },
@@ -56,10 +68,8 @@ export function parseCommand(
   } catch (error) {
     return { kind: "usage", error: error instanceof Error ? error.message : String(error) };
   }
-  const [name, ...rest] = parsed.positionals;
-  if (rest.length > 0) return { kind: "usage", error: `unexpected argument ${rest.join(" ")}` };
-  if (name === "version") return { kind: "version" };
-  if (name !== "run") return { kind: "usage", error: name ? `unknown command ${name}` : "name a command" };
+  if (parsed.positionals.length > 0)
+    return { kind: "usage", error: `unexpected argument ${parsed.positionals.join(" ")}` };
   if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no daemon for ${os}` };
 
   const { values } = parsed;
@@ -118,8 +128,21 @@ async function main() {
   const command = parseCommand(process.argv.slice(2), process.env, platform());
   switch (command.kind) {
     case "version":
-      // K-629: the start check of an update reads this line.
-      console.log(VERSION);
+      // K-629: the start check of an update reads the plain line. K-1714: tools tell kitshn 3 by the JSON. The
+      // protocol module loads `effect`, so only the JSON loads it.
+      console.log(
+        command.json ? versionJson(VERSION, (await import("./protocol.ts")).V3_PROTOCOL, 3) : VERSION,
+      );
+      return;
+    case "help":
+      console.log(USAGE);
+      return;
+    case "cli":
+      // The kitshn 2 CLI reads process.argv itself. It loads only here, so `kitshn run` keeps its small start (K-629).
+      // Known limit: the commands that ask the daemon over the kitshn 2 local socket (`provider`, `status`, `logs`,
+      // `publish`, `git-credential` and more) find no daemon, because daemon v3 serves only its plugin socket.
+      // Revisit when the local-socket shim of docs/v3/architecture.md section 7, step 4 lands.
+      await import("../main.ts");
       return;
     case "usage":
       // C6 of the UX audit: bad arguments exit 2, with the next step.

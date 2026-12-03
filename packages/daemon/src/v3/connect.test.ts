@@ -193,6 +193,43 @@ describe("/connect after accepted", () => {
     expect(states.get("demo")).toEqual({ blob: { want: 1 }, rev: "r1" });
   });
 
+  it("keeps the connection on grants and callers with the member ids of the v2 import", async () => {
+    const { worker, grants, closed } = await setup();
+    await handshake(worker);
+    const leaves = [
+      { leafId: "machine:mac-bbec10", externalId: "m@x.io" },
+      { leafId: "repo:yarden-zamir/kitshn", externalId: "r@x.io" },
+      { leafId: "actor-123/login:dev@yarden-zamir.com", externalId: "dev@yarden-zamir.com" },
+      { leafId: "circle:owner", externalId: "o@x.io" },
+    ];
+    worker.send({
+      type: "grants",
+      tables: [
+        {
+          cardId: "mac-bbec10",
+          public: false,
+          rows: leaves.map((leaf) => ({ ...leaf, verifier: "person", level: "use", needsPasskey: false })),
+        },
+      ],
+      hash: "imported",
+    });
+    await until(() => grants.hash === "imported", "the imported grants");
+    for (const { externalId } of leaves)
+      expect(grants.check(C("mac-bbec10"), { verifier: "person", externalId, passkey: false }, "use")).toBe(
+        true,
+      );
+    const from = worker.texts.length;
+    const caller = { leafId: leaves[2]!.leafId, verifier: "person", externalId: leaves[2]!.externalId };
+    worker.send({ type: "op", id: "o1", op: "demo.echo", cardId: "mac-bbec10", caller, input: 1 });
+    expect(await worker.next("result", from)).toEqual({
+      type: "result",
+      id: "o1",
+      ok: true,
+      data: { echo: 1, card: "mac-bbec10" },
+    });
+    expect(await Promise.race([closed, Promise.resolve("open")])).toBe("open");
+  });
+
   it("answers call ops with their result or their error", async () => {
     const { worker } = await setup();
     await handshake(worker);

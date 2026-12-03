@@ -58,11 +58,25 @@ describe("the command of a daemon v3 start", () => {
     });
   });
 
-  it("answers version, and refuses what it cannot run", () => {
-    expect(parseCommand(["version"], {}, "linux")).toEqual({ kind: "version" });
-    for (const argv of [[], ["join"], ["run", "extra"], ["run", "--nope"], ["run", "--server", "ftp://x"]])
+  it("answers version, with JSON on request, and refuses a run that it cannot start", () => {
+    expect(parseCommand(["version"], {}, "linux")).toEqual({ kind: "version", json: false });
+    expect(parseCommand(["--version"], {}, "linux")).toEqual({ kind: "version", json: false });
+    expect(parseCommand(["version", "--json"], {}, "linux")).toEqual({ kind: "version", json: true });
+    expect(parseCommand(["run", "--help"], {}, "linux")).toEqual({ kind: "help" });
+    for (const argv of [
+      ["version", "x"],
+      ["--version", "--json"],
+      ["run", "extra"],
+      ["run", "--nope"],
+      ["run", "--server", "ftp://x"],
+    ])
       expect(parseCommand(argv, {}, "linux", "/h").kind).toBe("usage");
     expect(parseCommand(["run"], {}, "freebsd", "/h").kind).toBe("usage");
+  });
+
+  it("gives every other command to the kitshn 2 CLI, with its own flags, so the binary replaces kitshn 2", () => {
+    for (const argv of [[], ["--help"], ["provider"], ["expose", "3000", "--name", "x"], ["status"]])
+      expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "cli" });
   });
 });
 
