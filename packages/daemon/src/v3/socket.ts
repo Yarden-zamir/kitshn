@@ -10,6 +10,8 @@
 //   only the plugin's own card lifecycle ops as the machine. `ask-status` reads an Ask that a `call-op` of a subject made.
 // - `expose` names loopback ports of cards of the plugin's own kinds, as the grant table names them.
 // - `status` needs no `register`: `kitshn status` asks it and closes.
+// - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
+//   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
 import type { CardId, DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
@@ -19,7 +21,9 @@ import {
   pluginOwnsKind,
   signAttestation,
   signPluginCall,
+  verifyAttestation,
 } from "@kitshn/edge/attest";
+import { forwardUrl } from "@kitshn/edge/machine";
 import { isReservedPluginName } from "@kitshn/edge/kinds";
 import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
@@ -53,6 +57,15 @@ export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 
 /** The Ask reason header of `/op` (kernel/do.ts). */
 const ASK_REASON_HEADER = "x-kitshn-ask-reason";
+
+/** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
+const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
+
+/** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */
+export const MAX_FORWARD_BYTES = 100 * 1024 * 1024;
+
+/** One `forward-data` line carries at most this many bytes, so each line stays well below `MAX_LINE_BYTES`. */
+export const FORWARD_CHUNK_BYTES = 256 * 1024;
 
 export interface SocketDeps {
   readonly host: PluginHost;
@@ -110,6 +123,33 @@ export function exposureProblem(plugin: string, table: DaemonGrants | null, card
   return null;
 }
 
+/**
+ * The URL of a `forward` on `server`, or why the daemon refuses it. Only `/op/<op>` and `/mcp` pass, after URL
+ * normalization. The passkey route needs the passkey session of a person, which an attested subject never has.
+ */
+export function forwardTarget(server: string, path: string): URL | string {
+  if (path === "/mcp") return new URL(path, server);
+  const url = forwardUrl(server, path);
+  if (typeof url === "string") return url;
+  if (url.pathname.startsWith("/op/passkey/"))
+    return "the daemon forwards no passkey op: it needs the passkey session of a person.";
+  if (!url.pathname.startsWith("/op/"))
+    return `the daemon forwards only /op/<op> and /mcp, not ${url.pathname}.`;
+  return url;
+}
+
+/** A `forward` of this connection: its head, the body so far, and the check of its attestation. */
+interface Forward {
+  readonly checked: Promise<{ readonly url: URL; readonly headers: Record<string, string> } | string>;
+  readonly chunks: Buffer[];
+  size: number;
+  /** `forward-end` came: the request is on its way, or the daemon refused it. */
+  ended: boolean;
+  /** The daemon sent its own `forward-end`, so it ignores the rest of the connection. */
+  done: boolean;
+  readonly abort: AbortController;
+}
+
 class AskedError extends Error {
   constructor(
     message: string,
@@ -157,6 +197,7 @@ class PluginSession {
   readonly #pending = new Map<string, Pending>();
   readonly #streams = new Map<number, OpenStream>();
   readonly #cleanups: Array<() => void> = [];
+  #forward: Forward | null = null;
 
   constructor(
     private readonly socket: Socket,
@@ -207,6 +248,9 @@ class PluginSession {
     }
     if (message.type === "register") return this.#register(message);
     if (message.type === "status") return this.#reply(message.id, { ok: true, data: this.deps.status() });
+    // Synchronous up to `#forwardSend`, so the body parts keep their order.
+    if (message.type === "forward" || message.type === "forward-data" || message.type === "forward-end")
+      return this.#forwardPart(message);
     const name = this.#name;
     if (name === null) return this.#drop(`sent ${message.type} before register`);
     try {
@@ -444,6 +488,121 @@ class PluginSession {
     };
   }
 
+  #forwardPart(message: Extract<PluginMessage, { type: "forward" | "forward-data" | "forward-end" }>) {
+    if (this.#name !== null) return this.#drop(`sent ${message.type} after register; a plugin uses call-op`);
+    if (message.type === "forward") {
+      if (this.#forward !== null) return this.#drop("sent a second forward; a connection carries one");
+      const forward: Forward = {
+        checked: this.#forwardCheck(message).catch((error: unknown) => errorText(error)),
+        chunks: [],
+        size: 0,
+        ended: false,
+        done: false,
+        abort: new AbortController(),
+      };
+      this.#forward = forward;
+      // A refusal answers at once, so the CLI does not send a large body first.
+      void forward.checked.then((checked) => {
+        if (typeof checked === "string") this.#forwardEnd(forward, checked);
+      });
+      return;
+    }
+    const forward = this.#forward;
+    if (forward === null) return this.#drop(`sent ${message.type} before forward`);
+    if (forward.done) return;
+    if (forward.ended) return this.#drop(`sent ${message.type} after forward-end`);
+    if (message.type === "forward-end") {
+      forward.ended = true;
+      return void this.#forwardSend(forward);
+    }
+    const bytes = Buffer.from(message.data, "base64");
+    forward.size += bytes.byteLength;
+    if (forward.size > MAX_FORWARD_BYTES)
+      return this.#forwardEnd(forward, `the body is larger than ${MAX_FORWARD_BYTES} bytes.`);
+    forward.chunks.push(bytes);
+  }
+
+  /**
+   * The request of a `forward`, or why the daemon refuses it. The attestation must carry a valid signature of this
+   * machine's key, must not be expired, and must name a plugin that this machine allows. The caller sends no
+   * credential of its own: the daemon adds the machine's Access service token, and the attestation goes on with it,
+   * so kitshn acts as the attested subject alone and never as the machine.
+   */
+  async #forwardCheck(
+    message: Extract<PluginMessage, { type: "forward" }>,
+  ): Promise<{ readonly url: URL; readonly headers: Record<string, string> } | string> {
+    const { identity, allowedPlugins } = this.deps;
+    const key = identity.attestKey();
+    if (key === null)
+      return "this machine has no machine.key, so it cannot check an attestation. Use kitshn rekey <code> first.";
+    const now = (this.deps.now ?? Date.now)();
+    const check = await verifyAttestation(
+      message.attest,
+      (placeId) => (placeId === identity.machineId ? key.x : null),
+      now,
+    );
+    if (!check.ok) return `the attestation is not valid: ${check.reason}.`;
+    if (!allowedPlugins.has(check.payload.plugin))
+      return `the attestation names the plugin ${check.payload.plugin}, which this machine does not allow.`;
+    const url = forwardTarget(identity.server, message.path);
+    if (typeof url === "string") return url;
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(message.headers)) {
+      const lower = name.toLowerCase();
+      if (!FORWARD_HEADERS.has(lower))
+        return `the daemon forwards no ${name} header: it adds the credentials itself.`;
+      headers[lower] = value;
+    }
+    return {
+      url,
+      headers: {
+        ...headers,
+        "CF-Access-Client-Id": identity.clientId,
+        "CF-Access-Client-Secret": identity.clientSecret,
+        [ATTEST_HEADER]: message.attest,
+      },
+    };
+  }
+
+  /**
+   * Sends the request of a `forward` and streams the answer back as it comes, so a live log tail runs until the CLI
+   * closes. Known limit: the daemon ignores the backpressure of the socket; revisit when a forwarded answer gets large.
+   */
+  async #forwardSend(forward: Forward) {
+    const checked = await forward.checked;
+    if (typeof checked === "string" || forward.done) return;
+    try {
+      const response = await (this.deps.fetch ?? fetch)(checked.url, {
+        method: "POST",
+        headers: checked.headers,
+        body: new Blob(forward.chunks),
+        signal: forward.abort.signal,
+      });
+      this.#send({
+        type: "forward-head",
+        status: response.status,
+        contentType: response.headers.get("content-type"),
+      });
+      const reader = response.body?.getReader();
+      for (let read = await reader?.read(); read !== undefined && !read.done; read = await reader?.read())
+        for (let start = 0; start < read.value.byteLength; start += FORWARD_CHUNK_BYTES) {
+          const piece = read.value.subarray(start, start + FORWARD_CHUNK_BYTES);
+          this.#send({ type: "forward-data", data: Buffer.from(piece).toString("base64") });
+        }
+      this.#forwardEnd(forward, null);
+    } catch (error) {
+      if (!forward.abort.signal.aborted) this.#forwardEnd(forward, errorText(error));
+    }
+  }
+
+  #forwardEnd(forward: Forward, error: string | null) {
+    if (forward.done) return;
+    forward.done = true;
+    if (error !== null) this.deps.log(`the daemon refused or lost a forward: ${error}`);
+    this.#send({ type: "forward-end", error });
+    this.socket.end();
+  }
+
   #link(cardId: CardId) {
     if (this.deps.reach.get(cardId) === null) throw new Error(`this machine reaches no card ${cardId}`);
     return { socket: this.deps.linkSocket, path: `/${cardId}/` };
@@ -485,6 +644,7 @@ class PluginSession {
   }
 
   #closed() {
+    this.#forward?.abort.abort();
     for (const cleanup of this.#cleanups) cleanup();
     const gone = new Error(`the plugin ${this.#name ?? ""} closed its socket`);
     for (const pending of this.#pending.values()) pending.reject(gone);

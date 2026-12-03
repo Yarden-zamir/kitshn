@@ -42,6 +42,8 @@ export interface CliIo {
   /** The bytes of a stream op. */
   readonly write: (bytes: Uint8Array) => void;
   readonly fetch?: Fetch;
+  /** The credentials of each call; by default `credentials` of `env`. A `fetch` that adds its own gives none here. */
+  readonly credentials?: () => Promise<Readonly<Record<string, string>>>;
   /** The processes, signals and route check of `try`. */
   readonly tryDeps?: TryDeps;
 }
@@ -457,7 +459,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
     const server = values.server ?? io.env["KITSHN_SERVER"] ?? "";
     if (!URL.canParse(server)) return usage("Name the kitshn server with --server or KITSHN_SERVER.");
     const fetcher = io.fetch ?? fetch;
-    const client = opClient(server, credentials(server, io.env, fetcher), fetcher);
+    const client = opClient(server, io.credentials ?? credentials(server, io.env, fetcher), fetcher);
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     switch (command) {
       case "deploy":

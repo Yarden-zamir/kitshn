@@ -418,6 +418,19 @@ export const PluginMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),
   /** `kitshn status`: a read-only question that needs no `register`. The daemon answers with `LocalStatus`. */
   Schema.Struct({ type: Schema.Literal("status"), id: Text }),
+  /**
+   * The head of one `POST` to kitshn (`/op/<op>` or `/mcp`) from the CLI of a user that cannot read machine.json, as the
+   * subject of `attest`. Needs no `register`, and takes one request per connection: the body follows in `forward-data`,
+   * and `forward-end` sends it. The daemon answers with `forward-head`, `forward-data` and `forward-end`.
+   */
+  Schema.Struct({
+    type: Schema.Literal("forward"),
+    attest: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)),
+    path: Text,
+    headers: Schema.Record(Schema.String, Schema.String),
+  }),
+  Schema.Struct({ type: Schema.Literal("forward-data"), data: Base64 }),
+  Schema.Struct({ type: Schema.Literal("forward-end") }),
 ]);
 export type PluginMessage = typeof PluginMessage.Type;
 
@@ -519,6 +532,11 @@ export type DaemonToPlugin =
   | { readonly type: "stream-close"; readonly stream: number }
   /** Capability 4: these cards have new grants; the plugin checks open sessions again. */
   | { readonly type: "grants-changed"; readonly cardIds: readonly string[] }
+  /** The answer of kitshn to a `forward`: its HTTP status and content type. Its body follows in `forward-data`. */
+  | { readonly type: "forward-head"; readonly status: number; readonly contentType: string | null }
+  | { readonly type: "forward-data"; readonly data: string }
+  /** The end of a `forward`. An `error` with no `forward-head` before it: the daemon refused or could not send it. */
+  | { readonly type: "forward-end"; readonly error: string | null }
   | {
       readonly type: "state";
       readonly blob: unknown;

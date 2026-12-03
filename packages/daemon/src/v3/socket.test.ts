@@ -1,4 +1,4 @@
-import { verifyAttestation, verifyPluginCall } from "@kitshn/edge/attest";
+import { signAttestation, verifyAttestation, verifyPluginCall } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
@@ -52,13 +52,20 @@ type Answer = { status: number; body: unknown };
 
 async function setup(
   worker: Connection | null = null,
-  options: { key?: MachinePrivateKey | null; answer?: Answer; access?: SocketAccess } = {},
+  options: {
+    key?: MachinePrivateKey | null;
+    answer?: Answer;
+    access?: SocketAccess;
+    respond?: () => Response;
+  } = {},
 ) {
   const folder = tempFolder();
   const key = options.key === undefined ? await newMachineKey() : options.key;
   const calls: Array<{ url: string; headers: Headers; body: string }> = [];
   const fakeFetch = (async (url: URL | string, init?: RequestInit) => {
-    calls.push({ url: String(url), headers: new Headers(init?.headers), body: String(init?.body) });
+    const body = init?.body instanceof Blob ? await init.body.text() : String(init?.body);
+    calls.push({ url: String(url), headers: new Headers(init?.headers), body });
+    if (options.respond !== undefined) return options.respond();
     const answer = options.answer ?? { status: 200, body: { ok: true, data: { cardId: "new" } } };
     return Response.json(answer.body, { status: answer.status });
   }) as typeof fetch;
@@ -832,5 +839,145 @@ describe("Path A link proxy", () => {
       ).rejects.toThrow();
       expect(existsSync(badSocket)).toBe(false);
     }
+  });
+});
+
+describe("plugin socket: forward of the CLI of a user that cannot read machine.json", () => {
+  const claim = { placeId: "m1", plugin: "t3code", subject: "thread-1" };
+  const NOW = 1_000_000;
+
+  /** Sends one forward with `parts` of body and returns every message of the daemon until it closes. */
+  async function forward(
+    path: string,
+    message: { attest: string; path?: string; headers?: Record<string, string> },
+    parts: string[] = ['{"cardId":"app"}'],
+  ) {
+    const client = pluginClient(path);
+    client.send({
+      type: "forward",
+      path: "/op/state.read",
+      headers: { "content-type": "application/json" },
+      ...message,
+    });
+    for (const part of parts)
+      client.send({ type: "forward-data", data: Buffer.from(part).toString("base64") });
+    client.send({ type: "forward-end" });
+    await client.closed;
+    return client.received;
+  }
+
+  it("sends one request as the attested subject with the machine token, and streams the answer back", async () => {
+    const encoder = new TextEncoder();
+    const s = await setup(null, {
+      respond: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode("line 1\n"));
+              controller.enqueue(encoder.encode("line 2\n"));
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/plain" } },
+        ),
+    });
+    const { token } = await signAttestation(s.key!, claim, NOW);
+    const received = await forward(s.path, { attest: token, path: "/op/compose.logs_live" }, [
+      '{"cardId"',
+      ':"app"}',
+    ]);
+    expect(s.calls).toHaveLength(1);
+    const [call] = s.calls;
+    expect(call!.url).toBe("https://kit.example/op/compose.logs_live");
+    expect(call!.body).toBe('{"cardId":"app"}');
+    expect(Object.fromEntries(call!.headers)).toEqual({
+      "content-type": "application/json",
+      "cf-access-client-id": "m1-client",
+      "cf-access-client-secret": "m1-secret",
+      "x-kitshn-attest": token,
+    });
+    expect(received[0]).toEqual({ type: "forward-head", status: 200, contentType: "text/plain" });
+    const text = received
+      .filter((message) => message["type"] === "forward-data")
+      .map((message) => Buffer.from(String(message["data"]), "base64").toString())
+      .join("");
+    expect(text).toBe("line 1\nline 2\n");
+    expect(received.at(-1)).toEqual({ type: "forward-end", error: null });
+  });
+
+  it("refuses a tampered, foreign, expired or unallowed attestation, and calls kitshn for none", async () => {
+    const s = await setup(null);
+    const key = s.key!;
+    const valid = (await signAttestation(key, claim, NOW)).token;
+    const other = (await signAttestation(key, { ...claim, subject: "thread-2" }, NOW)).token;
+    const cases: Array<[string, RegExp]> = [
+      [`${other.split(".")[0]}.${valid.split(".")[1]}`, /not valid: the token does not carry a signature/],
+      [
+        (await signAttestation(await newMachineKey(), claim, NOW)).token,
+        /not valid: the token does not carry a signature/,
+      ],
+      [
+        (await signAttestation(key, { ...claim, placeId: "m2" }, NOW)).token,
+        /not valid: the place m2 has no machine key/,
+      ],
+      [(await signAttestation(key, claim, 0, 1000)).token, /not valid: the token expired/],
+      [
+        (await signAttestation(key, { ...claim, plugin: "nix" }, NOW)).token,
+        /plugin nix, which this machine does not allow/,
+      ],
+      ["no-token", /not valid: the token is not <payload>.<signature>/],
+    ];
+    for (const [attest, error] of cases) {
+      const received = await forward(s.path, { attest });
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({ type: "forward-end", error: expect.stringMatching(error) });
+    }
+    // A forward with no attestation breaks the contract, so the daemon closes the socket with no answer.
+    expect(await forward(s.path, { attest: "" })).toEqual([]);
+    expect(s.calls).toEqual([]);
+  });
+
+  it("refuses a machine with no machine.key", async () => {
+    const s = await setup(null, { key: null });
+    const received = await forward(s.path, { attest: "a.b" });
+    expect(received[0]).toMatchObject({
+      type: "forward-end",
+      error: expect.stringContaining("no machine.key"),
+    });
+    expect(s.calls).toEqual([]);
+  });
+
+  it("refuses other paths, credential and plugin headers, and a forward of a registered plugin", async () => {
+    const s = await setup(null);
+    const attest = (await signAttestation(s.key!, claim, NOW)).token;
+    const cases: Array<[{ path?: string; headers?: Record<string, string> }, RegExp]> = [
+      [{ path: "/op/passkey/card.delete" }, /no passkey op/],
+      [{ path: "/agent/run" }, /only \/op\/<op> and \/mcp, not \/agent\/run/],
+      [{ path: "/op/../agent/run" }, /only \/op\/<op> and \/mcp/],
+      [{ path: "/api/asks/a1" }, /is not below/],
+      [{ path: "https://evil.example/op/x" }, /leaves the kitshn server/],
+      [{ headers: { "x-kitshn-plugin": "p.s" } }, /no x-kitshn-plugin header/],
+      [{ headers: { "CF-Access-Client-Id": "id" } }, /no CF-Access-Client-Id header/],
+      [{ headers: { "x-kitshn-attest": attest } }, /no x-kitshn-attest header/],
+    ];
+    for (const [message, error] of cases) {
+      const received = await forward(s.path, { attest, ...message });
+      expect(received[0]).toMatchObject({ type: "forward-end", error: expect.stringMatching(error) });
+    }
+    expect(s.calls).toEqual([]);
+    const plugin = pluginClient(s.path);
+    plugin.send({ type: "register", id: "r", plugin: "t3code", version: "1", ops: [] });
+    await plugin.reply("r");
+    plugin.send({ type: "forward", attest, path: "/op/state.read", headers: {} });
+    await plugin.closed;
+    expect(s.calls).toEqual([]);
+  });
+
+  it("forwards /mcp", async () => {
+    const s = await setup(null);
+    const attest = (await signAttestation(s.key!, claim, NOW)).token;
+    const received = await forward(s.path, { attest, path: "/mcp" });
+    expect(received.at(-1)).toEqual({ type: "forward-end", error: null });
+    expect(s.calls[0]!.url).toBe("https://kit.example/mcp");
   });
 });
