@@ -1,6 +1,8 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import {
   ASK_DURATIONS,
+  cardTarget,
+  effectiveAudience,
   isOpName,
   leavesOf,
   opNames,
@@ -26,7 +28,7 @@ import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
-import type { Plugin } from "../plugins/contract.ts";
+import { isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
 import { answerableAsks, askView } from "./asks.ts";
@@ -37,6 +39,7 @@ import { Writer } from "./changes.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
+  OFFLINE,
   machineMember,
   placeKey,
   placeOfClient,
@@ -44,6 +47,7 @@ import {
 } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
+import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import { handleMcp, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
@@ -74,10 +78,21 @@ import {
   ForwardedCaller,
   LAYOUT_PATH,
   PASSKEY_PREFIX,
+  PLUGINS_PATH,
   STATE_PATH,
   error,
   isParityPath,
+  siteRoute,
+  type SiteRoute,
 } from "./router.ts";
+import {
+  cachedMeta,
+  cardAddress,
+  faviconBlobId,
+  faviconResponse,
+  refreshMeta,
+  type Fetcher,
+} from "./site-meta.ts";
 import { LAYOUT_MAX_CHARS, LayoutWrite, canReadState, isAdmin, readState } from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
@@ -256,6 +271,7 @@ export function closeUntagged(ctx: DurableObjectState): void {
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
+  private offOnce: readonly PluginOff[] = [];
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
@@ -271,11 +287,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The edge plugins of this object, built once with its SQLite. The base has none: the Worker entry, the demo and
-   * the tests override it with the plugins that their bindings allow.
+   * The edge plugins of this object, built once with its SQLite, and the ones that stay off with their reason. The
+   * base has none: the Worker entry, the demo and the tests override it with the plugins that their bindings allow.
    */
-  protected createPlugins(_sql: SqlStorage): readonly Plugin[] {
+  protected createPlugins(_sql: SqlStorage): readonly (Plugin | PluginOff)[] {
     return [];
+  }
+
+  /** The release, admin host and zone of this kitshn, for `plugins.list` and the frame check of site metadata. */
+  protected deployment(): Deployment | null {
+    return null;
+  }
+
+  /** The outbound fetch of site metadata. Tests replace it, so no test reaches the internet. */
+  protected siteFetch(): Fetcher {
+    return (input, init) => fetch(input, init);
   }
 
   /** The Cloudflare reconciler. null leaves Cloudflare alone, as in the demo and in local development. */
@@ -303,19 +329,41 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   // Lazy, so a subclass's own fields exist before its hooks run.
   private registry(): Registry {
-    return (this.registryOnce ??= createRegistry([
-      ...this.createPlugins(this.ctx.storage.sql),
-      ...this.kernelPlugins(),
-    ]));
+    if (this.registryOnce === undefined) {
+      const slots = this.createPlugins(this.ctx.storage.sql);
+      this.offOnce = slots.filter(isPluginOff);
+      this.registryOnce = createRegistry([
+        ...slots.filter((slot): slot is Plugin => !isPluginOff(slot)),
+        ...this.kernelPlugins(),
+      ]);
+    }
+    return this.registryOnce;
   }
 
-  /** The plugins that the kernel itself serves: backups need the daemon link and the backup key. */
+  /**
+   * The plugins that the kernel itself serves: the read-only introspection ops, and backups, which need the daemon
+   * link and the backup key.
+   */
   private kernelPlugins(): Plugin[] {
+    const sql = this.ctx.storage.sql;
+    const introspection = introspectionPlugins({
+      sql,
+      registry: () => this.registry(),
+      off: () => this.offOnce,
+      machine: (placeId) => this.bridge()?.report(placeId) ?? OFFLINE,
+      deployment: () => this.deployment(),
+      flags: () => ({
+        reconcileEnabled: this.cloudflare() !== null,
+        daemonUpgradeEnabled: this.bridge() !== null && this.createConnect()?.upgradeLegacy !== false,
+        backupConfigured: this.backupKey() !== null,
+        cloudflareApiConfigured: this.accountApi() !== null,
+      }),
+    });
     const bridge = this.bridge();
     const key = this.backupKey();
-    if (bridge === null || key === null) return [];
+    if (bridge === null || key === null) return introspection;
     const publish = (events: readonly Broadcast[]) => this.publish(events);
-    return [backupPlugin({ key, sql: this.ctx.storage.sql, bridge, publish })];
+    return [...introspection, backupPlugin({ key, sql, bridge, publish })];
   }
 
   private cloudflare(): CloudflareConfig | null {
@@ -495,6 +543,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return isAdmin(graph, memberId, now)
         ? this.settle(await resetKey(resetPlace, this.joinContext(graph, now), memberId))
         : error(403, "refused", "Only an owner of admin reads or does this.");
+    if (path === PLUGINS_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
+      // The same op and rule as `/op/plugins.list`, with the bare answer of a read route.
+      const outcome = await this.op(caller, "plugins.list", {});
+      return outcome.result.ok ? Response.json(outcome.result.data) : answer(outcome);
+    }
+    const site = siteRoute(path);
+    if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
         sql,
@@ -623,6 +679,44 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
     return created.memberId;
+  }
+
+  /**
+   * `GET /api/cards/<cardId>/meta` and `.../favicon`. A card that the caller cannot see reads as missing. `refresh=1`
+   * skips the cache, for a caller who holds `control` on the card.
+   */
+  private async site(
+    request: Request,
+    graph: Graph,
+    viewer: MemberId,
+    route: SiteRoute,
+    now: number,
+  ): Promise<Response> {
+    if (request.method !== "GET") return error(405, "invalid", "Read site metadata with GET.");
+    const card = graph.cards.get(route.cardId as CardId);
+    const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
+    const admin = isAdmin(graph, viewer, now);
+    const mine = audience?.grants.filter((grant) => grant.leafId === viewer) ?? [];
+    if (card === undefined || audience === null || !(admin || audience.publicView || mine.length > 0))
+      return error(404, "not-found", `No card ${route.cardId}.`);
+    const address = cardAddress(card);
+    if (typeof address === "string") return error(404, "not-found", address);
+    const refresh = route.what === "meta" && new URL(request.url).searchParams.get("refresh") === "1";
+    const controls = admin || mine.some((grant) => grant.level === "control" && grant.asks === null);
+    if (refresh && !controls)
+      return error(403, "refused", "Only a member who controls the card refreshes its metadata.");
+    const sql = this.ctx.storage.sql;
+    const meta =
+      (refresh ? null : cachedMeta(sql, card.id, address.url.href, now)) ??
+      (await refreshMeta(
+        { sql, fetcher: this.siteFetch(), adminHost: this.deployment()?.host ?? null, now },
+        card.id,
+        address,
+      ));
+    if (route.what === "meta")
+      return Response.json(meta, { headers: { "cache-control": "private, no-store" } });
+    const blob = meta.faviconUrl === null ? null : store.getBlob(sql, faviconBlobId(card.id));
+    return blob === null ? error(404, "not-found", `Card ${card.id} has no favicon.`) : faviconResponse(blob);
   }
 
   /** `ui_layout` only: it never changes access, so it makes no Cloudflare call and no History entry. */

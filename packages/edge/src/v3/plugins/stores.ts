@@ -1,13 +1,14 @@
 // The `stores` edge plugin: one storage and injection path for `secret-store` cards (AES-256-GCM under a master key
 // outside the Durable Object) and `value-store` cards (plain). `view` lists, `use` reads and injects, `control` writes.
 // A pull request preview (section 2.4) gets a key only when its store allows previews, or its preview override value.
-import { cardTarget, type CardId } from "@kitshn/core";
+import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import type { StoreValue } from "../db/store.ts";
 import {
   CardIdSchema,
   PluginError,
   callOp,
+  onCard,
   readCard,
   type CardReader,
   type OpContext,
@@ -150,10 +151,6 @@ export function storesPlugin(config: StoresConfig): Plugin {
       throw new PluginError("refused", "A pull request preview cannot change a store.");
   };
 
-  const at = (level: "view" | "use" | "control") => (input: { readonly cardId: CardId }) => [
-    { ...cardTarget(input.cardId), level },
-  ];
-
   return {
     kind: "stores",
     cards: [
@@ -173,7 +170,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
             previewValues: Schema.Record(Schema.String, Schema.String),
           }),
         ]),
-        requires: at("view"),
+        ...onCard("view"),
         async run(_context, input) {
           const { secret, data } = storeOf(input.cardId);
           const keys = keysOf(input.cardId).map((key) => ({
@@ -195,7 +192,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
       read: callOp({
         input: Schema.Struct({ cardId: CardIdSchema, key: Key }),
         output: Schema.Struct({ value: Schema.String }),
-        requires: at("use"),
+        ...onCard("use"),
         async run(context, input) {
           return { value: await valueFor(context, input.cardId, input.key) };
         },
@@ -207,7 +204,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
           keys: Schema.NullOr(Schema.Array(Key).check(Schema.isUnique())),
         }),
         output: Schema.Struct({ values: Schema.Record(Schema.String, Schema.String) }),
-        requires: at("use"),
+        ...onCard("use"),
         async run(context, input) {
           const values: Record<string, string> = {};
           const blocked: string[] = [];
@@ -232,7 +229,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
       set: callOp({
         input: Schema.Struct({ cardId: CardIdSchema, key: Key, value: Value, preview: Schema.Boolean }),
         output: Schema.Struct({}),
-        requires: at("control"),
+        ...onCard("control"),
         async run(context, input) {
           refusePreviewWrite(context);
           const { secret } = storeOf(input.cardId);
@@ -248,7 +245,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
       delete: callOp({
         input: Schema.Struct({ cardId: CardIdSchema, key: Key, preview: Schema.Boolean }),
         output: Schema.Struct({}),
-        requires: at("control"),
+        ...onCard("control"),
         async run(context, input) {
           refusePreviewWrite(context);
           storeOf(input.cardId);

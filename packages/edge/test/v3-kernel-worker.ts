@@ -3,6 +3,8 @@ import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
 import type { AccountApi, CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
+import type { Deployment } from "../src/v3/kernel/introspect.ts";
+import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
 import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import type { Plugin } from "../src/v3/plugins/contract.ts";
@@ -82,10 +84,31 @@ export class FakeAccount {
   };
 }
 
+/** The web: each URL answers with its route, and a URL with no route fails like a host that does not resolve. */
+export class FakeSites {
+  readonly calls: string[] = [];
+  readonly routes = new Map<string, () => Response>();
+  readonly fetch: Fetcher = async (input) => {
+    this.calls.push(input);
+    const route = this.routes.get(input);
+    if (route === undefined) throw new TypeError(`fetch failed: ${input}`);
+    return route();
+  };
+}
+
 export class TestKitshnV3 extends KitshnV3 {
   readonly cf = new FakeCloudflare();
   readonly bucket = new MemoryBucket();
   readonly account = new FakeAccount();
+  readonly sites = new FakeSites();
+
+  protected override siteFetch(): Fetcher {
+    return this.sites.fetch;
+  }
+
+  protected override deployment(): Deployment {
+    return { version: "3.0.0-test", host: "kit.example.com", zone: "example.com" };
+  }
 
   protected override accountApi(): AccountApi {
     return { accountId: "acct", call: this.account.call };

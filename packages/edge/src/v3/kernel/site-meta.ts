@@ -1,0 +1,421 @@
+// The metadata of a card's own web address (`GET /api/cards/<cardId>/meta`) and its favicon (`.../favicon`): title,
+// description, preview image, favicon and whether the admin host may show it in a frame. kitshn fetches only the
+// address that the card holds, never a URL of the request, and each hop must pass `urlProblem` (no SSRF).
+import type { Card, CardId } from "@kitshn/core";
+import { ICON_LIMIT, iconType } from "kitshn/icon";
+import { Option, Schema } from "effect";
+import { SiteMeta } from "../../core/reads.ts";
+import * as store from "../db/store.ts";
+
+/** The `plugin_kv` kind of the cached metadata, one row per card. */
+export const SITE_META_KIND = "site_meta";
+export const META_TTL_MS = 6 * 60 * 60 * 1000;
+/** A site that did not answer is asked again sooner than one that did. */
+export const META_FAILURE_TTL_MS = 10 * 60 * 1000;
+export const FETCH_TIMEOUT_MS = 4000;
+export const MAX_REDIRECTS = 3;
+/** kitshn reads the head of a page only; the rest of a larger page is cut off. */
+export const HTML_MAX_BYTES = 256 * 1024;
+/** The `blobs` table holds a favicon like a card icon, so it has the same limit. */
+export const FAVICON_MAX_BYTES = ICON_LIMIT;
+
+const TEXT_MAX_CHARS = 1000;
+
+/** Names that never resolve to a public site: local, private and reserved suffixes (RFC 6761, RFC 8375). */
+const PRIVATE_SUFFIXES = [
+  "localhost",
+  "local",
+  "internal",
+  "lan",
+  "localdomain",
+  "home.arpa",
+  "test",
+  "invalid",
+];
+
+const isDigits = (text: string) => text !== "" && [...text].every((char) => char >= "0" && char <= "9");
+
+/**
+ * Why kitshn does not fetch `url`, or null. `allowHttp`: the card holds an explicit `http://` address. The URL parser
+ * turns every IPv4 form (`0x7f.1`, `2130706433`) into dotted digits and wraps IPv6 in brackets, so both checks below
+ * see every IP literal. Known limit: a public name that resolves to a private address passes; the Worker cannot reach
+ * private networks, so the request fails there. Revisit if kitshn fetches through a tunnel.
+ */
+export function urlProblem(url: URL, allowHttp: boolean): string | null {
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && allowHttp))
+    return `${url.protocol} is not https.`;
+  if (url.username !== "" || url.password !== "") return "The address holds credentials.";
+  if (url.port !== "") return "kitshn fetches sites on the default port only.";
+  const host = url.hostname.endsWith(".") ? url.hostname.slice(0, -1) : url.hostname;
+  if (host.startsWith("[")) return "The address is an IP literal.";
+  const labels = host.split(".");
+  if (isDigits(labels.at(-1) ?? "")) return "The address is an IP literal.";
+  if (labels.length < 2) return "The address has no public domain.";
+  if (PRIVATE_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))
+    return "The address is a private name.";
+  return null;
+}
+
+const AddressBody = Schema.Struct({
+  address: Schema.optionalKey(Schema.Unknown),
+  url: Schema.optionalKey(Schema.Unknown),
+  hostname: Schema.optionalKey(Schema.Unknown),
+  hostnames: Schema.optionalKey(Schema.Unknown),
+  v2: Schema.optionalKey(Schema.Struct({ addresses: Schema.optionalKey(Schema.Unknown) })),
+});
+
+const firstText = (value: unknown): string | null => {
+  const first = Array.isArray(value) ? value[0] : value;
+  return typeof first === "string" && first.trim() !== "" ? first.trim() : null;
+};
+
+/**
+ * The web address of a card, from the fields that plugins write: `address` (imported v2 cards), `url`, `hostname`,
+ * `hostnames[0]`, then the v2 copy `v2.addresses[0]`. A bare hostname means https.
+ */
+export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp: boolean } | string {
+  const body = Option.getOrNull(Schema.decodeUnknownOption(AddressBody)(card.body));
+  const raw =
+    body === null
+      ? null
+      : (firstText(body.address) ??
+        firstText(body.url) ??
+        firstText(body.hostname) ??
+        firstText(body.hostnames) ??
+        firstText(body.v2?.addresses));
+  if (raw === null) return `Card ${card.id} has no web address.`;
+  const explicit = raw.includes("://");
+  const text = explicit ? raw : `https://${raw}`;
+  if (!URL.canParse(text)) return `Card ${card.id} has the address ${raw}, which is no URL.`;
+  const url = new URL(text);
+  url.hash = "";
+  const allowHttp = explicit && url.protocol === "http:";
+  const problem = urlProblem(url, allowHttp);
+  return problem === null ? { url, allowHttp } : `kitshn does not fetch ${url.href}: ${problem}`;
+}
+
+const CachedMeta = Schema.Struct({
+  /** The card address that the entry is for: a new address misses the cache. */
+  source: Schema.String,
+  expiresAt: Schema.Number,
+  meta: SiteMeta,
+});
+const decodeCached = Schema.decodeUnknownOption(Schema.fromJsonString(CachedMeta));
+
+export const faviconBlobId = (cardId: CardId) => `favicon:${cardId}`;
+export const faviconPath = (cardId: CardId) => `/api/cards/${encodeURIComponent(cardId)}/favicon`;
+
+/** The cached metadata of a card, or null when it is missing, expired or for another address. */
+export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now: number): SiteMeta | null {
+  const blob = store.getPluginKv(sql, SITE_META_KIND, cardId);
+  if (blob === null) return null;
+  const cached = decodeCached(new TextDecoder().decode(blob));
+  if (Option.isNone(cached) || cached.value.source !== source || cached.value.expiresAt <= now) return null;
+  return cached.value.meta;
+}
+
+export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
+
+const ACCESS_LOGIN_SUFFIX = ".cloudflareaccess.com";
+
+type Fetched =
+  | { readonly kind: "ok"; readonly response: Response; readonly url: URL }
+  | { readonly kind: "access" }
+  | { readonly kind: "failed"; readonly reason: string };
+
+/**
+ * GET `start`, with each redirect target checked again by `urlProblem`. A redirect to an Access login stops: kitshn
+ * holds no login for the site.
+ */
+async function fetchSafe(
+  fetcher: Fetcher,
+  start: URL,
+  allowHttp: boolean,
+  signal: AbortSignal,
+): Promise<Fetched> {
+  let url = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    let response: Response;
+    try {
+      response = await fetcher(url.href, {
+        redirect: "manual",
+        signal,
+        headers: { "user-agent": "kitshn-site-meta", accept: "text/html,image/*;q=0.9,*/*;q=0.5" },
+      });
+    } catch (error) {
+      return {
+        kind: "failed",
+        reason: `The site did not answer (${error instanceof Error ? error.message : String(error)}).`,
+      };
+    }
+    const location = response.headers.get("location");
+    if (response.status < 300 || response.status >= 400 || location === null)
+      return { kind: "ok", response, url };
+    await response.body?.cancel();
+    if (!URL.canParse(location, url.href)) return { kind: "failed", reason: "The site redirects to no URL." };
+    const next = new URL(location, url);
+    next.hash = "";
+    if (next.hostname.endsWith(ACCESS_LOGIN_SUFFIX)) return { kind: "access" };
+    // A redirect may not leave https once the start was https.
+    const problem = urlProblem(next, allowHttp);
+    if (problem !== null) return { kind: "failed", reason: `The site redirects to ${next.href}: ${problem}` };
+    url = next;
+  }
+  return { kind: "failed", reason: `The site redirects more than ${MAX_REDIRECTS} times.` };
+}
+
+/** The first `max` bytes of a body; `reject` gives null for a larger body, `truncate` cuts it. */
+async function readCapped(
+  response: Response,
+  max: number,
+  overflow: "truncate" | "reject",
+): Promise<Uint8Array | null> {
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      if (overflow === "reject") return null;
+      break;
+    }
+  }
+  const bytes = new Uint8Array(Math.min(size, max));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, bytes.length - offset);
+    bytes.set(part, offset);
+    offset += part.byteLength;
+    if (offset >= bytes.length) break;
+  }
+  return bytes;
+}
+
+/** The words of a text, split at any whitespace. */
+const words = (text: string) => text.split(/\s+/).filter((word) => word !== "");
+
+const clean = (text: string | null) => {
+  const collapsed = text === null ? "" : words(text).join(" ");
+  return collapsed === "" ? null : collapsed.slice(0, TEXT_MAX_CHARS);
+};
+
+interface ParsedHtml {
+  readonly title: string | null;
+  readonly description: string | null;
+  readonly image: string | null;
+  /** Favicon hrefs, best first. */
+  readonly icons: readonly string[];
+}
+
+const ICON_RELS = ["icon", "shortcut icon", "apple-touch-icon"] as const;
+
+/** The title, description, preview image and favicons of a page head, read with the Workers HTMLRewriter. */
+export async function parseHtml(html: Uint8Array): Promise<ParsedHtml> {
+  let title: string | null = null;
+  let titleText = "";
+  let titles = 0;
+  const meta = new Map<string, string>();
+  const icons: Array<{ rank: number; href: string }> = [];
+  await new HTMLRewriter()
+    .on("title", {
+      element: () => void titles++,
+      text(chunk) {
+        if (titles !== 1 || title !== null) return;
+        titleText += chunk.text;
+        if (chunk.lastInTextNode) title = titleText;
+      },
+    })
+    .on("meta", {
+      element(element) {
+        const key = (element.getAttribute("property") ?? element.getAttribute("name"))?.toLowerCase();
+        const content = element.getAttribute("content");
+        if (key !== undefined && content !== null && !meta.has(key)) meta.set(key, content);
+      },
+    })
+    .on("link", {
+      element(element) {
+        const rel = element.getAttribute("rel")?.toLowerCase().trim();
+        const href = element.getAttribute("href");
+        const rank = ICON_RELS.findIndex((each) => each === rel);
+        if (rank >= 0 && href !== null && href.trim() !== "") icons.push({ rank, href: href.trim() });
+      },
+    })
+    .transform(new Response(html))
+    .arrayBuffer();
+  return {
+    title: clean(meta.get("og:title") ?? title),
+    description: clean(meta.get("og:description") ?? meta.get("description") ?? null),
+    image: meta.get("og:image")?.trim() || null,
+    icons: icons.sort((a, b) => a.rank - b.rank).map((icon) => icon.href),
+  };
+}
+
+/** Whether a CSP host source (`*`, `https:`, `https://host`, `*.zone`) lets the admin host frame the site. */
+function sourceAllows(source: string, adminHost: string | null): boolean {
+  if (source === "*" || source === "https:") return true;
+  if (adminHost === null) return false;
+  const withoutScheme = source.startsWith("https://") ? source.slice("https://".length) : source;
+  if (withoutScheme.includes("://")) return false;
+  const host = withoutScheme.split("/")[0]!.split(":")[0]!;
+  if (host.startsWith("*.")) return adminHost.endsWith(host.slice(1));
+  return host === adminHost;
+}
+
+/**
+ * Whether the admin host may show the site in a frame. CSP `frame-ancestors` wins over `X-Frame-Options`, as in
+ * browsers; every policy of a response must allow the frame.
+ */
+export function frameCheck(
+  headers: Headers,
+  adminHost: string | null,
+): { frameable: boolean; reason: string | null } {
+  const policies = (headers.get("content-security-policy") ?? "").split(",");
+  const ancestors = policies.flatMap((policy) =>
+    policy
+      .split(";")
+      .map(words)
+      .filter(([name]) => name?.toLowerCase() === "frame-ancestors")
+      .map(([, ...sources]) => sources),
+  );
+  if (ancestors.length > 0) {
+    const allowed = ancestors.every((sources) =>
+      sources.some((source) => sourceAllows(source.toLowerCase(), adminHost)),
+    );
+    return allowed
+      ? { frameable: true, reason: null }
+      : {
+          frameable: false,
+          reason: `Its Content-Security-Policy frame-ancestors does not allow ${adminHost ?? "kitshn"}.`,
+        };
+  }
+  const frameOptions = headers.get("x-frame-options")?.trim().toUpperCase() ?? "";
+  if (frameOptions === "DENY" || frameOptions === "SAMEORIGIN")
+    return { frameable: false, reason: `It sends X-Frame-Options: ${frameOptions}.` };
+  return { frameable: true, reason: null };
+}
+
+export interface MetaContext {
+  readonly sql: SqlStorage;
+  readonly fetcher: Fetcher;
+  /** The admin host that frames the site; null when this kitshn does not know it. */
+  readonly adminHost: string | null;
+  readonly now: number;
+}
+
+/** Fetches the favicon at the first candidate that answers with an image, and stores it. Returns whether one did. */
+async function storeFavicon(
+  context: MetaContext,
+  cardId: CardId,
+  candidates: readonly URL[],
+  allowHttp: boolean,
+  signal: AbortSignal,
+): Promise<boolean> {
+  for (const candidate of candidates) {
+    if (urlProblem(candidate, allowHttp) !== null) continue;
+    const fetched = await fetchSafe(context.fetcher, candidate, allowHttp, signal);
+    if (fetched.kind !== "ok") continue;
+    if (!fetched.response.ok) {
+      await fetched.response.body?.cancel();
+      continue;
+    }
+    const bytes = await readCapped(fetched.response, FAVICON_MAX_BYTES, "reject").catch(() => null);
+    // The bytes name their type: a server's content type is not trusted.
+    const type = bytes === null ? null : iconType(bytes);
+    if (bytes === null || type === null) continue;
+    store.putBlob(context.sql, {
+      id: faviconBlobId(cardId),
+      contentType: type,
+      bytes: bytes.slice().buffer,
+    });
+    return true;
+  }
+  store.deleteBlob(context.sql, faviconBlobId(cardId));
+  return false;
+}
+
+/**
+ * Fetches the metadata of the card's address, stores it with its favicon, and returns it. Never throws for a site
+ * that fails: the answer then says why in `frameReason`. Known limit: one cache row per card, which stays after the
+ * card goes. Revisit if the rows of deleted cards add up.
+ */
+export async function refreshMeta(
+  context: MetaContext,
+  cardId: CardId,
+  address: { readonly url: URL; readonly allowHttp: boolean },
+): Promise<SiteMeta> {
+  const { url: start, allowHttp } = address;
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const base = {
+    cardId,
+    url: start.href,
+    title: null,
+    description: null,
+    ogImage: null,
+    faviconUrl: null,
+    checkedAt: context.now,
+  };
+  let meta: SiteMeta;
+  let ttl = META_TTL_MS;
+  const fetched = await fetchSafe(context.fetcher, start, allowHttp, signal);
+  if (fetched.kind === "access") {
+    store.deleteBlob(context.sql, faviconBlobId(cardId));
+    meta = {
+      ...base,
+      frameable: false,
+      frameReason: "It asks for a Cloudflare Access login, so kitshn cannot read it.",
+    };
+  } else if (fetched.kind === "failed") {
+    store.deleteBlob(context.sql, faviconBlobId(cardId));
+    meta = { ...base, frameable: false, frameReason: fetched.reason };
+    ttl = META_FAILURE_TTL_MS;
+  } else {
+    const { response, url } = fetched;
+    const frame = frameCheck(response.headers, context.adminHost);
+    const isHtml = (response.headers.get("content-type") ?? "").toLowerCase().includes("html");
+    const html = isHtml ? await readCapped(response, HTML_MAX_BYTES, "truncate").catch(() => null) : null;
+    if (!isHtml) await response.body?.cancel();
+    const parsed = html === null ? null : await parseHtml(html);
+    const resolve = (href: string) => (URL.canParse(href, url.href) ? new URL(href, url) : null);
+    const image = parsed === null || parsed.image === null ? null : resolve(parsed.image);
+    const candidates = [...(parsed?.icons ?? []), "/favicon.ico"].flatMap((href) => resolve(href) ?? []);
+    const favicon = await storeFavicon(context, cardId, candidates, allowHttp, signal);
+    // A page that answers an error is no page to show, whatever its frame headers say.
+    if (!response.ok) ttl = META_FAILURE_TTL_MS;
+    meta = {
+      ...base,
+      url: url.href,
+      title: parsed?.title ?? null,
+      description: parsed?.description ?? null,
+      ogImage: image?.protocol === "https:" ? image.href : null,
+      faviconUrl: favicon ? faviconPath(cardId) : null,
+      frameable: response.ok && frame.frameable,
+      frameReason: frame.reason ?? (response.ok ? null : `It answered HTTP ${response.status}.`),
+    };
+  }
+  const cached: typeof CachedMeta.Type = { source: start.href, expiresAt: context.now + ttl, meta };
+  store.putPluginKv(
+    context.sql,
+    SITE_META_KIND,
+    cardId,
+    new TextEncoder().encode(JSON.stringify(cached)).buffer as ArrayBuffer,
+  );
+  return meta;
+}
+
+/** The headers of a stored favicon. An SVG can hold script, so it gets a sandbox and no sniffing. */
+export function faviconResponse(blob: store.StoredBlob): Response {
+  return new Response(blob.bytes, {
+    headers: {
+      "content-type": blob.contentType,
+      "content-length": String(blob.bytes.byteLength),
+      "cache-control": `private, max-age=${META_TTL_MS / 1000}`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    },
+  });
+}

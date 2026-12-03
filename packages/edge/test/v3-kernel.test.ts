@@ -28,10 +28,12 @@ import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { VAPID_META_KEY } from "../src/v3/kernel/parity.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
+import type { Diagnostics, PluginsList, StateSummary } from "../src/core/reads.ts";
 import worker, {
   TEST_IDENTITY_HEADER,
   TEST_OBJECT_HEADER,
   type FakeAccount,
+  type FakeSites,
   type TestEnv,
 } from "./v3-kernel-worker.ts";
 
@@ -1325,5 +1327,405 @@ describe("parity routes", () => {
       ["site"],
     );
     expect((await request(object, "ana", "/api/library/nope")).status).toBe(404);
+  });
+});
+
+describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const SVG = new TextEncoder().encode(
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+  );
+  const html =
+    (head: string, headers: Record<string, string> = {}) =>
+    () =>
+      new Response(`<!doctype html><html><head>${head}</head><body><title>Not this</title></body></html>`, {
+        headers: { "content-type": "text/html; charset=utf-8", ...headers },
+      });
+  const image =
+    (bytes: Uint8Array, contentType = "image/png") =>
+    () =>
+      new Response(bytes, { headers: { "content-type": contentType } });
+  const redirect = (location: string) => () => new Response(null, { status: 302, headers: { location } });
+  const web = <R>(object: string, body: (sites: FakeSites) => R) =>
+    runInDurableObject(stub(object), (instance) => body(instance.sites));
+  const meta = async (object: string, who: Who, cardId = "app", query = "") => {
+    const response = await request(object, who, `/api/cards/${cardId}/meta${query}`);
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  const putFileCard = (object: string, id: string, body: { readonly [key: string]: string }) =>
+    inDb(object, (sql) =>
+      putCard(sql, { id, kind: "site.static", placeId: null, roomId: "team", public: false, body }),
+    );
+
+  it("reads the title, description, preview image and favicon, checks the frame, and caches the answer", async () => {
+    const object = await seed();
+    await web(object, (sites) => {
+      sites.routes.set(
+        "https://app.example.com/",
+        html(
+          `<title> App
+            home </title><meta name="description" content="Plain description">
+           <meta property="og:image" content="/preview.png"><link rel="apple-touch-icon" href="/touch.png">
+           <link rel="icon" href="/icon.png">`,
+          { "x-frame-options": "SAMEORIGIN" },
+        ),
+      );
+      sites.routes.set("https://app.example.com/icon.png", image(PNG, "text/plain"));
+    });
+    const first = await meta(object, "ana");
+    expect(first).toEqual({
+      status: 200,
+      body: {
+        cardId: "app",
+        url: "https://app.example.com/",
+        title: "App home",
+        description: "Plain description",
+        ogImage: "https://app.example.com/preview.png",
+        faviconUrl: "/api/cards/app/favicon",
+        frameable: false,
+        frameReason: "It sends X-Frame-Options: SAMEORIGIN.",
+        checkedAt: expect.any(Number),
+      },
+    });
+    // The bytes name the type, not the server's content type.
+    const icon = await request(object, "ana", "/api/cards/app/favicon");
+    expect(icon.headers.get("content-type")).toBe("image/png");
+    expect(icon.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(icon.headers.get("cache-control")).toBe("private, max-age=21600");
+    expect(new Uint8Array(await icon.arrayBuffer())).toEqual(PNG);
+
+    const calls = await web(object, (sites) => sites.calls.length);
+    expect((await meta(object, "ana")).body).toEqual(first.body);
+    expect(await web(object, (sites) => sites.calls.length)).toBe(calls);
+
+    // A refresh skips the cache, for a member who controls the card only.
+    expect((await meta(object, "ana", "app", "?refresh=1")).status).toBe(200);
+    expect(await web(object, (sites) => sites.calls.length)).toBeGreaterThan(calls);
+    await op(object, "ana", "wire.set", {
+      wireId: null,
+      targetKind: "card",
+      targetId: "app",
+      who: "bob",
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+    expect((await meta(object, "bob")).status).toBe(200);
+    expect((await meta(object, "bob", "app", "?refresh=1")).status).toBe(403);
+  });
+
+  it("prefers og: tags, and reads CSP frame-ancestors over X-Frame-Options", async () => {
+    const object = await seed();
+    const page = (csp: string) =>
+      html(
+        '<title>T</title><meta property="og:title" content="OG title"><meta property="og:description" content="OG">',
+        {
+          "content-security-policy": csp,
+          "x-frame-options": "DENY",
+        },
+      );
+    const check = async (csp: string) => {
+      await web(object, (sites) => sites.routes.set("https://app.example.com/", page(csp)));
+      return (await meta(object, "ana", "app", "?refresh=1")).body;
+    };
+    expect(await check("default-src 'self'; frame-ancestors https://kit.example.com")).toMatchObject({
+      title: "OG title",
+      description: "OG",
+      frameable: true,
+      frameReason: null,
+      faviconUrl: null,
+    });
+    expect((await check("frame-ancestors *.example.com")).frameable).toBe(true);
+    expect(await check("frame-ancestors 'none'")).toMatchObject({
+      frameable: false,
+      frameReason: expect.stringContaining("frame-ancestors"),
+    });
+    expect((await check("frame-ancestors 'self'")).frameable).toBe(false);
+  });
+
+  it("fetches only the card's own address, never an IP literal, a private name or a downgrade", async () => {
+    const object = await seed();
+    for (const [id, address] of [
+      ["ip", "https://127.0.0.1/"],
+      ["ip6", "https://[::1]/"],
+      ["decimal", "https://2130706433/"],
+      ["local", "printer.local"],
+      ["localhost", "localhost"],
+      ["internal", "https://db.internal/"],
+      ["port", "https://app.example.com:8080/"],
+      ["ftp", "ftp://app.example.com/"],
+    ] as const) {
+      await putFileCard(object, id, { address });
+      const answer = await meta(object, "ana", id);
+      expect([id, answer.status]).toEqual([id, 404]);
+    }
+    // An explicit http address on a public name is fetched; a URL of the request never is.
+    await putFileCard(object, "plain", { url: "http://plain.example.com" });
+    await web(object, (sites) => sites.routes.set("http://plain.example.com/", html("<title>Plain</title>")));
+    expect((await meta(object, "ana", "plain", "?url=https://evil.example.com/")).body).toMatchObject({
+      title: "Plain",
+      frameable: true,
+    });
+    expect(await web(object, (sites) => sites.calls)).not.toContain("https://evil.example.com/");
+
+    // Each redirect target passes the same check; an https start never redirects to http.
+    const redirected = async (location: string) => {
+      await web(object, (sites) => sites.routes.set("https://app.example.com/", redirect(location)));
+      return (await meta(object, "ana", "app", "?refresh=1")).body;
+    };
+    for (const location of ["http://app.example.com/", "https://10.0.0.1/", "https://localhost/admin"])
+      expect(await redirected(location)).toMatchObject({ frameable: false, title: null, faviconUrl: null });
+    expect(await redirected("https://team.cloudflareaccess.com/cdn-cgi/access/login")).toMatchObject({
+      frameable: false,
+      frameReason: expect.stringContaining("Cloudflare Access"),
+    });
+    await web(object, (sites) => {
+      for (const n of [1, 2, 3, 4])
+        sites.routes.set(
+          `https://app.example.com/${n === 1 ? "" : n - 1}`,
+          redirect(`https://app.example.com/${n}`),
+        );
+    });
+    expect((await meta(object, "ana", "app", "?refresh=1")).body["frameReason"]).toContain("more than 3");
+    await web(object, (sites) => sites.routes.clear());
+    expect((await meta(object, "ana", "app", "?refresh=1")).body["frameReason"]).toContain("did not answer");
+  });
+
+  it("hides a card that the caller cannot see, and a card with no address", async () => {
+    const object = await seed();
+    expect((await meta(object, "stranger")).status).toBe(404);
+    expect((await meta(object, "bob")).status).toBe(404);
+    expect((await meta(object, "ana", "vault")).status).toBe(404);
+    expect((await meta(object, "ana", "missing")).status).toBe(404);
+    expect((await request(object, "stranger", "/api/cards/app/favicon")).status).toBe(404);
+    expect(await web(object, (sites) => sites.calls)).toEqual([]);
+  });
+
+  it("serves an SVG favicon in a sandbox, and keeps no favicon that is too large or no image", async () => {
+    const object = await seed();
+    const withIcon = (body: () => Response) =>
+      web(object, (sites) => {
+        sites.routes.set("https://app.example.com/", html("<title>T</title>"));
+        sites.routes.set("https://app.example.com/favicon.ico", body);
+      });
+    await withIcon(image(SVG, "image/svg+xml"));
+    expect((await meta(object, "ana")).body["faviconUrl"]).toBe("/api/cards/app/favicon");
+    const svg = await request(object, "ana", "/api/cards/app/favicon");
+    expect(svg.headers.get("content-type")).toBe("image/svg+xml");
+    expect(svg.headers.get("content-security-policy")).toContain("sandbox");
+
+    for (const body of [
+      image(new Uint8Array(101 * 1024).fill(0x89)),
+      image(new TextEncoder().encode("<html>")),
+    ]) {
+      await withIcon(body);
+      expect((await meta(object, "ana", "app", "?refresh=1")).body["faviconUrl"]).toBeNull();
+      expect((await request(object, "ana", "/api/cards/app/favicon")).status).toBe(404);
+    }
+  });
+
+  it("reads the head of a page larger than the cap", async () => {
+    const object = await seed();
+    await web(object, (sites) =>
+      sites.routes.set(
+        "https://app.example.com/",
+        html(`<title>Big</title><meta name="description" content="${"x".repeat(400 * 1024)}">`),
+      ),
+    );
+    expect((await meta(object, "ana")).body).toMatchObject({ title: "Big", frameable: true });
+  });
+});
+
+describe("introspection ops (plugins.list, state.read, diagnostics.read)", () => {
+  const rpc = async (object: string, who: Who, name: string, args: object) =>
+    (await (
+      await request(object, who, "/mcp", {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      })
+    ).json()) as { result: { isError: boolean; structuredContent: OpAnswer } };
+
+  it("lists the edge plugins with their ops and levels, the machines and the runtime flags", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "vps",
+        kind: "place",
+        placeId: null,
+        roomId: "team",
+        public: false,
+        body: { name: "vps" },
+      }),
+    );
+    const listed = await op(object, "ana", "plugins.list", {});
+    expect(listed.status).toBe(200);
+    const data = listed.body.data as unknown as PluginsList;
+    const byName = new Map(data.edgePlugins.map((plugin) => [plugin.name, plugin]));
+    expect([...byName.keys()]).toEqual([
+      "kernel",
+      "stores",
+      "files",
+      "cf-app",
+      "plugins",
+      "state",
+      "diagnostics",
+    ]);
+    expect(byName.get("kernel")?.ops).toContainEqual({ name: "card.move", level: "control", mode: "call" });
+    expect(byName.get("kernel")?.ops).toContainEqual({ name: "ask.answer", level: null, mode: "call" });
+    expect(byName.get("stores")).toMatchObject({
+      enabled: true,
+      cardKinds: ["secret-store", "value-store"],
+      ops: expect.arrayContaining([{ name: "stores.list", level: "view", mode: "call" }]),
+    });
+    expect(byName.get("cf-app")?.ops).toContainEqual({
+      name: "cf-app.logs_live",
+      level: "use",
+      mode: "call",
+    });
+    expect(data.machines).toEqual([
+      { placeId: "vps", name: "vps", connected: false, protocol: "offline", version: null, plugins: [] },
+    ]);
+    expect(data.runtime).toEqual({
+      version: "3.0.0-test",
+      host: "kit.example.com",
+      zone: "example.com",
+      reconcileEnabled: true,
+      daemonUpgradeEnabled: false,
+      storesConfigured: true,
+      backupConfigured: false,
+      githubAppConfigured: false,
+      cloudflareApiConfigured: true,
+      connectedMachines: 0,
+      totalMachines: 1,
+    });
+    // GET /api/plugins is the same op with a bare answer; /mcp serves it too.
+    const route = await request(object, "ana", "/api/plugins");
+    expect([route.status, await route.json()]).toEqual([200, data]);
+    expect((await rpc(object, "ana", "plugins.list", {})).result.structuredContent).toEqual({
+      ok: true,
+      data,
+    });
+    // Only an owner of admin holds `view` on it.
+    expect((await op(object, "bob", "plugins.list", {})).status).toBe(403);
+    expect((await request(object, "bob", "/api/plugins")).status).toBe(403);
+  });
+
+  it("state.read gives each caller what it reaches, with grants and Wires, for any verifier", async () => {
+    const object = await seed();
+    const ana = (await op(object, "ana", "state.read", {})).body.data as unknown as StateSummary;
+    expect(ana.admin).toBe(true);
+    expect(ana.cards.map((card) => card.id).sort()).toEqual(["admin", "app", "site", "vault", "worker"]);
+    const app = ana.cards.find((card) => card.id === "app")!;
+    expect(app).toMatchObject({ kind: "file", title: "app.txt", roomId: "team", publicView: false });
+    expect(app.status).toEqual({
+      status: "unknown",
+      facts: [{ label: "Address", value: "app.example.com" }],
+    });
+    expect(app.grants.map((grant) => grant.leafId).sort()).toEqual(["agent", "ana", "ci"]);
+    expect(
+      ana.rooms
+        .find((room) => room.id === "team")
+        ?.wires.map((wire) => wire.id)
+        .sort(),
+    ).toEqual(["w-agent", "w-ci", "w-team"]);
+
+    // bob reaches lab only, and sees only his own grants there.
+    const bob = (await op(object, "bob", "state.read", {})).body.data as unknown as StateSummary;
+    expect(bob.admin).toBe(false);
+    expect(bob.cards.map((card) => card.id)).toEqual(["site"]);
+    expect(bob.cards[0]?.grants.map((grant) => grant.leafId)).toEqual(["bob"]);
+
+    // A token and a repo read their own part too; /api/state stays for people.
+    const agent = await rpc(object, "agent", "state.read", {});
+    expect(agent.result.isError).toBe(false);
+    const agentState = agent.result.structuredContent.data as unknown as StateSummary;
+    expect(agentState.viewer).toEqual({ memberId: "agent", name: "agent" });
+    expect(agentState.cards.map((card) => card.id).sort()).toEqual(["app", "vault", "worker"]);
+    expect((await op(object, "stranger", "state.read", {})).body.data).toMatchObject({
+      cards: [],
+      rooms: [],
+    });
+
+    // An Ask of the agent shows on both sides.
+    await op(object, "agent", "card.set_public", { cardId: "app", public: true });
+    const asked = (await op(object, "ana", "state.read", {})).body.data as unknown as StateSummary;
+    expect(asked.asksToAnswer.map((ask) => ask.op)).toEqual(["card.set_public"]);
+    const mine = (await op(object, "agent", "state.read", {})).body.data as unknown as StateSummary;
+    expect(mine.myAsks.map((ask) => ask.callerName)).toEqual(["agent"]);
+  });
+
+  it("diagnoses one card with its Wires, grants, Cloudflare objects and History", async () => {
+    const object = await seed();
+    await op(object, "ana", "card.set_public", { cardId: "app", public: true });
+    await settled(object);
+    const diagnosis = await op(object, "ana", "diagnostics.read", { cardId: "app" });
+    expect(diagnosis.status).toBe(200);
+    const data = diagnosis.body.data as Extract<Diagnostics, { scope: "card" }>;
+    expect(data).toMatchObject({
+      scope: "card",
+      card: { id: "app", public: true, publicView: true },
+      room: { id: "team" },
+      parentRoom: null,
+      machine: null,
+    });
+    expect(data.inheritedWires.map((wire) => wire.id).sort()).toEqual(["w-agent", "w-ci", "w-team"]);
+    expect(data.cloudflare.map((row) => `${row.kind} ${row.key}`)).toEqual(
+      expect.arrayContaining([
+        "access_app app:app.example.com",
+        "dns app.example.com",
+        "access_policy app:bypass",
+      ]),
+    );
+    expect(data.cloudflare.every((row) => row.key.startsWith("app:") || row.key === "app.example.com")).toBe(
+      true,
+    );
+    expect(data.changes.map((change) => change.summary)).toEqual([
+      expect.stringContaining("card.set_public"),
+    ]);
+
+    // `view` on the card: bob holds none on app; the system view needs `view` on admin.
+    expect((await op(object, "bob", "diagnostics.read", { cardId: "app" })).status).toBe(403);
+    expect((await op(object, "bob", "diagnostics.read", {})).status).toBe(403);
+    expect((await op(object, "ana", "diagnostics.read", { cardId: "nope" })).status).toBe(404);
+  });
+
+  it("diagnoses the whole system, also during a Pause, when no other plugin op runs", async () => {
+    const object = await seed();
+    await op(object, "ana", "card.set_public", { cardId: "app", public: true });
+    await op(object, "ana", "pause.set", { paused: true });
+    const system = await rpc(object, "ana", "diagnostics.read", {});
+    expect(system.result.isError).toBe(false);
+    const data = system.result.structuredContent.data as Extract<Diagnostics, { scope: "system" }>;
+    expect(data).toMatchObject({
+      scope: "system",
+      pauseMode: "pause",
+      counts: { rooms: 4, cards: 5, members: 5, wires: 5, pendingAsks: 0 },
+    });
+    expect(data.plugins.runtime.version).toBe("3.0.0-test");
+    expect(data.changes.map((change) => change.summary)).toEqual([
+      expect.stringContaining("card.set_public"),
+    ]);
+    expect((await op(object, "ana", "state.read", {})).status).toBe(200);
+    expect((await op(object, "ana", "plugins.list", {})).status).toBe(200);
+    expect((await op(object, "ana", "stores.list", { cardId: "vault" })).status).toBe(423);
+  });
+
+  it("serves the three ops as MCP tools", async () => {
+    const object = await seed();
+    const response = await request(object, "agent", "/mcp", {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    const { result } = (await response.json()) as { result: { tools: { name: string }[] } };
+    expect(result.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["plugins.list", "state.read", "diagnostics.read"]),
+    );
   });
 });

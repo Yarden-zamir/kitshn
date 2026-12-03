@@ -1,0 +1,482 @@
+// Read-only introspection for agents and the Settings panel (item 14 of the v3 roadmap issue): `plugins.list`,
+// `state.read` and `diagnostics.read`. They are kernel plugins, so `/op/<name>` and `/mcp` serve them like any other
+// op, and an agent never needs a screenshot to learn non-visual state.
+import {
+  ADMIN_KIND,
+  PLACE_KIND,
+  adminCard,
+  cardTarget,
+  effectiveAudience,
+  opNames,
+  roomTarget,
+  targetKey,
+  type Card,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type Room,
+  type Target,
+  type Wire,
+} from "@kitshn/core";
+import { Schema } from "effect";
+import {
+  AskSummary,
+  CardStatusView,
+  CardView,
+  CfObjectView,
+  Diagnostics,
+  EdgePlugin,
+  JobView,
+  MachineInfo,
+  PluginsList,
+  RoomView,
+  StateSummary,
+  WireView,
+} from "../../core/reads.ts";
+import * as store from "../db/store.ts";
+import { CardIdSchema, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import type { Registry } from "../plugins/registry.ts";
+import { answerableAsks, askView, pendingAsks } from "./asks.ts";
+import type { MachineReport } from "./connect.ts";
+import { cardTitle, loadGraph, nameOf } from "./graph.ts";
+import { pauseModeOf } from "./op.ts";
+import { changeRows } from "./parity.ts";
+import { isAdmin, visibleGraph } from "./state.ts";
+
+/** What kitshn knows of its own deployment that no plugin or hook tells. */
+export interface Deployment {
+  readonly version: string;
+  readonly host: string;
+  readonly zone: string;
+}
+
+/** Everything the introspection ops read, from the Durable Object. */
+export interface IntrospectSource {
+  readonly sql: SqlStorage;
+  /** The edge registry, which holds these plugins too, so it is read on each call. */
+  readonly registry: () => Registry;
+  readonly off: () => readonly PluginOff[];
+  readonly machine: (placeId: CardId) => MachineReport;
+  readonly deployment: () => Deployment | null;
+  readonly flags: () => {
+    readonly reconcileEnabled: boolean;
+    readonly daemonUpgradeEnabled: boolean;
+    readonly backupConfigured: boolean;
+    readonly cloudflareApiConfigured: boolean;
+  };
+}
+
+// ── plugins.list ────────────────────────────────────────────────────────────
+
+/** The kernel gates every graph op at `control`; an Ask op is gated by its Ask record (rule.ts `GraphGatedOp`). */
+const kernelOpLevel = (name: string) => (name.startsWith("ask.") ? null : "control");
+
+function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type {
+  return {
+    placeId: card.id,
+    name: cardTitle(card),
+    connected: report.protocol !== "offline",
+    protocol: report.protocol,
+    version: report.version,
+    plugins: report.plugins.map((plugin) => ({
+      name: plugin.plugin,
+      version: plugin.version,
+      scope: plugin.external ? "external" : "builtin",
+      ops: plugin.ops.map(({ name, level, mode }) => ({ name, level, mode })),
+    })),
+  };
+}
+
+export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList {
+  const registry = source.registry();
+  const kernel: typeof EdgePlugin.Type = {
+    name: "kernel",
+    scope: "edge",
+    enabled: true,
+    cardKinds: [ADMIN_KIND, PLACE_KIND],
+    ops: opNames.map((name) => ({ name, level: kernelOpLevel(name), mode: "call" })),
+  };
+  const edgePlugins = [...registry.plugins.values()].map((plugin): typeof EdgePlugin.Type => ({
+    name: plugin.kind,
+    scope: "edge",
+    enabled: true,
+    cardKinds: (plugin.cards ?? []).map((card) => card.kind),
+    ops: Object.entries(plugin.ops ?? {}).map(([short, op]) => ({
+      name: `${plugin.kind}.${short}`,
+      level: op.level,
+      mode: op.mode,
+    })),
+  }));
+  const off = source.off().map((slot): typeof EdgePlugin.Type => ({
+    name: slot.kind,
+    scope: "edge",
+    enabled: false,
+    reason: slot.off,
+    cardKinds: [],
+    ops: [],
+  }));
+  const machines = [...graph.cards.values()]
+    .filter((card) => card.kind === PLACE_KIND)
+    .map((card) => machineInfo(card, source.machine(card.id)));
+  const deployment = source.deployment();
+  return {
+    edgePlugins: [kernel, ...edgePlugins, ...off],
+    machines,
+    runtime: {
+      version: deployment?.version ?? null,
+      host: deployment?.host ?? null,
+      zone: deployment?.zone ?? null,
+      ...source.flags(),
+      storesConfigured: registry.plugins.has("stores"),
+      githubAppConfigured: registry.plugins.has("github"),
+      connectedMachines: machines.filter((machine) => machine.connected).length,
+      totalMachines: machines.length,
+    },
+  };
+}
+
+// ── state.read ──────────────────────────────────────────────────────────────
+
+const wireView = (graph: Graph, wire: Wire): typeof WireView.Type => ({
+  id: wire.id,
+  targetKind: wire.targetKind,
+  targetId: wire.targetId,
+  who: wire.who,
+  whoName: nameOf(graph, wire.who),
+  level: wire.level,
+  ops: wire.ops,
+  needsPasskey: wire.needsPasskey,
+  asks: wire.asks,
+  endsAt: wire.endsAt,
+});
+
+/** The card status from its plugin's `summarize`, else the `status` of its body (imported v2 cards). */
+function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type | null {
+  const summarize = registry.cardKinds.get(card.kind)?.card.summarize;
+  if (summarize !== undefined) {
+    try {
+      return summarize(card.body);
+    } catch (error) {
+      // One broken body must not hide the rest of the map from a diagnosis, so it is reported, not thrown.
+      return {
+        status: "unknown",
+        facts: [],
+        problem: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  const body = card.body;
+  const status = typeof body === "object" && body !== null ? Reflect.get(body, "status") : undefined;
+  return typeof status === "string" ? { status, facts: [] } : null;
+}
+
+interface Scope {
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly admin: boolean;
+  readonly now: number;
+  /** The Wires that the caller may see, by target key. */
+  readonly wires: ReadonlyMap<string, readonly Wire[]>;
+}
+
+function scopeOf(graph: Graph, viewer: MemberId, now: number) {
+  const admin = isAdmin(graph, viewer, now);
+  const visible = admin
+    ? {
+        rooms: [...graph.rooms.values()],
+        cards: [...graph.cards.values()],
+        wires: [...graph.wires.values()],
+        members: [...graph.members.values()],
+      }
+    : visibleGraph(graph, viewer, now);
+  const wires = new Map<string, Wire[]>();
+  for (const wire of visible.wires) wires.set(targetKey(wire), [...(wires.get(targetKey(wire)) ?? []), wire]);
+  return { visible, scope: { graph, viewer, admin, now, wires } satisfies Scope };
+}
+
+/** Whether the caller controls the target in full: then it sees every grant on it. */
+const controls = (scope: Scope, target: Target) =>
+  scope.admin ||
+  effectiveAudience(scope.graph, target, scope.now).grants.some(
+    (grant) => grant.leafId === scope.viewer && grant.level === "control" && grant.ops === null,
+  );
+
+function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView.Type {
+  const target = cardTarget(card.id);
+  const audience = effectiveAudience(scope.graph, target, scope.now);
+  const all = controls(scope, target);
+  return {
+    id: card.id,
+    kind: card.kind,
+    title: cardTitle(card),
+    roomId: card.roomId,
+    placeId: card.placeId,
+    public: card.public,
+    publicView: audience.publicView,
+    body: card.body,
+    status: cardStatus(registry, card),
+    wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope.graph, wire)),
+    grants: audience.grants
+      .filter((grant) => all || grant.leafId === scope.viewer)
+      .map((grant) => ({
+        leafId: grant.leafId,
+        name: nameOf(scope.graph, grant.leafId),
+        verifier: grant.verifier,
+        level: grant.level,
+        ops: grant.ops,
+        needsPasskey: grant.needsPasskey,
+        asks: grant.asks,
+        endsAt: grant.endsAt,
+        wireId: grant.source.wireId,
+        on: targetKey(grant.source.on),
+      })),
+  };
+}
+
+const roomWires = (scope: Scope, room: Room) =>
+  (scope.wires.get(targetKey(roomTarget(room.id))) ?? []).map((wire) => wireView(scope.graph, wire));
+
+const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
+  id: room.id,
+  name: room.name,
+  parentRoomId: room.parentRoomId,
+  public: room.public,
+  wires: roomWires(scope, room),
+});
+
+const askSummary = (ask: store.Ask, graph: Graph, now: number): typeof AskSummary.Type => {
+  const view = askView(ask, graph, now);
+  return {
+    id: view.id,
+    callerName: view.callerName,
+    approverName: view.approverName,
+    op: view.op,
+    text: view.text,
+    cardId: view.cardId,
+    roomId: view.roomId,
+    reason: view.reason,
+    createdAt: view.createdAt,
+    expiresAt: view.expiresAt,
+  };
+};
+
+export function readStateSummary(
+  source: IntrospectSource,
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+): StateSummary {
+  const registry = source.registry();
+  const { visible, scope } = scopeOf(graph, viewer, now);
+  return {
+    viewer: { memberId: viewer, name: nameOf(graph, viewer) },
+    admin: scope.admin,
+    pauseMode: pauseModeOf(source.sql),
+    rooms: visible.rooms.map((room) => roomView(scope, room)),
+    cards: visible.cards.map((card) => cardView(registry, scope, card)),
+    places: visible.cards
+      .filter((card) => card.kind === PLACE_KIND)
+      .map((card) => machineInfo(card, source.machine(card.id))),
+    members: visible.members.map((member) => ({
+      id: member.id,
+      kind: member.kind,
+      name: member.name,
+      verifier: member.kind === "leaf" ? member.verifier : null,
+      externalId: member.kind === "leaf" ? member.externalId : null,
+      memberIds: member.kind === "set" ? [...member.memberIds] : [],
+    })),
+    asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now)),
+    myAsks: pendingAsks(source.sql, now)
+      .filter((ask) => ask.caller === viewer)
+      .map((ask) => askSummary(ask, graph, now)),
+  };
+}
+
+// ── diagnostics.read ────────────────────────────────────────────────────────
+
+const cfView = (row: store.CfObject): typeof CfObjectView.Type => ({
+  kind: row.kind,
+  key: row.key,
+  state:
+    row.error !== null
+      ? "error"
+      : row.desired === null
+        ? "deleting"
+        : row.applied === null
+          ? "pending"
+          : "applied",
+  error: row.error,
+  retryAt: row.retryAt,
+});
+
+const changeView = ({ id, at, memberName, summary, undoneBy }: ReturnType<typeof changeRows>[number]) => ({
+  id,
+  at,
+  memberName,
+  summary,
+  undoneBy,
+});
+
+const DIAGNOSTIC_ROWS = 20;
+
+function jobViews(sql: SqlStorage, graph: Graph, query: string, ...bindings: SqlStorageValue[]) {
+  return sql
+    .exec<{ id: string }>(query, ...bindings)
+    .toArray()
+    .flatMap(({ id }) => store.getJob(sql, id) ?? [])
+    .map((job): typeof JobView.Type => ({
+      id: job.id,
+      kind: job.kind,
+      state: job.state,
+      cardId: job.cardId,
+      callerName: nameOf(graph, job.caller),
+      summary: job.summary,
+      createdAt: job.createdAt,
+    }));
+}
+
+function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, cardId: CardId, now: number) {
+  const registry = source.registry();
+  const card = graph.cards.get(cardId);
+  // The rule checked `view` on the card, so it exists.
+  if (card === undefined) throw new Error(`diagnostics.read passed the rule for a missing card ${cardId}`);
+  const { scope } = scopeOf(graph, viewer, now);
+  const room = graph.rooms.get(card.roomId)!;
+  const parent = room.parentRoomId === null ? null : graph.rooms.get(room.parentRoomId)!;
+  const hostnames = new Set(registry.exposuresOf(card).map((exposure) => exposure.hostname));
+  const cloudflare = source.sql
+    .exec<{ kind: string; key: string }>("SELECT kind, key FROM cf_objects ORDER BY kind, key")
+    .toArray()
+    .filter(({ key }) => key.startsWith(`${card.id}:`) || hostnames.has(key))
+    .flatMap(({ kind, key }) => store.getCfObject(source.sql, kind, key) ?? [])
+    .map(cfView);
+  const full = controls(scope, cardTarget(card.id));
+  const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
+  const place = placeId === null ? undefined : graph.cards.get(placeId);
+  return {
+    scope: "card" as const,
+    card: cardView(registry, scope, card),
+    room: roomView(scope, room),
+    parentRoom: parent === null ? null : roomView(scope, parent),
+    inheritedWires: [...roomWires(scope, room), ...(parent === null ? [] : roomWires(scope, parent))],
+    cloudflare,
+    machine: place === undefined ? null : machineInfo(place, source.machine(place.id)),
+    changes: full
+      ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
+          changeView,
+        )
+      : [],
+    jobs: jobViews(
+      source.sql,
+      graph,
+      "SELECT id FROM jobs WHERE card_id = ? OR place_id = ? ORDER BY created_at DESC, id LIMIT ?",
+      card.id,
+      card.id,
+      DIAGNOSTIC_ROWS,
+    ),
+  };
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+function diagnoseSystem(source: IntrospectSource, graph: Graph, now: number) {
+  const sql = source.sql;
+  const counts: Record<string, number> = {};
+  for (const row of sql.exec<{ kind: string; n: number }>(
+    "SELECT kind, count(*) AS n FROM cf_objects GROUP BY kind",
+  ))
+    counts[row.kind] = row.n;
+  return {
+    scope: "system" as const,
+    plugins: listPlugins(source, graph),
+    pauseMode: pauseModeOf(sql),
+    counts: {
+      rooms: graph.rooms.size,
+      cards: graph.cards.size,
+      members: graph.members.size,
+      wires: graph.wires.size,
+      pendingAsks: pendingAsks(sql, now).length,
+    },
+    cloudflare: {
+      counts,
+      problems: sql
+        .exec<{ kind: string; key: string }>(
+          "SELECT kind, key FROM cf_objects WHERE error IS NOT NULL OR retry_at IS NOT NULL ORDER BY kind, key LIMIT ?",
+          DIAGNOSTIC_ROWS * 5,
+        )
+        .toArray()
+        .flatMap(({ kind, key }) => store.getCfObject(sql, kind, key) ?? [])
+        .map(cfView),
+    },
+    changes: changeRows(sql, graph, { before: null, cardId: null, limit: DIAGNOSTIC_ROWS }).map(changeView),
+    failedJobs: jobViews(
+      sql,
+      graph,
+      "SELECT id FROM jobs WHERE state = 'failed' AND created_at > ? ORDER BY created_at DESC, id LIMIT ?",
+      now - 7 * DAY,
+      DIAGNOSTIC_ROWS,
+    ),
+  };
+}
+
+// ── The plugins ─────────────────────────────────────────────────────────────
+
+/** The requirement of a whole-system read: `view` on the admin card, which only owners hold by default. */
+function onAdmin(sql: SqlStorage) {
+  const admin = adminCard(loadGraph(sql));
+  if (admin === null) throw new Error("The graph has no admin card");
+  return [{ ...cardTarget(admin.id), level: "view" as const }];
+}
+
+export function introspectionPlugins(source: IntrospectSource): Plugin[] {
+  const { sql } = source;
+  return [
+    {
+      kind: "plugins",
+      ops: {
+        list: callOp({
+          input: Schema.Struct({}),
+          output: PluginsList,
+          level: "view",
+          read: "rule",
+          requires: () => onAdmin(sql),
+          run: async () => listPlugins(source, loadGraph(sql)),
+        }),
+      },
+    },
+    {
+      kind: "state",
+      ops: {
+        read: callOp({
+          input: Schema.Struct({}),
+          output: StateSummary,
+          level: "view",
+          read: "caller",
+          requires: () => [],
+          run: async (context) =>
+            readStateSummary(source, loadGraph(sql), context.caller.memberId, context.now),
+        }),
+      },
+    },
+    {
+      kind: "diagnostics",
+      ops: {
+        read: callOp({
+          /** Without `cardId`, the whole system. */
+          input: Schema.Struct({ cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)) }),
+          output: Diagnostics,
+          level: "view",
+          read: "rule",
+          requires: ({ cardId = null }) =>
+            cardId === null ? onAdmin(sql) : [{ ...cardTarget(cardId), level: "view" as const }],
+          run: async (context, { cardId = null }) => {
+            const graph = loadGraph(sql);
+            return cardId === null
+              ? diagnoseSystem(source, graph, context.now)
+              : diagnoseCard(source, graph, context.caller.memberId, cardId, context.now);
+          },
+        }),
+      },
+    },
+  ];
+}

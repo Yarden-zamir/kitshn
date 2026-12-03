@@ -71,7 +71,7 @@ External plugins speak newline-delimited JSON with the daemon on `plugins.sock` 
 
 **Machine join (K-602, K-1706).** "Add machine" makes a one-time join code (`kjt_` and 64 hex digits, 1 hour). `kitshn join` trades it on the public `POST /join/exchange`: kitshn then makes the machine's service token and tunnel, writes its place card in `Private` with the public key, and answers the secrets sealed with the code. A failed Cloudflare call removes what it made and keeps the code. "Reset key" (`POST /api/machines/<placeId>/reset-key`) forgets the key and makes a rekey code with the same lifetime, which `kitshn rekey` trades on `POST /join/rekey`. Both routes close the machine's connection, so its daemon signs again.
 
-**Machine CLI.** A command that calls kitshn on a joined machine needs one identity: `KITSHN_ATTEST` (sent with the machine token for Access), `KITSHN_TOKEN`, or `--as-machine` for the whole machine.
+**Machine CLI.** A command that calls kitshn on a joined machine needs one identity: `KITSHN_ATTEST` (sent with the machine token for Access), `KITSHN_TOKEN`, or `--as-machine` for the whole machine. `kitshn state`, `kitshn plugins` and `kitshn inspect [<cardId>]` call `state.read`, `plugins.list` and `diagnostics.read`, so they work for every verifier (`/api/state` is for people only).
 
 **Known limit (same OS user).** The socket, `machine.json` and `machine.key` are protected only by file modes. Any process of the daemon's OS user can read the machine token and key and act as the machine. On macOS, the daemon runs as the login user, so every app of that user has this power. The allowlist and the attestation rules stop accidents, not a hostile local process of the same user.
 
@@ -191,6 +191,8 @@ blobs         -- small icons / thumbnails
 - Every kernel and plugin operation is declared once in `src/core/ops.ts` (and plugin op manifests) with Effect Schema input/output definitions on the server and pure TypeScript types exported via `import type` to the UI (`packages/edge` keeps `effect` out of the client bundle).
 - One typed client `op("card.move", args)` handles HTTP `/op/<name>`, passkey route switching (`/op/passkey/<name>`), structured `{ ok, data } | { ok: false, askId } | { ok: false, error }` results, and streams.
 - The native MCP server (`/mcp`) and CLI (`@kitshn/kitshn`) derive their tool/command definitions directly from the same `OpRegistry`.
+- **Read ops.** An op with `read` writes nothing, so it also runs during a Pause. `plugins.list` and `diagnostics.read` (without a card) need `view` on the admin card; `diagnostics.read` with a card needs `view` on that card. `state.read` is a `caller` read: it names no requirement and returns only what `effectiveAudience` gives the caller. A caller sees every grant and the History of a card only when it controls the card in full. The answer schemas are in `packages/edge/src/core/reads.ts`.
+- **Site metadata.** `GET /api/cards/<cardId>/meta` and `.../favicon` fetch only the address in the card body, never a URL of the request. Every hop (at most 3 redirects) must be `https` (or an explicit `http` address), on the default port, with a public name: no IP literal and no private suffix. A redirect to an Access login stops the read. The answer stays 6 hours in `plugin_kv` (`site_meta`), and the favicon in `blobs`; a favicon is served only when its bytes are an image, and an SVG gets a CSP sandbox.
 
 ### 6.2 React 19 + Vite frontend
 - **Two Vite entry points:**

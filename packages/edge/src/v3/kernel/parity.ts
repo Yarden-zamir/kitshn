@@ -81,19 +81,34 @@ export async function parityRoute(request: Request, path: string, context: Parit
 
 // ── History ─────────────────────────────────────────────────────────────────
 
-/**
- * The newest changes first, before the change id `before`, touching the card `cardId`. Known limit: a Wire that a later
- * change deleted no longer tells its target, so the card filter misses the change that created it. Revisit when a
- * patch entry records the target of a created Wire.
- */
+/** History: `changeRows` with the query values `limit`, `before` and `cardId`, and the cursor of the next page. */
 function changes(request: Request, context: ParityContext): Response {
   const url = new URL(request.url);
   const limit = intParam(url, "limit", PAGE_DEFAULT, PAGE_MAX);
   const before = intParam(url, "before", null, Number.MAX_SAFE_INTEGER);
   if (limit === "bad" || limit === null || before === "bad")
     return error(400, "invalid", `limit is 1 to ${PAGE_MAX}; before is a change id.`);
-  const cardId = url.searchParams.get("cardId");
-  const rows = context.sql
+  const rows = changeRows(context.sql, context.graph, {
+    before,
+    cardId: url.searchParams.get("cardId"),
+    limit,
+  });
+  const last = rows.at(-1);
+  return Response.json({ changes: rows, next: rows.length === limit && last !== undefined ? last.id : null });
+}
+
+/**
+ * The newest changes first, before the change id `before`, touching the card `cardId` (both optional). Known limit: a
+ * Wire that a later change deleted no longer tells its target, so the card filter misses the change that created it.
+ * Revisit when a patch entry records the target of a created Wire.
+ */
+export function changeRows(
+  sql: SqlStorage,
+  graph: Graph,
+  filter: { readonly before: number | null; readonly cardId: string | null; readonly limit: number },
+) {
+  const { before, cardId, limit } = filter;
+  const rows = sql
     .exec<{
       id: number;
       at: number;
@@ -122,19 +137,15 @@ function changes(request: Request, context: ParityContext): Response {
       limit,
     )
     .toArray();
-  const last = rows.at(-1);
-  return Response.json({
-    changes: rows.map((row) => ({
-      id: String(row.id),
-      at: row.at,
-      member: row.member,
-      memberName: nameOf(context.graph, row.member),
-      summary: row.summary,
-      undoes: row.undoes === null ? null : String(row.undoes),
-      undoneBy: row.undone_by === null ? null : String(row.undone_by),
-    })),
-    next: rows.length === limit && last !== undefined ? String(last.id) : null,
-  });
+  return rows.map((row) => ({
+    id: String(row.id),
+    at: row.at,
+    member: row.member,
+    memberName: nameOf(graph, row.member),
+    summary: row.summary,
+    undoes: row.undoes === null ? null : String(row.undoes),
+    undoneBy: row.undone_by === null ? null : String(row.undone_by),
+  }));
 }
 
 // ── Jobs ────────────────────────────────────────────────────────────────────

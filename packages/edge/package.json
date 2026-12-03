@@ -37,6 +37,7 @@
     "./machine": "./src/core/machine.ts",
     "./attest": "./src/core/attest.ts",
     "./logs": "./src/core/logs.ts",
+    "./reads": "./src/core/reads.ts",
     "./backups": "./src/core/backups.ts",
     "./sites": "./src/core/sites.ts",
     "./port": "./src/core/port.ts",

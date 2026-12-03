@@ -1,12 +1,12 @@
 // The `cf-app` edge plugin: a Cloudflare Worker as a card, with a `worker` exposure for its hostnames and the ops
 // `deploy`, `teardown`, `logs` and `logs_live`. `logs_live` returns the URL of a Cloudflare tail, so the browser
 // streams from Cloudflare directly and the kitshn Worker serves 0 requests for it (section 4).
-import { cardTarget, type CardId } from "@kitshn/core";
+import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import type { LogAnswer } from "../../core/logs.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";
-import { CardIdSchema, callOp, readCard, type CardReader, type Plugin } from "./contract.ts";
+import { CardIdSchema, callOp, onCard, readCard, type CardReader, type Plugin } from "./contract.ts";
 
 export const CF_APP_KIND = "cf-app";
 
@@ -68,9 +68,6 @@ const LogAnswerSchema: Schema.Decoder<LogAnswer> = Schema.Union([
 export function cfAppPlugin(config: CfAppConfig): Plugin {
   const account = `/accounts/${config.accountId}`;
   const appOf = (cardId: CardId) => readCard(config.cards, cardId, [CF_APP_KIND], CfAppData).data;
-  const at = (level: "use" | "control") => (input: { readonly cardId: CardId }) => [
-    { ...cardTarget(input.cardId), level },
-  ];
 
   return {
     kind: CF_APP_KIND,
@@ -110,7 +107,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           compatibilityDate: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
         }),
         output: Schema.Struct({ script: Script }),
-        requires: at("control"),
+        ...onCard("control"),
         job: "deploy",
         async run(_context, input) {
           const { script } = appOf(input.cardId);
@@ -144,7 +141,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       teardown: callOp({
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({}),
-        requires: at("control"),
+        ...onCard("control"),
         job: "teardown",
         async run(_context, input) {
           await teardown(appOf(input.cardId).script);
@@ -160,7 +157,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           to: Schema.Int,
         }),
         output: LogAnswerSchema,
-        requires: at("use"),
+        ...onCard("use"),
         async run(_context, input) {
           const { script } = appOf(input.cardId);
           return searchWorker(config.api.call, config.accountId, script, input);
@@ -173,7 +170,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       logs_live: callOp({
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({ tailId: Schema.String, url: Schema.String }),
-        requires: at("use"),
+        ...onCard("use"),
         async run(_context, input) {
           const { script } = appOf(input.cardId);
           const { id, url } = await startWorkerTail(config.api.call, config.accountId, script);

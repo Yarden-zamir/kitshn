@@ -10,6 +10,7 @@ import { AGENT_PREFIX, routeAgent } from "./kernel/agent-compat.ts";
 import { routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { KitshnV3 } from "./kernel/do.ts";
+import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import type { ContentAnswer } from "./kernel/content.ts";
@@ -24,7 +25,7 @@ import {
   type ContentLogin,
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
-import type { Plugin } from "./plugins/contract.ts";
+import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { filesPlugin, r2Bucket } from "./plugins/files.ts";
 import { githubAppClient, githubPlugin, type GithubVerifyConfig } from "./plugins/github.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "./plugins/sql.ts";
@@ -144,37 +145,47 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
 }
 
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
-  /** Each plugin whose bindings are set. A plugin without its secret stays off, so its ops are unknown (fail closed). */
-  protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
+  /**
+   * Each built-in edge plugin: on when its bindings are set, else off with the binding that it misses. A plugin without
+   * its secret stays off, so its ops are unknown (fail closed).
+   */
+  protected override createPlugins(sql: SqlStorage): readonly (Plugin | PluginOff)[] {
     const { env } = this;
     const cards = sqlCards(sql);
-    const plugins: Plugin[] = [];
+    const off = (kind: string, missing: string): PluginOff => ({ kind, off: `${missing} is not set.` });
     const access = accessConfig(env);
-    if (access !== null) plugins.push(cfAccessPlugin(access));
     const verify = githubVerifyConfig(env);
-    if (verify !== null && env.GITHUB_APP_ID && env.GITHUB_APP_KEY) {
-      const runs = sqlAllowedRuns(sql);
-      plugins.push(
-        githubPlugin({
-          verify: { ...verify, isAllowedRun: async (repo, runId) => runs.has(repo, runId) },
-          cards,
-          app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
-          runs,
-        }),
-      );
-    }
-    if (env.KITSHN_STORES_KEY)
-      plugins.push(storesPlugin({ masterKey: env.KITSHN_STORES_KEY, cards, rows: sqlValues(sql) }));
-    if (env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID)
-      plugins.push(
-        cfAppPlugin({
-          accountId: env.CLOUDFLARE_ACCOUNT_ID,
-          api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
-          cards,
-        }),
-      );
-    if (env.BUCKET) plugins.push(filesPlugin({ bucket: r2Bucket(env.BUCKET), cards }));
-    return plugins;
+    const runs = sqlAllowedRuns(sql);
+    return [
+      access === null ? off("cf-access", "ACCESS_TEAM_DOMAIN or ACCESS_ADMIN_AUD") : cfAccessPlugin(access),
+      !env.GITHUB_APP_ID || !env.GITHUB_APP_KEY
+        ? off("github", "GITHUB_APP_ID or GITHUB_APP_KEY")
+        : verify === null
+          ? off("github", "DEPLOY_OWNER_IDS")
+          : githubPlugin({
+              verify: { ...verify, isAllowedRun: async (repo, runId) => runs.has(repo, runId) },
+              cards,
+              app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
+              runs,
+            }),
+      env.KITSHN_STORES_KEY
+        ? storesPlugin({ masterKey: env.KITSHN_STORES_KEY, cards, rows: sqlValues(sql) })
+        : off("stores", "KITSHN_STORES_KEY"),
+      env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID
+        ? cfAppPlugin({
+            accountId: env.CLOUDFLARE_ACCOUNT_ID,
+            api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
+            cards,
+          })
+        : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
+      env.BUCKET
+        ? filesPlugin({ bucket: r2Bucket(env.BUCKET), cards })
+        : off("files", "The R2 binding BUCKET"),
+    ];
+  }
+
+  protected override deployment(): Deployment {
+    return { version: this.env.KITSHN_VERSION, host: this.env.KITSHN_HOST, zone: this.env.KITSHN_ZONE };
   }
 
   /**

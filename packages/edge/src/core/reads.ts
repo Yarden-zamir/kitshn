@@ -1,0 +1,222 @@
+// The answers of the read ops and routes that agents, the CLI and the UI read: `plugins.list` (`GET /api/plugins`),
+// `state.read`, `diagnostics.read` and `GET /api/cards/<cardId>/meta`. Pure, so the daemon CLI and the UI import the
+// types without the Worker.
+import { LEVELS, PAUSE_MODES, VERIFIERS } from "@kitshn/core/client";
+import { Schema } from "effect";
+
+const Level = Schema.Literals(LEVELS);
+const OpListing = Schema.Struct({
+  name: Schema.String,
+  /** null: the kernel gates the op by a record outside the graph (an Ask). */
+  level: Schema.NullOr(Level),
+  mode: Schema.Literals(["call", "stream"]),
+});
+export const EdgePlugin = Schema.Struct({
+  name: Schema.String,
+  scope: Schema.Literal("edge"),
+  enabled: Schema.Boolean,
+  reason: Schema.optionalKey(Schema.String),
+  cardKinds: Schema.Array(Schema.String),
+  ops: Schema.Array(OpListing),
+});
+const Protocol = Schema.Literals(["v3", "legacy", "offline"]);
+const MachinePlugin = Schema.Struct({
+  name: Schema.String,
+  version: Schema.String,
+  scope: Schema.Literals(["builtin", "external"]),
+  ops: Schema.Array(OpListing),
+});
+export const MachineInfo = Schema.Struct({
+  placeId: Schema.String,
+  name: Schema.String,
+  connected: Schema.Boolean,
+  protocol: Protocol,
+  version: Schema.NullOr(Schema.String),
+  plugins: Schema.Array(MachinePlugin),
+});
+const Runtime = Schema.Struct({
+  version: Schema.NullOr(Schema.String),
+  host: Schema.NullOr(Schema.String),
+  zone: Schema.NullOr(Schema.String),
+  reconcileEnabled: Schema.Boolean,
+  daemonUpgradeEnabled: Schema.Boolean,
+  storesConfigured: Schema.Boolean,
+  backupConfigured: Schema.Boolean,
+  /** The `github` plugin is on: a GitHub App and at least one trusted owner id. */
+  githubAppConfigured: Schema.Boolean,
+  cloudflareApiConfigured: Schema.Boolean,
+  connectedMachines: Schema.Number,
+  totalMachines: Schema.Number,
+});
+export const PluginsList = Schema.Struct({
+  edgePlugins: Schema.Array(EdgePlugin),
+  machines: Schema.Array(MachineInfo),
+  runtime: Runtime,
+});
+export type PluginsList = typeof PluginsList.Type;
+
+export const WireView = Schema.Struct({
+  id: Schema.String,
+  targetKind: Schema.Literals(["room", "card"]),
+  targetId: Schema.String,
+  who: Schema.String,
+  whoName: Schema.String,
+  level: Level,
+  ops: Schema.NullOr(Schema.Array(Schema.String)),
+  needsPasskey: Schema.Boolean,
+  asks: Schema.NullOr(Schema.String),
+  endsAt: Schema.NullOr(Schema.Number),
+});
+const GrantView = Schema.Struct({
+  leafId: Schema.String,
+  name: Schema.String,
+  verifier: Schema.Literals(VERIFIERS),
+  level: Level,
+  ops: Schema.NullOr(Schema.Array(Schema.String)),
+  needsPasskey: Schema.Boolean,
+  asks: Schema.NullOr(Schema.String),
+  endsAt: Schema.NullOr(Schema.Number),
+  wireId: Schema.String,
+  /** `room:<id>` or `card:<id>`: where the Wire of the grant sits. */
+  on: Schema.String,
+});
+export const CardStatusView = Schema.Struct({
+  status: Schema.String,
+  facts: Schema.Array(Schema.Struct({ label: Schema.String, value: Schema.String })),
+  /** The card body does not decode for its plugin. */
+  problem: Schema.optionalKey(Schema.String),
+});
+export const CardView = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.String,
+  title: Schema.String,
+  roomId: Schema.String,
+  placeId: Schema.NullOr(Schema.String),
+  public: Schema.Boolean,
+  /** Anyone gets `view`, from the card or a Room above it. */
+  publicView: Schema.Boolean,
+  body: Schema.Unknown,
+  status: Schema.NullOr(CardStatusView),
+  wires: Schema.Array(WireView),
+  /** Every grant for a caller who controls the card in full, else only the caller's own. */
+  grants: Schema.Array(GrantView),
+});
+export const RoomView = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  parentRoomId: Schema.NullOr(Schema.String),
+  public: Schema.Boolean,
+  wires: Schema.Array(WireView),
+});
+const MemberView = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["leaf", "set"]),
+  name: Schema.String,
+  verifier: Schema.NullOr(Schema.Literals(VERIFIERS)),
+  externalId: Schema.NullOr(Schema.String),
+  memberIds: Schema.Array(Schema.String),
+});
+export const AskSummary = Schema.Struct({
+  id: Schema.String,
+  callerName: Schema.String,
+  approverName: Schema.String,
+  op: Schema.String,
+  text: Schema.String,
+  cardId: Schema.NullOr(Schema.String),
+  roomId: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+  createdAt: Schema.Number,
+  expiresAt: Schema.Number,
+});
+export const StateSummary = Schema.Struct({
+  viewer: Schema.Struct({ memberId: Schema.String, name: Schema.String }),
+  admin: Schema.Boolean,
+  pauseMode: Schema.Literals(PAUSE_MODES),
+  rooms: Schema.Array(RoomView),
+  cards: Schema.Array(CardView),
+  places: Schema.Array(MachineInfo),
+  members: Schema.Array(MemberView),
+  /** The pending Asks that the caller can answer. */
+  asksToAnswer: Schema.Array(AskSummary),
+  /** The caller's own pending Asks. */
+  myAsks: Schema.Array(AskSummary),
+});
+export type StateSummary = typeof StateSummary.Type;
+
+export const CfObjectView = Schema.Struct({
+  kind: Schema.String,
+  key: Schema.String,
+  state: Schema.Literals(["applied", "pending", "deleting", "error"]),
+  error: Schema.NullOr(Schema.String),
+  retryAt: Schema.NullOr(Schema.Number),
+});
+const ChangeView = Schema.Struct({
+  id: Schema.String,
+  at: Schema.Number,
+  memberName: Schema.String,
+  summary: Schema.String,
+  undoneBy: Schema.NullOr(Schema.String),
+});
+export const JobView = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.String,
+  state: Schema.String,
+  cardId: Schema.NullOr(Schema.String),
+  callerName: Schema.String,
+  summary: Schema.NullOr(Schema.String),
+  createdAt: Schema.Number,
+});
+const CardDiagnostics = Schema.Struct({
+  scope: Schema.Literal("card"),
+  card: CardView,
+  room: RoomView,
+  /** The parent Room of a Folder; null for a top-level Room. */
+  parentRoom: Schema.NullOr(RoomView),
+  /** The Wires of the card's Room and of its parent Room, which the card inherits. */
+  inheritedWires: Schema.Array(WireView),
+  /** The Cloudflare objects of the card: its Access apps and policies, and the DNS records and routes of its hostnames. */
+  cloudflare: Schema.Array(CfObjectView),
+  /** The machine that runs the card, or the machine that the place card is. */
+  machine: Schema.NullOr(MachineInfo),
+  /** Empty unless the caller controls the card in full. */
+  changes: Schema.Array(ChangeView),
+  jobs: Schema.Array(JobView),
+});
+const SystemDiagnostics = Schema.Struct({
+  scope: Schema.Literal("system"),
+  plugins: PluginsList,
+  pauseMode: Schema.Literals(PAUSE_MODES),
+  counts: Schema.Struct({
+    rooms: Schema.Number,
+    cards: Schema.Number,
+    members: Schema.Number,
+    wires: Schema.Number,
+    pendingAsks: Schema.Number,
+  }),
+  /** The count of `cf_objects` rows of each kind, and every row that failed or waits for a retry. */
+  cloudflare: Schema.Struct({
+    counts: Schema.Record(Schema.String, Schema.Number),
+    problems: Schema.Array(CfObjectView),
+  }),
+  changes: Schema.Array(ChangeView),
+  failedJobs: Schema.Array(JobView),
+});
+export const Diagnostics = Schema.Union([CardDiagnostics, SystemDiagnostics]);
+export type Diagnostics = typeof Diagnostics.Type;
+
+/** The answer of `GET /api/cards/<cardId>/meta`. */
+export const SiteMeta = Schema.Struct({
+  cardId: Schema.String,
+  /** The address after redirects. */
+  url: Schema.String,
+  title: Schema.NullOr(Schema.String),
+  description: Schema.NullOr(Schema.String),
+  ogImage: Schema.NullOr(Schema.String),
+  /** The same-origin favicon route, or null when the site has no favicon that kitshn could read. */
+  faviconUrl: Schema.NullOr(Schema.String),
+  frameable: Schema.Boolean,
+  /** Why the site cannot load in a frame; null when it can. */
+  frameReason: Schema.NullOr(Schema.String),
+  checkedAt: Schema.Number,
+});
+export type SiteMeta = typeof SiteMeta.Type;

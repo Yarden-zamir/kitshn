@@ -19,6 +19,7 @@ import type { Machine } from "../src/core/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
+import type { PluginsList, StateSummary } from "../src/core/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env, v3Verifier } from "../src/v3/worker.ts";
 import { ADMIN_RESOURCE_ID, type Actor, type Circle, type Resource, actorIdOf } from "../src/core/model.ts";
@@ -305,6 +306,81 @@ describe("/connect", () => {
     daemon.socket.close();
   });
 });
+describe("plugins.list and state.read on the production Worker", () => {
+  it("names the plugins that are off and why, the connected daemon with its plugins, and the runtime", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          ops: [{ name: "compose.logs", mode: "call", level: "use" }],
+        },
+        { plugin: "t3", version: "1.2.0", external: true, ops: [] },
+      ],
+    });
+    await daemon.next("grants");
+    const response = await send("owner", "/api/plugins");
+    expect(response.status).toBe(200);
+    const list = (await response.json()) as PluginsList;
+    const edge = new Map(list.edgePlugins.map((plugin) => [plugin.name, plugin]));
+    expect(edge.get("cf-access")).toMatchObject({ enabled: true });
+    expect(edge.get("files")).toMatchObject({ enabled: true, cardKinds: ["file", "site"] });
+    expect(edge.get("stores")).toEqual({
+      name: "stores",
+      scope: "edge",
+      enabled: false,
+      reason: "KITSHN_STORES_KEY is not set.",
+      cardKinds: [],
+      ops: [],
+    });
+    expect(edge.get("github")?.reason).toBe("GITHUB_APP_ID or GITHUB_APP_KEY is not set.");
+    expect(edge.get("backup")?.ops.map((op) => op.name)).toEqual(["backup.run", "backup.restore"]);
+    const vps = list.machines.find((machine) => machine.placeId === "vps-1");
+    expect(vps).toEqual({
+      placeId: "vps-1",
+      name: "vps-1",
+      connected: true,
+      protocol: "v3",
+      version: "3.0.0",
+      plugins: [
+        {
+          name: "compose",
+          version: "3.0.0",
+          scope: "builtin",
+          ops: [{ name: "compose.logs", level: "use", mode: "call" }],
+        },
+        { name: "t3", version: "1.2.0", scope: "external", ops: [] },
+      ],
+    });
+    expect(list.runtime).toMatchObject({
+      version: v3Env.KITSHN_VERSION,
+      host: HOST,
+      zone: "example.com",
+      reconcileEnabled: false,
+      daemonUpgradeEnabled: true,
+      storesConfigured: false,
+      backupConfigured: true,
+      githubAppConfigured: false,
+      cloudflareApiConfigured: false,
+      connectedMachines: 1,
+    });
+
+    // The machine's token acts as its place leaf on /op (K-1714), so `kitshn state --as-machine` reads its own part.
+    const machine = await op("machine", "state.read", {});
+    expect(machine.status).toBe(200);
+    expect((machine.body.data as StateSummary).viewer.name).toBe("vps-1");
+    expect((await send("machine", "/api/state")).status).toBe(403);
+    daemon.socket.close();
+  });
+});
+
 /** The `updateSent` of each daemon socket. */
 const updatesSent = () =>
   runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
