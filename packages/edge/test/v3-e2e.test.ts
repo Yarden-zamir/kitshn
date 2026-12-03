@@ -1,7 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { signAttestation } from "../src/core/attest.ts";
+import { signAttestation, signPluginCall } from "../src/core/attest.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import {
@@ -1580,6 +1580,14 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     ).token;
   const subLeaf = (subject: string) =>
     inDurable((sql) => findLeaf(loadGraph(sql), "place", `vps-1/t3:${subject}`));
+  /** The header of a bare plugin call that the machine key of vps-1 signs (`PLUGIN_HEADER`). */
+  const pluginCall = async (key: Key, plugin: string, more: { now?: number; placeId?: string } = {}) => ({
+    "x-kitshn-plugin": await signPluginCall(
+      key,
+      { placeId: more.placeId ?? "vps-1", plugin },
+      more.now ?? Date.now(),
+    ),
+  });
 
   it("acts as the attested subject alone, never with the grants of its machine", async () => {
     const key = await seedWithMachine();
@@ -1705,31 +1713,14 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     // The machine itself neither made nor answers it, so it reads as missing; a bare plugin call reads no Ask.
     expect((await send("machine", `/api/asks/${asked.body.askId}`)).status).toBe(404);
     const bare = await send("machine", `/api/asks/${asked.body.askId}`, {
-      headers: { "x-kitshn-plugin": "t3" },
+      headers: await pluginCall(key, "t3"),
     });
     expect(bare.status).toBe(403);
   });
 
-  /** A v3 daemon of vps-1 that reports `plugins` as its external plugins, as after their `register`. */
-  const registered = async (key: Key, plugins: readonly string[]) => {
-    const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
-    daemon.send({
-      type: "status",
-      version: "3.0.0",
-      os: "linux",
-      plugins: plugins.map((plugin) => ({ plugin, version: "1.0.0", external: true, ops: [] })),
-    });
-    await daemon.next("grants");
-    // The status lands after the grants push; give the Durable Object a moment to store its plugin list.
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    return daemon;
-  };
-
   it("lets a bare plugin call run its own cards in Private on its machine with no Wire, and nothing else", async () => {
     const key = await seedWithMachine();
     await addSecondMachine();
-    const daemon = await registered(key, ["t3"]);
     // A Wire of the machine on dev changes nothing: a bare call never goes beyond Private.
     await wire("w-vps1-dev-bare", "vps-1", "dev");
     await inDurable((sql) =>
@@ -1742,7 +1733,8 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         body: {},
       }),
     );
-    const bare = { "x-kitshn-plugin": "t3" };
+    // No daemon is connected: the signature of the machine key alone proves the call, so it waits for no report.
+    const bare = await pluginCall(key, "t3");
     const create = (more: Record<string, unknown> = {}) => ({
       kind: "t3-app",
       roomId: PRIVATE_ROOM_ID,
@@ -1794,29 +1786,48 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect((await call("machine", "card.delete", { cardId }, bare)).status).toBe(200);
     // A person cannot claim to be a plugin.
     expect((await call("owner", "card.create", create(), bare)).status).toBe(403);
-    daemon.socket.close();
   });
 
-  it("refuses a bare plugin call of a plugin that does not run on the machine, or that has a built-in name", async () => {
+  it("refuses a bare plugin call that is unsigned, forged, of another key or machine, expired, or of a built-in name", async () => {
     const key = await seedWithMachine();
+    const key2 = await addSecondMachine();
     const create = (kind: string) => ({ kind, roomId: PRIVATE_ROOM_ID, placeId: "vps-1", body: {} });
-    // No daemon is connected, so no plugin runs: the unsigned header proves nothing.
-    const offline = await call("machine", "card.create", create("t3-app"), { "x-kitshn-plugin": "t3" });
-    expect(offline.status).toBe(403);
-    expect(offline.body.error?.message).toContain("No external plugin t3");
-    const daemon = await registered(key, ["t3", "compose", "cf"]);
+    const refused = async (headers: Record<string, string>, kind = "t3-app") => {
+      const answer = await call("machine", "card.create", create(kind), headers);
+      expect(answer.status, JSON.stringify(headers)).toBe(403);
+      return answer.body.error?.message ?? "";
+    };
+    // The Access service token alone cannot name a plugin.
+    expect(await refused({ "x-kitshn-plugin": "t3" })).toContain("<payload>.<signature>");
+    const valid = (await pluginCall(key, "t3"))["x-kitshn-plugin"];
+    const [body, signature] = valid.split(".");
+    const claim = JSON.parse(atob(body!.replaceAll("-", "+").replaceAll("_", "/"))) as Record<
+      string,
+      unknown
+    >;
+    const forgedBody = btoa(JSON.stringify({ ...claim, plugin: "t3x" }))
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+    expect(await refused({ "x-kitshn-plugin": `${forgedBody}.${signature}` })).toContain("signature");
+    expect(await refused(await pluginCall(await newMachineKey(), "t3"))).toContain("signature");
+    // vps-2 signs its own call, but the service token is the one of vps-1.
+    expect(await refused(await pluginCall(key2, "t3", { placeId: "vps-2" }))).toContain("another machine");
+    expect(await refused(await pluginCall(key, "t3", { now: Date.now() - 2 * 60_000 }))).toContain("expired");
+    expect(await refused(await pluginCall(key, "t3", { now: Date.now() + 10 * 60_000 }))).toContain(
+      "longest TTL",
+    );
     for (const [plugin, kind] of [
-      ["claude-proxy", "claude-proxy"],
       ["compose", "compose-app"],
       ["cf", "cf-app"],
-    ] as const) {
-      const answer = await call("machine", "card.create", create(kind), { "x-kitshn-plugin": plugin });
-      expect(answer.status, plugin).toBe(403);
-    }
-    expect((await call("machine", "card.create", create("t3-app"), { "x-kitshn-plugin": "t3" })).status).toBe(
+      ["local", "local-port"],
+    ] as const)
+      expect(await refused(await pluginCall(key, plugin), kind)).toContain("belongs to kitshn");
+    // A plugin of its own kind still cannot take another plugin's kind.
+    expect(await refused(await pluginCall(key, "claude"), "t3-app")).toContain("claude-<name>");
+    expect((await call("machine", "card.create", create("t3-app"), await pluginCall(key, "t3"))).status).toBe(
       200,
     );
-    daemon.socket.close();
   });
 
   it("gives a machine with no key neither its place leaf nor plugin calls (K-1708)", async () => {
@@ -1835,7 +1846,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       "machine",
       "card.create",
       { kind: "t3-app", roomId: PRIVATE_ROOM_ID, placeId: "vps-1", body: {} },
-      { "x-kitshn-plugin": "t3" },
+      await pluginCall(await newMachineKey(), "t3"),
     );
     expect(bare.status).toBe(403);
     expect((await send("machine", "/agent/state")).status).toBe(403);

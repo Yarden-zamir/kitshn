@@ -16,10 +16,10 @@ import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
   PLUGIN_HEADER,
-  PLUGIN_NAME,
   attestedExternalId,
   attestedGroupName,
   verifyAttestation,
+  verifyPluginCall,
   type AttestPayload,
 } from "../../core/attest.ts";
 import { Option, Schema } from "effect";
@@ -76,7 +76,7 @@ import {
   type JoinAnswer,
   type JoinContext,
 } from "./join.ts";
-import { isReservedPluginName } from "./kinds.ts";
+import { isReservedPluginName } from "../../core/kinds.ts";
 import { parityRoute } from "./parity.ts";
 import {
   ASKS_ALIAS_PREFIX,
@@ -172,7 +172,11 @@ function adminRefusal(graph: Graph, viewer: MemberId, passkey: boolean, now: num
   if (grants.length === 0) return error(403, "refused", "Only an owner of admin reads or does this.");
   return grants.some((grant) => !grant.needsPasskey || passkey)
     ? null
-    : error(403, "passkey", `Your admin Wire needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`);
+    : error(
+        403,
+        "passkey",
+        `Your admin Wire needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`,
+      );
 }
 
 const statusOf = (result: AnyOpResult) =>
@@ -676,24 +680,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(423, "paused", "kitshn is paused, so it makes no new attested Member.");
       return { memberId: leaf, labels: check.payload.labels ?? null, plugin: null };
     }
-    if (plugin !== null && !PLUGIN_NAME.test(plugin))
-      return error(400, "invalid", `${PLUGIN_HEADER} holds no plugin name.`);
-    // The header is not signed, so it must name an external plugin that runs on that machine now, and never one whose
-    // name owns a card kind of kitshn itself.
-    if (
-      plugin !== null &&
-      machine !== null &&
-      (isReservedPluginName(plugin) || this.bridge()?.hasExternalPlugin(machine.placeId, plugin) !== true)
-    )
-      return error(403, "refused", `No external plugin ${plugin} runs on this machine now.`);
+    let pluginName: string | null = null;
+    if (plugin !== null && machine !== null) {
+      // The machine key signs the token, so the service token alone cannot name a plugin, and the call needs no
+      // report of the plugin over `/connect` first. A name that owns a card kind of kitshn itself never calls.
+      const check = await verifyPluginCall(
+        plugin,
+        (placeId) => placeKey(graph, placeId as CardId)?.publicKey ?? null,
+        Date.now(),
+      );
+      if (!check.ok) return error(403, "refused", `The plugin call is not valid: ${check.reason}.`);
+      if (check.payload.placeId !== machine.placeId)
+        return error(403, "refused", "The plugin call names another machine than its service token.");
+      if (isReservedPluginName(check.payload.plugin))
+        return error(403, "refused", `The plugin name ${check.payload.plugin} belongs to kitshn itself.`);
+      pluginName = check.payload.plugin;
+    }
     const memberId =
       own ?? (machinePath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
-    // `machine` is not null here: a plugin header without a machine token was refused above.
     return {
       memberId,
       labels: null,
-      plugin: plugin === null || machine === null ? null : { name: plugin, placeId: machine.placeId },
+      plugin: pluginName === null || machine === null ? null : { name: pluginName, placeId: machine.placeId },
     };
   }
 

@@ -70,7 +70,7 @@ import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./
 import type { Broadcast } from "./events.ts";
 import { loadGraph, serviceTokenIdOf } from "./graph.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
-import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "./kinds.ts";
+import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../../core/kinds.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";

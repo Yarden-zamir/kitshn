@@ -1,6 +1,7 @@
 // The `files` edge plugin: `file` and `site` cards in R2 with an `r2` exposure, and the ops `publish` and `delete`.
 // `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
 // publish replaces the old bytes in place and every address stays the same.
+import { FILE_KIND, SITE_KIND } from "../../core/kinds.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -13,8 +14,6 @@ import {
   type Plugin,
 } from "./contract.ts";
 
-export const FILE_KIND = "file";
-export const SITE_KIND = "site";
 const FILES_KINDS = [FILE_KIND, SITE_KIND];
 
 /** The R2 calls of the plugin. An `R2Bucket` is one (`r2Bucket` checks it); tests pass a fake. */

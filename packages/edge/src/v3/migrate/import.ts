@@ -38,8 +38,9 @@ import { TABLES, migrateV3 } from "../db/schema.ts";
 import { rowKey } from "../kernel/changes.ts";
 import { PAUSE_MODE_KEY } from "../kernel/op.ts";
 import { PUSH_DEVICES_MAX, PushDevice, writeDevices } from "../kernel/parity.ts";
-import { CF_APP_KIND, CfAppData } from "../plugins/cf-app.ts";
-import { ACCESS_KIND, COMPOSE_APP_KIND } from "../kernel/kinds.ts";
+import { CF_APP_KIND, COMPOSE_APP_KIND } from "../../core/kinds.ts";
+import { CfAppData } from "../plugins/cf-app.ts";
+import { ACCESS_KIND } from "../kernel/kinds.ts";
 import {
   type Card,
   type CfObject,

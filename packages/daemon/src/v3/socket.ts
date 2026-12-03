@@ -8,9 +8,9 @@
 //   this machine or shared by the plugin on every machine.
 // - `attest` signs a token for one subject of the plugin; `call-op` calls `/op` as that subject, or, with no subject,
 //   only the plugin's own card lifecycle ops as the machine. `ask-status` reads an Ask that a `call-op` of a subject made.
-// - `expose` names loopback ports of the plugin's own cards, which a bare `call-op` proved.
+// - `expose` names loopback ports of cards of the plugin's own kinds, as the grant table names them.
 // - `status` needs no `register`: `kitshn status` asks it and closes.
-import type { CardId } from "@kitshn/core/client";
+import type { CardId, DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
   BARE_PLUGIN_OPS,
@@ -18,7 +18,9 @@ import {
   attestedExternalId,
   pluginOwnsKind,
   signAttestation,
+  signPluginCall,
 } from "@kitshn/edge/attest";
+import { isReservedPluginName } from "@kitshn/edge/kinds";
 import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";
@@ -94,6 +96,20 @@ export function bareCallProblem(plugin: string, op: string, input: unknown): str
     : `the plugin ${plugin} creates only cards of the kind ${plugin} or ${plugin}-<name>.`;
 }
 
+/**
+ * Why an external plugin may not expose a card, or null. The card must be on this machine, with a kind of the plugin
+ * (`pluginOwnsKind`), and the plugin name must not own a kind of kitshn itself. A grant table without a kind comes from
+ * a Worker older than the field, so every exposure is refused until that Worker upgrades.
+ */
+export function exposureProblem(plugin: string, table: DaemonGrants | null, cardId: CardId): string | null {
+  if (table === null) return `the card ${cardId} is not placed on this machine`;
+  if (table.kind === undefined)
+    return `kitshn sends no card kind for ${cardId}, so the plugin ${plugin} exposes nothing until kitshn upgrades`;
+  if (isReservedPluginName(plugin) || !pluginOwnsKind(plugin, table.kind))
+    return `the plugin ${plugin} exposes only cards of the kind ${plugin} or ${plugin}-<name>, not ${table.kind}`;
+  return null;
+}
+
 class AskedError extends Error {
   constructor(
     message: string,
@@ -145,36 +161,11 @@ class PluginSession {
   constructor(
     private readonly socket: Socket,
     private readonly deps: SocketDeps,
-    /** The cards of each plugin name that kitshn let it change as its own (`#learnOwned`). */
-    private readonly owners: Map<string, Set<CardId>>,
   ) {
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => this.#data(chunk));
     socket.on("close", () => this.#closed());
     socket.on("error", () => socket.destroy());
-  }
-
-  /** The cards that this plugin owns, as far as this daemon learned since it started. */
-  get owned(): ReadonlySet<CardId> {
-    return (this.#name === null ? undefined : this.owners.get(this.#name)) ?? new Set();
-  }
-
-  /**
-   * A bare `card.create`, `card.set_data` or `card.delete` that kitshn ran proves that the card is the plugin's own: the
-   * Worker checked its kind and place (`PLUGIN_HEADER`). Only such a card may carry an exposure of the plugin.
-   * Known limit: the daemon keeps it in memory, so after a restart a plugin calls `card.set_data` once before it
-   * exposes a card again; revisit if a plugin must expose a card that it never changes.
-   */
-  #learnOwned(plugin: string, op: string, input: unknown, data: unknown) {
-    const own = this.owners.get(plugin) ?? new Set<CardId>();
-    this.owners.set(plugin, own);
-    const created = op === "card.create" && isRecord(data) ? data["cardId"] : undefined;
-    const named = op !== "card.create" && isRecord(input) ? input["cardId"] : undefined;
-    if (typeof created === "string") own.add(created as CardId);
-    if (typeof named === "string") {
-      if (op === "card.delete") own.delete(named as CardId);
-      else own.add(named as CardId);
-    }
   }
 
   #send(message: DaemonToPlugin) {
@@ -241,12 +232,8 @@ class PluginSession {
           return this.#reply(message.id, { ok: true, data: await this.#askStatus(name, message) });
         case "expose":
           for (const exposure of message.exposures) {
-            if (!this.deps.grants.has(exposure.cardId))
-              throw new Error(`the card ${exposure.cardId} is not placed on this machine`);
-            if (!this.owned.has(exposure.cardId))
-              throw new Error(
-                `the plugin ${name} exposes only its own cards: call card.create or card.set_data on ${exposure.cardId} without a subject first`,
-              );
+            const problem = exposureProblem(name, this.deps.grants.get(exposure.cardId), exposure.cardId);
+            if (problem !== null) throw new Error(problem);
             // A socket path could name any socket of this machine (Docker, or kitshn's own), so only a port goes on.
             if (exposure.service.kind !== "port")
               throw new Error(`the plugin ${name} exposes a loopback port, not a socket path`);
@@ -396,7 +383,17 @@ class PluginSession {
     if (message.subject === undefined) {
       const problem = bareCallProblem(plugin, message.op, message.input);
       if (problem !== null) throw new Error(problem);
-      headers[PLUGIN_HEADER] = plugin;
+      const key = this.deps.identity.attestKey();
+      if (key === null)
+        throw new Error(
+          "this machine has no machine.key, so it cannot sign a plugin call. Use kitshn rekey <code> first.",
+        );
+      const now = (this.deps.now ?? Date.now)();
+      headers[PLUGIN_HEADER] = await signPluginCall(
+        key,
+        { placeId: this.deps.identity.machineId, plugin },
+        now,
+      );
     }
     if (message.reason !== undefined) headers[ASK_REASON_HEADER] = encodeURIComponent(message.reason);
     const response = await (this.deps.fetch ?? fetch)(
@@ -410,10 +407,7 @@ class PluginSession {
     const body: unknown = await response.json().catch(() => null);
     if (!isRecord(body))
       throw new Error(`${message.op}: kitshn answered HTTP ${response.status} with no op result.`);
-    if (body["ok"] === true) {
-      if (message.subject === undefined) this.#learnOwned(plugin, message.op, message.input, body["data"]);
-      return body["data"] ?? null;
-    }
+    if (body["ok"] === true) return body["data"] ?? null;
     if (typeof body["askId"] === "string")
       throw new AskedError(`${message.op} waits for an approver (Ask ${body["askId"]}).`, body["askId"]);
     throw refusal(message.op, body, response.status);
@@ -552,11 +546,10 @@ export function servePlugins(
   access: SocketAccess = OWNER_ONLY,
 ): Promise<{ readonly stop: () => void }> {
   const sockets = new Set<Socket>();
-  const owners = new Map<string, Set<CardId>>();
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
-    new PluginSession(socket, deps, owners);
+    new PluginSession(socket, deps);
   });
   if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {

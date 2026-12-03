@@ -6,7 +6,8 @@ import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "../../core/library.ts";
 import * as store from "../db/store.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
-import { FILE_KIND, FilesData, SITE_KIND, cardPrefix, isRelativePath } from "../plugins/files.ts";
+import { FILE_KIND, SITE_KIND } from "../../core/kinds.ts";
+import { FilesData, cardPrefix, isRelativePath } from "../plugins/files.ts";
 import { loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 

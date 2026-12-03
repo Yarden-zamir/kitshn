@@ -124,6 +124,11 @@ export interface GrantRow {
 /** What a daemon checks for one card. The DO pushes `grants-changed` when a Wire ends, so rows carry no end. */
 export interface DaemonGrants {
   readonly cardId: CardId;
+  /**
+   * The card kind, so the daemon lets an external plugin expose only cards of its own kinds. Optional because a Worker
+   * older than this field sends none; the daemon then refuses every exposure of an external plugin.
+   */
+  readonly kind?: string;
   /** Anyone gets `view`. */
   readonly public: boolean;
   /** One row per leaf and passkey need, with the highest level. */
@@ -146,7 +151,13 @@ export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonG
       needsPasskey: grant.needsPasskey,
     });
   }
-  return { cardId, public: publicView, rows: [...rows.values()].sort(byLeafThenPasskey) };
+  const kind = graph.cards.get(cardId)?.kind;
+  return {
+    cardId,
+    ...(kind === undefined ? {} : { kind }),
+    public: publicView,
+    rows: [...rows.values()].sort(byLeafThenPasskey),
+  };
 }
 
 /** The grant table of one machine: every card that runs on the place. */

@@ -93,7 +93,8 @@ const answer = (response: Response, changeId: ChangeId | null = null, reconnect:
   reconnect,
 });
 
-export type MachineAdminRoute = { readonly kind: "join" } | { readonly kind: "reset"; readonly placeId: CardId };
+export type MachineAdminRoute =
+  { readonly kind: "join" } | { readonly kind: "reset"; readonly placeId: CardId };
 
 /** The owner route of a path that mints a join code or resets a key, or null for another path. */
 export function machineAdminRoute(path: string): MachineAdminRoute | null {

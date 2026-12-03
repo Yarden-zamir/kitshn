@@ -50,7 +50,7 @@ import { pauseModeOf } from "./op.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, findLeaf } from "./graph.ts";
 import { DAEMON_EXPOSURES_KIND, claimedHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
-import { MACHINE_PLUGIN_KINDS, isReservedPluginName } from "./kinds.ts";
+import { MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../../core/kinds.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 
@@ -375,17 +375,6 @@ export class ConnectBridge {
         : { protocol: "legacy", version: attachment.version, plugins: [] };
     }
     return OFFLINE;
-  }
-
-  /**
-   * Whether the v3 daemon of the place is connected and reports `name` as an external plugin, which registered on its
-   * plugin socket. A bare plugin call (`PLUGIN_HEADER`) needs it, so the header names a running plugin of that machine,
-   * never a built-in one. Known limit: the daemon reports a new plugin over `/connect` while the plugin waits for its
-   * `register` answer; a bare call that overtakes that report is refused, and the plugin calls again.
-   */
-  hasExternalPlugin(placeId: CardId, name: string): boolean {
-    const plugins = this.socketOf(placeId)?.attachment.plugins ?? [];
-    return plugins.some((plugin) => plugin.external && plugin.plugin === name);
   }
 
   /** K-1708: closes every socket of the place, so its daemon connects again and gets a challenge for its new key. */

@@ -426,13 +426,19 @@ describe("over the Worker", () => {
   });
 
   it("Machines sends a join token and a reset again through /op/passkey/machines/* when the admin Wire needs a passkey (K-1723)", async () => {
-    const passkey = { ok: false, error: { code: "passkey", message: "Your admin Wire needs a passkey login." } };
+    const passkey = {
+      ok: false,
+      error: { code: "passkey", message: "Your admin Wire needs a passkey login." },
+    };
     const http = worker({
       "GET /api/machines": {
         machines: [{ id: "pi", name: "pi", roomId: "machines", online: true, version: "3.0.0" }],
       },
       "POST /api/machines/join-token": passkey,
-      "POST /op/passkey/machines/join-token": { ok: true, data: { token: "kjt_abc", expiresAt: NOW + 3_600_000 } },
+      "POST /op/passkey/machines/join-token": {
+        ok: true,
+        data: { token: "kjt_abc", expiresAt: NOW + 3_600_000 },
+      },
       "POST /api/machines/pi/reset-key": passkey,
       "POST /op/passkey/machines/pi/reset-key": {
         ok: true,
