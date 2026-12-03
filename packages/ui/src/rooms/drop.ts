@@ -17,6 +17,8 @@ import {
   computePushLayout,
   edgeInsertCell,
   hitRect,
+  placeBatch,
+  type BatchItem,
   type Cell,
   type Edge,
   type GridRect,
@@ -50,21 +52,31 @@ export interface DropGrid {
 
 export type SlotIntent = Extract<DropIntent, { kind: "slot" }>;
 
-export function resolveCardDrop(grid: DropGrid, card: Card, span: Span, lx: number, ly: number): DropIntent {
+/** `group` holds the other selected cards that move with `card`: they are never a target and never pushed aside. */
+export function resolveCardDrop(
+  grid: DropGrid,
+  card: Card,
+  span: Span,
+  lx: number,
+  ly: number,
+  group: readonly Card[],
+): DropIntent {
   const key = targetKey(cardTarget(card.id));
+  const lifted = new Set(group.map((each) => targetKey(cardTarget(each.id))));
+  const rest: DropGrid = { ...grid, items: grid.items.filter((item) => !lifted.has(item.rect.id)) };
   const hit = hitRect(
-    grid.items.map((item) => item.rect),
+    rest.items.map((item) => item.rect),
     lx,
     ly,
     key,
   );
-  const item = hit && grid.items.find((each) => each.rect.id === hit.rect.id);
+  const item = hit && rest.items.find((each) => each.rect.id === hit.rect.id);
   const canNest = grid.room.parentRoomId === null;
   if (hit && item && hit.zone === "center" && canNest) {
     if (item.kind === "folder") return { kind: "into-folder", folder: item.room };
     return { kind: "folder-new", roomId: grid.room.id, target: item.card, slot: item.rect };
   }
-  return resolveSlotDrop(grid, key, span, lx, ly);
+  return resolveSlotDrop(rest, key, span, lx, ly);
 }
 
 /**
@@ -95,6 +107,48 @@ export function commitSlots(
   }
   const { slot } = intent;
   slots[slot.id] = { col: slot.col, row: slot.row, ...toSpan(slot.w, slot.h) };
+  return { ...layout, slots };
+}
+
+/** A card of a dropped selection and its tile now, when it shows on a grid. */
+export interface Lifted {
+  readonly card: Card;
+  readonly rect: GridRect | undefined;
+}
+
+/**
+ * Saves the room that a selection drops in, with no two tiles on one cell. The lead card takes the slot, and the
+ * cards that stay move aside as the preview showed. A card from the room of the lead card keeps its offset from it
+ * when that cell is free; every other card takes the first free cell from the lead row on.
+ */
+export function commitGroupSlots(
+  layout: Layout,
+  grid: DropGrid,
+  intent: SlotIntent,
+  lead: Lifted,
+  group: readonly Lifted[],
+): Layout {
+  const moving = new Set([lead, ...group].map(({ card }) => targetKey(cardTarget(card.id))));
+  const staying = grid.items
+    .filter((item) => !moving.has(item.rect.id))
+    .map(({ rect }) => ({ ...rect, ...intent.pushed.get(rect.id) }));
+  const rest = group.map(({ card, rect }): BatchItem => {
+    const span = toSpan(Math.min(rect?.w ?? 1, grid.cols), rect?.h ?? 1);
+    const keeps = rect && lead.rect && card.roomId === lead.card.roomId;
+    const prefer = keeps
+      ? {
+          col: Math.max(0, Math.min(grid.cols - span.w, intent.slot.col + rect.col - lead.rect.col)),
+          row: Math.max(0, intent.slot.row + rect.row - lead.rect.row),
+        }
+      : null;
+    return { id: targetKey(cardTarget(card.id)), ...span, prefer };
+  });
+  // The cards that keep their shape go first, so a card from another room never takes their cell.
+  const ordered = rest.toSorted((a, b) => Number(b.prefer !== null) - Number(a.prefer !== null));
+  const placed = placeBatch([intent.slot, ...staying], grid.cols, intent.slot, ordered);
+  const slots: Record<string, Slot> = { ...layout.slots };
+  for (const rect of [intent.slot, ...staying, ...placed])
+    slots[rect.id] = { col: rect.col, row: rect.row, ...toSpan(rect.w, rect.h) };
   return { ...layout, slots };
 }
 

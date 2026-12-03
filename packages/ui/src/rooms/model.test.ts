@@ -87,11 +87,11 @@ describe("card drops", () => {
   };
 
   it("makes a Folder on the center of a card, and enters a Folder on the center of its tile", () => {
-    expect(resolveCardDrop(grid, notes, { w: 1, h: 1 }, ...center("card:secrets"))).toMatchObject({
+    expect(resolveCardDrop(grid, notes, { w: 1, h: 1 }, ...center("card:secrets"), [])).toMatchObject({
       kind: "folder-new",
       target: { id: "secrets" },
     });
-    expect(resolveCardDrop(grid, notes, { w: 1, h: 1 }, ...center("room:media"))).toMatchObject({
+    expect(resolveCardDrop(grid, notes, { w: 1, h: 1 }, ...center("room:media"), [])).toMatchObject({
       kind: "into-folder",
       folder: { id: "media" },
     });
@@ -105,13 +105,14 @@ describe("card drops", () => {
       { w: 1, h: 1 },
       56,
       44,
+      [],
     );
     expect(intent.kind).toBe("slot");
   });
 
   it("pushes aside on an edge", () => {
     const [x, y] = center("card:secrets");
-    const intent = resolveCardDrop(grid, notes, { w: 1, h: 1 }, x - 50, y);
+    const intent = resolveCardDrop(grid, notes, { w: 1, h: 1 }, x - 50, y, []);
     expect(intent.kind).toBe("slot");
     if (intent.kind === "slot") expect(intent.pushed.size).toBeGreaterThan(0);
   });

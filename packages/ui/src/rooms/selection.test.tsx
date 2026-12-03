@@ -43,6 +43,51 @@ function release() {
   fireEvent.pointerUp(window, { clientX: 400, clientY: 400 });
   Reflect.deleteProperty(document, "elementsFromPoint");
 }
+/** The map view, read from the world transform `translate(Xpx, Ypx) scale(S)`. */
+function viewOf() {
+  const [x = 0, y = 0, s = 1] = world()
+    .replace("translate(", "")
+    .replace("px, ", " ")
+    .replace("px) scale(", " ")
+    .replace(")", "")
+    .split(" ")
+    .map(Number);
+  return { x, y, s };
+}
+/** The viewport point of a world point. The viewport sits at the page origin in the test DOM. */
+function at(wx: number, wy: number) {
+  const view = viewOf();
+  return { clientX: view.x + wx * view.s, clientY: view.y + wy * view.s };
+}
+/** The world box of a Room, from its inline style. */
+function boxOf(region: HTMLElement) {
+  const px = (value: string) => Number.parseFloat(value);
+  const { left, top, width, height } = region.style;
+  return { x: px(left), y: px(top), width: px(width), height: px(height) };
+}
+/** A marquee from one world point to another, released there. */
+function marquee(
+  from: readonly [number, number],
+  to: readonly [number, number],
+  init: PointerEventInit = {},
+) {
+  fireEvent.pointerDown(map(), { button: 0, ...at(...from), ...init });
+  fireEvent.pointerMove(window, at(...to));
+  fireEvent.pointerUp(window, { button: 0, ...at(...to) });
+}
+const roomTab = (region: HTMLElement, name: string) =>
+  within(region).getByRole("button", { name: new RegExp(`^${name} \\d+$`) });
+const isSelected = (region: HTMLElement) => region.classList.contains("selected");
+const pressedCards = () => document.querySelectorAll("[data-card][aria-pressed='true']").length;
+/** Drags a Room by its tab by `(dx, dy)` viewport pixels, and returns the pill shown mid-drag. */
+function dragRoom(region: HTMLElement, name: string, dx: number, dy: number) {
+  fireEvent.pointerDown(roomTab(region, name), { button: 0, clientX: 10, clientY: 10 });
+  fireEvent.pointerMove(window, { clientX: 10 + dx, clientY: 10 + dy });
+  const pill = ghostPill();
+  fireEvent.pointerUp(window, { button: 0, clientX: 10 + dx, clientY: 10 + dy });
+  return pill;
+}
+
 async function selectTwo(a: RegExp, b: RegExp) {
   click(tile(a), { shiftKey: true });
   click(tile(b), { metaKey: true });
@@ -88,23 +133,90 @@ describe("card clicks", () => {
 describe("canvas", () => {
   it("selects the cards that a marquee touches, and Shift toggles them against the selection", async () => {
     renderApp();
-    await room("Games");
-    const cards = document.querySelectorAll("[data-card]").length;
-    fireEvent.pointerDown(map(), { button: 0, clientX: -1e5, clientY: -1e5 });
-    fireEvent.pointerMove(window, { clientX: 1e5, clientY: 1e5 });
+    const sites = await room("Sites");
+    const box = boxOf(sites);
+    // Inside the card grid of Sites, below its head: cards only, no Room.
+    const from = [box.x + 14, box.y + 34] as const;
+    const to = [box.x + box.width - 14, box.y + box.height - 14] as const;
+    const cards = sites.querySelectorAll("[data-card]").length;
+    fireEvent.pointerDown(map(), { button: 0, ...at(...from) });
+    fireEvent.pointerMove(window, at(...to));
     expect(document.querySelector(".marquee")).toBeTruthy();
-    expect(pressed(/^minecraft/)).toBe("true");
-    fireEvent.pointerUp(window, { button: 0, clientX: 1e5, clientY: 1e5 });
+    expect(pressed(/^docs/)).toBe("true");
+    fireEvent.pointerUp(window, { button: 0, ...at(...to) });
     expect(document.querySelector(".marquee")).toBeNull();
     expect(await screen.findByRole("dialog", { name: `${cards} cards selected` })).toBeTruthy();
+    expect(isSelected(sites)).toBe(false);
 
     click(map());
-    click(tile(/^minecraft/), { shiftKey: true });
-    fireEvent.pointerDown(map(), { button: 0, clientX: -1e5, clientY: -1e5, shiftKey: true });
-    fireEvent.pointerMove(window, { clientX: 1e5, clientY: 1e5 });
-    fireEvent.pointerUp(window, { button: 0, clientX: 1e5, clientY: 1e5 });
+    click(tile(/^docs/), { shiftKey: true });
+    marquee(from, to, { shiftKey: true });
     expect(await screen.findByRole("dialog", { name: `${cards - 1} cards selected` })).toBeTruthy();
-    expect(pressed(/^minecraft/)).toBe("false");
+    expect(pressed(/^docs/)).toBe("false");
+  });
+
+  it("selects the Rooms whose heads a marquee touches, never their cards, and moves them together", async () => {
+    const { call } = renderApp();
+    const owner = await room("Owner");
+    const sites = await room("Sites");
+    const games = await room("Games");
+    const [a, b] = [boxOf(owner), boxOf(sites)];
+    expect(a.y).toBe(b.y);
+    // A thin band over the two heads of the lowest row of Rooms.
+    marquee([a.x - 10, a.y - 5], [b.x + b.width + 10, b.y + 5]);
+    expect(isSelected(owner) && isSelected(sites)).toBe(true);
+    expect(isSelected(games)).toBe(false);
+    expect(pressedCards()).toBe(0);
+    expect(screen.getByRole("toolbar", { name: "Room selection" }).textContent).toMatch(/2 Rooms selected/);
+
+    const { s } = viewOf();
+    expect(dragRoom(owner, "Owner", 60, 30)).toBe("Move 2 Rooms");
+    expect(boxOf(owner)).toMatchObject({ x: a.x + 60 / s, y: a.y + 30 / s });
+    expect(boxOf(sites)).toMatchObject({ x: b.x + 60 / s, y: b.y + 30 / s });
+    expect(isSelected(owner) && isSelected(sites)).toBe(true);
+    // A Room move changes the layout only: no op, and no nesting.
+    expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+
+    // A marquee over the whole canvas holds every Room, so it selects them all and still no card.
+    marquee([-1e5, -1e5], [1e5, 1e5]);
+    expect(document.querySelectorAll("section.room.selected")).toHaveLength(
+      document.querySelectorAll("section.room").length,
+    );
+    expect(pressedCards()).toBe(0);
+  });
+
+  it("toggles Rooms with Shift and a click on the tab, moves them together, and clears with Escape or the canvas", async () => {
+    const { call } = renderApp();
+    const games = await room("Games");
+    const machines = await room("Machines");
+    const [a, b] = [boxOf(games), boxOf(machines)];
+    click(roomTab(games, "Games"), { shiftKey: true });
+    fireEvent.click(roomTab(games, "Games"));
+    click(roomTab(machines, "Machines"), { shiftKey: true });
+    fireEvent.click(roomTab(machines, "Machines"));
+    expect(isSelected(games) && isSelected(machines)).toBe(true);
+    // The toggle click never opens the Access Matrix.
+    expect(screen.queryByRole("dialog", { name: /^Access for/ })).toBeNull();
+
+    // A loose card from another Room joins the selection, and a Room drag leaves it where it is.
+    click(tile(/^docs/), { shiftKey: true });
+    expect(pressed(/^docs/)).toBe("true");
+    const { s } = viewOf();
+    expect(dragRoom(games, "Games", 60, 0)).toBe("Move 2 Rooms");
+    expect(boxOf(games).x).toBe(a.x + 60 / s);
+    expect(boxOf(machines).x).toBe(b.x + 60 / s);
+    expect(call).not.toHaveBeenCalledWith("card.move", expect.anything());
+    expect(pressed(/^docs/)).toBe("true");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(isSelected(games) || isSelected(machines)).toBe(false);
+    expect(pressed(/^docs/)).toBe("false");
+
+    click(roomTab(games, "Games"), { shiftKey: true });
+    click(tile(/^docs/), { shiftKey: true });
+    click(map());
+    expect(isSelected(games)).toBe(false);
+    expect(pressed(/^docs/)).toBe("false");
   });
 
   it("pans on a left drag in Hand mode, and draws no marquee", async () => {

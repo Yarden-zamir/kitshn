@@ -15,8 +15,8 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { wireSetInput } from "./apply.ts";
-import { CELL_H, CELL_W, cellOrigin, spanPx } from "./grid.ts";
-import { PRIVATE_ROOM_ID, cardsInside, directWires, type GridItem } from "./model.ts";
+import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
+import { PRIVATE_ROOM_ID, cardsInside, directWires, type GridItem, type RoomBox } from "./model.ts";
 import type { Call } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
 
@@ -118,17 +118,32 @@ export function commonRoom(graph: Graph, cards: readonly Card[]): Room | null {
   return room && room.parentRoomId === null ? room : null;
 }
 
-/** A card grid on the canvas: its top-left corner in world units and its items. */
+/** A card grid on the canvas: its top-left corner in world units, its items, and the top-level Room that holds it. */
 export interface PlacedGrid {
   readonly x: number;
   readonly y: number;
   readonly items: readonly GridItem[];
+  readonly roomId: RoomId;
 }
 export interface WorldRect {
   readonly left: number;
   readonly top: number;
   readonly right: number;
   readonly bottom: number;
+}
+
+const touches = (a: WorldRect, b: WorldRect) =>
+  a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+/**
+ * The top-level Rooms that a marquee selects: it touches the Room head, the band where the title tab straddles the top
+ * border. A marquee that holds the whole Room touches its head too.
+ */
+export function roomsInRect(boxes: readonly RoomBox[], rect: WorldRect): RoomId[] {
+  return boxes.flatMap((box) => {
+    const head = { left: box.x, top: box.y - HEAD, right: box.x + box.width, bottom: box.y + HEAD };
+    return touches(head, rect) ? [box.room.id] : [];
+  });
 }
 
 /** The card tiles that a marquee touches, on the logical grid (never DOM boxes, as every hit test of the map). */
@@ -139,12 +154,13 @@ export function cardsInRect(grids: readonly PlacedGrid[], rect: WorldRect): Card
       const { x, y } = cellOrigin(item.rect);
       const left = grid.x + x;
       const top = grid.y + y;
-      const hit =
-        left < rect.right &&
-        left + spanPx(item.rect.w, CELL_W) > rect.left &&
-        top < rect.bottom &&
-        top + spanPx(item.rect.h, CELL_H) > rect.top;
-      return hit ? [item.card.id] : [];
+      const tile = {
+        left,
+        top,
+        right: left + spanPx(item.rect.w, CELL_W),
+        bottom: top + spanPx(item.rect.h, CELL_H),
+      };
+      return touches(tile, rect) ? [item.card.id] : [];
     }),
   );
 }

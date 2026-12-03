@@ -74,7 +74,7 @@
     inset 0 0 0 3px var(--rc, var(--info)),
     7px 8px 0 0 var(--shadow-ink);
 }
-.room.selected,
+.room.open,
 .room.lit,
 .room.over {
   z-index: 3;
@@ -82,6 +82,23 @@
     inset 0 0 0 4px var(--rc, var(--accent)),
     0 0 0 4px var(--accent),
     var(--shadow-up);
+}
+/* Selected for a group move: the accent ring with an ink edge of `.tile.selected`, outside the hard shadow. */
+.room.selected {
+  z-index: 3;
+  box-shadow:
+    inset 0 0 0 3px color-mix(in srgb, var(--rc, var(--info)) 40%, transparent),
+    0 0 0 3px var(--accent),
+    0 0 0 4.5px var(--ink),
+    var(--shadow);
+}
+.room.selected.moving {
+  z-index: 6;
+  box-shadow:
+    inset 0 0 0 3px var(--rc, var(--info)),
+    0 0 0 3px var(--accent),
+    0 0 0 4.5px var(--ink),
+    7px 8px 0 0 var(--shadow-ink);
 }
 /* ⌘+drag of a Room: it nests in this Room as a Folder on release. */
 .room.over-combine {
@@ -119,6 +136,13 @@
   border-style: solid;
   border-color: var(--border);
   box-shadow: 0 0 0 4px var(--accent);
+}
+.room.private.selected {
+  border-style: solid;
+  border-color: var(--border);
+  box-shadow:
+    0 0 0 3px var(--accent),
+    0 0 0 4.5px var(--ink);
 }
 
 /* The floating title tab straddles the top border; the actions show as the pointer comes near. */
@@ -179,10 +203,12 @@
   background: var(--stone);
   border-style: dashed;
 }
+.room.open .room-tab,
 .room.selected .room-tab {
   background: var(--accent);
   color: var(--accent-fg);
 }
+.room.open .room-tab .count,
 .room.selected .room-tab .count {
   color: inherit;
 }
@@ -211,7 +237,7 @@
 }
 .room:hover .room-actions,
 .room:focus-within .room-actions,
-.room.selected .room-actions,
+.room.open .room-actions,
 .room.lit .room-actions {
   opacity: 1;
   transform: none;
