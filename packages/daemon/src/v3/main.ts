@@ -29,7 +29,8 @@ machine.json when KITSHN_SERVER is not set, and needs one identity:
   KITSHN_ATTEST_FILE=<file>  the same, with the token read from the file on each command
   KITSHN_TOKEN=<id>:<secret>  that service token
   --as-machine           the whole machine, with the token of machine.json
-The machine token goes only to the server of machine.json.
+The machine token goes only to the server of machine.json. A user that cannot read machine.json sends a command
+with KITSHN_ATTEST or KITSHN_ATTEST_FILE through the daemon on KITSHN_PLUGINS_SOCKET, which adds the machine token.
 join, rekey, service, doors, exec and skill are the commands of the kitshn 2 CLI.`;
 
 /** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */
@@ -69,8 +70,16 @@ export type Command =
       readonly asMachine: boolean;
       readonly cardId: string | null;
     }
-  /** A command of the v3 app CLI, with the machine file that gives it the server and the token. */
-  | { readonly kind: "app"; readonly argv: readonly string[]; readonly machineFile: string }
+  /**
+   * A command of the v3 app CLI, with the machine file that gives it the server and the token, and the plugin socket
+   * of the daemon for a user that cannot read the machine file.
+   */
+  | {
+      readonly kind: "app";
+      readonly argv: readonly string[];
+      readonly machineFile: string;
+      readonly pluginSocket: string;
+    }
   | { readonly kind: "version"; readonly json: boolean }
   | { readonly kind: "help"; readonly app: boolean }
   /** join, rekey, service and the other kitshn 2 commands: the kitshn 2 CLI runs them. */
@@ -79,6 +88,11 @@ export type Command =
   | { readonly kind: "usage"; readonly error: string };
 
 const isPlatform = (os: string): os is Platform => os === "linux" || os === "darwin" || os === "win32";
+
+/** The plugin socket of the daemon: `KITSHN_PLUGINS_SOCKET` when it is not empty, else `plugins.sock` in `data`, or a pipe on Windows. */
+const pluginSocketOf = (os: Platform, env: Record<string, string | undefined>, data: string) =>
+  env["KITSHN_PLUGINS_SOCKET"] ||
+  (os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : posix.join(data, "plugins.sock"));
 const isHelp = (args: readonly string[]) => args.includes("--help") || args.includes("-h");
 
 /** The command of this start from its arguments and environment. The defaults are the paths of kitshn 2. */
@@ -100,7 +114,12 @@ export function parseCommand(
     if (isHelp(rest)) return { kind: "help", app: true };
     if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no machine paths for ${os}` };
     const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
-    return { kind: "app", argv, machineFile: paths.config };
+    return {
+      kind: "app",
+      argv,
+      machineFile: paths.config,
+      pluginSocket: pluginSocketOf(os, env, paths.data),
+    };
   }
   // K-1705: kitshn 2 rotates the key over its own local socket; daemon v3 has no rotation message yet.
   if (name === "rotate-key")
@@ -135,7 +154,7 @@ export function parseCommand(
     return { kind: "usage", error: `${name} takes no --as-machine` };
   if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no daemon for ${os}` };
 
-  const server = values.server ?? env["KITSHN_SERVER"] ?? null;
+  const server = values.server ?? (env["KITSHN_SERVER"] || null);
   if (server !== null) {
     const protocol = URL.canParse(server) ? new URL(server).protocol : null;
     if (protocol !== "https:" && protocol !== "http:")
@@ -152,10 +171,7 @@ export function parseCommand(
     keyFile: path.join(path.dirname(machineFile), "machine.key"),
     server,
     // `KITSHN_LOCAL_SOCKET` names the kitshn 2 socket (`kitshn.sock`), never the plugin socket.
-    pluginSocket:
-      values.socket ??
-      env["KITSHN_PLUGINS_SOCKET"] ??
-      (os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : path.join(data, "plugins.sock")),
+    pluginSocket: values.socket ?? pluginSocketOf(os, env, data),
   };
   if (name === "run") return { kind: "run", config };
   if (name === "status") return { kind: name, config, json: values.json ?? false };

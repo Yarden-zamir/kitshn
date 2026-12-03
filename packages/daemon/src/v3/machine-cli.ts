@@ -2,8 +2,10 @@
 // (`op`, `logs`, `deploy`, `check`, `share`, `try`). None of them uses the kitshn 2 socket. `status` asks the plugin socket of the running
 // daemon. The commands that call kitshn need one identity (`machineEnv`): `KITSHN_ATTEST`, a token of their own,
 // or `--as-machine` for the whole machine, so a local process never acts as the machine by default. `main.ts` loads this file only for
-// these commands, and `status` loads no `effect` and no app CLI, so it answers fast.
-import type { CliIo } from "kitshn/v3";
+// these commands, and `status` loads no `effect` and no app CLI, so it answers fast. A user that cannot read
+// machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
+// (`forward` of socket.ts), with its attestation.
+import type { CliIo, Fetch } from "kitshn/v3";
 import { CliError, errorText } from "kitshn/cli-error";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -11,6 +13,9 @@ import { parseArgs } from "node:util";
 import type { Schema } from "effect";
 import type { Command, DaemonConfig } from "./main.ts";
 import type { LocalStatus } from "./protocol.ts";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The join secrets of machine.json that the commands use (K-602). */
 export interface MachineFile {
@@ -20,10 +25,23 @@ export interface MachineFile {
   readonly clientSecret: string;
 }
 
-/** The secrets in `file`, or null when the machine has not joined. A broken file throws. */
-export function readMachine(file: string): MachineFile | null {
-  if (!existsSync(file)) return null;
-  const secrets: unknown = JSON.parse(readFileSync(file, "utf8"));
+/** machine.json of a joined machine, or why this user has none: the file is missing, or another user owns it. */
+export type MachineRead =
+  { readonly ok: true; readonly machine: MachineFile } | { readonly ok: false; readonly problem: string };
+
+/** The secrets in `file`. A broken file throws. */
+export function readMachine(file: string): MachineRead {
+  let content: string;
+  try {
+    content = readFileSync(file, "utf8");
+  } catch (error) {
+    const code = isRecord(error) ? error["code"] : undefined;
+    if (code === "ENOENT" || code === "ENOTDIR")
+      return { ok: false, problem: `this machine has not joined yet (${file} is missing)` };
+    if (code === "EACCES" || code === "EPERM") return { ok: false, problem: `this user cannot read ${file}` };
+    throw new CliError(`${file} cannot be read: ${errorText(error)}`);
+  }
+  const secrets: unknown = JSON.parse(content);
   const text = (name: keyof MachineFile) => {
     const value = typeof secrets === "object" && secrets !== null ? Reflect.get(secrets, name) : undefined;
     if (typeof value !== "string" || value === "")
@@ -32,12 +50,13 @@ export function readMachine(file: string): MachineFile | null {
   };
   const server = text("server");
   if (!URL.canParse(server)) throw new CliError(`${file} has the server ${server}, which is no address.`);
-  return {
+  const machine = {
     server,
     machineId: text("machineId"),
     clientId: text("clientId"),
     clientSecret: text("clientSecret"),
   };
+  return { ok: true, machine };
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -83,17 +102,13 @@ export function attestOf(env: Env): string | null {
 export function machineEnv(
   server: string | null,
   env: Env,
-  machine: MachineFile | null,
+  machine: MachineFile,
   asMachine: boolean,
   notice: (line: string) => void,
 ): Env {
-  if (machine === null) {
-    if (asMachine) throw new CliError(`${AS_MACHINE} needs a joined machine (machine.json).`);
-    return env;
-  }
-  const target = server ?? env["KITSHN_SERVER"] ?? machine.server;
+  const target = server ?? (env["KITSHN_SERVER"] || machine.server);
   const own = URL.canParse(target) && new URL(target).origin === new URL(machine.server).origin;
-  const withServer = { ...env, KITSHN_SERVER: env["KITSHN_SERVER"] ?? machine.server };
+  const withServer = { ...env, KITSHN_SERVER: env["KITSHN_SERVER"] || machine.server };
   const machineToken = (reason: string) => {
     if (!own)
       throw new CliError(`${reason} sends the machine token only to ${machine.server}, not to ${target}.`);
@@ -127,9 +142,6 @@ export const processIo = (version: string): MachineIo => ({
   err: (line) => console.error(line),
   write: (bytes) => void process.stdout.write(bytes),
 });
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 function isLocalStatus(value: unknown): value is LocalStatus {
   return (
@@ -192,13 +204,11 @@ async function keyFingerprint(keyFile: string): Promise<string | null> {
   return fingerprintOf(key.x);
 }
 
-const notJoined = (config: DaemonConfig) =>
-  new CliError(`this machine has not joined yet (${config.machineFile} is missing).`);
-
 /** `kitshn status`: exits 1 when no daemon answers, after it prints what it knows. */
 async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promise<number> {
-  const machine = readMachine(config.machineFile);
-  if (machine === null) throw notJoined(config);
+  const read = readMachine(config.machineFile);
+  if (!read.ok) throw new CliError(`${read.problem}.`);
+  const { machine } = read;
   const fingerprint = await keyFingerprint(config.keyFile);
   const pending = existsSync(`${config.keyFile}.rekey`);
   const daemon = await askStatus(config.pluginSocket, io.statusTimeoutMs ?? 2000);
@@ -235,6 +245,50 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
   return daemon === null ? 1 : 0;
 }
 
+/**
+ * How a command reaches kitshn. With a readable machine.json, straight, with the identity of `machineEnv`. Else with
+ * a credential of the caller's own, or, with `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`, through the daemon on the plugin
+ * socket (`daemonFetch`), which adds the machine's Access service token. Else the command fails with the next step.
+ */
+interface Route {
+  readonly env: Env;
+  /** The daemon route: its `fetch`, and no credentials of the CLI. */
+  readonly daemon?: { readonly fetch: Fetch; readonly credentials: () => Promise<Record<string, string>> };
+}
+
+async function routeOf(
+  server: string | null,
+  files: { readonly machineFile: string; readonly pluginSocket: string },
+  asMachine: boolean,
+  io: MachineIo,
+): Promise<Route> {
+  const read = readMachine(files.machineFile);
+  if (read.ok) return { env: machineEnv(server, io.env, read.machine, asMachine, io.err) };
+  if (asMachine) throw new CliError(`${AS_MACHINE} needs a joined machine, but ${read.problem}.`);
+  // attestOf runs first, so an unreadable or empty KITSHN_ATTEST_FILE fails with any credential.
+  const attest = attestOf(io.env);
+  if (hasOwnCredential(io.env))
+    return { env: attest === null ? io.env : { ...io.env, KITSHN_ATTEST: attest } };
+  if (attest === null)
+    throw new CliError(
+      `${read.problem}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
+    );
+  const socket = files.pluginSocket;
+  const daemon = await askStatus(socket, io.statusTimeoutMs ?? 2000);
+  if (daemon === null)
+    throw new CliError(
+      `${read.problem}, and no daemon answers on ${socket}. Set KITSHN_PLUGINS_SOCKET to the plugin socket of the daemon.`,
+    );
+  const target = server ?? (io.env["KITSHN_SERVER"] || daemon.server);
+  if (!URL.canParse(target) || new URL(target).origin !== new URL(daemon.server).origin)
+    throw new CliError(`the daemon on ${socket} sends requests only to ${daemon.server}, not to ${target}.`);
+  const { daemonFetch } = await import("./daemon-fetch.ts");
+  return {
+    env: { ...io.env, KITSHN_SERVER: daemon.server },
+    daemon: { fetch: daemonFetch(socket, daemon.server, attest), credentials: async () => ({}) },
+  };
+}
+
 /** One request to kitshn with the credentials of the CLI. Returns the JSON body; a refusal throws. */
 async function callKitshn(
   config: DaemonConfig,
@@ -244,11 +298,11 @@ async function callKitshn(
   init: RequestInit,
 ) {
   const { credentials } = await import("kitshn/v3");
-  const env = machineEnv(config.server, io.env, readMachine(config.machineFile), asMachine, io.err);
-  const server = config.server ?? env["KITSHN_SERVER"];
-  if (server === undefined) throw notJoined(config);
-  const fetcher = io.fetch ?? fetch;
-  const headers = await credentials(server, env, fetcher)();
+  const { env, daemon } = await routeOf(config.server, config, asMachine, io);
+  const server = config.server ?? (env["KITSHN_SERVER"] || undefined);
+  if (server === undefined) throw new CliError("Name the kitshn server with --server or KITSHN_SERVER.");
+  const fetcher = daemon?.fetch ?? io.fetch ?? fetch;
+  const headers = await (daemon?.credentials ?? credentials(server, env, fetcher))();
   const response = await fetcher(new URL(path, server), {
     ...init,
     headers: { ...headers, ...(init.body === undefined ? {} : { "content-type": "application/json" }) },
@@ -334,7 +388,11 @@ async function ops(config: DaemonConfig, json: boolean, asMachine: boolean, io: 
 const CALLS_KITSHN: ReadonlySet<string> = new Set(["deploy", "logs", "share", "op"]);
 
 /** A command of the v3 app CLI, with the server and an identity from `machineEnv` for a command that calls kitshn. */
-async function app(argv: readonly string[], machineFile: string, io: MachineIo): Promise<number> {
+async function app(
+  argv: readonly string[],
+  files: { readonly machineFile: string; readonly pluginSocket: string },
+  io: MachineIo,
+): Promise<number> {
   const { runCli } = await import("kitshn/v3");
   const asMachine = argv.includes(AS_MACHINE);
   // runCli checks the flags itself and knows no --as-machine.
@@ -348,10 +406,8 @@ async function app(argv: readonly string[], machineFile: string, io: MachineIo):
   });
   if (!CALLS_KITSHN.has(positionals[0] ?? "")) return runCli(args, io);
   const server = typeof values.server === "string" ? values.server : null;
-  return runCli(args, {
-    ...io,
-    env: machineEnv(server, io.env, readMachine(machineFile), asMachine, io.err),
-  });
+  const { env, daemon } = await routeOf(server, files, asMachine, io);
+  return runCli(args, { ...io, env, ...daemon });
 }
 
 type MachineCommand = Extract<Command, { kind: "status" | "state" | "ops" | "plugins" | "inspect" | "app" }>;
@@ -368,11 +424,11 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
       case "inspect":
         return await read(command, io);
       case "app":
-        return await app(command.argv, command.machineFile, io);
+        return await app(command.argv, command, io);
     }
   } catch (error) {
     if (!(error instanceof CliError) && !(error instanceof SyntaxError)) throw error;
-    io.err(`kitshn: ${errorText(error)}`);
+    io.err(`kitshn: ${error.message}`);
     return 1;
   }
 }
