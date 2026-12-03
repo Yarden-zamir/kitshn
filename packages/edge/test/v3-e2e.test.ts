@@ -3,7 +3,16 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
-import { getCard, getJob, putCard, putWire } from "../src/v3/db/store.ts";
+import {
+  addMemberEdge,
+  getCard,
+  getJob,
+  getMember,
+  putCard,
+  putMember,
+  putWire,
+  type Json,
+} from "../src/v3/db/store.ts";
 import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "../src/v3/kernel/connect.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
@@ -14,6 +23,7 @@ import { ADMIN_RESOURCE_ID, type Actor, type Circle, type Resource, actorIdOf } 
 import { seed } from "../src/core/seed.ts";
 import { getMeta, putMeta } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { TAB_TAG } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { IMPORTED_KEY } from "../src/v3/migrate/import.ts";
 import { serveHost } from "../src/v3/worker.ts";
@@ -485,6 +495,125 @@ describe("v2 /agent bridge (cutover)", () => {
     expect((await logs(machineToken, "groceries")).status).toBe(403);
     expect((await logs(agentToken, "groceries")).status).toBe(403);
     expect((await logs(machineToken, "nothing")).status).toBe(403);
+  });
+
+  /**
+   * Cards as `importV2` writes them before top-level faces: only the `v2` copy, the v2 Agents circle as a set that
+   * holds the agent key, and card Wires clamped to `view`, the only level of every v2 `site.*` kind.
+   */
+  async function seedImportedCards() {
+    const key = await seedWithMachine();
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+      const sql = durable.storage.sql;
+      // The tests of this file share one store, so a second seed keeps the set as it is.
+      if (getMember(sql, "circle:agents") === null) {
+        putMember(sql, { id: "circle:agents", kind: "set", body: { name: "Agents" } });
+        addMemberEdge(sql, "circle:agents", "groceries-agent");
+      }
+      const v2Card = (id: string, kind: string, isPublic: boolean, v2: Json) =>
+        putCard(sql, {
+          id,
+          kind,
+          placeId: kind === "site.compose" ? "vps-1" : null,
+          roomId: PRIVATE_ROOM_ID,
+          public: isPublic,
+          body: { name: id, v2 },
+        });
+      const agentsWire = (cardId: string) =>
+        putWire(sql, {
+          id: `w:${cardId}:agents`,
+          targetKind: "card",
+          targetId: cardId,
+          who: "circle:agents",
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        });
+      v2Card("v2-api", "site.worker", true, { status: "running", addresses: ["v2-api.example.com"] });
+      agentsWire("v2-api");
+      v2Card("v2-app", "site.compose", false, { status: "stopped", addresses: [] });
+      agentsWire("v2-app");
+      // Public, with no Wire for the agent: anyone views it, but no grant of the agent gives it.
+      v2Card("v2-open", "site.compose", true, { status: "running", addresses: [] });
+    });
+    return key;
+  }
+
+  it("reads imported v2 cards: their v2 face and every circle set of their card Wires", async () => {
+    await seedImportedCards();
+    const cards = (await agent(agentToken, "/agent/state")).body["cards"] as { id: string }[];
+    expect(cards.find((card) => card.id === "v2-api")).toEqual({
+      id: "v2-api",
+      kind: "site.worker",
+      name: "v2-api",
+      addresses: ["v2-api.example.com"],
+      status: "online",
+      endsAt: null,
+      circles: [
+        { id: "circle:agents", name: "Agents" },
+        { id: "everyone", name: "Everyone" },
+      ],
+    });
+    expect(cards.find((card) => card.id === "v2-app")).toMatchObject({
+      status: "stopped",
+      circles: [{ id: "circle:agents", name: "Agents" }],
+    });
+  });
+
+  it("searches the logs of imported v2 cards at their clamped level, and never through a public card alone", async () => {
+    await seedImportedCards();
+    expect((await logs(agentToken, "v2-api")).body["answer"]).toEqual({
+      state: "error",
+      error: "This kitshn has no Cloudflare token, so it reads no Worker logs.",
+    });
+    expect((await logs(agentToken, "v2-open")).status).toBe(403);
+    expect((await logs(machineToken, "v2-app")).status).toBe(403);
+  });
+
+  it("searches Compose logs through the legacy daemon of the card's machine (K-1804)", async () => {
+    const key = await seedImportedCards();
+    expect((await logs(agentToken, "v2-app")).body["answer"]).toEqual({
+      state: "error",
+      error: "The machine vps-1 is offline, so kitshn cannot read the logs of its apps.",
+    });
+
+    const daemon = await connect();
+    await answer(daemon, key);
+    const lines = {
+      state: "lines",
+      lines: [{ at: 1, source: "web-1", text: "hello" }],
+      matched: 1,
+      cut: false,
+    };
+    daemon.socket.addEventListener("message", (event) => {
+      const message = JSON.parse(String(event.data)) as Message;
+      if (message.type === "logs") daemon.send({ type: "logs", id: message["id"], answer: lines });
+    });
+    expect(await logs(agentToken, "v2-app")).toEqual({ status: 200, body: { answer: lines } });
+    expect(daemon.messages.find((message) => message.type === "logs")).toMatchObject({
+      project: "v2-app",
+      search: { text: "" },
+    });
+    daemon.socket.close();
+  });
+
+  it("closes v2 sockets with no v3 tag when the object starts, so their daemons connect again", async () => {
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+      // The client ends stay unaccepted, so no close answer comes back into this object.
+      const open = (tags?: string[]) => {
+        const [, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+        durable.acceptWebSocket(server, tags);
+        return server;
+      };
+      const v2 = open();
+      const tab = open([TAB_TAG, "owner"]);
+      new ProductionKitshnV3(durable, v3Env);
+      expect(v2.readyState).toBe(WebSocket.CLOSING);
+      expect(tab.readyState).toBe(WebSocket.OPEN);
+      tab.close(1000, "done");
+    });
   });
 
   it("fails closed: no token, a person, an unknown token, an unknown route, and the Pause mode", async () => {
