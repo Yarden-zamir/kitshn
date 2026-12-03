@@ -46,6 +46,31 @@ describe("OpRegistry", () => {
     for (const name of opNames) expect(decodeOpInput(name, samples[name])).toEqual(samples[name]);
   });
 
+  it("accepts imported v2 Room, Wire, and Member ids (colons, slashes, emails) while rejecting '..' and slashes in CardId", () => {
+    expect(decodeOpInput("card.move", { cardId: "c1", toRoomId: "circle:c-6e0c7a11" })).toEqual({
+      cardId: "c1",
+      toRoomId: "circle:c-6e0c7a11",
+    });
+    expect(
+      decodeOpInput("wire.set", {
+        ...samples["wire.set"],
+        wireId: "w:p-7431c6da5e2f345c:agents",
+        targetKind: "room",
+        targetId: "circle:c-5ee2607f",
+        who: "a-ayelet/login/ayeletamir30@gmail.com",
+        asks: "repo:yarden-zamir/kitshn",
+      }),
+    ).toMatchObject({
+      wireId: "w:p-7431c6da5e2f345c:agents",
+      targetId: "circle:c-5ee2607f",
+      who: "a-ayelet/login/ayeletamir30@gmail.com",
+    });
+    expect(decodeOpInput("wire.delete", { wireId: "w:room:owner" })).toEqual({ wireId: "w:room:owner" });
+    expect(() => decodeOpInput("card.move", { cardId: "a/b", toRoomId: "r1" })).toThrow();
+    expect(() => decodeOpInput("card.move", { cardId: "c1", toRoomId: "circle:..bad" })).toThrow();
+    expect(() => decodeOpInput("wire.set", { ...samples["wire.set"], who: "a-ayelet/../evil" })).toThrow();
+  });
+
   it("rejects input that breaks a schema", () => {
     const bad: [OpName, unknown][] = [
       ["card.move", { cardId: "has space", toRoomId: "r1" }],

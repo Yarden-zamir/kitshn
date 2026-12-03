@@ -4,12 +4,19 @@ import { Schema } from "effect";
 import { LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const COLON_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const MEMBER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}$/;
+const noDotDot = Schema.makeFilter((value: string) => !value.includes(".."), {
+  expected: "an id without '..'",
+});
 const Id = Schema.String.check(Schema.isPattern(ID_PATTERN));
+const ColonId = Schema.String.check(Schema.isPattern(COLON_ID_PATTERN), noDotDot);
+const MemberIdBase = Schema.String.check(Schema.isPattern(MEMBER_ID_PATTERN), noDotDot);
 
-const RoomId = Id.pipe(Schema.brand("RoomId"));
+const RoomId = ColonId.pipe(Schema.brand("RoomId"));
 const CardId = Id.pipe(Schema.brand("CardId"));
-const WireId = Id.pipe(Schema.brand("WireId"));
-const MemberId = Id.pipe(Schema.brand("MemberId"));
+const WireId = ColonId.pipe(Schema.brand("WireId"));
+const MemberId = MemberIdBase.pipe(Schema.brand("MemberId"));
 const AskId = Id.pipe(Schema.brand("AskId"));
 const ChangeId = Id.pipe(Schema.brand("ChangeId"));
 
