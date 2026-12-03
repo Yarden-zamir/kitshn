@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lchownSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
@@ -318,6 +318,49 @@ describe("the folder of a group plugin socket", () => {
         group: otherGid,
       }),
     ).toThrow(/not traversable by group/);
+
+    // Symlink whose resolved target sits under an untraversable or writable ancestor must be rejected.
+    const privateParent = join(root, "private-parent");
+    mkdirSync(privateParent, { mode: 0o700 });
+    chmodSync(privateParent, 0o700);
+    const safeInsidePrivate = join(privateParent, "safe");
+    mkdirSync(safeInsidePrivate, { mode: 0o755 });
+    chmodSync(safeInsidePrivate, 0o755);
+    const linkToPrivate = join(root, "link-to-private");
+    symlinkSync(safeInsidePrivate, linkToPrivate);
+    expect(() =>
+      prepareSocketFolder(join(linkToPrivate, "kitshn", "plugins.sock"), join(root, "data"), {
+        mode: 0o660,
+        group: otherGid,
+      }),
+    ).toThrow(/not traversable by group/);
+
+    const writableParent = join(root, "writable-parent");
+    mkdirSync(writableParent, { mode: 0o755 });
+    chmodSync(writableParent, 0o777);
+    const safeInsideWritable = join(writableParent, "safe");
+    mkdirSync(safeInsideWritable, { mode: 0o755 });
+    const linkToWritable = join(root, "link-to-writable");
+    symlinkSync(safeInsideWritable, linkToWritable);
+    expect(() =>
+      prepareSocketFolder(join(linkToWritable, "kitshn", "plugins.sock"), join(root, "data"), group),
+    ).toThrow(/writable by another user/);
+
+    // Attacker-owned symlink inside a sticky directory (/tmp) must be rejected even if its target is trusted.
+    const attackerLink = join("/tmp", `kitshn-attacker-link-${process.pid}-${Date.now()}`);
+    symlinkSync(trustedParent, attackerLink);
+    onTestFinished(() => rmSync(attackerLink, { force: true }));
+    const selfUid = process.getuid!();
+    if (selfUid === 0) lchownSync(attackerLink, 65534, 65534);
+    const simulatedDaemonUid = selfUid === 0 ? 0 : selfUid + 1;
+    expect(() =>
+      prepareSocketFolder(
+        join(attackerLink, "kitshn", "plugins.sock"),
+        join(root, "data"),
+        group,
+        simulatedDaemonUid,
+      ),
+    ).toThrow(/symlink .* owned by another user/);
   });
 
   it("finds a group id in the group file", () => {

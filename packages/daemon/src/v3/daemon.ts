@@ -10,10 +10,10 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
@@ -122,40 +122,80 @@ export function groupIdOf(name: string, groupFile = "/etc/group"): number | null
   return null;
 }
 
+const MAX_ANCESTOR_SYMLINKS = 40;
+
 /**
  * Rejects an ancestor directory that another non-root user could use to rename or replace our socket folder
  * (non-sticky world- or group-writable dirs, or dirs owned by another non-root user), and checks that the configured
- * group can traverse every existing ancestor. Follows trusted symlinks on ancestors (such as `/var -> /private/var`
- * on macOS) and validates the resolved directory target.
+ * group can traverse every existing ancestor. For symlinked ancestors (such as `/var -> private/var` on macOS),
+ * validates the symlink's own ownership, its containing directory, and every component of its resolved target chain.
  */
-function checkAncestors(folder: string, access: SocketAccess): void {
-  const uid = process.getuid?.();
-  let cur = dirname(folder);
-  while (true) {
-    if (existsSync(cur)) {
-      const target = realpathSync(cur);
-      const st = statSync(target);
-      const sticky = (st.mode & 0o1000) !== 0;
-      const worldWritable = (st.mode & 0o002) !== 0;
-      const groupWritable = (st.mode & 0o020) !== 0;
-      const foreignOwner = uid !== undefined && st.uid !== 0 && st.uid !== uid;
-      if (((worldWritable || groupWritable) && !sticky) || foreignOwner)
+function checkAncestors(folder: string, access: SocketAccess, uid = process.getuid?.()): void {
+  const checked = new Set<string>();
+  const visiting = new Set<string>();
+
+  function checkChain(start: string, allowMissing: boolean, depth: number): void {
+    let cur = start;
+    while (true) {
+      if (checked.has(cur)) break;
+      if (visiting.has(cur))
+        throw new Error(`ancestor symlink loop detected at ${cur} for the plugin socket.`);
+      let lst: ReturnType<typeof lstatSync>;
+      try {
+        lst = lstatSync(cur);
+      } catch (err) {
+        if (allowMissing && (err as NodeJS.ErrnoException).code === "ENOENT") {
+          const parent = dirname(cur);
+          if (parent === cur) break;
+          cur = parent;
+          continue;
+        }
         throw new Error(
-          `ancestor folder ${cur} of the plugin socket is writable by another user; place the socket under a trusted root- or daemon-owned directory such as /run/kitshn.`,
+          `ancestor ${cur} of the plugin socket cannot be read: ${err instanceof Error ? err.message : String(err)}`,
         );
-      if (
-        access.group !== null &&
-        (st.mode & 0o001) === 0 &&
-        !(st.gid === access.group && (st.mode & 0o010) !== 0)
-      )
-        throw new Error(
-          `ancestor folder ${cur} of the plugin socket is not traversable by group ${access.group}.`,
-        );
+      }
+
+      if (lst.isSymbolicLink()) {
+        if (uid !== undefined && lst.uid !== 0 && lst.uid !== uid)
+          throw new Error(
+            `ancestor symlink ${cur} of the plugin socket is owned by another user; place the socket under a trusted root- or daemon-owned directory such as /run/kitshn.`,
+          );
+        if (depth >= MAX_ANCESTOR_SYMLINKS)
+          throw new Error(`ancestor symlink ${cur} of the plugin socket exceeds symlink depth limit.`);
+        visiting.add(cur);
+        const parentReal = realpathSync(dirname(cur));
+        const target = resolve(parentReal, readlinkSync(cur));
+        checkChain(target, false, depth + 1);
+        visiting.delete(cur);
+        checked.add(cur);
+      } else {
+        if (!lst.isDirectory()) throw new Error(`ancestor ${cur} of the plugin socket is not a directory.`);
+        const sticky = (lst.mode & 0o1000) !== 0;
+        const worldWritable = (lst.mode & 0o002) !== 0;
+        const groupWritable = (lst.mode & 0o020) !== 0;
+        const foreignOwner = uid !== undefined && lst.uid !== 0 && lst.uid !== uid;
+        if (((worldWritable || groupWritable) && !sticky) || foreignOwner)
+          throw new Error(
+            `ancestor folder ${cur} of the plugin socket is writable by another user; place the socket under a trusted root- or daemon-owned directory such as /run/kitshn.`,
+          );
+        if (
+          access.group !== null &&
+          (lst.mode & 0o001) === 0 &&
+          !(lst.gid === access.group && (lst.mode & 0o010) !== 0)
+        )
+          throw new Error(
+            `ancestor folder ${cur} of the plugin socket is not traversable by group ${access.group}.`,
+          );
+        checked.add(cur);
+      }
+
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
     }
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
   }
+
+  checkChain(dirname(folder), true, 0);
 }
 
 /** Creates each missing directory segment up to `folder`, setting group ownership and explicit mode 0750 on every segment. */
@@ -184,7 +224,12 @@ function makeGroupFolders(folder: string, access: SocketAccess): void {
  * directories such as `/tmp` are refused), traversable by the configured group, and under non-attacker-writable
  * ancestors.
  */
-export function prepareSocketFolder(socket: string, data: string, access: SocketAccess): void {
+export function prepareSocketFolder(
+  socket: string,
+  data: string,
+  access: SocketAccess,
+  selfUid = process.getuid?.(),
+): void {
   if (access.mode === OWNER_ONLY.mode) return;
   const folder = dirname(resolve(socket));
   const dataPath = resolve(data);
@@ -192,12 +237,12 @@ export function prepareSocketFolder(socket: string, data: string, access: Socket
     throw new Error(
       `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
     );
-  checkAncestors(folder, access);
+  checkAncestors(folder, access, selfUid);
   if (existsSync(folder)) {
     const stat = lstatSync(folder);
     if (!stat.isDirectory() || stat.isSymbolicLink())
       throw new Error(`the plugin socket folder ${folder} must be a real directory, not a symlink.`);
-    if (process.getuid !== undefined && stat.uid !== process.getuid())
+    if (selfUid !== undefined && stat.uid !== selfUid)
       throw new Error(`the plugin socket folder ${folder} must be owned by the daemon user.`);
     if ((stat.mode & 0o022) !== 0)
       throw new Error(
