@@ -34,7 +34,7 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
 ## 3. Compatibility bridges across cutover
 
 - **Old daemons (K-627):** The v3 Worker's `/connect` handler accepts v2 daemons (protocol 2 or unversioned), answers `accepted`, and dispatches one `update` job pointing to `KITSHN_VERSION` so offline laptops and Windows machines self-update cleanly without stranding.
-- **Published R2 sites & files:** Non-admin hostnames serve both v3 (`files/<cardId>/...`) and legacy v2 (`library/...`) R2 objects, so existing static sites and shared files stay online across cutover.
+- **Published R2 sites & files:** Non-admin hostnames serve v3 `file`/`site` cards (`files/<cardId>/...`) and v2 pages and files at their `pages.<zone>` and `files.<zone>` addresses (`pages/<id>.html`, `files/<id>/<name>`). Only public cards answer; a private one answers 403 until the Worker can check its visitor (fails closed).
 - **Passkey Access app:** `ACCESS_PASSKEY_AUD` automatically falls back to the existing live `ACCESS_FRESH_AUD` binding.
 - **GitHub Actions workflows:** Pin app repos' shared workflow ref off `@main` before changing workflow inputs.
 
@@ -60,7 +60,7 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
    ```bash
    pnpm --filter @kitshn/edge run build:v3
    ```
-   Produces `packages/edge/dist/kitshn-v3-edge.tar.gz` (`worker.js`, `@kitshn/ui/dist` assets, `join`, `install`, `offline.html`, `assets.json`, `version`).
+   Produces `packages/edge/dist/kitshn-v3-edge.tar.gz` (`worker.js`, `@kitshn/ui/dist` assets, `join`, `join.ps1`, `install`, `offline.html`, `assets.json`, `version`).
 2. Build v3 daemon binaries (for K-627 self-update):
    ```bash
    node packages/daemon/scripts/build.ts --v3
@@ -74,4 +74,4 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
    - Enable `KITSHN_V3_RECONCILE=1` and verify Access policies reconcile cleanly.
 
 ### Recovery
-- **Immediate rollback:** Redeploy the last v2 `kitshn-edge.tar.gz` bundle; because `importV2` only renames `jobs` → `v2_jobs` and leaves all other v2 tables intact, or via Cloudflare DO 30-day Point-in-Time Recovery (PITR) + daily R2 `state/<date>.json.gz` export (K-1821), full recovery is straightforward.
+- **Immediate rollback:** Restore the Durable Object to a point before the cutover with Point-in-Time Recovery (PITR, 30 days), then redeploy the last v2 `kitshn-edge.tar.gz` bundle. A v2 bundle alone is not enough: `importV2` renames the v2 `jobs` table to `v2_jobs`, and v2 code then reads the v3 `jobs` table. The daily R2 `state/<date>.json.gz` export (K-1821) is the second fallback.
