@@ -18,6 +18,11 @@
 .map.panning .tile {
   cursor: grabbing;
 }
+/* RoomsMap.tsx finds the drop by Room and grid point, never by tile, so the tiles can stay out of the hit test. */
+.map.carrying .tile,
+.map.carrying .tile-more {
+  pointer-events: none;
+}
 .world {
   position: absolute;
   left: 0;
@@ -365,10 +370,12 @@
     0 0 0 3px var(--info),
     var(--shadow);
 }
+/* The lifted tile rides in the drag ghost: no hover, no hit, so the pointer reaches the slot under it. */
 .tile.lifted {
   opacity: 0.18;
   border-style: dashed;
   box-shadow: none;
+  pointer-events: none;
 }
 .tile.dim {
   opacity: 0.28;
@@ -825,7 +832,7 @@
   transform: none;
 }
 
-/* --- drag ghost: the lifted card, tilted by its speed, with a pill that says what the drop does ------------ */
+/* --- drag ghost: the lifted cards in a rough stack, tilted by its speed, with a pill that says what the drop does */
 .ghost {
   position: fixed;
   z-index: 80;
@@ -836,17 +843,49 @@
   pointer-events: none;
   transform: translate(14px, -10px);
 }
-.tile.ghost-card {
+.ghost * {
+  pointer-events: none;
+}
+/* The whole stack rides the pointer and tilts as one; the lead card gives it its size. */
+.ghost-stack {
   position: relative;
   z-index: 0;
   flex: none;
   transform-origin: 0 0;
   transform: rotate(var(--tilt, -2deg)) scale(calc(var(--fit, 1) * 1.05));
-  box-shadow: 8px 9px 0 0 var(--shadow-ink);
-  transition:
-    transform 120ms var(--spring),
-    filter 220ms ease;
+  transition: transform 120ms var(--spring);
   animation: lift-pop 200ms var(--spring);
+}
+.tile.ghost-card {
+  position: relative;
+  transition: filter 220ms ease;
+}
+.tile.ghost-card.lead {
+  box-shadow: 8px 9px 0 0 var(--shadow-ink);
+}
+/* The cards behind the lead: fixed offsets and tilts, like a stack held in one hand. They gather in once. */
+.tile.ghost-card.behind {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-shadow: var(--shadow-sm);
+  transform: translate(var(--dx), var(--dy)) rotate(var(--rot));
+  animation: stack-gather 150ms var(--spring);
+}
+.tile.ghost-card.behind-1 {
+  --dx: -9px;
+  --dy: 6px;
+  --rot: -5.5deg;
+}
+.tile.ghost-card.behind-2 {
+  --dx: 10px;
+  --dy: 9px;
+  --rot: 4.5deg;
+}
+.tile.ghost-card.behind-3 {
+  --dx: -4px;
+  --dy: 14px;
+  --rot: -2.5deg;
 }
 /* The number of cards that a selection drag moves. */
 .ghost-count {
@@ -1383,6 +1422,11 @@ button.chip:hover .chip-tag {
     opacity: 1;
   }
 }
+/* The `⋯` of a lifted tile hides until the drop, also on touch. */
+.tile.lifted + .tile-more {
+  opacity: 0;
+  pointer-events: none;
+}
 
 /* --- one-shot springs (zero loops) ----------------------------------------------------------------------- */
 @keyframes born {
@@ -1401,6 +1445,14 @@ button.chip:hover .chip-tag {
   }
   to {
     transform: rotate(var(--tilt, -2deg)) scale(calc(var(--fit, 1) * 1.05));
+  }
+}
+@keyframes stack-gather {
+  from {
+    transform: translate(calc(var(--dx) * 2.4), calc(var(--dy) * 1.8)) rotate(calc(var(--rot) * 1.8));
+  }
+  to {
+    transform: translate(var(--dx), var(--dy)) rotate(var(--rot));
   }
 }
 @keyframes card-land {
@@ -1445,6 +1497,7 @@ button.chip:hover .chip-tag {
   .knob,
   .slot-ghost,
   .edge-bar,
+  .ghost-stack,
   .ghost-card,
   .matrix,
   .who {
