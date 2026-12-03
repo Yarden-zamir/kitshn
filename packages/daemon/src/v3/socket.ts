@@ -12,6 +12,7 @@
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
+//   With no attestation, it forwards only the read ops of `kitshn logs`, as the machine (`UNATTESTED_FORWARD_OPS`).
 import type { CardId, DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
@@ -60,6 +61,14 @@ const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 
 /** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
 const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
+
+/**
+ * The ops that a `forward` with no attestation reaches, as the whole machine: the reads of `kitshn logs` for compose
+ * cards, which a local user of kitshn 2 also had. Every member of the socket group can read these logs.
+ * Known limit: a temporary bridge for agent users until T3 Code sets `KITSHN_ATTEST_FILE`. Remove it then. Ops carry no
+ * read-only flag to derive this list from, so it stays explicit; never add an op that changes state.
+ */
+export const UNATTESTED_FORWARD_OPS: ReadonlySet<string> = new Set(["compose.logs", "compose.logs_live"]);
 
 /** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */
 export const MAX_FORWARD_BYTES = 100 * 1024 * 1024;
@@ -536,12 +545,34 @@ class PluginSession {
    * The request of a `forward`, or why the daemon refuses it. The attestation must carry a valid signature of this
    * machine's key, must not be expired, and must name a plugin that this machine allows. The caller sends no
    * credential of its own: the daemon adds the machine's Access service token, and the attestation goes on with it,
-   * so kitshn acts as the attested subject alone and never as the machine.
+   * so kitshn acts as the attested subject alone and never as the machine. A forward with no attestation reaches only
+   * `UNATTESTED_FORWARD_OPS`, as the machine.
    */
   async #forwardCheck(
     message: Extract<PluginMessage, { type: "forward" }>,
   ): Promise<{ readonly url: URL; readonly headers: Record<string, string> } | string> {
     const { identity, allowedPlugins } = this.deps;
+    const url = forwardTarget(identity.server, message.path);
+    if (typeof url === "string") return url;
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(message.headers)) {
+      const lower = name.toLowerCase();
+      if (!FORWARD_HEADERS.has(lower))
+        return `the daemon forwards no ${name} header: it adds the credentials itself.`;
+      headers[lower] = value;
+    }
+    const machineToken = {
+      ...headers,
+      "CF-Access-Client-Id": identity.clientId,
+      "CF-Access-Client-Secret": identity.clientSecret,
+    };
+    if (message.attest === undefined) {
+      const op = url.pathname.slice("/op/".length);
+      if (!url.pathname.startsWith("/op/") || !UNATTESTED_FORWARD_OPS.has(op))
+        return `the daemon forwards ${url.pathname} only with an attestation. Set KITSHN_ATTEST or KITSHN_ATTEST_FILE.`;
+      this.deps.log(`forwarded ${op} with no attestation, as the machine (kitshn logs)`);
+      return { url, headers: machineToken };
+    }
     const key = identity.attestKey();
     if (key === null)
       return "this machine has no machine.key, so it cannot check an attestation. Use kitshn rekey <code> first.";
@@ -554,24 +585,7 @@ class PluginSession {
     if (!check.ok) return `the attestation is not valid: ${check.reason}.`;
     if (!allowedPlugins.has(check.payload.plugin))
       return `the attestation names the plugin ${check.payload.plugin}, which this machine does not allow.`;
-    const url = forwardTarget(identity.server, message.path);
-    if (typeof url === "string") return url;
-    const headers: Record<string, string> = {};
-    for (const [name, value] of Object.entries(message.headers)) {
-      const lower = name.toLowerCase();
-      if (!FORWARD_HEADERS.has(lower))
-        return `the daemon forwards no ${name} header: it adds the credentials itself.`;
-      headers[lower] = value;
-    }
-    return {
-      url,
-      headers: {
-        ...headers,
-        "CF-Access-Client-Id": identity.clientId,
-        "CF-Access-Client-Secret": identity.clientSecret,
-        [ATTEST_HEADER]: message.attest,
-      },
-    };
+    return { url, headers: { ...machineToken, [ATTEST_HEADER]: message.attest } };
   }
 
   /**

@@ -31,6 +31,8 @@ machine.json when KITSHN_SERVER is not set, and needs one identity:
   --as-machine           the whole machine, with the token of machine.json
 The machine token goes only to the server of machine.json. A user that cannot read machine.json sends a command
 with KITSHN_ATTEST or KITSHN_ATTEST_FILE through the daemon on KITSHN_PLUGINS_SOCKET, which adds the machine token.
+With no KITSHN_PLUGINS_SOCKET and no socket of its own, it uses /run/kitshn-plugins/plugins.sock when that exists.
+For now, kitshn logs with no identity reads compose logs as the whole machine, as kitshn 2 did.
 join, rekey, service, doors, exec and skill are the commands of the kitshn 2 CLI.`;
 
 /** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */

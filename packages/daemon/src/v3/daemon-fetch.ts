@@ -16,8 +16,11 @@ const NO_BODY: ReadonlySet<number> = new Set([204, 205, 304]);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** A `fetch` of `POST` requests to `server`, sent by the daemon on `socket` as the subject of `attest`. */
-export function daemonFetch(socket: string, server: string, attest: string): Fetch {
+/**
+ * A `fetch` of `POST` requests to `server`, sent by the daemon on `socket` as the subject of `attest`. A null `attest`
+ * sends none: the daemon then forwards only the read ops of `kitshn logs`, as the machine (`UNATTESTED_FORWARD_OPS`).
+ */
+export function daemonFetch(socket: string, server: string, attest: string | null): Fetch {
   const origin = new URL(server).origin;
   return async (url, init) => {
     if (url.origin !== origin)
@@ -130,7 +133,12 @@ export function daemonFetch(socket: string, server: string, attest: string): Fet
       );
       client.on("connect", () => {
         void (async () => {
-          await write({ type: "forward", attest, path: url.pathname + url.search, headers });
+          await write({
+            type: "forward",
+            ...(attest === null ? {} : { attest }),
+            path: url.pathname + url.search,
+            headers,
+          });
           for (
             let read = await reader?.read();
             !done && read !== undefined && !read.done;
