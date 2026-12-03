@@ -30,6 +30,7 @@ The whole workflow: `docs/v3/WORKFLOW.md`. Each rule below carries its `Reason:`
 
 ## Merges and failures
 
+- **Independent PR reviews before merge:** every PR must be reviewed by **2 independent Codex Terra agents** (`providerInstanceId: "codex"`, `model: "gpt-6.1-terra"`, `options: { reasoningEffort: "medium" }`) via `delegate_task` (`role: "review"`) — e.g. one focused on security/isolation/permissions and one on correctness/edge cases/tests — before merging. Address all substantive findings and re-verify until both approve. **Reason:** independent multi-angle review catches subtle permission, race, and edge-case bugs that the author and unit tests miss.
 - **Owner-merged PRs:** agents open PRs targeting `v3` (or `main` post-cutover), run `pnpm run check`, mark ready, and queue with `scripts/queue-pr.sh <n>`. Only the coordinator uses `--admin`, and only for a verified unrelated flake. **Reason:** each admin merge needs a judgment call.
 - **Watch every queued PR** with `watch_pull_request` so a flake-dropped PR is never forgotten. **Reason:** a PR once sat dropped from the queue for 7 hours unnoticed.
 - **Unrelated failures:** check the same test on the base branch first. If it passes on base, it belongs to the PR. **Reason:** a PR once merged 4 real regressions called "unrelated".
