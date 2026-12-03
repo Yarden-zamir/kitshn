@@ -129,6 +129,22 @@ export function prepareSocketFolder(socket: string, data: string, access: Socket
   if (access.group !== null) chownSync(folder, process.getuid?.() ?? -1, access.group);
 }
 
+/**
+ * Where the Path A link proxy listens. In group-socket mode, it sits next to `plugins.sock` in the group folder
+ * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 and claude-proxy can reach peers.
+ */
+export function linkSocketPath(
+  data: string,
+  pluginSocket: string,
+  access: SocketAccess,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === "win32") return "\\\\.\\pipe\\kitshn-link";
+  return access.mode === OWNER_ONLY.mode
+    ? join(data, "link.sock")
+    : join(dirname(resolve(pluginSocket)), "link.sock");
+}
+
 /** Starts the daemon and returns its stop function. */
 export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const { identity, data, log } = options;
@@ -163,13 +179,17 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   /** The title of the place card and the zone from the last `accepted`. */
   let machineName = identity.machineId;
   let zone: string | null = null;
-  const linkSocket = process.platform === "win32" ? "\\\\.\\pipe\\kitshn-link" : join(data, "link.sock");
-  const links = await serveLinks(linkSocket, {
-    reach,
-    token: () => identity,
-    log,
-    audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
-  });
+  const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
+  const links = await serveLinks(
+    linkSocket,
+    {
+      reach,
+      token: () => identity,
+      log,
+      audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
+    },
+    pluginAccess,
+  );
   const plugins = await servePlugins(
     options.pluginSocket,
     {

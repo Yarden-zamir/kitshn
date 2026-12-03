@@ -6,6 +6,7 @@ import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates, type Connection } from "./connect.ts";
+import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
@@ -675,5 +676,40 @@ describe("Path A link proxy", () => {
     expect(audits).toEqual([{ cardId: "peer", name: "threads.create", status: 201 }]);
     const refused = await fetch("http://link/stranger/x", { unix: socket });
     expect(refused.status).toBe(403);
+  });
+
+  it("places link.sock next to plugins.sock with mode 0660 in group-socket mode", async () => {
+    expect(linkSocketPath("/var/lib/kitshn", "/run/kitshn-plugins/plugins.sock", OWNER_ONLY, "linux")).toBe(
+      "/var/lib/kitshn/link.sock",
+    );
+    expect(
+      linkSocketPath(
+        "/var/lib/kitshn",
+        "/run/kitshn-plugins/plugins.sock",
+        { mode: 0o660, group: 1005 },
+        "linux",
+      ),
+    ).toBe("/run/kitshn-plugins/link.sock");
+    expect(
+      linkSocketPath("C:\\kitshn", "\\\\.\\pipe\\kitshn-plugins", { mode: 0o660, group: 1005 }, "win32"),
+    ).toBe("\\\\.\\pipe\\kitshn-link");
+
+    const folder = tempFolder();
+    const gid = process.getgid!();
+    const socket = join(folder, "link.sock");
+    const links = await serveLinks(
+      socket,
+      {
+        reach: new ReachTable(),
+        token: () => ({ clientId: "id", clientSecret: "secret" }),
+        log: () => {},
+        audit: () => {},
+      },
+      { mode: 0o660, group: gid },
+    );
+    onTestFinished(() => links.stop());
+    const stats = statSync(socket);
+    expect(stats.mode & 0o777).toBe(0o660);
+    expect(stats.gid).toBe(gid);
   });
 });

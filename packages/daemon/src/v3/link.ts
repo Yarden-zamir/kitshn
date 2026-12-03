@@ -5,13 +5,14 @@
 // proxy of kitshn 2, with the card id in place of `<provider>/<machine id>`.
 import type { CardId } from "@kitshn/core/client";
 import { once } from "node:events";
-import { chmodSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { type Socket, connect as connectTcp, createServer as createListener } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
 import type { Peer } from "./protocol.ts";
 import { errorText } from "./run.ts";
+import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
@@ -141,7 +142,11 @@ const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
  * it to the HTTP server, which never listens itself, so the same code serves a pipe. Known limit: only the daemon
  * user reaches the socket; the shared-folder socket for other local users (K-701) comes back when a plugin needs it.
  */
-export function serveLinks(path: string, options: LinkOptions): Promise<{ readonly stop: () => void }> {
+export function serveLinks(
+  path: string,
+  options: LinkOptions,
+  access: SocketAccess = OWNER_ONLY,
+): Promise<{ readonly stop: () => void }> {
   const scheme = options.scheme ?? "https";
   const refuse = (response: ServerResponse, status: number, error: string) => {
     response.writeHead(status, { "content-type": "application/json" });
@@ -246,7 +251,10 @@ export function serveLinks(path: string, options: LinkOptions): Promise<{ readon
   return new Promise((resolve, reject) => {
     listener.once("error", reject);
     listener.listen(path, () => {
-      if (!isPipe(path)) chmodSync(path, 0o600);
+      if (!isPipe(path)) {
+        if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+        chmodSync(path, access.mode);
+      }
       resolve({
         stop: () => {
           listener.close();
