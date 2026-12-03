@@ -475,6 +475,11 @@ function notRunning(): string {
     if (problem)
       return `${folder} belongs to another user or is not safe (${problem}), so the daemon cannot listen there. Ask root to remove it, then restart the daemon.`;
   }
+  // Daemon v3 serves only its plugin socket, not this one (docs/v3/architecture.md section 7, step 4). Known limit:
+  // Windows has a named pipe in its place, which lstat does not see, so Windows gets the message below.
+  const v3Socket = join(paths.data, "plugins.sock");
+  if (pathFacts(v3Socket)?.socket === true)
+    return `this machine runs the kitshn daemon v3 (${v3Socket}). It does not serve the kitshn 2 socket ${socketPath} that this command needs yet.`;
   const others = otherUsersSockets(pathFacts, tmpEntries, userNameOf);
   const shared =
     others.length > 0
@@ -3855,7 +3860,7 @@ switch (command) {
     await localUsersCommand(args);
     break;
   case "version":
-    console.log(args.includes("--json") ? versionJson(VERSION, KITSHN_PROTOCOL) : VERSION);
+    console.log(args.includes("--json") ? versionJson(VERSION, KITSHN_PROTOCOL, 2) : VERSION);
     break;
   case "doors":
     doorsCommand(args[0], flag("--user"), flag("--public-address"));

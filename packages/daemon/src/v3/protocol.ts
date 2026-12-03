@@ -11,12 +11,21 @@ import { Schema } from "effect";
 export const V3_PROTOCOL = "3.0.0";
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
-const CardId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/)).pipe(
-  Schema.brand("CardId"),
-);
-const MemberId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/)).pipe(
-  Schema.brand("MemberId"),
-);
+/**
+ * An id that the Worker stores. The core op schemas give new ids a short pattern, but the v2 import keeps the ids of
+ * kitshn 2, such as `repo:owner/name` or `a-<hash>/login/<email>`. So the wire takes any text of 1 to 512 characters
+ * with no whitespace and no control character. 512 holds the longest email (254) with its actor prefix.
+ */
+const StoredId = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,512}$/u));
+/** The daemon makes folder names and link paths from card ids, so a card id cannot be a path. */
+const CardId = StoredId.check(
+  Schema.makeFilter(
+    (id: string) =>
+      (!id.includes("/") && !id.includes("\\") && id !== "." && id !== "..") ||
+      "a card id with no / or \\ that is not . or ..",
+  ),
+).pipe(Schema.brand("CardId"));
+const MemberId = StoredId.pipe(Schema.brand("MemberId"));
 const Level = Schema.Literals(LEVELS);
 const StreamId = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffff_ffff }));
 const Hash = Schema.String.check(Schema.isMaxLength(128));
