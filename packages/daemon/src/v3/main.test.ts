@@ -1,5 +1,7 @@
 import {
   chmodSync,
+  chownSync,
+  existsSync,
   lchownSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +13,7 @@ import {
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
-import { allowedPlugins, groupIdOf, prepareSocketFolder, readIdentity } from "./daemon.ts";
+import { allowedPlugins, groupIdOf, prepareSocketFolder, readIdentity, startDaemon } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { type MachineIo, machineEnv, runMachineCommand } from "./machine-cli.ts";
@@ -403,6 +405,60 @@ describe("the folder of a group plugin socket", () => {
     expect(() => prepareSocketFolder(join(privateFolder, "plugins.sock"), join(root, "data"), group)).toThrow(
       /not traversable by group/,
     );
+
+    // Missing socket folder under a setgid parent with a gid different from process.getgid():
+    // must validate against the inherited gid, accepting valid traversal and rejecting ancestors blocked to it.
+    const primaryGid = process.getgid?.();
+    const altGid = process.getgroups?.().find((g) => g !== primaryGid);
+    if (altGid !== undefined && primaryGid !== undefined) {
+      const setgidParent = join(root, "setgid-parent");
+      mkdirSync(setgidParent, { mode: 0o750 });
+      chownSync(setgidParent, selfUid, altGid);
+      chmodSync(setgidParent, 0o2750);
+      const createdUnderSetgid = join(setgidParent, "kitshn");
+      prepareSocketFolder(join(createdUnderSetgid, "plugins.sock"), join(root, "data"), group);
+      expect(statSync(createdUnderSetgid).gid).toBe(altGid);
+      expect(statSync(createdUnderSetgid).mode & 0o777).toBe(0o750);
+
+      const blockedOuter = join(root, "blocked-outer");
+      mkdirSync(blockedOuter, { mode: 0o750 });
+      chownSync(blockedOuter, selfUid, primaryGid);
+      chmodSync(blockedOuter, 0o750);
+      const innerSetgid = join(blockedOuter, "inner-setgid");
+      mkdirSync(innerSetgid, { mode: 0o750 });
+      chownSync(innerSetgid, selfUid, altGid);
+      chmodSync(innerSetgid, 0o2750);
+      expect(() =>
+        prepareSocketFolder(join(innerSetgid, "kitshn", "plugins.sock"), join(root, "data"), group),
+      ).toThrow(new RegExp(`not traversable by group ${altGid}`));
+    }
+  });
+
+  it("stops link.sock if servePlugins fails during startDaemon", async () => {
+    const root = tempFolder();
+    const data = join(root, "data");
+    const badPluginSocket = join(root, "already-a-dir");
+    mkdirSync(badPluginSocket, { mode: 0o700 });
+    await expect(
+      startDaemon({
+        version: "test",
+        data,
+        pluginSocket: badPluginSocket,
+        publicAddresses: async () => ({ v4: null, v6: null }),
+        update: async () => ({ ok: true, output: "" }),
+        identity: {
+          server: "https://kit.example",
+          machineId: "m1",
+          clientId: "c",
+          clientSecret: "s",
+          signingKey: async () => null,
+          attestKey: () => null,
+        },
+        allowedPlugins: new Set(),
+        log: () => {},
+      }),
+    ).rejects.toThrow();
+    expect(existsSync(join(data, "link.sock"))).toBe(false);
   });
 
   it("finds a group id in the group file", () => {

@@ -220,11 +220,23 @@ function makeGroupFolders(folder: string, access: SocketAccess): void {
   }
 }
 
-/** Effective group a 0660 socket will inherit when no explicit group is configured. */
+/**
+ * Effective group a 0660 socket will inherit when no explicit group is configured.
+ * Walks to the nearest existing ancestor directory so missing folders created beneath a setgid parent (or on
+ * macOS/BSD, where new entries inherit the parent's gid) validate against the group the new folder and sockets
+ * will actually inherit.
+ */
 function effectiveSocketGroup(folder: string, access: SocketAccess): number | null {
   if (access.group !== null) return access.group;
-  if (existsSync(folder)) {
-    const st = lstatSync(folder);
+  let cur = folder;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (existsSync(cur)) {
+    const real = resolveRealDir(cur) ?? cur;
+    const st = lstatSync(real);
     if (st.isDirectory() && (process.platform === "darwin" || (st.mode & 0o2000) !== 0)) return st.gid;
   }
   return process.getgid?.() ?? null;
@@ -407,33 +419,39 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     },
     pluginAccess,
   );
-  const plugins = await servePlugins(
-    options.pluginSocket,
-    {
-      host,
-      grants,
-      access,
-      reach,
-      states,
-      worker: () => current,
-      linkSocket,
-      identity,
-      allowedPlugins: options.allowedPlugins,
-      log,
-      status: () => ({
-        version: options.version,
-        protocol: V3_PROTOCOL,
-        connected: accepted,
-        machineId: identity.machineId,
-        machineName,
-        zone,
-        server: identity.server,
-        plugins: host.report(),
-        grantsCount: grants.size,
-      }),
-    },
-    pluginAccess,
-  );
+  let plugins: Awaited<ReturnType<typeof servePlugins>>;
+  try {
+    plugins = await servePlugins(
+      options.pluginSocket,
+      {
+        host,
+        grants,
+        access,
+        reach,
+        states,
+        worker: () => current,
+        linkSocket,
+        identity,
+        allowedPlugins: options.allowedPlugins,
+        log,
+        status: () => ({
+          version: options.version,
+          protocol: V3_PROTOCOL,
+          connected: accepted,
+          machineId: identity.machineId,
+          machineName,
+          zone,
+          server: identity.server,
+          plugins: host.report(),
+          grantsCount: grants.size,
+        }),
+      },
+      pluginAccess,
+    );
+  } catch (err) {
+    links.stop();
+    throw err;
+  }
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
