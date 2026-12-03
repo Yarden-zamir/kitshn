@@ -137,7 +137,11 @@ export function AccessMatrix(props: AccessMatrixProps) {
         <span className="tag plain">{kind}</span>
         <strong className="clip">{name}</strong>
         <span className="matrix-count">
-          {direct.length} {direct.length === 1 ? "grant" : "grants"}
+          {ownPublic
+            ? direct.length === 0
+              ? "Public"
+              : `Public · ${direct.length} ${direct.length === 1 ? "grant" : "grants"}`
+            : `${direct.length} ${direct.length === 1 ? "grant" : "grants"}`}
         </span>
         {props.onClose && (
           <Button size="sm" icon aria-label="Close access" onClick={props.onClose}>
