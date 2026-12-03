@@ -2,9 +2,9 @@
 import { cfObjectsOfKind, deleteCfObject, getCfObject, putCfObject, type Json } from "../db/store.ts";
 import { cloudflare, CloudflareError } from "../plugins/cloudflare.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
-import type { CfKind } from "./plan.ts";
+import type { AccessAppListing, CfKind } from "./plan.ts";
 
-export type Api = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
+export type Api = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
 
 /** The Cloudflare API with an API token. A `CloudflareError` becomes a `CfApiError` with its status. */
 export const tokenApi =
@@ -82,6 +82,8 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
     async revokeSessions(appId: string) {
       await api("POST", `${account}/access/apps/${appId}/revoke_tokens`);
     },
+    // Known limit: one page of 1000 applications, as kitshn 2 read them. Revisit if the account holds more.
+    listAccessApps: () => api<readonly AccessAppListing[]>("GET", `${account}/access/apps?per_page=1000`),
   };
 }
 

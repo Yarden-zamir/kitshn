@@ -129,7 +129,7 @@ export function acceptExposures(
   const dropped: string[] = [];
   for (const exposure of reported) {
     if (exposure.kind !== "tunnel") continue;
-    const { cardId, service } = exposure;
+    const { cardId, service, httpHostHeader } = exposure;
     const hostname = exposure.hostname.toLowerCase();
     const owner = claimed.get(hostname);
     const problem =
@@ -153,7 +153,7 @@ export function acceptExposures(
       continue;
     }
     taken.add(hostname);
-    accepted.push({ cardId, hostname, service });
+    accepted.push({ cardId, hostname, service, ...(httpHostHeader === undefined ? {} : { httpHostHeader }) });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
   return {

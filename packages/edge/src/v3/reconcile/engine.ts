@@ -5,7 +5,15 @@ import type { Graph } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../migrate/import.ts";
-import { ACCESS_NAME_PREFIX, CF_KINDS, type CfKind, type DesiredCfObject } from "./plan.ts";
+import {
+  ACCESS_NAME_PREFIX,
+  CF_KINDS,
+  type CfKind,
+  type CloudflaredRule,
+  type AccessAppListing,
+  type DesiredCfObject,
+  type IngressBody,
+} from "./plan.ts";
 
 /** A refusal or an unclear answer of the Cloudflare API. Status 0 means no answer at all. */
 export class CfApiError extends Error {
@@ -21,10 +29,16 @@ export class CfApiError extends Error {
 type ResolvedAppBody = Omit<Extract<DesiredCfObject, { kind: "access_app" }>["body"], "policyKeys"> & {
   readonly policies: ReadonlyArray<{ readonly id: string; readonly precedence: number }>;
 };
-/** What the engine sends: the plan's body, with the Cloudflare ids of an app's policies in place of their keys. */
+/** The ingress as cloudflared takes it, with the AUD of each check in place of its application key. */
+export type ResolvedIngressBody = { readonly tunnelId: string; readonly ingress: readonly CloudflaredRule[] };
+/**
+ * What the engine sends: the plan's body, with the Cloudflare ids of an app's policies in place of their keys, and
+ * ingress checks with the AUDs that Cloudflare holds.
+ */
 export type CfRequest =
-  | Exclude<DesiredCfObject, { kind: "access_app" }>
-  | { readonly kind: "access_app"; readonly key: string; readonly body: ResolvedAppBody };
+  | Exclude<DesiredCfObject, { kind: "access_app" | "tunnel_ingress" }>
+  | { readonly kind: "access_app"; readonly key: string; readonly body: ResolvedAppBody }
+  | { readonly kind: "tunnel_ingress"; readonly key: string; readonly body: ResolvedIngressBody };
 
 /** The Cloudflare API, injected so the engine runs without real calls. Each method is one API call (K-406). */
 export interface CfApiClient {
@@ -34,6 +48,8 @@ export interface CfApiClient {
   remove(kind: CfKind, id: string, applied: Json | null): Promise<void>;
   /** K-409: ends every session of one Access application. */
   revokeSessions(appId: string): Promise<void>;
+  /** K-1623: every Access application of the account, also those that kitshn did not make. */
+  listAccessApps(): Promise<readonly AccessAppListing[]>;
 }
 
 /** The `cf_objects` rows, injected so the engine runs without SQLite (`sqlCfObjectStore` is the real one). */
@@ -91,6 +107,8 @@ interface Row {
   dirty: boolean;
   /** The row's `applied` is unreadable; the engine leaves its object alone. */
   broken: boolean;
+  /** #348: the plan holds this tunnel or DNS record, so the engine neither writes nor deletes it in this run. */
+  held: boolean;
 }
 
 const rowId = (kind: string, key: string) => `${kind}\n${key}`;
@@ -148,6 +166,10 @@ export interface ReconcileInput {
   readonly maxCalls?: number;
   /** Card ids whose Access applications must end their sessions (K-409 on Wire expiry). */
   readonly revokeCards?: readonly string[];
+  /** #348: tunnel ids whose ingress stays as it is in this run (`Plan.heldTunnels`). */
+  readonly heldTunnels?: readonly string[];
+  /** #348: hostnames whose DNS record stays as it is in this run (`Plan.keptHostnames`). */
+  readonly keptHostnames?: readonly string[];
 }
 
 export interface ReconcileResult {
@@ -168,7 +190,12 @@ export async function reconcile({
   now,
   maxCalls = CALLS_PER_RUN,
   revokeCards = [],
+  heldTunnels = [],
+  keptHostnames = [],
 }: ReconcileInput): Promise<ReconcileResult> {
+  const isHeld = (kind: CfKind, key: string) =>
+    (kind === "tunnel_ingress" && heldTunnels.includes(key)) ||
+    (kind === "dns" && keptHostnames.includes(key));
   const rows = new Map<string, Row>();
   for (const kind of CF_KINDS)
     for (const object of store.list(kind)) {
@@ -191,6 +218,7 @@ export async function reconcile({
         retryAt: object.retryAt,
         dirty: false,
         broken,
+        held: isHeld(kind, object.key),
       });
     }
 
@@ -209,14 +237,18 @@ export async function reconcile({
         retryAt: null,
         dirty: true,
         broken: false,
+        held: false,
       };
       rows.set(id, row);
       if (object.kind === "access_app") adopt(store, row);
     }
+    if (isHeld(object.kind, object.key))
+      throw new Error(`The plan holds ${object.kind} ${object.key} and wants it too`);
     row.desired = object;
   }
 
   for (const row of rows.values()) {
+    if (row.held) continue;
     const body = row.desired === null ? null : asJson(row.desired.body);
     // K-407: a change of the plan clears the failure and its backoff, so the new body goes out at once.
     if (!sameJson(row.storedDesired, body)) {
@@ -314,6 +346,61 @@ export async function reconcile({
     const { policyKeys: _, ...rest } = object.body;
     return { ...rest, policies: ids.map((id, index) => ({ id: id as string, precedence: index + 1 })) };
   };
+  /**
+   * K-603: whether the app of this key lets everyone in, as Cloudflare holds it now. null: unknown, because the app or
+   * one of its policies is not made yet.
+   */
+  const appliedBypass = (key: string): boolean | null => {
+    const app = rows.get(rowId("access_app", key))?.applied ?? null;
+    if (app === null) return null;
+    const decisions = policyIds(app.body).map((id) => {
+      const policy = ofKind("access_policy").find((row) => row.applied?.id === id);
+      return policy?.applied ? field(policy.applied.body, "decision") : undefined;
+    });
+    if (decisions.some((decision) => decision === undefined)) return null;
+    return decisions.includes("bypass");
+  };
+  /**
+   * K-603: the ingress with the check of each rule. A kitshn app gets its check only once Cloudflare holds it with no
+   * Bypass, because a check in front of an app that lets everyone in would refuse each visitor. A rule whose check
+   * cannot be built yet goes without it, and `pending` says why; the hostname never leaves the tunnel for this.
+   */
+  const resolveIngress = (body: IngressBody): { body: ResolvedIngressBody; pending: string[] } => {
+    const pending: string[] = [];
+    const ingress = body.ingress.map(({ check, httpHostHeader, ...rule }): CloudflaredRule => {
+      let aud: string | null = null;
+      if (check !== null && "aud" in check) aud = check.aud;
+      else if (check !== null) {
+        const bypass = appliedBypass(check.app);
+        const known = rows.get(rowId("access_app", check.app))?.applied?.aud ?? "";
+        if (bypass === false && known !== "") aud = known;
+        else if (bypass === null || known === "")
+          pending.push(`${rule.hostname}: its Access application or its audience is not known yet`);
+      }
+      if (aud !== null && body.teamName === null) {
+        pending.push(`${rule.hostname}: the Access team name is unknown`);
+        aud = null;
+      }
+      const originRequest = {
+        ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
+        ...(aud === null || body.teamName === null
+          ? {}
+          : { access: { required: true as const, teamName: body.teamName, audTag: [aud] } }),
+      };
+      return Object.keys(originRequest).length > 0 ? { ...rule, originRequest } : rule;
+    });
+    return { body: { tunnelId: body.tunnelId, ingress }, pending };
+  };
+  /** The body that Cloudflare must hold for a desired object, or null while it cannot be built. */
+  const requestOf = (object: DesiredCfObject): CfRequest | null => {
+    if (object.kind === "access_app") {
+      const body = resolve(object);
+      return body === null ? null : { kind: "access_app", key: object.key, body };
+    }
+    if (object.kind === "tunnel_ingress")
+      return { kind: "tunnel_ingress", key: object.key, body: resolveIngress(object.body).body };
+    return object;
+  };
   /** Hostnames that a kitshn Access application guards in Cloudflare. */
   const appliedDomains = () =>
     new Set(
@@ -383,14 +470,18 @@ export async function reconcile({
     const guarded = appliedDomains();
     for (const row of ofKind(kind)) {
       const object = row.desired;
-      if (object === null || object.kind === "access_app" || sameJson(object.body, row.applied?.body))
-        continue;
+      if (object === null || object.kind === "access_app") continue;
+      const request = requestOf(object);
+      if (request === null || sameJson(request.body, row.applied?.body)) continue;
       // A hostname becomes reachable only once its Access application exists (fails closed). Ingress alone reaches
       // nothing without its DNS record.
       if (kind !== "tunnel_ingress" && !guarded.has(row.key)) continue;
+      if (object.kind === "tunnel_ingress")
+        for (const reason of resolveIngress(object.body).pending)
+          console.warn(`v3 writes the ingress of tunnel ${object.key} without an Access check for ${reason}`);
       await attempt(row, async () => {
-        const result = await put(object, row.applied?.id ?? null);
-        row.applied = { id: result.id, aud: result.aud, body: asJson(object.body), revoke: false };
+        const result = await put(request, row.applied?.id ?? null);
+        row.applied = { id: result.id, aud: result.aud, body: asJson(request.body), revoke: false };
       });
     }
   }
@@ -399,7 +490,8 @@ export async function reconcile({
   for (const kind of ["worker_route", "tunnel_ingress", "dns"] as const)
     for (const row of ofKind(kind)) {
       const applied = row.applied;
-      if (row.desired === null && applied !== null) await attempt(row, () => remove(row, applied));
+      if (row.desired === null && applied !== null && !row.held)
+        await attempt(row, () => remove(row, applied));
     }
   const stillReached = reachable();
   for (const row of ofKind("access_app")) {
@@ -443,15 +535,11 @@ export async function reconcile({
   for (const row of rows.values()) {
     if (row.retryAt !== null)
       nextRetryAt = nextRetryAt === null ? row.retryAt : Math.min(nextRetryAt, row.retryAt);
-    const body =
-      row.desired === null
-        ? null
-        : row.desired.kind === "access_app"
-          ? resolve(row.desired)
-          : row.desired.body;
+    const body = row.desired === null ? null : (requestOf(row.desired)?.body ?? null);
     if (
-      (row.desired === null) !== (row.applied === null) ||
-      (row.applied && (row.applied.revoke || !sameJson(body, row.applied.body)))
+      !row.held &&
+      ((row.desired === null) !== (row.applied === null) ||
+        (row.applied && (row.applied.revoke || !sameJson(body, row.applied.body))))
     )
       settled = false;
     if (!row.dirty) continue;

@@ -133,6 +133,7 @@ async function setup(
     jobs?: JobRunner;
     identity?: (server: string) => MachineIdentity;
     onAccepted?: ConnectionDeps["onAccepted"];
+    host?: PluginHost;
   } = {},
 ) {
   const worker = fakeWorker();
@@ -150,7 +151,7 @@ async function setup(
     },
     version: "3.0.0-test",
     os: "test",
-    host: new PluginHost([demo]),
+    host: options.host ?? new PluginHost([demo]),
     grants,
     access: new AccessTable(),
     reach: new ReachTable(),
@@ -293,6 +294,37 @@ describe("/connect after accepted", () => {
     const { worker } = await setup({ onAccepted: (handshake) => accepted.push(handshake) });
     await handshake(worker, { machineName: "Kitchen Mac", zone: "example.com" });
     expect(accepted).toEqual([{ machineName: "Kitchen Mac", zone: "example.com" }]);
+  });
+
+  it("sends the v2 sites in the first exposures, with the zone of the accept (#348)", async () => {
+    let zone: string | null = null;
+    const legacy = () =>
+      zone === null
+        ? []
+        : [
+            {
+              kind: "tunnel" as const,
+              cardId: C("live-m1-web"),
+              hostname: `web.${zone}`,
+              service: { kind: "port" as const, port: 80 },
+            },
+          ];
+    const { worker } = await setup({
+      host: new PluginHost([demo], legacy),
+      onAccepted: (handshake) => (zone = handshake.zone),
+    });
+    worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
+    await worker.next("answer");
+    worker.send({ type: "accepted", fingerprint: "fp", protocol: V3_PROTOCOL, zone: "example.com" });
+    // The demo plugin's own exposure comes first.
+    expect((await worker.next("exposures")).exposures.slice(1)).toEqual([
+      {
+        kind: "tunnel",
+        cardId: "live-m1-web",
+        hostname: "web.example.com",
+        service: { kind: "port", port: 80 },
+      },
+    ]);
   });
 
   it("reads a reach push with the kind and level of each peer, and one from before them", async () => {

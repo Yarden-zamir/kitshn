@@ -129,6 +129,7 @@ export class TestKitshnV3 extends KitshnV3 {
       zoneId: "zone-1",
       edgeScript: "kitshn",
       tunnelOf: () => null,
+      teamName: "team",
     };
   }
 }

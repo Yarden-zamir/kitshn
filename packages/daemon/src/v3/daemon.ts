@@ -30,6 +30,7 @@ import {
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
+import { legacySites } from "./legacy-sites.ts";
 import { composePlugin } from "./plugins/compose.ts";
 import { execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
@@ -389,12 +390,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const reach = new ReachTable();
   const states = new PluginStates();
   const localhost = localhostPlugin({ data });
-  const host = new PluginHost([
-    composePlugin({ data, runner }),
-    localhost,
-    portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
-    execPlugin({ runner, machineId: identity.machineId }),
-  ]);
+  /** The title of the place card and the zone from the last `accepted`. */
+  let machineName = identity.machineId;
+  let zone: string | null = null;
+  const host = new PluginHost(
+    [
+      composePlugin({ data, runner }),
+      localhost,
+      portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
+      execPlugin({ runner, machineId: identity.machineId }),
+    ],
+    legacySites({ data, machineId: identity.machineId, zone: () => zone, log }),
+  );
   const env: BackupEnv = {
     runner,
     data,
@@ -407,9 +414,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   let current: Connection | null = null;
   /** Whether kitshn accepted the current connection. */
   let accepted = false;
-  /** The title of the place card and the zone from the last `accepted`. */
-  let machineName = identity.machineId;
-  let zone: string | null = null;
   const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
   const links = await serveLinks(
     linkSocket,
@@ -457,6 +461,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
+    // `sites.json` changes outside the ops of plugins.
+    host.refreshExposures();
     void localhost.statuses().then((statuses) => {
       for (const { cardId, status } of statuses) {
         if (lastStatus.get(cardId) === status) continue;

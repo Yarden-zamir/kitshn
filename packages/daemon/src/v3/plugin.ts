@@ -56,9 +56,15 @@ export class PluginHost {
   readonly #builtIns: ReadonlyMap<string, MachinePlugin>;
   readonly #externals = new Map<string, { plugin: ExternalPlugin; exposures: readonly Exposure[] }>();
   readonly #listeners = new Set<(change: HostChange) => void>();
+  readonly #legacy: () => readonly Exposure[];
   #lastExposures = "[]";
 
-  constructor(builtIns: readonly MachinePlugin[]) {
+  /**
+   * `legacy` gives the exposures of kitshn 2 state on this machine (`legacy-sites.ts`). Each one yields to an exposure
+   * of a plugin with the same card or hostname, so a v3 deploy takes over its v2 site.
+   */
+  constructor(builtIns: readonly MachinePlugin[], legacy: () => readonly Exposure[] = () => []) {
+    this.#legacy = legacy;
     for (const plugin of builtIns)
       for (const op of Object.keys(plugin.ops))
         if (pluginOf(op) !== plugin.name) throw new Error(`${plugin.name} declares ${op} of another plugin`);
@@ -99,6 +105,11 @@ export class PluginHost {
     this.#exposuresMaybeChanged();
   }
 
+  /** Reads the exposures again, for a source that changes outside an op (`sites.json`). */
+  refreshExposures() {
+    this.#exposuresMaybeChanged();
+  }
+
   setExternalExposures(name: string, exposures: readonly Exposure[]) {
     const entry = this.#externals.get(name);
     if (entry === undefined) throw new Error(`${name} is not registered`);
@@ -127,9 +138,18 @@ export class PluginHost {
   }
 
   exposures(): Exposure[] {
-    return [
+    const own = [
       ...[...this.#builtIns.values()].flatMap((plugin) => plugin.exposures?.() ?? []),
       ...[...this.#externals.values()].flatMap((entry) => entry.exposures),
+    ];
+    const cards = new Set(own.map((exposure) => exposure.cardId));
+    const hosts = new Set(own.flatMap((exposure) => (exposure.kind === "tunnel" ? [exposure.hostname] : [])));
+    return [
+      ...own,
+      ...this.#legacy().filter(
+        (exposure) =>
+          !cards.has(exposure.cardId) && !(exposure.kind === "tunnel" && hosts.has(exposure.hostname)),
+      ),
     ];
   }
 

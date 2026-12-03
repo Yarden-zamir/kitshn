@@ -9,7 +9,13 @@ import { CardIdSchema } from "../plugins/contract.ts";
 export const DAEMON_EXPOSURES_KIND = "daemon-exposures";
 
 /** A tunnel exposure that the daemon of a place reported and the Worker accepted (`acceptExposures`). */
-const DaemonTunnel = Schema.Struct({ cardId: CardIdSchema, hostname: Schema.String, service: Service });
+const DaemonTunnel = Schema.Struct({
+  cardId: CardIdSchema,
+  hostname: Schema.String,
+  service: Service,
+  /** K-1105: a dev server gets the Host header `localhost`. */
+  httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
+});
 export type DaemonTunnel = typeof DaemonTunnel.Type;
 export const decodeTunnels = Schema.decodeUnknownSync(Schema.Array(DaemonTunnel));
 
