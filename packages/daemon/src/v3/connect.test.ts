@@ -1,7 +1,23 @@
-import { connectText, newMachineKey, verifyText, type MachinePrivateKey } from "@kitshn/edge/machine";
+import {
+  connectText,
+  fingerprintOf,
+  newMachineKey,
+  verifyText,
+  type MachinePrivateKey,
+} from "@kitshn/edge/machine";
 import type { ServerWebSocket } from "bun";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { type ConnectionDeps, type JobRunner, PluginStates, PROTOCOL_ERROR, connect } from "./connect.ts";
+import {
+  type ConnectionDeps,
+  type JobRunner,
+  type MachineIdentity,
+  PluginStates,
+  PROTOCOL_ERROR,
+  connect,
+} from "./connect.ts";
+import { readIdentity } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
@@ -12,7 +28,7 @@ import {
   type DaemonV3Message,
   type JobCommand,
 } from "./protocol.ts";
-import { C, owner, until } from "./testkit.ts";
+import { C, owner, tempFolder, until } from "./testkit.ts";
 
 /** A Worker that records what the daemon sends and lets the test send to it. */
 function fakeWorker() {
@@ -96,13 +112,25 @@ const demo: MachinePlugin = {
   },
 };
 
-async function setup(options: { key?: MachinePrivateKey | null; jobs?: JobRunner } = {}) {
+async function setup(
+  options: {
+    key?: MachinePrivateKey | null;
+    jobs?: JobRunner;
+    identity?: (server: string) => MachineIdentity;
+  } = {},
+) {
   const worker = fakeWorker();
   const key = options.key === undefined ? await newMachineKey() : options.key;
   const grants = new GrantTable();
   const states = new PluginStates();
   const deps: ConnectionDeps = {
-    identity: { server: worker.server, machineId: "m1", key, clientId: "cid", clientSecret: "secret" },
+    identity: options.identity?.(worker.server) ?? {
+      server: worker.server,
+      machineId: "m1",
+      signingKey: async () => key,
+      clientId: "cid",
+      clientSecret: "secret",
+    },
     version: "3.0.0-test",
     os: "test",
     host: new PluginHost([demo]),
@@ -158,6 +186,51 @@ describe("/connect handshake (K-1704)", () => {
     worker.send({ type: "grants", tables: [], hash: "h" });
     expect(await closed).toBe(PROTOCOL_ERROR);
     expect(worker.texts.some((message) => message.type === "answer")).toBe(false);
+  });
+
+  it("signs with a key from kitshn join or rekey once the challenge names it, and makes it machine.key", async () => {
+    const folder = tempFolder();
+    const machineFile = join(folder, "machine.json");
+    const keyFile = join(folder, "machine.key");
+    const old = await newMachineKey();
+    const fromCode = await newMachineKey();
+    writeFileSync(
+      machineFile,
+      JSON.stringify({ server: "x", machineId: "m1", clientId: "cid", clientSecret: "s" }),
+    );
+    writeFileSync(keyFile, JSON.stringify(old), { mode: 0o600 });
+    writeFileSync(`${keyFile}.rekey`, JSON.stringify(fromCode), { mode: 0o644 });
+    const { worker } = await setup({ identity: (server) => readIdentity({ machineFile, keyFile, server }) });
+    worker.send({ type: "challenge", challenge: "c-1", fingerprint: await fingerprintOf(fromCode.x) });
+    const answer = await worker.next("answer");
+    expect(await verifyText(fromCode.x, connectText(worker.server, "m1", "c-1"), answer.signature)).toBe(
+      true,
+    );
+    expect(JSON.parse(readFileSync(keyFile, "utf8"))).toEqual(fromCode);
+    expect(existsSync(`${keyFile}.rekey`)).toBe(false);
+    if (process.platform !== "win32") expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+  });
+
+  it("keeps machine.key and a key from a code that the challenge does not name", async () => {
+    const folder = tempFolder();
+    const machineFile = join(folder, "machine.json");
+    const keyFile = join(folder, "machine.key");
+    const current = await newMachineKey();
+    const refused = await newMachineKey();
+    writeFileSync(
+      machineFile,
+      JSON.stringify({ server: "x", machineId: "m1", clientId: "cid", clientSecret: "s" }),
+    );
+    writeFileSync(keyFile, JSON.stringify(current));
+    writeFileSync(`${keyFile}.rekey`, JSON.stringify(refused));
+    writeFileSync(`${keyFile}.next`, JSON.stringify(await newMachineKey()));
+    const { worker } = await setup({ identity: (server) => readIdentity({ machineFile, keyFile, server }) });
+    worker.send({ type: "challenge", challenge: "c-2", fingerprint: await fingerprintOf(current.x) });
+    const answer = await worker.next("answer");
+    expect(await verifyText(current.x, connectText(worker.server, "m1", "c-2"), answer.signature)).toBe(true);
+    expect(JSON.parse(readFileSync(`${keyFile}.rekey`, "utf8"))).toEqual(refused);
+    // A kitshn 2 rotation that kitshn never took goes (K-1705).
+    expect(existsSync(`${keyFile}.next`)).toBe(false);
   });
 
   it("closes on a message that does not decode", async () => {

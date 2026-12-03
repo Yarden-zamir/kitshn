@@ -6,6 +6,7 @@ import { PluginStates, type Connection } from "./connect.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
+import { type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
 import { servePlugins } from "./socket.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
 
@@ -56,6 +57,15 @@ async function setup(worker: Connection | null = null) {
     worker: () => worker,
     linkSocket: join(folder, "link.sock"),
     log: () => {},
+    status: (): LocalStatus => ({
+      version: "3.0.0-test",
+      protocol: V3_PROTOCOL,
+      connected: worker !== null,
+      machineId: "m1",
+      server: "https://kit.example",
+      plugins: [],
+      grantsCount: 0,
+    }),
     keys: () => jwks,
   };
   const path = join(folder, "plugins.sock");
@@ -99,6 +109,16 @@ describe("local plugin socket", () => {
     client.send({ type: "nonsense" });
     await client.closed;
     await until(() => host.report().length === 0, "the plugin to go");
+  });
+
+  it("answers status with no register, so kitshn status reads the daemon", async () => {
+    const { path } = await setup();
+    const client = pluginClient(path);
+    client.send({ type: "status", id: "s" });
+    expect(await client.reply("s")).toMatchObject({
+      ok: true,
+      data: { protocol: V3_PROTOCOL, connected: false, machineId: "m1", grantsCount: 0 },
+    });
   });
 
   it("refuses ops of another plugin and any message before register", async () => {

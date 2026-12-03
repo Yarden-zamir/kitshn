@@ -3,7 +3,7 @@
 // 2. After `accepted`, the daemon sends `status` and `exposures`, and the Worker pushes `grants`, `access`, `reach`
 //    and plugin `state`. Ops arrive as `op` (JSON answer) or `stream-open` (binary frames, then `stream-end`).
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
-import { connectText, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
 import type { CardId, DaemonGrants } from "@kitshn/core/client";
 import type { BackupReport } from "./protocol.ts";
 import type { AccessTable, GrantTable } from "./grants.ts";
@@ -23,8 +23,11 @@ export interface MachineIdentity {
   /** The kitshn server, such as `https://kit.example.com`. */
   readonly server: string;
   readonly machineId: string;
-  /** K-1708: null until the machine has a key; the Worker then gives status only. */
-  readonly key: MachinePrivateKey | null;
+  /**
+   * K-1704: the key that signs a challenge that names the key `expected`. Each challenge reads the key files again,
+   * so a key from `kitshn join` or `kitshn rekey` signs the next connection. Null when the machine has no key (K-1708).
+   */
+  readonly signingKey: (expected: string) => Promise<MachinePrivateKey | null>;
   /** K-107: the Access service token of this machine. */
   readonly clientId: string;
   readonly clientSecret: string;
@@ -146,16 +149,33 @@ export class Connection {
   async #answer(message: Extract<WorkerMessage, { type: "challenge" }>) {
     const { identity, log } = this.deps;
     if (this.#phase !== "challenged") return this.#refuse("the Worker sent a second challenge");
-    if (message.fingerprint === null || identity.key === null) {
+    if (message.fingerprint === null) {
       log("kitshn has no key for this machine, so it gets status only and no job (K-1708).");
       return;
     }
+    let key: MachinePrivateKey | null;
+    try {
+      key = await identity.signingKey(message.fingerprint);
+    } catch (error) {
+      return this.#refuse(`the machine key cannot sign: ${errorText(error)}`);
+    }
+    if (key === null) {
+      log(
+        `kitshn expects the key ${message.fingerprint}, and this machine has no key. Use Reset key on the map, then kitshn rekey <code>.`,
+      );
+      return;
+    }
     const signature = await signText(
-      identity.key,
+      key,
       connectText(identity.server, identity.machineId, message.challenge),
     );
     this.#phase = "answered";
     this.#send({ type: "answer", signature, protocol: V3_PROTOCOL });
+    const signing = await fingerprintOf(key.x);
+    if (signing !== message.fingerprint)
+      log(
+        `kitshn expects the key ${message.fingerprint}, but this machine has ${signing}. Use Reset key on the map, then kitshn rekey <code>.`,
+      );
   }
 
   #handle(message: Exclude<WorkerMessage, { type: "challenge" | "accepted" }>) {
