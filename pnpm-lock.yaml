@@ -357,6 +357,9 @@ importers:
       '@babel/core':
         specifier: 8.1.4
         version: 8.1.4
+      '@kitshn/edge':
+        specifier: workspace:*
+        version: link:../edge
       '@rolldown/plugin-babel':
         specifier: 0.3.2
         version: 0.3.2(@babel/core@8.1.4)(@babel/runtime@7.29.16)(rolldown@1.2.15)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2))

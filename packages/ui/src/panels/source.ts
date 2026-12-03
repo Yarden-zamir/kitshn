@@ -1,6 +1,7 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
 import type { CardId } from "@kitshn/core/client";
+import type { PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData } from "../lib/op.ts";
 
@@ -36,6 +37,19 @@ export interface Machine {
   readonly roomId: string;
   readonly online: boolean;
   readonly version: string | null;
+}
+
+export type { PluginsList };
+export type EdgePluginInfo = PluginsList["edgePlugins"][number];
+export type MachinePluginsInfo = PluginsList["machines"][number];
+export type RuntimeInfo = PluginsList["runtime"];
+
+/** The answer of `POST /api/machines/<placeId>/reset-key` (K-1706). Shown once: the Worker keeps only its hash. */
+export interface RekeyCode {
+  readonly code: string;
+  readonly expiresAt: number;
+  /** `kitshn rekey <code>`, to run on the machine. */
+  readonly command: string;
 }
 
 export interface JoinToken {
@@ -135,6 +149,10 @@ export interface PanelsSource {
   readonly jobs: () => Promise<readonly Job[]>;
   readonly machines: () => Promise<readonly Machine[]>;
   readonly joinToken: (name: string | null) => Promise<JoinToken>;
+  /** Forgets the key of a machine and closes its connection; the machine waits for `kitshn rekey <code>`. */
+  readonly resetKey: (placeId: CardId) => Promise<RekeyCode>;
+  /** `plugins.list`: the edge plugins, the plugins of each machine and the runtime flags. Admin only. */
+  readonly plugins: () => Promise<PluginsList>;
   readonly library: () => Promise<readonly LibraryItem[]>;
   /** Deletes every uploaded object of a `file` or `site` card (`files.delete`). The card stays. */
   readonly deleteFiles: (cardId: CardId) => Promise<void>;
@@ -208,6 +226,47 @@ export function decodePush(body: unknown): PushState {
   return { vapidPublicKey: key, devices };
 }
 
+/**
+ * Checks the frame of `GET /api/plugins` and the fields that the panels read. Limit: the ops of each plugin are not
+ * checked one by one; revisit when the UI acts on an op from this list.
+ */
+export function decodePlugins(body: unknown): PluginsList {
+  const path = "/api/plugins";
+  listOf(body, "edgePlugins", path, {
+    name: str,
+    enabled: bool,
+    cardKinds: Array.isArray,
+    ops: Array.isArray,
+  });
+  listOf(body, "machines", path, {
+    placeId: str,
+    name: str,
+    connected: bool,
+    protocol: str,
+    version: orNull(str),
+    plugins: Array.isArray,
+  });
+  const runtime = isRecord(body) ? body.runtime : undefined;
+  const fields: Readonly<Record<string, Check>> = {
+    version: orNull(str),
+    host: orNull(str),
+    zone: orNull(str),
+    reconcileEnabled: bool,
+    daemonUpgradeEnabled: bool,
+    storesConfigured: bool,
+    backupConfigured: bool,
+    githubAppConfigured: bool,
+    cloudflareApiConfigured: bool,
+    connectedMachines: num,
+    totalMachines: num,
+  };
+  const bad = isRecord(runtime)
+    ? Object.keys(fields).find((field) => !fields[field]?.(runtime[field]))
+    : "runtime";
+  if (bad !== undefined) throw new Error(`${path}: bad runtime ${bad}`);
+  return body as PluginsList;
+}
+
 // ── HTTP ────────────────────────────────────────────────────────────────────
 
 /** Sends an action route. Answers its `data`; a refusal throws with the Worker's message. */
@@ -262,6 +321,19 @@ export const httpPanelsSource: PanelsSource = {
       throw new Error("/api/machines/join-token: no token");
     return { token: data.token, expiresAt: data.expiresAt };
   },
+  async resetKey(placeId) {
+    const path = `/api/machines/${encodeURIComponent(placeId)}/reset-key`;
+    const data = await act("POST", path);
+    if (
+      !isRecord(data) ||
+      typeof data.code !== "string" ||
+      typeof data.expiresAt !== "number" ||
+      typeof data.command !== "string"
+    )
+      throw new Error(`${path}: no rekey code`);
+    return { code: data.code, expiresAt: data.expiresAt, command: data.command };
+  },
+  plugins: async () => decodePlugins(await getJson("/api/plugins")),
   library: async () =>
     listOf<LibraryItem>(await getJson("/api/library"), "items", "/api/library", {
       id: str,

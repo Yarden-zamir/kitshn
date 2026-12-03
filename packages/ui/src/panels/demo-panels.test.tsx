@@ -99,6 +99,40 @@ describe("Machines", () => {
     await userEvent.click(within(join).getByRole("button", { name: "Done" }));
     expect(screen.queryByLabelText("Join command")).toBeNull();
   });
+
+  it("resets the key of a machine only after a confirm, and shows the rekey command once", async () => {
+    renderApp();
+    const panel = await openPanel("Machines");
+    const pi = await within(panel).findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
+    expect(within(pi).getByText("Forget the key of pi and close its connection now?")).toBeTruthy();
+    await userEvent.click(within(pi).getByRole("button", { name: "Cancel" }));
+    expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
+
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
+    expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe(
+      "kitshn rekey kjr_demo0001",
+    );
+    expect(within(pi).getByText(/closed until it rekeys/)).toBeTruthy();
+    expect(within(pi).getByRole("button", { name: "Copy the rekey command" })).toBeTruthy();
+    await userEvent.click(within(pi).getByRole("button", { name: "Done" }));
+    expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
+  });
+});
+
+describe("Plugins", () => {
+  it("shows the edge plugins, an off plugin with its reason, and the plugins of each machine", async () => {
+    renderApp();
+    const panel = await openPanel("Plugins");
+    const github = await within(panel).findByRole("listitem", { name: "github" });
+    expect(within(github).getByText("Off: DEPLOY_OWNER_IDS is not set.")).toBeTruthy();
+    const studio = within(panel).getByRole("group", { name: "Machine studio" });
+    expect(within(studio).getByRole("listitem", { name: "t3" })).toBeTruthy();
+    expect(within(studio).getByRole("listitem", { name: "compose" })).toBeTruthy();
+    const pi = within(panel).getByRole("group", { name: "Machine pi" });
+    expect(within(pi).getByText("OFFLINE")).toBeTruthy();
+  });
 });
 
 describe("Library", () => {
@@ -167,6 +201,55 @@ describe("Settings", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await within(panel).findByText("Signed out of 3 sites.")).toBeTruthy();
   });
+
+  it("keeps the display preferences in kitshn.ui.prefs and tells the map with kitshn-ui-prefs", async () => {
+    renderApp();
+    const events: unknown[] = [];
+    const listen = (event: Event) => events.push((event as CustomEvent).detail);
+    window.addEventListener("kitshn-ui-prefs", listen);
+    const panel = await openPanel("Settings");
+    const display = within(panel).getByRole("region", { name: "Map and display" });
+    const favicons = within(display).getByRole("switch", {
+      name: "Show site favicons on tiles",
+    }) as HTMLInputElement;
+    expect(favicons.checked).toBe(true);
+    await userEvent.click(favicons);
+    await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
+    const stored = { favicons: false, livePreviews: true, tooltips: true, defaultPanMode: "hand" };
+    expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toEqual(stored);
+    expect(events.at(-1)).toEqual(stored);
+    window.removeEventListener("kitshn-ui-prefs", listen);
+
+    await userEvent.click(within(display).getByRole("button", { name: "Dark" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.getByRole("button", { name: "Theme: Dark" })).toBeTruthy();
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    const again = await openPanel("Settings");
+    expect(
+      (within(again).getByRole("switch", { name: "Show site favicons on tiles" }) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+    expect(within(again).getByRole("button", { name: "Hand" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows the runtime flags and jumps to Plugins, and opens the Pause dialog", async () => {
+    renderApp();
+    const panel = await openPanel("Settings");
+    const runtime = within(panel).getByRole("region", { name: "Runtime and Worker" });
+    expect(await within(runtime).findByText("3.0.0-demo")).toBeTruthy();
+    expect(
+      within(within(runtime).getByRole("listitem", { name: "Daemon auto-upgrade" })).getByText("OFF"),
+    ).toBeTruthy();
+    expect(within(runtime).getByText("1 / 2")).toBeTruthy();
+    await userEvent.click(within(runtime).getByRole("button", { name: "Inspect plugins →" }));
+    expect(await screen.findByRole("dialog", { name: "Plugins" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+
+    const settings = await openPanel("Settings");
+    await userEvent.click(within(settings).getByRole("button", { name: "Pause or lock down…" }));
+    expect(await screen.findByRole("dialog", { name: "Pause kitshn" })).toBeTruthy();
+  });
 });
 
 describe("panel menu", () => {
@@ -197,12 +280,14 @@ describe("panel menu", () => {
     await userEvent.click(items[3]!);
     const panel = screen.getByRole("dialog", { name: "Settings" });
     await within(panel).findByRole("list", { name: "Feed" });
-    expect(within(panel).queryByRole("region", { name: "Sign out everywhere" })).toBeNull();
+    expect(within(panel).queryByRole("group", { name: "Sign out everywhere" })).toBeNull();
+    expect(within(panel).queryByRole("region", { name: "Runtime and Worker" })).toBeNull();
+    expect(within(panel).getByRole("region", { name: "Security and sessions" })).toBeTruthy();
   });
 
   it("renders no native title and no <select> in any panel or the pause dialog", async () => {
     renderApp();
-    const labels = ["History", "Backups", "Machines", "Library", "Ports & repos", "Settings"];
+    const labels = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
     for (const label of labels) {
       const panel = await openPanel(label);
       await waitFor(() => expect(within(panel).queryByText(/^Loading/)).toBeNull());

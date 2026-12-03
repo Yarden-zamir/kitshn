@@ -372,6 +372,23 @@ describe("⌘K palette", () => {
     expect(await dialog("New Room")).toBeTruthy();
   });
 
+  it("opens the Plugins panel with Open Plugins", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await dialog("Command palette");
+    await userEvent.type(within(palette).getByRole("combobox"), "open plugins");
+    expect(
+      within(palette)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Open PluginsAction"]);
+    await userEvent.keyboard("{Enter}");
+    const panel = await dialog("Plugins");
+    expect(await within(panel).findByRole("region", { name: "Edge plugins" })).toBeTruthy();
+    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
+  });
+
   it("moves with the arrow keys and highlights a Member", async () => {
     renderApp();
     await room("Games");

@@ -1,5 +1,5 @@
-// Machines (admin): the `place` cards with their daemon LED and version, and `+ Add machine`, which mints a join token
-// that shows once.
+// Machines (admin): the `place` cards with their daemon LED and version, `+ Add machine`, which mints a join token that
+// shows once, and `Reset key` (K-1706), which forgets a machine's key and shows the `kitshn rekey` command once.
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -9,7 +9,7 @@ import { Field } from "../primitives/Field.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
-import { joinCommand, type JoinToken, type PanelsSource } from "./source.ts";
+import { joinCommand, type JoinToken, type Machine, type PanelsSource, type RekeyCode } from "./source.ts";
 
 export interface MachinesPanelProps {
   readonly source: PanelsSource;
@@ -37,19 +37,7 @@ export function MachinesPanel({ source, origin, onClose }: MachinesPanelProps) {
             ) : (
               <ul className="ops-list" aria-label="Machines">
                 {machines.map((machine) => (
-                  <li key={machine.id} className="ops-item" aria-label={machine.name}>
-                    <Dot
-                      state={machine.online ? "online" : "offline"}
-                      label={machine.online ? "online" : "offline"}
-                    />
-                    <div className="ops-item-main">
-                      <strong className="clip">{machine.name}</strong>
-                      <span className="muted ops-meta">
-                        {machine.online ? "online" : "offline"} · Room {machine.roomId}
-                      </span>
-                    </div>
-                    {machine.version !== null && <Tag>{machine.version}</Tag>}
-                  </li>
+                  <MachineItem key={machine.id} source={source} machine={machine} />
                 ))}
               </ul>
             )
@@ -58,6 +46,80 @@ export function MachinesPanel({ source, origin, onClose }: MachinesPanelProps) {
       </div>
       {adding && <JoinDialog source={source} origin={origin} onClose={() => setAdding(false)} />}
     </OverlayPanel>
+  );
+}
+
+type Reset =
+  | { readonly status: "idle" | "confirm" | "sending" }
+  | { readonly status: "shown"; readonly rekey: RekeyCode }
+  | { readonly status: "failed"; readonly message: string };
+
+function MachineItem({ source, machine }: { readonly source: PanelsSource; readonly machine: Machine }) {
+  const [reset, setReset] = useState<Reset>({ status: "idle" });
+  const run = async () => {
+    setReset({ status: "sending" });
+    try {
+      setReset({ status: "shown", rekey: await source.resetKey(machine.id) });
+    } catch (error) {
+      setReset({ status: "failed", message: messageOf(error) });
+    }
+  };
+  return (
+    <li className="ops-item ops-item-wide" aria-label={machine.name}>
+      <div className="ops-row">
+        <Dot state={machine.online ? "online" : "offline"} label={machine.online ? "online" : "offline"} />
+        <div className="ops-item-main">
+          <strong className="clip">{machine.name}</strong>
+          <span className="muted ops-meta">
+            {machine.online ? "online" : "offline"} · Room {machine.roomId}
+          </span>
+        </div>
+        {machine.version !== null && <Tag>{machine.version}</Tag>}
+        {reset.status !== "confirm" && reset.status !== "shown" && (
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={reset.status === "sending"}
+            onClick={() => setReset({ status: "confirm" })}
+          >
+            Reset key…
+          </Button>
+        )}
+      </div>
+      {reset.status === "confirm" && (
+        <div className="ops-row">
+          <span>Forget the key of {machine.name} and close its connection now?</span>
+          <Button size="sm" variant="danger" onClick={() => void run()}>
+            Reset key
+          </Button>
+          <Button size="sm" onClick={() => setReset({ status: "idle" })}>
+            Cancel
+          </Button>
+        </div>
+      )}
+      {reset.status === "shown" && (
+        <div className="ops-panel">
+          <p className="ops-meta">
+            The connection of {machine.name} is closed until it rekeys. Run this on the machine. It shows only
+            once and works until {when(reset.rekey.expiresAt)}.
+          </p>
+          <pre className="mono ops-secret" aria-label={`Rekey command of ${machine.name}`}>
+            {reset.rekey.command}
+          </pre>
+          <div className="ops-row">
+            <CopyButton text={reset.rekey.command} label="Copy the rekey command" />
+            <Button size="sm" onClick={() => setReset({ status: "idle" })}>
+              Done
+            </Button>
+          </div>
+        </div>
+      )}
+      {reset.status === "failed" && (
+        <p className="panel-note" role="alert">
+          Could not reset the key: {reset.message}
+        </p>
+      )}
+    </li>
   );
 }
 

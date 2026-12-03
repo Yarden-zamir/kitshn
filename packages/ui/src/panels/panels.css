@@ -124,3 +124,52 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* --- Plugins and Settings --------------------------------------------------------------------------------- */
+.plugin-machine {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.plugin-ops {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 6px 0 0;
+  list-style: none;
+  border-top: var(--bw) solid var(--hairline);
+}
+.plugin-ops > li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.78rem;
+}
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+.runtime-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.82rem;
+}
+.runtime-facts dt {
+  color: var(--muted);
+  font-weight: 700;
+}
+.runtime-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

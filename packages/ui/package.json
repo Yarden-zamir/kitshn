@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@babel/core": "8.1.4",
+    "@kitshn/edge": "workspace:*",
     "@rolldown/plugin-babel": "0.3.2",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
