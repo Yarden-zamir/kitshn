@@ -28,11 +28,11 @@ import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import type { Plugin } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { AGENT_PREFIX, agentRoute, type WorkerLogsApi } from "./agent-compat.ts";
+import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
 import { answerableAsks, askView } from "./asks.ts";
 import { accessAudiences, resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
-import { reconcileCloudflare, type CloudflareConfig } from "./cloudflare.ts";
+import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import {
   ConnectBridge,
@@ -54,7 +54,18 @@ import {
   type Caller,
   type OpOutcome,
 } from "./op.ts";
-import { JOIN_PATH, joinMachine, parityRoute } from "./parity.ts";
+import {
+  JOIN_EXCHANGE_PATH,
+  JOIN_REKEY_PATH,
+  exchangeJoin,
+  exchangeRekey,
+  mintJoin,
+  resetKey,
+  resetKeyPlace,
+  type JoinAnswer,
+  type JoinContext,
+} from "./join.ts";
+import { parityRoute } from "./parity.ts";
 import {
   ASKS_ALIAS_PREFIX,
   ASKS_PREFIX,
@@ -277,8 +288,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** The Cloudflare API of the v2 `/agent/logs` bridge (agent-compat.ts). null: it reads no Worker logs. */
-  protected workerLogsApi(): WorkerLogsApi | null {
+  /**
+   * The Cloudflare account API: Worker logs of the v2 `/agent/logs` bridge, and the service token and tunnel of a
+   * joining machine (K-602). null: no Worker logs, and no machine joins.
+   */
+  protected accountApi(): AccountApi | null {
     return null;
   }
 
@@ -366,23 +380,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Only a machine's service token can connect.");
       return bridge.open(request, graph, forwarded.value.externalId);
     }
-    if (url.pathname === JOIN_PATH) {
-      if (request.method !== "POST") return error(405, "invalid", "Join with POST.");
-      // Like `/connect`: the machine proves itself with its own Access service token, and is no Member yet.
-      if (forwarded.value.verifier !== "token")
-        return error(403, "refused", "Only a machine's service token can join.");
-      const joined = await joinMachine(
-        request,
-        this.ctx.storage,
-        graph,
-        forwarded.value.externalId,
-        Date.now(),
-      );
-      if (joined instanceof Response) return joined;
-      const { placeId, memberId, changeId } = joined;
-      this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
-      return Response.json({ ok: true, data: { placeId, memberId } }, { status: 201 });
-    }
     const { verifier, externalId } = forwarded.value;
     // An attested call never falls back to the machine, so the v2 bridge refuses it.
     if (
@@ -402,7 +399,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now: Date.now(),
         machineStatus: (placeId) => this.bridge()?.status(placeId) ?? { online: false, version: null },
         opNames: () => [...opNames, ...this.registry().ops.keys()],
-        logs: this.workerLogsApi(),
+        logs: this.accountApi(),
         composeLogs: (placeId, project, search) =>
           this.bridge()?.legacyLogs(placeId, project, search) ??
           Promise.resolve({ state: "error", error: "This kitshn takes no daemon connections." }),
@@ -489,6 +486,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(404, "not-found", "No such Ask.");
       return Response.json(askView(ask, graph, now));
     }
+    if (path === "/api/machines/join-token" && request.method === "POST")
+      return isAdmin(graph, memberId, now)
+        ? mintJoin(request, this.joinContext(graph, now), memberId)
+        : error(403, "refused", "Only an owner of admin reads or does this.");
+    const resetPlace = resetKeyPlace(path);
+    if (resetPlace !== null && request.method === "POST")
+      return isAdmin(graph, memberId, now)
+        ? this.settle(await resetKey(resetPlace, this.joinContext(graph, now), memberId))
+        : error(403, "refused", "Only an owner of admin reads or does this.");
     if (isParityPath(path))
       return parityRoute(request, path, {
         sql,
@@ -499,6 +505,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         cloudflare: this.cloudflare()?.client ?? null,
       });
     return error(404, "not-found", "No such kernel route.");
+  }
+
+  /**
+   * RPC of the Worker: the public join routes (K-602, K-1706). The one-time code is the secret, so no caller is
+   * verified.
+   */
+  async publicJoin(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    const context = this.joinContext(loadGraph(this.ctx.storage.sql), Date.now());
+    if (path === JOIN_EXCHANGE_PATH) return this.settle(await exchangeJoin(request, context));
+    if (path === JOIN_REKEY_PATH) return this.settle(await exchangeRekey(request, context));
+    return error(404, "not-found", `No join route ${path}.`);
+  }
+
+  private joinContext(graph: Graph, now: number): JoinContext {
+    return { storage: this.ctx.storage, graph, now, account: this.accountApi() };
+  }
+
+  /** Pushes the change of a join route, makes the daemon of a rekeyed place sign again, and runs the reconciler. */
+  private async settle(answer: JoinAnswer): Promise<Response> {
+    if (answer.reconnect !== null) this.bridge()?.reconnect(answer.reconnect);
+    if (answer.changeId !== null) {
+      this.publish([{ event: { type: "graph.changed", changeId: answer.changeId }, to: "all" }]);
+      // A new machine names its service token in Access policies (K-107) once the reconciler runs.
+      if (this.cloudflare() !== null) {
+        this.reconcileAgain = true;
+        await this.scheduleAlarm(Date.now());
+      }
+    }
+    return answer.response;
   }
 
   /**

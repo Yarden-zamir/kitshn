@@ -50,6 +50,8 @@ export const placeTag = (placeId: string) => `kitshn:place:${placeId}`;
 export const PROTOCOL_ERROR = 4400;
 /** A newer connection of the same machine replaced this one. */
 export const REPLACED = 4001;
+/** K-1706: the key of the machine changed, so its daemon connects again (the v2 code of Reset key). */
+export const KEY_CHANGED = 4005;
 
 /**
  * A machine op that gets no `result` in this time fails. Known limit: one fixed bound for every op; a long
@@ -77,8 +79,8 @@ export const PLUGIN_STATE_KIND = "plugin-state";
 export const PLUGIN_STATE_MAX_BYTES = 256 * 1024;
 
 /**
- * The machine of a place card, as the in-place importer (`body.machine`, the v2 `Machine`) and `POST
- * /api/machines/join` (parity.ts) write it. A place card without it cannot connect.
+ * The machine of a place card, as the in-place importer (`body.machine`, the v2 `Machine`) and `POST /join/exchange`
+ * (join.ts) write it. A place card without it cannot connect.
  */
 const PlaceMachine = Schema.Struct({
   machine: Schema.Struct({
@@ -250,6 +252,12 @@ export class ConnectBridge {
         return { online: true, version: attachment.version };
     }
     return { online: false, version: null };
+  }
+
+  /** K-1708: closes every socket of the place, so its daemon connects again and gets a challenge for its new key. */
+  reconnect(placeId: CardId): void {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId)))
+      socket.close(KEY_CHANGED, "The key of this machine changed; connect again.");
   }
 
   /** Upgrades a daemon request. `clientId` is the Access service token that the Worker verified. */

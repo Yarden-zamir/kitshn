@@ -1,25 +1,14 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
-// "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. Only the machine join changes the
-// graph: a machine is no Member before it joins, so it cannot call `/op`, and the join records its own change.
-import {
-  PLACE_KIND,
-  PRIVATE_ROOM_ID,
-  type CardId,
-  type ChangeId,
-  type Graph,
-  type MemberId,
-} from "@kitshn/core";
+// "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
+// codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
+import { PLACE_KIND, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { fingerprintOf, parsePublicKey } from "../../core/machine.ts";
 import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../plugins/files.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
-import { Writer } from "./changes.ts";
 import { cardTitle, nameOf } from "./graph.ts";
-import { placeOfClient } from "./connect.ts";
-import { commit, pauseModeOf } from "./op.ts";
 import { error } from "./router.ts";
 import { isAdmin, visibleGraph } from "./state.ts";
 
@@ -42,7 +31,7 @@ export interface ParityContext {
 /** Reads answer bare JSON, like `/api/state`; actions answer `{ ok, data }`, like `PUT /api/layout`. */
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status });
 
-async function readBody<S extends Schema.Decoder<unknown>>(request: Request, schema: S) {
+export async function readBody<S extends Schema.Decoder<unknown>>(request: Request, schema: S) {
   try {
     return Schema.decodeUnknownOption(schema)(await request.json());
   } catch {
@@ -86,8 +75,6 @@ export async function parityRoute(request: Request, path: string, context: Parit
     return unsubscribe(decodeURIComponent(path.slice(PUSH_DELETE_PREFIX.length)), context);
   if (path === "/api/sessions/sign-out-all" && method === "POST") return adminOnly(() => signOutAll(context));
   if (path === "/api/machines" && method === "GET") return adminOnly(() => machines(context));
-  if (path === "/api/machines/join-token" && method === "POST")
-    return adminOnly(() => joinToken(request, context));
   if (path === "/api/library" && method === "GET") return library(context);
   return error(404, "not-found", `No route ${method} ${path}.`);
 }
@@ -350,8 +337,9 @@ export function writeDevices(sql: SqlStorage, viewer: string, devices: readonly 
     store.putPluginKv(sql, PUSH_KIND, viewer, encoder.encode(JSON.stringify(devices)).buffer as ArrayBuffer);
 }
 
-const hex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-const sha256Hex = async (text: string) =>
+export const hex = (bytes: Uint8Array) =>
+  [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+export const sha256Hex = async (text: string) =>
   hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text))));
 
 const VapidJwk = Schema.Struct({
@@ -455,18 +443,6 @@ async function signOutAll(context: ParityContext): Promise<Response> {
 
 // ── Machines ────────────────────────────────────────────────────────────────
 
-const JOIN_KIND = "join";
-export const JOIN_TOKEN_TTL_MS = 60 * 60 * 1000;
-const JoinRecord = Schema.Struct({
-  name: Schema.NullOr(Schema.String),
-  createdBy: Schema.String,
-  createdAt: Schema.Int,
-  expiresAt: Schema.Int,
-});
-const JoinInput = Schema.Struct({
-  name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
-});
-
 function machines(context: ParityContext): Response {
   const places = [...context.graph.cards.values()].filter((card) => card.kind === PLACE_KIND);
   return Response.json({
@@ -476,112 +452,6 @@ function machines(context: ParityContext): Response {
       roomId: card.roomId,
       ...context.machineStatus(card.id),
     })),
-  });
-}
-
-/**
- * Mints a join token that shows once: only its SHA-256 hash stays, in `plugin_kv`. A pause stops it, because a new
- * machine raises access (K-1504). `POST /api/machines/join` redeems it.
- */
-async function joinToken(request: Request, context: ParityContext): Promise<Response> {
-  if (pauseModeOf(context.sql) !== "off")
-    return error(423, "paused", "kitshn is paused, so no machine joins.");
-  const input = await readBody(request, JoinInput);
-  if (Option.isNone(input)) return error(400, "invalid", "Send { name? } as JSON.");
-  const token = `kjt_${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
-  const expiresAt = context.now + JOIN_TOKEN_TTL_MS;
-  const record: typeof JoinRecord.Type = {
-    name: input.value.name ?? null,
-    createdBy: context.viewer,
-    createdAt: context.now,
-    expiresAt,
-  };
-  const hash = await sha256Hex(token);
-  const sql = context.sql;
-  // Tokens that ended go on each mint, so the rows stay few without a sweep.
-  for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
-    "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-    JOIN_KIND,
-  )) {
-    const old = Schema.decodeUnknownSync(Schema.fromJsonString(JoinRecord))(
-      new TextDecoder().decode(row.blob),
-    );
-    if (old.expiresAt <= context.now) store.deletePluginKv(sql, JOIN_KIND, row.scope_key);
-  }
-  store.putPluginKv(sql, JOIN_KIND, hash, encoder.encode(JSON.stringify(record)).buffer as ArrayBuffer);
-  return ok({ token, expiresAt }, 201);
-}
-
-/** The machine route that a joining daemon calls with its own Access service token, before it is a Member. */
-export const JOIN_PATH = "/api/machines/join";
-
-const RedeemInput = Schema.Struct({
-  token: Schema.String.check(Schema.isMaxLength(200)),
-  /** K-1702: the public half of the machine key pair, base64url of 32 bytes. */
-  publicKey: Schema.String,
-});
-
-/**
- * Redeems a join token once: a new place card in Private and its place leaf, with the machine key that `/connect`
- * checks (K-1704, K-1708). `clientId` is the Access service token that the Worker verified, so `/connect` later finds
- * the place by it. One transaction deletes the token and writes the place, so a replay finds no token. Known limit: the
- * place gets no `serviceTokenId`, so Access policies cannot name it yet (K-402). Revisit when the join also creates the
- * machine's service token.
- */
-export async function joinMachine(
-  request: Request,
-  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
-  graph: Graph,
-  clientId: string,
-  now: number,
-): Promise<
-  Response | { readonly placeId: CardId; readonly memberId: MemberId; readonly changeId: ChangeId }
-> {
-  const sql = storage.sql;
-  if (pauseModeOf(sql) !== "off") return error(423, "paused", "kitshn is paused, so no machine joins.");
-  const input = await readBody(request, RedeemInput);
-  if (Option.isNone(input)) return error(400, "invalid", "Send { token, publicKey } as JSON.");
-  const publicKey = parsePublicKey(input.value.publicKey);
-  if (publicKey === null) return error(400, "invalid", "publicKey is not base64url of 32 bytes.");
-  const hash = await sha256Hex(input.value.token);
-  const fingerprint = await fingerprintOf(publicKey);
-  // Everything below is synchronous, so no other request redeems the same token in between.
-  const blob = store.getPluginKv(sql, JOIN_KIND, hash);
-  if (blob === null) return error(403, "refused", "This join token is unknown or used.");
-  const record = Schema.decodeUnknownSync(Schema.fromJsonString(JoinRecord))(new TextDecoder().decode(blob));
-  if (record.expiresAt <= now) {
-    store.deletePluginKv(sql, JOIN_KIND, hash);
-    return error(403, "refused", "This join token expired. Mint a new one.");
-  }
-  if (placeOfClient(graph, clientId) !== null)
-    return error(409, "invalid", "This service token already belongs to a place.");
-  return storage.transactionSync(() => {
-    store.deletePluginKv(sql, JOIN_KIND, hash);
-    const placeId = crypto.randomUUID() as CardId;
-    const memberId = crypto.randomUUID() as MemberId;
-    const name = record.name ?? "machine";
-    const writer = new Writer(sql);
-    writer.card(placeId, {
-      id: placeId,
-      kind: PLACE_KIND,
-      placeId: null,
-      roomId: PRIVATE_ROOM_ID,
-      public: false,
-      body: { name, machine: { clientId, key: { kind: "public", publicKey, fingerprint, since: now } } },
-    });
-    writer.member(memberId, {
-      member: { id: memberId, kind: "leaf", verifier: "place", externalId: placeId, body: { name } },
-      memberIds: [],
-    });
-    const changeId = commit(
-      sql,
-      writer,
-      record.createdBy as MemberId,
-      `machine.join ${name} ${placeId}`,
-      now,
-      null,
-    );
-    return { placeId, memberId, changeId };
   });
 }
 

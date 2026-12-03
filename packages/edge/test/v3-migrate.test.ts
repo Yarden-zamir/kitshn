@@ -283,13 +283,7 @@ describe("importV2", () => {
       expect(result.times).toEqual([NOW, NOW + 30 * MINUTE, NOW + 60 * MINUTE, NOW + 120 * MINUTE]);
       // Each unmapped rule with a principal shows up as lost access, and nothing else does.
       expect(new Set(result.diffs.map((diff) => diff.principal.replace(" +passkey", "")))).toEqual(
-        new Set([
-          "domain:example.org",
-          "ip:192.168.0.0/16",
-          "all:lan",
-          `actor:${agent.id}`,
-          "public",
-        ]),
+        new Set(["domain:example.org", "ip:192.168.0.0/16", "all:lan", `actor:${agent.id}`, "public"]),
       );
       expect(new Set(report.unmapped.map((each) => each.rule))).toEqual(
         new Set([

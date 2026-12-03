@@ -26,9 +26,10 @@ import { Option, Schema } from "effect";
 import type { LogAnswer, LogSearch } from "../../core/logs.ts";
 import type { AskOutcome } from "../../core/machine.ts";
 import { RESOURCE_KINDS, type ResourceKind } from "../../core/model.ts";
-import { CfAppData, CF_APP_KIND, type CloudflareApi } from "../plugins/cf-app.ts";
+import { CfAppData, CF_APP_KIND } from "../plugins/cf-app.ts";
 import { searchWorker } from "../plugins/worker-logs.ts";
 import { COMPOSE_APP_KIND, latestWorkerScript } from "../migrate/import.ts";
+import type { AccountApi } from "./cloudflare.ts";
 import { cardTitle } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 import type { MachineStatus } from "./parity.ts";
@@ -60,12 +61,6 @@ export async function routeAgent(
   });
 }
 
-/** The Cloudflare API of Worker log searches. */
-export interface WorkerLogsApi {
-  readonly accountId: string;
-  readonly call: CloudflareApi["call"];
-}
-
 export interface AgentContext {
   readonly sql: SqlStorage;
   readonly graph: Graph;
@@ -76,7 +71,7 @@ export interface AgentContext {
   /** Every op name of this kitshn: the kernel ops, then the plugin ops. */
   readonly opNames: () => readonly string[];
   /** null: no Cloudflare API token, so no Worker logs. */
-  readonly logs: WorkerLogsApi | null;
+  readonly logs: AccountApi | null;
   /** The Compose log search of the legacy daemon of a place (`ConnectBridge.legacyLogs`). null: no `/connect`. */
   readonly composeLogs: ((placeId: CardId, project: string, search: LogSearch) => Promise<LogAnswer>) | null;
 }
@@ -292,7 +287,7 @@ function workerScript(
 }
 
 async function searchLogs(
-  logs: WorkerLogsApi | null,
+  logs: AccountApi | null,
   script: string | null,
   search: { readonly text: string; readonly from: number; readonly to: number },
 ): Promise<LogAnswer> {

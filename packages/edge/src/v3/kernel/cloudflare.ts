@@ -1,6 +1,7 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import type { CardId, Graph } from "@kitshn/core";
 import * as store from "../db/store.ts";
+import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
 import {
@@ -65,6 +66,12 @@ export function exposuresOf(graph: Graph, registry: Registry, config: Cloudflare
  * place card. A client id that both name with different ids resolves to null, so Access leaves it out (fails closed).
  * A machine resolves through its client id (K-107), so the same rule holds for it.
  */
+/** The Cloudflare account API: Worker log searches (agent-compat.ts) and machine provisioning (join.ts). */
+export interface AccountApi {
+  readonly accountId: string;
+  readonly call: CloudflareApi["call"];
+}
+
 export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["serviceTokenId"] {
   const ids = new Map<string, string | null>();
   const add = (clientId: string, tokenId: string) => {
