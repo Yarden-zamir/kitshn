@@ -252,15 +252,13 @@ const imported = (report: MigrationReport) => {
   return report;
 };
 
-/** The owner-approved diffs: each unmapped rule of the report, and machines, which v3 keeps out of Access. */
-const allowedOf = (report: Extract<MigrationReport, { status: "imported" }>): AllowedDiff[] => [
-  ...report.unmapped.flatMap((each) =>
+/** The owner-approved diffs: each unmapped rule of the report. Machines keep their Access (K-107), so no diff. */
+const allowedOf = (report: Extract<MigrationReport, { status: "imported" }>): AllowedDiff[] =>
+  report.unmapped.flatMap((each) =>
     each.principal === undefined
       ? []
       : [{ principal: each.principal, ...(each.cardId === undefined ? {} : { cardId: each.cardId }) }],
-  ),
-  { view: "access", principal: `place:${machine.id}` },
-];
+  );
 
 describe("importV2", () => {
   it("imports a v2 Durable Object into a valid v3 graph with the same audiences", async () => {
@@ -291,7 +289,6 @@ describe("importV2", () => {
           "all:lan",
           `actor:${agent.id}`,
           "public",
-          `place:${machine.id}`,
         ]),
       );
       expect(new Set(report.unmapped.map((each) => each.rule))).toEqual(
@@ -371,11 +368,14 @@ describe("importV2", () => {
       seedV2(storage);
       imported(importV2(storage, NOW));
       const resolve = serviceTokenIds(storage.sql, loadGraph(storage.sql));
-      // A token leaf of a one-credential actor, a token leaf of a set, and a machine through its place card.
-      expect(resolve("client-ci")).toBe("tok-ci");
-      expect(resolve("client-phone")).toBe("tok-phone");
-      expect(resolve(machine.clientId)).toBe(machine.serviceTokenId);
-      expect(resolve("unknown")).toBeNull();
+      const token = (externalId: string) => resolve({ verifier: "token", externalId });
+      // A token leaf of a one-credential actor, a token leaf of a set, and a machine by its client id and its place.
+      expect(token("client-ci")).toBe("tok-ci");
+      expect(token("client-phone")).toBe("tok-phone");
+      expect(token(machine.clientId)).toBe(machine.serviceTokenId);
+      expect(resolve({ verifier: "place", externalId: machine.id })).toBe(machine.serviceTokenId);
+      expect(token("unknown")).toBeNull();
+      expect(resolve({ verifier: "place", externalId: `${machine.id}/compose:web` })).toBeNull();
     });
   });
 

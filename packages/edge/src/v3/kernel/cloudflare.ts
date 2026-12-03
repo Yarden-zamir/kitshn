@@ -9,7 +9,7 @@ import {
   type CfApiClient,
   type ReconcileResult,
 } from "../reconcile/engine.ts";
-import { planDesired, type Exposure } from "../reconcile/plan.ts";
+import { planDesired, type Exposure, type PlanInput } from "../reconcile/plan.ts";
 import { placeMachines } from "./connect.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -63,8 +63,9 @@ export function exposuresOf(graph: Graph, registry: Registry, config: Cloudflare
 /**
  * The Access service token id of each client id (K-402): a `token` leaf keeps it in its member body, a machine in its
  * place card. A client id that both name with different ids resolves to null, so Access leaves it out (fails closed).
+ * A machine resolves through its client id (K-107), so the same rule holds for it.
  */
-export function serviceTokenIds(sql: SqlStorage, graph: Graph): (clientId: string) => string | null {
+export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["serviceTokenId"] {
   const ids = new Map<string, string | null>();
   const add = (clientId: string, tokenId: string) => {
     const seen = ids.get(clientId);
@@ -81,9 +82,13 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): (clientId: strin
     const tokenId = serviceTokenIdOf(row.body);
     if (tokenId !== null) add(member.externalId, tokenId);
   }
-  for (const machine of placeMachines(graph).values())
+  const machines = placeMachines(graph);
+  for (const machine of machines.values())
     if (machine.serviceTokenId !== undefined) add(machine.clientId, machine.serviceTokenId);
-  return (clientId) => ids.get(clientId) ?? null;
+  return ({ verifier, externalId }) => {
+    const clientId = verifier === "token" ? externalId : machines.get(externalId as CardId)?.clientId;
+    return clientId === undefined ? null : (ids.get(clientId) ?? null);
+  };
 }
 
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
@@ -105,7 +110,7 @@ export async function reconcileCloudflare(input: {
     pauseMode: pauseModeOf(sql),
   });
   if (plan.missingTokens.length > 0)
-    console.warn(`v3 tokens with no Access service token: ${plan.missingTokens.join(", ")}`);
+    console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);
   const run = { desired: plan.objects, store: sqlCfObjectStore(sql), client: config.client, now };
   return expired.length === 0 ? reconcile(run) : revokeSessionsForExpiredWires({ ...run, graph, expired });
 }

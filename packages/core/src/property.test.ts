@@ -7,6 +7,7 @@ import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
 import {
   LEVELS,
+  PLACE_KIND,
   PRIVATE_ROOM_ID,
   atLeast,
   buildGraph,
@@ -74,7 +75,14 @@ function oracle(input: GraphInput) {
       : input.cards.find((c) => c.id === target.targetId)?.roomId === PRIVATE_ROOM_ID;
   return {
     isPerson,
-    isReach: (leaf: MemberId) => verifierOf(leaf) === "person" || verifierOf(leaf) === "token",
+    /** Access holds persons, tokens and machines: place leaves that name a place card (K-107). */
+    isReach: (leaf: MemberId) => {
+      const member = memberOf(leaf);
+      if (member?.kind !== "leaf") return false;
+      if (member.verifier === "place")
+        return input.cards.some((card) => card.id === member.externalId && card.kind === PLACE_KIND);
+      return member.verifier === "person" || member.verifier === "token";
+    },
     /** The daemon grant tables also hold places (Path A). */
     isDaemonReach: (leaf: MemberId) => ["person", "token", "place"].includes(verifierOf(leaf) ?? ""),
     audienceVerdict,

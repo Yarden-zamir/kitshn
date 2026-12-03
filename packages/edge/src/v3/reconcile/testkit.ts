@@ -54,7 +54,10 @@ export const wire = (
   endsAt: more.endsAt ?? null,
 });
 
-/** Room `work` holds card `site`; `alice`, `bob` and `carol` are people and `ci` is a token. */
+/**
+ * Room `work` holds card `site` and the place card `mac`; `alice`, `bob` and `carol` are people, `ci` is a token, `mac`
+ * is the machine of the place `mac`, and `mac-web` is an attested sub-identity of it.
+ */
 export function world(wires: readonly Wire[], options: { publicSite?: boolean } = {}): Graph {
   const site: Card = {
     id: "site" as CardId,
@@ -64,15 +67,24 @@ export function world(wires: readonly Wire[], options: { publicSite?: boolean } 
     public: options.publicSite ?? false,
     body: null,
   };
+  const mac: Card = { ...site, id: "mac" as CardId, kind: "place", public: false };
   return buildGraph({
     rooms: [room("work")],
-    cards: [site],
+    cards: [site, mac],
     wires,
     members: [
       person("alice"),
       person("bob"),
       person("carol"),
       { kind: "leaf", id: "ci" as MemberId, name: "ci", verifier: "token", externalId: "client-ci" },
+      { kind: "leaf", id: "mac" as MemberId, name: "mac", verifier: "place", externalId: "mac" },
+      {
+        kind: "leaf",
+        id: "mac-web" as MemberId,
+        name: "web",
+        verifier: "place",
+        externalId: "mac/compose:web",
+      },
     ],
   });
 }
@@ -93,7 +105,12 @@ export const plan = (graph: Graph, exposures: readonly Exposure[], now = T0, pau
     exposures,
     now,
     edgeScript: EDGE_SCRIPT,
-    serviceTokenId: (clientId) => (clientId === "client-ci" ? "token-ci" : null),
+    serviceTokenId: ({ verifier, externalId }) =>
+      verifier === "token" && externalId === "client-ci"
+        ? "token-ci"
+        : verifier === "place" && externalId === "mac"
+          ? "token-mac"
+          : null,
     pauseMode,
   });
 

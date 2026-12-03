@@ -1,8 +1,9 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
-// the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons and tokens, and of places
-// in the grant tables only. The `/op` middleware alone enforces `ops` and `asks` Wires.
+// the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons, tokens and machines,
+// and of attested place sub-identities in the grant tables only. The `/op` middleware alone enforces `ops` and `asks`.
 import { effectiveAudience, type Grant } from "./audience.ts";
 import {
+  PLACE_KIND,
   atLeast,
   cardTarget,
   higherLevel,
@@ -12,32 +13,42 @@ import {
   type MemberId,
 } from "./model.ts";
 
+/** What an Access token proves: an email, or the client id of a service token. */
 export const REACH_VERIFIERS = ["person", "token"] as const;
 export type ReachVerifier = (typeof REACH_VERIFIERS)[number];
 
 /**
- * The verifiers of daemon grant rows: Access verifiers, and `place` for a machine that reaches a card on another
- * machine (Path A). The daemon maps the machine's Access service token to its place with the `places` of the push.
+ * The verifiers of Access policies and daemon grant rows: Access verifiers, and `place` for a machine that reaches a
+ * card on another machine (Path A). Access names the machine's service token (K-107). The daemon maps that token to
+ * its place with the `places` of the push.
  */
 export const DAEMON_VERIFIERS = [...REACH_VERIFIERS, "place"] as const;
 export type DaemonVerifier = (typeof DAEMON_VERIFIERS)[number];
 
-type ReachGrant = Grant & { readonly verifier: ReachVerifier };
 type DaemonGrant = Grant & { readonly verifier: DaemonVerifier };
 
 /** A grant of the full level with no ask: only these leave the `/op` middleware. */
 const isFull = (grant: Grant) => grant.ops === null && grant.asks === null && atLeast(grant.level, "view");
 
-const isReach = (grant: Grant): grant is ReachGrant =>
-  isFull(grant) && (REACH_VERIFIERS as readonly string[]).includes(grant.verifier);
-
 const isDaemonGrant = (grant: Grant): grant is DaemonGrant =>
   isFull(grant) && (DAEMON_VERIFIERS as readonly string[]).includes(grant.verifier);
 
-/** The grants of a card that may compile into Access and doors. */
+/**
+ * K-107: the place leaf of a machine names its place card, and Access knows the machine by its service token. An
+ * attested sub-identity (`<placeId>/<plugin>:<subject>`) names no card and holds no service token, so only the
+ * daemon checks it.
+ */
+const isAccessGrant = (graph: Graph, grant: Grant): grant is DaemonGrant =>
+  isDaemonGrant(grant) &&
+  (grant.verifier !== "place" || graph.cards.get(grant.externalId as CardId)?.kind === PLACE_KIND);
+
+/** The grants of a card that may compile into Access and doors: of persons, tokens and machines. */
 export function reachGrants(graph: Graph, cardId: CardId, now: number) {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
-  return { publicView: audience.publicView, grants: audience.grants.filter(isReach) };
+  return {
+    publicView: audience.publicView,
+    grants: audience.grants.filter((grant) => isAccessGrant(graph, grant)),
+  };
 }
 
 /** One entry per leaf and passkey need. A passkey entry goes into the passkey Access app (K-1723). */
@@ -50,7 +61,8 @@ const byLeafThenPasskey = (
 
 export interface AccessAllow {
   readonly leafId: MemberId;
-  readonly verifier: ReachVerifier;
+  /** A `place` entry is a machine: Access names its service token. */
+  readonly verifier: DaemonVerifier;
   readonly externalId: string;
   readonly needsPasskey: boolean;
   /** The latest end of the grants behind this entry; null when one is permanent. Caps `session_duration`. */
