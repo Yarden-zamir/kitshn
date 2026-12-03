@@ -16,7 +16,7 @@ import {
   renameSync,
   rmSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
@@ -220,13 +220,23 @@ function makeGroupFolders(folder: string, access: SocketAccess): void {
   }
 }
 
+/** Effective group a 0660 socket will inherit when no explicit group is configured. */
+function effectiveSocketGroup(folder: string, access: SocketAccess): number | null {
+  if (access.group !== null) return access.group;
+  if (existsSync(folder)) {
+    const st = lstatSync(folder);
+    if (st.isDirectory() && (process.platform === "darwin" || (st.mode & 0o2000) !== 0)) return st.gid;
+  }
+  return process.getgid?.() ?? null;
+}
+
 /**
  * Makes or checks the folder of a group socket. The processes of the group need to pass through the folder, and the
  * data folder stays 0700 because `machine.key`, `machine.json` and the backups live there. So a group socket in the
  * data folder (including through a symlink) throws. A missing folder is made with mode 0750 and the socket's group; an
  * existing folder must be a real directory owned by the daemon user, not writable by group or others (so shared
- * directories such as `/tmp` are refused), traversable by the configured group, and under non-attacker-writable
- * ancestors.
+ * directories such as `/tmp` are refused), traversable by the configured (or inherited) group, and under
+ * non-attacker-writable ancestors.
  */
 export function prepareSocketFolder(
   socket: string,
@@ -243,7 +253,11 @@ export function prepareSocketFolder(
     throw new Error(
       `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
     );
-  checkAncestors(folder, access, selfUid);
+  const checkAccess: SocketAccess = {
+    mode: access.mode,
+    group: effectiveSocketGroup(folder, access),
+  };
+  checkAncestors(folder, checkAccess, selfUid);
   if (existsSync(folder)) {
     const stat = lstatSync(folder);
     if (!stat.isDirectory() || stat.isSymbolicLink())
@@ -255,12 +269,12 @@ export function prepareSocketFolder(
         `the plugin socket folder ${folder} must not be group- or world-writable (use mode 0750).`,
       );
     if (
-      access.group !== null &&
+      checkAccess.group !== null &&
       (stat.mode & 0o001) === 0 &&
-      !(stat.gid === access.group && (stat.mode & 0o010) !== 0)
+      !(stat.gid === checkAccess.group && (stat.mode & 0o010) !== 0)
     )
       throw new Error(
-        `the plugin socket folder ${folder} is not traversable by group ${access.group} (expected group ${access.group} with mode 0750).`,
+        `the plugin socket folder ${folder} is not traversable by group ${checkAccess.group} (expected group ${checkAccess.group} with mode 0750).`,
       );
     if (existsSync(dataPath) && realpathSync(folder) === realpathSync(dataPath))
       throw new Error(
@@ -271,19 +285,59 @@ export function prepareSocketFolder(
   makeGroupFolders(folder, access);
 }
 
-/** Resolves a socket path (or its existing parent directory) canonically so symlinked aliases are detected. */
-function canonicalSocketPath(path: string): string {
-  const abs = resolve(path);
-  try {
-    return realpathSync(abs);
-  } catch {
-    const dir = dirname(abs);
+/**
+ * Resolves a POSIX path component by component in filesystem order (expanding each symlink before applying
+ * subsequent `..`), without Node/Bun's `path.resolve` pre-collapsing `symlink/..`. Returns null if any
+ * component cannot be stat'd or exceeds MAX_ANCESTOR_SYMLINKS.
+ */
+function resolveRealDir(path: string): string | null {
+  const raw = path.startsWith("/") ? path : `${process.cwd()}/${path}`;
+  const stack: string[] = [];
+  const pending = raw.split("/").filter((s) => s !== "");
+  let symlinks = 0;
+  while (pending.length > 0) {
+    const seg = pending.shift()!;
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      stack.pop();
+      continue;
+    }
+    const next = "/" + [...stack, seg].join("/");
+    let lst: Stats;
     try {
-      return join(realpathSync(dir), basename(abs));
+      lst = lstatSync(next);
     } catch {
-      return abs;
+      return null;
+    }
+    if (lst.isSymbolicLink()) {
+      if (++symlinks > MAX_ANCESTOR_SYMLINKS) return null;
+      const target = readlinkSync(next);
+      const parts = target.split("/").filter((s) => s !== "");
+      if (target.startsWith("/")) stack.length = 0;
+      pending.unshift(...parts);
+    } else {
+      stack.push(seg);
     }
   }
+  return "/" + stack.join("/");
+}
+
+/**
+ * Resolves a socket path (or its existing parent directory) using filesystem component semantics before appending
+ * the basename, so symlinked aliases — including paths with an intermediate symlink followed by `..` — are detected.
+ */
+function canonicalSocketPath(path: string): string {
+  const existing = resolveRealDir(path);
+  if (existing !== null) return existing;
+  const trimmed = path.replace(/\/+$/, "");
+  const slash = trimmed.lastIndexOf("/");
+  const dir = slash < 0 ? "." : slash === 0 ? "/" : trimmed.slice(0, slash);
+  const base = slash < 0 ? trimmed : trimmed.slice(slash + 1);
+  if (base !== "" && base !== "." && base !== "..") {
+    const realDir = resolveRealDir(dir);
+    if (realDir !== null) return join(realDir, base);
+  }
+  return resolve(path);
 }
 
 /**

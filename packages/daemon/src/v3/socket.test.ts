@@ -712,6 +712,13 @@ describe("Path A link proxy", () => {
     expect(() => linkSocketPath(data, join(alias, "link.sock"), OWNER_ONLY, "linux")).toThrow(
       /collides with link\.sock/,
     );
+    const sub = join(data, "sub");
+    mkdirSync(sub);
+    const pivot = join(root, "pivot");
+    symlinkSync(sub, pivot);
+    expect(() => linkSocketPath(data, `${pivot}/../link.sock`, OWNER_ONLY, "linux")).toThrow(
+      /collides with link\.sock/,
+    );
   });
 
   it("serves link.sock with mode 0660 and group, and cleans up if chown fails", async () => {

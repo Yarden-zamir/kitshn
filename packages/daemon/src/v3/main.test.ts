@@ -1,4 +1,13 @@
-import { chmodSync, lchownSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lchownSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
@@ -265,7 +274,10 @@ describe("the folder of a group plugin socket", () => {
   });
 
   it("makes a missing socket folder 0750, and leaves an existing one alone", () => {
-    const root = tempFolder();
+    // Use /tmp (traversable by all groups) instead of os.tmpdir() (0700 per-user dir on macOS).
+    const root = mkdtempSync("/tmp/kitshn-group-test-");
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    chmodSync(root, 0o755);
     const made = join(root, "run", "kitshn");
     const prevUmask = process.umask(0o077);
     try {
@@ -375,6 +387,22 @@ describe("the folder of a group plugin socket", () => {
         simulatedDaemonUid,
       ),
     ).toThrow(/symlink .* owned by another user/);
+
+    // Even when access.group is null (mode 0660 with inherited group), an inaccessible 0700 ancestor
+    // or inaccessible 0700 existing socket folder must be rejected.
+    const privateAncestor = join(root, "private-anc");
+    mkdirSync(privateAncestor, { mode: 0o700 });
+    chmodSync(privateAncestor, 0o700);
+    expect(() =>
+      prepareSocketFolder(join(privateAncestor, "kitshn", "plugins.sock"), join(root, "data"), group),
+    ).toThrow(/not traversable by group/);
+
+    const privateFolder = join(root, "private-folder");
+    mkdirSync(privateFolder, { mode: 0o700 });
+    chmodSync(privateFolder, 0o700);
+    expect(() => prepareSocketFolder(join(privateFolder, "plugins.sock"), join(root, "data"), group)).toThrow(
+      /not traversable by group/,
+    );
   });
 
   it("finds a group id in the group file", () => {
