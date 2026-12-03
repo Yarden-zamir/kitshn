@@ -267,7 +267,12 @@ describe("the folder of a group plugin socket", () => {
   it("makes a missing socket folder 0750, and leaves an existing one alone", () => {
     const root = tempFolder();
     const made = join(root, "run", "kitshn");
-    prepareSocketFolder(join(made, "plugins.sock"), join(root, "data"), group);
+    const prevUmask = process.umask(0o077);
+    try {
+      prepareSocketFolder(join(made, "plugins.sock"), join(root, "data"), group);
+    } finally {
+      process.umask(prevUmask);
+    }
     expect(statSync(made).mode & 0o777).toBe(0o750);
     const existing = join(root, "shared");
     mkdirSync(existing, { mode: 0o755 });

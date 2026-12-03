@@ -250,37 +250,34 @@ export function serveLinks(
   listener.maxConnections = LINK_CONNECTIONS;
   if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
-    // Bind with umask 0077 so the Unix socket is created owner-only (0600) with zero pre-chmod window.
+    listener.once("error", reject);
+    // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
     const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
-    const restoreUmask = () => {
-      if (prevUmask !== null) process.umask(prevUmask);
-    };
-    listener.once("error", (error) => {
-      restoreUmask();
-      reject(error);
-    });
-    listener.listen(path, () => {
-      restoreUmask();
-      if (!isPipe(path)) {
-        try {
-          chmodSync(path, 0o600);
-          if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
-          if (access.mode !== 0o600) chmodSync(path, access.mode);
-        } catch (error) {
-          listener.close();
-          server.close();
-          rmSync(path, { force: true });
-          reject(error);
-          return;
+    try {
+      listener.listen(path, () => {
+        if (!isPipe(path)) {
+          try {
+            chmodSync(path, 0o600);
+            if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+            if (access.mode !== 0o600) chmodSync(path, access.mode);
+          } catch (error) {
+            listener.close();
+            server.close();
+            rmSync(path, { force: true });
+            reject(error);
+            return;
+          }
         }
-      }
-      resolve({
-        stop: () => {
-          listener.close();
-          server.close();
-        },
+        resolve({
+          stop: () => {
+            listener.close();
+            server.close();
+          },
+        });
       });
-    });
+    } finally {
+      if (prevUmask !== null) process.umask(prevUmask);
+    }
   });
 }
 

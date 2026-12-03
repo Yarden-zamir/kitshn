@@ -123,9 +123,10 @@ export function groupIdOf(name: string, groupFile = "/etc/group"): number | null
 
 /**
  * Rejects an ancestor directory that another non-root user could use to rename or replace our socket folder
- * (non-sticky world-writable dirs, or dirs writable by another user/group).
+ * (non-sticky world- or group-writable dirs, or dirs owned by another non-root user), and checks that the configured
+ * group can traverse every existing ancestor.
  */
-function checkAncestors(folder: string): void {
+function checkAncestors(folder: string, access: SocketAccess): void {
   const uid = process.getuid?.();
   let cur = dirname(folder);
   while (true) {
@@ -135,9 +136,17 @@ function checkAncestors(folder: string): void {
       const worldWritable = (st.mode & 0o002) !== 0;
       const groupWritable = (st.mode & 0o020) !== 0;
       const foreignOwner = uid !== undefined && st.uid !== 0 && st.uid !== uid;
-      if ((worldWritable && !sticky) || foreignOwner || (groupWritable && !sticky && st.uid !== 0))
+      if (((worldWritable || groupWritable) && !sticky) || foreignOwner)
         throw new Error(
           `ancestor folder ${cur} of the plugin socket is writable by another user; place the socket under a trusted root- or daemon-owned directory such as /run/kitshn.`,
+        );
+      if (
+        access.group !== null &&
+        (st.mode & 0o001) === 0 &&
+        !(st.gid === access.group && (st.mode & 0o010) !== 0)
+      )
+        throw new Error(
+          `ancestor folder ${cur} of the plugin socket is not traversable by group ${access.group}.`,
         );
     }
     const parent = dirname(cur);
@@ -162,7 +171,7 @@ export function prepareSocketFolder(socket: string, data: string, access: Socket
     throw new Error(
       `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
     );
-  checkAncestors(folder);
+  checkAncestors(folder, access);
   if (existsSync(folder)) {
     const stat = lstatSync(folder);
     if (!stat.isDirectory() || stat.isSymbolicLink())
@@ -189,6 +198,8 @@ export function prepareSocketFolder(socket: string, data: string, access: Socket
   }
   mkdirSync(folder, { recursive: true, mode: 0o750 });
   if (access.group !== null) chownSync(folder, process.getuid?.() ?? -1, access.group);
+  // Apply 0750 explicitly so a restrictive process umask (e.g. 0077) cannot strip group traversal.
+  chmodSync(folder, 0o750);
 }
 
 /**

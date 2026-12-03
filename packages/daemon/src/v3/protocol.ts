@@ -87,8 +87,8 @@ export type PlaceClient = typeof PlaceClient.Type;
 /** Capability 5: the revision of a plugin state. Opaque to the daemon; the Worker counts it up by one on each write. */
 const Rev = Text;
 
-/** The kind of a card, as `@kitshn/core` checks it. */
-const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
+/** The kind of a card, including dotted kinds carried over from imported v2 cards (e.g. `site.static`). */
+const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9.-]{0,63}$/));
 
 /**
  * Path A: a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
