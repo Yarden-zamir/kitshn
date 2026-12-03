@@ -389,12 +389,16 @@
   flex: none;
   width: 34px;
   height: 34px;
+  overflow: hidden;
   font-size: 20px;
   line-height: 1;
   color: #19191b;
   background: color-mix(in srgb, var(--rc, var(--accent)) 70%, #ffffff);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
+}
+.tile-icon:has(> .favicon) {
+  background: var(--surface);
 }
 /* Bloom: no Wire and not public draws the artwork calm and gray; a Wire or `public` brings the color back. */
 .tile-icon,
@@ -600,12 +604,12 @@
   background: var(--green);
   border: var(--bw) solid var(--border);
 }
-/* The site favicon in the icon chip, in place of the type glyph. */
+/* The site favicon fills the whole icon square edge-to-edge inside the chip border. */
 .favicon {
   display: block;
-  width: 70%;
-  height: 70%;
-  object-fit: contain;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 /* The site description over the artwork, 2 lines (3 on a tall tile). */
 .art-desc {
