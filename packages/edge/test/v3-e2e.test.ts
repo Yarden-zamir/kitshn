@@ -14,6 +14,7 @@ import {
   type Json,
 } from "../src/v3/db/store.ts";
 import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "../src/v3/kernel/connect.ts";
+import type { Machine } from "../src/core/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
@@ -25,7 +26,8 @@ import { getMeta, putMeta } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { TAB_TAG } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { IMPORTED_KEY } from "../src/v3/migrate/import.ts";
+import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
+import { routeAgent } from "../src/v3/kernel/agent-compat.ts";
 import { serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/worker/migrations.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
@@ -993,6 +995,162 @@ describe("production cutover", () => {
     const ask = await worker.fetch(await request("owner", "/ask/ask-1"), env);
     expect(await ask.text()).toBe("/ask.html");
   });
+  it("upgrades an older import on its next start: native app cards with their logs, static sites on their origin", async () => {
+    const AGENT_CLIENT_ID = "deploy-agent.access";
+    const deployer: Actor = {
+      id: "a-deploy",
+      name: "deploy",
+      credentials: [{ _tag: "token", tokenId: "tok-deploy", clientId: AGENT_CLIENT_ID, name: "deploy" }],
+    };
+    const agents: Circle = {
+      id: "agents",
+      name: "Agents",
+      color: "#000000",
+      level: "control",
+      members: [{ _tag: "actor", actorId: deployer.id }],
+      match: "any",
+      needsPasskey: false,
+      endsAt: null,
+      x: 3000,
+      y: 0,
+      r: 200,
+    };
+    const machine: Machine = {
+      id: "m1",
+      name: "box",
+      labels: [],
+      order: 0,
+      serviceTokenId: "st-m1",
+      clientId: "cid-m1",
+      tunnelId: "tun-m1",
+    };
+    const app = (id: string, kind: Resource["kind"], at: number): [Resource, number] => [
+      {
+        id,
+        kind,
+        name: id,
+        addresses: [`${id}.example.com`],
+        status: "running",
+        group: null,
+        machine: kind === "site.compose" ? machine.id : null,
+      },
+      at,
+    ];
+    const object = await liveV2Object((sql) => {
+      const body = (table: string, id: string, value: unknown) =>
+        sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
+      body("actors", deployer.id, deployer);
+      body("circles", agents.id, agents);
+      body("machines", machine.id, machine);
+      // `app` and `api` sit in Agents; `blog` sits in Everyone (x 760).
+      for (const [resource, x] of [
+        app("app", "site.compose", 3000),
+        app("api", "site.worker", 3050),
+        app("blog", "site.static", 760),
+      ]) {
+        body("resources", resource.id, resource);
+        sql.exec("INSERT INTO places (id, x, y) VALUES (?, 0, 0)", resource.id);
+        sql.exec("UPDATE places SET x = ? WHERE id = ?", x, resource.id);
+      }
+      sql.exec(
+        `INSERT INTO deploys (id, repo, environment, resource_id, address, script, kind, sha, state, expires_at, app)
+         VALUES ('d1', 'o/api', 'prod', 'api', 'api.example.com', 'kitshn-api', 'deploy', 'a', 'done', 1, 'worker')`,
+      );
+    });
+    expect((await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env)))?.status).toBe(
+      200,
+    );
+    // Turn the fresh import into the one that an older importer left: v2 kinds, and Agents clamped to `view`.
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      sql.exec("DELETE FROM meta WHERE key = ?", NATIVE_UPGRADE_KEY);
+      for (const [id, kind] of [
+        ["app", "site.compose"],
+        ["api", "site.worker"],
+      ] as const) {
+        putCard(sql, {
+          ...getCard(sql, id)!,
+          kind,
+          roomId: PRIVATE_ROOM_ID,
+          body: { name: id, v2: { kind } },
+        });
+        putWire(sql, {
+          id: `w:${id}:agents`,
+          targetKind: "card",
+          targetId: id,
+          who: "circle:agents",
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        });
+      }
+    });
+    await runInDurableObject(object, (_, durable) => durable.abort("restart")).catch(() => undefined);
+    const restarted = v3Env.KITSHN.get(object.id);
+
+    // The next start upgrades the store; the agent key reads the logs of both apps at the level of Agents.
+    const logs = async (card: string) => {
+      const headers = new Headers({ "content-type": "application/json" });
+      headers.set(
+        "cf-access-jwt-assertion",
+        await accessToken("agent-aud", { common_name: AGENT_CLIENT_ID }),
+      );
+      const body = JSON.stringify({
+        card,
+        tab: "app",
+        text: "",
+        from: Date.now() - 3_600_000,
+        to: Date.now(),
+      });
+      const response = await routeAgent(
+        new Request(`https://${HOST}/agent/logs`, { method: "POST", headers, body }),
+        restarted,
+        v3Verifier(v3Env),
+      );
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+    expect(await logs("app")).toEqual({
+      status: 200,
+      body: {
+        answer: {
+          state: "error",
+          error: "The machine m1 is offline, so kitshn cannot read the logs of its apps.",
+        },
+      },
+    });
+    expect(await logs("api")).toEqual({
+      status: 200,
+      body: {
+        answer: { state: "error", error: "This kitshn has no Cloudflare token, so it reads no Worker logs." },
+      },
+    });
+    await runInDurableObject(restarted, (_, durable) => {
+      const sql = durable.storage.sql;
+      expect(getMeta(sql, NATIVE_UPGRADE_KEY)).not.toBeNull();
+      expect(getCard(sql, "app")).toMatchObject({
+        kind: "compose-app",
+        roomId: "circle:agents",
+        placeId: "m1",
+      });
+      expect(getCard(sql, "api")).toMatchObject({ kind: "cf-app", body: { script: "kitshn-api" } });
+      expect(sql.exec("SELECT count(*) AS n FROM wires WHERE target_id IN ('app', 'api')").one()["n"]).toBe(
+        0,
+      );
+    });
+
+    // A static site keeps its kind, so its address goes to its origin, never to R2 objects of the same card id.
+    await v3Env.BUCKET!.put("files/blog/index.html", "<h1>from r2</h1>");
+    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+    const blog = await serveHost(
+      new Request("https://blog.example.com/"),
+      { ...v3Env, ASSETS: assets },
+      restarted,
+    );
+    expect({ status: blog.status, text: await blog.text() }).toEqual({ status: 503, text: "/offline.html" });
+  });
+
   it("opens private v2 pages and files to the people who hold them, by their v2 memberships (K-1004)", async () => {
     const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
     const PLAN_FILE = "defghjkmnpqrstuvwxyz";

@@ -28,6 +28,7 @@ import type { AskOutcome } from "../../core/machine.ts";
 import { RESOURCE_KINDS, type ResourceKind } from "../../core/model.ts";
 import { CfAppData, CF_APP_KIND, type CloudflareApi } from "../plugins/cf-app.ts";
 import { searchWorker } from "../plugins/worker-logs.ts";
+import { COMPOSE_APP_KIND, latestWorkerScript } from "../migrate/import.ts";
 import { cardTitle } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 import type { MachineStatus } from "./parity.ts";
@@ -198,8 +199,8 @@ const LogsBody = Schema.Struct({
 
 /**
  * The level that a log read needs: `use`, the level of `cf-app.logs`, so the bridge gives no more than v3 itself. A v2
- * kind with no `use` level (every `site.*` kind) made the importer clamp each share to the top level of the kind, so
- * the top level is enough there, as in v2 (K-1810).
+ * kind with no `use` level (a `site.*` card that the import kept) had its shares clamped to the top level of the kind
+ * by an older import, so the top level is enough there, as in v2 (K-1810).
  */
 function logsLevel(kind: string): Level {
   const v2Levels: readonly Level[] = Object.hasOwn(RESOURCE_KINDS, kind)
@@ -231,7 +232,7 @@ async function agentLogs(request: Request, caller: MemberId, context: AgentConte
     return v2Error(403, `This agent does not use the card "${cardId}" (K-1810).`);
   if (tab === "deploys")
     return v2Error(409, "kitshn v3 keeps no deploy runs for agents. Open the card on the map.");
-  if (card.kind === "site.compose")
+  if (card.kind === COMPOSE_APP_KIND || card.kind === "site.compose")
     return Response.json({ answer: await composeLogs(card, context, { text, from, to }) });
   const script = workerScript(context.sql, card.kind, card.id, card.body);
   if (script === undefined) return v2Error(409, `The card "${cardId}" has no logs (K-1802).`);
@@ -275,9 +276,9 @@ function usesCard(graph: Graph, memberId: MemberId, cardId: CardId, now: number)
 const decodeApp = Schema.decodeUnknownOption(CfAppData);
 
 /**
- * The Worker script of a card: a v3 `cf-app` names it in its body; an imported v2 `site.worker` has it in the newest
- * deploy row of the v2 `deploys` table, which the import keeps. null: the card has no deployed script yet. undefined:
- * the card has no Worker logs.
+ * The Worker script of a card: a v3 `cf-app` names it in its body. A v2 `site.worker` that the import kept (no deploy,
+ * or a store whose native upgrade failed) has it in the v2 `deploys` table. null: the card has no deployed script yet.
+ * undefined: the card has no Worker logs.
  */
 function workerScript(
   sql: SqlStorage,
@@ -287,17 +288,7 @@ function workerScript(
 ): string | null | undefined {
   if (kind === CF_APP_KIND)
     return Option.match(decodeApp(body), { onNone: () => null, onSome: (app) => app.script });
-  if (kind !== "site.worker") return undefined;
-  const hasDeploys =
-    sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deploys'").toArray().length > 0;
-  if (!hasDeploys) return null;
-  const [row] = sql
-    .exec<{ script: string }>(
-      "SELECT script FROM deploys WHERE resource_id = ? AND kind = 'deploy' AND app = 'worker' AND script != '' ORDER BY expires_at DESC LIMIT 1",
-      cardId,
-    )
-    .toArray();
-  return row?.script ?? null;
+  return kind === "site.worker" ? latestWorkerScript(sql, cardId) : undefined;
 }
 
 async function searchLogs(

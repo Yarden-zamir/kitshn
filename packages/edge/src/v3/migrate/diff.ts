@@ -15,7 +15,7 @@ import {
 import { type Rule, circlePolicies } from "../../core/access.ts";
 import { type Resource, type State, activeShares } from "../../core/model.ts";
 import { readV3GraphInput } from "./graph.ts";
-import { credentialLeaf, principalOf, readV2State, rulePrincipal } from "./import.ts";
+import { credentialLeaf, importLevel, principalOf, readV2State, rulePrincipal } from "./import.ts";
 
 export type DiffView = "audience" | "access";
 
@@ -59,11 +59,16 @@ const raise = (holds: Holds, principal: string, level: Level) => {
 
 // ── v2 ────────────────────────────────────────────────────────────────────────
 
-/** The v2 audience of a card at `at`, from its active shares, without a pause (v3 pauses in the kernel). */
+/**
+ * The v2 audience of a card at `at`, from its active shares, without a pause (v3 pauses in the kernel). A share has the
+ * level that the import gives it (`importLevel`), so the intended raise of Compose and Worker apps is no diff.
+ */
 function v2Audience(state: State, resource: Resource | undefined, at: number): Holds {
   const holds: Holds = new Map();
   if (resource === undefined) return holds;
-  for (const { circle, level } of activeShares({ ...state, paused: null }, resource, at)) {
+  for (const share of activeShares({ ...state, paused: null }, resource, at)) {
+    const { circle } = share;
+    const level = importLevel(state, resource, share);
     const passkey = circle.needsPasskey;
     if (circle.match === "all") {
       raise(holds, key(rulePrincipal.all(circle.id), passkey), level);

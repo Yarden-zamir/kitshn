@@ -35,8 +35,10 @@ import {
 } from "../../core/model.ts";
 import { Option, Schema } from "effect";
 import { TABLES, migrateV3 } from "../db/schema.ts";
+import { rowKey } from "../kernel/changes.ts";
 import { PAUSE_MODE_KEY } from "../kernel/op.ts";
 import { PUSH_DEVICES_MAX, PushDevice, writeDevices } from "../kernel/parity.ts";
+import { CF_APP_KIND, CfAppData } from "../plugins/cf-app.ts";
 import {
   type Card,
   type CfObject,
@@ -45,6 +47,7 @@ import {
   type Room,
   type Wire,
   addMemberEdge,
+  deleteWire,
   getMeta,
   putCard,
   putCfObject,
@@ -70,6 +73,23 @@ const SECRET_ROWS: ReadonlyArray<{ readonly table: string } | { readonly metaPre
 
 /** The `meta` key that marks a finished import, with its time. A second run sees it and changes nothing. */
 export const IMPORTED_KEY = "v3_imported_from_v2";
+/**
+ * The `meta` key that marks native v3 kinds and unclamped levels on imported cards, with its time. An import of this
+ * code sets it too, so only a store that an older import made runs `upgradeImportedV2`.
+ */
+export const NATIVE_UPGRADE_KEY = "v3_native_upgrade_v1";
+/** The v2 tables that the plan reads. The import keeps them, so `upgradeImportedV2` can plan again from them. */
+const V2_PLAN_TABLES = [
+  "circles",
+  "resources",
+  "places",
+  "share_settings",
+  "card_ends",
+  "stacks",
+  "machines",
+  "actors",
+  "repos",
+] as const;
 /** The `meta` key of the v2 schema version; its presence means that the Durable Object holds v2 state. */
 const V2_VERSION_KEY = "schema_version";
 /** The `cf_objects` kind of the adopted v2 Access applications and policies. Their key stays the v2 key. */
@@ -237,15 +257,27 @@ export function shareEnd(state: State, resource: Resource, share: Share): number
   return ends.length === 0 ? null : Math.min(...ends);
 }
 
-/** The v3 card kind of a v2 resource kind. */
-const cardKind = (kind: string) =>
-  kind === "kitshn.admin" ? ADMIN_KIND : kind === "machine" ? PLACE_KIND : kind;
+/** The card kind of the `compose` machine plugin (packages/daemon/src/v3/plugins/compose.ts). */
+export const COMPOSE_APP_KIND = "compose-app";
+
+/**
+ * v2 kinds whose shares v2 clamped to `view` (`RESOURCE_KINDS`), because v2 had no `use` or `control` actions on them.
+ * Their v3 kinds (`compose-app`, `cf-app`) have such ops, so a share keeps the level of its circle or share setting.
+ */
+const UNCLAMPED_KINDS: ReadonlySet<string> = new Set(["site.compose", "site.worker"]);
+
+/** The level that the import gives one v2 share: the v2 level, or for `UNCLAMPED_KINDS` the unclamped level. */
+export function importLevel(state: State, resource: Resource, share: Share): Share["level"] {
+  if (!UNCLAMPED_KINDS.has(resource.kind)) return share.level;
+  return state.shareSettings.get(shareKey(resource.id, share.circle.id))?.level ?? share.circle.level;
+}
 
 export const roomIdOf = (circleId: string) => `circle:${circleId}`;
 const setIdOf = roomIdOf;
 
 /** Plugin capability 1 of an imported v2 card (title, status, address), so the map draws it without the `v2` copy. */
 const faceOf = (resource: Resource) => ({
+  name: resource.name,
   title: resource.name,
   status: resource.status === "running" ? "online" : resource.status,
   ...(resource.addresses[0] === undefined ? {} : { address: resource.addresses[0] }),
@@ -253,6 +285,63 @@ const faceOf = (resource: Resource) => ({
 
 /** Plain JSON of a typed v2 value, for a card or layout body. */
 const asJson = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json;
+
+const isCfApp = Schema.is(CfAppData);
+
+/**
+ * The v3 kind and body of a v2 resource that is no place. `script` is the newest deployed Worker script of the resource.
+ * A `site.static` stays `site.static`: its address goes to its own origin (`serveHost`), and a v3 `site` card would
+ * answer from R2 `files/<card id>/` instead.
+ */
+function nativeCard(
+  resource: Resource,
+  script: string | null,
+): { readonly kind: string; readonly body: Json } {
+  const v2 = asJson(resource);
+  const face = faceOf(resource);
+  switch (resource.kind) {
+    case "kitshn.admin":
+      return { kind: ADMIN_KIND, body: { ...face, v2 } };
+    case "site.compose":
+      // The v2 Compose project of an app is its card id, as the v3 `compose` plugin names it (`projectOf`).
+      return { kind: COMPOSE_APP_KIND, body: { ...face, project: resource.id, v2 } };
+    case "site.worker": {
+      // Known limit: `hostnames` stays empty, so the reconciler makes no route, DNS record or Access app, and the v2
+      // objects of the Worker stay as they are. Revisit when v3 adopts the v2 `route_objects` and `dns_objects`.
+      const app = { ...face, script, hostnames: [], v2 };
+      // A Worker with no deploy has no script to name, so it stays a v2 card until its first v3 deploy.
+      return isCfApp(app) ? { kind: CF_APP_KIND, body: app } : { kind: resource.kind, body: { ...face, v2 } };
+    }
+    default:
+      return { kind: resource.kind, body: { ...face, v2 } };
+  }
+}
+
+/**
+ * The newest deployed Worker script of a v2 resource, from the v2 `deploys` table that the import keeps. null: the
+ * resource has no Worker deploy, or the store has no `deploys` table.
+ */
+export function latestWorkerScript(sql: SqlStorage, resourceId: string): string | null {
+  const hasDeploys =
+    sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deploys'").toArray().length > 0;
+  if (!hasDeploys) return null;
+  const [row] = sql
+    .exec<{ script: string }>(
+      "SELECT script FROM deploys WHERE resource_id = ? AND kind = 'deploy' AND app = 'worker' AND script != '' ORDER BY expires_at DESC LIMIT 1",
+      resourceId,
+    )
+    .toArray();
+  return row?.script ?? null;
+}
+
+/** The newest Worker script of each v2 `site.worker` resource that has one. */
+const readWorkerScripts = (sql: SqlStorage, state: State): ReadonlyMap<string, string> =>
+  new Map(
+    [...state.resources.values()].flatMap((resource) => {
+      const script = resource.kind === "site.worker" ? latestWorkerScript(sql, resource.id) : null;
+      return script === null ? [] : [[resource.id, script] as const];
+    }),
+  );
 
 const byId = <T extends { readonly id: string }>(a: T, b: T) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
@@ -289,12 +378,20 @@ export function importV2(
       });
     migrateV3(storage);
     const state = readV2State(sql);
-    const plan = planImport(state, readRepoNames(sql), readAccessRows(sql), now, readPushRows(sql));
+    const plan = planImport(
+      state,
+      readRepoNames(sql),
+      readAccessRows(sql),
+      now,
+      readPushRows(sql),
+      readWorkerScripts(sql, state),
+    );
     write(sql, plan);
     // SQLite keeps most graph rules; @kitshn/core keeps the rest. A graph that the kernel would refuse rolls back.
     const k105 = checkK105(buildGraph(readV3GraphInput(sql)), now);
     if (!k105.ok) throw new Error(`the imported graph fails K-105: ${k105.reason}`);
     putMeta(sql, IMPORTED_KEY, String(now));
+    putMeta(sql, NATIVE_UPGRADE_KEY, String(now));
     return {
       status: "imported",
       importedAt: now,
@@ -304,6 +401,122 @@ export function importV2(
       unmapped: plan.unmapped,
       preserved: preservedSecrets(sql),
     } as const;
+  });
+}
+
+export type UpgradeReport =
+  | { readonly status: "not-imported" | "already-upgraded" | "no-v2-tables" }
+  | {
+      readonly status: "upgraded";
+      readonly upgradedAt: number;
+      /** How many rows the plan wrote. */
+      readonly written: number;
+      /** Card Wires of the older import that the plan no longer has. */
+      readonly removedWires: ReadonlyArray<string>;
+      /** Rows that a v3 change touched, so the upgrade kept them as they are, as `table/id`. */
+      readonly kept: ReadonlyArray<string>;
+    };
+
+/** The `table:id` key of every row that a v3 change wrote or deleted (`changes.ts`), so the upgrade leaves it alone. */
+const touchedRows = (sql: SqlStorage): ReadonlySet<string> =>
+  new Set(
+    sql
+      .exec<{ table_name: string; id: string }>(
+        `SELECT DISTINCT json_extract(entry.value, '$.table') AS table_name, json_extract(entry.value, '$.id') AS id
+         FROM changes, json_each(changes.patch) AS entry`,
+      )
+      .toArray()
+      .map((row) => rowKey({ table: row.table_name as RowTable, id: row.id })),
+  );
+type RowTable = Parameters<typeof rowKey>[0]["table"];
+
+/**
+ * A one-shot upgrade of a store that an older `importV2` made: it plans the import again from the v2 tables that the
+ * import kept, and writes the native kinds, faces and unclamped Wires of that plan, in one transaction. A v3 edit wins:
+ * a room, card, member or Wire that a v3 change touched stays as it is, and so do the card Wires of such a card.
+ * Rows that the plan does not make (cards, members and Wires of the v3 era, layout, Access objects, jobs, Asks, push
+ * devices, the Pause mode) stay too. A graph that fails K-105 throws and rolls back.
+ * Known limit: `changes` keeps 90 days (K-1503), so an edit older than that counts as untouched. Revisit only if a
+ * store that an older import made first starts this code later than that.
+ */
+export function upgradeImportedV2(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  now: number,
+): UpgradeReport {
+  const sql = storage.sql;
+  const tables = new Set(
+    sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .toArray()
+      .map((row) => row.name),
+  );
+  if (!tables.has("meta") || getMeta(sql, IMPORTED_KEY) === null) return { status: "not-imported" };
+  if (getMeta(sql, NATIVE_UPGRADE_KEY) !== null) return { status: "already-upgraded" };
+  if (!V2_PLAN_TABLES.every((table) => tables.has(table))) return { status: "no-v2-tables" };
+
+  return storage.transactionSync(() => {
+    const state = readV2State(sql);
+    // Access objects, push devices and the Pause mode keep their v3 rows, so the plan reads none of them.
+    const plan = planImport(state, readRepoNames(sql), [], now, [], readWorkerScripts(sql, state));
+    const touched = touchedRows(sql);
+    const kept: string[] = [];
+    const isFree = (table: RowTable, id: string) => {
+      if (!touched.has(rowKey({ table, id }))) return true;
+      kept.push(`${table}/${id}`);
+      return false;
+    };
+    let written = 0;
+    for (const member of plan.members)
+      if (isFree("members", member.id)) {
+        putMember(sql, member);
+        written++;
+      }
+    for (const [setId, memberId] of plan.edges)
+      if (!touched.has(rowKey({ table: "members", id: setId })))
+        sql.exec(
+          "INSERT INTO member_edges (set_id, member_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+          setId,
+          memberId,
+        );
+    for (const room of plan.rooms)
+      if (isFree("rooms", room.id)) {
+        putRoom(sql, room);
+        written++;
+      }
+    const keptCards = new Set<string>();
+    for (const card of plan.cards)
+      if (isFree("cards", card.id)) {
+        putCard(sql, card);
+        written++;
+      } else keptCards.add(card.id);
+    const planned = new Set(plan.wires.map((each) => each.id));
+    const isOnKeptCard = (each: Pick<Wire, "targetKind" | "targetId">) =>
+      each.targetKind === "card" && keptCards.has(each.targetId);
+    for (const each of plan.wires)
+      if (!isOnKeptCard(each) && isFree("wires", each.id)) {
+        putWire(sql, each);
+        written++;
+      }
+    // The card Wires of the older import have the id `w:<card>:<circle>`; the plan drops those of a card that now
+    // sits in the Room of that circle.
+    const removedWires = sql
+      .exec<{ id: string; target_id: string }>("SELECT id, target_id FROM wires WHERE target_kind = 'card'")
+      .toArray()
+      .filter(
+        (row) =>
+          state.resources.has(row.target_id) &&
+          row.id.startsWith(`w:${row.target_id}:`) &&
+          state.circles.has(row.id.slice(`w:${row.target_id}:`.length)) &&
+          !planned.has(row.id) &&
+          !keptCards.has(row.target_id) &&
+          !touched.has(rowKey({ table: "wires", id: row.id })),
+      )
+      .map((row) => row.id);
+    for (const id of removedWires) deleteWire(sql, id);
+    const k105 = checkK105(buildGraph(readV3GraphInput(sql)), now);
+    if (!k105.ok) throw new Error(`the upgraded graph fails K-105: ${k105.reason}`);
+    putMeta(sql, NATIVE_UPGRADE_KEY, String(now));
+    return { status: "upgraded", upgradedAt: now, written, removedWires, kept } as const;
   });
 }
 
@@ -387,6 +600,7 @@ export function planImport(
   accessRows: ReadonlyArray<AccessObjectRow>,
   now: number,
   pushRows: ReadonlyArray<V2PushRow> = [],
+  workerScripts: ReadonlyMap<string, string> = new Map(),
 ): Plan {
   const plan: Plan = {
     members: [],
@@ -568,6 +782,7 @@ export function planImport(
       public: false,
       body: {
         name,
+        title: name,
         ...(resource === undefined ? {} : { ...faceOf(resource), v2: asJson(resource) }),
         ...(machine === undefined ? {} : { machine: asJson(machine) }),
       },
@@ -576,7 +791,10 @@ export function planImport(
 
   const others: Card[] = [];
   for (const resource of resources) {
-    const shares = sharesOf(state, resource);
+    const shares = sharesOf(state, resource).map((share) => ({
+      ...share,
+      level: importLevel(state, resource, share),
+    }));
     const home = homeCircle(state, resource, shares, now);
     let isPublic = false;
     const ownerControl = resource.provider?.ownerControl === true;
@@ -615,11 +833,10 @@ export function planImport(
       const placeId = resource.machine !== null && places.has(resource.machine) ? resource.machine : null;
       others.push({
         id: resource.id,
-        kind: cardKind(resource.kind),
+        ...nativeCard(resource, workerScripts.get(resource.id) ?? null),
         placeId,
         roomId,
         public: isPublic,
-        body: { name: resource.name, ...faceOf(resource), v2: asJson(resource) },
       });
     }
     map(`resources/${resource.id}`, `cards/${resource.id}`);

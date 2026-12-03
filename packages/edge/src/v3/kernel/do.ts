@@ -4,7 +4,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { ACCESS_KIND, importV2 } from "../migrate/import.ts";
+import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import type { Plugin } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
@@ -140,6 +140,28 @@ export function startStorage(storage: DurableObjectStorage, now: number): void {
     );
   }
   migrateV3(storage);
+  // A failed upgrade rolls back and leaves the older import, which serves as before; the next start tries again.
+  try {
+    const upgrade = upgradeImportedV2(storage, now);
+    if (upgrade.status === "upgraded")
+      console.log(
+        JSON.stringify({
+          event: "v3-native-upgrade",
+          written: upgrade.written,
+          removedWires: upgrade.removedWires,
+          kept: upgrade.kept,
+          cards: count(sql, "SELECT count(*) AS n FROM cards"),
+          wires: count(sql, "SELECT count(*) AS n FROM wires"),
+        }),
+      );
+  } catch (upgradeError) {
+    console.error(
+      JSON.stringify({
+        event: "v3-native-upgrade-failed",
+        error: upgradeError instanceof Error ? upgradeError.message : String(upgradeError),
+      }),
+    );
+  }
 }
 
 /**
