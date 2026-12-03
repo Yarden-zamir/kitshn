@@ -4,13 +4,12 @@ import { Schema } from "effect";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { OpContext } from "../plugin.ts";
+import { HOSTNAME } from "../protocol.ts";
 
 export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 export const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 /** A hostname of an exposure: lowercase labels, as Cloudflare DNS takes them. */
-export const Hostname = Schema.String.check(
-  Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
-);
+export const Hostname = Schema.String.check(Schema.isPattern(HOSTNAME));
 export const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
 
 /** Decodes the input of an op. Throws with the schema's reason on input that does not match. */

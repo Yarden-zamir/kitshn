@@ -87,12 +87,35 @@ export type PlaceClient = typeof PlaceClient.Type;
 /** Capability 5: the revision of a plugin state. Opaque to the daemon; the Worker counts it up by one on each write. */
 const Rev = Text;
 
-/** Path A: a card on another machine that this machine reaches, and the address of its exposure. */
-export const Peer = Schema.Struct({ cardId: CardId, machineId: Text, address: Text });
+/** The kind of a card, as `@kitshn/core` checks it. */
+const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
+
+/**
+ * Path A: a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
+ * level that this machine holds on it with no Ask. `kind` and `level` are optional on the wire, so a daemon still
+ * reads the `reach` of a Worker from before them.
+ */
+export const Peer = Schema.Struct({
+  cardId: CardId,
+  machineId: Text,
+  address: Text,
+  kind: Schema.optionalKey(CardKind),
+  level: Schema.optionalKey(Level),
+});
 export type Peer = typeof Peer.Type;
 
+/** A hostname of an exposure: lowercase labels, as Cloudflare DNS takes them. */
+export const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Capability 5: `machine` state belongs to one machine; `shared` state belongs to the plugin on every machine of this
+ * kitshn. A message without `scope` means `machine`.
+ */
+export const StateScope = Schema.Literals(["machine", "shared"]);
+export type StateScope = typeof StateScope.Type;
+
 /** A Unix socket path, or a loopback port. */
-const Service = Schema.Union([
+export const Service = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("unix"), path: Text }),
   Schema.Struct({
     kind: Schema.Literal("port"),
@@ -150,7 +173,17 @@ const Unknown = Schema.Unknown;
 export const WorkerMessage = Schema.Union([
   /** K-1704: the first message. The legacy subset keeps its shape. */
   Schema.Struct({ type: Schema.Literal("challenge"), challenge: Text, fingerprint: Schema.NullOr(Text) }),
-  Schema.Struct({ type: Schema.Literal("accepted"), fingerprint: Text, protocol: Text }),
+  /**
+   * `machineName` is the title of the place card, and `zone` is the DNS zone of tunnel exposures. Both come only to a
+   * daemon of protocol 3. Known limit: a renamed place reaches the daemon at its next connection.
+   */
+  Schema.Struct({
+    type: Schema.Literal("accepted"),
+    fingerprint: Text,
+    protocol: Text,
+    machineName: Schema.optionalKey(Text),
+    zone: Schema.optionalKey(Text),
+  }),
   /**
    * K-706: every card of this place, from `placeGrantTable`, on connect and on each change. `places` maps the Access
    * service token of each machine that a `place` row names to that place, so `check` knows a machine visitor.
@@ -189,12 +222,13 @@ export const WorkerMessage = Schema.Union([
   /** The viewer left: the daemon stops the stream and sends no `stream-end`. */
   Schema.Struct({ type: Schema.Literal("stream-close"), stream: StreamId }),
   Schema.Struct({ type: Schema.Literal("job"), id: Schema.Int, command: JobCommand }),
-  /** Capability 5: the opaque desired state of one plugin on this machine. */
+  /** Capability 5: the opaque desired state of one plugin on this machine, or of the plugin on every machine. */
   Schema.Struct({
     type: Schema.Literal("state"),
     plugin: PluginName,
     blob: Unknown,
     rev: Schema.NullOr(Rev),
+    scope: Schema.optionalKey(StateScope),
   }),
   Schema.Struct({ type: Schema.Literal("request-answer"), requestId: Text, error: Schema.NullOr(Text) }),
 ]);
@@ -250,6 +284,7 @@ export const DaemonV3Message = Schema.Union([
     plugin: PluginName,
     blob: Unknown,
     expectedRev: Schema.optionalKey(Schema.NullOr(Rev)),
+    scope: Schema.optionalKey(StateScope),
   }),
   Schema.Struct({
     type: Schema.Literal("card-status"),
@@ -322,12 +357,13 @@ export const PluginMessage = Schema.Union([
   }),
   /** Path A: where the link proxy reaches a peer card. The plugin holds no credential. */
   Schema.Struct({ type: Schema.Literal("link"), id: Text, cardId: CardId }),
-  /** Capability 5: store the plugin's opaque desired state. `expectedRev` as in the `/connect` message. */
+  /** Capability 5: store the plugin's opaque desired state. `expectedRev` and `scope` as in the `/connect` message. */
   Schema.Struct({
     type: Schema.Literal("state-set"),
     id: Text,
     blob: Unknown,
     expectedRev: Schema.optionalKey(Schema.NullOr(Rev)),
+    scope: Schema.optionalKey(StateScope),
   }),
   /**
    * A token that proves one subject of this plugin, signed with the machine key. The Worker treats a call with it as
@@ -338,6 +374,8 @@ export const PluginMessage = Schema.Union([
     id: Text,
     subject: Text,
     labels: Schema.optionalKey(Labels),
+    /** The first call of a new subject puts its leaf in the Member set `<placeId>/<plugin>:<group>`. */
+    group: Schema.optionalKey(PluginName),
     ttlMs: Schema.optionalKey(TtlMs),
   }),
   /**
@@ -351,7 +389,18 @@ export const PluginMessage = Schema.Union([
     input: Unknown,
     subject: Schema.optionalKey(Text),
     labels: Schema.optionalKey(Labels),
+    group: Schema.optionalKey(PluginName),
     reason: Schema.optionalKey(Text),
+  }),
+  /**
+   * `GET /api/asks/<askId>` with the machine's Access service token, as `subject` when it is set. The daemon answers
+   * `AskStatus`, so a plugin knows when to send the same `call-op` again.
+   */
+  Schema.Struct({
+    type: Schema.Literal("ask-status"),
+    id: Text,
+    askId: Text,
+    subject: Schema.optionalKey(Text),
   }),
   /** Capability 3: the plugin's whole list of tunnel exposures. */
   Schema.Struct({
@@ -378,6 +427,10 @@ export interface LocalStatus {
   /** Whether kitshn accepted the current `/connect` connection. */
   readonly connected: boolean;
   readonly machineId: string;
+  /** The title of the place card from the last `accepted`; the machine id before the first one. */
+  readonly machineName: string;
+  /** The DNS zone of tunnel exposures from the last `accepted`; null before the first one. */
+  readonly zone: string | null;
   readonly server: string;
   readonly plugins: readonly PluginReport[];
   /** The cards that the grant table names: the cards that kitshn placed on this machine. */
@@ -390,6 +443,10 @@ export interface Registered {
   readonly linkSocket: string;
   /** The peer cards that this machine reaches now; `reach-changed` brings each new list. */
   readonly peers: readonly Peer[];
+  readonly machineId: string;
+  /** As in `LocalStatus`. */
+  readonly machineName: string;
+  readonly zone: string | null;
 }
 
 /** The answer to `check`. `reason` is null when the visitor may reach the card. */
@@ -410,10 +467,28 @@ export interface Attested {
   readonly externalId: string;
 }
 
+/**
+ * The answer to `ask-status`. `state` is a state of the Worker's Ask (`pending`, `approved`, `denied`, `expired`).
+ * `answer` is null while the Ask is pending; `duration` is null for a denial.
+ */
+export interface AskStatus {
+  readonly id: string;
+  readonly state: string;
+  readonly answer: { readonly by: string; readonly duration: string | null } | null;
+  readonly expiresAt: number;
+}
+
 /** Messages from the daemon to an external plugin process. */
 export type DaemonToPlugin =
   | { readonly type: "reply"; readonly id: string; readonly ok: true; readonly data: unknown }
-  | { readonly type: "reply"; readonly id: string; readonly ok: false; readonly error: string }
+  /** `code` is the error code of kitshn for a refused `call-op` or `ask-status`, such as `not-found` or `refused`. */
+  | {
+      readonly type: "reply";
+      readonly id: string;
+      readonly ok: false;
+      readonly error: string;
+      readonly code?: string;
+    }
   /** A `call-op` that made an Ask: the call runs once an approver allows it and the plugin calls again. */
   | {
       readonly type: "reply";
@@ -443,6 +518,11 @@ export type DaemonToPlugin =
   | { readonly type: "stream-close"; readonly stream: number }
   /** Capability 4: these cards have new grants; the plugin checks open sessions again. */
   | { readonly type: "grants-changed"; readonly cardIds: readonly string[] }
-  | { readonly type: "state"; readonly blob: unknown; readonly rev: string | null };
+  | {
+      readonly type: "state";
+      readonly blob: unknown;
+      readonly rev: string | null;
+      readonly scope: StateScope;
+    };
 
 export const decodePluginMessage = Schema.decodeUnknownSync(PluginMessage);

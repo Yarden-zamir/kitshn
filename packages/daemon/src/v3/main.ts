@@ -26,6 +26,7 @@ Environment: KITSHN_SERVER and KITSHN_PLUGINS_SOCKET stand for --server and --so
 On a joined machine, every command that calls kitshn (state, ops, op, logs, deploy, share) takes the server from
 machine.json when KITSHN_SERVER is not set, and needs one identity:
   KITSHN_ATTEST=<token>  the attested plugin subject alone, with the machine token for Access
+  KITSHN_ATTEST_FILE=<file>  the same, with the token read from the file on each command
   KITSHN_TOKEN=<id>:<secret>  that service token
   --as-machine           the whole machine, with the token of machine.json
 The machine token goes only to the server of machine.json.

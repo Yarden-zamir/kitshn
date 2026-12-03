@@ -1,6 +1,7 @@
 import { verifyAttestation } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import { statSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -9,7 +10,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
 import { type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
-import { servePlugins } from "./socket.ts";
+import { OWNER_ONLY, type SocketAccess, servePlugins, socketAccess } from "./socket.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
 
 /** A plugin process: sends lines and records what the daemon sends. */
@@ -50,7 +51,7 @@ type Answer = { status: number; body: unknown };
 
 async function setup(
   worker: Connection | null = null,
-  options: { key?: MachinePrivateKey | null; answer?: Answer } = {},
+  options: { key?: MachinePrivateKey | null; answer?: Answer; access?: SocketAccess } = {},
 ) {
   const folder = tempFolder();
   const key = options.key === undefined ? await newMachineKey() : options.key;
@@ -76,6 +77,8 @@ async function setup(
       protocol: V3_PROTOCOL,
       connected: worker !== null,
       machineId: "m1",
+      machineName: "Kitchen Mac",
+      zone: "example.com",
       server: "https://kit.example",
       plugins: [],
       grantsCount: 0,
@@ -93,7 +96,7 @@ async function setup(
     now: () => 1_000_000,
   };
   const path = join(folder, "plugins.sock");
-  const server = await servePlugins(path, deps);
+  const server = await servePlugins(path, deps, options.access ?? OWNER_ONLY);
   onTestFinished(() => server.stop());
   const token = (claims: string | Record<string, string>) =>
     new SignJWT(typeof claims === "string" ? { email: claims } : claims)
@@ -412,11 +415,16 @@ describe("local plugin socket", () => {
     const { path, reach, grants, states, host, linkSocket } = await setup();
     reach.replace([{ cardId: C("peer"), machineId: "m2", address: "peer.example.com" }]);
     grants.replace([{ cardId: C("t3"), public: false, rows: [] }], "h");
-    states.set("t3code", { projects: 2 }, "r1");
+    states.set("t3code", "machine", { projects: 2 }, "r1");
     const client = pluginClient(path);
     client.send(t3);
     await client.reply("1");
-    expect(await client.next("state")).toEqual({ type: "state", blob: { projects: 2 }, rev: "r1" });
+    expect(await client.next("state")).toEqual({
+      type: "state",
+      blob: { projects: 2 },
+      rev: "r1",
+      scope: "machine",
+    });
     client.send({ type: "link", id: "l1", cardId: "peer" });
     client.send({ type: "link", id: "l2", cardId: "stranger" });
     expect((await client.reply("l1"))["data"]).toEqual({ socket: linkSocket, path: "/peer/" });
@@ -440,6 +448,174 @@ describe("local plugin socket", () => {
       ok: false,
       error: "the daemon is not connected to kitshn",
     });
+  });
+});
+
+describe("plugin socket: machine name, groups, Ask status, error codes and shared state", () => {
+  it("answers register and status with the name of the place and the zone", async () => {
+    const { path } = await setup();
+    const client = pluginClient(path);
+    client.send({ type: "status", id: "s" });
+    expect((await client.reply("s"))["data"]).toMatchObject({
+      machineId: "m1",
+      machineName: "Kitchen Mac",
+      zone: "example.com",
+    });
+    client.send(t3);
+    expect((await client.reply("1"))["data"]).toMatchObject({
+      machineId: "m1",
+      machineName: "Kitchen Mac",
+      zone: "example.com",
+    });
+  });
+
+  it("signs the group of a subject into its attestation, and drops a plugin that sends a bad group", async () => {
+    const { path, key, calls } = await setup();
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({ type: "attest", id: "a1", subject: "thread-1", group: "agents" });
+    const reply = (await client.reply("a1"))["data"] as { token: string };
+    expect(await verifyAttestation(reply.token, () => key!.x, 1_000_001)).toMatchObject({
+      ok: true,
+      payload: { subject: "thread-1", group: "agents" },
+    });
+    client.send({
+      type: "call-op",
+      id: "o1",
+      op: "card.move",
+      input: {},
+      subject: "thread-2",
+      group: "agents",
+    });
+    await client.reply("o1");
+    const check = await verifyAttestation(calls[0]!.headers.get("x-kitshn-attest")!, () => key!.x, 1_000_001);
+    expect(check).toMatchObject({ ok: true, payload: { subject: "thread-2", group: "agents" } });
+    // A group has the form of a plugin name; anything else breaks the contract.
+    client.send({ type: "attest", id: "a2", subject: "thread-1", group: "Agents Group" });
+    await client.closed;
+  });
+
+  it("passes the error code of kitshn on a refused call-op", async () => {
+    const refused = { ok: false, error: { code: "not-found", message: "No card t3-gone." } };
+    const { path } = await setup(null, { answer: { status: 404, body: refused } });
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({ type: "call-op", id: "o1", op: "card.delete", input: { cardId: "t3-gone" } });
+    expect(await client.reply("o1")).toEqual({
+      type: "reply",
+      id: "o1",
+      ok: false,
+      error: "card.delete: No card t3-gone.",
+      code: "not-found",
+    });
+  });
+
+  it("reads the status of an Ask as the attested subject or as the machine", async () => {
+    const view = {
+      id: "ask/1",
+      state: "approved",
+      answeredBy: "owner",
+      chosenDuration: "once",
+      expiresAt: 2_000_000,
+      text: "more fields stay out",
+    };
+    const { path, key, calls } = await setup(null, { answer: { status: 200, body: view } });
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({ type: "ask-status", id: "q1", askId: "ask/1", subject: "thread-1" });
+    expect((await client.reply("q1"))["data"]).toEqual({
+      id: "ask/1",
+      state: "approved",
+      answer: { by: "owner", duration: "once" },
+      expiresAt: 2_000_000,
+    });
+    expect(calls[0]?.url).toBe("https://kit.example/api/asks/ask%2F1");
+    expect(calls[0]?.headers.get("cf-access-client-id")).toBe("m1-client");
+    const check = await verifyAttestation(calls[0]!.headers.get("x-kitshn-attest")!, () => key!.x, 1_000_001);
+    expect(check).toMatchObject({ ok: true, payload: { subject: "thread-1" } });
+    client.send({ type: "ask-status", id: "q2", askId: "ask/1" });
+    await client.reply("q2");
+    expect(calls[1]?.headers.get("x-kitshn-attest")).toBeNull();
+    expect(calls[1]?.headers.get("x-kitshn-plugin")).toBeNull();
+  });
+
+  it("answers a missing Ask with its code", async () => {
+    const missing = { ok: false, error: { code: "not-found", message: "No such Ask." } };
+    const { path } = await setup(null, { answer: { status: 404, body: missing } });
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({ type: "ask-status", id: "q1", askId: "gone" });
+    expect(await client.reply("q1")).toMatchObject({ ok: false, code: "not-found" });
+  });
+
+  it("relays the shared state of the plugin and writes it with its scope", async () => {
+    const writes: unknown[][] = [];
+    const worker = {
+      setState: async (...args: unknown[]) => void writes.push(args),
+    } as unknown as Connection;
+    const { path, states } = await setup(worker);
+    states.set("t3code", "shared", { projects: ["all"] }, "4");
+    states.set("other", "shared", { secret: 1 }, "1");
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    expect(await client.next("state")).toEqual({
+      type: "state",
+      blob: { projects: ["all"] },
+      rev: "4",
+      scope: "shared",
+    });
+    states.set("t3code", "shared", { projects: [] }, "5");
+    await until(() => client.received.filter((message) => message["type"] === "state").length === 2);
+    expect(client.received.filter((message) => message["type"] === "state").map((m) => m["rev"])).toEqual([
+      "4",
+      "5",
+    ]);
+    client.send({ type: "state-set", id: "s1", blob: { projects: [1] }, expectedRev: "5", scope: "shared" });
+    client.send({ type: "state-set", id: "s2", blob: { mine: 1 } });
+    await client.reply("s1");
+    await client.reply("s2");
+    expect(writes).toEqual([
+      ["t3code", { projects: [1] }, "5", "shared"],
+      ["t3code", { mine: 1 }, undefined, "machine"],
+    ]);
+  });
+});
+
+describe("plugin socket access", () => {
+  const unknown = () => null;
+
+  it("is 0600 by default, 0660 on request or with a group, and never wider", () => {
+    expect(socketAccess({ mode: undefined, group: undefined }, unknown)).toEqual(OWNER_ONLY);
+    expect(socketAccess({ mode: "0600", group: undefined }, unknown)).toEqual({ mode: 0o600, group: null });
+    expect(socketAccess({ mode: "0660", group: undefined }, unknown)).toEqual({ mode: 0o660, group: null });
+    expect(socketAccess({ mode: undefined, group: "1001" }, unknown)).toEqual({ mode: 0o660, group: 1001 });
+    expect(socketAccess({ mode: "0660", group: 1001 }, unknown)).toEqual({ mode: 0o660, group: 1001 });
+    expect(socketAccess({ mode: undefined, group: "kitshn-plugins" }, () => 42)).toEqual({
+      mode: 0o660,
+      group: 42,
+    });
+    for (const mode of ["0666", "0777", "0640", "660", 0o660, ""])
+      expect(() => socketAccess({ mode, group: undefined }, unknown)).toThrow(/0600 or 0660/);
+    expect(() => socketAccess({ mode: "0600", group: "1001" }, unknown)).toThrow(/needs the mode 0660/);
+    expect(() => socketAccess({ mode: undefined, group: "nobody-here" }, unknown)).toThrow(/does not exist/);
+    expect(() => socketAccess({ mode: undefined, group: ["x"] }, unknown)).toThrow(
+      /group name or a numeric gid/,
+    );
+  });
+
+  it("serves the socket with the group and the mode 0660", async () => {
+    const gid = process.getgid!();
+    const { path } = await setup(null, { access: { mode: 0o660, group: gid } });
+    const stats = statSync(path);
+    expect(stats.mode & 0o777).toBe(0o660);
+    expect(stats.gid).toBe(gid);
+    const owner = await setup();
+    expect(statSync(owner.path).mode & 0o777).toBe(0o600);
   });
 });
 

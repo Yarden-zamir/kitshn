@@ -15,11 +15,10 @@ import {
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
-  BARE_PLUGIN_OPS,
   PLUGIN_HEADER,
   PLUGIN_NAME,
   attestedExternalId,
-  pluginOwnsKind,
+  attestedGroupName,
   verifyAttestation,
   type AttestPayload,
 } from "../../core/attest.ts";
@@ -31,7 +30,7 @@ import type { ContentLogin } from "../plugins/cf-access.ts";
 import { isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
-import { answerableAsks, askView } from "./asks.ts";
+import { answerableAsks, argsHash, askView } from "./asks.ts";
 import { accessAudiences, resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
 import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
@@ -57,6 +56,7 @@ import {
   type AskHint,
   type Caller,
   type OpOutcome,
+  type PluginCaller,
 } from "./op.ts";
 import {
   JOIN_EXCHANGE_PATH,
@@ -129,35 +129,22 @@ function askHint(request: Request): AskHint | string {
   return { reason, requestedDuration, labels: null };
 }
 
-/** Who calls `/op` or `/mcp`: the leaf, the labels of an attested subject, and the plugin of a bare plugin call. */
+/**
+ * Who calls `/op`, `/mcp` or an Ask read: the leaf, the labels of an attested subject, and the plugin of a bare
+ * plugin call (`pluginCardRefusal` in op.ts checks what it may do).
+ */
 interface OpCaller {
   readonly memberId: MemberId;
   readonly labels: Readonly<Record<string, string>> | null;
-  readonly plugin: string | null;
+  readonly plugin: PluginCaller | null;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * Why a bare plugin call (`PLUGIN_HEADER`, no attestation) may not run, or null. It acts as the whole machine, so it
- * reaches only the plugin's own card lifecycle: `card.create` of its kinds, and `card.set_data` or `card.delete` of
- * one of its cards.
+ * The Member id of the set of an attested group: the same id for the same `<placeId>/<plugin>:<group>`, so an owner
+ * can rename the set or remove a leaf from it and kitshn still finds it. It has the form of a core Member id.
  */
-export function bareOpProblem(graph: Graph, plugin: string, name: string, input: unknown): string | null {
-  if (!(BARE_PLUGIN_OPS as readonly string[]).includes(name))
-    return `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`;
-  const fields = isRecord(input) ? input : {};
-  const kind =
-    name === "card.create"
-      ? fields["kind"]
-      : typeof fields["cardId"] === "string"
-        ? graph.cards.get(fields["cardId"] as CardId)?.kind
-        : undefined;
-  return typeof kind === "string" && pluginOwnsKind(plugin, kind)
-    ? null
-    : `The plugin ${plugin} reaches only cards of the kind ${plugin} or ${plugin}-<name> without a subject.`;
-}
+export const attestedGroupId = async (placeId: string, plugin: string, group: string) =>
+  `grp-${(await argsHash(attestedGroupName(placeId, plugin, group))).slice(0, 40)}` as MemberId;
 
 const STATUS: Record<OpError["code"], number> = {
   invalid: 400,
@@ -375,7 +362,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (this.connectOnce === undefined) {
       const config = this.createConnect();
       this.connectOnce =
-        config === null ? null : new ConnectBridge(this.ctx, config, (events) => this.publish(events));
+        config === null
+          ? null
+          : new ConnectBridge(
+              this.ctx,
+              config,
+              (events) => this.publish(events),
+              () =>
+                void this.exposuresChanged().catch((scheduleError: unknown) => {
+                  console.error("v3 reconcile after a daemon exposure change not scheduled", scheduleError);
+                }),
+            );
     }
     return this.connectOnce;
   }
@@ -452,29 +449,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.bridge()?.legacyLogs(placeId, project, search) ??
           Promise.resolve({ state: "error", error: "This kitshn takes no daemon connections." }),
       });
-    const opPath = url.pathname.startsWith("/op/") || url.pathname === "/mcp";
-    const resolved = await this.callerOf(request, graph, forwarded.value, opPath);
+    // `@kitshn/ui` reads an Ask at `/asks/<askId>`; it is the same route as `/api/asks/<askId>`.
+    const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
+      ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
+      : url.pathname;
+    const opPath = path.startsWith("/op/") || path === "/mcp";
+    // A machine, or a plugin subject of it, reads the Asks that its calls made (`ask-status` of the plugin socket).
+    const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX) && path !== "/api/asks/pending";
+    const resolved = await this.callerOf(request, graph, forwarded.value, opPath, askRead);
     if (resolved instanceof Response) return resolved;
     const { memberId, labels, plugin } = resolved;
-    const hint = url.pathname.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
+    const hint = path.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
     const caller: Caller = {
       memberId,
       passkey: forwarded.value.passkey,
       preview: forwarded.value.preview,
       ask: { ...hint, labels },
+      plugin,
     };
-    // `@kitshn/ui` reads an Ask at `/asks/<askId>`; it is the same route as `/api/asks/<askId>`.
-    const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
-      ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
-      : url.pathname;
     const now = Date.now();
 
     if (path.startsWith("/op/")) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
       const name = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
-      if (plugin !== null && !(BARE_PLUGIN_OPS as readonly string[]).includes(name))
-        return error(403, "refused", bareOpProblem(graph, plugin, name, null) ?? "");
       if (this.registry().ops.get(name)?.op.body === "bytes") {
         const input = parseJson(request.headers.get(INPUT_HEADER));
         if (Option.isNone(input))
@@ -486,8 +484,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       const body = await readJson(request);
       if (Option.isNone(body)) return error(400, "invalid", "The body is not JSON.");
-      const problem = plugin === null ? null : bareOpProblem(graph, plugin, name, body.value);
-      if (problem !== null) return error(403, "refused", problem);
       return answer(await this.op(caller, name, body.value));
     }
     if (path === "/mcp") {
@@ -594,24 +590,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The leaf of a kernel request. On `/op` and `/mcp`, a machine's Access service token acts as its place leaf
-   * (K-1714), or, with `ATTEST_HEADER`, as the attested subject alone: never as the place leaf, so the subject gets
-   * only its own grants. A token leaf of the same client id wins over the machine, as on `/agent`.
+   * The leaf of a kernel request. On `/op`, `/mcp` and an Ask read, a machine's Access service token acts as its place
+   * leaf (K-1714), or, with `ATTEST_HEADER`, as the attested subject alone: never as the place leaf, so the subject
+   * gets only its own grants. A token leaf of the same client id wins over the machine, as on `/agent`.
+   * `PLUGIN_HEADER` works on `/op` and `/mcp` only.
    */
   private async callerOf(
     request: Request,
     graph: Graph,
     identity: { readonly verifier: Verifier; readonly externalId: string },
     opPath: boolean,
+    askRead: boolean,
   ): Promise<OpCaller | Response> {
     const attest = request.headers.get(ATTEST_HEADER);
     const plugin = request.headers.get(PLUGIN_HEADER);
     const own = findLeaf(graph, identity.verifier, identity.externalId);
     const machine =
       identity.verifier === "token" && own === null ? placeOfClient(graph, identity.externalId) : null;
+    const machinePath = opPath || askRead;
     if (attest !== null || plugin !== null) {
-      if (!opPath)
-        return error(403, "refused", `${ATTEST_HEADER} and ${PLUGIN_HEADER} work only on /op and /mcp.`);
+      if (!(opPath || (askRead && plugin === null)))
+        return error(
+          403,
+          "refused",
+          `${ATTEST_HEADER} works only on /op, /mcp and an Ask read; ${PLUGIN_HEADER} only on /op and /mcp.`,
+        );
       if (machine === null)
         return error(
           403,
@@ -631,26 +634,37 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (check.payload.placeId !== machine.placeId)
         return error(403, "refused", "The attestation names another machine than its service token.");
       return {
-        memberId: this.attestedLeaf(check.payload),
+        memberId: await this.attestedLeaf(check.payload),
         labels: check.payload.labels ?? null,
         plugin: null,
       };
     }
     if (plugin !== null && !PLUGIN_NAME.test(plugin))
       return error(400, "invalid", `${PLUGIN_HEADER} holds no plugin name.`);
-    const memberId = own ?? (opPath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
+    const memberId =
+      own ?? (machinePath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
-    return { memberId, labels: null, plugin };
+    // `machine` is not null here: a plugin header without a machine token was refused above.
+    return {
+      memberId,
+      labels: null,
+      plugin: plugin === null || machine === null ? null : { name: plugin, placeId: machine.placeId },
+    };
   }
 
   /**
    * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
-   * the Who drawer name it and an owner can wire it. Known limit: the leaf stays after its last token expires; an
-   * owner deletes it like any other Member.
+   * the Who drawer name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
+   * of that group (`attestedGroupId`), which the first such leaf makes. Only the first call does this, so a leaf that
+   * an owner took out of the set stays out. Known limit: the leaf stays after its last token expires; an owner deletes
+   * it like any other Member.
    */
-  private attestedLeaf(payload: AttestPayload): MemberId {
+  private async attestedLeaf(payload: AttestPayload): Promise<MemberId> {
     const sql = this.ctx.storage.sql;
     const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const { group } = payload;
+    const groupId =
+      group === undefined ? null : await attestedGroupId(payload.placeId, payload.plugin, group);
     const created = this.ctx.storage.transactionSync(() => {
       // Read again: another request may have made the leaf while the signature was checked.
       const graph = loadGraph(sql);
@@ -673,6 +687,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         memberIds: [],
       });
+      if (groupId !== null && group !== undefined) {
+        const set = store.getMember(sql, groupId);
+        if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
+        writer.member(groupId, {
+          member: {
+            id: groupId,
+            kind: "set",
+            body: set?.body ?? { name: attestedGroupName(payload.placeId, payload.plugin, group) },
+          },
+          memberIds: [...store.membersOf(sql, groupId), memberId],
+        });
+      }
       const now = Date.now();
       return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${name}`, now, null) };
     });
@@ -732,6 +758,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     store.putLayout(this.ctx.storage.sql, scope, layout);
     this.publish([{ event: { type: "layout.changed", scope }, to: "all" }]);
     return Response.json({ ok: true, data: { scope } });
+  }
+
+  /**
+   * A daemon reported other tunnel exposures (connect.ts): daemons get their new `reach`, and the alarm runs the
+   * reconciler, which then pushes the `access` of the new Access applications.
+   */
+  private async exposuresChanged(): Promise<void> {
+    this.pushGrants();
+    if (this.cloudflare() === null) return;
+    this.reconcileAgain = true;
+    await this.scheduleAlarm(Date.now());
   }
 
   /** Runs one op, pushes its events, and moves the alarm for a timed Wire or for the reconciler. */

@@ -9,25 +9,31 @@ import {
   cardTarget,
   daemonGrants,
   getLeaf,
+  higherLevel,
   isOpName,
   placeGrantTable,
   type CardId,
   type Graph,
+  type Level,
   type MemberId,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
+  HOSTNAME,
+  Service,
   V3_PROTOCOL,
   decodeDaemonMessage,
   decodeFrame,
   type CardAccess,
   type DaemonV3Message,
+  type Exposure as ReportedExposure,
   type JobCommand,
   type LegacyWorkerMessage,
   type OpSpec,
   type Peer,
   type PlaceClient,
   type PluginReport,
+  type StateScope,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
 import { logAnswerOf, type LogAnswer, type LogSearch } from "../../core/logs.ts";
@@ -40,7 +46,7 @@ import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plu
 import { legacyAsk } from "./agent-compat.ts";
 import { argsHash } from "./asks.ts";
 import type { Broadcast } from "./events.ts";
-import { findLeaf } from "./graph.ts";
+import { cardTitle, findLeaf } from "./graph.ts";
 
 /** Every daemon socket has this tag. A colon cannot be part of a Member id, so no tab tag equals it. */
 export const DAEMON_TAG = "kitshn:connect";
@@ -71,12 +77,116 @@ export interface ConnectConfig {
   readonly upgradeLegacy?: boolean;
   /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
   readonly teamDomain?: string;
+  /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
+  readonly zone?: string;
+  /** Hostnames that the Worker serves itself besides `hosts`, so no daemon exposure can claim them. */
+  readonly reservedHosts?: readonly string[];
 }
 
 /** Capability 5: the `plugin_kv` kind of the plugin states of machines. The scope key is `<placeId>/<plugin>`. */
 export const PLUGIN_STATE_KIND = "plugin-state";
+/**
+ * Capability 5: the `plugin_kv` kind of the shared plugin states, which every machine gets. The scope key is
+ * `<plugin>`. Its own kind, so no place id can collide with it.
+ */
+export const PLUGIN_SHARED_STATE_KIND = "plugin-state-shared";
 /** Capability 5: a plugin state holds at most this much JSON. */
 export const PLUGIN_STATE_MAX_BYTES = 256 * 1024;
+
+/** Capability 3: the `plugin_kv` kind of the tunnel exposures that a daemon reported. The scope key is `<placeId>`. */
+export const DAEMON_EXPOSURES_KIND = "daemon-exposures";
+
+/** A tunnel exposure that the daemon of a place reported and the Worker accepted (`acceptExposures`). */
+const DaemonTunnel = Schema.Struct({ cardId: CardIdSchema, hostname: Schema.String, service: Service });
+export type DaemonTunnel = typeof DaemonTunnel.Type;
+const decodeTunnels = Schema.decodeUnknownSync(Schema.Array(DaemonTunnel));
+
+/** What a tunnel exposure of a daemon may claim. */
+export interface ExposureRules {
+  /** The DNS zone of every tunnel hostname; null takes none. */
+  readonly zone: string | null;
+  /** The hosts of kitshn itself. */
+  readonly reserved: ReadonlySet<string>;
+  /** The hostnames that other cards hold already, and their card. */
+  readonly claimed: ReadonlyMap<string, CardId>;
+}
+
+/**
+ * The tunnel exposures of the daemon of `placeId` that the Worker takes, and why it drops each other one. A tunnel
+ * exposure needs a card that runs on that place and a hostname inside the zone that no other card and no host of
+ * kitshn holds. Known limit: `dns` exposures (the `ports` plugin) stay out until the reconciler makes machine DNS
+ * records; revisit with the ports plugin cutover.
+ */
+export function acceptExposures(
+  graph: Graph,
+  placeId: CardId,
+  reported: readonly ReportedExposure[],
+  rules: ExposureRules,
+): { readonly accepted: DaemonTunnel[]; readonly dropped: string[] } {
+  const claimed = new Map(rules.claimed);
+  const accepted: DaemonTunnel[] = [];
+  const dropped: string[] = [];
+  for (const exposure of reported) {
+    if (exposure.kind !== "tunnel") continue;
+    const { cardId, hostname, service } = exposure;
+    const owner = claimed.get(hostname);
+    const problem =
+      graph.cards.get(cardId)?.placeId !== placeId
+        ? `the card ${cardId} does not run on ${placeId}`
+        : rules.zone === null
+          ? "this kitshn names no zone, so it takes no tunnel exposure"
+          : !HOSTNAME.test(hostname)
+            ? `${hostname} is no DNS name`
+            : !hostname.endsWith(`.${rules.zone}`)
+              ? `${hostname} is not inside ${rules.zone}`
+              : rules.reserved.has(hostname)
+                ? `${hostname} is a host of kitshn itself`
+                : owner !== undefined && owner !== cardId
+                  ? `${hostname} belongs to the card ${owner}`
+                  : null;
+    if (problem !== null) {
+      dropped.push(problem);
+      continue;
+    }
+    claimed.set(hostname, cardId);
+    accepted.push({ cardId, hostname, service });
+  }
+  const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
+  return { accepted: accepted.sort((a, b) => (order(a) < order(b) ? -1 : 1)), dropped };
+}
+
+/**
+ * The tunnel exposures that daemons reported, of the cards that still run on the place that reported them. A card
+ * that went away or moved to another place loses its exposure at once, before its daemon reports again.
+ */
+export function daemonTunnels(
+  sql: SqlStorage,
+  graph: Graph,
+): Array<DaemonTunnel & { readonly placeId: CardId }> {
+  return sql
+    .exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ? ORDER BY scope_key",
+      DAEMON_EXPOSURES_KIND,
+    )
+    .toArray()
+    .flatMap((row) =>
+      decodeTunnels(JSON.parse(new TextDecoder().decode(row.blob)))
+        .filter((tunnel) => graph.cards.get(tunnel.cardId)?.placeId === row.scope_key)
+        .map((tunnel) => ({ ...tunnel, placeId: row.scope_key as CardId })),
+    );
+}
+
+/** The hostnames that cards other than those of `placeId` hold: in their body, or as a daemon exposure. */
+function claimedHosts(sql: SqlStorage, graph: Graph, placeId: CardId): Map<string, CardId> {
+  const claimed = new Map<string, CardId>();
+  for (const card of graph.cards.values()) {
+    const hostname = textField(card.body, "hostname");
+    if (hostname !== null) claimed.set(hostname, card.id);
+  }
+  for (const tunnel of daemonTunnels(sql, graph))
+    if (tunnel.placeId !== placeId) claimed.set(tunnel.hostname, tunnel.cardId);
+  return claimed;
+}
 
 /**
  * The machine of a place card, as the in-place importer (`body.machine`, the v2 `Machine`) and `POST /join/exchange`
@@ -221,11 +331,14 @@ const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
 
 /**
  * The job kind of a machine op. The daemon reports no job kind, so the rule is the name: an op named like a job kind
- * (`exec.run`), or whose short name is one (`compose.deploy` → `deploy`). Known limit: `<plugin>.remove` records no
- * `teardown` job; revisit when `OpSpec` names its job kind.
+ * (`exec.run`), or whose short name is one (`compose.deploy` → `deploy`). Every other op of the `exec` plugin (such as
+ * `exec.call`) records an `exec.run` job too, so each command on a machine leaves a row. Known limit:
+ * `<plugin>.remove` records no `teardown` job; revisit when `OpSpec` names its job kind.
  */
 const jobOf = (name: string, short: string) =>
-  JOB_KINDS.find((kind) => kind === name) ?? JOB_KINDS.find((kind) => kind === short);
+  JOB_KINDS.find((kind) => kind === name) ??
+  JOB_KINDS.find((kind) => kind === short) ??
+  JOB_KINDS.find((kind) => name.startsWith("exec.") && kind === "exec.run");
 
 interface PendingCall {
   readonly placeId: CardId;
@@ -251,6 +364,8 @@ export class ConnectBridge {
     private readonly config: ConnectConfig,
     /** Pushes `job.updated` when a daemon reports the end of a job. */
     private readonly publish: (events: readonly Broadcast[]) => void,
+    /** The stored daemon exposures changed: the reconciler runs, then daemons get their new `access` push. */
+    private readonly exposuresChanged: () => void = () => {},
   ) {}
 
   /** Whether a daemon of the place is connected now (past the challenge), and the version that it reported. */
@@ -340,7 +455,7 @@ export class ConnectBridge {
         } catch (error) {
           return refuse(socket, `A message that protocol ${V3_PROTOCOL} cannot read: ${String(error)}`);
         }
-        return this.v3(socket, attachment, message);
+        return this.v3(socket, attachment, message, graph);
       }
     }
   }
@@ -370,9 +485,17 @@ export class ConnectBridge {
     const protocol = answer.protocol ?? "2.0.0";
     const accepted: Attachment = { ...attachment, phase: majorOf(protocol) === V3_MAJOR ? "v3" : "legacy" };
     socket.serializeAttachment(accepted);
-    send(socket, { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL });
-    if (accepted.phase !== "v3") return;
-    await this.pushTo(socket, graph(), Date.now());
+    const handshake = { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL } as const;
+    if (accepted.phase !== "v3") return send(socket, handshake);
+    const current = graph();
+    const place = current.cards.get(attachment.placeId);
+    const zone = this.config.zone ?? "";
+    send(socket, {
+      ...handshake,
+      ...(place === undefined ? {} : { machineName: cardTitle(place) }),
+      ...(zone === "" ? {} : { zone }),
+    });
+    await this.pushTo(socket, current, Date.now());
     for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
   }
 
@@ -430,7 +553,7 @@ export class ConnectBridge {
       });
   }
 
-  private v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message) {
+  private v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
     switch (message.type) {
       case "answer":
         return refuse(socket, "A second answer.");
@@ -459,12 +582,38 @@ export class ConnectBridge {
       case "jobResult":
         return this.jobResult(attachment, message);
       case "exposures":
+        return this.exposures(attachment.placeId, message.exposures, graph());
       case "card-status":
       case "link-audit":
-        // Known limit: the reconciler reads exposures from card bodies, and machine state has no table yet (K-1108).
-        // Revisit with WP3 machine state.
+        // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
         return;
     }
+  }
+
+  /**
+   * Capability 3: keeps the tunnel exposures that the Worker takes from the daemon's whole list, and runs the
+   * reconciler when they changed. Each dropped exposure goes to the log; the others still apply.
+   */
+  private exposures(placeId: CardId, reported: readonly ReportedExposure[], graph: Graph) {
+    const sql = this.ctx.storage.sql;
+    const { accepted, dropped } = acceptExposures(graph, placeId, reported, {
+      zone: this.config.zone || null,
+      reserved: new Set([...this.config.hosts, ...(this.config.reservedHosts ?? [])]),
+      claimed: claimedHosts(sql, graph, placeId),
+    });
+    for (const reason of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
+    const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
+    const next = JSON.stringify(accepted);
+    if ((stored === null ? "[]" : new TextDecoder().decode(stored)) === next) return;
+    if (accepted.length === 0) store.deletePluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
+    else
+      store.putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        placeId,
+        new TextEncoder().encode(next).buffer as ArrayBuffer,
+      );
+    this.exposuresChanged();
   }
 
   /**
@@ -562,7 +711,10 @@ export class ConnectBridge {
         hash,
       }));
     }
-    const peers = reachOf(graph, placeId, now);
+    const tunnels = new Map(
+      daemonTunnels(this.ctx.storage.sql, graph).map((tunnel) => [tunnel.cardId, tunnel.hostname]),
+    );
+    const peers = reachOf(graph, placeId, now, tunnels);
     await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
   }
 
@@ -581,9 +733,12 @@ export class ConnectBridge {
     send(socket, message(hash));
   }
 
-  /** Capability 5: the stored plugin states of a place, each with its revision. */
-  private statesOf(placeId: CardId): Array<{ plugin: string; blob: unknown; rev: string }> {
-    return this.ctx.storage.sql
+  /** Capability 5: the stored plugin states of a place, then the shared ones, each with its revision. */
+  private statesOf(
+    placeId: CardId,
+  ): Array<{ plugin: string; blob: unknown; rev: string; scope: StateScope }> {
+    const sql = this.ctx.storage.sql;
+    const own = sql
       .exec<{ scope_key: string; blob: ArrayBuffer }>(
         "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ? AND scope_key >= ? AND scope_key < ? ORDER BY scope_key",
         PLUGIN_STATE_KIND,
@@ -591,12 +746,24 @@ export class ConnectBridge {
         `${placeId}0`,
       )
       .toArray()
-      .map((row) => ({ plugin: row.scope_key.slice(placeId.length + 1), ...decodeState(row.blob) }));
+      .map((row) => ({
+        plugin: row.scope_key.slice(placeId.length + 1),
+        ...decodeState(row.blob),
+        scope: "machine" as const,
+      }));
+    const shared = sql
+      .exec<{ scope_key: string; blob: ArrayBuffer }>(
+        "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ? ORDER BY scope_key",
+        PLUGIN_SHARED_STATE_KIND,
+      )
+      .toArray()
+      .map((row) => ({ plugin: row.scope_key, ...decodeState(row.blob), scope: "shared" as const }));
+    return [...own, ...shared];
   }
 
   /**
-   * Capability 5: stores a plugin state of the place with the next revision, and pushes it to the daemon of the place.
-   * State is per machine, so no other machine sees it (docs/v3/architecture.md section 1.2).
+   * Capability 5: stores a plugin state with the next revision. A `machine` state goes to the daemon of its place
+   * only, so no other machine sees it; a `shared` state goes to every v3 daemon (docs/v3/architecture.md section 1.4).
    */
   private setState(
     socket: WebSocket,
@@ -605,9 +772,13 @@ export class ConnectBridge {
   ) {
     const answer = (error: string | null) =>
       send(socket, { type: "request-answer", requestId: message.requestId, error });
-    const scope = `${placeId}/${message.plugin}`;
+    const scope = message.scope ?? "machine";
+    const [kind, key, tag] =
+      scope === "shared"
+        ? [PLUGIN_SHARED_STATE_KIND, message.plugin, DAEMON_TAG]
+        : [PLUGIN_STATE_KIND, `${placeId}/${message.plugin}`, placeTag(placeId)];
     const sql = this.ctx.storage.sql;
-    const stored = store.getPluginKv(sql, PLUGIN_STATE_KIND, scope);
+    const stored = store.getPluginKv(sql, kind, key);
     const rev = stored === null ? null : decodeState(stored).rev;
     if (message.expectedRev !== undefined && message.expectedRev !== rev)
       return answer(
@@ -617,11 +788,11 @@ export class ConnectBridge {
     const bytes = new TextEncoder().encode(JSON.stringify({ rev: next, blob: message.blob ?? null }));
     if (bytes.byteLength > PLUGIN_STATE_MAX_BYTES)
       return answer(`A plugin state holds at most ${PLUGIN_STATE_MAX_BYTES} bytes of JSON.`);
-    store.putPluginKv(sql, PLUGIN_STATE_KIND, scope, bytes.buffer as ArrayBuffer);
+    store.putPluginKv(sql, kind, key, bytes.buffer as ArrayBuffer);
     answer(null);
-    for (const each of this.ctx.getWebSockets(placeTag(placeId)))
+    for (const each of this.ctx.getWebSockets(tag))
       if (attachmentOf(each)?.phase === "v3" && each.readyState === WebSocket.OPEN)
-        send(each, { type: "state", plugin: message.plugin, blob: message.blob ?? null, rev: next });
+        send(each, { type: "state", plugin: message.plugin, blob: message.blob ?? null, rev: next, scope });
   }
 
   /** The accepted socket of a place in `phase`, or null when its machine is not connected that way. */
@@ -831,19 +1002,24 @@ function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[
 }
 
 /**
- * Path A: the cards on other machines that the place leaf reaches with a full, no-ask grant, and the address of each.
- * A card with no `address` or `hostname` in its body has nothing to link to.
+ * Path A: the cards on other machines that the place leaf reaches with a full, no-ask grant, the address of each, its
+ * kind, and the highest such level. The address is the `address` or `hostname` of the card body, else the hostname of
+ * its daemon exposure (`tunnels`); a card with none has nothing to link to.
  */
-function reachOf(graph: Graph, placeId: CardId, now: number): Peer[] {
+function reachOf(graph: Graph, placeId: CardId, now: number, tunnels: ReadonlyMap<CardId, string>): Peer[] {
   const leaf = findLeaf(graph, "place", placeId);
   if (leaf === null) return [];
   const peers: Peer[] = [];
   for (const card of graph.cards.values()) {
     if (card.placeId === null || card.placeId === placeId) continue;
-    const address = textField(card.body, "address") ?? textField(card.body, "hostname");
+    const address =
+      textField(card.body, "address") ?? textField(card.body, "hostname") ?? tunnels.get(card.id) ?? null;
     if (address === null) continue;
-    if (daemonGrants(graph, card.id, now).rows.some((row) => row.leafId === leaf))
-      peers.push({ cardId: card.id, machineId: card.placeId, address });
+    const level = daemonGrants(graph, card.id, now)
+      .rows.filter((row) => row.leafId === leaf)
+      .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
+    if (level !== null)
+      peers.push({ cardId: card.id, machineId: card.placeId, address, kind: card.kind, level });
   }
   return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }

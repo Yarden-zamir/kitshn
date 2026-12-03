@@ -3,8 +3,8 @@
 // stays the release binary until the cutover (docs/v3/roadmap.md, WP5) switches the release to `--v3`.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
@@ -23,7 +23,13 @@ import { execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Runner, bunRunner } from "./run.ts";
-import { DEFAULT_ALLOWED_PLUGINS, servePlugins } from "./socket.ts";
+import {
+  DEFAULT_ALLOWED_PLUGINS,
+  OWNER_ONLY,
+  type SocketAccess,
+  servePlugins,
+  socketAccess,
+} from "./socket.ts";
 import { PLUGIN_NAME, V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
@@ -67,6 +73,8 @@ export interface DaemonOptions {
   readonly probeMs?: number;
   /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows (main.ts). */
   readonly pluginSocket: string;
+  /** Who may open the plugin socket (`socketAccess`). Missing: the daemon user only. */
+  readonly pluginSocketAccess?: SocketAccess;
   /** K-629: kitshn accepted a connection. */
   readonly onAccepted?: () => void;
   /** K-629: a connection that kitshn accepted closed. */
@@ -92,11 +100,42 @@ export function allowedPlugins(env: string | undefined, fromFile: unknown): Read
   return new Set([...DEFAULT_ALLOWED_PLUGINS, ...extra]);
 }
 
+/** The gid of a group name in /etc/group, or null. Known limit: groups of a directory service stay unknown; use a gid. */
+export function groupIdOf(name: string, groupFile = "/etc/group"): number | null {
+  if (!existsSync(groupFile)) return null;
+  for (const line of readFileSync(groupFile, "utf8").split("\n")) {
+    const [group, , gid] = line.split(":");
+    if (group === name && gid !== undefined && gid !== "" && Number.isSafeInteger(Number(gid)))
+      return Number(gid);
+  }
+  return null;
+}
+
+/**
+ * Makes the folder of a group socket. The processes of the group need to pass through the folder, and the data folder
+ * stays 0700 because `machine.key`, `machine.json` and the backups live there. So a group socket in the data folder
+ * throws. A missing folder is made with mode 0750 and the socket's group; an existing folder stays as it is, because
+ * it can be a system folder such as /tmp.
+ */
+export function prepareSocketFolder(socket: string, data: string, access: SocketAccess): void {
+  if (access.mode === OWNER_ONLY.mode) return;
+  const folder = dirname(resolve(socket));
+  if (folder === resolve(data))
+    throw new Error(
+      `a plugin socket for a group needs its own folder, so ${data} stays 0700. Set KITSHN_PLUGINS_SOCKET or --socket to a path such as /run/kitshn/plugins.sock.`,
+    );
+  if (existsSync(folder)) return;
+  mkdirSync(folder, { recursive: true, mode: 0o750 });
+  if (access.group !== null) chownSync(folder, process.getuid?.() ?? -1, access.group);
+}
+
 /** Starts the daemon and returns its stop function. */
 export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const { identity, data, log } = options;
   // The link socket, the plugin socket and the backups live here, for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
+  const pluginAccess = options.pluginSocketAccess ?? OWNER_ONLY;
+  if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);
   const runner = options.runner ?? bunRunner;
   const grants = new GrantTable();
   const access = new AccessTable();
@@ -121,6 +160,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   let current: Connection | null = null;
   /** Whether kitshn accepted the current connection. */
   let accepted = false;
+  /** The title of the place card and the zone from the last `accepted`. */
+  let machineName = identity.machineId;
+  let zone: string | null = null;
   const linkSocket = process.platform === "win32" ? "\\\\.\\pipe\\kitshn-link" : join(data, "link.sock");
   const links = await serveLinks(linkSocket, {
     reach,
@@ -128,27 +170,33 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     log,
     audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
   });
-  const plugins = await servePlugins(options.pluginSocket, {
-    host,
-    grants,
-    access,
-    reach,
-    states,
-    worker: () => current,
-    linkSocket,
-    identity,
-    allowedPlugins: options.allowedPlugins,
-    log,
-    status: () => ({
-      version: options.version,
-      protocol: V3_PROTOCOL,
-      connected: accepted,
-      machineId: identity.machineId,
-      server: identity.server,
-      plugins: host.report(),
-      grantsCount: grants.size,
-    }),
-  });
+  const plugins = await servePlugins(
+    options.pluginSocket,
+    {
+      host,
+      grants,
+      access,
+      reach,
+      states,
+      worker: () => current,
+      linkSocket,
+      identity,
+      allowedPlugins: options.allowedPlugins,
+      log,
+      status: () => ({
+        version: options.version,
+        protocol: V3_PROTOCOL,
+        connected: accepted,
+        machineId: identity.machineId,
+        machineName,
+        zone,
+        server: identity.server,
+        plugins: host.report(),
+        grantsCount: grants.size,
+      }),
+    },
+    pluginAccess,
+  );
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
@@ -174,8 +222,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       states,
       jobs: jobRunner(host, env, options.update),
       log,
-      onAccepted: () => {
+      onAccepted: (handshake) => {
         accepted = true;
+        machineName = handshake.machineName ?? machineName;
+        zone = handshake.zone ?? zone;
         options.onAccepted?.();
       },
     },
@@ -266,10 +316,20 @@ export async function startMachine(
 ): Promise<() => void> {
   const identity = readIdentity(config);
   const machine: unknown = JSON.parse(readFileSync(config.machineFile, "utf8"));
-  const allowed = allowedPlugins(
-    process.env["KITSHN_ALLOWED_PLUGINS"],
-    typeof machine === "object" && machine !== null ? Reflect.get(machine, "allowedPlugins") : undefined,
+  const fromFile = (name: string): unknown =>
+    typeof machine === "object" && machine !== null ? Reflect.get(machine, name) : undefined;
+  const allowed = allowedPlugins(process.env["KITSHN_ALLOWED_PLUGINS"], fromFile("allowedPlugins"));
+  const env = (name: string) => process.env[name] || undefined;
+  const access = socketAccess(
+    {
+      mode: env("KITSHN_PLUGINS_SOCKET_MODE") ?? fromFile("pluginsSocketMode"),
+      group: env("KITSHN_PLUGINS_SOCKET_GROUP") ?? fromFile("pluginsSocketGroup"),
+    },
+    (name) => groupIdOf(name),
   );
+  // A group reaches the socket, never the secrets: the join files stay for the daemon user only.
+  if (access.mode !== OWNER_ONLY.mode)
+    for (const file of [config.machineFile, config.keyFile]) if (existsSync(file)) chmodSync(file, 0o600);
   log(
     `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets status only (K-1708)"}`,
   );
@@ -290,6 +350,7 @@ export async function startMachine(
     ),
     log,
     pluginSocket: config.pluginSocket,
+    pluginSocketAccess: access,
     allowedPlugins: allowed,
     onAccepted: () => watch.accepted(),
     onDropped: () => watch.dropped(),

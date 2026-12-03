@@ -1,8 +1,8 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
-import { allowedPlugins, readIdentity } from "./daemon.ts";
+import { allowedPlugins, groupIdOf, prepareSocketFolder, readIdentity } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { type MachineIo, machineEnv, runMachineCommand } from "./machine-cli.ts";
@@ -253,6 +253,38 @@ function joined(env: Record<string, string> = {}, answers: Record<string, unknow
   return { folder, io, out, err, calls, command, app };
 }
 
+describe("the folder of a group plugin socket", () => {
+  const group: { mode: 0o660; group: null } = { mode: 0o660, group: null };
+
+  it("keeps the data folder 0700: a group socket in it stops the daemon", () => {
+    const data = tempFolder();
+    expect(() => prepareSocketFolder(join(data, "plugins.sock"), data, group)).toThrow(/its own folder/);
+    expect(() =>
+      prepareSocketFolder(join(data, "plugins.sock"), data, { mode: 0o600, group: null }),
+    ).not.toThrow();
+  });
+
+  it("makes a missing socket folder 0750, and leaves an existing one alone", () => {
+    const root = tempFolder();
+    const made = join(root, "run", "kitshn");
+    prepareSocketFolder(join(made, "plugins.sock"), join(root, "data"), group);
+    expect(statSync(made).mode & 0o777).toBe(0o750);
+    const existing = join(root, "shared");
+    mkdirSync(existing, { mode: 0o755 });
+    prepareSocketFolder(join(existing, "plugins.sock"), join(root, "data"), group);
+    expect(statSync(existing).mode & 0o777).toBe(0o755);
+  });
+
+  it("finds a group id in the group file", () => {
+    const file = join(tempFolder(), "group");
+    writeFileSync(file, "root:x:0:\nkitshn-plugins:x:1234:t3,kitshn\nbroken\n");
+    expect(groupIdOf("kitshn-plugins", file)).toBe(1234);
+    expect(groupIdOf("root", file)).toBe(0);
+    expect(groupIdOf("nobody-here", file)).toBeNull();
+    expect(groupIdOf("x", join(tempFolder(), "missing"))).toBeNull();
+  });
+});
+
 describe("kitshn status (no kitshn 2 socket)", () => {
   it("reads machine.json and asks the daemon on the plugin socket", async () => {
     const m = joined();
@@ -278,6 +310,8 @@ describe("kitshn status (no kitshn 2 socket)", () => {
         protocol: V3_PROTOCOL,
         connected: true,
         machineId: "m1",
+        machineName: "m1",
+        zone: null,
         server: machine.server,
         plugins: [],
         grantsCount: 2,
@@ -314,7 +348,7 @@ describe("the commands that call kitshn on a joined machine", () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(1);
     expect(m.err.at(-1)).toContain(
-      "Set KITSHN_ATTEST, KITSHN_TOKEN, or pass --as-machine to act as this machine.",
+      "Set KITSHN_ATTEST, KITSHN_ATTEST_FILE, KITSHN_TOKEN, or pass --as-machine to act as this machine.",
     );
     expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
     expect(m.calls).toEqual([]);
@@ -337,6 +371,30 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
     expect(m.calls[0]?.headers).toMatchObject({ ...token, "x-kitshn-attest": "payload.signature" });
     expect(m.err).toEqual([]);
+  });
+
+  it("reads the attestation of KITSHN_ATTEST_FILE again on each command, and fails on a missing or empty file", async () => {
+    const env: Record<string, string> = {};
+    const m = joined(env);
+    const file = join(m.folder, "attest");
+    env["KITSHN_ATTEST_FILE"] = file;
+    writeFileSync(file, "first.token\n");
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
+    writeFileSync(file, "  second.token ");
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
+    expect(m.calls.map((call) => call.headers["x-kitshn-attest"])).toEqual(["first.token", "second.token"]);
+    for (const call of m.calls) expect(call.headers).toMatchObject(token);
+    writeFileSync(file, "\n");
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("which is empty");
+    env["KITSHN_ATTEST_FILE"] = join(m.folder, "missing");
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("cannot be read");
+    // KITSHN_ATTEST wins over the file.
+    env["KITSHN_ATTEST"] = "env.token";
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
+    expect(m.calls.at(-1)?.headers["x-kitshn-attest"]).toBe("env.token");
+    expect(m.calls).toHaveLength(3);
   });
 
   it("kitshn ops lists the MCP tools", async () => {

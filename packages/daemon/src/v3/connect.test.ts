@@ -117,6 +117,7 @@ async function setup(
     key?: MachinePrivateKey | null;
     jobs?: JobRunner;
     identity?: (server: string) => MachineIdentity;
+    onAccepted?: ConnectionDeps["onAccepted"];
   } = {},
 ) {
   const worker = fakeWorker();
@@ -141,6 +142,7 @@ async function setup(
     states,
     jobs: options.jobs ?? { run: async () => ({ ok: true, output: "done" }) },
     log: () => {},
+    ...(options.onAccepted === undefined ? {} : { onAccepted: options.onAccepted }),
   };
   let connection: Parameters<NonNullable<Parameters<typeof connect>[1]>>[0] | null = null;
   const closed = connect(deps, (opened) => (connection = opened));
@@ -149,10 +151,10 @@ async function setup(
 }
 
 /** Runs the handshake and returns the index after the first status. */
-async function handshake(worker: ReturnType<typeof fakeWorker>) {
+async function handshake(worker: ReturnType<typeof fakeWorker>, accepted: Record<string, string> = {}) {
   worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
   const answer = await worker.next("answer");
-  worker.send({ type: "accepted", fingerprint: "fp", protocol: V3_PROTOCOL });
+  worker.send({ type: "accepted", fingerprint: "fp", protocol: V3_PROTOCOL, ...accepted });
   await worker.next("exposures");
   return answer;
 }
@@ -260,11 +262,32 @@ describe("/connect after accepted", () => {
       hash: "h1",
     });
     worker.send({ type: "state", plugin: "demo", blob: { want: 1 }, rev: "r1" });
-    await until(() => grants.hash === "h1" && states.get("demo") !== null);
+    worker.send({ type: "state", plugin: "demo", blob: { all: 1 }, rev: "s1", scope: "shared" });
+    await until(() => grants.hash === "h1" && states.get("demo", "shared") !== null);
     expect(
       grants.check(C("app"), { verifier: "person", externalId: "ann@x.io", passkey: false }, "use").allowed,
     ).toBe(true);
-    expect(states.get("demo")).toEqual({ blob: { want: 1 }, rev: "r1" });
+    // A state with no scope is the machine's own; the shared one is kept apart.
+    expect(states.get("demo", "machine")).toEqual({ blob: { want: 1 }, rev: "r1" });
+    expect(states.get("demo", "shared")).toEqual({ blob: { all: 1 }, rev: "s1" });
+  });
+
+  it("gives the name of the place and the zone of the accept to the daemon", async () => {
+    const accepted: unknown[] = [];
+    const { worker } = await setup({ onAccepted: (handshake) => accepted.push(handshake) });
+    await handshake(worker, { machineName: "Kitchen Mac", zone: "example.com" });
+    expect(accepted).toEqual([{ machineName: "Kitchen Mac", zone: "example.com" }]);
+  });
+
+  it("reads a reach push with the kind and level of each peer, and one from before them", async () => {
+    const { worker, closed } = await setup();
+    await handshake(worker);
+    const peer = { cardId: "peer", machineId: "m2", address: "peer.example.com" };
+    worker.send({ type: "reach", peers: [{ ...peer, kind: "t3-app", level: "use" }], hash: "r1" });
+    worker.send({ type: "reach", peers: [peer], hash: "r2" });
+    worker.send({ type: "op", id: "after", op: "demo.echo", cardId: null, caller: owner, input: null });
+    await worker.next("result");
+    expect(await Promise.race([closed, Promise.resolve("open")])).toBe("open");
   });
 
   it("keeps the connection on grants and callers with the member ids of the v2 import", async () => {
@@ -401,8 +424,16 @@ describe("/connect after accepted", () => {
     const stored = connection().setState("demo", { want: 2 });
     const request = await worker.next("state-set");
     expect(request).toMatchObject({ plugin: "demo", blob: { want: 2 } });
+    // A machine state names no scope, so a Worker from before shared state reads it.
+    expect("scope" in request).toBe(false);
     worker.send({ type: "request-answer", requestId: request.requestId, error: null });
     await expect(stored).resolves.toBeUndefined();
+    const sharedFrom = worker.texts.length;
+    const shared = connection().setState("demo", { all: 1 }, undefined, "shared");
+    const sharedRequest = await worker.next("state-set", sharedFrom);
+    expect(sharedRequest).toMatchObject({ plugin: "demo", scope: "shared" });
+    worker.send({ type: "request-answer", requestId: sharedRequest.requestId, error: null });
+    await expect(shared).resolves.toBeUndefined();
     const from = worker.texts.length;
     const refused = connection().setState("demo", "x");
     const second = await worker.next("state-set", from);

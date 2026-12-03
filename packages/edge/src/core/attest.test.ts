@@ -42,6 +42,21 @@ describe("plugin attestations", () => {
     expect(await verifyAttestation(far.token, () => key.x, 1000)).toMatchObject({ ok: false });
   });
 
+  it("signs a group into the token, and refuses a group that is no plugin name", async () => {
+    const key = await newMachineKey();
+    const claim = { placeId: "p1", plugin: "t3", subject: "thread-1", group: "agents" };
+    const { token } = await signAttestation(key, claim, 1000);
+    expect(await verifyAttestation(token, () => key.x, 2000)).toMatchObject({
+      ok: true,
+      payload: { subject: "thread-1", group: "agents" },
+    });
+    await expect(signAttestation(key, { ...claim, group: "Agents" }, 1000)).rejects.toThrow(/group/);
+    await expect(signAttestation(key, { ...claim, group: "a:b" }, 1000)).rejects.toThrow(/group/);
+    const plain = await signAttestation(key, { placeId: "p1", plugin: "t3", subject: "s" }, 1000);
+    const checked = await verifyAttestation(plain.token, () => key.x, 2000);
+    expect(checked.ok && "group" in checked.payload).toBe(false);
+  });
+
   it("gives a plugin the card kinds of its name and its name with a dash", () => {
     expect(pluginOwnsKind("t3", "t3")).toBe(true);
     expect(pluginOwnsKind("t3", "t3-thread")).toBe(true);

@@ -27,6 +27,11 @@ export interface AttestPayload {
   readonly plugin: string;
   readonly subject: string;
   readonly labels?: Readonly<Record<string, string>>;
+  /**
+   * The group of the subject, with the form of a plugin name, such as `agents`. On the first call of a subject, the
+   * Worker puts its new leaf in the Member set of `<placeId>/<plugin>:<group>`, never again after that.
+   */
+  readonly group?: string;
   /** Epoch ms. The token is valid while `now < exp`. */
   readonly exp: number;
 }
@@ -80,6 +85,14 @@ export const BARE_PLUGIN_OPS = ["card.create", "card.set_data", "card.delete"] a
 export const pluginOwnsKind = (plugin: string, kind: string) =>
   kind === plugin || kind.startsWith(`${plugin}-`);
 
+/** Why a group name is not valid, or null. A group name has the form of a plugin name. */
+export const groupProblem = (group: string): string | null =>
+  PLUGIN_NAME.test(group) ? null : "a group name has the form of a plugin name, such as agents";
+
+/** The name of the Member set of an attested group. */
+export const attestedGroupName = (placeId: string, plugin: string, group: string) =>
+  `${placeId}/${plugin}:${group}`;
+
 /** The externalId of the `place` leaf of an attested subject. */
 export const attestedExternalId = (placeId: string, plugin: string, subject: string) =>
   `${placeId}/${plugin}:${subject}`;
@@ -103,13 +116,16 @@ export async function signAttestation(
     readonly plugin: string;
     readonly subject: string;
     readonly labels?: Readonly<Record<string, string>> | undefined;
+    readonly group?: string | undefined;
   },
   now: number,
   ttlMs?: number,
 ): Promise<{ readonly token: string; readonly exp: number }> {
   if (!PLUGIN_NAME.test(claim.plugin)) throw new Error(`${claim.plugin} is no plugin name`);
   const problem =
-    subjectProblem(claim.subject) ?? (claim.labels === undefined ? null : labelsProblem(claim.labels));
+    subjectProblem(claim.subject) ??
+    (claim.labels === undefined ? null : labelsProblem(claim.labels)) ??
+    (claim.group === undefined ? null : groupProblem(claim.group));
   if (problem !== null) throw new Error(problem);
   const exp = now + attestTtl(ttlMs);
   const payload: AttestPayload = {
@@ -118,6 +134,7 @@ export async function signAttestation(
     plugin: claim.plugin,
     subject: claim.subject,
     ...(claim.labels === undefined ? {} : { labels: claim.labels }),
+    ...(claim.group === undefined ? {} : { group: claim.group }),
     exp,
   };
   const body = toBase64url(new TextEncoder().encode(JSON.stringify(payload)));
@@ -134,12 +151,16 @@ function decodePayload(body: string): AttestPayload | string {
     return "the token is not base64url JSON";
   }
   if (typeof value !== "object" || value === null) return "the token holds no object";
-  const { v, placeId, plugin, subject, labels, exp } = value as Record<string, unknown>;
+  const { v, placeId, plugin, subject, labels, group, exp } = value as Record<string, unknown>;
   if (v !== 1) return "the token has an unknown version";
   if (typeof placeId !== "string" || placeId === "") return "the token names no place";
   if (typeof plugin !== "string" || !PLUGIN_NAME.test(plugin)) return "the token names no valid plugin";
   if (typeof subject !== "string") return "the token names no subject";
-  const problem = subjectProblem(subject) ?? (labels === undefined ? null : labelsProblem(labels));
+  if (group !== undefined && typeof group !== "string") return "the token names a group that is no text";
+  const problem =
+    subjectProblem(subject) ??
+    (labels === undefined ? null : labelsProblem(labels)) ??
+    (group === undefined ? null : groupProblem(group));
   if (problem !== null) return problem;
   if (typeof exp !== "number" || !Number.isSafeInteger(exp)) return "the token has no expiry";
   return {
@@ -148,6 +169,7 @@ function decodePayload(body: string): AttestPayload | string {
     plugin,
     subject,
     ...(labels === undefined ? {} : { labels: labels as Record<string, string> }),
+    ...(group === undefined ? {} : { group }),
     exp,
   };
 }

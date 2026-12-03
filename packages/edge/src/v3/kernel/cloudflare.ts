@@ -1,5 +1,6 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import type { CardId, Graph } from "@kitshn/core";
+import type { Service } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
@@ -11,7 +12,7 @@ import {
   type ReconcileResult,
 } from "../reconcile/engine.ts";
 import { planDesired, type Exposure, type PlanInput } from "../reconcile/plan.ts";
-import { placeMachines } from "./connect.ts";
+import { daemonTunnels, placeMachines, type DaemonTunnel } from "./connect.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 
@@ -25,12 +26,40 @@ export interface CloudflareConfig {
   readonly tunnelOf: (placeId: CardId) => string | null;
 }
 
+/** The cloudflared ingress service of a daemon exposure. */
+const ingressOf = (service: Service) =>
+  service.kind === "port" ? `http://localhost:${service.port}` : `unix:${service.path}`;
+
 /**
- * The exposures of every card whose plugin declares them. A card whose body does not decode loses its exposures, so
- * its hostnames close and the rest of the map still reconciles; the error goes to the log.
+ * The exposures of every card whose plugin declares them, then the tunnel exposures that daemons reported (`daemon`,
+ * from `daemonTunnels`). A card whose body does not decode loses its exposures, so its hostnames close and the rest of
+ * the map still reconciles; the error goes to the log. A daemon exposure of a hostname that another exposure claims
+ * stays out, so it can never take a hostname away or stop the plan.
  * Known limit: `offline` is always false, because the kernel has no machine state yet (K-1108). Revisit with WP3.
  */
-export function exposuresOf(graph: Graph, registry: Registry, config: CloudflareConfig): Exposure[] {
+export function exposuresOf(
+  graph: Graph,
+  registry: Registry,
+  config: CloudflareConfig,
+  daemon: readonly (DaemonTunnel & { readonly placeId: CardId })[] = [],
+): Exposure[] {
+  const declared = declaredExposures(graph, registry, config);
+  const claimed = new Set(declared.map((exposure) => exposure.hostname));
+  const reported = daemon.flatMap(({ placeId, cardId, hostname, service }): Exposure[] => {
+    if (claimed.has(hostname)) {
+      console.warn(`v3 daemon exposure ${hostname} of ${cardId} is claimed already; it stays out`);
+      return [];
+    }
+    const tunnelId = config.tunnelOf(placeId);
+    if (tunnelId === null) return [];
+    claimed.add(hostname);
+    const target = { kind: "tunnel", tunnelId, service: ingressOf(service), offline: false } as const;
+    return [{ cardId, hostname, zoneId: config.zoneId, target }];
+  });
+  return [...declared, ...reported];
+}
+
+function declaredExposures(graph: Graph, registry: Registry, config: CloudflareConfig): Exposure[] {
   return [...graph.cards.values()].flatMap((card): Exposure[] => {
     let desired;
     try {
@@ -110,7 +139,7 @@ export async function reconcileCloudflare(input: {
   const { sql, graph, registry, config, now, expired } = input;
   const plan = planDesired({
     graph,
-    exposures: exposuresOf(graph, registry, config),
+    exposures: exposuresOf(graph, registry, config, daemonTunnels(sql, graph)),
     now,
     edgeScript: config.edgeScript,
     serviceTokenId: serviceTokenIds(sql, graph),

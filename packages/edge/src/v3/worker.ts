@@ -215,6 +215,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       release: this.env.KITSHN_VERSION,
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
+      zone: this.env.KITSHN_ZONE,
+      reservedHosts: LIBRARIES.map((library) => libraryHost(library, this.env.KITSHN_ZONE)),
     };
   }
 
@@ -355,6 +357,10 @@ async function fromBucket(
   return text("Not found.", 404);
 }
 
+/** K-1116: the page and file libraries, each on its own host of the zone. */
+const LIBRARIES = ["page", "file"] as const;
+const libraryHost = (library: (typeof LIBRARIES)[number], zone: string) => `${library}s.${zone}`;
+
 /**
  * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
  * offline page while that origin is down.
@@ -365,12 +371,7 @@ export async function serveHost(
   stub: DurableObjectStub<ProductionKitshnV3>,
 ): Promise<Response> {
   const url = new URL(request.url);
-  const library =
-    url.hostname === `pages.${env.KITSHN_ZONE}`
-      ? "page"
-      : url.hostname === `files.${env.KITSHN_ZONE}`
-        ? "file"
-        : null;
+  const library = LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null;
   // K-1116: a page or a file opens over HTTPS only. 308 keeps the method.
   if (library !== null && url.protocol === "http:") {
     url.protocol = "https:";

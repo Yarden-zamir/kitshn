@@ -52,9 +52,29 @@ const hasOwnCredential = (env: Env) =>
 export const AS_MACHINE = "--as-machine";
 
 /**
+ * The attestation of a command: `KITSHN_ATTEST`, else the trimmed token in the file that `KITSHN_ATTEST_FILE` names.
+ * Each command reads the file again, so a plugin renews the token of a long-lived process on disk. A file that cannot
+ * be read or is empty throws, so the command never falls back to another identity. null: neither is set.
+ */
+export function attestOf(env: Env): string | null {
+  if (env["KITSHN_ATTEST"]) return env["KITSHN_ATTEST"];
+  const file = env["KITSHN_ATTEST_FILE"];
+  if (!file) return null;
+  let token: string;
+  try {
+    token = readFileSync(file, "utf8").trim();
+  } catch (error) {
+    throw new CliError(`KITSHN_ATTEST_FILE names ${file}, which cannot be read: ${errorText(error)}`);
+  }
+  if (token === "") throw new CliError(`KITSHN_ATTEST_FILE names ${file}, which is empty.`);
+  return token;
+}
+
+/**
  * The environment of a command that calls kitshn on a joined machine. `KITSHN_SERVER` comes from machine.json when it
  * is not set. The identity is, in this order:
- * 1. `KITSHN_ATTEST`: the attested subject. The machine token goes with it only so Access lets the call in.
+ * 1. `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` (`attestOf`): the attested subject. The machine token goes with it only
+ *    so Access lets the call in.
  * 2. A credential of the caller's own (`KITSHN_TOKEN`, the Access variables, GitHub Actions OIDC).
  * 3. `--as-machine`: the whole machine, with a notice on stderr.
  * Else the command fails, so no local process acts as the machine by default. The machine token goes only to the
@@ -79,14 +99,17 @@ export function machineEnv(
       throw new CliError(`${reason} sends the machine token only to ${machine.server}, not to ${target}.`);
     return { ...withServer, KITSHN_TOKEN: `${machine.clientId}:${machine.clientSecret}` };
   };
-  if (env["KITSHN_ATTEST"]) return machineToken("KITSHN_ATTEST");
+  const attest = attestOf(env);
+  if (attest !== null) return { ...machineToken("KITSHN_ATTEST"), KITSHN_ATTEST: attest };
   if (hasOwnCredential(env)) return withServer;
   if (asMachine) {
     const machineEnv = machineToken(AS_MACHINE);
     notice(`kitshn: acting as machine ${machine.machineId} (${AS_MACHINE})`);
     return machineEnv;
   }
-  throw new CliError(`Set KITSHN_ATTEST, KITSHN_TOKEN, or pass ${AS_MACHINE} to act as this machine.`);
+  throw new CliError(
+    `Set KITSHN_ATTEST, KITSHN_ATTEST_FILE, KITSHN_TOKEN, or pass ${AS_MACHINE} to act as this machine.`,
+  );
 }
 
 export interface MachineIo extends CliIo {
