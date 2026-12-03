@@ -18,7 +18,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * A `fetch` of `POST` requests to `server`, sent by the daemon on `socket` as the subject of `attest`. A null `attest`
- * sends none: the daemon then forwards only the read ops of `kitshn logs`, as the machine (`UNATTESTED_FORWARD_OPS`).
+ * sends none: the daemon then forwards only the read ops of `kitshn logs`, as the machine (logs-bridge.ts).
  */
 export function daemonFetch(socket: string, server: string, attest: string | null): Fetch {
   const origin = new URL(server).origin;

@@ -1016,13 +1016,16 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
         "cf-access-client-secret": "m1-secret",
       });
     const cases: Array<[{ path: string; headers?: Record<string, string> }, RegExp]> = [
-      [{ path: "/op/compose.deploy" }, /forwards \/op\/compose.deploy only with an attestation/],
-      [{ path: "/op/exec.call" }, /only with an attestation/],
-      [{ path: "/op/exec.run" }, /only with an attestation/],
-      [{ path: "/op/card.delete" }, /only with an attestation/],
-      [{ path: "/op/state.read" }, /only with an attestation/],
-      [{ path: "/op/cf-app.logs" }, /only with an attestation/],
-      [{ path: "/mcp" }, /forwards \/mcp only with an attestation/],
+      [
+        { path: "/op/compose.deploy" },
+        /reaches only compose.logs and compose.logs_live, not \/op\/compose.deploy/,
+      ],
+      [{ path: "/op/exec.call" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/exec.run" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/card.delete" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/state.read" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/op/cf-app.logs" }, /reaches only compose.logs and compose.logs_live/],
+      [{ path: "/mcp" }, /reaches only .*, not \/mcp\./],
       [{ path: "/op/passkey/compose.logs" }, /no passkey op/],
       [{ path: "/op/compose.logs?x=1" }, /no query or fragment/],
       [{ path: "/op/compose.logs/" }, /only \/op\/<op> and \/mcp/],

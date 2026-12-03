@@ -12,7 +12,7 @@
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
-//   With no attestation, it forwards only the read ops of `kitshn logs`, as the machine (`UNATTESTED_FORWARD_OPS`).
+//   With no attestation, it forwards only the compose log reads, as the machine (logs-bridge.ts).
 import type { CardId, DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
@@ -32,6 +32,7 @@ import { type Socket, createServer } from "node:net";
 import type { Connection, MachineIdentity, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
+import { logsBridgeProblem } from "./logs-bridge.ts";
 import type { ExternalPlugin, OpContext, PluginHost, StreamSink } from "./plugin.ts";
 import {
   type AskStatus,
@@ -61,14 +62,6 @@ const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 
 /** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
 const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
-
-/**
- * The ops that a `forward` with no attestation reaches, as the whole machine: the reads of `kitshn logs` for compose
- * cards, which a local user of kitshn 2 also had. Every member of the socket group can read these logs.
- * Known limit: a temporary bridge for agent users until T3 Code sets `KITSHN_ATTEST_FILE`. Remove it then. Ops carry no
- * read-only flag to derive this list from, so it stays explicit; never add an op that changes state.
- */
-export const UNATTESTED_FORWARD_OPS: ReadonlySet<string> = new Set(["compose.logs", "compose.logs_live"]);
 
 /** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */
 export const MAX_FORWARD_BYTES = 100 * 1024 * 1024;
@@ -546,7 +539,7 @@ class PluginSession {
    * machine's key, must not be expired, and must name a plugin that this machine allows. The caller sends no
    * credential of its own: the daemon adds the machine's Access service token, and the attestation goes on with it,
    * so kitshn acts as the attested subject alone and never as the machine. A forward with no attestation reaches only
-   * `UNATTESTED_FORWARD_OPS`, as the machine.
+   * the ops of the logs bridge (`logsBridgeProblem`), as the machine.
    */
   async #forwardCheck(
     message: Extract<PluginMessage, { type: "forward" }>,
@@ -567,10 +560,9 @@ class PluginSession {
       "CF-Access-Client-Secret": identity.clientSecret,
     };
     if (message.attest === undefined) {
-      const op = url.pathname.slice("/op/".length);
-      if (!url.pathname.startsWith("/op/") || !UNATTESTED_FORWARD_OPS.has(op))
-        return `the daemon forwards ${url.pathname} only with an attestation. Set KITSHN_ATTEST or KITSHN_ATTEST_FILE.`;
-      this.deps.log(`forwarded ${op} with no attestation, as the machine (kitshn logs)`);
+      const problem = logsBridgeProblem(url, identity.server);
+      if (problem !== null) return problem;
+      this.deps.log(`forwarded ${url.pathname} with no attestation, as the machine (kitshn logs)`);
       return { url, headers: machineToken };
     }
     const key = identity.attestKey();

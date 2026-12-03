@@ -12,6 +12,7 @@ import { connect } from "node:net";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
 import type { Command, DaemonConfig } from "./main.ts";
+import { LOGS_BRIDGE, logsBridgeProblem } from "./logs-bridge.ts";
 import type { LocalStatus } from "./protocol.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -70,13 +71,6 @@ const hasOwnCredential = (env: Env) =>
 /** The flag that says, on each call, to act as the whole machine. */
 export const AS_MACHINE = "--as-machine";
 
-/**
- * `kitshn logs` with no identity acts as the whole machine, as a local user of kitshn 2 did. The daemon route reaches
- * only the read ops of `UNATTESTED_FORWARD_OPS` (socket.ts). Known limit: a temporary bridge for agent users until
- * T3 Code sets `KITSHN_ATTEST_FILE`. Remove it then.
- */
-export const LOGS_BRIDGE = "kitshn logs with no identity";
-
 /** Why a command with no identity of its own may act as the whole machine; null: it may not. */
 export type ActsAsMachine = typeof AS_MACHINE | typeof LOGS_BRIDGE | null;
 
@@ -100,8 +94,8 @@ export function attestOf(env: Env): string | null {
 }
 
 /**
- * The environment of a command that calls kitshn on a joined machine. `KITSHN_SERVER` comes from machine.json when it
- * is not set. The identity is, in this order:
+ * The environment of a command that calls kitshn on a joined machine, and `actedAs`: the reason when it acts as the
+ * whole machine, else null. `KITSHN_SERVER` comes from machine.json when it is not set. The identity is, in this order:
  * 1. `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` (`attestOf`): the attested subject. The machine token goes with it only
  *    so Access lets the call in.
  * 2. A credential of the caller's own (`KITSHN_TOKEN`, the Access variables, GitHub Actions OIDC).
@@ -115,7 +109,7 @@ export function machineEnv(
   machine: MachineFile,
   acts: ActsAsMachine,
   notice: (line: string) => void,
-): Env {
+): { readonly env: Env; readonly actedAs: ActsAsMachine } {
   const target = server ?? (env["KITSHN_SERVER"] || machine.server);
   const own = URL.canParse(target) && new URL(target).origin === new URL(machine.server).origin;
   const withServer = { ...env, KITSHN_SERVER: env["KITSHN_SERVER"] || machine.server };
@@ -125,12 +119,13 @@ export function machineEnv(
     return { ...withServer, KITSHN_TOKEN: `${machine.clientId}:${machine.clientSecret}` };
   };
   const attest = attestOf(env);
-  if (attest !== null) return { ...machineToken("KITSHN_ATTEST"), KITSHN_ATTEST: attest };
-  if (hasOwnCredential(env)) return withServer;
+  if (attest !== null)
+    return { env: { ...machineToken("KITSHN_ATTEST"), KITSHN_ATTEST: attest }, actedAs: null };
+  if (hasOwnCredential(env)) return { env: withServer, actedAs: null };
   if (acts !== null) {
     const machineEnv = machineToken(acts);
     notice(`kitshn: acting as machine ${machine.machineId} (${acts})`);
-    return machineEnv;
+    return { env: machineEnv, actedAs: acts };
   }
   throw new CliError(
     `Set KITSHN_ATTEST, KITSHN_ATTEST_FILE, KITSHN_TOKEN, or pass ${AS_MACHINE} to act as this machine.`,
@@ -261,17 +256,23 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
  */
 export const GROUP_PLUGIN_SOCKET = "/run/kitshn-plugins/plugins.sock";
 
+/** The files of a command that calls kitshn (`DaemonConfig`, or the app command of main.ts). */
+interface MachineFiles {
+  readonly machineFile: string;
+  readonly pluginSocket: string;
+  readonly pluginSocketNamed: boolean;
+}
+
 /**
- * The plugin socket of the daemon route: `pluginSocket`, or `GROUP_PLUGIN_SOCKET` when `KITSHN_PLUGINS_SOCKET` is not
- * set, `pluginSocket` (this user's own default) is missing and the group socket exists.
+ * The plugin socket of the daemon route: `pluginSocket`, or `GROUP_PLUGIN_SOCKET` when no flag or variable named the
+ * socket, `pluginSocket` (this user's own default) is missing and the group socket exists.
  */
 export function daemonSocketOf(
-  env: Env,
-  pluginSocket: string,
+  files: Pick<MachineFiles, "pluginSocket" | "pluginSocketNamed">,
   exists: (path: string) => boolean = existsSync,
 ): string {
-  if (env["KITSHN_PLUGINS_SOCKET"] || exists(pluginSocket) || !exists(GROUP_PLUGIN_SOCKET))
-    return pluginSocket;
+  if (files.pluginSocketNamed || exists(files.pluginSocket) || !exists(GROUP_PLUGIN_SOCKET))
+    return files.pluginSocket;
   return GROUP_PLUGIN_SOCKET;
 }
 
@@ -283,18 +284,33 @@ export function daemonSocketOf(
  */
 interface Route {
   readonly env: Env;
-  /** The daemon route: its `fetch`, and no credentials of the CLI. */
-  readonly daemon?: { readonly fetch: Fetch; readonly credentials: () => Promise<Record<string, string>> };
+  /** The daemon route, or the logs bridge with machine.json: the `fetch` of every request. */
+  readonly fetch?: Fetch;
+  /** The daemon route: no credentials of the CLI. */
+  readonly credentials?: () => Promise<Record<string, string>>;
 }
 
 async function routeOf(
   server: string | null,
-  files: { readonly machineFile: string; readonly pluginSocket: string },
+  files: MachineFiles,
   acts: ActsAsMachine,
   io: MachineIo,
 ): Promise<Route> {
   const read = readMachine(files.machineFile);
-  if (read.ok) return { env: machineEnv(server, io.env, read.machine, acts, io.err) };
+  if (read.ok) {
+    const { env, actedAs } = machineEnv(server, io.env, read.machine, acts, io.err);
+    if (actedAs !== LOGS_BRIDGE) return { env };
+    // The machine token goes only to the ops of the bridge, whatever --plugin names.
+    const inner = io.fetch ?? fetch;
+    const machineServer = read.machine.server;
+    return {
+      env,
+      fetch: (url, init) => {
+        const problem = logsBridgeProblem(url, machineServer);
+        return problem === null ? inner(url, init) : Promise.reject(new CliError(problem));
+      },
+    };
+  }
   if (acts === AS_MACHINE) throw new CliError(`${AS_MACHINE} needs a joined machine, but ${read.problem}.`);
   // attestOf runs first, so an unreadable or empty KITSHN_ATTEST_FILE fails with any credential.
   const attest = attestOf(io.env);
@@ -304,7 +320,7 @@ async function routeOf(
     throw new CliError(
       `${read.problem}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
     );
-  const socket = daemonSocketOf(io.env, files.pluginSocket);
+  const socket = daemonSocketOf(files);
   const daemon = await askStatus(socket, io.statusTimeoutMs ?? 2000);
   if (daemon === null)
     throw new CliError(
@@ -318,7 +334,8 @@ async function routeOf(
     io.err(`kitshn: acting as machine ${daemon.machineId} through ${socket} (${LOGS_BRIDGE})`);
   return {
     env: { ...io.env, KITSHN_SERVER: daemon.server },
-    daemon: { fetch: daemonFetch(socket, daemon.server, attest), credentials: async () => ({}) },
+    fetch: daemonFetch(socket, daemon.server, attest),
+    credentials: async () => ({}),
   };
 }
 
@@ -331,11 +348,12 @@ async function callKitshn(
   init: RequestInit,
 ) {
   const { credentials } = await import("kitshn/v3");
-  const { env, daemon } = await routeOf(config.server, config, asMachine ? AS_MACHINE : null, io);
+  const route = await routeOf(config.server, config, asMachine ? AS_MACHINE : null, io);
+  const { env } = route;
   const server = config.server ?? (env["KITSHN_SERVER"] || undefined);
   if (server === undefined) throw new CliError("Name the kitshn server with --server or KITSHN_SERVER.");
-  const fetcher = daemon?.fetch ?? io.fetch ?? fetch;
-  const headers = await (daemon?.credentials ?? credentials(server, env, fetcher))();
+  const fetcher = route.fetch ?? io.fetch ?? fetch;
+  const headers = await (route.credentials ?? credentials(server, env, fetcher))();
   const response = await fetcher(new URL(path, server), {
     ...init,
     headers: { ...headers, ...(init.body === undefined ? {} : { "content-type": "application/json" }) },
@@ -421,11 +439,7 @@ async function ops(config: DaemonConfig, json: boolean, asMachine: boolean, io: 
 const CALLS_KITSHN: ReadonlySet<string> = new Set(["deploy", "logs", "share", "op"]);
 
 /** A command of the v3 app CLI, with the server and an identity from `machineEnv` for a command that calls kitshn. */
-async function app(
-  argv: readonly string[],
-  files: { readonly machineFile: string; readonly pluginSocket: string },
-  io: MachineIo,
-): Promise<number> {
+async function app(argv: readonly string[], files: MachineFiles, io: MachineIo): Promise<number> {
   const { runCli } = await import("kitshn/v3");
   const asMachine = argv.includes(AS_MACHINE);
   // runCli checks the flags itself and knows no --as-machine.
@@ -441,13 +455,8 @@ async function app(
   const server = typeof values.server === "string" ? values.server : null;
   // The first argument, not the first positional of this loose parse: `--body logs op …` runs `op` in runCli.
   const logs = args[0] === "logs";
-  const { env, daemon } = await routeOf(
-    server,
-    files,
-    asMachine ? AS_MACHINE : logs ? LOGS_BRIDGE : null,
-    io,
-  );
-  return runCli(args, { ...io, env, ...daemon });
+  const route = await routeOf(server, files, asMachine ? AS_MACHINE : logs ? LOGS_BRIDGE : null, io);
+  return runCli(args, { ...io, ...route });
 }
 
 type MachineCommand = Extract<Command, { kind: "status" | "state" | "ops" | "plugins" | "inspect" | "app" }>;

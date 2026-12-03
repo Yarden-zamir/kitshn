@@ -431,7 +431,7 @@ export const PluginMessage = Schema.Union([
    * The head of one `POST` to kitshn (`/op/<op>` or `/mcp`) from the CLI of a user that cannot read machine.json, as the
    * subject of `attest`. Needs no `register`, and takes one request per connection: the body follows in `forward-data`,
    * and `forward-end` sends it. The daemon answers with `forward-head`, `forward-data` and `forward-end`. With no
-   * `attest`, the daemon forwards only the read ops of `kitshn logs` (`UNATTESTED_FORWARD_OPS` of socket.ts).
+   * `attest`, the daemon forwards only the read ops of `kitshn logs` (logs-bridge.ts).
    */
   Schema.Struct({
     type: Schema.Literal("forward"),

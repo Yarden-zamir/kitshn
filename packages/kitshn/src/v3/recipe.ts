@@ -23,8 +23,9 @@ const RepoPath = Text.check(
 );
 /** A store key is an environment variable name, because `stores.inject` hands keys to workloads as variables. */
 const StoreKey = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/));
-/** The same rule as the plugin registry of the Worker. */
-const PluginKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
+/** A plugin kind: the same rule as the plugin registry of the Worker. */
+export const PLUGIN_KIND = /^[a-z][a-z0-9-]{0,63}$/;
+const PluginKind = Schema.String.check(Schema.isPattern(PLUGIN_KIND));
 
 /**
  * Capability 7. Without `dump`, the backup engine takes a two-pass backup with `quiesce`/`resume` or `stop`/`start`
