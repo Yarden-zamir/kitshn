@@ -25,11 +25,13 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
    - Start with `🤖` and keep it concise.
    - Include a **`### Decisions`** section listing every choice the brief did not make (one line each with its reason), or `none`.
    - Attach screenshots above any trailing metadata blocks.
-7. **Mark ready & queue:**
+7. **Mark ready, get reviewed, then queue:**
    - Delete `PLAN.md` if still present, push final commit, verify `pnpm run check` is green.
    - Run `gh pr ready <n>`.
-   - Run `scripts/queue-pr.sh <n>` (enables auto-merge and handles GitHub merge-queue quirks). Do not use `--admin` (coordinator only).
-   - Call `watch_pull_request` on the PR URL (unless you are a delegated child — children never watch; end with `FINAL REPORT` naming PR URL, head SHA, and checks state).
+   - **Do not queue or enable auto-merge until 2 independent Codex Terra reviews approve the final PR head SHA** (see `.claude/skills/kitshn-coordinate/SKILL.md`). Delegated children end with `FINAL REPORT` naming the PR URL, head SHA, and checks state so the coordinator runs the two reviews.
+   - If fixes are pushed after queueing or approval, dequeue the PR first via GraphQL `dequeuePullRequest` (if queued), push the fixes, and obtain fresh approvals on the new head SHA before re-queueing.
+   - Once both reviews approve the final head SHA, run `scripts/queue-pr.sh <n>` (enables auto-merge and handles GitHub merge-queue quirks). Do not use `--admin` (coordinator only).
+   - Call `watch_pull_request` on the PR URL (unless you are a delegated child — children never watch).
 8. **When base moves:** a PR does not have to be up to date with `v3`/`main`. Only if new commits conflict or change behavior you depend on, merge `origin/v3` (merge, not rebase), adapt, re-run `pnpm run check`, and push.
 
 ## A failure that looks unrelated
