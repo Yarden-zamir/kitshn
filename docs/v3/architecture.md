@@ -173,7 +173,7 @@ cards         -- id, kind, place_id, room_id, public, body (exposures, plugin da
 members       -- id, kind (leaf|set), verifier, external_id, body
 member_edges  -- set_id, member_id (cycle-checked)
 wires         -- id, target_kind (room|card), target_id, who, level, ops, needs_passkey, asks, ends_at (INDEXED)
-ui_layout     -- scope, body (grid coords only — NEVER read by security)
+ui_layout     -- scope, body (grid coords and per-card display settings only — NEVER read by security)
 changes       -- id, at, member, summary, patch, undoes (K-1503: 90d / 5,000 revs)
 jobs          -- id, place_id, card_id, kind, caller, state, progress, summary (rolling 30d prune)
 asks          -- id, caller, shape, target, spec, args_hash, approver, state, expires_at

@@ -1,0 +1,168 @@
+// How a card shows its site: the favicon or the type icon, a live frame, the social image or the description. Pure, so
+// the tile, the card panel and the tests share one set of rules.
+import { cardTarget, targetKey, type Card, type Graph } from "@kitshn/core/client";
+import type { UiPrefs } from "../lib/prefs.ts";
+import { addressUrl } from "../viewers/AddressPill.tsx";
+import { commitSlots } from "./drop.ts";
+import {
+  computePushLayout,
+  toSpan,
+  type CardDisplay,
+  type Layout,
+  type ShowMode,
+  type Span,
+} from "./grid.ts";
+import { DEFAULT_WINDOW, packRoom } from "./model.ts";
+import type { SiteMeta } from "./site-meta.ts";
+
+/**
+ * Limit: `frameReason` is free text from packages/edge/src/v3/kernel/site-meta.ts, so these read its words. Revisit
+ * when `SiteMeta` names the reason with a typed kind.
+ */
+const reasonHas = (meta: SiteMeta, words: readonly string[]) =>
+  words.some((word) => meta.frameReason?.includes(word) === true);
+
+/** The site refuses every frame on purpose (`X-Frame-Options` or CSP `frame-ancestors`). */
+export const refusesFrame = (meta: SiteMeta) =>
+  !meta.frameable && reasonHas(meta, ["X-Frame-Options", "frame-ancestors"]);
+
+/**
+ * The Worker probe met a Cloudflare Access login. The browser of the viewer usually holds the Access cookie, so the
+ * frame can still load.
+ */
+export const behindAccess = (meta: SiteMeta) => !meta.frameable && reasonHas(meta, ["Cloudflare Access"]);
+
+/** The address that a frame loads: the address after redirects when the metadata knows it. */
+export const frameSrc = (address: string, meta: SiteMeta | null) => meta?.url ?? addressUrl(address);
+
+/** A frame of this app inside itself would nest without end (an admin card that points at this host). */
+const isThisOrigin = (url: string) => URL.canParse(url) && new URL(url).origin === window.location.origin;
+
+/**
+ * Whether to try a live frame of the site. `on` tries even a site that refuses frames (the panel offers the summary
+ * when it stays blank); `auto` tries a site that allows frames or that only the Worker could not pass Access for.
+ */
+export function canTryLive(address: string, meta: SiteMeta | null, livePreview: ShowMode): boolean {
+  if (livePreview === "off" || isThisOrigin(frameSrc(address, meta))) return false;
+  if (livePreview === "on") return true;
+  return meta !== null && (meta.frameable || behindAccess(meta));
+}
+
+/** What the large part of a tile shows. Only tiles of `2×2` and more have that part. */
+export type TileBody = "live" | "image" | "description" | "art";
+
+export interface TileLook {
+  /** The favicon to show in place of the type icon, or null for the type icon. */
+  readonly favicon: string | null;
+  readonly body: TileBody;
+  readonly showAddress: boolean;
+  /** A `2×1` tile shows the site description in place of its address. */
+  readonly subDescription: boolean;
+}
+
+export const PLAIN_LOOK: TileLook = { favicon: null, body: "art", showAddress: true, subDescription: false };
+
+/** A tile big enough for a live frame on `auto`: `3×2`, `2×3` or more. */
+const roomyForLive = ({ w, h }: Span) => (w >= 3 && h >= 2) || (w >= 2 && h >= 3);
+
+export function tileLook(
+  address: string | null,
+  span: Span,
+  display: CardDisplay | undefined,
+  prefs: UiPrefs,
+  meta: SiteMeta | null,
+): TileLook {
+  const iconMode = display?.iconMode ?? "auto";
+  const livePreview = display?.livePreview ?? "auto";
+  const showDescription = display?.showDescription ?? "auto";
+  const favicon =
+    iconMode === "type" || meta?.faviconUrl == null
+      ? null
+      : iconMode === "favicon" || prefs.favicons
+        ? meta.faviconUrl
+        : null;
+  const big = span.w >= 2 && span.h >= 2;
+  const live =
+    address !== null &&
+    big &&
+    canTryLive(address, meta, livePreview) &&
+    (livePreview === "on" || (prefs.livePreviews && roomyForLive(span)));
+  const describe = meta !== null && showDescription !== "off";
+  const body: TileBody = live
+    ? "live"
+    : !big || !describe
+      ? "art"
+      : meta.ogImage !== null && (span.w >= 3 || showDescription === "on")
+        ? "image"
+        : meta.description !== null
+          ? "description"
+          : "art";
+  return {
+    favicon,
+    body,
+    showAddress: display?.showAddress ?? true,
+    subDescription: describe && showDescription === "on" && span.h === 1 && meta.description !== null,
+  };
+}
+
+/** The tile sizes that the card panel offers. */
+export const SIZE_PRESETS = [
+  { w: 1, h: 1 },
+  { w: 2, h: 1 },
+  { w: 2, h: 2 },
+  { w: 3, h: 2 },
+  { w: 3, h: 3 },
+] as const satisfies readonly Span[];
+export type SizeKey = `${Span["w"]}x${Span["h"]}`;
+export const sizeKey = ({ w, h }: Span): SizeKey => `${w}x${h}`;
+
+/** The grid of the card's Room: a top-level Room or a Folder window. */
+function gridOf(graph: Graph, layout: Layout, card: Card) {
+  const room = graph.rooms.get(card.roomId);
+  if (!room) throw new Error(`display: card ${card.id} sits in no Room`);
+  const cols =
+    room.parentRoomId === null
+      ? (layout.rooms[room.id]?.cols ?? null)
+      : (layout.windows[room.id]?.cols ?? DEFAULT_WINDOW.cols);
+  return packRoom(graph, room, layout, cols);
+}
+
+/** The footprint of the card's tile now. */
+export function cardSpan(graph: Graph, layout: Layout, card: Card): Span {
+  const key = targetKey(cardTarget(card.id));
+  const rect = gridOf(graph, layout, card).items.find((item) => item.rect.id === key)?.rect;
+  if (!rect) throw new Error(`display: card ${card.id} has no tile`);
+  return toSpan(rect.w, rect.h);
+}
+
+/** Resizes the card's tile in place and pushes its neighbours aside, as a corner resize drag does. */
+export function resizeCard(graph: Graph, layout: Layout, card: Card, span: Span): Layout {
+  const key = targetKey(cardTarget(card.id));
+  const grid = gridOf(graph, layout, card);
+  const rect = grid.items.find((item) => item.rect.id === key)?.rect;
+  if (!rect) throw new Error(`display: card ${card.id} has no tile`);
+  const push = computePushLayout(
+    grid.items.map((item) => item.rect),
+    grid.cols,
+    { ...rect, ...span },
+  );
+  return commitSlots(layout, grid.items, push);
+}
+
+/** Sets one display field of a card, and drops the entry when every field is back on `auto`. */
+export function setDisplay(layout: Layout, card: Card, patch: CardDisplay): Layout {
+  const key = targetKey(cardTarget(card.id));
+  const merged = { ...layout.display[key], ...patch };
+  const kept = Object.fromEntries(
+    Object.entries(merged).filter(([field, value]) => !isDefault(field, value)),
+  ) as CardDisplay;
+  const { [key]: _old, ...rest } = layout.display;
+  return { ...layout, display: Object.keys(kept).length === 0 ? rest : { ...rest, [key]: kept } };
+}
+
+const isDefault = (field: string, value: unknown) =>
+  value === undefined || value === "auto" || (field === "showAddress" && value === true);
+
+/** The display settings of a card, keyed like its slot. */
+export const displayOf = (layout: Layout, card: Card): CardDisplay | undefined =>
+  layout.display[targetKey(cardTarget(card.id))];

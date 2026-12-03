@@ -1,0 +1,92 @@
+// The UI preferences of this browser: global defaults that each card's display settings can override. They live in
+// `localStorage`, so the Settings panel and the map read and write the same key.
+import { useSyncExternalStore } from "react";
+
+export const PAN_MODES = ["select", "hand"] as const;
+export type PanMode = (typeof PAN_MODES)[number];
+
+export interface UiPrefs {
+  /** Card tiles show the favicon of their site in place of the type icon. */
+  readonly favicons: boolean;
+  /** Large card tiles show a live frame of their site. */
+  readonly livePreviews: boolean;
+  readonly tooltips: boolean;
+  /** What a left drag on empty canvas does when the map opens. */
+  readonly defaultPanMode: PanMode;
+}
+
+export const UI_PREFS_KEY = "kitshn.ui.prefs";
+export const DEFAULT_UI_PREFS: UiPrefs = {
+  favicons: true,
+  livePreviews: true,
+  tooltips: true,
+  defaultPanMode: "select",
+};
+/** `writeUiPrefs` fires it, because the `storage` event reaches only the other tabs. */
+const CHANGE_EVENT = "kitshn-ui-prefs";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const flag = (value: unknown, fallback: boolean) => (typeof value === "boolean" ? value : fallback);
+
+function readRaw(): string | null {
+  try {
+    return localStorage.getItem(UI_PREFS_KEY);
+  } catch {
+    // Blocked storage (a private window or a sandbox) reads as the defaults.
+    return null;
+  }
+}
+
+/** Decodes the stored JSON field by field: a missing or bad field takes its default. */
+export function decodeUiPrefs(raw: string | null): UiPrefs {
+  let value: unknown = null;
+  try {
+    value = raw === null ? null : JSON.parse(raw);
+  } catch {
+    value = null;
+  }
+  if (!isRecord(value)) return DEFAULT_UI_PREFS;
+  return {
+    favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
+    livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),
+    tooltips: flag(value.tooltips, DEFAULT_UI_PREFS.tooltips),
+    defaultPanMode:
+      PAN_MODES.find((mode) => mode === value.defaultPanMode) ?? DEFAULT_UI_PREFS.defaultPanMode,
+  };
+}
+
+export const readUiPrefs = (): UiPrefs => decodeUiPrefs(readRaw());
+
+export function writeUiPrefs(patch: Partial<UiPrefs>): void {
+  const next = { ...readUiPrefs(), ...patch };
+  try {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // Blocked storage loses the preference: the UI then keeps the defaults.
+  }
+  window.dispatchEvent(new Event(CHANGE_EVENT));
+}
+
+function subscribe(onChange: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === UI_PREFS_KEY) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(CHANGE_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(CHANGE_EVENT, onChange);
+  };
+}
+
+/** The decoded preferences, memoized by the stored text so `useSyncExternalStore` sees a stable snapshot. */
+let cached: { readonly raw: string | null; readonly prefs: UiPrefs } = { raw: null, prefs: DEFAULT_UI_PREFS };
+function snapshot(): UiPrefs {
+  const raw = readRaw();
+  if (raw !== cached.raw) cached = { raw, prefs: decodeUiPrefs(raw) };
+  return cached.prefs;
+}
+
+/** The preferences, live: a change in this tab (`writeUiPrefs`) or in another tab renders again. */
+export const useUiPrefs = (): UiPrefs => useSyncExternalStore(subscribe, snapshot, () => DEFAULT_UI_PREFS);

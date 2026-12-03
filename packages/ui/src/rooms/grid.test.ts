@@ -58,14 +58,29 @@ describe("logical grid", () => {
     expect(push.slot).toMatchObject({ col: 2, row: 0 });
   });
 
-  it("snaps a corner resize to 1×1, 2×1 or 2×2 only", () => {
+  it("snaps a corner resize to a footprint up to 3×3 that fits the columns", () => {
     const stepX = CELL_W + GAP;
     const stepY = CELL_H + GAP;
     expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 4)).toEqual({ w: 2, h: 1 });
-    expect(snapSpan(stepX, stepY, { w: 2, h: 1 }, 4)).toEqual({ w: 2, h: 2 });
+    expect(snapSpan(0, stepY, { w: 2, h: 1 }, 4)).toEqual({ w: 2, h: 2 });
+    expect(snapSpan(stepX, stepY, { w: 2, h: 1 }, 4)).toEqual({ w: 3, h: 2 });
     expect(snapSpan(-stepX, stepY * 3, { w: 2, h: 2 }, 4)).toEqual({ w: 1, h: 1 });
-    expect(snapSpan(stepX * 5, stepY * 5, { w: 1, h: 1 }, 4)).toEqual({ w: 2, h: 2 });
+    expect(snapSpan(stepX * 5, stepY * 5, { w: 1, h: 1 }, 4)).toEqual({ w: 3, h: 3 });
+    expect(snapSpan(stepX * 5, stepY, { w: 1, h: 1 }, 2)).toEqual({ w: 2, h: 2 });
     expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 1)).toEqual({ w: 1, h: 1 });
+  });
+
+  it("keeps the size of a saved slot that no longer fits, within the columns", () => {
+    const packed = packGrid(
+      [
+        { id: "a", saved: { col: 0, row: 0, w: 2, h: 2 }, span: { w: 1, h: 1 } },
+        { id: "b", saved: { col: 1, row: 0, w: 3, h: 2 }, span: { w: 2, h: 1 } },
+      ],
+      4,
+    );
+    expect(packed.rects.find((rect) => rect.id === "b")).toMatchObject({ w: 3, h: 2 });
+    const narrow = packGrid([{ id: "c", saved: { col: 2, row: 0, w: 3, h: 3 }, span: { w: 2, h: 1 } }], 2);
+    expect(narrow.rects[0]).toMatchObject({ col: 0, w: 2, h: 3 });
   });
 
   it("keeps valid saved slots and packs the rest without overlap", () => {
@@ -118,6 +133,29 @@ describe("ui_layout", () => {
     expect(layout.rooms).toEqual({ a: { x: 10, y: 20, cols: 8 } });
     expect(layout.slots).toEqual({ "card:x": { col: 1, row: 0, w: 1, h: 1 } });
     expect(layout.windows).toEqual({});
+    expect(layout.display).toEqual({});
+  });
+
+  it("reads 3-wide slots and the per-card display settings, and drops unknown display values", () => {
+    const layout = decodeLayout({
+      version: 1,
+      rooms: {},
+      slots: { "card:big": { col: 0, row: 0, w: 5, h: 9 } },
+      windows: {},
+      display: {
+        "card:a": { iconMode: "type", livePreview: "on", showAddress: false, showDescription: "off" },
+        "card:b": { iconMode: "huge", livePreview: "auto", showAddress: "no" },
+        "card:c": { color: "red" },
+        "card:d": "nope",
+      },
+    });
+    expect(layout.slots["card:big"]).toEqual({ col: 0, row: 0, w: 3, h: 3 });
+    expect(layout.display).toEqual({
+      "card:a": { iconMode: "type", livePreview: "on", showAddress: false, showDescription: "off" },
+      "card:b": { livePreview: "auto" },
+    });
+    // A saved body round-trips through JSON.
+    expect(decodeLayout(JSON.parse(JSON.stringify(layout)))).toEqual(layout);
   });
 
   it("reads an unknown version or a broken body as empty", () => {

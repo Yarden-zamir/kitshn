@@ -28,6 +28,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { readUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -102,6 +103,7 @@ import {
   type RoomBox,
   type WhoPick,
 } from "./model.ts";
+import { displayOf } from "./display.ts";
 import { FolderFace, FolderTile, RoomCard, TileFace } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
@@ -318,7 +320,7 @@ export interface RoomsMapProps {
   /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
   readonly spotlight?: CardId | null;
   readonly now: number;
-  readonly store: Pick<ReturnType<typeof useRooms>, "run" | "runCall" | "setNotice">;
+  readonly store: Pick<ReturnType<typeof useRooms>, "run" | "runCall" | "setNotice" | "siteMeta">;
   /** The job or upload that runs on each card. */
   readonly activity: ReadonlyMap<CardId, Activity>;
   /** The selected cards: a click selects one and opens it, Shift, ⌘ or Ctrl and a click or a marquee select several. */
@@ -370,7 +372,7 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The room that the phone pager names: the last room that a jump showed. */
   const [jump, setJump] = useState(0);
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
-  const [mode, setMode] = useState<Mode>("select");
+  const [mode, setMode] = useState<Mode>(() => readUiPrefs().defaultPanMode);
   /** Space is held: a left drag pans from anywhere. */
   const [space, setSpace] = useState(false);
   /** Touch selection mode, entered by a long-press: each tap toggles a card in this draft until Done or Cancel. */
@@ -674,7 +676,7 @@ export function RoomsMap(props: RoomsMapProps) {
           const slots = group.flatMap((other) => {
             const rect = rectOf(other);
             if (!rect) return [];
-            const span = cols < 2 ? toSpan(1, 1) : toSpan(rect.w, rect.h);
+            const span = toSpan(Math.min(rect.w, cols), rect.h);
             const col = clampInt(rect.col + intent.slot.col - from.col, 0, cols - span.w);
             const row = Math.max(0, rect.row + intent.slot.row - from.row);
             return [[targetKey(cardTarget(other.id)), { col, row, ...span }] as const];
@@ -1187,6 +1189,8 @@ export function RoomsMap(props: RoomsMapProps) {
         landed={landed === item.rect.id}
         activity={props.activity.get(card.id)}
         onMenu={(anchor) => setCardMenu({ cardId: card.id, anchor })}
+        display={displayOf(layout, card)}
+        siteMeta={store.siteMeta}
         onPointerDown={(event) =>
           press(event, {
             kind: "card",
