@@ -61,6 +61,11 @@ async function setup() {
       owner.x,
       owner.y,
     );
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+      "vps",
+      JSON.stringify([owner.id]),
+    );
   });
   await evictDurableObject(stub);
   return () =>
@@ -229,7 +234,14 @@ it("ends a wizard site as the owner who asked, who can undo it; a failed request
   const vps = made.places["vps"];
   if (!vps) throw new Error("no machine place");
   expect(
-    (await post(owner, "/api/apply", { edits: [{ _tag: "place", id: card.id, after: vps }] })).status,
+    (
+      await post(owner, "/api/apply", {
+        edits: [
+          { _tag: "place", id: card.id, after: vps },
+          { _tag: "membership", id: card.id, after: ["owner"] },
+        ],
+      })
+    ).status,
   ).toBe(200);
   await runInDurableObject(stub, (instance, state) => {
     state.storage.sql.exec("UPDATE card_ends SET ends_at = 1 WHERE id = ?", card.id);

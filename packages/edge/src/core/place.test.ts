@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { applyChanges, invert, resolveEdits } from "./changes.ts";
-import { type Circle, type Point, type Resource, type State, circlesHolding, insideCircle } from "./model.ts";
+import {
+  type Circle,
+  type Point,
+  type Resource,
+  type State,
+  circlesHolding,
+  membershipsFromGeometry,
+} from "./model.ts";
 import { CARD_BOX, circleForCards, enclosingCircle } from "./place.ts";
 
 /** K-529: "New circle for these" places one new circle around the selected cards and keeps every card's circles. */
@@ -33,10 +40,13 @@ function world(
   places: Record<string, Point>,
   stacks: Record<string, Array<string>> = {},
 ): State {
+  const circleMap = new Map(circles.map((each) => [each.id, each]));
+  const placeMap = new Map(Object.entries(places));
   return {
-    circles: new Map(circles.map((each) => [each.id, each])),
+    circles: circleMap,
     resources: new Map(Object.keys(places).map((id) => [id, card(id)])),
-    places: new Map(Object.entries(places)),
+    places: placeMap,
+    memberships: membershipsFromGeometry(circleMap, placeMap),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(Object.entries(stacks).map(([id, members]) => [id, { id, name: id, members }])),
@@ -82,8 +92,8 @@ function apply(state: State, selected: ReadonlyArray<string>) {
       .sort();
     expect(now, `${id} keeps its circles`).toEqual(before);
     expect(
-      insideCircle(after.places.get(id) as Point, made),
-      `${id} is inside the new circle only when selected`,
+      circlesHolding(after, id).some((each) => each.id === made.id),
+      `${id} is in the new circle only when selected`,
     ).toBe(chosen.has(id));
   }
   return { plan, changes, after, made };
@@ -101,19 +111,19 @@ describe("New circle for these (K-529)", () => {
     expect(made).toMatchObject({ x: 0, y: 0, members: [] });
   });
 
-  it("moves an unselected card out to its nearest spot in its own circles", () => {
+  it("never moves an unselected card and adds only selected cards to the new circle", () => {
     const state = world([circle("her", 0, 0, 800)], {
       a: { x: -200, y: 0 },
       b: { x: 200, y: 0 },
       middle: { x: 0, y: 0 },
     });
     const { plan, after } = apply(state, ["a", "b"]);
-    expect(plan.moved).toBe(1);
-    expect(after.places.get("a")).toEqual({ x: -200, y: 0 });
+    expect(plan.moved).toBe(0);
+    expect(after.places.get("middle")).toEqual({ x: 0, y: 0 });
+    expect(circlesHolding(after, "middle").map((c) => c.id)).toEqual(["her"]);
   });
 
-  it("pulls spread cards together when that moves fewer cards than pushing others out", () => {
-    // The circle around a and b as they are would hold all four others; pulled to the free middle, it holds none.
+  it("adds explicit membership for spread cards without moving any card", () => {
     const others = Object.fromEntries([-500, -350, 350, 500].map((x) => [`o${x}`, { x, y: 0 }]));
     const state = world([circle("her", 0, 0, 1000)], {
       a: { x: -700, y: 0 },
@@ -121,107 +131,22 @@ describe("New circle for these (K-529)", () => {
       ...others,
     });
     const { plan, after } = apply(state, ["a", "b"]);
-    expect(plan.moved).toBe(2);
+    expect(plan.moved).toBe(0);
     for (const id of Object.keys(others)) expect(after.places.get(id)).toEqual(state.places.get(id));
   });
 
-  it("keeps pulled cards apart unless they are one stack", () => {
-    // The reviewer's case: a and b would both land on the middle of A.
-    const state = world(
-      [circle("A", 0, 0, 700)],
-      {
-        a: { x: -400, y: 0 },
-        b: { x: 400, y: 0 },
-        s1: { x: 0, y: -400 },
-        s2: { x: 0, y: -400 },
-        u1: { x: -300, y: 0 },
-        u2: { x: -200, y: 0 },
-        u3: { x: 200, y: 0 },
-        u4: { x: 300, y: 0 },
-      },
-      { st: ["s1", "s2"] },
-    );
-    const { after } = apply(state, ["a", "b", "s1"]);
-    const cards = ["a", "b", "s1", "s2", "u1", "u2", "u3", "u4"];
-    for (const one of cards)
-      for (const other of cards) {
-        // Only pulled cards must keep clear; u1 to u4 already overlap each other in this layout.
-        const pulled = (id: string) => !id.startsWith("u");
-        if (one >= other || !(pulled(one) || pulled(other)) || (one.startsWith("s") && other.startsWith("s")))
-          continue;
-        const p = after.places.get(one) as Point;
-        const q = after.places.get(other) as Point;
-        const apart = Math.abs(p.x - q.x) >= 190 || Math.abs(p.y - q.y) >= 86;
-        expect(apart, `${one} and ${other} do not overlap`).toBe(true);
-      }
-    expect(after.places.get("s1")).toEqual(after.places.get("s2"));
-  });
-
-  it("never pulls a card onto a selected card that stays (review repro)", () => {
-    const state = world([circle("c1", -328, -126, 438), circle("c2", -543, -487, 734)], {
-      k0: { x: -252, y: -204 },
-      k1: { x: 412, y: 353 },
-      k2: { x: -415, y: -291 },
-      k3: { x: 254, y: -251 },
-      k4: { x: -498, y: -139 },
-      k5: { x: -274, y: -330 },
-    });
-    const { after } = apply(state, ["k2", "k4"]);
-    expect(overlap(after.places.get("k2") as Point, after.places.get("k4") as Point)).toBe(false);
-  });
-
-  it("leaves a selected card that sits in the middle where it is", () => {
-    const state = world([circle("her", 0, 0, 900)], {
-      a: { x: 0, y: 0 },
-      b: { x: 600, y: 0 },
-      u: { x: 300, y: 0 },
-    });
-    const { after } = apply(state, ["a", "b"]);
-    expect(after.places.get("a")).toEqual({ x: 0, y: 0 });
-  });
-
-  it("keeps a card in no circle in no other circle, and an unselected one out of the new circle", () => {
-    const state = world([circle("her", 0, 0, 300)], {
-      a: { x: 600, y: 0 },
-      b: { x: 800, y: 0 },
-      loose: { x: 700, y: 0 },
-      inside: { x: 0, y: 0 },
-    });
-    apply(state, ["a", "b"]);
-    apply(state, ["a", "inside"]);
-  });
-
-  it("takes the whole stack when one of its cards is selected", () => {
-    const state = world(
-      [circle("her", 0, 0, 600)],
-      { a: { x: -100, y: 0 }, s1: { x: 100, y: 0 }, s2: { x: 100, y: 0 } },
-      { st: ["s1", "s2"] },
-    );
-    const plan = circleForCards(state, ["a", "s1"], template);
-    if ("refused" in plan) throw new Error(plan.refused);
-    const after = applyChanges(state, resolveEdits(state, plan.edits));
-    expect(insideCircle(after.places.get("s2") as Point, after.circles.get("new") as Circle)).toBe(true);
-  });
-
-  it("refuses, and changes nothing, when an unselected card cannot leave without changing its circles", () => {
-    const state = world([circle("small", 0, 0, 150)], {
+  it("never refuses for crowding or far-apart circles under explicit membership (K-204)", () => {
+    const crowded = world([circle("small", 0, 0, 150)], {
       a: { x: -60, y: 0 },
       b: { x: 60, y: 0 },
       trapped: { x: 0, y: 60 },
     });
-    const plan = circleForCards(state, ["a", "b"], template);
-    expect(plan).toEqual({ refused: expect.stringContaining("trapped cannot leave the new circle") });
-  });
-
-  it("refuses a circle wider than 3 times the widest circle", () => {
-    // Each card sits in its own small circle, far apart, so no plan can bring them close.
-    const state = world([circle("left", -2000, 0, 100), circle("right", 2000, 0, 100)], {
+    apply(crowded, ["a", "b"]);
+    const farApart = world([circle("left", -2000, 0, 100), circle("right", 2000, 0, 100)], {
       a: { x: -2000, y: 0 },
       b: { x: 2000, y: 0 },
     });
-    expect(circleForCards(state, ["a", "b"], template)).toEqual({
-      refused: expect.stringContaining("wider than 3 times"),
-    });
+    apply(farApart, ["a", "b"]);
   });
 
   it("is undone as one change: every moved card goes back and the circle goes", () => {

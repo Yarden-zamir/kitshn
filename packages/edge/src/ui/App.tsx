@@ -21,7 +21,6 @@ import {
   type Point,
   ADMIN_RESOURCE_ID,
   circlesHolding,
-  insideCircle,
   isPublicCircle,
   memberLabel,
   pauseReach,
@@ -34,16 +33,8 @@ import {
 } from "../core/model.ts";
 import type { ProviderCardSetting, ProviderCommand, ProviderSticker } from "@kitshn/local";
 import { MAX_UPLOAD_BYTES, isLibraryId } from "../core/library.ts";
-import {
-  type Box,
-  cardBox,
-  circleBox,
-  circleForCards,
-  headAngle,
-  headBox,
-  placeInside,
-  union,
-} from "../core/place.ts";
+import { type Box, circleForCards, placeInside, union } from "../core/place.ts";
+import { cardBoxInRooms, deriveRooms, roomBox, roomsBounds } from "../core/rooms.ts";
 import { awaitsAllow } from "../core/repos.ts";
 import type { Command } from "../core/machine.ts";
 import { ROLLBACK_DATA, RollbackDialog } from "./Rollback.tsx";
@@ -132,6 +123,7 @@ import {
   type StackPart,
   stackChoice,
   stackOntoEdits,
+  sumCirclesEdits,
 } from "./actions.ts";
 import type { Rect } from "./popover.ts";
 import { AddSite } from "./Add.tsx";
@@ -155,7 +147,8 @@ import { AskEvents, LinkEvents, BotRuns, approveFromHash } from "./Asks.tsx";
 import { PassSettingsPanel } from "./Passes.tsx";
 import { LibraryView } from "./Library.tsx";
 import { AddMachine, MachinePanel, MachinesView, queueJob, setAutoUpdate } from "./Machines.tsx";
-import { ACCESS_TIPS, ALONE_KEY, MapView, type Selection, TrayCard, type View, measureMap } from "./Map.tsx";
+import { ACCESS_TIPS, type Selection, type View, measureMap } from "./Map.tsx";
+import { RoomsView } from "./Rooms.tsx";
 import { type DropTarget, dropPlan, givesNoOne } from "./drop.ts";
 import { joinPlan, leaveEdit, machineMember, memberKind } from "./members.ts";
 import { connectChecklist, isNewMachine } from "./machine-signs.ts";
@@ -165,15 +158,7 @@ import { UsageView } from "./Usage.tsx";
 import { UptimeRow } from "./Uptime.tsx";
 import { ReachList } from "./Reach.tsx";
 import { NotificationsView } from "./Notifications.tsx";
-import {
-  fitMap,
-  openArea,
-  panInto,
-  shownCardBoxes,
-  type WidthLimits,
-  shownWidths,
-  toastPlace,
-} from "./layout.ts";
+import { fitView, openArea, panInto, type WidthLimits, shownWidths, toastPlace } from "./layout.ts";
 import { actorLabel, undoneText } from "./revisions.ts";
 import {
   type Connection,
@@ -193,11 +178,9 @@ import {
 import { whenText } from "./time.ts";
 
 const PREVIEWS_KEY = "kitshn.previews";
-/** The shelf folded or not, as the owner left it on this device; unset, it is open on a wide screen only. */
-const SHELF_KEY = "kitshn.shelf";
 /**
  * On a wide screen a saved view stays at least this close, so card names stay readable on a laptop. A fit
- * zooms out further when the map needs it (layout.ts fitMap).
+ * zooms out further when the map needs it (layout.ts fitView).
  */
 const FIT_MIN_SCALE = 0.85;
 const wideScreen = () => innerWidth > 720;
@@ -349,20 +332,23 @@ export function App() {
   const [backupsCard, setBackupsCard] = useState<Resource | null>(null);
   const [restoringTime, setRestoringTime] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [trayFilter, setTrayFilter] = useState("");
   const [previews, setPreviews] = useState(() => localStorage.getItem(PREVIEWS_KEY) === "on");
   const [wantedPanel, setPanelWidth] = useStoredWidth("kitshn.panelWidth", PANEL_WIDTH);
-  const [wantedTray, setTrayWidth] = useStoredWidth("kitshn.trayWidth", TRAY_WIDTH);
   const screenWidth = useScreenWidth();
   /** K-1131: the site wizard with its first address ("" when empty), or null while it is closed. */
   const [addingSite, setAddingSite] = useState<string | null>(null);
   const [addingRepoGroup, setAddingRepoGroup] = useState(false);
   const uploadInput = useRef<HTMLInputElement>(null);
-  /** Where the next upload of the file chooser lands: a map point, or null for the tray. */
+  /** Where the next upload of the file chooser lands: a map point, or null for the Private zone. */
   const uploadAt = useRef<Point | null>(null);
+  const uploadCircles = useRef<ReadonlyArray<string>>([]);
   const folderInput = useRef<HTMLInputElement>(null);
   /** K-1129: what the next folder of the folder chooser becomes: a new site, or a new version of a card. */
-  const folderTarget = useRef<{ readonly at: Point | null } | { readonly card: Resource } | null>(null);
+  const folderTarget = useRef<
+    | { readonly at: Point | null; readonly circles?: ReadonlyArray<string> }
+    | { readonly card: Resource }
+    | null
+  >(null);
   /** K-110: a sign-out or its retry waits for Cloudflare; the server also runs one at a time. */
   const [signingOut, setSigningOut] = useState(false);
   const [menu, setMenu] = useState<{ readonly target: MenuTarget; readonly anchor: Rect } | null>(null);
@@ -382,10 +368,6 @@ export function App() {
   const [showMenu, setShowMenu] = useState<Rect | null>(null);
   /** K-528: the phone's "☰" menu, which holds the tabs and the map tools that the toolbar has on a wide screen. */
   const [moreMenu, setMoreMenu] = useState<Rect | null>(null);
-  /** K-509, K-528: folded, the shelf shows only its count; on a phone it is a sheet. */
-  const [shelfChoice, setShelfChoice] = useState(() => localStorage.getItem(SHELF_KEY));
-  /** K-528: on a phone a panel sheet folds the shelf; a tap opens it for this sheet only and saves nothing. */
-  const [shelfOverSheet, setShelfOverSheet] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const toastShownAt = useRef(0);
@@ -550,13 +532,15 @@ export function App() {
   };
 
   /**
-   * K-204, K-210: the circles of a drop point, which every dropped card lands in exactly, also when several fan out.
-   * Null when a public circle is there and the owner says no.
+   * K-204, K-210: confirms before dropping files/folders into a room that includes a public circle.
+   * Returns the target circle set, or null when the owner cancels.
    */
-  const confirmPublic = async (at: Point, what: string | undefined) => {
-    const circles = [...(state?.circles.values() ?? [])];
-    const wanted = new Set(circles.filter((circle) => insideCircle(at, circle)).map((circle) => circle.id));
-    const publicHere = circles.filter((circle) => wanted.has(circle.id) && isPublicCircle(circle));
+  const confirmPublic = async (circles: ReadonlyArray<string>, what: string | undefined) => {
+    const wanted = new Set(circles.filter((id) => state?.circles.has(id)));
+    const publicHere = [...wanted].flatMap((id) => {
+      const circle = state?.circles.get(id);
+      return circle && isPublicCircle(circle) ? [circle] : [];
+    });
     if (publicHere.length === 0) return wanted;
     const where = publicHere.map((circle) => circle.name).join(", ");
     return (await ask(`This makes ${what} public in ${where}. Anyone with the address can open it.`))
@@ -565,11 +549,10 @@ export function App() {
   };
 
   /**
-   * K-1101: uploads one file after the other. With `at` (a drop on the map), the cards land there and so get
-   * the shares of the circles around that point; a public circle asks first (K-210). Without, they wait
-   * in the tray, private.
+   * K-1101: uploads one file after the other. With `circles` (a drop on a shared room), the cards land in
+   * those circles; a public circle asks first (K-210). Without, they wait in the Private zone.
    */
-  const uploadFiles = async (files: Array<File>, at: Point | null) => {
+  const uploadFiles = async (files: Array<File>, at: Point | null, circles: ReadonlyArray<string> = []) => {
     const tooBig = files.filter((file) => file.size > MAX_UPLOAD_BYTES);
     const fitting = files.filter((file) => file.size <= MAX_UPLOAD_BYTES);
     const refused =
@@ -580,9 +563,13 @@ export function App() {
       if (refused) showToast({ text: refused, error: true, undo: null });
       return;
     }
-    const wanted = at
-      ? await confirmPublic(at, fitting.length === 1 ? fitting[0]?.name : plural(fitting.length, "file"))
-      : new Set<string>();
+    const wanted =
+      circles.length > 0
+        ? await confirmPublic(
+            circles,
+            fitting.length === 1 ? fitting[0]?.name : plural(fitting.length, "file"),
+          )
+        : new Set<string>();
     if (wanted === null) return;
     const added: Array<{ id: string; revision: number }> = [];
     const errors: Array<string> = [];
@@ -591,8 +578,11 @@ export function App() {
       const point = spot && at ? (placeInside(state, spot, wanted) ?? at) : null;
       const step = `${index + 1} of ${fitting.length}: ${file.name}`;
       setProgress(`Uploading ${step}`);
-      const result = await upload(file, point, (fraction) =>
-        setProgress(`Uploading ${step} · ${Math.round(fraction * 100)}%`),
+      const result = await upload(
+        file,
+        point,
+        (fraction) => setProgress(`Uploading ${step} · ${Math.round(fraction * 100)}%`),
+        [...wanted],
       );
       if ("error" in result) errors.push(result.error);
       else added.push(result);
@@ -602,11 +592,11 @@ export function App() {
     const done =
       added.length === 0
         ? ""
-        : at
-          ? `Added ${plural(added.length, "card")} where you dropped them.`
-          : `Uploaded ${plural(added.length, "file")}. They wait in the tray, private.`;
+        : wanted.size > 0
+          ? `Added ${plural(added.length, "card")} to the room.`
+          : `Uploaded ${plural(added.length, "file")}. They wait in Private.`;
     // K-503: a drop changes shares, so one Undo takes back the whole drop, newest first.
-    const [last, ...earlier] = at ? added.map((item) => item.revision).reverse() : [];
+    const [last, ...earlier] = wanted.size > 0 ? added.map((item) => item.revision).reverse() : [];
     showToast({
       text: [done, ...errors, refused].filter(Boolean).join(" "),
       error: errors.length > 0 || refused !== "",
@@ -633,15 +623,21 @@ export function App() {
     },
     pullOut: async (stackId, id) => {
       const stack = state?.stacks.get(stackId);
-      const place = state?.places.get(id);
-      if (!state || !stack || !place) return;
+      if (!state || !stack) return;
+      const place = state.places.get(id);
       const rest = stack.members.filter((member) => member !== id);
       const wanted = new Set(circlesHolding(state, id).map((circle) => circle.id));
-      // Next to the stack, in the same circles, so pulling a card out changes no share.
-      const after = placeInside(state, { x: place.x + 230, y: place.y }, wanted) ?? place;
       const edits: Array<Edit> = [
         { _tag: "stack", id: stackId, after: rest.length > 1 ? { ...stack, members: rest } : null },
-        { _tag: "place", id, after },
+        ...(place
+          ? [
+              {
+                _tag: "place" as const,
+                id,
+                after: placeInside(state, { x: place.x + 230, y: place.y }, wanted) ?? place,
+              },
+            ]
+          : []),
       ];
       await commit(
         edits,
@@ -653,15 +649,16 @@ export function App() {
       const stack = state?.stacks.get(stackId);
       if (!state || !stack) return;
       const first = state.places.get(stack.members[0] ?? "");
-      if (!first) return;
       const wanted = new Set(circlesHolding(state, stack.members[0] ?? "").map((circle) => circle.id));
       const edits: Array<Edit> = [
         { _tag: "stack", id: stackId, after: null },
-        ...stack.members.slice(1).map((id, index): Edit => ({
-          _tag: "place",
-          id,
-          after: placeInside(state, { x: first.x, y: first.y + (index + 1) * 100 }, wanted) ?? first,
-        })),
+        ...(first
+          ? stack.members.slice(1).map((id, index): Edit => ({
+              _tag: "place",
+              id,
+              after: placeInside(state, { x: first.x, y: first.y + (index + 1) * 100 }, wanted) ?? first,
+            }))
+          : []),
       ];
       await commit(
         edits,
@@ -1156,11 +1153,6 @@ export function App() {
   /** The panel floats over the map, so the map keeps its width and fit and pan leave its part free. */
   const floating = shownPanel !== null && !large;
   const wide = screenWidth > 720;
-  const sheet = floating && !wide;
-  // A closed sheet already shows the saved shelf; the reset is for the next sheet.
-  useEffect(() => {
-    if (!sheet) setShelfOverSheet(false);
-  }, [sheet]);
 
   const ready = state !== null;
   // K-514: fits on load without a saved view, and when the panel opens or closes until the owner pans or zooms.
@@ -1236,26 +1228,10 @@ export function App() {
     );
   }
 
-  const tray = [...state.resources.values()].filter((resource) => !state.places.has(resource.id));
-  const trayShown = tray.length > 0 && route.tab === "map";
-  const trayOpen = sheet ? shelfOverSheet : shelfChoice === null ? wide : shelfChoice === "open";
-  const toggleTray = () => {
-    if (sheet) {
-      setShelfOverSheet(!trayOpen);
-      return;
-    }
-    const next = trayOpen ? "closed" : "open";
-    localStorage.setItem(SHELF_KEY, next);
-    setShelfChoice(next);
-  };
-  /** K-525: the widths that show leave room for each other and for the map; a phone keeps its own layout. */
-  const widthsFor = (panel: number, shelf: number) =>
-    shownWidths(
-      screenWidth,
-      { panel: floating ? panel : null, tray: trayShown && trayOpen ? shelf : null },
-      LIMITS,
-    );
-  const widths = widthsFor(wantedPanel, wantedTray);
+  /** K-525: the panel width leaves room for the map; a phone keeps its own layout. */
+  const widthsFor = (panelWidth: number) =>
+    shownWidths(screenWidth, { panel: floating ? panelWidth : null, tray: null }, LIMITS);
+  const widths = widthsFor(wantedPanel);
   /**
    * Below TOOLBAR_FULL, the map tools, the waiting repos and the title fold into "☰", so the toolbar stays one row
    * also beside a floating panel. A phone always folds them, with the tabs.
@@ -1267,88 +1243,17 @@ export function App() {
   // The page's CSS reads these, also outside this tree's elements; a drag sets them alone until it ends.
   if (wide) {
     document.documentElement.style.setProperty("--panel-width", `${widths.panel || wantedPanel}px`);
-    document.documentElement.style.setProperty("--tray-width", `${widths.tray || wantedTray}px`);
   } else {
     document.documentElement.style.removeProperty("--panel-width");
-    document.documentElement.style.removeProperty("--tray-width");
   }
+  document.documentElement.style.removeProperty("--tray-width");
   /** The left edge of the overlay panel on a wide screen, for a panel `width` wide. */
   const panelLeft = (width = widths.panel || wantedPanel) =>
     innerWidth - 12 - Math.min(width, innerWidth - 24);
-  const shownTray = tray
-    .filter((resource) =>
-      `${resource.name} ${resource.kind} ${kindInfo(resource).name} ${resource.addresses[0] ?? ""}`
-        .toLowerCase()
-        .includes(trayFilter.trim().toLowerCase()),
-    )
-    .reverse();
-  /** K-509: the shelf of new cards. The map draws it, so its cards drag, drop and open menus as map cards do. */
-  const trayView = (dragging: ReadonlySet<string>) => (
-    <aside class={`tray${trayOpen ? "" : " closed"}`}>
-      {wide && trayOpen ? (
-        <ResizeEdge
-          label="Shelf width"
-          width={widths.tray}
-          limits={TRAY_WIDTH}
-          grows="right"
-          cssVar="--tray-width"
-          fit={(wanted) => widthsFor(wantedPanel, wanted).tray}
-          onCommit={setTrayWidth}
-        />
-      ) : null}
-      <div class="tray-head">
-        <button
-          type="button"
-          class="label tray-toggle"
-          aria-expanded={trayOpen}
-          data-tip={`New cards arrive here, outside every circle, so they start private. A click ${trayOpen ? "folds" : "opens"} the shelf.`}
-          onClick={toggleTray}
-        >
-          New · private ({tray.length}) {trayOpen ? "▴" : "▾"}
-        </button>
-        <input
-          class="field"
-          type="search"
-          placeholder="Filter"
-          aria-label="Filter the tray"
-          data-tip="Filter the tray by name, kind or address."
-          value={trayFilter}
-          onInput={(event) => setTrayFilter((event.target as HTMLInputElement).value)}
-        />
-        <span class="help">
-          Drag cards onto the map, into a circle or onto a card. Shift-click picks several.
-        </span>
-      </div>
-      <div class="tray-list">
-        {shownTray.length === 0 ? <p class="help">No card matches.</p> : null}
-        {shownTray.map((resource) => (
-          <TrayCard
-            key={resource.id}
-            resource={resource}
-            state={state}
-            selected={selection.cards.has(resource.id)}
-            dragging={dragging.has(resource.id)}
-            access={store.snapshot?.access[resource.id] ?? null}
-            progress={store.snapshot?.progress[resource.id] ?? null}
-            machine={machines.get(resource.id) ?? null}
-            zone={store.snapshot?.zone ?? ""}
-            onMenu={(anchor) => setMenu({ target: { _tag: "card", id: resource.id }, anchor })}
-          />
-        ))}
-      </div>
-    </aside>
-  );
 
-  /** The right edge of the shelf where it covers the map, or 0: a closed shelf on a phone covers none of it. */
-  const shelfRight = () => {
-    if (!trayShown || !trayOpen) return 0;
-    return (
-      document.querySelector(".tray")?.getBoundingClientRect().right ??
-      10 + (wide ? widths.tray : Math.min(16 * REM, screenWidth - 20))
-    );
-  };
+  const rooms = deriveRooms(state, hidden);
 
-  /** The part of the screen where the map shows clear of the toolbar, the tray and a floating panel. */
+  /** The part of the screen where the map shows clear of the toolbar and a floating panel. */
   const mapArea = (withPanel: boolean, panelWidth?: number): Box =>
     openArea({
       width: innerWidth,
@@ -1357,16 +1262,14 @@ export function App() {
         ? (document.querySelector(".hint")?.getBoundingClientRect().top ?? innerHeight)
         : innerHeight,
       top: document.querySelector("header.bar")?.getBoundingClientRect().bottom ?? 70,
-      // The tray is not drawn yet when a full view switches to the map, so its width then comes from the tray cards.
-      // On a phone a closed shelf is a chip above the map, so the map takes the full width (K-528).
-      left: shelfRight(),
+      left: 0,
       panelLeft: withPanel ? panelLeft(panelWidth) : null,
       narrow: !wideScreen(),
     });
 
   const fit = () => {
-    const next = fitMap(state.circles.values(), state.places.values(), mapArea(floating));
-    if (next) changeView(next);
+    const box = roomsBounds(rooms);
+    if (box) changeView(fitView(box, mapArea(floating), 0.15, 1.15));
   };
 
   fitRef.current = fit;
@@ -1387,18 +1290,19 @@ export function App() {
    */
   const showOnMap = (revision: RevisionView) => {
     const cards = revision.items.flatMap((item) => {
-      const place = item.kind === "card" ? state.places.get(item.id) : undefined;
-      const kind = state.resources.get(item.id)?.kind;
-      return place && kind && !hidden.has(kind) ? [{ item, box: cardBox(place) }] : [];
+      if (item.kind !== "card") return [];
+      const box = cardBoxInRooms(rooms, item.id);
+      return box ? [{ item, box }] : [];
     });
     const circles = revision.items.flatMap((item) => {
-      const circle = item.kind === "circle" ? state.circles.get(item.id) : undefined;
-      return circle ? [{ item, box: circleBox(circle) }] : [];
+      if (item.kind !== "circle") return [];
+      const matching = rooms.filter((room) => room.circleIds.includes(item.id));
+      return matching.length > 0 ? [{ item, box: union(matching.map(roomBox)) }] : [];
     });
     const shown = [...cards, ...circles];
     if (shown.length === 0) {
       showToast({
-        text: "Nothing of this change shows on the map now: it is gone, in the tray, or of a hidden kind.",
+        text: "Nothing of this change shows on the map now: it is gone or of a hidden kind.",
         error: false,
         undo: null,
       });
@@ -1588,13 +1492,19 @@ export function App() {
    */
   const uploadFolders = async (
     folders: ReadonlyArray<FolderFiles & { readonly folder: string }>,
-    target: { readonly at: Point | null } | { readonly card: Resource },
+    target:
+      { readonly at: Point | null; readonly circles?: ReadonlyArray<string> } | { readonly card: Resource },
   ) => {
     if (!state || folders.length === 0) return;
     const at = "at" in target ? target.at : null;
-    const wanted = at
-      ? await confirmPublic(at, folders.length === 1 ? folders[0]?.folder : plural(folders.length, "folder"))
-      : new Set<string>();
+    const circles = "at" in target ? (target.circles ?? []) : [];
+    const wanted =
+      circles.length > 0
+        ? await confirmPublic(
+            circles,
+            folders.length === 1 ? folders[0]?.folder : plural(folders.length, "folder"),
+          )
+        : new Set<string>();
     if (wanted === null) return;
     const done: Array<string> = [];
     const errors: Array<string> = [];
@@ -1605,7 +1515,7 @@ export function App() {
         : null;
       const prefix = folders.length > 1 ? `${index + 1} of ${folders.length}, ${folder}: ` : "";
       const result = await uploadFolder(
-        "card" in target ? { card: target.card.id } : { folder, at: spot },
+        "card" in target ? { card: target.card.id } : { folder, at: spot, circles: [...wanted] },
         files,
         (text) => setProgress(`${prefix}${text}`),
       );
@@ -1615,7 +1525,7 @@ export function App() {
         done.push(
           result.updated
             ? `Uploaded a new version of ${"card" in target ? target.card.name : folder}.`
-            : `Published ${folder} at https://${result.address}${at ? "" : "; it waits in the tray, private"}.`,
+            : `Published ${folder} at https://${result.address}${wanted.size > 0 ? "" : "; it waits in Private"}.`,
         );
       }
     }
@@ -1624,8 +1534,9 @@ export function App() {
     showToast({ text: [...done, ...errors].join(" "), error: errors.length > 0, undo: null });
   };
 
-  const uploadTo = (at: Point | null) => {
+  const uploadTo = (at: Point | null, circles: ReadonlyArray<string> = []) => {
     uploadAt.current = at;
+    uploadCircles.current = circles;
     location.hash = "map";
     setTimeout(() => uploadInput.current?.click());
   };
@@ -1633,8 +1544,8 @@ export function App() {
   /** K-525: after a panel resize, selected cards that the panel now covers pan clear of it. */
   const keepSelectionClear = (panelWidth: number) => {
     const boxes = [...selection.cards].flatMap((id) => {
-      const place = state.places.get(id);
-      return place ? [cardBox(place)] : [];
+      const box = cardBoxInRooms(rooms, id);
+      return box ? [box] : [];
     });
     if (boxes.length === 0) return;
     const next = panInto(union(boxes), mapArea(true, panelWidth), view);
@@ -1686,17 +1597,14 @@ export function App() {
     select: (selected) => {
       select(selected);
       location.hash = "map";
-      // "Show details" and a tap on a phone bring the item clear of the panel.
-      // Known limit: a card of an open stack pans to its place, not to where the stack draws it, because only the
-      // map knows the card heights; a low card can stay under a phone's sheet. Revisit if tall stacks get common.
       const boxes = [
         ...[...selected.cards].flatMap((id) => {
-          const place = state.places.get(id);
-          return place ? [cardBox(place)] : [];
+          const box = cardBoxInRooms(rooms, id);
+          return box ? [box] : [];
         }),
-        ...[state.circles.get(selected.circle ?? "")].flatMap((circle) =>
-          circle ? [headBox(circle, headAngle(circle, shownCardBoxes(state, hidden)))] : [],
-        ),
+        ...(selected.circle
+          ? rooms.filter((room) => room.circleIds.includes(selected.circle ?? "")).map(roomBox)
+          : []),
       ];
       if (boxes.length > 0) {
         userMoved.current = true;
@@ -1718,6 +1626,19 @@ export function App() {
           }),
         ),
     reshare: (resource, circle, share, part) => void reshare(resource, circle, share, part),
+    sumCircles: (resource, addCircleIds, roomTitle) => {
+      const plan = sumCirclesEdits(state, resource, addCircleIds);
+      if ("refused" in plan) {
+        showToast({ text: plan.refused, error: true, undo: null });
+        return;
+      }
+      void commit(
+        plan.edits,
+        shareDiff(state, applyChanges(state, resolveEdits(state, plan.edits))),
+        `Combined ${resource.name} with ${roomTitle}.`,
+      );
+    },
+    uploadToRoom: (circleIds) => uploadTo(circleIds.length > 0 ? { x: 0, y: 0 } : null, circleIds),
     setLevel: (resource, circle, level) =>
       void applyEdits([levelEdit(state, resource, circle, level)]).then(
         (result) => result.ok || showToast({ text: result.error, error: true, undo: null }),
@@ -1810,13 +1731,13 @@ export function App() {
   return (
     <>
       {route.tab === "map" ? (
-        <MapView
-          onDropFiles={(files, at) => void uploadFiles(files, at)}
-          onDropFolders={(entries, at) =>
+        <RoomsView
+          onDropFiles={(files, at, circles) => void uploadFiles(files, at, circles)}
+          onDropFolders={(entries, at, circles) =>
             void Promise.all(
               entries.map(async (entry) => ({ folder: entry.name, ...(await droppedFolder(entry)) })),
             ).then(
-              (folders) => uploadFolders(folders, { at }),
+              (folders) => uploadFolders(folders, { at, circles }),
               (error: unknown) =>
                 showToast({
                   text: `kitshn could not read the folder: ${String(error)}`,
@@ -1827,9 +1748,8 @@ export function App() {
           }
           onDrop={(moves, target) => void drop(moves, target)}
           onDropSite={setAddingSite}
-          tray={trayShown ? trayView : null}
+          onUploadToRoom={(circles) => uploadTo(circles.length > 0 ? { x: 0, y: 0 } : null, circles)}
           previews={previews}
-          peek={wide}
           zone={store.snapshot.zone}
           state={state}
           access={store.snapshot.access}
@@ -1844,15 +1764,21 @@ export function App() {
             userMoved.current = true;
             changeView(next);
           }}
-          panelLeft={floating && wideScreen() ? panelLeft() : null}
-          trayRight={shelfRight()}
+          onFit={fit}
+          panelOpen={floating}
           flash={groupFlash.size > 0 ? new Set([...flash, ...groupFlash]) : flash}
-          openStacks={openStacks}
           pullRequests={pullRequests}
-          onToggleStack={toggleStack}
-          onCommit={(edits, diffs) => void commit(edits, diffs)}
+          onCommit={(edits, diffs, done) => void commit(edits, diffs, done)}
+          onError={(message) => showToast({ text: message, error: true, undo: null })}
+          onOpenAddress={handlers.openAddress}
+          onJoinMachineToCircle={(machineId, circle) => {
+            const machine = state.resources.get(machineId);
+            if (machine) void joinCircle(machine, circle);
+          }}
+          onRenameStack={(stackId, name) => void stacks.rename(stackId, name)}
+          onUnstack={(stackId) => void stacks.unstack(stackId)}
+          onNewCircleFor={(ids) => void newCircleFor(ids)}
           machines={machines}
-          stateKinds={store.snapshot.stateKinds}
           onMenu={setMenu}
         />
       ) : null}
@@ -1863,7 +1789,7 @@ export function App() {
           limits={PANEL_WIDTH}
           grows="left"
           cssVar="--panel-width"
-          fit={(wanted) => widthsFor(wanted, wantedTray).panel}
+          fit={(wanted) => widthsFor(wanted).panel}
           onCommit={(width) => {
             setPanelWidth(width);
             keepSelectionClear(width);
@@ -2101,8 +2027,10 @@ export function App() {
           const files = [...(event.currentTarget.files ?? [])];
           event.currentTarget.value = "";
           const at = uploadAt.current;
+          const circles = uploadCircles.current;
           uploadAt.current = null;
-          void uploadFiles(files, at);
+          uploadCircles.current = [];
+          void uploadFiles(files, at, circles);
         }}
       />
       <input
@@ -2495,9 +2423,8 @@ export function App() {
       {route.tab === "map" ? (
         // Beside a floating panel the hint stops at the panel and wraps, so it stays readable.
         <div class={`hint${floating ? " beside-panel" : ""}`} ref={hintRef}>
-          Drag a card into a circle to share it · Right-click, a long press or ⋯: actions · Shift-click or
-          drag empty space: select many · {ALONE_KEY.label}-drag a circle head: move it alone · Ctrl or ⌘ +
-          wheel: zoom
+          Drag a card into a room to share it · Drop onto a card to stack · Click a stack to open its window ·
+          Right-click, a long press or ⋯: actions · Shift-drag: select many · Ctrl or ⌘ + wheel: zoom
         </div>
       ) : null}
     </>

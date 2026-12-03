@@ -40,6 +40,7 @@ describe("repo groups (K-1733, K-1760)", () => {
       circles: new Map(s.circles.map((circle) => [circle.id, circle])),
       resources: new Map([[group.id, group]]),
       places: new Map(),
+      memberships: new Map(),
       shareSettings: new Map(),
       ends: new Map(),
       stacks: new Map(),

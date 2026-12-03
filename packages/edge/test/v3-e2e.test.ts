@@ -686,7 +686,7 @@ describe("production cutover", () => {
       );
       // Migration 50 of kitshn 2: explicit memberships. `notes` sits inside Everyone, but its membership is Owner.
       sql.exec("UPDATE places SET x = 760, y = 0 WHERE id = ?", PRIVATE_PAGE);
-      sql.exec("CREATE TABLE memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+      sql.exec("CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
       const memberships: Array<[string, string[]]> = [
         [ADMIN_RESOURCE_ID, ["owner"]],
         [PUBLIC_PAGE, ["everyone"]],

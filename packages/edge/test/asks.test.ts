@@ -84,6 +84,10 @@ async function setup(rights: Partial<Record<string, RightMode>>, circle: Partial
       }),
     );
     state.storage.sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('managed', 5000, 5000)");
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES ('managed', ?)",
+      JSON.stringify(["agents"]),
+    );
   });
   await evictDurableObject(stub);
   return stub;
@@ -182,7 +186,7 @@ it("decides a move of its own cards beyond the rule by shares, and asks the Owne
       const edits =
         edit === "rename"
           ? [{ _tag: "circle", id: "agents", after: renamed }]
-          : [{ _tag: "place", id: "managed", after: { x: ownerCircle.x, y: ownerCircle.y } }];
+          : [{ _tag: "membership", id: "managed", after: [ownerCircle.id] }];
       const outcome = await ask(stub, "apply", "", { body: { edits } });
       const state = await runInDurableObject(stub, (_, storage) => ({
         name: (
@@ -192,8 +196,9 @@ it("decides a move of its own cards beyond the rule by shares, and asks the Owne
           ) as Circle
         ).name,
         moved:
-          storage.storage.sql.exec<{ x: number }>("SELECT x FROM places WHERE id = 'managed'").one().x !==
-          5000,
+          storage.storage.sql
+            .exec<{ body: string }>("SELECT body FROM memberships WHERE id = 'managed'")
+            .one().body !== JSON.stringify(["agents"]),
         asks: storage.storage.sql
           .exec<{ right_name: string; circle_id: string }>("SELECT right_name, circle_id FROM proposals")
           .toArray(),
@@ -291,12 +296,20 @@ it("refuses an effect that is off and names it; an unset effect takes its defaul
       JSON.stringify(card),
     );
     state.storage.sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('money', 5000, 5000)");
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES ('money', ?)",
+      JSON.stringify(["agents"]),
+    );
     // A machine card stores "unknown"; its connection is its live status.
     state.storage.sql.exec(
       "INSERT OR REPLACE INTO resources (id, body) VALUES ('vps', ?)",
       JSON.stringify({ ...card, id: "vps", kind: "machine", name: "vps", status: "unknown" }),
     );
     state.storage.sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('vps', 5010, 5010)");
+    state.storage.sql.exec(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES ('vps', ?)",
+      JSON.stringify(["agents"]),
+    );
     state.storage.sql.exec(
       "INSERT OR REPLACE INTO backups (run, card, machine_id, at, state, error) VALUES ('b1', 'money', 'vps', 7, 'done', NULL)",
     );
@@ -337,7 +350,7 @@ it("refuses an effect that is off and names it; an unset effect takes its defaul
   const all = await ask(stub, "state", "", { body: { all: true } });
   expect(all.outcome === "done" ? all.result : null).toHaveProperty("linkEvents");
   await runInDurableObject(stub, (_, state) => {
-    for (const table of ["resources", "places", "backups"])
+    for (const table of ["resources", "places", "memberships", "backups"])
       state.storage.sql.exec(
         `DELETE FROM ${table} WHERE ${table === "backups" ? "card" : "id"} IN ('money', 'vps')`,
       );
@@ -897,15 +910,34 @@ it("runs an approved Owner ask of an unset right, and refuses it once the owner 
       };
       sql.exec("INSERT OR REPLACE INTO resources (id, body) VALUES ('pg', ?)", JSON.stringify(page));
       sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES ('pg', ?, 0)", x);
+      sql.exec("INSERT OR REPLACE INTO memberships (id, body) VALUES ('pg', ?)", JSON.stringify(["agents"]));
     });
-  // K-1116: with no overlap of the agent circle and Everyone, no approval gives the page a spot, so it asks nobody.
+  // K-1116: without an Everyone circle, no approval can make the page public, so it asks nobody.
   const far = await setup({ changes: { mode: "automatic" } });
   await addPage(far, 5000);
-  await evictDurableObject(far);
-  expect(await ask(far, "publish", "pg")).toMatchObject({
-    outcome: "refused",
-    reason: expect.stringMatching(/overlaps Everyone/),
+  const savedEveryone = await runInDurableObject(far, (_, state) => {
+    const [row] = state.storage.sql
+      .exec<{ body: string }>("SELECT body FROM circles WHERE id = 'everyone'")
+      .toArray();
+    state.storage.sql.exec("DELETE FROM circles WHERE id = 'everyone'");
+    return row?.body ?? null;
   });
+  await evictDurableObject(far);
+  try {
+    expect(await ask(far, "publish", "pg")).toMatchObject({
+      outcome: "refused",
+      reason: expect.stringMatching(/no Everyone circle/),
+    });
+  } finally {
+    if (savedEveryone) {
+      await runInDurableObject(far, (_, state) => {
+        state.storage.sql.exec(
+          "INSERT OR REPLACE INTO circles (id, body) VALUES ('everyone', ?)",
+          savedEveryone,
+        );
+      });
+    }
+  }
   const near = await setup({ changes: { mode: "automatic" } }, { x: 1000, y: 0 });
   await addPage(near, 1150);
   await evictDurableObject(near);
@@ -1017,6 +1049,7 @@ it("runs an approved Owner ask of an unset right, and refuses it once the owner 
       "DELETE FROM library WHERE id = 'pg'",
       "DELETE FROM resources WHERE id = 'pg'",
       "DELETE FROM places WHERE id = 'pg'",
+      "DELETE FROM memberships WHERE id = 'pg'",
       "DELETE FROM repos WHERE repo_id = '123'",
     ])
       state.storage.sql.exec(sql);
@@ -1159,6 +1192,13 @@ async function machineWithCards(stub: DurableObjectStub, inCircle: ReadonlyArray
         JSON.stringify({ ...card, id, kind, name: id }),
       );
       sql.exec("INSERT OR REPLACE INTO places (id, x, y) VALUES (?, ?, ?)", id, place(id), place(id));
+      if (inCircle.includes(id))
+        sql.exec(
+          "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+          id,
+          JSON.stringify(["agents"]),
+        );
+      else sql.exec("DELETE FROM memberships WHERE id = ?", id);
     }
     sql.exec(
       "INSERT OR REPLACE INTO repos (repo_id, name, state, first_seen) VALUES ('77', 'o/shop', 'allowed', 0)",
@@ -1560,6 +1600,7 @@ it("refuses an agent update of a Windows daemon that cannot start its task again
     const body = sql.exec<{ body: string }>("SELECT body FROM circles WHERE id = ?", OWNER_CIRCLE_ID).one();
     const circle = JSON.parse(body.body) as Circle;
     sql.exec("UPDATE places SET x = ?, y = ? WHERE id = 'mac'", circle.x, circle.y);
+    sql.exec("INSERT OR REPLACE INTO memberships (id, body) VALUES ('mac', ?)", JSON.stringify([circle.id]));
   });
   expect(await manual.deliver()).toHaveLength(1);
 });

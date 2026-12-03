@@ -66,17 +66,32 @@ function world(): State {
     g1: { x: 500, y: 150 },
     g2: { x: 520, y: 170 },
   };
+  const circles = new Map(
+    [
+      circle("A", 0, 0, 450),
+      circle("B", 650, 0, 400, []),
+      circle("Outer", 1400, 0, 500),
+      circle("Inner", 1400, 0, 160),
+    ].map((each) => [each.id, each]),
+  );
+  const placeMap = new Map(Object.entries(places));
   return {
-    circles: new Map(
-      [
-        circle("A", 0, 0, 450),
-        circle("B", 650, 0, 400, []),
-        circle("Outer", 1400, 0, 500),
-        circle("Inner", 1400, 0, 160),
-      ].map((each) => [each.id, each]),
-    ),
+    circles,
     resources: new Map(resources.map((resource) => [resource.id, resource])),
-    places: new Map(Object.entries(places)),
+    places: placeMap,
+    memberships: new Map([
+      ["zeta", ["A"]],
+      ["alpha", ["A"]],
+      ["site", ["A"]],
+      ["box", ["A"]],
+      ["both", ["A", "B"]],
+      ["inner", ["Inner", "Outer"]],
+      ["ring", ["Outer"]],
+      ["s1", ["A"]],
+      ["s2", ["A"]],
+      ["g1", ["B"]],
+      ["g2", ["B"]],
+    ]),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map([["s", { id: "s", name: "Notes", members: ["s1", "s2"] }]]),
@@ -234,7 +249,11 @@ describe("organize (K-532)", () => {
 
   it("refuses a stack of the owner whose cards sit in different circles", () => {
     const state = world();
-    const split: State = { ...state, places: new Map(state.places).set("s2", { x: 650, y: 0 }) };
+    const split: State = {
+      ...state,
+      places: new Map(state.places).set("s2", { x: 650, y: 0 }),
+      memberships: new Map(state.memberships).set("s2", ["B"]),
+    };
     expect(organize(split, NO_SIZES)).toEqual({ refused: expect.stringContaining("Notes") });
     expect(stacksOf(split).has(`${USER_STACK}s`)).toBe(true);
   });

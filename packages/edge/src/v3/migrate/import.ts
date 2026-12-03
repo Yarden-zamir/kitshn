@@ -28,6 +28,7 @@ import {
   credentialKey,
   isPublicCircle,
   machineActorId,
+  membershipsFromGeometry,
   pauseModeOf,
   shareKey,
   sharesOf,
@@ -141,24 +142,23 @@ const MembershipBody = Schema.fromJsonString(Schema.Array(Schema.String));
 
 /**
  * Migration 50 of kitshn 2 `main`: the explicit circles of each card. A database or backup from before it has no
- * `memberships` table, so its cards keep the geometry of `places` (undefined).
+ * `memberships` table, so callers fall back to `membershipsFromGeometry`.
  */
-function readMemberships(sql: SqlStorage): State["memberships"] {
+function readMemberships(sql: SqlStorage): ReadonlyMap<string, ReadonlyArray<string>> | undefined {
   const hasTable =
     sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memberships'").toArray().length >
     0;
   if (!hasTable) return undefined;
-  return new Map(
-    sql
-      .exec<{ id: string; body: string }>("SELECT id, body FROM memberships ORDER BY id")
-      .toArray()
-      .map((row) => [row.id, Schema.decodeUnknownSync(MembershipBody)(row.body)]),
-  );
+  const rows = sql
+    .exec<{ id: string; body: string }>("SELECT id, body FROM memberships ORDER BY id")
+    .toArray();
+  // K-105 keeps admin in Owner, so a populated Migration 50 table is never empty; an empty table means SQL-only migrate.
+  if (rows.length === 0) return undefined;
+  return new Map(rows.map((row) => [row.id, Schema.decodeUnknownSync(MembershipBody)(row.body)]));
 }
 
 /** The v2 state, read the way the v2 Durable Object loads it (`Kitshn.load` in worker/kitshn.ts). */
 export function readV2State(sql: SqlStorage): State {
-  const memberships = readMemberships(sql);
   const json = <T>(table: string) =>
     new Map(
       sql
@@ -166,16 +166,18 @@ export function readV2State(sql: SqlStorage): State {
         .toArray()
         .map((row) => [row.id, JSON.parse(row.body) as T]),
     );
+  const circles = json<Circle>("circles");
+  const places = new Map(
+    sql
+      .exec<{ id: string; x: number; y: number }>("SELECT id, x, y FROM places ORDER BY id")
+      .toArray()
+      .map((row): [string, Point] => [row.id, { x: row.x, y: row.y }]),
+  );
   return {
-    circles: json<Circle>("circles"),
+    circles,
     resources: json<Resource>("resources"),
-    places: new Map(
-      sql
-        .exec<{ id: string; x: number; y: number }>("SELECT id, x, y FROM places ORDER BY id")
-        .toArray()
-        .map((row): [string, Point] => [row.id, { x: row.x, y: row.y }]),
-    ),
-    ...(memberships === undefined ? {} : { memberships }),
+    places,
+    memberships: readMemberships(sql) ?? membershipsFromGeometry(circles, places),
     shareSettings: json<ShareSetting>("share_settings"),
     ends: new Map(
       sql

@@ -66,5 +66,6 @@ export function seed(
     circles: [owner, everyone],
     resources: [admin],
     places: [[admin.id, adminPlace] as const],
+    memberships: [[admin.id, [OWNER_CIRCLE_ID] as ReadonlyArray<string>] as const],
   };
 }

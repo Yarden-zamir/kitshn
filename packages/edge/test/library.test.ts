@@ -208,8 +208,11 @@ describe("agent publish (K-1116, K-1117)", () => {
       "x-kitshn-circle": "agents",
     });
     expect(moved.status).toBe(409);
-    // The owner moves the card out of the agent circle, so the key no longer controls it.
-    await apply([{ _tag: "place", id, after: { x: -4000, y: -4000 } }]);
+    // The owner takes the card out of the agent circle, so the key no longer controls it.
+    await apply([
+      { _tag: "place", id, after: { x: -4000, y: -4000 } },
+      { _tag: "membership", id, after: null },
+    ]);
     expect((await publish("agent-1.access", "control.html", "<p>two</p>")).status).toBe(403);
     expect(await content(id)).toBe("<p>one</p>");
   });
@@ -234,7 +237,10 @@ describe("agent publish (K-1116, K-1117)", () => {
     ).json()) as { circles: ReadonlyArray<Circle> };
     const everyone = circles.find((circle) => circle.id === "everyone");
     if (!everyone) throw new Error("The seed has no Everyone circle.");
-    await apply([{ _tag: "place", id, after: { x: everyone.x, y: everyone.y } }]);
+    await apply([
+      { _tag: "place", id, after: { x: everyone.x, y: everyone.y } },
+      { _tag: "membership", id, after: ["everyone"] },
+    ]);
     finish();
     expect((await update).status).toBe(403);
     expect(await content(id)).toBe("<p>number two</p>");
@@ -268,7 +274,10 @@ describe("agent publish (K-1116, K-1117)", () => {
     ).json()) as { circles: ReadonlyArray<Circle> };
     const everyone = circles.find((circle) => circle.id === "everyone");
     if (!everyone) throw new Error("The seed has no Everyone circle.");
-    await apply([{ _tag: "place", id, after: { x: everyone.x, y: everyone.y } }]);
+    await apply([
+      { _tag: "place", id, after: { x: everyone.x, y: everyone.y } },
+      { _tag: "membership", id, after: ["everyone"] },
+    ]);
     expect(await (await visit("/my-design")).text()).toBe("<p>named</p>");
     // Plain HTTP goes on to HTTPS first, so no page or file runs in an insecure context.
     for (const host of ["pages.example.com", "files.example.com"]) {
@@ -362,7 +371,10 @@ describe("agent publish (K-1116, K-1117)", () => {
         "content-type": "image/png",
       }),
     );
-    await apply([{ _tag: "place", id: file, after: { x: everyone.x, y: everyone.y + 40 } }]);
+    await apply([
+      { _tag: "place", id: file, after: { x: everyone.x, y: everyone.y + 40 } },
+      { _tag: "membership", id: file, after: ["everyone"] },
+    ]);
     expect((await ownerPost(`/api/cards/${file}/address`, { address: "pic-two" })).status).toBe(200);
     expect((await visit("/pic/pic.png", "files.example.com")).headers.get("location")).toBe(
       "https://files.example.com/pic-two/pic.png",

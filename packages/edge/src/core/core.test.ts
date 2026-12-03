@@ -83,6 +83,7 @@ function start(): State {
     circles: new Map([...s.circles, her].map((circle) => [circle.id, circle])),
     resources: new Map([...s.resources, site].map((resource) => [resource.id, resource])),
     places: new Map([...s.places, ["riffle", { x: 0, y: -200 }]]),
+    memberships: new Map([...s.memberships, ["riffle", [OWNER_CIRCLE_ID]]]),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),
@@ -125,8 +126,8 @@ describe("admin guard (K-105)", () => {
     expect(ruleViolation(start())).toBeNull();
   });
 
-  it("refuses moving the admin card out of the Owner circle", () => {
-    const { after } = edit(start(), [{ _tag: "place", id: ADMIN_RESOURCE_ID, after: { x: 2000, y: 2000 } }]);
+  it("refuses removing the admin card from the Owner circle", () => {
+    const { after } = edit(start(), [{ _tag: "membership", id: ADMIN_RESOURCE_ID, after: null }]);
     expect(ruleViolation(after)).toMatch(/passkey/);
   });
 
@@ -150,8 +151,9 @@ describe("admin guard (K-105)", () => {
       {
         _tag: "circle",
         id: EVERYONE_CIRCLE_ID,
-        after: { ...everyone, level: "control", x: 0, y: 40, r: 100 },
+        after: { ...everyone, level: "control" },
       },
+      { _tag: "membership", id: ADMIN_RESOURCE_ID, after: [OWNER_CIRCLE_ID, EVERYONE_CIRCLE_ID] },
     ]);
     expect(ruleViolation(covering.after)).toMatch(/public/);
     const deleted = edit(state, [{ _tag: "circle", id: OWNER_CIRCLE_ID, after: null }]);
@@ -274,7 +276,7 @@ describe("changes and undo (K-1501, K-1502)", () => {
 
   it("names share changes in the summary (K-502, K-503)", () => {
     const state = start();
-    const { changes, after } = edit(state, [{ _tag: "place", id: "riffle", after: { x: 400, y: 0 } }]);
+    const { changes, after } = edit(state, [{ _tag: "membership", id: "riffle", after: ["her"] }]);
     const diffs = shareDiff(state, after);
     expect(diffs.map((diff) => [diff.circle.id, diff.from, diff.to])).toEqual([
       ["owner", "view", null],
@@ -394,8 +396,10 @@ describe("placement (K-511)", () => {
     const state = start();
     const point = placeInside(state, { x: 0, y: -200 }, new Set(["owner", "her"]));
     expect(point).not.toBeNull();
-    const placed = applyChanges(state, resolveEdits(state, [{ _tag: "place", id: "riffle", after: point }]));
-    expect(shareDiff(state, placed).map((diff) => diff.circle.id)).toEqual(["her"]);
+    const owner = circle(state, "owner");
+    const her = circle(state, "her");
+    expect(Math.hypot(point!.x - owner.x, point!.y - owner.y) <= owner.r).toBe(true);
+    expect(Math.hypot(point!.x - her.x, point!.y - her.y) <= her.r).toBe(true);
   });
 
   it("returns null when the circles do not overlap", () => {
@@ -503,7 +507,7 @@ describe("Access compile (K-401 to K-403)", () => {
     expect(access.apps.get("app:riffle:riffle.example.com")?.policyKeys).toEqual(["policy:owner:people"]);
     const moved = applyChanges(
       state,
-      resolveEdits(state, [{ _tag: "place", id: "riffle", after: { x: 3000, y: 3000 } }]),
+      resolveEdits(state, [{ _tag: "membership", id: "riffle", after: null }]),
     );
     expect(desiredAccess(moved, 0).apps.get("app:riffle:riffle.example.com")?.policyKeys).toEqual([]);
     // K-1124: an old address keeps the policies of its card, so its redirect asks the same people.
@@ -541,27 +545,24 @@ describe("kitshn login pages (K-1130)", () => {
   it("never leaves an application on the bare Cloudflare login, in each case where the owner met it", () => {
     const pages = { chef: "chef", closed: "closed", login: "login" };
     const state = start();
-    const spot = state.places.get("riffle")!;
     const tray = applyChanges(
       state,
-      resolveEdits(state, [{ _tag: "place", id: "riffle", after: { x: 3000, y: 3000 } }]),
+      resolveEdits(state, [{ _tag: "membership", id: "riffle", after: null }]),
     );
     const shared = applyChanges(
       state,
-      resolveEdits(state, [
-        { _tag: "circle", id: "her", after: { ...circle(state, "her"), x: spot.x, y: spot.y, r: 400 } },
-      ]),
+      resolveEdits(state, [{ _tag: "membership", id: "riffle", after: [OWNER_CIRCLE_ID, "her"] }]),
     );
     const devices: Circle = {
       ...circle(state, "her"),
-      x: 3000,
-      y: 3000,
-      r: 400,
       members: [chip(PHONE)],
     };
     const machinesOnly = applyChanges(
       tray,
-      resolveEdits(tray, [{ _tag: "circle", id: "her", after: devices }]),
+      resolveEdits(tray, [
+        { _tag: "circle", id: "her", after: devices },
+        { _tag: "membership", id: "riffle", after: ["her"] },
+      ]),
     );
     const old = [{ cardId: "riffle", address: "old-riffle.example.com" }];
     const removed = [{ id: "app-gone-1-prod", name: "gone", address: "gone.example.com" }];
@@ -640,10 +641,11 @@ describe("page and file logins (K-1004)", () => {
     group: null,
     machine: null,
   };
-  const withPage = (state: State, x: number): State => ({
+  const withPage = (state: State, circles: ReadonlyArray<string>): State => ({
     ...state,
     resources: new Map(state.resources).set(page.id, page),
-    places: new Map(state.places).set(page.id, { x, y: 0 }),
+    places: new Map(state.places).set(page.id, { x: 0, y: 0 }),
+    memberships: new Map(state.memberships).set(page.id, circles),
   });
   const loginRules = (state: State) => {
     const access = desiredAccess(state, 0);
@@ -652,7 +654,7 @@ describe("page and file logins (K-1004)", () => {
 
   it("lets in only the people of circles that can open an item, never everyone", () => {
     // Only the Owner circle holds the admin; Her holds nothing and "Everyone" holds the page.
-    const state = withPage(start(), 760);
+    const state = withPage(start(), [EVERYONE_CIRCLE_ID]);
     expect(desiredAccess(state, 0).logins).toEqual({
       login: ["policy:owner:login"],
       passkey: ["policy:owner:login-passkey"],
@@ -664,7 +666,7 @@ describe("page and file logins (K-1004)", () => {
   });
 
   it("adds the people of a circle that holds a page, in a copy of its own", () => {
-    const access = desiredAccess(withPage(start(), 450), 0);
+    const access = desiredAccess(withPage(start(), ["her"]), 0);
     // Her holds no site, so her site policy is not wanted at all: a stuck login step never holds it.
     expect(access.policies.has("policy:her:people")).toBe(false);
     expect(access.logins.login).toEqual(["policy:owner:login", "policy:her:login"]);
@@ -674,7 +676,7 @@ describe("page and file logins (K-1004)", () => {
   });
 
   it("asks for the passkey only on the passkey login", () => {
-    const access = desiredAccess(withPage(start(), 450), 0);
+    const access = desiredAccess(withPage(start(), ["her"]), 0);
     expect(access.logins.passkey).toEqual(["policy:owner:login-passkey"]);
     expect(access.policies.get("policy:owner:login-passkey")?.mfa_config).toBeDefined();
     expect(access.policies.get("policy:owner:login")?.mfa_config).toBeUndefined();
@@ -682,7 +684,7 @@ describe("page and file logins (K-1004)", () => {
   });
 
   it("adds nothing for circles of only networks or devices, which need no login", () => {
-    const state = withPage(start(), 450);
+    const state = withPage(start(), ["her"]);
     const her = circle(state, "her");
     for (const members of [[{ _tag: "ip" as const, range: "10.0.0.0/8" }], [chip(PHONE)]]) {
       const only = { ...state, circles: new Map(state.circles).set("her", { ...her, members }) };
@@ -691,7 +693,7 @@ describe("page and file logins (K-1004)", () => {
   });
 
   it("keeps an all circle exact and drops ended circles, ended shares and the pause", () => {
-    const state = withPage(start(), 450);
+    const state = withPage(start(), ["her"]);
     const her = circle(state, "her");
     const strict = {
       ...state,
@@ -756,8 +758,9 @@ describe("pause (K-1504)", () => {
       {
         _tag: "circle",
         id: EVERYONE_CIRCLE_ID,
-        after: { ...everyone, level: "control", x: 0, y: 40, r: 100 },
+        after: { ...everyone, level: "control" },
       },
+      { _tag: "membership", id: ADMIN_RESOURCE_ID, after: [OWNER_CIRCLE_ID, EVERYONE_CIRCLE_ID] },
     ]);
     expect(ruleViolation(covering.after)).toMatch(/public/);
   });
@@ -767,7 +770,7 @@ describe("pause (K-1504)", () => {
     const owner = circle(state, OWNER_CIRCLE_ID);
     const moved = edit(state, [
       { _tag: "circle", id: "admins", after: { ...owner, id: "admins", name: "Admins", x: 2000, y: 2000 } },
-      { _tag: "place", id: ADMIN_RESOURCE_ID, after: { x: 2000, y: 2000 } },
+      { _tag: "membership", id: ADMIN_RESOURCE_ID, after: ["admins"] },
     ]);
     expect(ruleViolation(edit(moved.after, [{ _tag: "pause", after: "lockdown" }]).after)).toMatch(/pause/);
   });
@@ -784,7 +787,7 @@ describe("stacks (K-521, K-522)", () => {
     ).toThrow(/No card/);
   });
 
-  it("keeps a card in one stack, on the point of its stack, and undoes a stack in one step", () => {
+  it("keeps a card in one stack, in the same circles as its stack, and undoes a stack in one step", () => {
     const point = { x: 0, y: 40 };
     const { changes, after } = edit(start(), [
       { _tag: "place", id: "riffle", after: point },
@@ -793,9 +796,11 @@ describe("stacks (K-521, K-522)", () => {
     expect(ruleViolation(after)).toBeNull();
     expect(
       ruleViolation(
-        applyChanges(after, [{ _tag: "place", id: "riffle", before: point, after: { x: 9, y: 9 } }]),
+        applyChanges(after, [
+          { _tag: "membership", id: "riffle", before: [OWNER_CIRCLE_ID], after: ["her"] },
+        ]),
       ),
-    ).toMatch(/share one place/);
+    ).toMatch(/share the same circles/);
     const second = { id: "s2", name: "Other", members: ["riffle", "kitshn-admin"] };
     expect(
       ruleViolation(applyChanges(after, [{ _tag: "stack", id: "s2", before: null, after: second }])),
@@ -864,15 +869,17 @@ describe("stacks (K-521, K-522)", () => {
     ]);
     const resources = new Map(after.resources);
     const places = new Map(after.places);
+    const memberships = new Map(after.memberships);
     resources.delete("riffle");
     places.delete("riffle");
+    memberships.delete("riffle");
     const stacks = new Map(after.stacks);
     for (const change of stacksWithout(after.stacks.values(), "riffle")) {
       if (change.after) stacks.set(change.id, change.after);
       else stacks.delete(change.id);
     }
     expect(stacks.size).toBe(0);
-    expect(ruleViolation({ ...after, resources, places, stacks })).toBeNull();
+    expect(ruleViolation({ ...after, resources, places, memberships, stacks })).toBeNull();
   });
 });
 
@@ -888,6 +895,9 @@ describe("emergency pause (K-1504)", () => {
       ...state,
       resources: new Map(state.resources).set("site", site).set("box", box),
       places: new Map(state.places).set("site", at).set("box", at),
+      memberships: new Map(state.memberships)
+        .set("site", [EVERYONE_CIRCLE_ID])
+        .set("box", [EVERYONE_CIRCLE_ID]),
     };
     const before = pauseReach(state, 0);
     const reach = pauseReach(open, 0);
@@ -909,10 +919,7 @@ describe("emergency pause (K-1504)", () => {
   });
   it("keeps public sites open unless the pause is a lockdown", () => {
     const state = start();
-    const everyone = circle(state, EVERYONE_CIRCLE_ID);
-    const open = edit(state, [
-      { _tag: "place", id: "riffle", after: { x: everyone.x, y: everyone.y } },
-    ]).after;
+    const open = edit(state, [{ _tag: "membership", id: "riffle", after: [EVERYONE_CIRCLE_ID] }]).after;
     const stranger = { email: null, clientId: null, ip: null };
     const riffle = open.resources.get("riffle")!;
     for (const [mode, level] of [
@@ -958,6 +965,7 @@ describe("emergency pause (K-1504)", () => {
         ...state,
         resources: new Map(state.resources).set("card", card),
         places: new Map(state.places).set("card", { x: everyone.x, y: everyone.y }),
+        memberships: new Map(state.memberships).set("card", [EVERYONE_CIRCLE_ID]),
       };
       const paused = edit(open, [{ _tag: "pause", after: "keep-public" }]).after;
       const kept = visitorLevel(paused, card, { email: null, clientId: null, ip: null }, 0) !== null;
@@ -1021,6 +1029,7 @@ describe("emergency pause (K-1504)", () => {
       ...placed,
       ends: new Map(),
       places: new Map([...placed.places].filter(([id]) => id !== "riffle")),
+      memberships: new Map([...placed.memberships].filter(([id]) => id !== "riffle")),
     };
     expect(() => refuseRaiseWhilePaused(placed, tray)).not.toThrow();
     // K-718: a right that opens raises access; one that turns off lowers it.
@@ -1066,6 +1075,11 @@ describe("undo that follows intent (K-1505 to K-1507)", () => {
   };
   const her = circle(start(), "her");
   const place = (id: string, x: number, y: number): Edit => ({ _tag: "place", id, after: { x, y } });
+  const inCircle = (id: string, circles: ReadonlyArray<string> | null): Edit => ({
+    _tag: "membership",
+    id,
+    after: circles,
+  });
   const herAs = (changes: Partial<Circle>): Edit => ({
     _tag: "circle",
     id: "her",
@@ -1109,7 +1123,7 @@ describe("undo that follows intent (K-1505 to K-1507)", () => {
     expect(mergeMoves({ ...previous, changes: share.changes }, A, 1, later)).toBeNull();
   });
 
-  it("keeps the first summary for pure moves, and the net summary for a move that changes a share", () => {
+  it("keeps the first summary for pure moves, and the net summary when shares changed", () => {
     const drop = move(withTray(), "box", 0, -200);
     const nudge = move(drop.after, "box", 10, -200);
     const merged = mergeMoves({ actor: A, at: 0, changes: drop.changes, undoes: null }, A, 1, nudge.changes)!;
@@ -1123,11 +1137,10 @@ describe("undo that follows intent (K-1505 to K-1507)", () => {
     expect(summary).toBe("Added the file box on the map and moved it");
     expect(mergedSummary(summary, withTray(), drop.after, nudge.after, merged)).toBe(summary);
     expect(mergedSummary("Moved a card", withTray(), drop.after, nudge.after, merged)).toBe("Moved a card");
-    const into = move(drop.after, "box", 400, 0);
-    const shared = mergeMoves({ actor: A, at: 0, changes: drop.changes, undoes: null }, A, 1, into.changes)!;
-    expect(mergedSummary("Added the file box on the map", withTray(), drop.after, into.after, shared)).toBe(
-      summarize(withTray(), into.after, shared),
-    );
+    const into = edit(drop.after, [inCircle("box", ["her"])]);
+    expect(
+      mergedSummary("Added the file box on the map", withTray(), drop.after, into.after, into.changes),
+    ).toBe(summarize(withTray(), into.after, into.changes));
   });
 
   it("undoes the caller's own newest change after an unrelated revision by kitshn", () => {
@@ -1160,21 +1173,14 @@ describe("undo that follows intent (K-1505 to K-1507)", () => {
 
   // Each access leak that the reviews of the first models found ends in a refusal.
   it.each<[string, Array<Edit>, Array<Edit>, boolean?]>([
-    ["another actor changed the circle of my card", [place("box", 400, 0)], [herAs({ level: "view" })]],
-    ["a card enters a circle that my undo changes", [herAs({ level: "view" })], [place("box", 400, 0)]],
-    ["remove a member, then a card enters, then undo", [herAs({ members: [] })], [place("box", 400, 0)]],
-    ["shrink, then a card enters the freed area, then undo", [herAs({ r: 50 })], [place("box", 520, 0)]],
-    ["move the circle away, then a card enters, then undo", [herAs({ x: 1400 })], [place("box", 400, 0)]],
+    ["another actor changed the circle of my card", [inCircle("box", ["her"])], [herAs({ level: "view" })]],
+    ["a card enters a circle that my undo changes", [herAs({ level: "view" })], [inCircle("box", ["her"])]],
+    ["remove a member, then a card enters, then undo", [herAs({ members: [] })], [inCircle("box", ["her"])]],
     [
       "remove everyone, then a machine card enters, then undo",
       [herAs({ members: [] })],
-      [place("box", 400, 0)],
+      [inCircle("box", ["her"])],
       true,
-    ],
-    [
-      "delete the circle, then a card enters its area, then undo",
-      [{ _tag: "circle", id: "her", after: null }],
-      [place("box", 400, 0)],
     ],
     [
       "unstack, then a card of the stack moves, then undo",
@@ -1230,9 +1236,9 @@ describe("undo that follows intent (K-1505 to K-1507)", () => {
   });
 
   it("refuses a per-item undo whose part the rest of its revision depends on, both ways", () => {
-    const inHer = move(withTray(), "box", 400, 0).after;
+    const inHer = edit(withTray(), [inCircle("box", ["her"])]).after;
     const { state, revisions } = history(inHer, [
-      [A, [herAs({ members: [{ _tag: "everyone" }] }), place("box", 1500, 1500)]],
+      [A, [herAs({ members: [{ _tag: "everyone" }] }), inCircle("box", null)]],
     ]);
     for (const item of [
       { kind: "card", id: "box" },
@@ -1271,7 +1277,7 @@ describe("undo that follows intent (K-1505 to K-1507)", () => {
     const { state, revisions } = history(withTray(), [
       [A, [place("box", 1500, 1500)]],
       [A, [herAs({ level: "view" })]],
-      [B, [place("riffle", 400, 0)]],
+      [B, [inCircle("riffle", ["her"])]],
     ]);
     expect(undoAnswer(state, revisions, A, { item: { kind: "card", id: "box" } }, 0)).toEqual({
       allowed: true,
@@ -1294,8 +1300,9 @@ describe("undo that follows intent (K-1505 to K-1507)", () => {
 
   it("runs every check of the undo itself when it answers the menu, and names what would become public", () => {
     const everyone = circle(start(), EVERYONE_CIRCLE_ID);
-    const { state, revisions } = history(move(withTray(), "riffle", 560, 0).after, [
-      [A, [{ _tag: "circle", id: EVERYONE_CIRCLE_ID, after: { ...everyone, r: 100 } }]],
+    const inEveryone = edit(withTray(), [inCircle("riffle", [EVERYONE_CIRCLE_ID])]).after;
+    const { state, revisions } = history(inEveryone, [
+      [A, [{ _tag: "circle", id: EVERYONE_CIRCLE_ID, after: { ...everyone, members: [] } }]],
     ]);
     const reason =
       "This undo would make riffle public in Everyone. An undo never does that without asking; share it by hand.";
@@ -1405,7 +1412,7 @@ describe("actors and the passkey line (K-1778)", () => {
     expect(visitorLevel(state, admin, { email: OWNER, clientId: null, ip: null }, 0)).toBe("control");
     expect(visitorLevel(state, admin, tokenOf("owner-phone.access"), 0)).toBeNull();
     const riffle = state.resources.get("riffle")!;
-    const shared = { ...state, places: new Map(state.places).set("riffle", { x: 400, y: 0 }) };
+    const shared = { ...state, memberships: new Map(state.memberships).set("riffle", ["her"]) };
     expect(visitorLevel(shared, riffle, tokenOf("c1.access"), 0)).toBe("view");
   });
 
@@ -1419,11 +1426,12 @@ describe("actors and the passkey line (K-1778)", () => {
       ...circle(state, "her"),
       level: "control" as const,
       members: [chip(login(OWNER))],
-      x: 0,
-      y: 40,
-      r: 50,
     };
-    const both = { ...state, circles: new Map(state.circles).set("her", plain) };
+    const both = {
+      ...state,
+      circles: new Map(state.circles).set("her", plain),
+      memberships: new Map(state.memberships).set(ADMIN_RESOURCE_ID, [OWNER_CIRCLE_ID, "her"]),
+    };
     expect(adminPasskey(both, owner, 0)).toBe(false);
   });
 

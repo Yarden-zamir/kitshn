@@ -30,6 +30,7 @@ import {
   paletteEntries,
   type PaletteEntry,
   reshareEdits,
+  sumCirclesEdits,
 } from "./actions.ts";
 import { applyChanges, invert, resolveEdits } from "../core/changes.ts";
 
@@ -85,6 +86,13 @@ function context(version = "0123456789ab"): ActionContext {
       ["vps", { x: 10, y: 10 }],
       ["a", { x: -500, y: 0 }],
       ["b", { x: -500, y: 0 }],
+    ]),
+    memberships: new Map([
+      ...s.memberships,
+      ["riffle", [OWNER_CIRCLE_ID]],
+      ["vps", [OWNER_CIRCLE_ID]],
+      ["a", ["her"]],
+      ["b", ["her"]],
     ]),
     shareSettings: new Map(),
     ends: new Map(),
@@ -168,6 +176,7 @@ describe("card actions", () => {
       "copy",
       "add-redirect",
       "share",
+      "sum-circles",
       "unshare",
       "select-kind",
       "add-to-stack",
@@ -353,7 +362,7 @@ describe("a stacked card leaves a circle (K-527)", () => {
     expect(items(loose).every((item) => "run" in item)).toBe(true);
   });
 
-  it("moves only the card out of its stack, or the whole stack", () => {
+  it("unshares only the card out of its stack, or the whole stack", () => {
     const { state } = context();
     const a = state.resources.get("a");
     const her = state.circles.get("her");
@@ -362,24 +371,29 @@ describe("a stacked card leaves a circle (K-527)", () => {
       const plan = reshareEdits(state, a, her, false, part);
       if ("refused" in plan) throw new Error(plan.refused);
       const after = applyChanges(state, resolveEdits(state, plan.edits));
-      return { stack: after.stacks.get("s1") ?? null, b: after.places.get("b"), a: after.places.get("a") };
+      return {
+        stack: after.stacks.get("s1") ?? null,
+        b: after.memberships.get("b") ?? [],
+        a: after.memberships.get("a") ?? [],
+      };
     };
-    // The card leaves alone: a stack left with one card goes, and the other card stays where it was.
+    // The card leaves alone: a stack left with one card goes, and the other card stays in Her.
     const card = moved("card");
     expect(card.stack).toBeNull();
-    expect(card.b).toEqual({ x: -500, y: 0 });
-    expect(card.a).not.toEqual({ x: -500, y: 0 });
-    // Undo of "This card" puts the card back on its stack and brings the stack back.
+    expect(card.b).toEqual(["her"]);
+    expect(card.a).toEqual([]);
+    // Undo of "This card" puts the card back into Her and brings the stack back.
     const plan = reshareEdits(state, a, her, false, "card");
     if ("refused" in plan) throw new Error(plan.refused);
     const changes = resolveEdits(state, plan.edits);
     const undone = applyChanges(applyChanges(state, changes), invert(changes));
     expect(undone.stacks.get("s1")?.members).toEqual(["a", "b"]);
-    expect(undone.places.get("a")).toEqual({ x: -500, y: 0 });
+    expect(undone.memberships.get("a")).toEqual(["her"]);
     // The stack leaves together, as before.
     const stack = moved("stack");
     expect(stack.stack?.members).toEqual(["a", "b"]);
-    expect(stack.b).toEqual(stack.a);
+    expect(stack.a).toEqual([]);
+    expect(stack.b).toEqual([]);
   });
 });
 
@@ -490,22 +504,19 @@ describe("refused actions", () => {
     );
     expect(unshare.find((item) => item.id === `unshare:${OWNER_CIRCLE_ID}`)?.refused).toMatch(/admin/);
     expect(runnable(paletteEntries(ctx, handlers))).not.toContain("🔐 kitshn admin · Unshare from…: Owner");
-    // A card in Everyone only cannot also be in Her: the two circles do not overlap.
-    const loose = {
-      ...ctx,
-      state: { ...ctx.state, places: new Map([...ctx.state.places, ["loose", { x: 700, y: 0 }]]) },
-    };
-    const share = items(find(actionsFor(loose, handlers, { _tag: "card", id: "loose" }), "share"));
-    expect(share.find((item) => item.id === "share:her")?.refused).toMatch(/No spot/);
+    // While paused, sharing with a new circle is refused (K-1504: access only goes down).
+    const paused = { ...ctx, state: { ...ctx.state, paused: "lockdown" as const } };
+    const share = items(find(actionsFor(paused, handlers, { _tag: "card", id: "riffle" }), "share"));
+    expect(share.find((item) => item.id === "share:her")?.refused).toMatch(/only goes down/);
     expect(calls).toEqual([]);
   });
 
   it("shows Add to stack refused when the stack's circles break a rule (K-105)", () => {
     const ctx = context();
-    // The stack lies outside every circle, so the admin card that joins it would leave the Owner circle.
+    // The stack holds Her (not Owner), so adding the admin card to it would move admin out of Owner.
     const state: State = {
       ...ctx.state,
-      places: new Map([...ctx.state.places, ["a", { x: 5000, y: 0 }], ["b", { x: 5000, y: 0 }]]),
+      memberships: new Map([...ctx.state.memberships, ["a", []], ["b", []]]),
     };
     const groups = actionsFor({ ...ctx, state }, recorder().handlers, {
       _tag: "card",
@@ -630,5 +641,41 @@ describe("port cards (K-534)", () => {
     run(remove);
     expect(calls).toEqual([["removePortCard", portCard]]);
     expect(ids(actionsFor(base, handlers, { _tag: "card", id: "riffle" }))).not.toContain("remove-port card");
+  });
+
+  it("exposes Sum circles with… parity and multi-circle room context menus (K-511, K-523)", () => {
+    const { handlers, calls } = recorder();
+    const ctx = context();
+    const riffle = ctx.state.resources.get("riffle");
+    expect(riffle).toBeDefined();
+
+    // sumCirclesEdits keeps existing circles and adds the target room's circles.
+    const plan = sumCirclesEdits(ctx.state, riffle!, ["her"]);
+    expect("edits" in plan).toBe(true);
+    if ("edits" in plan) {
+      const next = applyChanges(ctx.state, resolveEdits(ctx.state, plan.edits));
+      expect(next.memberships.get("riffle")).toEqual(["her", OWNER_CIRCLE_ID]);
+    }
+
+    // Menu and palette expose "Sum circles with…".
+    const groups = actionsFor(ctx, handlers, { _tag: "card", id: "riffle" });
+    const sum = find(groups, "sum-circles");
+    expect(sum.label).toBe("Sum circles with…");
+    const herItem = items(sum).find((item) => item.id === "sum:her");
+    expect(herItem).toBeDefined();
+    run(herItem!);
+    expect(calls.some((call) => call[0] === "sumCircles")).toBe(true);
+
+    // Multi-circle room context menu lists upload + each circle's editor + Fit.
+    const roomGroups = actionsFor(ctx, handlers, {
+      _tag: "room",
+      signature: `her,${OWNER_CIRCLE_ID}`,
+      circleIds: ["her", OWNER_CIRCLE_ID],
+      title: "Her + Owner",
+    });
+    expect(ids(roomGroups)).toContain("room-upload");
+    expect(ids(roomGroups)).toContain("room-circle:her");
+    expect(ids(roomGroups)).toContain(`room-circle:${OWNER_CIRCLE_ID}`);
+    expect(ids(roomGroups)).toContain("fit");
   });
 });

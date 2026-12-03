@@ -120,6 +120,8 @@ export const AGENT_READ: Record<keyof Snapshot, "same" | { readonly hidden: stri
   actors: "same",
   resources: "same",
   places: "same",
+  memberships: "same",
+  layout: "same",
   shareSettings: "same",
   ends: "same",
   stacks: "same",

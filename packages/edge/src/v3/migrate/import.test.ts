@@ -1,6 +1,12 @@
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { EVERYONE_CIRCLE_ID, OWNER_CIRCLE_ID, type Resource, type State } from "../../core/model.ts";
+import {
+  EVERYONE_CIRCLE_ID,
+  OWNER_CIRCLE_ID,
+  membershipsFromGeometry,
+  type Resource,
+  type State,
+} from "../../core/model.ts";
 import { seed } from "../../core/seed.ts";
 import { planImport, roomIdOf } from "./import.ts";
 
@@ -19,11 +25,13 @@ const page: Resource = {
 /** The v2 seed (Owner at x 0, Everyone at x 760) with one page that sits inside Owner only. */
 function v2State(memberships?: State["memberships"]): State {
   const initial = seed(["owner@example.com"], "kit.example.com");
+  const circles = new Map(initial.circles.map((circle) => [circle.id, circle]));
+  const places = new Map([...initial.places, [page.id, { x: 0, y: 0 }]]);
   return {
-    circles: new Map(initial.circles.map((circle) => [circle.id, circle])),
+    circles,
     resources: new Map([...initial.resources, page].map((resource) => [resource.id, resource])),
-    places: new Map([...initial.places, [page.id, { x: 0, y: 0 }]]),
-    ...(memberships === undefined ? {} : { memberships }),
+    places,
+    memberships: memberships ?? membershipsFromGeometry(circles, places),
     shareSettings: new Map(),
     ends: new Map(),
     stacks: new Map(),

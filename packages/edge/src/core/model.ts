@@ -259,16 +259,47 @@ export interface Stack {
 export const stackTitle = (state: State, stack: Stack) =>
   stack.name || stack.members.map((id) => state.resources.get(id)?.name ?? id).join(", ");
 
+/**
+ * K-518: shared Rooms map layout for one room (`room:<sig>`), card widget (`card:<id>`), or stack window
+ * (`stack:<id>`). Never read by Access or K-105.
+ */
+export type LayoutEntry =
+  | {
+      readonly _tag: "room";
+      readonly x: number;
+      readonly y: number;
+      readonly cols: number;
+      readonly rows: number;
+    }
+  | {
+      readonly _tag: "card";
+      readonly col: number;
+      readonly row: number;
+      readonly w: number;
+      readonly h: number;
+    }
+  | {
+      readonly _tag: "stack";
+      readonly col: number;
+      readonly row: number;
+      readonly w: number;
+      readonly h: number;
+      readonly winCols: number;
+      readonly winRows: number;
+    };
+
 export interface State {
   readonly circles: ReadonlyMap<string, Circle>;
   readonly resources: ReadonlyMap<string, Resource>;
-  /** Card centres. A resource without a place sits in the tray (K-509). */
+  /** Card layout coordinates. A resource without a place sits in the tray / Private zone (K-509). */
   readonly places: ReadonlyMap<string, Point>;
   /**
-   * K-204 of kitshn 2 `main` (Migration 50): the circle ids that hold each card. Only the v3 importer sets it, from a
-   * v2 database that has the `memberships` table. When set, it replaces the geometry of `places`.
+   * K-204: the circles that hold each card, sorted and deduplicated.
+   * A card absent from this map (or with an empty list) is in no circle (private).
    */
-  readonly memberships?: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly memberships: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** K-518: shared Rooms map layout entries, keyed by `room:<sig>`, `card:<id>`, or `stack:<id>`. */
+  readonly layout?: ReadonlyMap<string, LayoutEntry>;
   readonly shareSettings: ReadonlyMap<string, ShareSetting>;
   /** K-212: the end time of a timed card, by card id. At its end, every share of the card ends. */
   readonly ends: ReadonlyMap<string, Time>;
@@ -331,20 +362,43 @@ export const CIRCLE_ALONE_KEY = {
 export const circleAloneKey = (platform: string) =>
   CIRCLE_ALONE_KEY[platform.startsWith("Mac") || platform.startsWith("iP") ? "mac" : "other"];
 
+/** Canonical sorted, deduplicated circle id list for a card membership (K-204). */
+export const normalizeMembership = (circleIds: Iterable<string>): ReadonlyArray<string> =>
+  [...new Set(circleIds)].sort();
+
+/**
+ * Legacy geometry check kept ONLY for Migration 50 (`membershipsFromGeometry`) and historical Migration 44
+ * (`migrateMembers`). Nothing at runtime reads geometry to decide access (K-204).
+ */
 export const insideCircle = (point: Point, circle: Circle) =>
   Math.hypot(point.x - circle.x, point.y - circle.y) < circle.r;
 
-/** K-204: a card is shared with every circle of its explicit membership, else with every circle that it sits inside. */
+/**
+ * Migration 50 helper: computes explicit card-to-circle memberships from legacy circle/place geometry,
+ * preserving every existing share card by card.
+ */
+export function membershipsFromGeometry(
+  circles: ReadonlyMap<string, Circle>,
+  places: ReadonlyMap<string, Point>,
+): Map<string, ReadonlyArray<string>> {
+  const result = new Map<string, ReadonlyArray<string>>();
+  for (const [id, point] of places) {
+    const held = normalizeMembership(
+      [...circles.values()].filter((circle) => insideCircle(point, circle)).map((circle) => circle.id),
+    );
+    if (held.length > 0) result.set(id, held);
+  }
+  return result;
+}
+
+/** K-204: a card is shared with every circle in its explicit membership set. */
 export function circlesHolding(state: State, resourceId: string): Array<Circle> {
-  if (state.memberships !== undefined)
-    // As kitshn 2 `main` reads it: a circle id with no circle holds nothing.
-    return (state.memberships.get(resourceId) ?? []).flatMap((id) => {
-      const circle = state.circles.get(id);
-      return circle === undefined ? [] : [circle];
-    });
-  const place = state.places.get(resourceId);
-  if (!place) return [];
-  return [...state.circles.values()].filter((circle) => insideCircle(place, circle));
+  const ids = state.memberships.get(resourceId);
+  if (!ids || ids.length === 0) return [];
+  return ids.flatMap((id) => {
+    const circle = state.circles.get(id);
+    return circle ? [circle] : [];
+  });
 }
 
 /** The level that one circle gives on one resource (K-205, K-206), or null for none. */

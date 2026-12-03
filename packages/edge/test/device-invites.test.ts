@@ -156,6 +156,11 @@ it("lets only the owner make or cancel an invite, not another admin", async () =
     r: 50,
   };
   await sql("INSERT OR REPLACE INTO circles (id, body) VALUES ('co-admins', ?)", JSON.stringify(admins));
+  await sql(
+    "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+    ADMIN_RESOURCE_ID,
+    JSON.stringify(["co-admins", "owner"]),
+  );
   for (const [id, body] of actorRows(admins.members)) await sql(ACTOR_ROW, id, body);
   await runInDurableObject(env.KITSHN.getByName("kitshn"), (instance) =>
     (instance as unknown as { load: () => void }).load(),
@@ -169,6 +174,11 @@ it("lets only the owner make or cancel an invite, not another admin", async () =
     expect(fake.calls).toEqual([]);
   } finally {
     await sql("DELETE FROM circles WHERE id = 'co-admins'");
+    await sql(
+      "INSERT OR REPLACE INTO memberships (id, body) VALUES (?, ?)",
+      ADMIN_RESOURCE_ID,
+      JSON.stringify(["owner"]),
+    );
     await runInDurableObject(env.KITSHN.getByName("kitshn"), (instance) =>
       (instance as unknown as { load: () => void }).load(),
     );

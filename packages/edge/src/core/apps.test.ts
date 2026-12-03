@@ -107,6 +107,7 @@ describe("app removal (K-909)", () => {
       circles: new Map(),
       resources: new Map([...s.resources, { ...compose, status: "stopped" as const }].map((r) => [r.id, r])),
       places: new Map(),
+      memberships: new Map(),
       shareSettings: new Map(),
       ends: new Map(),
       stacks: new Map(),

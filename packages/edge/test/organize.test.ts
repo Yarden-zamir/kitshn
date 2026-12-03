@@ -65,8 +65,10 @@ describe("agent organize (K-532)", () => {
         edits: withActors([
           { _tag: "circle", id: "friends", after: friends },
           { _tag: "place", id: ids[2], after: { x: 6150, y: 2000 } },
+          { _tag: "membership", id: ids[2], after: ["tidy", "friends"] },
           { _tag: "circle", id: "everyone", after: { ...everyone, x: 6250, y: 2150, r: 100 } },
           { _tag: "place", id: ids[3], after: { x: 6250, y: 2150 } },
+          { _tag: "membership", id: ids[3], after: ["tidy", "everyone"] },
         ]),
       }),
       { "content-type": "application/json" },
