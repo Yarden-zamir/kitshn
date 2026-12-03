@@ -23,8 +23,8 @@ import { execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Runner, bunRunner } from "./run.ts";
-import { servePlugins } from "./socket.ts";
-import { V3_PROTOCOL } from "./protocol.ts";
+import { DEFAULT_ALLOWED_PLUGINS, servePlugins } from "./socket.ts";
+import { PLUGIN_NAME, V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
@@ -71,6 +71,25 @@ export interface DaemonOptions {
   readonly onAccepted?: () => void;
   /** K-629: a connection that kitshn accepted closed. */
   readonly onDropped?: () => void;
+  /** The external plugin names that may register on the plugin socket (`allowedPlugins`). */
+  readonly allowedPlugins: ReadonlySet<string>;
+}
+
+/**
+ * The external plugins that may register: the defaults, plus the comma-separated `KITSHN_ALLOWED_PLUGINS`, plus the
+ * `allowedPlugins` list of machine.json. A name that is no plugin name stops the daemon (K-006).
+ */
+export function allowedPlugins(env: string | undefined, fromFile: unknown): ReadonlySet<string> {
+  if (
+    fromFile !== undefined &&
+    !(Array.isArray(fromFile) && fromFile.every((name) => typeof name === "string"))
+  )
+    throw new Error("allowedPlugins in machine.json is a list of plugin names.");
+  const extra = [...(env ?? "").split(","), ...((fromFile as string[] | undefined) ?? [])]
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  for (const name of extra) if (!PLUGIN_NAME.test(name)) throw new Error(`${name} is no plugin name.`);
+  return new Set([...DEFAULT_ALLOWED_PLUGINS, ...extra]);
 }
 
 /** Starts the daemon and returns its stop function. */
@@ -115,6 +134,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     states,
     worker: () => current,
     linkSocket,
+    identity,
+    allowedPlugins: options.allowedPlugins,
     log,
     status: () => ({
       version: options.version,
@@ -229,6 +250,7 @@ export function readIdentity(
     server: config.server ?? text("server"),
     machineId: text("machineId"),
     signingKey: (expected) => signingKey(config.keyFile, expected),
+    attestKey: () => readKeyFile(config.keyFile),
     clientId: text("clientId"),
     clientSecret: text("clientSecret"),
   };
@@ -241,6 +263,11 @@ export async function startMachine(
   log: (text: string) => void,
 ): Promise<() => void> {
   const identity = readIdentity(config);
+  const machine: unknown = JSON.parse(readFileSync(config.machineFile, "utf8"));
+  const allowed = allowedPlugins(
+    process.env["KITSHN_ALLOWED_PLUGINS"],
+    typeof machine === "object" && machine !== null ? Reflect.get(machine, "allowedPlugins") : undefined,
+  );
   log(
     `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets status only (K-1708)"}`,
   );
@@ -261,6 +288,7 @@ export async function startMachine(
     ),
     log,
     pluginSocket: config.pluginSocket,
+    allowedPlugins: allowed,
     onAccepted: () => watch.accepted(),
     onDropped: () => watch.dropped(),
   });

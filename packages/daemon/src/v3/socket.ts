@@ -1,21 +1,35 @@
-// The local plugin socket (docs/v3/architecture.md section 1, runtime 2): external plugin processes such as `t3code`,
+// The local plugin socket (docs/v3/architecture.md section 1.4): external plugin processes such as `t3`,
 // `claude-proxy` or a custom `nix` deployer speak the plugin contract with the daemon over newline-delimited JSON on
 // a Unix socket (macOS, Linux) or a named pipe (Windows).
-// - The first message is `register`. The daemon then routes the plugin's ops from the Worker to it.
+// - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from
+//   the Worker to it, and pushes `reach-changed` with each new peer list.
 // - `check` verifies a visitor's Access token and answers from the grant table; `grants-changed` says when to ask again.
 // - `link` names the link proxy for a peer card (Path A). `state-set` and `state` carry the opaque desired state.
+// - `attest` signs a token for one subject of the plugin; `call-op` calls `/op` as that subject, or, with no subject,
+//   only the plugin's own card lifecycle ops as the machine.
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 import type { CardId } from "@kitshn/core/client";
+import {
+  ATTEST_HEADER,
+  BARE_PLUGIN_OPS,
+  PLUGIN_HEADER,
+  attestedExternalId,
+  pluginOwnsKind,
+  signAttestation,
+} from "@kitshn/edge/attest";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, rmSync } from "node:fs";
 import { type Socket, createServer } from "node:net";
-import type { Connection, PluginStates } from "./connect.ts";
+import type { Connection, MachineIdentity, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import type { ExternalPlugin, OpContext, PluginHost, StreamSink } from "./plugin.ts";
 import {
+  type Attested,
+  type Checked,
   type DaemonToPlugin,
   type LocalStatus,
+  type Registered,
   type PluginMessage,
   V3_PROTOCOL,
   decodePluginMessage,
@@ -24,6 +38,15 @@ import { errorText } from "./run.ts";
 
 /** A plugin that sends a line longer than this is cut off: no message of the contract needs more. */
 export const MAX_LINE_BYTES = 1024 * 1024;
+
+/** The external plugins that may register when the machine names none (`KITSHN_ALLOWED_PLUGINS`, `allowedPlugins`). */
+export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"];
+
+/** The attestation of one `call-op` lives this long: it proves one call, not a session. */
+export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
+
+/** The Ask reason header of `/op` (kernel/do.ts). */
+const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 
 export interface SocketDeps {
   readonly host: PluginHost;
@@ -39,6 +62,41 @@ export interface SocketDeps {
   /** The answer to a `status` message (`kitshn status`). */
   readonly status: () => LocalStatus;
   readonly keys?: (teamDomain: string) => JWTVerifyGetKey;
+  /** The machine: its server, its place id, its Access service token and its attestation key. */
+  readonly identity: Pick<
+    MachineIdentity,
+    "server" | "machineId" | "clientId" | "clientSecret" | "attestKey"
+  >;
+  /** The external plugin names that may register. */
+  readonly allowedPlugins: ReadonlySet<string>;
+  readonly fetch?: typeof fetch;
+  readonly now?: () => number;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Why a `call-op` with no subject may not run, or null. Such a call acts as the whole machine, so it reaches only the
+ * plugin's own card lifecycle. The Worker checks the kind of an existing card again (`PLUGIN_HEADER`).
+ */
+export function bareCallProblem(plugin: string, op: string, input: unknown): string | null {
+  if (!(BARE_PLUGIN_OPS as readonly string[]).includes(op))
+    return `${op} needs a subject: without one, a plugin calls only ${BARE_PLUGIN_OPS.join(", ")}.`;
+  if (op !== "card.create") return null;
+  const kind = isRecord(input) ? input["kind"] : undefined;
+  return typeof kind === "string" && pluginOwnsKind(plugin, kind)
+    ? null
+    : `the plugin ${plugin} creates only cards of the kind ${plugin} or ${plugin}-<name>.`;
+}
+
+class AskedError extends Error {
+  constructor(
+    message: string,
+    readonly askId: string,
+  ) {
+    super(message);
+  }
 }
 
 type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => void };
@@ -67,7 +125,13 @@ class PluginSession {
     if (!this.socket.destroyed) this.socket.write(`${JSON.stringify(message)}\n`);
   }
 
-  #reply(id: string, result: { ok: true; data: unknown } | { ok: false; error: string }) {
+  #reply(
+    id: string,
+    result:
+      | { ok: true; data: unknown }
+      | { ok: false; error: string }
+      | { ok: false; error: string; askId: string },
+  ) {
     this.#send({ type: "reply", id, ...result });
   }
 
@@ -107,9 +171,16 @@ class PluginSession {
         case "state-set": {
           const worker = this.deps.worker();
           if (worker === null) throw new Error("the daemon is not connected to kitshn");
-          await worker.setState(name, message.blob);
+          await worker.setState(name, message.blob, message.expectedRev);
           return this.#reply(message.id, { ok: true, data: null });
         }
+        case "attest":
+          return this.#reply(message.id, {
+            ok: true,
+            data: await this.#attest(name, message.subject, message.labels, message.ttlMs),
+          });
+        case "call-op":
+          return this.#reply(message.id, { ok: true, data: await this.#callOp(name, message) });
         case "expose":
           for (const exposure of message.exposures)
             if (!this.deps.grants.has(exposure.cardId))
@@ -138,12 +209,22 @@ class PluginSession {
         }
       }
     } catch (error) {
-      if ("id" in message) this.#reply(message.id, { ok: false, error: errorText(error) });
+      if (!("id" in message)) return;
+      if (error instanceof AskedError)
+        this.#reply(message.id, { ok: false, error: error.message, askId: error.askId });
+      else this.#reply(message.id, { ok: false, error: errorText(error) });
     }
   }
 
   #register(message: Extract<PluginMessage, { type: "register" }>) {
     if (this.#name !== null) return this.#drop("registered twice");
+    if (!this.deps.allowedPlugins.has(message.plugin)) {
+      this.#reply(message.id, {
+        ok: false,
+        error: `the plugin ${message.plugin} is not allowed on this machine (allowed: ${[...this.deps.allowedPlugins].join(", ") || "none"}). Add it to KITSHN_ALLOWED_PLUGINS or to allowedPlugins in machine.json.`,
+      });
+      return this.socket.end();
+    }
     const external: ExternalPlugin = {
       name: message.plugin,
       version: message.version,
@@ -166,20 +247,77 @@ class PluginSession {
         const state = this.deps.states.get(plugin);
         if (plugin === name && state) this.#send({ type: "state", ...state });
       }),
+      this.deps.reach.onChange((peers) => this.#send({ type: "reach-changed", peers })),
     );
-    this.#reply(message.id, { ok: true, data: { protocol: V3_PROTOCOL, linkSocket: this.deps.linkSocket } });
+    const registered: Registered = {
+      protocol: V3_PROTOCOL,
+      linkSocket: this.deps.linkSocket,
+      peers: this.deps.reach.list(),
+    };
+    this.#reply(message.id, { ok: true, data: registered });
     const state = this.deps.states.get(name);
     if (state) this.#send({ type: "state", ...state });
   }
 
-  async #check(message: Extract<PluginMessage, { type: "check" }>) {
-    const visitor = await verifyVisitor(
+  async #check(message: Extract<PluginMessage, { type: "check" }>): Promise<Checked> {
+    const verified = await verifyVisitor(
       this.deps.access,
       message.cardId,
       message.headers,
       this.deps.keys ?? accessKeys,
     );
-    return { allowed: this.deps.grants.check(message.cardId, visitor, message.level), visitor };
+    const visitor = this.deps.grants.resolve(verified);
+    return { ...this.deps.grants.check(message.cardId, visitor, message.level), visitor };
+  }
+
+  async #attest(
+    plugin: string,
+    subject: string,
+    labels: Readonly<Record<string, string>> | undefined,
+    ttlMs: number | undefined,
+  ): Promise<Attested> {
+    const { identity } = this.deps;
+    const key = identity.attestKey();
+    if (key === null)
+      throw new Error("this machine has no machine.key, so it cannot attest. Use kitshn rekey <code> first.");
+    const now = (this.deps.now ?? Date.now)();
+    const placeId = identity.machineId;
+    const { token, exp } = await signAttestation(key, { placeId, plugin, subject, labels }, now, ttlMs);
+    return { token, exp, externalId: attestedExternalId(placeId, plugin, subject) };
+  }
+
+  /** `POST /op/<op>` as the attested subject, or as the machine for the plugin's own cards. Returns the op data. */
+  async #callOp(plugin: string, message: Extract<PluginMessage, { type: "call-op" }>): Promise<unknown> {
+    const { identity } = this.deps;
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      "CF-Access-Client-Id": identity.clientId,
+      "CF-Access-Client-Secret": identity.clientSecret,
+    };
+    if (message.subject === undefined) {
+      const problem = bareCallProblem(plugin, message.op, message.input);
+      if (problem !== null) throw new Error(problem);
+      headers[PLUGIN_HEADER] = plugin;
+    } else {
+      const { token } = await this.#attest(plugin, message.subject, message.labels, CALL_ATTEST_TTL_MS);
+      headers[ATTEST_HEADER] = token;
+    }
+    if (message.reason !== undefined) headers[ASK_REASON_HEADER] = encodeURIComponent(message.reason);
+    const response = await (this.deps.fetch ?? fetch)(new URL(`/op/${message.op}`, identity.server), {
+      method: "POST",
+      headers,
+      body: JSON.stringify(message.input ?? null),
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (!isRecord(body))
+      throw new Error(`${message.op}: kitshn answered HTTP ${response.status} with no op result.`);
+    if (body["ok"] === true) return body["data"] ?? null;
+    if (typeof body["askId"] === "string")
+      throw new AskedError(`${message.op} waits for an approver (Ask ${body["askId"]}).`, body["askId"]);
+    const error = isRecord(body["error"]) ? body["error"]["message"] : undefined;
+    throw new Error(
+      `${message.op}: ${typeof error === "string" ? error : `kitshn answered HTTP ${response.status}`}`,
+    );
   }
 
   #link(cardId: CardId) {

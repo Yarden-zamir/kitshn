@@ -1,6 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
+import { signAttestation } from "../src/core/attest.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import {
@@ -25,6 +26,7 @@ import { seed } from "../src/core/seed.ts";
 import { getMeta, putMeta } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { TAB_TAG } from "../src/v3/kernel/do.ts";
+import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { routeAgent } from "../src/v3/kernel/agent-compat.ts";
@@ -1327,5 +1329,261 @@ describe("production cutover", () => {
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
     expect(winJoin.status).toBe(200);
     expect(await winJoin.text()).toBe("# ps1 join\n");
+  });
+});
+
+describe("plugin contract: attested sub-identities, bare plugin calls and pushes", () => {
+  type Key = Awaited<ReturnType<typeof newMachineKey>>;
+  const inDurable = <T>(work: (sql: SqlStorage) => T) =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => work(durable.storage.sql));
+  const wire = (id: string, who: string, room: string, more: { asks?: string } = {}) =>
+    inDurable((sql) =>
+      putWire(sql, {
+        id,
+        targetKind: "room",
+        targetId: room,
+        who,
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        asks: more.asks ?? null,
+        endsAt: null,
+      }),
+    );
+  const call = async (who: Who, name: string, input: unknown, headers: Record<string, string> = {}) => {
+    const response = await send(who, `/op/${name}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(input),
+    });
+    return {
+      status: response.status,
+      body: (await response.json()) as {
+        ok: boolean;
+        data?: unknown;
+        askId?: string;
+        error?: { message: string };
+      },
+    };
+  };
+  const attest = async (key: Key, subject: string, more: { now?: number; placeId?: string } = {}) =>
+    (
+      await signAttestation(
+        key,
+        { placeId: more.placeId ?? "vps-1", plugin: "t3", subject, labels: { agent: "codex" } },
+        more.now ?? Date.now(),
+      )
+    ).token;
+  const subLeaf = (subject: string) =>
+    inDurable((sql) => findLeaf(loadGraph(sql), "place", `vps-1/t3:${subject}`));
+
+  it("acts as the attested subject alone, never with the grants of its machine", async () => {
+    const key = await seedWithMachine();
+    await wire("w-vps1-dev", "vps-1", "dev");
+    // The machine itself (a bare token, as `--as-machine`) holds control on dev.
+    expect((await call("machine", "room.rename", { roomId: "dev", name: "Dev by machine" })).status).toBe(
+      200,
+    );
+    const token = await attest(key, "agents");
+    const denied = await call(
+      "machine",
+      "room.rename",
+      { roomId: "dev", name: "Dev by agents" },
+      {
+        "x-kitshn-attest": token,
+      },
+    );
+    expect(denied.status).not.toBe(200);
+    expect(denied.body.ok).toBe(false);
+    // The first call made its leaf, under the machine, so an owner can wire it.
+    const leafId = await subLeaf("agents");
+    expect(leafId).not.toBeNull();
+    const member = await inDurable((sql) => getMember(sql, leafId!));
+    expect(member).toMatchObject({
+      verifier: "place",
+      externalId: "vps-1/t3:agents",
+      body: { name: "t3:agents on vps-1", parentPlaceId: "vps-1" },
+    });
+    await wire("w-agents-dev", leafId!, "dev");
+    const allowed = await call(
+      "machine",
+      "room.rename",
+      { roomId: "dev", name: "Dev by agents" },
+      {
+        "x-kitshn-attest": token,
+      },
+    );
+    expect(allowed.status).toBe(200);
+    expect(await subLeaf("agents")).toBe(leafId);
+  });
+
+  it("refuses a forged, expired or foreign attestation, and an attestation of a person", async () => {
+    const key = await seedWithMachine();
+    const input = { roomId: "dev", name: "never" };
+    const refused = async (who: Who, token: string) => {
+      const answer = await call(who, "room.rename", input, { "x-kitshn-attest": token });
+      expect(answer.status).toBe(403);
+      return answer.body.error?.message ?? "";
+    };
+    expect(await refused("machine", await attest(await newMachineKey(), "agents"))).toContain("signature");
+    expect(
+      await refused("machine", await attest(key, "agents", { now: Date.now() - 2 * 60 * 60 * 1000 })),
+    ).toContain("expired");
+    const valid = await attest(key, "agents");
+    const [body, signature] = valid.split(".");
+    const tampered = JSON.parse(atob(body!.replaceAll("-", "+").replaceAll("_", "/"))) as Record<
+      string,
+      unknown
+    >;
+    const forgedBody = btoa(JSON.stringify({ ...tampered, subject: "root" }))
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+    expect(await refused("machine", `${forgedBody}.${signature}`)).toContain("signature");
+    expect(await refused("machine", await attest(key, "agents", { placeId: "other" }))).toContain("other");
+    expect(await refused("owner", valid)).toContain("service token");
+    // The v2 bridge never runs an attested call as the machine.
+    const bridge = await send("machine", "/agent/state", { headers: { "x-kitshn-attest": valid } });
+    expect(bridge.status).toBe(403);
+  });
+
+  it("puts the attested labels and the reason on an Ask", async () => {
+    const key = await seedWithMachine();
+    const token = await attest(key, "asker");
+    await call("machine", "room.rename", { roomId: "family", name: "x" }, { "x-kitshn-attest": token });
+    const leafId = await subLeaf("asker");
+    await wire("w-asker-family", leafId!, "family", { asks: "owner" });
+    const asked = await call(
+      "machine",
+      "room.rename",
+      { roomId: "family", name: "Family by agent" },
+      {
+        "x-kitshn-attest": token,
+        "x-kitshn-ask-reason": encodeURIComponent("tidy the map"),
+      },
+    );
+    expect(asked.status).toBe(202);
+    const view = await send("owner", `/api/asks/${asked.body.askId}`);
+    expect(await view.json()).toMatchObject({
+      caller: leafId,
+      callerVerifier: "place",
+      reason: "tidy the map",
+      labels: { agent: "codex" },
+    });
+  });
+
+  it("lets a bare plugin call reach only the plugin's own card lifecycle", async () => {
+    await seedWithMachine();
+    await wire("w-vps1-dev-bare", "vps-1", "dev");
+    const bare = { "x-kitshn-plugin": "t3" };
+    const create = (kind: string) => ({ kind, roomId: "dev", placeId: null, body: {} });
+    const made = await call("machine", "card.create", create("t3-thread"), bare);
+    expect(made.status).toBe(200);
+    const cardId = (made.body.data as { cardId: string }).cardId;
+    expect((await call("machine", "card.create", create("compose-app"), bare)).status).toBe(403);
+    expect(
+      (await call("machine", "card.set_data", { cardId: "groceries", data: { a: 1 } }, bare)).status,
+    ).toBe(403);
+    expect((await call("machine", "room.rename", { roomId: "dev", name: "no" }, bare)).status).toBe(403);
+    expect((await call("machine", "card.set_data", { cardId, data: { title: "Thread" } }, bare)).status).toBe(
+      200,
+    );
+    expect((await call("machine", "card.delete", { cardId }, bare)).status).toBe(200);
+    // A person cannot claim to be a plugin.
+    expect((await call("owner", "card.create", create("t3-thread"), bare)).status).toBe(403);
+  });
+
+  it("pushes access, reach and the places of machine grants on accept", async () => {
+    const key = await seedWithMachine();
+    await inDurable((sql) => {
+      putCard(sql, {
+        id: "vps-2",
+        kind: "place",
+        placeId: null,
+        roomId: "prod",
+        public: false,
+        body: { name: "vps-2", machine: { clientId: "vps-2.access" } },
+      });
+      putMember(sql, {
+        id: "vps-2",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "vps-2",
+        body: { name: "vps-2" },
+      });
+      putCard(sql, {
+        id: "peer-app",
+        kind: "compose-app",
+        placeId: "vps-2",
+        roomId: "dev",
+        public: false,
+        body: { hostname: "peer.example.com" },
+      });
+      sql.exec(
+        "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, NULL, ?)",
+        "groceries:groceries.example.com",
+        JSON.stringify({ id: "app-1", aud: "aud-groceries" }),
+      );
+    });
+    await wire("w-vps1-dev-peer", "vps-1", "dev");
+    await wire("w-vps2-family", "vps-2", "family");
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    const grants = await daemon.next("grants");
+    expect(grants["places"]).toEqual([{ placeId: "vps-2", clientId: "vps-2.access" }]);
+    const groceries = (grants["tables"] as { cardId: string; rows: { verifier: string }[] }[]).find(
+      (table) => table.cardId === "groceries",
+    );
+    expect(groceries?.rows.some((row) => row.verifier === "place")).toBe(true);
+    expect(await daemon.next("access")).toMatchObject({
+      teamDomain: "team.example.com",
+      cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
+    });
+    expect((await daemon.next("reach"))["peers"]).toEqual([
+      { cardId: "peer-app", machineId: "vps-2", address: "peer.example.com" },
+    ]);
+    // A graph change that leaves them alone sends no second access or reach push.
+    const seen = daemon.messages.length;
+    expect((await op("owner", "card.set_public", { cardId: "minecraft", public: false })).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(daemon.messages.slice(seen).filter((message) => message.type !== "grants")).toEqual([]);
+    daemon.socket.close();
+  });
+
+  it("stores plugin state per machine with a revision, and gives it to the next connection", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    daemon.send({ type: "state-set", requestId: "r1", plugin: "t3", blob: { threads: 1 } });
+    expect(await daemon.next("request-answer")).toEqual({
+      type: "request-answer",
+      requestId: "r1",
+      error: null,
+    });
+    expect(await daemon.next("state")).toEqual({
+      type: "state",
+      plugin: "t3",
+      blob: { threads: 1 },
+      rev: "1",
+    });
+    const seen = daemon.messages.length;
+    daemon.send({
+      type: "state-set",
+      requestId: "r2",
+      plugin: "t3",
+      blob: { threads: 9 },
+      expectedRev: null,
+    });
+    expect((await daemon.next("request-answer", seen))["error"]).toContain("revision 1");
+    daemon.send({ type: "state-set", requestId: "r3", plugin: "t3", blob: { threads: 2 }, expectedRev: "1" });
+    await until(
+      () => daemon.messages.some((message) => message.type === "state" && message["rev"] === "2"),
+      "rev 2",
+    );
+    daemon.socket.close();
+    const next = await connect();
+    await answer(next, key, "3.0.0");
+    expect(await next.next("state")).toEqual({ type: "state", plugin: "t3", blob: { threads: 2 }, rev: "2" });
+    next.socket.close();
   });
 });

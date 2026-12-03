@@ -1,6 +1,6 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
-// the game-port doors (K-2005). Only full-level, no-ask grants of persons and tokens cross this boundary; the
-// `/op` middleware alone enforces `ops` and `asks` Wires.
+// the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons and tokens, and of places
+// in the grant tables only. The `/op` middleware alone enforces `ops` and `asks` Wires.
 import { effectiveAudience, type Grant } from "./audience.ts";
 import {
   atLeast,
@@ -15,22 +15,33 @@ import {
 export const REACH_VERIFIERS = ["person", "token"] as const;
 export type ReachVerifier = (typeof REACH_VERIFIERS)[number];
 
+/**
+ * The verifiers of daemon grant rows: Access verifiers, and `place` for a machine that reaches a card on another
+ * machine (Path A). The daemon maps the machine's Access service token to its place with the `places` of the push.
+ */
+export const DAEMON_VERIFIERS = [...REACH_VERIFIERS, "place"] as const;
+export type DaemonVerifier = (typeof DAEMON_VERIFIERS)[number];
+
 type ReachGrant = Grant & { readonly verifier: ReachVerifier };
+type DaemonGrant = Grant & { readonly verifier: DaemonVerifier };
+
+/** A grant of the full level with no ask: only these leave the `/op` middleware. */
+const isFull = (grant: Grant) => grant.ops === null && grant.asks === null && atLeast(grant.level, "view");
 
 const isReach = (grant: Grant): grant is ReachGrant =>
-  grant.ops === null &&
-  grant.asks === null &&
-  atLeast(grant.level, "view") &&
-  (REACH_VERIFIERS as readonly string[]).includes(grant.verifier);
+  isFull(grant) && (REACH_VERIFIERS as readonly string[]).includes(grant.verifier);
 
-/** The grants of a card that may compile into Access, grant tables and link reach. */
+const isDaemonGrant = (grant: Grant): grant is DaemonGrant =>
+  isFull(grant) && (DAEMON_VERIFIERS as readonly string[]).includes(grant.verifier);
+
+/** The grants of a card that may compile into Access and doors. */
 export function reachGrants(graph: Graph, cardId: CardId, now: number) {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
   return { publicView: audience.publicView, grants: audience.grants.filter(isReach) };
 }
 
 /** One entry per leaf and passkey need. A passkey entry goes into the passkey Access app (K-1723). */
-const entryKey = (grant: ReachGrant) => `${grant.leafId}\n${grant.needsPasskey}`;
+const entryKey = (grant: Pick<Grant, "leafId" | "needsPasskey">) => `${grant.leafId}\n${grant.needsPasskey}`;
 
 const byLeafThenPasskey = (
   a: { leafId: MemberId; needsPasskey: boolean },
@@ -92,7 +103,7 @@ export function compileAccess(
 
 export interface GrantRow {
   readonly leafId: MemberId;
-  readonly verifier: ReachVerifier;
+  readonly verifier: DaemonVerifier;
   readonly externalId: string;
   readonly level: Level;
   readonly needsPasskey: boolean;
@@ -108,7 +119,9 @@ export interface DaemonGrants {
 }
 
 export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonGrants {
-  const { publicView, grants } = reachGrants(graph, cardId, now);
+  const audience = effectiveAudience(graph, cardTarget(cardId), now);
+  const publicView = audience.publicView;
+  const grants = audience.grants.filter(isDaemonGrant);
   const rows = new Map<string, GrantRow>();
   for (const grant of grants) {
     const key = entryKey(grant);

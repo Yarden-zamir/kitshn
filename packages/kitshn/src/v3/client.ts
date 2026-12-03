@@ -31,6 +31,8 @@ export interface OpClient {
 
 /** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */
 export const INPUT_HEADER = "x-kitshn-input";
+/** A plugin attestation (`KITSHN_ATTEST`). The same name as `ATTEST_HEADER` of `@kitshn/edge/attest`. */
+export const ATTEST_HEADER = "x-kitshn-attest";
 
 /** A header value takes ASCII only, so every other character of the JSON becomes its `\\u` escape. */
 function asciiJson(json: string): string {
@@ -110,7 +112,8 @@ function serviceToken(env: Readonly<Record<string, string | undefined>>) {
 
 /**
  * The credentials of the CLI: a service token, else the GitHub Actions OIDC token of the repo (the `github` verifier).
- * The OIDC token lasts about 5 minutes, so a long deploy asks for a new one every 4.
+ * The OIDC token lasts about 5 minutes, so a long deploy asks for a new one every 4. `KITSHN_ATTEST` goes with the
+ * service token of its machine: Access lets the machine in, and kitshn acts as the attested subject alone.
  */
 export function credentials(
   server: string,
@@ -118,7 +121,12 @@ export function credentials(
   fetcher: Fetch = fetch,
 ): () => Promise<Readonly<Record<string, string>>> {
   const token = serviceToken(env);
-  if (token !== null) return async () => token;
+  const attest = env["KITSHN_ATTEST"] ?? "";
+  if (token !== null) {
+    const headers = attest === "" ? token : { ...token, [ATTEST_HEADER]: attest };
+    return async () => headers;
+  }
+  if (attest !== "") return fail("KITSHN_ATTEST needs the service token of its machine in KITSHN_TOKEN.");
   const url = env["ACTIONS_ID_TOKEN_REQUEST_URL"];
   const requestToken = env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
   if (!url || !requestToken)

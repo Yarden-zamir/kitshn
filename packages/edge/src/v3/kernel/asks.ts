@@ -50,6 +50,8 @@ const AskSpec = Schema.Struct({
   usedAt: Schema.NullOr(Schema.Number),
   /** Why the caller asks, in its own words; null when it gave none. Shown as the caller's text, never trusted. */
   reason: Schema.NullOr(Schema.String),
+  /** The labels that a machine attested for a plugin subject (`x-kitshn-attest`). Caller data, never trusted. */
+  labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The window that the caller asks for. The approver's duration strip starts there. */
   requestedDuration: Schema.Literals(ASK_DURATIONS),
   /** Who answered, and the window of an approval (null for a denial). null while pending. */
@@ -167,6 +169,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number) {
     roomId,
     roomName: roomId === null ? null : (room?.name ?? roomId),
     reason: spec.reason,
+    labels: spec.labels ?? null,
     requestedDuration: spec.requestedDuration,
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),

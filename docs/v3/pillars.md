@@ -23,7 +23,7 @@ kitshn is a personal-to-team self-hosted cloud map on the Cloudflare free plan. 
 
 ## 4. Small kernel, one plugin contract
 - The kernel owns only what cannot be delegated: graph (`rooms`, `cards`, `wires`, `members`, `places`), `effectiveAudience()` + rule, Cloudflare reconciler, trust & peer links, `asks`/Undo/Pause/notifications, `values` store plumbing, R2 restic backup plumbing, and `jobs`.
-- Everything else — `cf-access`, `github`, `stores`, `cf-app`, `files`, `compose`, `localhost`, `ports`, `exec`, `t3code`, `claude-proxy`, and future remote HTTPS plugins — speaks one 8-capability plugin contract.
+- Everything else — `cf-access`, `github`, `stores`, `cf-app`, `files`, `compose`, `localhost`, `ports`, `exec`, `t3`, `claude-proxy`, and future remote HTTPS plugins — speaks one 8-capability plugin contract.
 - kitshn knows nothing about T3 Code (K-005). T3 Code is an external machine plugin.
 
 ## 5. Immediate, visible, undoable

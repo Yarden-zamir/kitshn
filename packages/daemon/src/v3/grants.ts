@@ -1,13 +1,20 @@
 // K-706: the grant table of this machine. The Worker pushes `placeGrantTable` from `@kitshn/core`; the daemon answers
 // `check` for its plugins from it, so no plugin parses an Access token or evaluates a Wire. Only full-level, no-ask
-// grants of persons and tokens reach this table; the `/op` middleware alone enforces `ops` and `asks` Wires.
-import { atLeast, type CardId, type DaemonGrants, type Level, type ReachVerifier } from "@kitshn/core/client";
+// grants of persons, tokens and places reach this table; the `/op` middleware alone enforces `ops` and `asks` Wires.
+import {
+  atLeast,
+  type CardId,
+  type DaemonGrants,
+  type DaemonVerifier,
+  type Level,
+  type ReachVerifier,
+} from "@kitshn/core/client";
 import { type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
-import type { CardAccess } from "./protocol.ts";
+import type { CardAccess, Checked, PlaceClient } from "./protocol.ts";
 
 /** A visitor that the daemon verified from the Access token of its request. */
 export interface Visitor {
-  readonly verifier: ReachVerifier;
+  readonly verifier: DaemonVerifier;
   readonly externalId: string;
   /** K-1723: the token came from a passkey Access application. */
   readonly passkey: boolean;
@@ -17,6 +24,8 @@ export type GrantsListener = (changed: readonly CardId[]) => void;
 
 export class GrantTable {
   #tables = new Map<CardId, DaemonGrants>();
+  /** The place of each machine's Access service token client id, as the Worker pushed it. */
+  #places = new Map<string, CardId>();
   #hash: string | null = null;
   readonly #listeners = new Set<GrantsListener>();
 
@@ -25,9 +34,14 @@ export class GrantTable {
   }
 
   /** Replaces the whole table and tells the listeners which cards changed. Returns those cards. */
-  replace(tables: readonly DaemonGrants[], hash: string): readonly CardId[] {
+  replace(
+    tables: readonly DaemonGrants[],
+    hash: string,
+    places: readonly PlaceClient[] = [],
+  ): readonly CardId[] {
     const next = new Map(tables.map((table) => [table.cardId, table]));
     if (next.size !== tables.length) throw new Error("the grant table names a card twice");
+    this.#places = new Map(places.map((place) => [place.clientId, place.placeId]));
     const changed = [...new Set([...this.#tables.keys(), ...next.keys()])].filter(
       (cardId) => JSON.stringify(this.#tables.get(cardId)) !== JSON.stringify(next.get(cardId)),
     );
@@ -56,19 +70,35 @@ export class GrantTable {
     return this.#tables.has(cardId);
   }
 
-  /** A card that the table does not name gets nothing: the Worker has not placed it on this machine. */
-  check(cardId: CardId, visitor: Visitor | null, level: Level): boolean {
+  /**
+   * A service token of a machine is that machine's place leaf, as the Worker resolves it (K-1714). Every other visitor
+   * stays as Access proved it.
+   */
+  resolve(visitor: Visitor | null): Visitor | null {
+    if (visitor?.verifier !== "token") return visitor;
+    const placeId = this.#places.get(visitor.externalId);
+    return placeId === undefined ? visitor : { verifier: "place", externalId: placeId, passkey: false };
+  }
+
+  /**
+   * Whether the visitor reaches the card at `level`, and why not. A card that the table does not name gets nothing:
+   * the Worker has not placed it on this machine.
+   */
+  check(cardId: CardId, visitor: Visitor | null, level: Level): Pick<Checked, "allowed" | "reason"> {
+    const refuse = (reason: string) => ({ allowed: false, reason });
     const table = this.#tables.get(cardId);
-    if (table === undefined) return false;
-    if (table.public && level === "view") return true;
-    if (visitor === null) return false;
-    return table.rows.some(
-      (row) =>
-        row.verifier === visitor.verifier &&
-        row.externalId === visitor.externalId &&
-        atLeast(row.level, level) &&
-        (!row.needsPasskey || visitor.passkey),
+    if (table === undefined) return refuse("the card is not placed on this machine");
+    if (table.public && level === "view") return { allowed: true, reason: null };
+    if (visitor === null) return refuse("no valid visitor token");
+    const rows = table.rows.filter(
+      (row) => row.verifier === visitor.verifier && row.externalId === visitor.externalId,
     );
+    if (rows.length === 0) return refuse("the visitor holds no grant on this card");
+    const enough = rows.filter((row) => atLeast(row.level, level));
+    if (enough.length === 0) return refuse(`the visitor holds less than ${level}`);
+    if (!enough.some((row) => !row.needsPasskey || visitor.passkey))
+      return refuse("this grant needs a passkey login");
+    return { allowed: true, reason: null };
   }
 }
 
@@ -109,7 +139,7 @@ export async function verifyVisitor(
   cardId: CardId,
   headers: Readonly<Record<string, string>>,
   keys: (teamDomain: string) => JWTVerifyGetKey = accessKeys,
-): Promise<Visitor | null> {
+): Promise<(Visitor & { readonly verifier: ReachVerifier }) | null> {
   const token = Object.entries(headers).find(([name]) => name.toLowerCase() === ACCESS_TOKEN_HEADER)?.[1];
   const audiences = access.audiences(cardId);
   if (token === undefined || access.teamDomain === null || audiences.length === 0) return null;

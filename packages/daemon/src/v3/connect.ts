@@ -28,6 +28,8 @@ export interface MachineIdentity {
    * so a key from `kitshn join` or `kitshn rekey` signs the next connection. Null when the machine has no key (K-1708).
    */
   readonly signingKey: (expected: string) => Promise<MachinePrivateKey | null>;
+  /** The key of `machine.key` that signs plugin attestations, or null when the machine has no key (K-1708). */
+  readonly attestKey: () => MachinePrivateKey | null;
   /** K-107: the Access service token of this machine. */
   readonly clientId: string;
   readonly clientSecret: string;
@@ -182,7 +184,7 @@ export class Connection {
     const { deps } = this;
     switch (message.type) {
       case "grants":
-        deps.grants.replace(message.tables satisfies readonly DaemonGrants[], message.hash);
+        deps.grants.replace(message.tables satisfies readonly DaemonGrants[], message.hash, message.places);
         return;
       case "access":
         deps.access.replace(message.teamDomain, message.cards);
@@ -263,13 +265,22 @@ export class Connection {
     this.#send({ type: "jobResult", id: message.id, result });
   }
 
-  /** Capability 5: asks the Worker to store a plugin's opaque state. Resolves when the Worker answers. */
-  setState(plugin: string, blob: unknown): Promise<void> {
+  /**
+   * Capability 5: asks the Worker to store a plugin's opaque state. Resolves when the Worker answers. With
+   * `expectedRev`, the Worker refuses the write when the stored revision is another one (null: no state yet).
+   */
+  setState(plugin: string, blob: unknown, expectedRev?: string | null): Promise<void> {
     if (this.#phase !== "accepted") return Promise.reject(new Error("the daemon is not connected to kitshn"));
     const requestId = `r${this.#nextRequest++}`;
     return new Promise((resolve, reject) => {
       this.#requests.set(requestId, { resolve, reject });
-      this.#send({ type: "state-set", requestId, plugin, blob });
+      this.#send({
+        type: "state-set",
+        requestId,
+        plugin,
+        blob,
+        ...(expectedRev === undefined ? {} : { expectedRev }),
+      });
     });
   }
 

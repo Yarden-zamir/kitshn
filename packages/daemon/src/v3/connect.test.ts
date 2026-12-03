@@ -128,6 +128,7 @@ async function setup(
       server: worker.server,
       machineId: "m1",
       signingKey: async () => key,
+      attestKey: () => key,
       clientId: "cid",
       clientSecret: "secret",
     },
@@ -261,7 +262,7 @@ describe("/connect after accepted", () => {
     worker.send({ type: "state", plugin: "demo", blob: { want: 1 }, rev: "r1" });
     await until(() => grants.hash === "h1" && states.get("demo") !== null);
     expect(
-      grants.check(C("app"), { verifier: "person", externalId: "ann@x.io", passkey: false }, "use"),
+      grants.check(C("app"), { verifier: "person", externalId: "ann@x.io", passkey: false }, "use").allowed,
     ).toBe(true);
     expect(states.get("demo")).toEqual({ blob: { want: 1 }, rev: "r1" });
   });
@@ -288,9 +289,9 @@ describe("/connect after accepted", () => {
     });
     await until(() => grants.hash === "imported", "the imported grants");
     for (const { externalId } of leaves)
-      expect(grants.check(C("mac-bbec10"), { verifier: "person", externalId, passkey: false }, "use")).toBe(
-        true,
-      );
+      expect(
+        grants.check(C("mac-bbec10"), { verifier: "person", externalId, passkey: false }, "use").allowed,
+      ).toBe(true);
     const from = worker.texts.length;
     const caller = { leafId: leaves[2]!.leafId, verifier: "person", externalId: leaves[2]!.externalId };
     worker.send({ type: "op", id: "o1", op: "demo.echo", cardId: "mac-bbec10", caller, input: 1 });

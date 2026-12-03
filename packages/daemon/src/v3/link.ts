@@ -16,9 +16,23 @@ import { errorText } from "./run.ts";
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
   #peers = new Map<CardId, Peer>();
+  readonly #listeners = new Set<(peers: readonly Peer[]) => void>();
 
+  /** Replaces the list and tells the listeners when it changed. */
   replace(peers: readonly Peer[]) {
+    const before = JSON.stringify(this.list());
     this.#peers = new Map(peers.map((peer) => [peer.cardId, peer]));
+    const now = this.list();
+    if (JSON.stringify(now) !== before) for (const listener of this.#listeners) listener(now);
+  }
+
+  list(): readonly Peer[] {
+    return [...this.#peers.values()];
+  }
+
+  onChange(listener: (peers: readonly Peer[]) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   get(cardId: CardId): Peer | null {
