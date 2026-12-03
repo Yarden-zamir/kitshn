@@ -42,8 +42,12 @@ import {
 
 export { PRIVATE_ROOM_ID };
 
+const COMPACT_KINDS = new Set(["file", "page", "folder"]);
+
 const defaultSpan = (card: Card): Span =>
-  card.kind === "place" || cardFace(card).address !== null ? { w: 2, h: 1 } : { w: 1, h: 1 };
+  card.kind === "place" || (!COMPACT_KINDS.has(card.kind) && cardFace(card).address !== null)
+    ? { w: 2, h: 1 }
+    : { w: 1, h: 1 };
 
 export const directWires = (graph: Graph, target: Target): readonly Wire[] =>
   graph.wiresOn.get(targetKey(target)) ?? [];

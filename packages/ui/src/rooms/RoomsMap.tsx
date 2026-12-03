@@ -1276,7 +1276,7 @@ export function RoomsMap(props: RoomsMapProps) {
                       pressed={matrixRoomId === box.room.id}
                       onClick={() => toggleMatrix(box.room.id)}
                     >
-                      {tierCounts(direct)}
+                      {tierCounts(direct, box.room.public)}
                     </Button>
                   )}
                   <Button size="sm" icon aria-label={`Focus ${box.room.name}`} onClick={() => focusRoom(box)}>

@@ -14,20 +14,32 @@ export interface CardFace {
   readonly address: string | null;
 }
 
-/** Fallback icons for the built-in card kinds. A plugin card names its own icon in its body. */
+/** Fallback icons for the built-in and imported v2 card kinds. A plugin card names its own icon in its body. */
 const KIND_ICONS: Partial<Record<string, IconName>> = {
   admin: "admin",
+  "kitshn.admin": "admin",
   place: "machine",
+  machine: "machine",
   "compose-app": "stack",
+  "site.compose": "stack",
   "cf-app": "cloud",
+  "site.worker": "cloud",
   file: "file",
+  page: "file",
+  folder: "folder",
   site: "globe",
+  "site.static": "globe",
+  "site.live": "plug",
   "secret-store": "lock",
   "value-store": "database",
   "local-port": "plug",
   port: "game",
   repo: "branch",
+  "repo.group": "branch",
   t3code: "bot",
+  "t3.app": "bot",
+  "t3.agents": "bot",
+  "claude-proxy.endpoint": "plug",
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -37,13 +49,21 @@ const text = (value: unknown) => (typeof value === "string" && value.length > 0 
 const iconOf = (own: string | null, kind: string): CardIcon =>
   own !== null ? { kind: "text", text: own } : { kind: "glyph", name: KIND_ICONS[kind] ?? "card" };
 
-/** Plugin capability 1 (title, icon, status) read from the opaque card body, with safe fallbacks. */
+const statusOf = (raw: string | null): DotState => {
+  if (raw === "running") return "online";
+  return DOT_STATES.find((state) => state === raw) ?? "unknown";
+};
+
+/** Plugin capability 1 (title, icon, status) read from the opaque card body, with safe fallbacks for imported v2 bodies. */
 export function cardFace(card: Card): CardFace {
   const body = isRecord(card.body) ? card.body : {};
+  const v2 = isRecord(body.v2) ? body.v2 : null;
+  const v2Addresses = Array.isArray(v2?.addresses) ? v2.addresses : null;
+  const firstV2Address = v2Addresses ? text(v2Addresses[0]) : null;
   return {
-    title: text(body.title) ?? card.id,
+    title: text(body.title) ?? text(body.name) ?? text(v2?.name) ?? card.id,
     icon: iconOf(text(body.icon), card.kind),
-    status: DOT_STATES.find((state) => state === body.status) ?? "unknown",
-    address: text(body.address),
+    status: statusOf(text(body.status) ?? text(v2?.status)),
+    address: text(body.address) ?? firstV2Address,
   };
 }

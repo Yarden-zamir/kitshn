@@ -57,10 +57,11 @@ export function timeLeft(endsAt: number, now: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
-/** `CTRL 1 · USE 2`: the direct Wires of a room by tier, for its head. */
-export function tierCounts(wires: readonly Wire[]): string {
+/** `CTRL 1 · USE 2`: the direct Wires of a room by tier (including `Everyone` as `VIEW`), for its head. */
+export function tierCounts(wires: readonly Wire[], isPublic = false): string {
   const parts = TIERS.flatMap((level) => {
-    const count = wires.filter((wire) => wire.level === level).length;
+    const count =
+      wires.filter((wire) => wire.level === level).length + (isPublic && level === "view" ? 1 : 0);
     return count > 0 ? [`${LEVEL_MARK[level]} ${count}`] : [];
   });
   return parts.length > 0 ? parts.join(" · ") : "No Wires";
