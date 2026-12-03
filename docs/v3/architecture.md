@@ -9,7 +9,7 @@ This is the canonical from-scratch specification for the `v3` rewrite of kitshn.
 kitshn v3 has **one small kernel** and **one plugin contract** across **three runtimes**:
 
 1. **Built-in edge modules (Cloudflare Worker + SQLite DO):** Plain TypeScript modules compiled into the Worker (`cf-access`, `github`, `stores`, `cf-app`, `files`).
-2. **Machine plugins (Bun Daemon):** Built-in daemon modules (`compose`, `localhost`, `ports`, `exec`) and external local processes (`t3code`, `claude-proxy`, custom deployers like `nix`) speaking over the daemon's local Unix socket / named pipe. Built-in plugins like `ports` may use their own DNS/nftables helpers directly without contorting the common contract.
+2. **Machine plugins (Bun Daemon):** Built-in daemon modules (`compose`, `localhost`, `ports`, `exec`) and external local processes (`t3`, `claude-proxy`, custom deployers like `nix`) speaking over the daemon's local Unix socket / named pipe. Built-in plugins like `ports` may use their own DNS/nftables helpers directly without contorting the common contract.
 3. **Remote HTTPS plugins (post-cutover):** Any HTTPS endpoint (e.g. another free-plan Worker) speaking the same contract over signed HTTP `POST`. The contract supports this from day one; the HTTP runner and extra SSO verifiers ship right after the cutover.
 
 A **Place** is a host that runs workloads: either a **machine** (daemon) or the **Cloudflare edge** (Worker).
@@ -53,7 +53,25 @@ All plugin operation names are namespaced by plugin kind: `<plugin>.<op>` (e.g. 
 | `localhost` | Machine (built-in) | `local-port` | `stop` | `tunnel` (`localhost:<port>`) |
 | `ports` | Machine (built-in) | `port` | `open_door`, `backup` hook (e.g. Minecraft worlds), `remove` | DNS `A`/`AAAA`/`SRV` + nftables doors + relay |
 | `exec` | Machine (built-in) | *(on `place`)* | `exec.run` (`stream`, Path B governed execution) | None |
-| `t3code` / `claude-proxy` | Machine (external) | `t3code` / `claude-proxy` | `check`, `link`, `state`, optional `logs` | `tunnel` (local port) |
+| `t3` / `claude-proxy` | Machine (external) | `t3`, `t3-*` / `claude-proxy`, `claude-proxy-*` | `check`, `link`, `state`, `attest`, `call-op`, optional `logs` | `tunnel` (local port) |
+
+### 1.4 The local plugin socket
+
+External plugins speak newline-delimited JSON with the daemon on `plugins.sock` (mode 0600 in the daemon's private folder) or the `kitshn-plugins` pipe on Windows. The schemas are in `packages/daemon/src/v3/protocol.ts`.
+
+- **`register`:** The first message. The daemon accepts only a plugin name of its allowlist: `t3` and `claude-proxy`, plus the names in `KITSHN_ALLOWED_PLUGINS` (comma-separated) and in `allowedPlugins` of `machine.json`. The first live connection of a name wins. The answer holds `protocol`, `linkSocket` and the current `peers`.
+- **`reach-changed`:** The daemon pushes the new peer list each time the Worker pushes `reach`.
+- **`check`:** The daemon verifies the visitor's Access token and answers `{ allowed, visitor, reason }` from the grant table. A service token of a machine is that machine's `place` leaf. `reason` is null when `allowed` is true.
+- **`attest`:** The daemon signs a token with `machine.key`: `{ v: 1, placeId, plugin, subject, labels?, exp }`, valid for 1 hour by default and 24 hours at most. A subject has 1 to 128 characters with no whitespace, control character or `/`.
+- **`call-op`:** The daemon calls `POST /op/<op>` with the Access service token of `machine.json`. With `subject`, the call carries a short attestation in `X-Kitshn-Attest`, and `reason` goes in `X-Kitshn-Ask-Reason`. Without `subject`, only `card.create`, `card.set_data` and `card.delete` of the plugin's own card kinds (its name, or its name and a dash) pass; the daemon and the Worker both check this. An op that makes an Ask answers `{ ok: false, error, askId }`.
+- **`state-set` / `state`:** The opaque state of one plugin on one machine, in `plugin_kv` (`plugin-state`, `<placeId>/<plugin>`). Each write takes the next revision. With `expectedRev`, the Worker refuses a write when the stored revision differs.
+- **`status`:** Needs no `register`; `kitshn status` uses it.
+
+**Attested sub-identities.** On `/op` and `/mcp`, a valid `X-Kitshn-Attest` from the machine's own service token makes the caller the leaf `(place, "<placeId>/<plugin>:<subject>")`. Its first call makes the leaf, so Asks and the Who drawer name it. The leaf never inherits the grants of the machine's `place` leaf: it gets only the Wires on itself or on a Member set that holds it. A forged, expired or foreign token is refused with 403, and the Worker never falls back to the machine. The attested labels go on the Ask.
+
+**Machine CLI.** A command that calls kitshn on a joined machine needs one identity: `KITSHN_ATTEST` (sent with the machine token for Access), `KITSHN_TOKEN`, or `--as-machine` for the whole machine.
+
+**Known limit (same OS user).** The socket, `machine.json` and `machine.key` are protected only by file modes. Any process of the daemon's OS user can read the machine token and key and act as the machine. On macOS, the daemon runs as the login user, so every app of that user has this power. The allowlist and the attestation rules stop accidents, not a hostile local process of the same user.
 
 ---
 

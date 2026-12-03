@@ -1,4 +1,4 @@
-// The local plugin socket (docs/v3/architecture.md section 1, runtime 2): external plugin processes such as `t3code`,
+// The local plugin socket (docs/v3/architecture.md section 1.4): external plugin processes such as `t3`,
 // `claude-proxy` or a custom `nix` deployer speak the plugin contract with the daemon over newline-delimited JSON on
 // a Unix socket (macOS, Linux) or a named pipe (Windows).
 // - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from

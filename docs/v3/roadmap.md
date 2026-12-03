@@ -52,7 +52,7 @@ The `v3` rewrite executes in **5 sequential-with-parallelism work packages (WP1�
   - `exec` (Path B governed `exec.run` stream).
   - Generalized restic-to-R2 backup engine (`backup: { paths, quiesce?, resume?, stop?, start?, dump? }`, 8 GB guard, atomic restore, recorded in `jobs`).
 - **WP3.3 — External plugin socket & Windows support:**
-  - Local Unix socket / Windows named pipe contract for `t3code`, `claude-proxy`, and custom deployers (+ thin temporary compatibility shim if cheap).
+  - Local Unix socket / Windows named pipe contract for `t3`, `claude-proxy`, and custom deployers (+ thin temporary compatibility shim if cheap).
 
 ## WP4 — React 19 UI (Rooms Map + Mobile Approval Route)
 **Goal:** Fast, crisp, accessible React 19 UI following `.claude/skills/kitshn-ui/SKILL.md`.

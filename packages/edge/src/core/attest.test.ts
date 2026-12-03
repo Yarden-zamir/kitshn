@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import {
+  ATTEST_MAX_TTL_MS,
+  attestTtl,
+  pluginOwnsKind,
+  signAttestation,
+  subjectProblem,
+  verifyAttestation,
+} from "./attest.ts";
+import { newMachineKey } from "./machine.ts";
+
+describe("plugin attestations", () => {
+  it("takes subjects of 1 to 128 characters with no whitespace, control character or slash", () => {
+    expect(subjectProblem("thread-abc")).toBeNull();
+    expect(subjectProblem("x".repeat(128))).toBeNull();
+    for (const bad of ["", "x".repeat(129), "a b", "a b", "a\u0007b", "a/b"])
+      expect(subjectProblem(bad)).not.toBeNull();
+  });
+
+  it("defaults the TTL to an hour and clamps it to a day", () => {
+    expect(attestTtl(undefined)).toBe(60 * 60 * 1000);
+    expect(attestTtl(10 ** 12)).toBe(ATTEST_MAX_TTL_MS);
+    expect(() => attestTtl(0)).toThrow();
+  });
+
+  it("verifies until the expiry, and refuses another key, a bad plugin and a too distant expiry", async () => {
+    const key = await newMachineKey();
+    const claim = { placeId: "p1", plugin: "t3", subject: "agents" };
+    const { token, exp } = await signAttestation(key, claim, 1000, 5000);
+    expect(await verifyAttestation(token, () => key.x, 5999)).toMatchObject({ ok: true, payload: { exp } });
+    expect(await verifyAttestation(token, () => key.x, 6000)).toEqual({
+      ok: false,
+      reason: "the token expired",
+    });
+    expect(await verifyAttestation(token, () => null, 2000)).toMatchObject({ ok: false });
+    const other = await newMachineKey();
+    expect(await verifyAttestation(token, () => other.x, 2000)).toMatchObject({ ok: false });
+    expect(await verifyAttestation("no-dot", () => key.x, 2000)).toMatchObject({ ok: false });
+    await expect(signAttestation(key, { ...claim, plugin: "T3" }, 1000)).rejects.toThrow();
+    // A machine that signs an expiry beyond the longest TTL gets no token through.
+    const far = await signAttestation(key, claim, 10 ** 9);
+    expect(await verifyAttestation(far.token, () => key.x, 1000)).toMatchObject({ ok: false });
+  });
+
+  it("gives a plugin the card kinds of its name and its name with a dash", () => {
+    expect(pluginOwnsKind("t3", "t3")).toBe(true);
+    expect(pluginOwnsKind("t3", "t3-thread")).toBe(true);
+    expect(pluginOwnsKind("t3", "t30")).toBe(false);
+    expect(pluginOwnsKind("t3", "compose-app")).toBe(false);
+  });
+});
