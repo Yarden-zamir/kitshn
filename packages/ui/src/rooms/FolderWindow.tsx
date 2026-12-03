@@ -68,7 +68,7 @@ export function FolderWindow(props: FolderWindowProps) {
           <span className="muted clip">in {props.parentName}</span>
         </span>
         <span className="count">{props.cardCount}</span>
-        {wirePill(props.directWires)}
+        {wirePill(props.directWires, "Folder")}
         <Button size="sm" onClick={props.onAccess}>
           Access
         </Button>

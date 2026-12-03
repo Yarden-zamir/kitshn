@@ -6,7 +6,7 @@ import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { resultNotice } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall } from "./apply.ts";
-import { emptiedFolder } from "./model.ts";
+import { emptiedFolders } from "./model.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
 export type Load =
@@ -107,21 +107,33 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 }
 
+export type RoomsStore = Pick<ReturnType<typeof useRooms>, "run" | "setNotice">;
+
 /**
- * Moves a card. A Folder that the move leaves empty goes too (`room.delete`), so no empty Folder stays behind.
- * `dismantled`: the id of that Folder once it is gone. Undo brings it back (two changes: delete, then move).
+ * Moves cards, one `card.move` each, and stops at the first refusal. A Folder that the move leaves empty goes too
+ * (`room.delete`), so no empty Folder stays behind. `dismantled`: the Folders that are gone. Undo brings each change
+ * back one at a time.
  */
-export async function moveCard(
-  store: Pick<ReturnType<typeof useRooms>, "run" | "setNotice">,
+export async function moveCards(
+  store: RoomsStore,
   graph: Graph,
-  card: Card,
+  cards: readonly Card[],
   toRoomId: RoomId,
-): Promise<{ readonly ok: boolean; readonly dismantled: RoomId | null }> {
-  const folder = emptiedFolder(graph, card, toRoomId);
-  const moved = await store.run("card.move", { cardId: card.id, toRoomId });
-  if (!moved.ok || folder === null) return { ok: moved.ok, dismantled: null };
-  const deleted = await store.run("room.delete", { roomId: folder.id });
-  if (!deleted.ok) return { ok: true, dismantled: null };
-  store.setNotice(`Folder ${folder.name} was empty, so it is gone. Undo brings it back.`);
-  return { ok: true, dismantled: folder.id };
+): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
+  const folders = emptiedFolders(graph, cards, toRoomId);
+  for (const card of cards) {
+    if (card.roomId === toRoomId) continue;
+    const moved = await store.run("card.move", { cardId: card.id, toRoomId });
+    if (!moved.ok) return { ok: false, dismantled: [] };
+  }
+  const gone: { readonly id: RoomId; readonly name: string }[] = [];
+  for (const folder of folders) {
+    const deleted = await store.run("room.delete", { roomId: folder.id });
+    if (deleted.ok) gone.push(folder);
+  }
+  const names = gone.map((folder) => folder.name).join(", ");
+  if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);
+  if (gone.length > 1)
+    store.setNotice(`Folders ${names} were empty, so they are gone. Undo brings them back.`);
+  return { ok: true, dismantled: gone.map((folder) => folder.id) };
 }

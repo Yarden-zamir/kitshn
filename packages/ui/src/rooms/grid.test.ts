@@ -5,6 +5,8 @@ import {
   EMPTY_LAYOUT,
   GAP,
   HEAD,
+  PAN_KEEP,
+  clampView,
   computePushLayout,
   decodeLayout,
   hitZone,
@@ -89,6 +91,19 @@ describe("logical grid", () => {
     expect(view.x + box.x * view.s).toBeCloseTo((390 - box.width * view.s) / 2);
     expect(view.y + (box.y - HEAD) * view.s).toBeCloseTo(12);
     expect(box.width * view.s).toBeLessThanOrEqual(390);
+  });
+});
+
+describe("pan bounds", () => {
+  const boxes = [{ x: 0, y: 100, width: 400, height: 300 }];
+  it("keeps part of the rooms on screen after a pan far away, and leaves a pan in range alone", () => {
+    const far = clampView({ x: 5000, y: -5000, s: 1 }, boxes, 390, 700);
+    expect(far.x).toBe(390 - PAN_KEEP);
+    expect(far.y).toBe(PAN_KEEP - 400);
+    const near = { x: 10, y: 20, s: 1 };
+    expect(clampView(near, boxes, 390, 700)).toEqual(near);
+    // No size yet (the first layout): the view stays as it is.
+    expect(clampView(far, boxes, 0, 0)).toBe(far);
   });
 });
 

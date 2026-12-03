@@ -12,7 +12,7 @@ export const ROOM_GAP = 44;
 export const MIN_COLS = 2;
 export const MAX_COLS = 8;
 export const DEFAULT_COLS = 4;
-/** The phone breakpoint: at or below it the map snaps to one room at a time. */
+/** The phone breakpoint: at or below it the map opens on one room, and a bottom pager jumps between rooms. */
 export const MOBILE_BREAKPOINT = 720;
 /** The outer band of a card that pushes it aside. The inner 48% is the Folder target. */
 export const EDGE_RATIO = 0.26;
@@ -216,17 +216,42 @@ export function zoomAt(view: View, factor: number, px: number, py: number): View
   return { s, x: px - (px - view.x) * k, y: py - (py - view.y) * k };
 }
 
+/** The world box around every room, with the room heads. */
+function bounds(boxes: readonly Box[]) {
+  return {
+    left: Math.min(...boxes.map((b) => b.x)),
+    top: Math.min(...boxes.map((b) => b.y - HEAD)),
+    right: Math.max(...boxes.map((b) => b.x + b.width)),
+    bottom: Math.max(...boxes.map((b) => b.y + b.height)),
+  };
+}
+
 /** The view that shows every box in a viewport of `width × height`, with a margin. */
 export function fitView(boxes: readonly Box[], width: number, height: number, margin = 40): View {
   if (boxes.length === 0) return { x: margin, y: margin, s: 1 };
-  const left = Math.min(...boxes.map((b) => b.x));
-  const top = Math.min(...boxes.map((b) => b.y - HEAD));
-  const right = Math.max(...boxes.map((b) => b.x + b.width));
-  const bottom = Math.max(...boxes.map((b) => b.y + b.height));
+  const { left, top, right, bottom } = bounds(boxes);
   const s = clampZoom(
     Math.min(1, (width - margin * 2) / (right - left), (height - margin * 2) / (bottom - top)),
   );
   return { s, x: (width - (right - left) * s) / 2 - left * s, y: margin - top * s };
+}
+
+/** Screen pixels of the rooms that a pan keeps in the viewport on each axis, so the map never gets lost. */
+export const PAN_KEEP = 80;
+
+/** Clamps a pan so that at least `PAN_KEEP` pixels of the rooms stay in a viewport of `width × height`. */
+export function clampView(view: View, boxes: readonly Box[], width: number, height: number): View {
+  if (boxes.length === 0 || width <= 0 || height <= 0) return view;
+  const { left, top, right, bottom } = bounds(boxes);
+  const within = (value: number, low: number, high: number) =>
+    Math.max(Math.min(low, high), Math.min(Math.max(low, high), value));
+  const keepX = Math.min(PAN_KEEP, width / 2);
+  const keepY = Math.min(PAN_KEEP, height / 2);
+  return {
+    s: view.s,
+    x: within(view.x, keepX - right * view.s, width - keepX - left * view.s),
+    y: within(view.y, keepY - bottom * view.s, height - keepY - top * view.s),
+  };
 }
 
 /** The mobile room snap: the room fills the width and its title sits right under the top edge. */

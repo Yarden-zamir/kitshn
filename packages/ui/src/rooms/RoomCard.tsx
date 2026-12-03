@@ -1,13 +1,14 @@
 import type { Card, Level, Room } from "@kitshn/core/client";
-import type { PointerEvent, ReactNode } from "react";
+import type { PointerEvent, ReactElement, ReactNode } from "react";
 import { cx } from "../primitives/cx.ts";
-import { Dot } from "../primitives/Dot.tsx";
+import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import type { MenuAnchor } from "../primitives/Menu.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { Tooltip } from "../primitives/Tooltip.tsx";
 import { activityLabel, activityTone, type Activity } from "./activity.ts";
 import { CELL_H, CELL_W, cellOrigin, spanPx, type GridRect } from "./grid.ts";
-import { cardFace, type CardIcon } from "./face.ts";
+import { cardFace, kindLabel, type CardIcon } from "./face.ts";
 
 export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
 /** The machine card kind: its wide tile renders as a dark rack. */
@@ -33,13 +34,26 @@ const place = (rect: GridRect, pushedTo: TileProps["pushedTo"]) => {
 export const glyph = (icon: CardIcon) =>
   icon.kind === "glyph" ? <Icon name={icon.name} /> : <span className="glyph-text">{icon.text}</span>;
 
-export const wirePill = (count: number) =>
+export const PUBLIC_TIP = "Public — anyone with the link can view";
+export const RESIZE_TIP = "Drag to resize tile";
+
+/** `2 direct Wires`, for the pill and its tooltip. */
+const wireCount = (count: number) => `${count} direct ${count === 1 ? "Wire" : "Wires"}`;
+
+/** The `⚡ N` pill of the direct Wires on a card, Folder or Room. */
+export const wirePill = (count: number, on: "card" | "Folder") =>
   count > 0 && (
-    <span className="wire-pill" aria-label={`${count} direct ${count === 1 ? "Wire" : "Wires"}`}>
-      <Icon name="bolt" />
-      {count}
-    </span>
+    <Tooltip content={`${wireCount(count)} on this ${on}`}>
+      <span className="wire-pill" aria-label={wireCount(count)}>
+        <Icon name="bolt" />
+        {count}
+      </span>
+    </Tooltip>
   );
+
+/** Wraps `element` in a tooltip, or leaves it bare when `on` is false (the drag ghost). */
+const tip = (on: boolean, content: string, element: ReactElement<{ "aria-describedby"?: string }>) =>
+  on ? <Tooltip content={content}>{element}</Tooltip> : element;
 
 const reachMark = (reach: Level | null | undefined) =>
   reach && <span className={cx("tier-mark", `tier-${reach}`)}>{LEVEL_MARK[reach]}</span>;
@@ -68,17 +82,26 @@ export interface TileFaceProps {
   readonly activity: Activity | undefined;
   /** Tier, public and Wire marks. The drag ghost shows none. */
   readonly marks?: ReactNode;
+  /** Tooltips on the icon and the status LED. The drag ghost shows none. */
+  readonly tips: boolean;
 }
 
 /** The inside of a card tile by footprint (`1×1`, `2×1`, `2×2`). The drag ghost shows the same face. */
-export function TileFace({ card, w, h, activity, marks }: TileFaceProps) {
+export function TileFace({ card, w, h, activity, marks, tips }: TileFaceProps) {
   const face = cardFace(card);
-  const icon = (
+  const kind = kindLabel(card.kind);
+  const icon = tip(
+    tips,
+    kind,
     <span className="tile-icon" aria-hidden="true">
       {glyph(face.icon)}
-    </span>
+    </span>,
   );
-  const status = <Dot state={face.status} label={`${face.title} is ${face.status}`} />;
+  const status = tip(
+    tips,
+    DOT_TEXT[face.status],
+    <Dot state={face.status} label={`${face.title} is ${face.status}`} />,
+  );
   const kindTag = <span className="kind-tag">{card.kind}</span>;
   if (w === 1)
     return (
@@ -112,9 +135,15 @@ export function TileFace({ card, w, h, activity, marks }: TileFaceProps) {
   return (
     <>
       {chromeBar(face.address ?? card.kind)}
-      <span className="tile-art" aria-hidden="true">
-        <span className="art-icon">{glyph(face.icon)}</span>
-        <span className="art-lines">
+      <span className="tile-art">
+        {tip(
+          tips,
+          kind,
+          <span className="art-icon" aria-hidden="true">
+            {glyph(face.icon)}
+          </span>,
+        )}
+        <span className="art-lines" aria-hidden="true">
           <i />
           <i />
           <i />
@@ -144,6 +173,7 @@ export interface RoomCardProps extends TileProps {
   readonly activity: Activity | undefined;
   readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
   readonly onResizeStart: (event: PointerEvent<HTMLElement>) => void;
+  /** Enter on the focused tile. A click opens it through `onPointerDown` (RoomsMap tells a click from a drag). */
   readonly onOpen: () => void;
   /** Opens the card menu at a viewport point: right-click, the context menu key, or `⋯`. */
   readonly onMenu: (anchor: MenuAnchor) => void;
@@ -186,7 +216,6 @@ export function RoomCard(props: RoomCardProps) {
         )}
         style={style}
         onPointerDown={props.onPointerDown}
-        onDoubleClick={props.onOpen}
         onContextMenu={(event) => {
           event.preventDefault();
           props.onMenu({ x: event.clientX, y: event.clientY });
@@ -204,15 +233,22 @@ export function RoomCard(props: RoomCardProps) {
           w={rect.w}
           h={rect.h}
           activity={activity}
+          tips
           marks={
             <>
               {reachMark(props.reach)}
-              {card.public && <span className="tier-mark public">PUBLIC</span>}
-              {wirePill(props.directWires)}
+              {card.public && (
+                <Tooltip content={PUBLIC_TIP}>
+                  <span className="tier-mark public">PUBLIC</span>
+                </Tooltip>
+              )}
+              {wirePill(props.directWires, "card")}
             </>
           }
         />
-        <span className="knob" aria-hidden="true" onPointerDown={props.onResizeStart} />
+        <Tooltip content={RESIZE_TIP}>
+          <span className="knob" aria-hidden="true" onPointerDown={props.onResizeStart} />
+        </Tooltip>
       </div>
       {/* A sibling, not a child: a button inside the tile button would be a nested control. */}
       <button
@@ -321,7 +357,7 @@ export function FolderTile(props: FolderTileProps) {
         marks={
           <>
             {reachMark(props.reach)}
-            {wirePill(props.directWires)}
+            {wirePill(props.directWires, "Folder")}
           </>
         }
       />

@@ -28,7 +28,9 @@ export function Tooltip({ content, children }: TooltipProps) {
   };
   const show = () => {
     cancel();
-    const rect = anchor.current?.getBoundingClientRect();
+    // The wrapped element, not the wrapper: an absolute child (a resize knob) sits outside the wrapper box.
+    const element = anchor.current?.firstElementChild ?? anchor.current;
+    const rect = element?.getBoundingClientRect();
     if (!rect) return;
     const below = rect.top < 48;
     setPlace({ x: rect.left + rect.width / 2, y: below ? rect.bottom + GAP : rect.top - GAP, below });
