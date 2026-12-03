@@ -9,6 +9,7 @@ import { BackupsPanel } from "./BackupsPanel.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
 import { LibraryPanel } from "./LibraryPanel.tsx";
 import { MachinesPanel } from "./MachinesPanel.tsx";
+import { PluginsPanel } from "./PluginsPanel.tsx";
 import { PortsReposPanel } from "./PortsReposPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 import { httpPanelsSource as source } from "./source.ts";
@@ -18,6 +19,58 @@ afterEach(() => vi.unstubAllGlobals());
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const graph = buildGraph(demoGraph(NOW));
 const noop = () => {};
+const settingsProps = {
+  theme: "system",
+  onTheme: noop,
+  pauseMode: "off",
+  onPause: noop,
+  onInspectPlugins: noop,
+  onClose: noop,
+} as const;
+
+/** A `GET /api/plugins` answer as packages/edge/src/v3/kernel/introspect.ts writes it. */
+const pluginsBody = {
+  edgePlugins: [
+    {
+      name: "kernel",
+      scope: "edge",
+      enabled: true,
+      cardKinds: ["admin", "place"],
+      ops: [{ name: "card.move", level: "control", mode: "call" }],
+    },
+    {
+      name: "cf-app",
+      scope: "edge",
+      enabled: false,
+      reason: "CLOUDFLARE_API_TOKEN is not set.",
+      cardKinds: [],
+      ops: [],
+    },
+  ],
+  machines: [
+    {
+      placeId: "studio",
+      name: "studio",
+      connected: true,
+      protocol: "v3",
+      version: "3.0.1",
+      plugins: [{ name: "compose", version: "3.0.1", scope: "builtin", ops: [] }],
+    },
+  ],
+  runtime: {
+    version: "3.0.1",
+    host: "kit.example.com",
+    zone: "example.com",
+    reconcileEnabled: true,
+    daemonUpgradeEnabled: false,
+    storesConfigured: true,
+    backupConfigured: false,
+    githubAppConfigured: false,
+    cloudflareApiConfigured: false,
+    connectedMachines: 1,
+    totalMachines: 2,
+  },
+};
 
 /** A Worker that answers `"<METHOD> <path>"` from `routes`, and records each request with its JSON body. */
 function worker(routes: Readonly<Record<string, unknown>>) {
@@ -249,6 +302,7 @@ describe("over the Worker", () => {
       },
       "POST /api/notifications/mute": { ok: true, data: { mutes: { machine: "forever" } } },
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
+      "GET /api/plugins": pluginsBody,
     });
     const newDevice = {
       endpoint: "https://push.example.com/y",
@@ -256,8 +310,16 @@ describe("over the Worker", () => {
       label: "Mac",
     };
     const subscribeBrowser = vi.fn(async () => newDevice);
+    const onInspectPlugins = vi.fn();
     render(
-      <SettingsPanel source={source} admin now={NOW} subscribeBrowser={subscribeBrowser} onClose={noop} />,
+      <SettingsPanel
+        source={source}
+        admin
+        now={NOW}
+        subscribeBrowser={subscribeBrowser}
+        {...settingsProps}
+        onInspectPlugins={onInspectPlugins}
+      />,
     );
 
     await userEvent.click(await screen.findByRole("button", { name: "Subscribe this browser" }));
@@ -278,6 +340,18 @@ describe("over the Worker", () => {
     await userEvent.click(screen.getByRole("button", { name: "Yes, sign out everywhere" }));
     expect(await screen.findByText(/Signed out of 1 sites\. 1 are left \(b\)/)).toBeTruthy();
 
+    const runtime = screen.getByRole("region", { name: "Runtime and Worker" });
+    expect(await within(runtime).findByText("kit.example.com")).toBeTruthy();
+    expect(
+      within(within(runtime).getByRole("listitem", { name: "Reconciler" })).getByText("ON"),
+    ).toBeTruthy();
+    const backups = within(runtime).getByRole("listitem", { name: "Backups" });
+    expect(within(backups).getByText("OFF")).toBeTruthy();
+    expect(within(backups).getByText("KITSHN_BACKUP_KEY")).toBeTruthy();
+    expect(within(runtime).getByText("1 / 2")).toBeTruthy();
+    await userEvent.click(within(runtime).getByRole("button", { name: "Inspect plugins →" }));
+    expect(onInspectPlugins).toHaveBeenCalled();
+
     expect(
       http.sent.filter((each) => each.route.startsWith("POST") || each.route.startsWith("DELETE")),
     ).toEqual([
@@ -286,6 +360,69 @@ describe("over the Worker", () => {
       { route: "POST /api/notifications/mute", body: { kind: "machine", until: "forever" } },
       { route: "POST /api/sessions/sign-out-all", body: null },
     ]);
+  });
+
+  it("Plugins reads /api/plugins and shows edge plugins and the plugins of each machine", async () => {
+    const http = worker({ "GET /api/plugins": pluginsBody });
+    render(<PluginsPanel source={source} onClose={noop} />);
+    const off = await screen.findByRole("listitem", { name: "cf-app" });
+    expect(within(off).getByText("Off: CLOUDFLARE_API_TOKEN is not set.")).toBeTruthy();
+    const studio = screen.getByRole("group", { name: "Machine studio" });
+    expect(within(studio).getByRole("listitem", { name: "compose" })).toBeTruthy();
+    expect(http.routes()).toEqual(["GET /api/plugins"]);
+  });
+
+  it("Plugins refuses an answer with a broken runtime", async () => {
+    worker({
+      "GET /api/plugins": { ...pluginsBody, runtime: { ...pluginsBody.runtime, totalMachines: "2" } },
+    });
+    render(<PluginsPanel source={source} onClose={noop} />);
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /\/api\/plugins: bad runtime totalMachines/,
+    );
+  });
+
+  it("Machines resets a key with POST /api/machines/<placeId>/reset-key after a confirm", async () => {
+    const http = worker({
+      "GET /api/machines": {
+        machines: [{ id: "my pi", name: "pi", roomId: "machines", online: true, version: "3.0.0" }],
+      },
+      "POST /api/machines/my%20pi/reset-key": {
+        ok: true,
+        data: {
+          machineId: "my pi",
+          code: "kjr_x",
+          expiresAt: NOW + 3_600_000,
+          command: "kitshn rekey kjr_x",
+        },
+      },
+    });
+    render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
+    const pi = await screen.findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
+    expect(http.routes()).toEqual(["GET /api/machines"]);
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
+    expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe("kitshn rekey kjr_x");
+    expect(http.sent.at(-1)).toEqual({ route: "POST /api/machines/my%20pi/reset-key", body: null });
+  });
+
+  it("Machines shows the Worker's refusal of a reset", async () => {
+    worker({
+      "GET /api/machines": {
+        machines: [{ id: "pi", name: "pi", roomId: "machines", online: false, version: null }],
+      },
+      "POST /api/machines/pi/reset-key": {
+        ok: false,
+        error: { code: "refused", message: "Only an owner of admin reads or does this." },
+      },
+    });
+    render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
+    const pi = await screen.findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
+    await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
+    expect((await within(pi).findByRole("alert")).textContent).toBe(
+      "Could not reset the key: Only an owner of admin reads or does this.",
+    );
   });
 
   it("shows a failed read with Retry", async () => {

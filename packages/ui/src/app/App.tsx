@@ -53,6 +53,7 @@ import { BackupsPanel } from "../panels/BackupsPanel.tsx";
 import { HistoryPanel } from "../panels/HistoryPanel.tsx";
 import { LibraryPanel } from "../panels/LibraryPanel.tsx";
 import { MachinesPanel } from "../panels/MachinesPanel.tsx";
+import { PluginsPanel } from "../panels/PluginsPanel.tsx";
 import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels/PauseDialog.tsx";
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
@@ -83,13 +84,14 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 const PANELS = {
   history: { label: "History", admin: true, keywords: "changes undo" },
   backups: { label: "Backups", admin: false, keywords: "restore snapshot jobs" },
-  machines: { label: "Machines", admin: true, keywords: "join add machine daemon" },
+  machines: { label: "Machines", admin: true, keywords: "join add machine daemon reset key rekey" },
+  plugins: { label: "Plugins", admin: true, keywords: "plugins ops runtime daemon external edge" },
   library: { label: "Library", admin: false, keywords: "files sites" },
   ports: { label: "Ports & repos", admin: false, keywords: "door port repo preview runs allow" },
   settings: {
     label: "Settings",
     admin: false,
-    keywords: "push notifications mute snooze sign out everywhere",
+    keywords: "push notifications mute snooze sign out everywhere preferences theme favicons runtime",
   },
 } as const satisfies Record<
   string,
@@ -483,8 +485,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onClose={closePanel}
             />
           )}
+          {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
           {panel === "settings" && (
-            <SettingsPanel source={source.panels} admin={snapshot.admin} now={now} onClose={closePanel} />
+            <SettingsPanel
+              source={source.panels}
+              admin={snapshot.admin}
+              now={now}
+              theme={theme}
+              onTheme={changeTheme}
+              pauseMode={pauseMode}
+              onPause={() => setPauseOpen(true)}
+              onInspectPlugins={() => openPanel("plugins")}
+              onClose={closePanel}
+            />
           )}
           {inboxOpen && <InboxPanel asks={asks} source={source.asks} onClose={() => setInboxOpen(false)} />}
           {card && (

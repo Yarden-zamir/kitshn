@@ -1,8 +1,13 @@
-// Settings: Web Push devices (K-1907), the notification feed with Mute and Snooze, and Sign out everywhere (K-110).
+// Settings: the map and display preferences of this browser, the runtime status of the Worker (admin), Web Push devices
+// (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
+import type { PauseMode } from "@kitshn/core/client";
 import { useState } from "react";
+import type { Theme } from "../app/theme.ts";
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
+import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { Switch } from "../primitives/Toggle.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import {
   NOTIFICATION_KINDS,
@@ -10,8 +15,72 @@ import {
   type NewPushDevice,
   type NotificationKind,
   type PanelsSource,
+  type RuntimeInfo,
   type SignOutResult,
 } from "./source.ts";
+
+// Known limit: the map reads the same key and event on its own side (Wave 2A), so this shape lives in two places.
+// Revisit when packages/ui/src/lib/prefs.ts lands: then import the type, the defaults and the read from there.
+export const UI_PREFS_KEY = "kitshn.ui.prefs";
+/** Dispatched on `window` after each write, so the map and its cards follow at once. */
+export const UI_PREFS_EVENT = "kitshn-ui-prefs";
+export const PAN_MODES = ["select", "hand"] as const;
+export interface UiPrefs {
+  readonly favicons: boolean;
+  readonly livePreviews: boolean;
+  readonly tooltips: boolean;
+  readonly defaultPanMode: (typeof PAN_MODES)[number];
+}
+export const DEFAULT_UI_PREFS: UiPrefs = {
+  favicons: true,
+  livePreviews: true,
+  tooltips: true,
+  defaultPanMode: "select",
+};
+
+/** The stored preferences. A missing or broken field takes its default, so an old or edited value never breaks the map. */
+export function readUiPrefs(): UiPrefs {
+  let stored: unknown = null;
+  try {
+    stored = JSON.parse(localStorage.getItem(UI_PREFS_KEY) ?? "null");
+  } catch {
+    // A broken value reads as no value.
+  }
+  const field = (key: keyof UiPrefs) =>
+    typeof stored === "object" && stored !== null ? Reflect.get(stored, key) : undefined;
+  const flag = (key: "favicons" | "livePreviews" | "tooltips") => {
+    const value = field(key);
+    return typeof value === "boolean" ? value : DEFAULT_UI_PREFS[key];
+  };
+  const pan = field("defaultPanMode");
+  return {
+    favicons: flag("favicons"),
+    livePreviews: flag("livePreviews"),
+    tooltips: flag("tooltips"),
+    defaultPanMode: PAN_MODES.find((mode) => mode === pan) ?? DEFAULT_UI_PREFS.defaultPanMode,
+  };
+}
+
+function writeUiPrefs(prefs: UiPrefs) {
+  localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+  window.dispatchEvent(new CustomEvent(UI_PREFS_EVENT, { detail: prefs }));
+}
+
+const THEME_OPTIONS = [
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+  { value: "system", label: "System" },
+] as const satisfies readonly { value: Theme; label: string }[];
+
+/** The runtime flags of `plugins.list` that Settings shows, with the Worker variable that turns each one on. */
+const RUNTIME_FLAGS = [
+  { key: "reconcileEnabled", label: "Reconciler", variable: "KITSHN_V3_RECONCILE" },
+  { key: "daemonUpgradeEnabled", label: "Daemon auto-upgrade", variable: "KITSHN_V3_DAEMON_UPGRADE" },
+  { key: "storesConfigured", label: "Stores encryption", variable: "KITSHN_STORES_KEY" },
+  { key: "backupConfigured", label: "Backups", variable: "KITSHN_BACKUP_KEY" },
+  { key: "githubAppConfigured", label: "GitHub App", variable: "GITHUB_APP_ID" },
+  { key: "cloudflareApiConfigured", label: "Cloudflare API", variable: "CLOUDFLARE_API_TOKEN" },
+] as const satisfies readonly { key: keyof RuntimeInfo; label: string; variable: string }[];
 
 const HOUR = 60 * 60 * 1000;
 const KIND_LABEL: Record<NotificationKind, string> = {
@@ -53,9 +122,16 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
 
 export interface SettingsPanelProps {
   readonly source: PanelsSource;
-  /** Only an admin may sign everyone out. */
+  /** Only an admin may sign everyone out and read the runtime status. */
   readonly admin: boolean;
   readonly now: number;
+  /** The same theme as the topbar theme button. */
+  readonly theme: Theme;
+  readonly onTheme: (theme: Theme) => void;
+  readonly pauseMode: PauseMode;
+  /** Opens the Pause dialog. */
+  readonly onPause: () => void;
+  readonly onInspectPlugins: () => void;
   /** How this browser subscribes. Tests pass a fake. */
   readonly subscribeBrowser?: (vapidPublicKey: string) => Promise<NewPushDevice>;
   readonly onClose: () => void;
@@ -65,17 +141,140 @@ export function SettingsPanel({
   source,
   admin,
   now,
+  theme,
+  onTheme,
+  pauseMode,
+  onPause,
+  onInspectPlugins,
   subscribeBrowser = browserPushDevice,
   onClose,
 }: SettingsPanelProps) {
   return (
     <OverlayPanel heading="Settings" onClose={onClose}>
       <div className="ops-panel">
+        <DisplaySection theme={theme} onTheme={onTheme} />
+        {admin && <RuntimeSection source={source} onInspectPlugins={onInspectPlugins} />}
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
-        {admin && <SignOutSection source={source} />}
+        <section className="ops-group" aria-label="Security and sessions">
+          <h3>Security & sessions</h3>
+          <div className="settings-row">
+            <span>
+              kitshn is{" "}
+              <strong>
+                {pauseMode === "off" ? "running" : pauseMode === "pause" ? "paused" : "locked down"}
+              </strong>
+              .
+            </span>
+            <Button
+              size="sm"
+              variant={pauseMode === "off" ? "danger" : "primary"}
+              aria-haspopup="dialog"
+              onClick={onPause}
+            >
+              {pauseMode === "off" ? "Pause or lock down…" : "Resume…"}
+            </Button>
+          </div>
+          {admin && <SignOut source={source} />}
+        </section>
       </div>
     </OverlayPanel>
+  );
+}
+
+function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "onTheme">) {
+  const [prefs, setPrefs] = useState(readUiPrefs);
+  const change = (patch: Partial<UiPrefs>) => {
+    const next = { ...prefs, ...patch };
+    writeUiPrefs(next);
+    setPrefs(next);
+  };
+  return (
+    <section className="ops-group" aria-label="Map and display">
+      <h3>Map & display</h3>
+      <p className="muted">These stay in this browser only.</p>
+      <Switch
+        label="Show site favicons on tiles"
+        checked={prefs.favicons}
+        onChange={(event) => change({ favicons: event.target.checked })}
+      />
+      <Switch
+        label="Live site previews on large tiles"
+        checked={prefs.livePreviews}
+        onChange={(event) => change({ livePreviews: event.target.checked })}
+      />
+      <Switch
+        label="Show card part tooltips"
+        checked={prefs.tooltips}
+        onChange={(event) => change({ tooltips: event.target.checked })}
+      />
+      <div className="settings-row">
+        <span>Canvas drag on desktop</span>
+        <Segmented
+          label="Canvas drag on desktop"
+          options={[
+            { value: "select", label: "Select" },
+            { value: "hand", label: "Hand" },
+          ]}
+          value={prefs.defaultPanMode}
+          onChange={(defaultPanMode) => change({ defaultPanMode })}
+        />
+      </div>
+      <div className="settings-row">
+        <span>Theme</span>
+        <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={onTheme} />
+      </div>
+    </section>
+  );
+}
+
+function RuntimeSection({
+  source,
+  onInspectPlugins,
+}: Pick<SettingsPanelProps, "source" | "onInspectPlugins">) {
+  const { state, reload } = useLoad(source.plugins);
+  return (
+    <section className="ops-group" aria-label="Runtime and Worker">
+      <h3>Runtime & Worker</h3>
+      <Loaded state={state} what="the runtime status" onRetry={reload}>
+        {({ runtime }) => (
+          <>
+            <dl className="runtime-facts">
+              <dt>Version</dt>
+              <dd className="mono">{runtime.version ?? "unknown"}</dd>
+              <dt>Host</dt>
+              <dd className="mono">{runtime.host ?? "unknown"}</dd>
+              <dt>Zone</dt>
+              <dd className="mono">{runtime.zone ?? "unknown"}</dd>
+            </dl>
+            <ul className="ops-list" aria-label="Runtime flags">
+              {RUNTIME_FLAGS.map(({ key, label, variable }) => (
+                <li key={key} className="ops-item" aria-label={label}>
+                  <div className="ops-item-main">
+                    <strong>{label}</strong>
+                    <span className="muted mono ops-meta clip">{variable}</span>
+                  </div>
+                  <Tag tone={runtime[key] ? "green" : "stone"}>{runtime[key] ? "ON" : "OFF"}</Tag>
+                </li>
+              ))}
+              <li className="ops-item" aria-label="Machines connected">
+                <div className="ops-item-main">
+                  <strong>Machines connected</strong>
+                </div>
+                <Tag tone={runtime.connectedMachines < runtime.totalMachines ? "warning" : "green"}>
+                  {runtime.connectedMachines} / {runtime.totalMachines}
+                </Tag>
+              </li>
+            </ul>
+          </>
+        )}
+      </Loaded>
+      <div className="ops-row">
+        <Button size="sm" onClick={onInspectPlugins}>
+          Inspect plugins →
+        </Button>
+      </div>
+    </section>
   );
 }
 
@@ -235,7 +434,7 @@ type SignOut =
   | { readonly status: "done"; readonly result: SignOutResult }
   | { readonly status: "failed"; readonly message: string };
 
-function SignOutSection({ source }: Pick<SettingsPanelProps, "source">) {
+function SignOut({ source }: Pick<SettingsPanelProps, "source">) {
   const [state, setState] = useState<SignOut>({ status: "idle" });
   const signOut = async () => {
     setState({ status: "sending" });
@@ -246,9 +445,10 @@ function SignOutSection({ source }: Pick<SettingsPanelProps, "source">) {
     }
   };
   return (
-    <section className="ops-group" aria-label="Sign out everywhere">
-      <h3>Sign out everywhere</h3>
-      <p className="muted">Ends every login to every kitshn site, on every device, yours too.</p>
+    <div className="ops-group" role="group" aria-label="Sign out everywhere">
+      <p className="muted">
+        Sign out everywhere ends every login to every kitshn site, on every device, yours too.
+      </p>
       {state.status === "confirm" ? (
         <div className="ops-row">
           <span>Sign everyone out now?</span>
@@ -283,6 +483,6 @@ function SignOutSection({ source }: Pick<SettingsPanelProps, "source">) {
           Could not sign out everywhere: {state.message}
         </p>
       )}
-    </section>
+    </div>
   );
 }
