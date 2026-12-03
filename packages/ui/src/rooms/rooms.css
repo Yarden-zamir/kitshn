@@ -431,7 +431,8 @@
   border-radius: var(--r-ctl);
 }
 .tile-icon:has(> .favicon) {
-  background: var(--surface);
+  border: none;
+  background: transparent;
 }
 /* Bloom: no Wire and not public draws the artwork calm and gray; a Wire or `public` brings the color back. */
 .tile-icon,
