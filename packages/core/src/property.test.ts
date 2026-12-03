@@ -75,6 +75,8 @@ function oracle(input: GraphInput) {
   return {
     isPerson,
     isReach: (leaf: MemberId) => verifierOf(leaf) === "person" || verifierOf(leaf) === "token",
+    /** The daemon grant tables also hold places (Path A). */
+    isDaemonReach: (leaf: MemberId) => ["person", "token", "place"].includes(verifierOf(leaf) ?? ""),
     audienceVerdict,
     /** The rule: the audience, and full `control` on admin for Private and its cards. */
     verdict(leaf: MemberId, need: Requirement, passkey: boolean, now: number) {
@@ -169,7 +171,7 @@ describe("property: every consumer of the audience agrees", () => {
               const ruleLevel = LEVELS.toReversed().find((level) => runs(leaf, level, passkey)) ?? null;
               same(
                 rowLevel(passkey),
-                truth.isReach(leaf) ? ruleLevel : null,
+                truth.isDaemonReach(leaf) ? ruleLevel : null,
                 `${at} daemon ${leaf} ${passkey}`,
               );
             }

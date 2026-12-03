@@ -13,14 +13,18 @@ const VERSION = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
 export const USAGE = `usage: kitshn run [--data <folder>] [--config <machine.json>] [--server <url>] [--socket <path>]
        kitshn status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]
                                                this machine, its key and its daemon (asks the plugin socket)
-       kitshn state [--json] [--config <machine.json>] [--server <url>]
+       kitshn state [--json] [--as-machine] [--config <machine.json>] [--server <url>]
                                                the state that kitshn shows this machine (/api/state)
-       kitshn ops [--json] [--config <machine.json>] [--server <url>]
+       kitshn ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]
                                                the ops that this machine can call (/mcp tools/list)
        kitshn version [--json]
 Environment: KITSHN_SERVER and KITSHN_PLUGINS_SOCKET stand for --server and --socket; the flags win.
-On a joined machine, every command that calls kitshn takes the server and the machine token from machine.json when
-KITSHN_SERVER and KITSHN_TOKEN are not set. The machine token goes only to the server of machine.json.
+On a joined machine, every command that calls kitshn (state, ops, op, logs, deploy, share) takes the server from
+machine.json when KITSHN_SERVER is not set, and needs one identity:
+  KITSHN_ATTEST=<token>  the attested plugin subject alone, with the machine token for Access
+  KITSHN_TOKEN=<id>:<secret>  that service token
+  --as-machine           the whole machine, with the token of machine.json
+The machine token goes only to the server of machine.json.
 join, rekey, service, doors, exec and skill are the commands of the kitshn 2 CLI.`;
 
 /** The commands of the v3 app CLI (`runCli` of the `kitshn` package). */
@@ -42,7 +46,14 @@ export interface DaemonConfig {
 
 export type Command =
   | { readonly kind: "run"; readonly config: DaemonConfig }
-  | { readonly kind: "status" | "state" | "ops"; readonly config: DaemonConfig; readonly json: boolean }
+  | { readonly kind: "status"; readonly config: DaemonConfig; readonly json: boolean }
+  /** `asMachine`: `--as-machine`, the explicit choice to act as the whole machine. */
+  | {
+      readonly kind: "state" | "ops";
+      readonly config: DaemonConfig;
+      readonly json: boolean;
+      readonly asMachine: boolean;
+    }
   /** A command of the v3 app CLI, with the machine file that gives it the server and the token. */
   | { readonly kind: "app"; readonly argv: readonly string[]; readonly machineFile: string }
   | { readonly kind: "version"; readonly json: boolean }
@@ -95,6 +106,7 @@ export function parseCommand(
         server: { type: "string" },
         socket: { type: "string" },
         json: { type: "boolean" },
+        "as-machine": { type: "boolean" },
       },
     });
   } catch (error) {
@@ -104,6 +116,8 @@ export function parseCommand(
     return { kind: "usage", error: `unexpected argument ${parsed.positionals.join(" ")}` };
   const { values } = parsed;
   if (name === "run" && values.json !== undefined) return { kind: "usage", error: "run takes no --json" };
+  if ((name === "run" || name === "status") && values["as-machine"] !== undefined)
+    return { kind: "usage", error: `${name} takes no --as-machine` };
   if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no daemon for ${os}` };
 
   const server = values.server ?? env["KITSHN_SERVER"] ?? null;
@@ -129,7 +143,8 @@ export function parseCommand(
       (os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : path.join(data, "plugins.sock")),
   };
   if (name === "run") return { kind: "run", config };
-  return { kind: name, config, json: values.json ?? false };
+  if (name === "status") return { kind: name, config, json: values.json ?? false };
+  return { kind: name, config, json: values.json ?? false, asMachine: values["as-machine"] ?? false };
 }
 
 export interface Runtime {

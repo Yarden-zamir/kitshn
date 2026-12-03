@@ -1,6 +1,7 @@
 // The machine commands of the daemon v3 binary: `status`, `state`, `ops`, and the v3 app CLI (`op`, `logs`, `deploy`,
 // `check`, `share`, `try`). None of them uses the kitshn 2 socket. `status` asks the plugin socket of the running
-// daemon; the others call kitshn with the machine's own token from machine.json. `main.ts` loads this file only for
+// daemon. The commands that call kitshn need one identity (`machineEnv`): `KITSHN_ATTEST`, a token of their own,
+// or `--as-machine` for the whole machine, so a local process never acts as the machine by default. `main.ts` loads this file only for
 // these commands, and `status` loads no `effect` and no app CLI, so it answers fast.
 import type { CliIo } from "kitshn/v3";
 import { CliError, errorText } from "kitshn/cli-error";
@@ -40,22 +41,51 @@ export function readMachine(file: string): MachineFile | null {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-const hasToken = (env: Env) =>
-  Boolean(env["KITSHN_TOKEN"]) || Boolean(env["CF_ACCESS_CLIENT_ID"] && env["CF_ACCESS_CLIENT_SECRET"]);
+/** A credential of the caller's own: a service token, or the OIDC token of a GitHub Actions run. */
+const hasOwnCredential = (env: Env) =>
+  Boolean(env["KITSHN_TOKEN"]) ||
+  Boolean(env["CF_ACCESS_CLIENT_ID"] && env["CF_ACCESS_CLIENT_SECRET"]) ||
+  Boolean(env["ACTIONS_ID_TOKEN_REQUEST_URL"] && env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]);
+
+/** The flag that says, on each call, to act as the whole machine. */
+export const AS_MACHINE = "--as-machine";
 
 /**
- * The environment of a command that calls kitshn. `KITSHN_SERVER` and `KITSHN_TOKEN` come from machine.json when they
- * are not set. The machine token goes only to the server of machine.json, never to another `--server`.
+ * The environment of a command that calls kitshn on a joined machine. `KITSHN_SERVER` comes from machine.json when it
+ * is not set. The identity is, in this order:
+ * 1. `KITSHN_ATTEST`: the attested subject. The machine token goes with it only so Access lets the call in.
+ * 2. A credential of the caller's own (`KITSHN_TOKEN`, the Access variables, GitHub Actions OIDC).
+ * 3. `--as-machine`: the whole machine, with a notice on stderr.
+ * Else the command fails, so no local process acts as the machine by default. The machine token goes only to the
+ * server of machine.json, never to another `--server`.
  */
-export function machineEnv(server: string | null, env: Env, machine: MachineFile | null): Env {
-  if (machine === null) return env;
+export function machineEnv(
+  server: string | null,
+  env: Env,
+  machine: MachineFile | null,
+  asMachine: boolean,
+  notice: (line: string) => void,
+): Env {
+  if (machine === null) {
+    if (asMachine) throw new CliError(`${AS_MACHINE} needs a joined machine (machine.json).`);
+    return env;
+  }
   const target = server ?? env["KITSHN_SERVER"] ?? machine.server;
   const own = URL.canParse(target) && new URL(target).origin === new URL(machine.server).origin;
-  return {
-    ...env,
-    KITSHN_SERVER: env["KITSHN_SERVER"] ?? machine.server,
-    ...(own && !hasToken(env) ? { KITSHN_TOKEN: `${machine.clientId}:${machine.clientSecret}` } : {}),
+  const withServer = { ...env, KITSHN_SERVER: env["KITSHN_SERVER"] ?? machine.server };
+  const machineToken = (reason: string) => {
+    if (!own)
+      throw new CliError(`${reason} sends the machine token only to ${machine.server}, not to ${target}.`);
+    return { ...withServer, KITSHN_TOKEN: `${machine.clientId}:${machine.clientSecret}` };
   };
+  if (env["KITSHN_ATTEST"]) return machineToken("KITSHN_ATTEST");
+  if (hasOwnCredential(env)) return withServer;
+  if (asMachine) {
+    const machineEnv = machineToken(AS_MACHINE);
+    notice(`kitshn: acting as machine ${machine.machineId} (${AS_MACHINE})`);
+    return machineEnv;
+  }
+  throw new CliError(`Set KITSHN_ATTEST, KITSHN_TOKEN, or pass ${AS_MACHINE} to act as this machine.`);
 }
 
 export interface MachineIo extends CliIo {
@@ -182,9 +212,15 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
 }
 
 /** One request to kitshn with the credentials of the CLI. Returns the JSON body; a refusal throws. */
-async function callKitshn(config: DaemonConfig, io: MachineIo, path: string, init: RequestInit) {
+async function callKitshn(
+  config: DaemonConfig,
+  asMachine: boolean,
+  io: MachineIo,
+  path: string,
+  init: RequestInit,
+) {
   const { credentials } = await import("kitshn/v3");
-  const env = machineEnv(config.server, io.env, readMachine(config.machineFile));
+  const env = machineEnv(config.server, io.env, readMachine(config.machineFile), asMachine, io.err);
   const server = config.server ?? env["KITSHN_SERVER"];
   if (server === undefined) throw notJoined(config);
   const fetcher = io.fetch ?? fetch;
@@ -202,15 +238,20 @@ async function callKitshn(config: DaemonConfig, io: MachineIo, path: string, ini
 }
 
 /** `kitshn state`: the state that kitshn shows this machine's identity. */
-async function state(config: DaemonConfig, json: boolean, io: MachineIo): Promise<number> {
-  const body = await callKitshn(config, io, "/api/state", { method: "GET" });
+async function state(
+  config: DaemonConfig,
+  json: boolean,
+  asMachine: boolean,
+  io: MachineIo,
+): Promise<number> {
+  const body = await callKitshn(config, asMachine, io, "/api/state", { method: "GET" });
   io.out(json ? JSON.stringify(body) : JSON.stringify(body, null, 2));
   return 0;
 }
 
 /** `kitshn ops`: the MCP tools of kitshn, which are the ops that a JSON call reaches. */
-async function ops(config: DaemonConfig, json: boolean, io: MachineIo): Promise<number> {
-  const body = await callKitshn(config, io, "/mcp", {
+async function ops(config: DaemonConfig, json: boolean, asMachine: boolean, io: MachineIo): Promise<number> {
+  const body = await callKitshn(config, asMachine, io, "/mcp", {
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
   });
@@ -223,18 +264,28 @@ async function ops(config: DaemonConfig, json: boolean, io: MachineIo): Promise<
   return 0;
 }
 
-/** A command of the v3 app CLI, with the server and the token of machine.json when the environment has none. */
+/** The app commands that call kitshn; `check` and `try` stay local. */
+const CALLS_KITSHN: ReadonlySet<string> = new Set(["deploy", "logs", "share", "op"]);
+
+/** A command of the v3 app CLI, with the server and an identity from `machineEnv` for a command that calls kitshn. */
 async function app(argv: readonly string[], machineFile: string, io: MachineIo): Promise<number> {
   const { runCli } = await import("kitshn/v3");
-  // runCli checks the flags itself; here only `--server` matters, so the token stays with its own server.
-  const { values } = parseArgs({
-    args: [...argv],
+  const asMachine = argv.includes(AS_MACHINE);
+  // runCli checks the flags itself and knows no --as-machine.
+  const args = argv.filter((arg) => arg !== AS_MACHINE);
+  // Here only `--server` matters, so the token stays with its own server.
+  const { values, positionals } = parseArgs({
+    args,
     strict: false,
     allowPositionals: true,
     options: { server: { type: "string" } },
   });
+  if (!CALLS_KITSHN.has(positionals[0] ?? "")) return runCli(args, io);
   const server = typeof values.server === "string" ? values.server : null;
-  return runCli(argv, { ...io, env: machineEnv(server, io.env, readMachine(machineFile)) });
+  return runCli(args, {
+    ...io,
+    env: machineEnv(server, io.env, readMachine(machineFile), asMachine, io.err),
+  });
 }
 
 type MachineCommand = Extract<Command, { kind: "status" | "state" | "ops" | "app" }>;
@@ -246,9 +297,9 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
       case "status":
         return await status(command.config, command.json, io);
       case "state":
-        return await state(command.config, command.json, io);
+        return await state(command.config, command.json, command.asMachine, io);
       case "ops":
-        return await ops(command.config, command.json, io);
+        return await ops(command.config, command.json, command.asMachine, io);
       case "app":
         return await app(command.argv, command.machineFile, io);
     }

@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
-import { readIdentity } from "./daemon.ts";
+import { allowedPlugins, readIdentity } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { type MachineIo, machineEnv, runMachineCommand } from "./machine-cli.ts";
@@ -176,6 +176,21 @@ describe("the identity of the machine (K-602, K-1708)", () => {
   });
 });
 
+describe("the external plugins that may register", () => {
+  it("adds the names of KITSHN_ALLOWED_PLUGINS and machine.json to the defaults, and stops on a bad name", () => {
+    expect([...allowedPlugins(undefined, undefined)]).toEqual(["t3", "claude-proxy"]);
+    expect([...allowedPlugins(" nix, ,deployer", ["ops-bot"])]).toEqual([
+      "t3",
+      "claude-proxy",
+      "nix",
+      "deployer",
+      "ops-bot",
+    ]);
+    expect(() => allowedPlugins("Bad Name", undefined)).toThrow(/no plugin name/);
+    expect(() => allowedPlugins(undefined, "t3")).toThrow(/list of plugin names/);
+  });
+});
+
 const machine = { server: "https://kit.example", machineId: "m1", clientId: "cid", clientSecret: "sec" };
 
 /** A joined machine in a temporary folder, and the io of one command that records its output and its calls. */
@@ -228,6 +243,14 @@ describe("kitshn status (no kitshn 2 socket)", () => {
       states: new PluginStates(),
       worker: () => null,
       linkSocket: join(m.folder, "link.sock"),
+      identity: {
+        server: "https://kit.example",
+        machineId: "m1",
+        clientId: "c",
+        clientSecret: "s",
+        attestKey: () => null,
+      },
+      allowedPlugins: new Set<string>(),
       log: () => {},
       status: () => ({
         version: "3.0.0-test",
@@ -266,37 +289,73 @@ describe("kitshn status (no kitshn 2 socket)", () => {
 describe("the commands that call kitshn on a joined machine", () => {
   const token = { "cf-access-client-id": "cid", "cf-access-client-secret": "sec" };
 
-  it("kitshn op and kitshn logs take the server and the machine token from machine.json", async () => {
+  it("acts as the machine only with --as-machine, and says so on stderr", async () => {
     const m = joined();
-    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
-    expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(0);
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain(
+      "Set KITSHN_ATTEST, KITSHN_TOKEN, or pass --as-machine to act as this machine.",
+    );
+    expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
+    expect(m.calls).toEqual([]);
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}', "--as-machine"]), m.io)).toBe(
+      0,
+    );
+    expect(await runMachineCommand(m.app(["--as-machine", "logs", "app", "--plugin", "compose"]), m.io)).toBe(
+      0,
+    );
     expect(m.calls.map((call) => call.url)).toEqual([
       "https://kit.example/op/card.move",
       "https://kit.example/op/compose.logs",
     ]);
     for (const call of m.calls) expect(call.headers).toMatchObject(token);
+    expect(m.err.at(-1)).toBe("kitshn: acting as machine m1 (--as-machine)");
+  });
+
+  it("sends KITSHN_ATTEST with the machine token, so kitshn acts as the attested subject", async () => {
+    const m = joined({ KITSHN_ATTEST: "payload.signature" });
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(0);
+    expect(m.calls[0]?.headers).toMatchObject({ ...token, "x-kitshn-attest": "payload.signature" });
+    expect(m.err).toEqual([]);
   });
 
   it("kitshn ops lists the MCP tools", async () => {
     const m = joined();
-    expect(await runMachineCommand(m.command(["ops"]), m.io)).toBe(0);
+    expect(await runMachineCommand(m.command(["ops", "--as-machine"]), m.io)).toBe(0);
     expect(m.out).toEqual(["card.move"]);
     expect(m.calls[0]).toMatchObject({ url: "https://kit.example/mcp", headers: token });
   });
 
-  it("keeps a token of the environment, and never sends the machine token to another server", async () => {
-    expect(machineEnv(null, { KITSHN_TOKEN: "a:b" }, machine)).toMatchObject({
+  it("keeps a credential of the environment, and never sends the machine token to another server", async () => {
+    const quiet = () => {};
+    expect(machineEnv(null, { KITSHN_TOKEN: "a:b" }, machine, false, quiet)).toMatchObject({
       KITSHN_SERVER: machine.server,
       KITSHN_TOKEN: "a:b",
     });
-    expect(machineEnv("https://evil.example", {}, machine)["KITSHN_TOKEN"]).toBeUndefined();
-    expect(
-      machineEnv(null, { KITSHN_SERVER: "https://evil.example" }, machine)["KITSHN_TOKEN"],
-    ).toBeUndefined();
+    const oidc = { ACTIONS_ID_TOKEN_REQUEST_URL: "https://gh", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t" };
+    expect(machineEnv(null, oidc, machine, false, quiet)["KITSHN_TOKEN"]).toBeUndefined();
+    expect(() => machineEnv("https://evil.example", {}, machine, true, quiet)).toThrow(/only to/);
+    expect(() =>
+      machineEnv(
+        null,
+        { KITSHN_SERVER: "https://evil.example", KITSHN_ATTEST: "x.y" },
+        machine,
+        false,
+        quiet,
+      ),
+    ).toThrow(/only to/);
     const m = joined();
     expect(
-      await runMachineCommand(m.app(["op", "card.move", "--server", "https://evil.example"]), m.io),
+      await runMachineCommand(
+        m.app(["op", "card.move", "--as-machine", "--server", "https://evil.example"]),
+        m.io,
+      ),
     ).toBe(1);
     expect(m.calls).toEqual([]);
+  });
+
+  it("takes no --as-machine on run and status", () => {
+    expect(parseCommand(["status", "--as-machine"], {}, "linux", tempFolder())).toMatchObject({
+      kind: "usage",
+    });
   });
 });

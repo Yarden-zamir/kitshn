@@ -3,7 +3,8 @@
 //    carry the bytes of streams (`<plugin>.logs_live`, `exec.run`): a 4-byte big-endian stream id, then the bytes.
 // 2. The local plugin socket: newline-delimited JSON between the daemon and external plugin processes.
 // Both sides decode with these schemas, so the Worker side of `/connect` can import them when it lands.
-import { LEVELS, REACH_VERIFIERS, VERIFIERS, type DaemonGrants } from "@kitshn/core/client";
+import { DAEMON_VERIFIERS, LEVELS, VERIFIERS, type DaemonGrants } from "@kitshn/core/client";
+import { PLUGIN_NAME } from "@kitshn/edge/attest";
 import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
 import { Schema } from "effect";
 
@@ -30,8 +31,7 @@ const Level = Schema.Literals(LEVELS);
 const StreamId = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffff_ffff }));
 const Hash = Schema.String.check(Schema.isMaxLength(128));
 
-/** A plugin name: lowercase, the part of an op name before the dot. */
-export const PLUGIN_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+export { PLUGIN_NAME };
 const PluginName = Schema.String.check(Schema.isPattern(PLUGIN_NAME));
 /** A namespaced op name, as `@kitshn/core` checks it: `<plugin>.<op>`. */
 const OpName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/));
@@ -62,7 +62,7 @@ export const CardGrants = Schema.Struct({
   rows: Schema.Array(
     Schema.Struct({
       leafId: MemberId,
-      verifier: Schema.Literals(REACH_VERIFIERS),
+      verifier: Schema.Literals(DAEMON_VERIFIERS),
       externalId: Text,
       level: Level,
       needsPasskey: Schema.Boolean,
@@ -79,6 +79,13 @@ export const CardAccess = Schema.Struct({
   audiences: Schema.Array(Schema.Struct({ aud: Text, passkey: Schema.Boolean })),
 });
 export type CardAccess = typeof CardAccess.Type;
+
+/** The Access service token client id of a machine and its place. A client id is no secret. */
+export const PlaceClient = Schema.Struct({ placeId: CardId, clientId: Text });
+export type PlaceClient = typeof PlaceClient.Type;
+
+/** Capability 5: the revision of a plugin state. Opaque to the daemon; the Worker counts it up by one on each write. */
+const Rev = Text;
 
 /** Path A: a card on another machine that this machine reaches, and the address of its exposure. */
 export const Peer = Schema.Struct({ cardId: CardId, machineId: Text, address: Text });
@@ -144,8 +151,16 @@ export const WorkerMessage = Schema.Union([
   /** K-1704: the first message. The legacy subset keeps its shape. */
   Schema.Struct({ type: Schema.Literal("challenge"), challenge: Text, fingerprint: Schema.NullOr(Text) }),
   Schema.Struct({ type: Schema.Literal("accepted"), fingerprint: Text, protocol: Text }),
-  /** K-706: every card of this place, from `placeGrantTable`, on connect and on each change. */
-  Schema.Struct({ type: Schema.Literal("grants"), tables: Schema.Array(CardGrants), hash: Hash }),
+  /**
+   * K-706: every card of this place, from `placeGrantTable`, on connect and on each change. `places` maps the Access
+   * service token of each machine that a `place` row names to that place, so `check` knows a machine visitor.
+   */
+  Schema.Struct({
+    type: Schema.Literal("grants"),
+    tables: Schema.Array(CardGrants),
+    places: Schema.optionalKey(Schema.Array(PlaceClient)),
+    hash: Hash,
+  }),
   Schema.Struct({
     type: Schema.Literal("access"),
     teamDomain: Text,
@@ -179,7 +194,7 @@ export const WorkerMessage = Schema.Union([
     type: Schema.Literal("state"),
     plugin: PluginName,
     blob: Unknown,
-    rev: Schema.NullOr(Text),
+    rev: Schema.NullOr(Rev),
   }),
   Schema.Struct({ type: Schema.Literal("request-answer"), requestId: Text, error: Schema.NullOr(Text) }),
 ]);
@@ -228,7 +243,14 @@ export const DaemonV3Message = Schema.Union([
       backup: Schema.optionalKey(BackupReport),
     }),
   }),
-  Schema.Struct({ type: Schema.Literal("state-set"), requestId: Text, plugin: PluginName, blob: Unknown }),
+  /** Capability 5. With `expectedRev`, the Worker refuses the write when the stored revision is another one. */
+  Schema.Struct({
+    type: Schema.Literal("state-set"),
+    requestId: Text,
+    plugin: PluginName,
+    blob: Unknown,
+    expectedRev: Schema.optionalKey(Schema.NullOr(Rev)),
+  }),
   Schema.Struct({
     type: Schema.Literal("card-status"),
     cardId: CardId,
@@ -276,6 +298,9 @@ export function decodeFrame(frame: Uint8Array): { stream: number; bytes: Uint8Ar
 // ---- The local plugin socket (newline-delimited JSON) ----
 
 const Base64 = Schema.String;
+/** The attest helper checks the limits of labels (`@kitshn/edge/attest`). */
+const Labels = Schema.Record(Schema.String, Schema.String);
+const TtlMs = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** Messages from an external plugin process to the daemon. Requests carry an `id`; the daemon answers with `reply`. */
 export const PluginMessage = Schema.Union([
@@ -297,8 +322,37 @@ export const PluginMessage = Schema.Union([
   }),
   /** Path A: where the link proxy reaches a peer card. The plugin holds no credential. */
   Schema.Struct({ type: Schema.Literal("link"), id: Text, cardId: CardId }),
-  /** Capability 5: store the plugin's opaque desired state. */
-  Schema.Struct({ type: Schema.Literal("state-set"), id: Text, blob: Unknown }),
+  /** Capability 5: store the plugin's opaque desired state. `expectedRev` as in the `/connect` message. */
+  Schema.Struct({
+    type: Schema.Literal("state-set"),
+    id: Text,
+    blob: Unknown,
+    expectedRev: Schema.optionalKey(Schema.NullOr(Rev)),
+  }),
+  /**
+   * A token that proves one subject of this plugin, signed with the machine key. The Worker treats a call with it as
+   * the leaf `(place, "<placeId>/<plugin>:<subject>")`, which gets only its own grants. The daemon answers `Attested`.
+   */
+  Schema.Struct({
+    type: Schema.Literal("attest"),
+    id: Text,
+    subject: Text,
+    labels: Schema.optionalKey(Labels),
+    ttlMs: Schema.optionalKey(TtlMs),
+  }),
+  /**
+   * `POST /op/<op>` with the machine's Access service token. With `subject`, the call carries an attestation of that
+   * subject. Without it, only `card.create`, `card.set_data` and `card.delete` of the plugin's own card kinds pass.
+   */
+  Schema.Struct({
+    type: Schema.Literal("call-op"),
+    id: Text,
+    op: OpName,
+    input: Unknown,
+    subject: Schema.optionalKey(Text),
+    labels: Schema.optionalKey(Labels),
+    reason: Schema.optionalKey(Text),
+  }),
   /** Capability 3: the plugin's whole list of tunnel exposures. */
   Schema.Struct({
     type: Schema.Literal("expose"),
@@ -330,10 +384,46 @@ export interface LocalStatus {
   readonly grantsCount: number;
 }
 
+/** The answer to `register`. */
+export interface Registered {
+  readonly protocol: typeof V3_PROTOCOL;
+  readonly linkSocket: string;
+  /** The peer cards that this machine reaches now; `reach-changed` brings each new list. */
+  readonly peers: readonly Peer[];
+}
+
+/** The answer to `check`. `reason` is null when the visitor may reach the card. */
+export interface Checked {
+  readonly allowed: boolean;
+  readonly visitor: {
+    readonly verifier: (typeof DAEMON_VERIFIERS)[number];
+    readonly externalId: string;
+    readonly passkey: boolean;
+  } | null;
+  readonly reason: string | null;
+}
+
+/** The answer to `attest`. */
+export interface Attested {
+  readonly token: string;
+  readonly exp: number;
+  readonly externalId: string;
+}
+
 /** Messages from the daemon to an external plugin process. */
 export type DaemonToPlugin =
   | { readonly type: "reply"; readonly id: string; readonly ok: true; readonly data: unknown }
   | { readonly type: "reply"; readonly id: string; readonly ok: false; readonly error: string }
+  /** A `call-op` that made an Ask: the call runs once an approver allows it and the plugin calls again. */
+  | {
+      readonly type: "reply";
+      readonly id: string;
+      readonly ok: false;
+      readonly error: string;
+      readonly askId: string;
+    }
+  /** Path A: the new list of peer cards, each time the Worker pushes `reach`. */
+  | { readonly type: "reach-changed"; readonly peers: readonly Peer[] }
   | {
       readonly type: "op";
       readonly id: string;

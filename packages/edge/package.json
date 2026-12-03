@@ -35,6 +35,7 @@
   },
   "exports": {
     "./machine": "./src/core/machine.ts",
+    "./attest": "./src/core/attest.ts",
     "./logs": "./src/core/logs.ts",
     "./backups": "./src/core/backups.ts",
     "./sites": "./src/core/sites.ts",

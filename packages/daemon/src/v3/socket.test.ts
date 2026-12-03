@@ -1,3 +1,5 @@
+import { verifyAttestation } from "@kitshn/edge/attest";
+import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
@@ -44,8 +46,20 @@ function pluginClient(path: string) {
   };
 }
 
-async function setup(worker: Connection | null = null) {
+type Answer = { status: number; body: unknown };
+
+async function setup(
+  worker: Connection | null = null,
+  options: { key?: MachinePrivateKey | null; answer?: Answer } = {},
+) {
   const folder = tempFolder();
+  const key = options.key === undefined ? await newMachineKey() : options.key;
+  const calls: Array<{ url: string; headers: Headers; body: string }> = [];
+  const fakeFetch = (async (url: URL | string, init?: RequestInit) => {
+    calls.push({ url: String(url), headers: new Headers(init?.headers), body: String(init?.body) });
+    const answer = options.answer ?? { status: 200, body: { ok: true, data: { cardId: "new" } } };
+    return Response.json(answer.body, { status: answer.status });
+  }) as typeof fetch;
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256" }] });
   const deps = {
@@ -67,18 +81,28 @@ async function setup(worker: Connection | null = null) {
       grantsCount: 0,
     }),
     keys: () => jwks,
+    identity: {
+      server: "https://kit.example",
+      machineId: "m1",
+      clientId: "m1-client",
+      clientSecret: "m1-secret",
+      attestKey: () => key,
+    },
+    allowedPlugins: new Set(["t3code"]),
+    fetch: fakeFetch,
+    now: () => 1_000_000,
   };
   const path = join(folder, "plugins.sock");
   const server = await servePlugins(path, deps);
   onTestFinished(() => server.stop());
-  const token = (email: string) =>
-    new SignJWT({ email })
+  const token = (claims: string | Record<string, string>) =>
+    new SignJWT(typeof claims === "string" ? { email: claims } : claims)
       .setProtectedHeader({ alg: "RS256", kid: "k" })
       .setIssuer("https://team.example.com")
       .setAudience("aud-app")
       .setExpirationTime("5m")
       .sign(privateKey);
-  return { ...deps, path, token };
+  return { ...deps, path, token, key, calls };
 }
 
 const t3 = {
@@ -170,7 +194,183 @@ describe("local plugin socket", () => {
       visitor: { externalId: "ann@x.io" },
     });
     expect((await client.reply("c2"))["data"]).toMatchObject({ allowed: false });
-    expect((await client.reply("c3"))["data"]).toEqual({ allowed: false, visitor: null });
+    expect((await client.reply("c2"))["data"]).toMatchObject({
+      reason: "the visitor holds less than control",
+    });
+    expect((await client.reply("c3"))["data"]).toEqual({
+      allowed: false,
+      visitor: null,
+      reason: "no valid visitor token",
+    });
+  });
+
+  it("refuses a plugin name that the machine does not allow", async () => {
+    const { path, host } = await setup();
+    const client = pluginClient(path);
+    client.send({ ...t3, plugin: "stranger", ops: [] });
+    expect(await client.reply("1")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("the plugin stranger is not allowed on this machine (allowed: t3code)"),
+    });
+    await client.closed;
+    expect(host.report()).toEqual([]);
+  });
+
+  it("knows a machine visitor as its place and says why a check fails", async () => {
+    const { path, grants, access, token } = await setup();
+    access.replace("team.example.com", [
+      { cardId: C("app"), audiences: [{ aud: "aud-app", passkey: false }] },
+    ]);
+    const row = (verifier: "place" | "person", externalId: string, needsPasskey = false) => ({
+      leafId: externalId as never,
+      verifier,
+      externalId,
+      level: "use" as const,
+      needsPasskey,
+    });
+    grants.replace(
+      [{ cardId: C("app"), public: false, rows: [row("place", "m2"), row("person", "pk@x.io", true)] }],
+      "h1",
+      [{ placeId: C("m2"), clientId: "m2-client" }],
+    );
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    const machine = { "cf-access-jwt-assertion": await token({ common_name: "m2-client" }) };
+    const other = { "cf-access-jwt-assertion": await token({ common_name: "m3-client" }) };
+    const passkey = { "cf-access-jwt-assertion": await token("pk@x.io") };
+    client.send({ type: "check", id: "c1", cardId: "app", level: "use", headers: machine });
+    client.send({ type: "check", id: "c2", cardId: "app", level: "use", headers: other });
+    client.send({ type: "check", id: "c3", cardId: "app", level: "use", headers: passkey });
+    client.send({ type: "check", id: "c4", cardId: "elsewhere", level: "view", headers: machine });
+    expect((await client.reply("c1"))["data"]).toEqual({
+      allowed: true,
+      visitor: { verifier: "place", externalId: "m2", passkey: false },
+      reason: null,
+    });
+    expect((await client.reply("c2"))["data"]).toEqual({
+      allowed: false,
+      visitor: { verifier: "token", externalId: "m3-client", passkey: false },
+      reason: "the visitor holds no grant on this card",
+    });
+    expect((await client.reply("c3"))["data"]).toMatchObject({ reason: "this grant needs a passkey login" });
+    expect((await client.reply("c4"))["data"]).toMatchObject({
+      reason: "the card is not placed on this machine",
+    });
+  });
+
+  it("gives peers on register and pushes reach-changed only when the list changes", async () => {
+    const { path, reach } = await setup();
+    const peer = { cardId: C("peer"), machineId: "m2", address: "peer.example.com" };
+    reach.replace([peer]);
+    const client = pluginClient(path);
+    client.send(t3);
+    expect((await client.reply("1"))["data"]).toMatchObject({ peers: [peer] });
+    reach.replace([peer]);
+    reach.replace([]);
+    expect(await client.next("reach-changed")).toEqual({ type: "reach-changed", peers: [] });
+    expect(client.received.filter((message) => message["type"] === "reach-changed")).toHaveLength(1);
+  });
+
+  it("attests a subject of the plugin with the machine key", async () => {
+    const { path, key } = await setup();
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({
+      type: "attest",
+      id: "a1",
+      subject: "thread-abc",
+      labels: { agent: "codex" },
+      ttlMs: 10 ** 9,
+    });
+    client.send({ type: "attest", id: "a2", subject: "a/b" });
+    const reply = (await client.reply("a1"))["data"] as { token: string; exp: number; externalId: string };
+    expect(reply.externalId).toBe("m1/t3code:thread-abc");
+    // A TTL above 24 hours is clamped.
+    expect(reply.exp).toBe(1_000_000 + 24 * 60 * 60 * 1000);
+    const check = await verifyAttestation(reply.token, () => key!.x, 1_000_001);
+    expect(check).toEqual({
+      ok: true,
+      payload: {
+        v: 1,
+        placeId: "m1",
+        plugin: "t3code",
+        subject: "thread-abc",
+        labels: { agent: "codex" },
+        exp: reply.exp,
+      },
+    });
+    expect(await client.reply("a2")).toMatchObject({ ok: false, error: "a subject has no /" });
+  });
+
+  it("does not attest without a machine key", async () => {
+    const { path } = await setup(null, { key: null });
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({ type: "attest", id: "a1", subject: "agents" });
+    expect(await client.reply("a1")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no machine.key"),
+    });
+  });
+
+  it("calls an op as the attested subject with the machine's Access token", async () => {
+    const { path, key, calls } = await setup();
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({
+      type: "call-op",
+      id: "o1",
+      op: "card.move",
+      input: { cardId: "t3", toRoomId: "dev" },
+      subject: "agents",
+      reason: "tidy up",
+    });
+    expect(await client.reply("o1")).toMatchObject({ ok: true, data: { cardId: "new" } });
+    const [call] = calls;
+    expect(call?.url).toBe("https://kit.example/op/card.move");
+    expect(call?.headers.get("cf-access-client-id")).toBe("m1-client");
+    expect(call?.headers.get("cf-access-client-secret")).toBe("m1-secret");
+    expect(call?.headers.get("x-kitshn-ask-reason")).toBe("tidy%20up");
+    expect(call?.headers.get("x-kitshn-plugin")).toBeNull();
+    const check = await verifyAttestation(call!.headers.get("x-kitshn-attest")!, () => key!.x, 1_000_001);
+    expect(check).toMatchObject({ ok: true, payload: { subject: "agents", exp: 1_000_000 + 5 * 60 * 1000 } });
+    expect(JSON.parse(call!.body)).toEqual({ cardId: "t3", toRoomId: "dev" });
+  });
+
+  it("reports an Ask of call-op with its id", async () => {
+    const { path } = await setup(null, { answer: { status: 202, body: { ok: false, askId: "ask-1" } } });
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    client.send({ type: "call-op", id: "o1", op: "card.set_public", input: {}, subject: "agents" });
+    expect(await client.reply("o1")).toMatchObject({ ok: false, askId: "ask-1" });
+  });
+
+  it("lets a bare call-op reach only the plugin's own card lifecycle", async () => {
+    const { path, calls } = await setup();
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    const create = (kind: string) => ({ kind, roomId: "dev", placeId: null, body: {} });
+    client.send({ type: "call-op", id: "o1", op: "card.create", input: create("t3code-thread") });
+    client.send({ type: "call-op", id: "o2", op: "card.create", input: create("compose-app") });
+    client.send({ type: "call-op", id: "o3", op: "wire.set", input: {} });
+    expect(await client.reply("o1")).toMatchObject({ ok: true });
+    expect(await client.reply("o2")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("t3code-<name>"),
+    });
+    expect(await client.reply("o3")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("needs a subject"),
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.headers.get("x-kitshn-plugin")).toBe("t3code");
+    expect(calls[0]?.headers.get("x-kitshn-attest")).toBeNull();
   });
 
   it("routes Worker ops and streams to the plugin process", async () => {

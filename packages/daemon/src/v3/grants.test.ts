@@ -41,16 +41,16 @@ describe("grant table (K-706)", () => {
       [table("app", [row("ann@x.io", "use"), row("bob@x.io", "control", true)]), table("site", [], true)],
       "h1",
     );
-    expect(grants.check(C("app"), person("ann@x.io"), "use")).toBe(true);
-    expect(grants.check(C("app"), person("ann@x.io"), "control")).toBe(false);
-    expect(grants.check(C("app"), person("bob@x.io"), "control")).toBe(false);
-    expect(grants.check(C("app"), person("bob@x.io", true), "control")).toBe(true);
+    expect(grants.check(C("app"), person("ann@x.io"), "use").allowed).toBe(true);
+    expect(grants.check(C("app"), person("ann@x.io"), "control").allowed).toBe(false);
+    expect(grants.check(C("app"), person("bob@x.io"), "control").allowed).toBe(false);
+    expect(grants.check(C("app"), person("bob@x.io", true), "control").allowed).toBe(true);
     expect(
-      grants.check(C("app"), { verifier: "token", externalId: "ann@x.io", passkey: false }, "view"),
+      grants.check(C("app"), { verifier: "token", externalId: "ann@x.io", passkey: false }, "view").allowed,
     ).toBe(false);
-    expect(grants.check(C("site"), null, "view")).toBe(true);
-    expect(grants.check(C("site"), null, "use")).toBe(false);
-    expect(grants.check(C("gone"), person("ann@x.io"), "view")).toBe(false);
+    expect(grants.check(C("site"), null, "view").allowed).toBe(true);
+    expect(grants.check(C("site"), null, "use").allowed).toBe(false);
+    expect(grants.check(C("gone"), person("ann@x.io"), "view").allowed).toBe(false);
   });
 
   it("tells listeners only the cards whose grants changed", () => {
@@ -99,8 +99,8 @@ describe("grant table (K-706)", () => {
     );
     const grants = new GrantTable();
     grants.replace(decoded, "h");
-    expect(grants.check(C("app"), person("ann@x.io"), "use")).toBe(true);
-    expect(grants.check(C("app"), person("ann@x.io"), "control")).toBe(false);
+    expect(grants.check(C("app"), person("ann@x.io"), "use").allowed).toBe(true);
+    expect(grants.check(C("app"), person("ann@x.io"), "control").allowed).toBe(false);
   });
 });
 
