@@ -3,7 +3,7 @@
 // stays the release binary until the cutover (docs/v3/roadmap.md, WP5) switches the release to `--v3`.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
@@ -95,6 +95,8 @@ export function allowedPlugins(env: string | undefined, fromFile: unknown): Read
 /** Starts the daemon and returns its stop function. */
 export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const { identity, data, log } = options;
+  // The link socket, the plugin socket and the backups live here, for the daemon user only.
+  mkdirSync(data, { recursive: true, mode: 0o700 });
   const runner = options.runner ?? bunRunner;
   const grants = new GrantTable();
   const access = new AccessTable();

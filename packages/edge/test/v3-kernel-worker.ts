@@ -2,7 +2,8 @@ import { VERIFIERS } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
-import type { CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
+import type { AccountApi, CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
+import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import type { Plugin } from "../src/v3/plugins/contract.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
@@ -61,9 +62,34 @@ const workersApi: CloudflareApi = {
   upload: async () => {},
 };
 
+/** The Cloudflare account calls of a machine join. Each made object gets the next number. */
+export class FakeAccount {
+  readonly calls: string[] = [];
+  /** A call whose path holds this text throws, as a refusal of Cloudflare. */
+  fail: string | null = null;
+  private made = 0;
+  readonly call: CloudflareApi["call"] = async <T>(method: string, path: string) => {
+    this.calls.push(`${method} ${path}`);
+    if (this.fail !== null && path.includes(this.fail)) throw new Error(`Cloudflare refused ${path}`);
+    if (method === "DELETE") return {} as T;
+    if (method === "POST" && path.endsWith("/access/service_tokens")) {
+      const n = ++this.made;
+      return { id: `st-${n}`, client_id: `client-${n}.access`, client_secret: `secret-${n}` } as T;
+    }
+    if (method === "POST" && path.endsWith("/cfd_tunnel")) return { id: `tun-${++this.made}` } as T;
+    if (method === "GET" && path.endsWith("/token")) return "tunnel-token" as T;
+    throw new Error(`FakeAccount has no answer to ${method} ${path}`);
+  };
+}
+
 export class TestKitshnV3 extends KitshnV3 {
   readonly cf = new FakeCloudflare();
   readonly bucket = new MemoryBucket();
+  readonly account = new FakeAccount();
+
+  protected override accountApi(): AccountApi {
+    return { accountId: "acct", call: this.account.call };
+  }
 
   protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
     const cards = sqlCards(sql);
@@ -91,6 +117,10 @@ export interface TestEnv {
 export default {
   async fetch(request: Request, env: TestEnv) {
     const stub = env.KITSHN_V3.getByName(request.headers.get(TEST_OBJECT_HEADER) ?? "kitshn");
-    return (await routeKernel(request, stub, verify)) ?? new Response("Not found", { status: 404 });
+    return (
+      (await routeJoin(request, stub)) ??
+      (await routeKernel(request, stub, verify)) ??
+      new Response("Not found", { status: 404 })
+    );
   },
 };

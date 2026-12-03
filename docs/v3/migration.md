@@ -25,7 +25,7 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
 
 | v2 concept | v3 behavior | Impact |
 | --- | --- | --- |
-| Machine (`place`) Access policies | Machines do not get Cloudflare Access web-login policies; they use `/connect` and Path A daemon link proxy. | Machines lose direct Access web login (expected). |
+| Machine (`place`) Access policies | A full Wire of a machine names its service token in the card's Access policy, as in v2 (K-107). An attested sub-identity gets no Access rule. | None. |
 | Per-effect `chip-rights` (`reads`, `maintains`, `creates`, `shares`, …) | Replaced by 3 levels (`view`, `use`, `control`) + optional `ops[]` and `asks` Wires. | Re-add scoped `ops`/`asks` Wires on any agent that should ask before acting. |
 | `ownerControl` flag on provider cards | Replaced by a normal `control` Wire for the `Owner` set. | None for owners; visible in the Access Matrix. |
 | `site.compose` and `site.worker` shares clamped to `view` by v2 | `compose-app` and `cf-app` Wires keep the level of the circle or share setting. | Agents and Owner get `use`/`control` ops (logs, deploy) on these apps. |

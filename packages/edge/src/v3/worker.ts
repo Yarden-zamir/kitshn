@@ -5,8 +5,9 @@
 import { contentSecurityPolicy } from "../core/library.ts";
 import { escapeHtml } from "../core/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
-import type { CloudflareConfig } from "./kernel/cloudflare.ts";
-import { AGENT_PREFIX, routeAgent, type WorkerLogsApi } from "./kernel/agent-compat.ts";
+import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
+import { AGENT_PREFIX, routeAgent } from "./kernel/agent-compat.ts";
+import { routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import { loadGraph } from "./kernel/graph.ts";
@@ -206,7 +207,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     };
   }
 
-  protected override workerLogsApi(): WorkerLogsApi | null {
+  protected override accountApi(): AccountApi | null {
     const { env } = this;
     if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) return null;
     return { accountId: env.CLOUDFLARE_ACCOUNT_ID, call: cloudflareApi(env.CLOUDFLARE_API_TOKEN).call };
@@ -419,6 +420,9 @@ export default {
         headers: { "content-type": "text/plain", "cache-control": "no-store" },
       });
     }
+    // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
+    const join = routeJoin(request, stub);
+    if (join !== null) return join;
     // Temporary cutover bridge: the v2 `/agent/*` routes of v2 daemons and agent keys (agent-compat.ts).
     if (url.pathname.startsWith(AGENT_PREFIX)) return routeAgent(request, stub, verify);
     const kernel = await routeKernel(request, stub, verify);

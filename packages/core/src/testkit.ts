@@ -49,12 +49,12 @@ export const card = (
   body: null,
 });
 
-export const leaf = (id: string, verifier: Verifier): LeafMember => ({
+export const leaf = (id: string, verifier: Verifier, externalId = `${verifier}:${id}`): LeafMember => ({
   kind: "leaf",
   id: M(id),
   name: id,
   verifier,
-  externalId: `${verifier}:${id}`,
+  externalId,
 });
 
 export const set = (id: string, ...memberIds: string[]): SetMember => ({
@@ -98,7 +98,8 @@ export function world(wires: readonly Wire[] = [], more: Partial<GraphInput> = {
       leaf("bob", "person"),
       leaf("ci", "token"),
       leaf("gh", "repo"),
-      leaf("box", "place"),
+      // A machine's place leaf names its place card.
+      leaf("box", "place", "box"),
       set("team", "alice", "bob"),
       ...(more.members ?? []),
     ],
@@ -141,9 +142,15 @@ export function randomGraph(seed: number): GraphInput {
   // The kernel keeps the Private room top-level, not public and without Wires of its own.
   if (rng.chance(0.5)) rooms.push(room(PRIVATE_ROOM_ID));
 
+  const placeCount = rng.int(0, 2);
   const members: Member[] = [];
   const leafCount = rng.int(1, 6);
-  for (let i = 0; i < leafCount; i++) members.push(leaf(`l${i}`, rng.pick(VERIFIERS)));
+  for (let i = 0; i < leafCount; i++) {
+    const verifier = rng.pick(VERIFIERS);
+    // A place leaf is a machine when it names a place card, else an attested sub-identity of one.
+    const machine = verifier === "place" && placeCount > 0 && rng.chance(0.5);
+    members.push(leaf(`l${i}`, verifier, machine ? `p${rng.int(0, placeCount - 1)}` : undefined));
+  }
   // A set refers only to Members made before it, so the sets stay acyclic.
   const setCount = rng.int(0, 3);
   for (let i = 0; i < setCount; i++) {
@@ -153,7 +160,6 @@ export function randomGraph(seed: number): GraphInput {
 
   const roomIds = rooms.map((r) => r.id);
   const cards: Card[] = [card("admin", rng.pick(roomIds), { kind: ADMIN_KIND })];
-  const placeCount = rng.int(0, 2);
   for (let i = 0; i < placeCount; i++) cards.push(card(`p${i}`, rng.pick(roomIds), { kind: PLACE_KIND }));
   const cardCount = rng.int(1, 5);
   for (let i = 0; i < cardCount; i++)

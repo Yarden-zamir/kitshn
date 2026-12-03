@@ -82,8 +82,39 @@ describe("planDesired", () => {
       serviceTokenId: () => null,
       pauseMode: "off",
     });
-    expect(unknown.missingTokens).toEqual(["client-ci"]);
+    expect(unknown.missingTokens).toEqual(["token:client-ci"]);
     expect(ofKind(unknown.objects, "access_policy").map((policy) => policy.key)).not.toContain("site:tokens");
+  });
+
+  it("names a machine's service token like a token's, and leaves out its attested sub-identities (K-107)", () => {
+    const graph = world([
+      wire("c", { card: "site" }, "ci"),
+      wire("m", { card: "site" }, "mac", { level: "use" }),
+      wire("w", { card: "site" }, "mac-web"),
+    ]);
+    const tokens = (serviceTokenId: Parameters<typeof planDesired>[0]["serviceTokenId"] | null) => {
+      const result =
+        serviceTokenId === null
+          ? plan(graph, [exposure()])
+          : planDesired({
+              graph,
+              exposures: [exposure()],
+              now: T0,
+              edgeScript: EDGE_SCRIPT,
+              serviceTokenId,
+              pauseMode: "off",
+            });
+      return {
+        include: ofKind(result.objects, "access_policy").flatMap((policy) => policy.body.include),
+        missing: result.missingTokens,
+      };
+    };
+    expect(tokens(null)).toEqual({
+      include: [{ service_token: { token_id: "token-ci" } }, { service_token: { token_id: "token-mac" } }],
+      missing: [],
+    });
+    // A machine without a service token id fails closed, like a token.
+    expect(tokens(() => null)).toEqual({ include: [], missing: ["place:mac", "token:client-ci"] });
   });
 
   it("caps session_duration to the shortest timed Wire, rounded up to the step", () => {

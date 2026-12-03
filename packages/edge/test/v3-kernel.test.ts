@@ -21,13 +21,19 @@ import {
 } from "../src/v3/db/store.ts";
 import { buildGraph, checkK105, opNames, validateGraph } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
-import { fingerprintOf, newMachineKey } from "../src/core/machine.ts";
+import { fingerprintOf, newMachineKey, openJoin } from "../src/core/machine.ts";
+import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { generateVapidJwk } from "../src/worker/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { VAPID_META_KEY } from "../src/v3/kernel/parity.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
-import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import worker, {
+  TEST_IDENTITY_HEADER,
+  TEST_OBJECT_HEADER,
+  type FakeAccount,
+  type TestEnv,
+} from "./v3-kernel-worker.ts";
 
 /** WP2.1 and WP2.4: the v3 kernel through the Worker, in a real SQLite Durable Object, with plugins on fakes. */
 
@@ -150,6 +156,39 @@ async function op(
 
 const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+
+const account = <R>(object: string, body: (fake: FakeAccount) => R) =>
+  runInDurableObject(stub(object), (instance) => body(instance.account));
+
+/** A request to a public join route: no verified caller. */
+async function publicJoin(object: string, path: string, body: unknown, method = "POST") {
+  const response = await worker.fetch(
+    new Request(`https://kit.example.com${path}`, {
+      method,
+      headers: { [TEST_OBJECT_HEADER]: object },
+      ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
+    }),
+    testEnv,
+  );
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+/** Moves the end of every join or rekey code of the object into the past. */
+const expireRecords = (object: string, kind: "join" | "rekey") =>
+  inDb(object, (sql) => {
+    for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      kind,
+    )) {
+      const record = JSON.parse(new TextDecoder().decode(row.blob)) as Record<string, unknown>;
+      sql.exec(
+        "UPDATE plugin_kv SET blob = ? WHERE plugin_kind = ? AND scope_key = ?",
+        new TextEncoder().encode(JSON.stringify({ ...record, expiresAt: 1 })),
+        kind,
+        row.scope_key,
+      );
+    }
+  });
 
 /** A new view Wire for bob on `team` that ends at `endsAt`. */
 const timedWire = (endsAt: number) => ({
@@ -1176,61 +1215,102 @@ describe("parity routes", () => {
     expect((await send(object, "ana", "POST", "/api/machines/join-token", {})).status).toBe(423);
   });
 
-  it("POST /api/machines/join redeems a join token once, for a machine's service token only", async () => {
+  it("POST /join/exchange trades a join code once for the secrets of a new machine (K-602)", async () => {
     const object = await seed();
-    const machine = { verifier: "token", externalId: "vps.access" };
-    const mint = async () =>
-      String(
-        (await send(object, "ana", "POST", "/api/machines/join-token", { name: "vps-1" })).body.data?.token,
-      );
+    const code = String(
+      (await send(object, "ana", "POST", "/api/machines/join-token", { name: "vps-1" })).body.data?.token,
+    );
     const { x: publicKey } = await newMachineKey();
-    const join = (token: string, who: Who = machine, key = publicKey) =>
-      send(object, who, "POST", "/api/machines/join", { token, publicKey: key });
+    const exchange = (key: unknown = publicKey, sent = code) =>
+      publicJoin(object, "/join/exchange", { code: sent, publicKey: key });
 
-    const token = await mint();
-    expect((await join(token, "ana")).status).toBe(403);
-    expect((await join(token, machine, "short")).status).toBe(400);
-    const joined = await join(token);
-    expect(joined.status).toBe(201);
-    const { placeId, memberId } = joined.body.data as { placeId: string; memberId: string };
+    expect((await exchange("short")).status).toBe(400);
+    expect((await publicJoin(object, "/join/exchange", null, "GET")).status).toBe(405);
+
+    // A refusal of Cloudflare undoes what it made and keeps the code.
+    await account(object, (fake) => (fake.fail = "/cfd_tunnel"));
+    const refused = await exchange();
+    expect(refused.status).toBe(502);
+    expect(await account(object, (fake) => fake.calls.filter((call) => call.startsWith("DELETE")))).toEqual([
+      "DELETE /accounts/acct/access/service_tokens/st-1",
+    ]);
+    await account(object, (fake) => (fake.fail = null));
+
+    const joined = await exchange();
+    expect(joined.status).toBe(200);
+    const secrets = await openJoin(code, joined.body as { iv: string; sealed: string });
+    expect(secrets).toMatchObject({
+      server: "https://kit.example.com",
+      clientId: "client-2.access",
+      clientSecret: "secret-2",
+      tunnelToken: "tunnel-token",
+    });
+    const placeId = secrets.machineId;
     expect(await inDb(object, (sql) => getCard(sql, placeId))).toMatchObject({
       kind: "place",
       roomId: "private",
       body: {
         name: "vps-1",
         machine: {
-          clientId: "vps.access",
+          clientId: "client-2.access",
+          serviceTokenId: "st-2",
+          tunnelId: "tun-3",
           key: { kind: "public", publicKey, fingerprint: await fingerprintOf(publicKey) },
         },
       },
     });
-    expect(await inDb(object, (sql) => getMember(sql, memberId))).toMatchObject({
-      verifier: "place",
-      externalId: placeId,
-    });
-    // A replay finds no token; a second join of the same service token is refused and keeps its token.
-    expect((await join(token)).status).toBe(403);
-    const second = await mint();
-    expect((await join(second)).status).toBe(409);
+    expect(await inDb(object, (sql) => findLeaf(loadGraph(sql), "place", placeId))).not.toBeNull();
 
-    const late = await mint();
-    await inDb(object, (sql) => {
-      for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
-        "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = 'join'",
-      )) {
-        const record = JSON.parse(new TextDecoder().decode(row.blob)) as Record<string, unknown>;
-        const expired = new TextEncoder().encode(JSON.stringify({ ...record, expiresAt: 1 }));
-        sql.exec(
-          "UPDATE plugin_kv SET blob = ? WHERE plugin_kind = 'join' AND scope_key = ?",
-          expired,
-          row.scope_key,
-        );
-      }
-    });
-    const other = { verifier: "token", externalId: "laptop.access" };
-    const expiredJoin = await join(late, other);
-    expect(expiredJoin.status).toBe(403);
-    expect(expiredJoin.body.error?.message).toContain("expired");
+    // A replay finds no code.
+    expect((await exchange()).status).toBe(404);
+
+    const late = String((await send(object, "ana", "POST", "/api/machines/join-token", {})).body.data?.token);
+    await expireRecords(object, "join");
+    const expired = await exchange(publicKey, late);
+    expect(expired.status).toBe(410);
+    expect(String(expired.body.error)).toContain("expired");
+  });
+
+  it("Reset key makes a rekey code that POST /join/rekey trades once for a new key (K-1706)", async () => {
+    const object = await seed();
+    const code = String((await send(object, "ana", "POST", "/api/machines/join-token", {})).body.data?.token);
+    const { x: firstKey } = await newMachineKey();
+    const joined = await publicJoin(object, "/join/exchange", { code, publicKey: firstKey });
+    const placeId = (await openJoin(code, joined.body as { iv: string; sealed: string })).machineId;
+    const keyOf = () =>
+      inDb(object, (sql) => {
+        const card = getCard(sql, placeId);
+        if (card === null) throw new Error(`no place ${placeId}`);
+        return (card.body as { machine: { key: unknown } }).machine.key;
+      });
+
+    const reset = (who: Who = "ana", id = placeId) =>
+      send(object, who, "POST", `/api/machines/${encodeURIComponent(id)}/reset-key`, {});
+    expect((await reset("bob")).status).toBe(403);
+    expect((await reset("ana", "nope")).status).toBe(404);
+    const made = await reset();
+    expect(made.status).toBe(201);
+    const rekeyCode = String(made.body.data?.code);
+    expect(made.body.data?.command).toBe(`kitshn rekey ${rekeyCode}`);
+    expect(await keyOf()).toMatchObject({ kind: "waiting" });
+
+    const { x: newKey } = await newMachineKey();
+    const rekey = (machineId = placeId, sent = rekeyCode) =>
+      publicJoin(object, "/join/rekey", { code: sent, machineId, publicKey: newKey });
+    expect((await publicJoin(object, "/join/rekey", { code: rekeyCode, machineId: placeId })).status).toBe(
+      400,
+    );
+    // A code of another machine refuses, and stays valid for its own machine.
+    expect((await rekey("other")).status).toBe(403);
+    const done = await rekey();
+    expect(done.status).toBe(200);
+    expect(done.body).toEqual({ machineId: placeId, fingerprint: await fingerprintOf(newKey) });
+    expect(await keyOf()).toMatchObject({ kind: "public", publicKey: newKey });
+    expect((await rekey()).status).toBe(404);
+
+    const again = String((await reset()).body.data?.code);
+    await expireRecords(object, "rekey");
+    expect((await rekey(placeId, again)).status).toBe(410);
   });
 
   it("GET /api/library lists the files and sites that the viewer reaches", async () => {

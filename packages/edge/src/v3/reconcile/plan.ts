@@ -4,6 +4,7 @@ import {
   ADMIN_KIND,
   compileAccess,
   getCard,
+  type AccessAllow,
   type AccessPolicy,
   type CardId,
   type Graph,
@@ -36,14 +37,19 @@ export interface Exposure {
   readonly target: ExposureTarget;
 }
 
+/** An Access entry that Access knows by a service token. */
+export type ServiceTokenLeaf = Pick<AccessAllow, "externalId"> & {
+  readonly verifier: Exclude<AccessAllow["verifier"], "person">;
+};
+
 export interface PlanInput {
   readonly graph: Graph;
   readonly exposures: readonly Exposure[];
   readonly now: number;
   /** The script of the kitshn Worker: it serves R2 files and the offline page (K-1108). */
   readonly edgeScript: string;
-  /** The Access service token id of a token leaf; a leaf holds the client id that the JWT carries. */
-  readonly serviceTokenId: (clientId: string) => string | null;
+  /** K-402, K-107: the Access service token id of a token leaf (its client id) or a machine (its place card id). */
+  readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null;
   /** `lockdown` closes public cards: no Bypass policy, so every hostname asks for an Access login. */
   readonly pauseMode: PauseMode;
 }
@@ -112,7 +118,7 @@ export const CF_KINDS = (Object.keys(PHASE) as CfKind[]).sort((a, b) => PHASE[a]
 
 export interface Plan {
   readonly objects: readonly DesiredCfObject[];
-  /** Token client ids with no service token id. They get no rule, so they fail closed. */
+  /** `token:<client id>` and `place:<place id>` entries with no service token id. They get no rule, so they fail closed. */
   readonly missingTokens: readonly string[];
 }
 
@@ -173,10 +179,11 @@ function policiesOf(
   const tokens: string[] = [];
   for (const entry of access.allow) {
     if (entry.verifier === "person") (entry.needsPasskey ? passkeyPeople : people).push(entry.externalId);
-    else if (entry.needsPasskey) throw new Error(`Token ${entry.leafId} holds a passkey grant (guardrail 1)`);
+    else if (entry.needsPasskey)
+      throw new Error(`The ${entry.verifier} ${entry.leafId} holds a passkey grant (guardrail 1)`);
     else {
-      const tokenId = serviceTokenId(entry.externalId);
-      if (tokenId === null) missingTokens.add(entry.externalId);
+      const tokenId = serviceTokenId({ verifier: entry.verifier, externalId: entry.externalId });
+      if (tokenId === null) missingTokens.add(`${entry.verifier}:${entry.externalId}`);
       else tokens.push(tokenId);
     }
   }
@@ -206,7 +213,7 @@ function policiesOf(
 
 /**
  * Every Cloudflare object that the graph and the exposures want, sorted by kind and key. Only the Wires that
- * `compileAccess` lets through (full level, no ask, person or token, or `public`) reach Access. A card with no such
+ * `compileAccess` lets through (full level, no ask, person, token or machine, or `public`) reach Access. A card with no such
  * Wire still gets an application with no policy, so its hostname fails closed.
  */
 export function planDesired({

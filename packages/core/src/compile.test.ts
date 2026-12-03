@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
 import { buildGraph, type Wire } from "./model.ts";
-import { C, card, onCard, onRoom, room, wire, world } from "./testkit.ts";
+import { C, card, leaf, onCard, onRoom, room, wire, world } from "./testkit.ts";
 
 const graphOf = (wires: readonly Wire[]) => buildGraph(world(wires));
 
 describe("compileAccess", () => {
-  it("compiles only full-level, no-ask Wires of persons and tokens", () => {
+  it("compiles only full-level, no-ask Wires of persons, tokens and machines", () => {
     const policy = compileAccess(
       graphOf([
         wire("full", onRoom("work"), "team"),
@@ -23,8 +23,19 @@ describe("compileAccess", () => {
     expect(policy.allow.map((entry) => `${entry.leafId}:${entry.verifier}`)).toEqual([
       "alice:person",
       "bob:person",
+      "box:place",
       "ci:token",
     ]);
+  });
+
+  it("leaves out an attested sub-identity of a machine, which the daemon alone checks (K-107)", () => {
+    const graph = buildGraph(
+      world([wire("sub", onCard("doc"), "web"), wire("box", onCard("doc"), "box", { ops: ["files.read"] })], {
+        members: [leaf("web", "place", "box/compose:web")],
+      }),
+    );
+    expect(compileAccess(graph, C("doc"), 0).allow).toEqual([]);
+    expect(daemonGrants(graph, C("doc"), 0).rows.map((row) => row.leafId)).toEqual(["web"]);
   });
 
   it("keeps a passkey entry apart for the passkey Access app", () => {
