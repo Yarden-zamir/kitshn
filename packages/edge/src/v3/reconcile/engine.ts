@@ -107,7 +107,7 @@ interface Row {
   dirty: boolean;
   /** The row's `applied` is unreadable; the engine leaves its object alone. */
   broken: boolean;
-  /** #348: the plan holds this tunnel, so the engine neither writes nor deletes it in this run. */
+  /** #348: the plan holds this tunnel or DNS record, so the engine neither writes nor deletes it in this run. */
   held: boolean;
 }
 
@@ -168,6 +168,8 @@ export interface ReconcileInput {
   readonly revokeCards?: readonly string[];
   /** #348: tunnel ids whose ingress stays as it is in this run (`Plan.heldTunnels`). */
   readonly heldTunnels?: readonly string[];
+  /** #348: hostnames whose DNS record stays as it is in this run (`Plan.keptHostnames`). */
+  readonly keptHostnames?: readonly string[];
 }
 
 export interface ReconcileResult {
@@ -189,7 +191,11 @@ export async function reconcile({
   maxCalls = CALLS_PER_RUN,
   revokeCards = [],
   heldTunnels = [],
+  keptHostnames = [],
 }: ReconcileInput): Promise<ReconcileResult> {
+  const isHeld = (kind: CfKind, key: string) =>
+    (kind === "tunnel_ingress" && heldTunnels.includes(key)) ||
+    (kind === "dns" && keptHostnames.includes(key));
   const rows = new Map<string, Row>();
   for (const kind of CF_KINDS)
     for (const object of store.list(kind)) {
@@ -212,7 +218,7 @@ export async function reconcile({
         retryAt: object.retryAt,
         dirty: false,
         broken,
-        held: kind === "tunnel_ingress" && heldTunnels.includes(object.key),
+        held: isHeld(kind, object.key),
       });
     }
 
@@ -236,8 +242,8 @@ export async function reconcile({
       rows.set(id, row);
       if (object.kind === "access_app") adopt(store, row);
     }
-    if (object.kind === "tunnel_ingress" && heldTunnels.includes(object.key))
-      throw new Error(`The plan holds tunnel ${object.key} and wants its ingress too`);
+    if (isHeld(object.kind, object.key))
+      throw new Error(`The plan holds ${object.kind} ${object.key} and wants it too`);
     row.desired = object;
   }
 

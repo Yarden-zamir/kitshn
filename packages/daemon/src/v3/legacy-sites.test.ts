@@ -85,6 +85,24 @@ describe("legacySites (#348)", () => {
     expect(logs).toHaveLength(1);
   });
 
+  it("skips a target that names no port, says so once, and reports the other sites", () => {
+    const logs: string[] = [];
+    const read = legacySites({
+      data: v2Data([
+        { name: "bad", target: "http://localhost:bad" },
+        { name: "high", target: "http://localhost:70000" },
+        { name: "atuin", target: "http://localhost:8888" },
+      ]),
+      machineId: "vps",
+      zone: () => "example.com",
+      log: (text) => logs.push(text),
+    });
+    expect(read().map((exposure) => exposure.cardId)).toEqual(["live-vps-atuin"]);
+    expect(read()).toHaveLength(1);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("bad, high");
+  });
+
   it("yields to a plugin exposure of the same card or hostname", () => {
     const data = v2Data(
       [

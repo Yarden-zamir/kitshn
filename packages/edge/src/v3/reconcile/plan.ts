@@ -180,8 +180,11 @@ export interface Plan {
   readonly missingTokens: readonly string[];
   /** #348: tunnels whose ingress the engine must neither write nor delete in this run, and why. */
   readonly heldTunnels: ReadonlyArray<{ readonly tunnelId: string; readonly reason: string }>;
-  /** #348: `<tunnel> <hostname>` of applied rules that the plan kept, because no exposure reports their placed card. */
-  readonly keptHosts: readonly string[];
+  /**
+   * #348: the hostnames of placed site cards that no exposure reports. The engine keeps their DNS records, and the plan
+   * keeps their applied ingress rules.
+   */
+  readonly keptHostnames: readonly string[];
 }
 
 const PASSKEY_MFA = {
@@ -216,9 +219,13 @@ export function foreignPaths(
     .filter((app) => !app.name.startsWith(ACCESS_NAME_PREFIX))
     .flatMap((app) => {
       const bypass = (app.policies ?? []).some((policy) => policy.decision === "bypass");
-      return [...new Set([app.domain, ...(app.self_hosted_domains ?? [])])]
-        .filter((domain) => domain.startsWith(`${host}/`))
-        .map((domain) => ({ path: domain.slice(host.length), aud: bypass ? null : app.aud }));
+      return [...new Set([app.domain, ...(app.self_hosted_domains ?? [])])].flatMap((domain) => {
+        // DNS names compare in lowercase; a path keeps its case, as Access matches it.
+        const slash = domain.indexOf("/");
+        return slash > 0 && domain.slice(0, slash).toLowerCase() === host.toLowerCase()
+          ? [{ path: domain.slice(slash), aud: bypass ? null : app.aud }]
+          : [];
+      });
     })
     .sort((a, b) => b.path.length - a.path.length || byText(a.path, b.path));
 }
@@ -405,12 +412,13 @@ export function planDesired({
     }
   }
   const heldTunnels: Array<{ tunnelId: string; reason: string }> = [];
-  const keptHosts: string[] = [];
+  const keptHostnames: string[] = [];
   for (const tunnelId of unique([...ingress.keys(), ...tunnels.keys()])) {
     const hostRules = ingress.get(tunnelId) ?? [];
     const sites = tunnels.get(tunnelId);
-    const reported = new Set(hostRules.map((rule) => rule.hostname));
+    const reported = new Set(hostRules.map((rule) => rule.hostname.toLowerCase()));
     const missing = [...(sites?.placed ?? [])].filter((hostname) => !reported.has(hostname)).sort(byText);
+    keptHostnames.push(...missing);
     // K-1623: without the list, a write could drop the path rules of other applications.
     if (accessApps === null) {
       heldTunnels.push({ tunnelId, reason: "kitshn could not read the Access applications (K-1623)" });
@@ -428,7 +436,6 @@ export function planDesired({
     const kept = missing.flatMap((hostname) =>
       (applied ?? []).filter((rule) => rule.hostname === hostname).map(keptRule),
     );
-    keptHosts.push(...unique(kept.map((rule) => rule.hostname)).map((hostname) => `${tunnelId} ${hostname}`));
     // K-1623: cloudflared takes the first rule that matches, so the paths of other applications come first, each with
     // its own check; the host keeps kitshn's. The sort is stable, so each host keeps its paths in front.
     const rules = [
@@ -451,6 +458,6 @@ export function planDesired({
     objects,
     missingTokens: [...missingTokens].sort(byText),
     heldTunnels,
-    keptHosts: keptHosts.sort(byText),
+    keptHostnames: unique(keptHostnames),
   };
 }

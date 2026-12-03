@@ -18,11 +18,19 @@ export interface LegacySitesOptions {
   readonly log: (text: string) => void;
 }
 
-/** The service of a `sites.json` target: `http://localhost:<port>` or `unix:<path>`. */
+const LOOPBACK = "http://localhost:";
+
+/**
+ * The service of a `sites.json` target: `http://localhost:<port>` or `unix:<path>`. null for anything else, such as
+ * `http://localhost:bad`, which `parseSiteFile` lets through.
+ */
 function serviceOf(target: string): Service | null {
   if (target.startsWith("unix:")) return { kind: "unix", path: target.slice("unix:".length) };
-  const port = Number(new URL(target).port);
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? { kind: "port", port } : null;
+  if (!target.startsWith(LOOPBACK)) return null;
+  const digits = target.slice(LOOPBACK.length);
+  const port = Number(digits);
+  const numeric = digits.length > 0 && digits.length <= 5 && [...digits].every((c) => c >= "0" && c <= "9");
+  return numeric && port >= 1 && port <= 65535 ? { kind: "port", port } : null;
 }
 
 /**
@@ -53,7 +61,12 @@ export function legacySites({ data, machineId, zone, log }: LegacySitesOptions):
       );
       return [];
     }
-    problem("");
+    const bad = sites.filter((site) => serviceOf(site.target) === null).map((site) => site.name);
+    problem(
+      bad.length === 0
+        ? ""
+        : `${file}: ${bad.join(", ")} name no loopback port or socket, so they are not reported.`,
+    );
     const projects = existsSync(appsFolder)
       ? readdirSync(appsFolder, { withFileTypes: true })
           .filter((entry) => entry.isDirectory())

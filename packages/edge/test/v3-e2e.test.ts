@@ -28,10 +28,14 @@ import {
 import {
   ACCESS_APPS_MS,
   foreignAccessApps,
+  reconcileCloudflare,
   tunnelSites,
   type CloudflareConfig,
 } from "../src/v3/kernel/cloudflare.ts";
 import { attestedGroupId } from "../src/v3/kernel/do.ts";
+import { createRegistry } from "../src/v3/plugins/registry.ts";
+import { BACKOFF_BASE_MS } from "../src/v3/reconcile/engine.ts";
+import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "../src/core/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
@@ -2394,15 +2398,61 @@ describe("tunnel rules of placed site cards (#348)", () => {
       },
       { name: "kitshn t3-vps.example.com", domain: "t3-vps.example.com/x", aud: "aud-own" },
       { name: "Whole host", domain: "other.example.com", aud: "aud-other" },
+      // The Access API answers null for an empty list.
+      {
+        name: "T3 guest",
+        domain: "t3-vps.example.com/guest",
+        aud: "aud-guest",
+        self_hosted_domains: null,
+        policies: null,
+      } as unknown as AccessAppListing,
     ];
     const read = (now: number) => inDurable((sql) => foreignAccessApps(sql, cf, now));
     const T = 1_000_000_000_000;
     const first = await read(T);
-    expect(first).toEqual([cf.accessApps[0]]);
+    expect(first).toEqual([
+      cf.accessApps[0],
+      { name: "T3 guest", domain: "t3-vps.example.com/guest", aud: "aud-guest" },
+    ]);
     expect(await read(T + ACCESS_APPS_MS - 1)).toEqual(first);
     expect(cf.lists).toBe(1);
     cf.listAccessApps = () => Promise.reject(new Error("down"));
     // A failed read keeps the last list.
     expect(await read(T + ACCESS_APPS_MS)).toEqual(first);
+  });
+
+  it("holds the tunnels and sets a retry when the first read of the Access applications fails", async () => {
+    const cf = new FakeCloudflare();
+    cf.listAccessApps = () => Promise.reject(new Error("down"));
+    const T = 1_000_000_000_000;
+    const result = await runInDurableObject(v3Env.KITSHN.getByName("kitshn-348-cold"), (_, durable) => {
+      const sql = durable.storage.sql;
+      putCard(sql, {
+        id: "vps-1",
+        kind: "place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+      putCard(sql, {
+        id: "money",
+        kind: "compose-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: { address: "money.example.com" },
+      });
+      return reconcileCloudflare({
+        sql,
+        graph: loadGraph(sql),
+        registry: createRegistry([]),
+        config: { ...config, client: cf },
+        now: T,
+        expired: [],
+      });
+    });
+    expect(cf.calls.filter((call) => call.op === "put" && call.kind === "tunnel_ingress")).toEqual([]);
+    expect(result).toMatchObject({ settled: false, nextRetryAt: T + BACKOFF_BASE_MS });
   });
 });

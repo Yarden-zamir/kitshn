@@ -327,4 +327,35 @@ describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
     await reconcile({ desired: plan(graph, []).objects, store, client: cf, now: T0 });
     expect(cf.take()).toEqual(["remove tunnel_ingress"]);
   });
+
+  it("keeps the DNS record of a placed card whose kept rule serves it, and deletes it once nothing keeps it", async () => {
+    const ingress = {
+      tunnelId: "tun-1",
+      ingress: [{ hostname: "groceries.example.com", service: "unix:/g.sock" }],
+    };
+    const dns = {
+      kind: "dns",
+      key: "groceries.example.com",
+      desired: null,
+      applied: { id: "dns-1", aud: "", body: { zoneId: ZONE, name: "groceries.example.com" } },
+      error: null,
+      retryAt: null,
+    };
+    const store = new MemoryStore([
+      { ...dns, kind: "tunnel_ingress", key: "tun-1", applied: { id: "tun-1", aud: "", body: ingress } },
+      dns,
+    ]);
+    const kept = plan(graph, [], T0, "off", {
+      tunnels: new Map([["tun-1", { placed: new Set(["groceries.example.com"]), applied: ingress.ingress }]]),
+    });
+    expect(kept.keptHostnames).toEqual(["groceries.example.com"]);
+    const cf = new FakeCloudflare();
+    const run = { store, client: cf, now: T0 };
+    await reconcile({ ...run, desired: kept.objects, keptHostnames: kept.keptHostnames });
+    expect(cf.take()).toEqual([]);
+    expect(store.get("dns", "groceries.example.com")).toEqual(dns);
+
+    await reconcile({ ...run, desired: plan(graph, []).objects });
+    expect(cf.take()).toEqual(["remove tunnel_ingress", "remove dns"]);
+  });
 });

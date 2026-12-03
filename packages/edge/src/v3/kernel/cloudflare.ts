@@ -8,6 +8,7 @@ import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
 import {
+  BACKOFF_BASE_MS,
   reconcile,
   revokeSessionsForExpiredWires,
   type CfApiClient,
@@ -226,16 +227,23 @@ const ACCESS_APPS_KEY = "v3_cf_access_apps";
 /** K-1623: kitshn reads the Access applications again at most this often, as kitshn 2 did. */
 export const ACCESS_APPS_MS = 10 * 60_000;
 
-const AccessApp = Schema.Struct({
+/** One Access application as kitshn keeps it in the cache. */
+const CachedApp = Schema.Struct({
   name: Schema.String,
   domain: Schema.String,
   aud: Schema.String,
   self_hosted_domains: Schema.optionalKey(Schema.Array(Schema.String)),
   policies: Schema.optionalKey(Schema.Array(Schema.Struct({ decision: Schema.String }))),
 });
+/** One Access application as the API lists it: the API answers null for an empty list, so null means none. */
+const AccessApp = Schema.Struct({
+  ...CachedApp.fields,
+  self_hosted_domains: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+  policies: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ decision: Schema.String })))),
+});
 const decodeApp = Schema.decodeUnknownOption(AccessApp);
 const decodeAppsCache = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ at: Schema.Number, apps: Schema.Array(AccessApp) })),
+  Schema.fromJsonString(Schema.Struct({ at: Schema.Number, apps: Schema.Array(CachedApp) })),
 );
 
 /**
@@ -262,8 +270,8 @@ export async function foreignAccessApps(
         name,
         domain,
         aud,
-        ...(self_hosted_domains === undefined ? {} : { self_hosted_domains }),
-        ...(policies === undefined ? {} : { policies: policies.map(({ decision }) => ({ decision })) }),
+        ...(self_hosted_domains == null ? {} : { self_hosted_domains }),
+        ...(policies == null ? {} : { policies: policies.map(({ decision }) => ({ decision })) }),
       }));
     store.putMeta(sql, ACCESS_APPS_KEY, JSON.stringify({ at: now, apps }));
     return apps;
@@ -323,6 +331,7 @@ export async function reconcileCloudflare(input: {
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
   const tunnels = tunnelSites(sql, graph, config);
   const hasTunnels = tunnels.size > 0 || exposures.some((exposure) => exposure.target.kind === "tunnel");
+  const accessApps = hasTunnels ? await foreignAccessApps(sql, config.client, now) : [];
   const plan = planDesired({
     graph,
     exposures,
@@ -331,21 +340,35 @@ export async function reconcileCloudflare(input: {
     serviceTokenId: serviceTokenIds(sql, graph),
     pauseMode: pauseModeOf(sql),
     teamName: config.teamName,
-    accessApps: hasTunnels ? await foreignAccessApps(sql, config.client, now) : [],
+    accessApps,
     tunnels,
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);
   for (const { tunnelId, reason } of plan.heldTunnels)
     console.warn(`v3 leaves the ingress of tunnel ${tunnelId} as it is: ${reason}`);
-  if (plan.keptHosts.length > 0)
-    console.warn(`v3 keeps the ingress of placed cards that no daemon reports: ${plan.keptHosts.join(", ")}`);
+  if (plan.keptHostnames.length > 0)
+    console.warn(
+      `v3 keeps the ingress and DNS of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
+    );
   const run = {
     desired: plan.objects,
     store: sqlCfObjectStore(sql),
     client: config.client,
     now,
     heldTunnels: plan.heldTunnels.map((held) => held.tunnelId),
+    keptHostnames: plan.keptHostnames,
   };
-  return expired.length === 0 ? reconcile(run) : revokeSessionsForExpiredWires({ ...run, graph, expired });
+  const result = await (expired.length === 0
+    ? reconcile(run)
+    : revokeSessionsForExpiredWires({ ...run, graph, expired }));
+  // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
+  // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
+  if (accessApps !== null || plan.heldTunnels.length === 0) return result;
+  const retryAt = now + BACKOFF_BASE_MS;
+  return {
+    ...result,
+    settled: false,
+    nextRetryAt: result.nextRetryAt === null ? retryAt : Math.min(result.nextRetryAt, retryAt),
+  };
 }

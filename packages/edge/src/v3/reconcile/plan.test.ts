@@ -211,7 +211,8 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
   const accessApps: AccessAppListing[] = [
     {
       name: "T3 assets",
-      domain: "t3-vps.example.com/assets/*",
+      // DNS names compare in lowercase, so the host of this path is t3-vps.example.com.
+      domain: "T3-VPS.example.com/assets/*",
       aud: "aud-assets",
       policies: [{ decision: "bypass" }],
     },
@@ -310,7 +311,7 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       tunnels: placed(applied, "money.example.com", "groceries.example.com", "never.example.com"),
     });
     expect(result.heldTunnels).toEqual([]);
-    expect(result.keptHosts).toEqual(["tun-1 groceries.example.com"]);
+    expect(result.keptHostnames).toEqual(["groceries.example.com", "never.example.com"]);
     const rules = ingressOf(result.objects)[0]?.body.ingress ?? [];
     expect(rules.map((rule) => [rule.hostname, rule.path ?? null, rule.check])).toEqual([
       ["dev.example.com", null, { app: "site:dev.example.com" }],
