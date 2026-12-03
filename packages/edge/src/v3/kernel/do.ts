@@ -457,6 +457,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ctx.getTags(socket).includes(DAEMON_TAG);
   }
 
+  private isTab(socket: WebSocket): boolean {
+    return this.ctx.getTags(socket).includes(TAB_TAG);
+  }
+
   /**
    * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), else the next timed Wire. It never
    * moves a pending alarm later, so frequent writes cannot push an earlier expiry away. A Wire expiry that is already
@@ -537,7 +541,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     // Tabs only listen; the auto response answers their pings.
-    if (!this.isDaemon(socket)) return;
+    if (!this.isDaemon(socket)) {
+      // Pre-cutover v2 Hibernatable WebSockets carry neither tag; close with 1012 so daemons reconnect onto v3.
+      if (!this.isTab(socket)) socket.close(1012, "Reconnecting after v3 upgrade.");
+      return;
+    }
     const bridge = this.bridge();
     if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
     await bridge.message(socket, data, () => loadGraph(this.ctx.storage.sql));
