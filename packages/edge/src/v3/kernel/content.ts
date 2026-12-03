@@ -1,10 +1,11 @@
 // Cutover: the R2 objects that answer a request on a host that is not the admin host. A `file` or `site` card owns its
 // own hostname. The v2 pages and files of `pages.<zone>` and `files.<zone>` keep their addresses (K-1003), so no
 // published link breaks at the cutover.
-import { cardTarget, isPublic, type CardId } from "@kitshn/core";
+import { cardTarget, effectiveAudience, isPublic, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { isLibraryId, objectKey } from "../../core/library.ts";
 import * as store from "../db/store.ts";
+import type { ContentLogin } from "../plugins/cf-access.ts";
 import { FILE_KIND, FilesData, SITE_KIND, cardPrefix, isRelativePath } from "../plugins/files.ts";
 import { loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -31,14 +32,39 @@ export type ContentAnswer =
 const NONE: ContentAnswer = { kind: "none" };
 
 /**
- * Known limit: only a public card answers (and none in `lockdown`), because no visitor check runs here yet. Private v2
- * pages and files, and private cards behind their own Access app, answer `private`. Revisit when the reconciler is on
- * and the Worker can check the Access token of a card's own app.
+ * K-110: the `meta` key of the last "Sign out everywhere", in milliseconds. The v2 Worker wrote the same key, so a v2
+ * sign-out still holds after the import. A content login from before it counts as anonymous (K-1004).
  */
-function readable(sql: SqlStorage, cardId: string): boolean {
+export const SIGNED_OUT_KEY = "signed_out_at";
+
+/** Who asks for content: the person that the Worker verified from an Access token, or null for an anonymous visitor. */
+export interface ContentViewer {
+  readonly login: ContentLogin | null;
+  readonly now: number;
+}
+
+/**
+ * A public card answers anyone, except in `lockdown`. A private card answers a person who holds it in full (no op list,
+ * no Ask) while the Pause mode is off. A Wire that needs a passkey opens only to a login of the passkey app.
+ */
+function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): boolean {
   const graph = loadGraph(sql);
   const id = cardId as CardId;
-  return graph.cards.has(id) && isPublic(graph, cardTarget(id)) && pauseModeOf(sql) !== "lockdown";
+  if (!graph.cards.has(id)) return false;
+  const pauseMode = pauseModeOf(sql);
+  if (isPublic(graph, cardTarget(id)) && pauseMode !== "lockdown") return true;
+  const { login } = viewer;
+  if (login === null || pauseMode !== "off") return false;
+  if (login.issuedAt * 1000 < Number(store.getMeta(sql, SIGNED_OUT_KEY) ?? 0)) return false;
+  const email = login.email.toLowerCase();
+  return effectiveAudience(graph, cardTarget(id), viewer.now).grants.some(
+    (grant) =>
+      grant.verifier === "person" &&
+      grant.externalId === email &&
+      grant.ops === null &&
+      grant.asks === null &&
+      (!grant.needsPasskey || login.passkey),
+  );
 }
 
 /** The keys of a site path: the object itself, and `index.html` for a folder or a path without an extension. */
@@ -55,7 +81,12 @@ function siteKeys(prefix: string, pathname: string): string[] {
   return last.includes(".") ? [`${prefix}${path}`] : [`${prefix}${path}`, `${prefix}${path}/index.html`];
 }
 
-function hostContent(sql: SqlStorage, hostname: string, pathname: string): ContentAnswer {
+function hostContent(
+  sql: SqlStorage,
+  hostname: string,
+  pathname: string,
+  viewer: ContentViewer,
+): ContentAnswer {
   const rows = sql
     .exec<{ id: string }>(
       "SELECT id FROM cards WHERE kind IN (?, ?) AND lower(json_extract(body, '$.hostname')) = ?",
@@ -69,7 +100,7 @@ function hostContent(sql: SqlStorage, hostname: string, pathname: string): Conte
   if (row === undefined) return NONE;
   const card = store.getCard(sql, row.id);
   if (card === null) throw new Error(`The card ${row.id} went away during the read.`);
-  if (!readable(sql, card.id)) return { kind: "private" };
+  if (!readable(sql, card.id, viewer)) return { kind: "private" };
   const data = Schema.decodeUnknownSync(FilesData)(card.body);
   const prefix = cardPrefix(card.id as CardId);
   if (card.kind === SITE_KIND)
@@ -87,7 +118,12 @@ type LibraryRow = {
 };
 
 /** A v2 page or file, read from the v2 tables that the importer keeps. A store without them never had one. */
-function libraryContent(sql: SqlStorage, kind: "page" | "file", segment: string): ContentAnswer {
+function libraryContent(
+  sql: SqlStorage,
+  kind: "page" | "file",
+  segment: string,
+  viewer: ContentViewer,
+): ContentAnswer {
   const hasLibrary =
     sql
       .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('library', 'library_addresses')")
@@ -107,7 +143,7 @@ function libraryContent(sql: SqlStorage, kind: "page" | "file", segment: string)
     .exec<LibraryRow>("SELECT id, kind, file_name, content_type, current_slot FROM library WHERE id = ?", id)
     .toArray();
   if (row === undefined || row.kind !== kind) return NONE;
-  if (!readable(sql, row.id)) return { kind: "private" };
+  if (!readable(sql, row.id, viewer)) return { kind: "private" };
   const key = objectKey({ id: row.id, kind, fileName: row.file_name, slot: row.current_slot === 1 ? 1 : 0 });
   return {
     kind: "objects",
@@ -117,8 +153,26 @@ function libraryContent(sql: SqlStorage, kind: "page" | "file", segment: string)
   };
 }
 
-export function resolveContent(sql: SqlStorage, request: ContentRequest): ContentAnswer {
+export function resolveContent(
+  sql: SqlStorage,
+  request: ContentRequest,
+  viewer: ContentViewer,
+): ContentAnswer {
   return request.kind === "host"
-    ? hostContent(sql, request.hostname, request.pathname)
-    : libraryContent(sql, request.kind, request.segment);
+    ? hostContent(sql, request.hostname, request.pathname, viewer)
+    : libraryContent(sql, request.kind, request.segment, viewer);
+}
+
+/**
+ * The AUD tags of every Access app that the reconciler applied or the importer adopted (pages, files and card apps).
+ * The Worker accepts a content JWT of any of them; `readable` then decides by the proven email alone.
+ */
+export function accessAudiences(sql: SqlStorage): string[] {
+  return sql
+    .exec<{ aud: string }>(
+      `SELECT DISTINCT json_extract(applied, '$.aud') AS aud FROM cf_objects
+       WHERE json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != '' ORDER BY aud`,
+    )
+    .toArray()
+    .map((row) => row.aud);
 }

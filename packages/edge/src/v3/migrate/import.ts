@@ -136,8 +136,29 @@ export type MigrationReport =
 
 // ── v2 reads ──────────────────────────────────────────────────────────────────
 
+/** The body of a v2 `memberships` row: the circle ids that hold one card. */
+const MembershipBody = Schema.fromJsonString(Schema.Array(Schema.String));
+
+/**
+ * Migration 50 of kitshn 2 `main`: the explicit circles of each card. A database or backup from before it has no
+ * `memberships` table, so its cards keep the geometry of `places` (undefined).
+ */
+function readMemberships(sql: SqlStorage): State["memberships"] {
+  const hasTable =
+    sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memberships'").toArray().length >
+    0;
+  if (!hasTable) return undefined;
+  return new Map(
+    sql
+      .exec<{ id: string; body: string }>("SELECT id, body FROM memberships ORDER BY id")
+      .toArray()
+      .map((row) => [row.id, Schema.decodeUnknownSync(MembershipBody)(row.body)]),
+  );
+}
+
 /** The v2 state, read the way the v2 Durable Object loads it (`Kitshn.load` in worker/kitshn.ts). */
 export function readV2State(sql: SqlStorage): State {
+  const memberships = readMemberships(sql);
   const json = <T>(table: string) =>
     new Map(
       sql
@@ -154,6 +175,7 @@ export function readV2State(sql: SqlStorage): State {
         .toArray()
         .map((row): [string, Point] => [row.id, { x: row.x, y: row.y }]),
     ),
+    ...(memberships === undefined ? {} : { memberships }),
     shareSettings: json<ShareSetting>("share_settings"),
     ends: new Map(
       sql
@@ -219,6 +241,13 @@ const cardKind = (kind: string) =>
 
 export const roomIdOf = (circleId: string) => `circle:${circleId}`;
 const setIdOf = roomIdOf;
+
+/** Plugin capability 1 of an imported v2 card (title, status, address), so the map draws it without the `v2` copy. */
+const faceOf = (resource: Resource) => ({
+  title: resource.name,
+  status: resource.status === "running" ? "online" : resource.status,
+  ...(resource.addresses[0] === undefined ? {} : { address: resource.addresses[0] }),
+});
 
 /** Plain JSON of a typed v2 value, for a card or layout body. */
 const asJson = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json;
@@ -537,7 +566,7 @@ export function planImport(
       public: false,
       body: {
         name,
-        ...(resource === undefined ? {} : { v2: asJson(resource) }),
+        ...(resource === undefined ? {} : { ...faceOf(resource), v2: asJson(resource) }),
         ...(machine === undefined ? {} : { machine: asJson(machine) }),
       },
     });
@@ -588,7 +617,7 @@ export function planImport(
         placeId,
         roomId,
         public: isPublic,
-        body: { name: resource.name, v2: asJson(resource) },
+        body: { name: resource.name, ...faceOf(resource), v2: asJson(resource) },
       });
     }
     map(`resources/${resource.id}`, `cards/${resource.id}`);
@@ -689,7 +718,7 @@ function wire(
 }
 
 /**
- * The circle whose Room a card moves into: one that holds the card by position, at the circle's own level, with no
+ * The circle whose Room a card moves into: one that holds the card (by membership or position), at its own level, with no
  * share or card end, so the Room's Wire says exactly what the share said. The innermost one wins; null means Private.
  */
 function homeCircle(
@@ -707,7 +736,7 @@ function homeCircle(
         level === circle.level &&
         (circle.endsAt === null || now < circle.endsAt) &&
         (state.shareSettings.get(shareKey(resource.id, circle.id))?.endsAt ?? null) === null &&
-        // The Owner share of K-719 holds a card by rule, not by position.
+        // The Owner share of K-719 holds a card by rule, not by membership or position.
         !(resource.provider?.ownerControl === true && circle.id === OWNER_CIRCLE_ID),
     )
     .map((share) => share.circle)

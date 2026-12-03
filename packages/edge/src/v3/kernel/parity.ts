@@ -15,6 +15,7 @@ import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../plugins/files.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks } from "./asks.ts";
+import { SIGNED_OUT_KEY } from "./content.ts";
 import { Writer } from "./changes.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { placeOfClient } from "./connect.ts";
@@ -420,11 +421,13 @@ const AppliedId = Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1))
 
 /**
  * Ends every session of every Access application that kitshn made (K-408: only `cf_objects` rows, so never another
- * application). It writes no `cf_objects` row, so it cannot race the reconciler in the alarm. Known limits: no History
- * entry, no K-1004 refusal of older page logins, and no stored retry list: the answer names the applications that are
- * left, and a second call revokes all again. Revisit when the History panel and the Access warnings need them.
+ * application), and every content login from before now (K-1004). It writes no `cf_objects` row, so it cannot race the
+ * reconciler in the alarm. Known limits: no History entry and no stored retry list: the answer names the applications
+ * that are left, and a second call revokes all again. Revisit when the History panel and the Access warnings need them.
  */
 async function signOutAll(context: ParityContext): Promise<Response> {
+  // Whole seconds, as Access writes `iat`, so a login in the same second as the sign-out stays (as in v2).
+  store.putMeta(context.sql, SIGNED_OUT_KEY, String(Math.floor(context.now / 1000) * 1000));
   const client = context.cloudflare;
   if (client === null) return ok({ revoked: [], left: [] });
   const apps = store.cfObjectsOfKind(context.sql, "access_app").flatMap((row) => {

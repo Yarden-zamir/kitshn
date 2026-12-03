@@ -48,14 +48,98 @@ export async function verifyAccess(
   return null;
 }
 
+/** The signing keys of an Access team, from its JWKS. */
+export const accessKeys = (teamDomain: string): JWTVerifyGetKey =>
+  createRemoteJWKSet(new URL(`https://${teamDomain}/cdn-cgi/access/certs`));
+
+// ── content logins (K-1004) ─────────────────────────────────────────────────
+
+/** K-1004: the cookie where the v2 Worker kept the token of one login step of `pages.<zone>` or `files.<zone>`. */
+const stepCookie = (step: "login" | "passkey") => `__Host-kitshn-${step}-token`;
+
+/** Every value of a cookie: a browser can send two with the same name (another path or a parent domain). */
+const cookieValues = (header: string | null, name: string) =>
+  (header ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(`${name}=`))
+    .map((part) => part.slice(name.length + 1));
+
+/**
+ * The Access tokens of a content read: the header, the step cookies, then the session cookie. Only content reads
+ * (GET and HEAD) take cookies: a browser sends them on cross-site requests too, so a route that changes state must not.
+ */
+export function contentTokens(request: Request): string[] {
+  const header = request.headers.get(ACCESS_JWT_HEADER);
+  const cookies = request.headers.get("cookie");
+  return [
+    ...(header ? [header] : []),
+    ...[stepCookie("passkey"), stepCookie("login"), "CF_Authorization"].flatMap((name) =>
+      cookieValues(cookies, name),
+    ),
+  ].filter((token) => token !== "");
+}
+
+/** The Access apps whose tokens prove a content visitor. The audience of a token sets the level, never its cookie. */
+export interface ContentAudiences {
+  readonly login: readonly string[];
+  /** The app that adds the passkey check, or null where no such app exists. */
+  readonly passkey: string | null;
+}
+
+/** A person that a content token proves. */
+export interface ContentLogin {
+  readonly email: string;
+  readonly passkey: boolean;
+  /** Seconds, from `iat`; 0 when the token has none, so a K-110 sign-out refuses it. */
+  readonly issuedAt: number;
+}
+
+/** The best content login of a request: a passkey login wins over a plain one (K-1004). Null: an anonymous visitor. */
+export async function verifyContentLogin(
+  tokens: readonly string[],
+  config: {
+    readonly teamDomain: string;
+    readonly keys: JWTVerifyGetKey;
+    readonly audiences: ContentAudiences;
+  },
+): Promise<ContentLogin | null> {
+  const { login, passkey } = config.audiences;
+  const audience = [...login, ...(passkey === null ? [] : [passkey])];
+  if (audience.length === 0) return null;
+  let best: ContentLogin | null = null;
+  for (const token of tokens) {
+    let payload;
+    try {
+      ({ payload } = await jwtVerify(token, config.keys, {
+        issuer: `https://${config.teamDomain}`,
+        audience,
+        clockTolerance: 60,
+      }));
+    } catch {
+      continue;
+    }
+    const email = typeof payload["email"] === "string" ? payload["email"].toLowerCase() : "";
+    // A service token has no email; content opens to people only.
+    if (email === "") continue;
+    const tokenAudiences = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
+    const visitor = {
+      email,
+      passkey: passkey !== null && tokenAudiences.includes(passkey),
+      issuedAt: payload.iat ?? 0,
+    };
+    if (best === null || (visitor.passkey && !best.passkey)) best = visitor;
+  }
+  return best;
+}
+
 export function cfAccessPlugin(config: CfAccessConfig): Plugin {
   if (config.audiences.length === 0) throw new Error("cf-access needs at least one AUD tag.");
   if (config.passkeyAudience !== null && config.audiences.includes(config.passkeyAudience))
     // A shared tag would make every plain login count as a passkey login.
     throw new Error("The passkey AUD tag must differ from the plain login AUD tags (K-1723).");
   // One key set per plugin, so its key cache lives as long as the Worker isolate.
-  const keys =
-    config.keys ?? createRemoteJWKSet(new URL(`https://${config.teamDomain}/cdn-cgi/access/certs`));
+  const keys = config.keys ?? accessKeys(config.teamDomain);
   return {
     kind: "cf-access",
     verifier: { verify: (request) => verifyAccess(request, { ...config, keys }) },

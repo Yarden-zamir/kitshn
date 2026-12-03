@@ -264,6 +264,11 @@ export interface State {
   readonly resources: ReadonlyMap<string, Resource>;
   /** Card centres. A resource without a place sits in the tray (K-509). */
   readonly places: ReadonlyMap<string, Point>;
+  /**
+   * K-204 of kitshn 2 `main` (Migration 50): the circle ids that hold each card. Only the v3 importer sets it, from a
+   * v2 database that has the `memberships` table. When set, it replaces the geometry of `places`.
+   */
+  readonly memberships?: ReadonlyMap<string, ReadonlyArray<string>>;
   readonly shareSettings: ReadonlyMap<string, ShareSetting>;
   /** K-212: the end time of a timed card, by card id. At its end, every share of the card ends. */
   readonly ends: ReadonlyMap<string, Time>;
@@ -329,8 +334,14 @@ export const circleAloneKey = (platform: string) =>
 export const insideCircle = (point: Point, circle: Circle) =>
   Math.hypot(point.x - circle.x, point.y - circle.y) < circle.r;
 
-/** K-204: a card is shared with every circle that it sits inside. */
+/** K-204: a card is shared with every circle of its explicit membership, else with every circle that it sits inside. */
 export function circlesHolding(state: State, resourceId: string): Array<Circle> {
+  if (state.memberships !== undefined)
+    // As kitshn 2 `main` reads it: a circle id with no circle holds nothing.
+    return (state.memberships.get(resourceId) ?? []).flatMap((id) => {
+      const circle = state.circles.get(id);
+      return circle === undefined ? [] : [circle];
+    });
   const place = state.places.get(resourceId);
   if (!place) return [];
   return [...state.circles.values()].filter((circle) => insideCircle(place, circle));

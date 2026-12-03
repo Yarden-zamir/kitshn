@@ -5,10 +5,11 @@ import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2 } from "../migrate/import.ts";
+import type { ContentLogin } from "../plugins/cf-access.ts";
 import type { Plugin } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { answerableAsks, askView } from "./asks.ts";
-import { resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
+import { accessAudiences, resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
 import { reconcileCloudflare, type CloudflareConfig } from "./cloudflare.ts";
 import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "./connect.ts";
@@ -228,9 +229,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
-  /** RPC of the Worker: the R2 objects that answer a request on a host that is not the admin host. */
-  content(request: ContentRequest): ContentAnswer {
-    return resolveContent(this.ctx.storage.sql, request);
+  /**
+   * RPC of the Worker: the R2 objects that answer a request on a host that is not the admin host. `login` is the person
+   * that the Worker verified from an Access token, or null.
+   */
+  content(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
+    return resolveContent(this.ctx.storage.sql, request, { login, now: Date.now() });
+  }
+
+  /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
+  contentAudiences(): string[] {
+    return accessAudiences(this.ctx.storage.sql);
   }
 
   override async fetch(request: Request): Promise<Response> {
