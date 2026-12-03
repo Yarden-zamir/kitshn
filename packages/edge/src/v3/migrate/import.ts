@@ -38,7 +38,9 @@ import { TABLES, migrateV3 } from "../db/schema.ts";
 import { rowKey } from "../kernel/changes.ts";
 import { PAUSE_MODE_KEY } from "../kernel/op.ts";
 import { PUSH_DEVICES_MAX, PushDevice, writeDevices } from "../kernel/parity.ts";
-import { CF_APP_KIND, CfAppData } from "../plugins/cf-app.ts";
+import { CF_APP_KIND, COMPOSE_APP_KIND } from "../../core/kinds.ts";
+import { CfAppData } from "../plugins/cf-app.ts";
+import { ACCESS_KIND } from "../kernel/kinds.ts";
 import {
   type Card,
   type CfObject,
@@ -48,6 +50,7 @@ import {
   type Wire,
   addMemberEdge,
   deleteWire,
+  getMember,
   getMeta,
   putCard,
   putCfObject,
@@ -92,8 +95,7 @@ const V2_PLAN_TABLES = [
 ] as const;
 /** The `meta` key of the v2 schema version; its presence means that the Durable Object holds v2 state. */
 const V2_VERSION_KEY = "schema_version";
-/** The `cf_objects` kind of the adopted v2 Access applications and policies. Their key stays the v2 key. */
-export const ACCESS_KIND = "cf-access";
+export { ACCESS_KIND };
 /** The `ui_layout` scope of the map: card points, circle shapes and stacks. Security never reads it. */
 export const LAYOUT_SCOPE = "map";
 
@@ -257,8 +259,7 @@ export function shareEnd(state: State, resource: Resource, share: Share): number
   return ends.length === 0 ? null : Math.min(...ends);
 }
 
-/** The card kind of the `compose` machine plugin (packages/daemon/src/v3/plugins/compose.ts). */
-export const COMPOSE_APP_KIND = "compose-app";
+export { COMPOSE_APP_KIND };
 
 /**
  * v2 kinds whose shares v2 clamped to `view` (`RESOURCE_KINDS`), because v2 had no `use` or `control` actions on them.
@@ -471,8 +472,13 @@ export function upgradeImportedV2(
         putMember(sql, member);
         written++;
       }
+    // An owner can have deleted a member of the plan since the import; an edge to it would name no member.
     for (const [setId, memberId] of plan.edges)
-      if (!touched.has(rowKey({ table: "members", id: setId })))
+      if (
+        !touched.has(rowKey({ table: "members", id: setId })) &&
+        getMember(sql, setId) !== null &&
+        getMember(sql, memberId) !== null
+      )
         sql.exec(
           "INSERT INTO member_edges (set_id, member_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
           setId,

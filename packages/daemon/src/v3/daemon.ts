@@ -393,7 +393,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     composePlugin({ data, runner }),
     localhost,
     portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
-    execPlugin({ runner }),
+    execPlugin({ runner, machineId: identity.machineId }),
   ]);
   const env: BackupEnv = {
     runner,

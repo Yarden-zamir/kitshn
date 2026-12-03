@@ -10,8 +10,11 @@ export interface CfAccessConfig {
   readonly teamDomain: string;
   /** The AUD tags of the Access apps whose sessions are plain logins. */
   readonly audiences: readonly string[];
-  /** K-1723: the AUD tag of the passkey Access app in front of `/op/passkey/*`; null until that app exists. */
-  readonly passkeyAudience: string | null;
+  /**
+   * K-1723: the AUD tags of the passkey Access app in front of `/op/passkey/*`: one, or two during a host move. Empty
+   * until that app exists.
+   */
+  readonly passkeyAudiences: readonly string[];
   /** The signing keys. Default: the team's JWKS. Tests pass a local key set. */
   readonly keys?: JWTVerifyGetKey;
 }
@@ -23,7 +26,7 @@ export async function verifyAccess(
 ): Promise<VerifiedIdentity | null> {
   const token = request.headers.get(ACCESS_JWT_HEADER);
   if (!token) return null;
-  const passkey = config.passkeyAudience === null ? [] : [config.passkeyAudience];
+  const passkey = config.passkeyAudiences;
   let payload;
   try {
     ({ payload } = await jwtVerify(token, config.keys, {
@@ -83,8 +86,8 @@ export function contentTokens(request: Request): string[] {
 /** The Access apps whose tokens prove a content visitor. The audience of a token sets the level, never its cookie. */
 export interface ContentAudiences {
   readonly login: readonly string[];
-  /** The app that adds the passkey check, or null where no such app exists. */
-  readonly passkey: string | null;
+  /** The apps that add the passkey check; empty where no such app exists. */
+  readonly passkey: readonly string[];
 }
 
 /** A person that a content token proves. */
@@ -95,17 +98,22 @@ export interface ContentLogin {
   readonly issuedAt: number;
 }
 
-/** The best content login of a request: a passkey login wins over a plain one (K-1004). Null: an anonymous visitor. */
+/**
+ * The best content login of a request: a passkey login wins over a plain one (K-1004), and the newest token wins in
+ * each tier. A token from before the last "Sign out everywhere" (`signedOutAt`, in ms, K-110) counts as no token, so a
+ * stale cookie never hides a fresh login. Null: an anonymous visitor.
+ */
 export async function verifyContentLogin(
   tokens: readonly string[],
   config: {
     readonly teamDomain: string;
     readonly keys: JWTVerifyGetKey;
     readonly audiences: ContentAudiences;
+    readonly signedOutAt: number;
   },
 ): Promise<ContentLogin | null> {
   const { login, passkey } = config.audiences;
-  const audience = [...login, ...(passkey === null ? [] : [passkey])];
+  const audience = [...login, ...passkey];
   if (audience.length === 0) return null;
   let best: ContentLogin | null = null;
   for (const token of tokens) {
@@ -125,17 +133,22 @@ export async function verifyContentLogin(
     const tokenAudiences = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
     const visitor = {
       email,
-      passkey: passkey !== null && tokenAudiences.includes(passkey),
+      passkey: passkey.some((tag) => tokenAudiences.includes(tag)),
       issuedAt: payload.iat ?? 0,
     };
-    if (best === null || (visitor.passkey && !best.passkey)) best = visitor;
+    if (visitor.issuedAt * 1000 < config.signedOutAt) continue;
+    const better =
+      best === null ||
+      (visitor.passkey && !best.passkey) ||
+      (visitor.passkey === best.passkey && visitor.issuedAt > best.issuedAt);
+    if (better) best = visitor;
   }
   return best;
 }
 
 export function cfAccessPlugin(config: CfAccessConfig): Plugin {
   if (config.audiences.length === 0) throw new Error("cf-access needs at least one AUD tag.");
-  if (config.passkeyAudience !== null && config.audiences.includes(config.passkeyAudience))
+  if (config.passkeyAudiences.some((tag) => config.audiences.includes(tag)))
     // A shared tag would make every plain login count as a passkey login.
     throw new Error("The passkey AUD tag must differ from the plain login AUD tags (K-1723).");
   // One key set per plugin, so its key cache lives as long as the Worker isolate.

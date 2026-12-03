@@ -96,6 +96,8 @@ export const PROTOCOL_ERROR = 4400;
 export class Connection {
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
   readonly #streams = new Map<number, AbortController>();
+  /** The ops that run now; each stops when the WebSocket closes, as nobody waits for its answer. */
+  readonly #calls = new Set<AbortController>();
   readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
   readonly #unsubscribe: () => void;
   #jobs: Promise<void> = Promise.resolve();
@@ -228,11 +230,15 @@ export class Connection {
   }
 
   async #call(message: Extract<WorkerMessage, { type: "op" }>) {
+    const controller = new AbortController();
+    this.#calls.add(controller);
     try {
-      const data = await this.deps.host.call(message.op, message);
+      const data = await this.deps.host.call(message.op, { ...message, signal: controller.signal });
       this.#send({ type: "result", id: message.id, ok: true, data: data ?? null });
     } catch (error) {
       this.#send({ type: "result", id: message.id, ok: false, error: errorText(error) });
+    } finally {
+      this.#calls.delete(controller);
     }
   }
 
@@ -322,13 +328,14 @@ export class Connection {
     this.closed();
   }
 
-  /** The WebSocket closed: every stream stops and every waiting request fails. */
+  /** The WebSocket closed: every op and stream stops and every waiting request fails. */
   closed() {
     if (this.#phase === "closed") return;
     this.#phase = "closed";
     this.#unsubscribe();
-    for (const controller of this.#streams.values()) controller.abort();
+    for (const controller of [...this.#streams.values(), ...this.#calls]) controller.abort();
     this.#streams.clear();
+    this.#calls.clear();
     for (const pending of this.#requests.values())
       pending.reject(new Error("the connection to kitshn closed"));
     this.#requests.clear();

@@ -36,6 +36,7 @@
   "exports": {
     "./machine": "./src/core/machine.ts",
     "./attest": "./src/core/attest.ts",
+    "./kinds": "./src/core/kinds.ts",
     "./logs": "./src/core/logs.ts",
     "./reads": "./src/core/reads.ts",
     "./backups": "./src/core/backups.ts",

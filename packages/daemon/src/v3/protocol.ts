@@ -58,6 +58,7 @@ export type Caller = typeof Caller.Type;
 /** K-706: the grant table of one card, as `daemonGrants` in `@kitshn/core` computes it. */
 export const CardGrants = Schema.Struct({
   cardId: CardId,
+  kind: Schema.optionalKey(Text),
   public: Schema.Boolean,
   rows: Schema.Array(
     Schema.Struct({

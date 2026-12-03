@@ -39,6 +39,8 @@ import type { Registry } from "../plugins/registry.ts";
 import { answerableAsks, askView, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
+import { daemonTunnels } from "./hosts.ts";
+import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
 import { isAdmin, visibleGraph } from "./state.ts";
@@ -194,11 +196,12 @@ function scopeOf(graph: Graph, viewer: MemberId, now: number) {
   return { visible, scope: { graph, viewer, admin, now, wires } satisfies Scope };
 }
 
-/** Whether the caller controls the target in full: then it sees every grant on it. */
+/** Whether the caller controls the target in full (no op list, no Ask): then it sees every grant on it. */
 const controls = (scope: Scope, target: Target) =>
   scope.admin ||
   effectiveAudience(scope.graph, target, scope.now).grants.some(
-    (grant) => grant.leafId === scope.viewer && grant.level === "control" && grant.ops === null,
+    (grant) =>
+      grant.leafId === scope.viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
   );
 
 function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView.Type {
@@ -343,11 +346,29 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
   const { scope } = scopeOf(graph, viewer, now);
   const room = graph.rooms.get(card.roomId)!;
   const parent = room.parentRoomId === null ? null : graph.rooms.get(room.parentRoomId)!;
-  const hostnames = new Set(registry.exposuresOf(card).map((exposure) => exposure.hostname));
+  // A body that its plugin cannot read has no declared exposures; the reconciler logs the same error and goes on.
+  let declared: readonly { readonly hostname: string }[] = [];
+  try {
+    declared = registry.exposuresOf(card);
+  } catch (exposureError) {
+    console.error(`v3 diagnostics: the exposures of card ${card.id} failed`, exposureError);
+  }
+  const hostnames = new Set([
+    ...declared.map((exposure) => exposure.hostname),
+    ...daemonTunnels(source.sql, graph)
+      .filter((tunnel) => tunnel.cardId === card.id)
+      .map((tunnel) => tunnel.hostname),
+  ]);
+  // The reconciler's rows (`<cardId>:<host>`), the adopted v2 apps (`app:<cardId>:<host>`), and rows keyed by host.
   const cloudflare = source.sql
     .exec<{ kind: string; key: string }>("SELECT kind, key FROM cf_objects ORDER BY kind, key")
     .toArray()
-    .filter(({ key }) => key.startsWith(`${card.id}:`) || hostnames.has(key))
+    .filter(
+      ({ kind, key }) =>
+        key.startsWith(`${card.id}:`) ||
+        (kind === ACCESS_KIND && key.startsWith(`app:${card.id}:`)) ||
+        hostnames.has(key),
+    )
     .flatMap(({ kind, key }) => store.getCfObject(source.sql, kind, key) ?? [])
     .map(cfView);
   const full = controls(scope, cardTarget(card.id));

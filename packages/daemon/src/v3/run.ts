@@ -33,6 +33,9 @@ export interface Runner {
   ): Promise<number | null>;
 }
 
+/** A program that ignores SIGTERM this long after a stop gets SIGKILL. */
+export const KILL_GRACE_MS = 5000;
+
 /** Keeps this many characters of the end of stdout; restic summaries come at the end. */
 const STDOUT_KEEP = 1_000_000;
 const STDERR_KEEP = 8000;
@@ -57,20 +60,46 @@ export const bunRunner: Runner = {
       return { code: null, stdout: "", stderr: String(error) };
     }
   },
+  /**
+   * A stop sends SIGTERM, then SIGKILL after `KILL_GRACE_MS`, and stops reading at once: a grandchild that keeps the
+   * pipes open can no longer hold the call. Known limit: such a grandchild keeps running; revisit when the runner
+   * starts each program in its own process group.
+   */
   async stream(argv, onChunk, signal, options = {}) {
     const child = Bun.spawn([...argv], {
       stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
       stdout: "pipe",
       stderr: "pipe",
-      signal,
       ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
       ...(options.cwd ? { cwd: options.cwd } : {}),
     });
-    const pump = async (readable: ReadableStream<Uint8Array>, output: Output) => {
-      for await (const chunk of readable) onChunk(chunk, output);
+    const readers = [child.stdout.getReader(), child.stderr.getReader()] as const;
+    let kill: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      child.kill("SIGTERM");
+      kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+      for (const reader of readers) reader.cancel().catch(() => {});
     };
-    await Promise.all([pump(child.stdout, "stdout"), pump(child.stderr, "stderr")]);
-    return child.exited;
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    const pump = async (reader: (typeof readers)[number], output: Output) => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          onChunk(value, output);
+        }
+      } catch {
+        // A stop cancelled the reader.
+      }
+    };
+    try {
+      await Promise.all([pump(readers[0], "stdout"), pump(readers[1], "stderr")]);
+      return await child.exited;
+    } finally {
+      signal.removeEventListener("abort", stop);
+      clearTimeout(kill);
+    }
   },
 };
 

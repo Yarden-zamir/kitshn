@@ -1,17 +1,21 @@
-// The `exec` machine plugin: Path B (docs/v3/architecture.md section 3). Both ops target the `place` card.
+// The `exec` machine plugin: Path B (docs/v3/architecture.md section 3). Both ops target the `place` card of this
+// machine and nothing else; the Worker checks the same, so a grant on any other card never runs a command.
 // - `exec.run` runs a command and streams its bytes live over `/connect`.
 // - `exec.call` runs a command to its end and answers its exit code, stdout and stderr as JSON, so a plugin on the
 //   socket gets them through `call-op`.
 // The daemon never stores the output; the kernel keeps one `jobs` row with who, where, the command and the outcome.
 import { Schema } from "effect";
-import type { MachinePlugin } from "../plugin.ts";
+import type { MachinePlugin, OpContext } from "../plugin.ts";
 import type { Output, RunOptions, Runner } from "../run.ts";
 import { Command, Text, decode } from "./common.ts";
 
 /** `exec.call` stops a command after this time, unless the input names another one. */
 export const CALL_TIMEOUT_MS = 60_000;
-/** The longest `timeoutMs` of `exec.call`: the time in which the Worker waits for any machine op. */
-export const CALL_MAX_TIMEOUT_MS = 10 * 60_000;
+/**
+ * The longest `timeoutMs` of `exec.call`. It stays below the time in which the Worker waits for any machine op
+ * (`MACHINE_CALL_TIMEOUT_MS`, 10 minutes), so the daemon stops the command and answers before the Worker gives up.
+ */
+export const CALL_MAX_TIMEOUT_MS = 9 * 60_000;
 /** `exec.call` keeps at most this many bytes of stdout and stderr together, so its answer fits in one message. */
 export const CALL_OUTPUT_MAX_BYTES = 256 * 1024;
 
@@ -43,7 +47,22 @@ const runOptions = (input: typeof RunInput.Type): RunOptions => ({
   ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
 });
 
-export function execPlugin({ runner }: { readonly runner: Runner }): MachinePlugin {
+/** Throws unless the op targets the place card of this machine. */
+function onMachine(context: OpContext, machineId: string, op: string) {
+  if (context.cardId !== machineId)
+    throw new Error(
+      `${op} runs only on the place card ${machineId} of this machine, not on ${context.cardId ?? "no card"}`,
+    );
+}
+
+export function execPlugin({
+  runner,
+  machineId,
+}: {
+  readonly runner: Runner;
+  /** The place id of this machine: the only card that exec ops target. */
+  readonly machineId: string;
+}): MachinePlugin {
   return {
     name: "exec",
     version: "3.1.0",
@@ -52,6 +71,7 @@ export function execPlugin({ runner }: { readonly runner: Runner }): MachinePlug
         mode: "stream",
         level: "control",
         async run(context, sink) {
+          onMachine(context, machineId, "exec.run");
           const input = decode(RunInput, context.input);
           const [program, ...args] = input.argv;
           const code = await runner.stream([program!, ...args], sink.write, sink.signal, runOptions(input));
@@ -64,10 +84,13 @@ export function execPlugin({ runner }: { readonly runner: Runner }): MachinePlug
         mode: "call",
         level: "control",
         async run(context): Promise<CallOutput> {
+          onMachine(context, machineId, "exec.call");
           const input = decode(CallInput, context.input);
           const [program, ...args] = input.argv;
           const timeoutMs = Math.min(input.timeoutMs ?? CALL_TIMEOUT_MS, CALL_MAX_TIMEOUT_MS);
           const timeout = AbortSignal.timeout(timeoutMs);
+          // The Worker link can close first: then nobody waits for the answer, so the command stops too.
+          const stop = context.signal === undefined ? timeout : AbortSignal.any([timeout, context.signal]);
           const kept: Record<Output, Uint8Array[]> = { stdout: [], stderr: [] };
           let keptBytes = 0;
           let truncated = false;
@@ -81,9 +104,11 @@ export function execPlugin({ runner }: { readonly runner: Runner }): MachinePlug
               kept[output].push(part);
               keptBytes += part.byteLength;
             },
-            timeout,
+            stop,
             runOptions(input),
           );
+          if (context.signal?.aborted)
+            throw new Error("the link to kitshn closed, so the command was stopped");
           if (timeout.aborted)
             throw new Error(`the command ran longer than ${timeoutMs} ms, so it was stopped`);
           if (code === null) throw new Error("the command ended with no exit code");

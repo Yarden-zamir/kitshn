@@ -91,19 +91,31 @@ const isLocalhost = (request: Request) => {
   return hostname === "localhost" || hostname === "127.0.0.1";
 };
 
+/**
+ * The AUD tags of `ACCESS_*_AUD` values. A value holds one tag, or a comma-separated list: during a host move
+ * (K-1209) the apps of the old and the new host both stay valid.
+ */
+export const audTags = (...values: ReadonlyArray<string | undefined>): string[] =>
+  values.flatMap((value) =>
+    (value ?? "")
+      .split(",")
+      .map((tag) => tag.trim())
+      .filter((tag) => tag !== ""),
+  );
+
 /** The Access settings, or null while no team domain or admin AUD tag is set, as in local development. */
 function accessConfig(env: V3Env): CfAccessConfig | null {
-  if (env.ACCESS_TEAM_DOMAIN === "" || env.ACCESS_ADMIN_AUD === "") return null;
-  const audiences = [
-    env.ACCESS_ADMIN_AUD,
-    env.ACCESS_CONNECT_AUD,
-    env.ACCESS_AGENT_AUD,
-    env.ACCESS_DEVICE_AUD,
-  ];
+  if (env.ACCESS_TEAM_DOMAIN === "" || audTags(env.ACCESS_ADMIN_AUD).length === 0) return null;
+  const passkey = audTags(env.ACCESS_PASSKEY_AUD);
   return {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
-    audiences: audiences.filter((aud): aud is string => aud !== undefined && aud !== ""),
-    passkeyAudience: env.ACCESS_PASSKEY_AUD || env.ACCESS_FRESH_AUD || null,
+    audiences: audTags(
+      env.ACCESS_ADMIN_AUD,
+      env.ACCESS_CONNECT_AUD,
+      env.ACCESS_AGENT_AUD,
+      env.ACCESS_DEVICE_AUD,
+    ),
+    passkeyAudiences: passkey.length > 0 ? passkey : audTags(env.ACCESS_FRESH_AUD),
   };
 }
 
@@ -281,9 +293,6 @@ const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 /** One Access key set per team in this isolate, so its key cache lives as long as the isolate. */
 const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
-const nonEmpty = (values: ReadonlyArray<string | undefined>) =>
-  values.filter((value): value is string => value !== undefined && value !== "");
-
 /**
  * The Access apps whose tokens prove a visitor of a content host. A v2 page or file: the admin app and the login apps
  * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; none of them proves a passkey.
@@ -295,15 +304,15 @@ async function contentAudiences(
 ): Promise<ContentAudiences> {
   if (library === "page")
     return {
-      login: nonEmpty([env.ACCESS_ADMIN_AUD, env.PAGES_LOGIN_AUD]),
-      passkey: env.PAGES_PASSKEY_AUD || null,
+      login: audTags(env.ACCESS_ADMIN_AUD, env.PAGES_LOGIN_AUD),
+      passkey: audTags(env.PAGES_PASSKEY_AUD),
     };
   if (library === "file")
     return {
-      login: nonEmpty([env.ACCESS_ADMIN_AUD, env.FILES_LOGIN_AUD]),
-      passkey: env.FILES_PASSKEY_AUD || null,
+      login: audTags(env.ACCESS_ADMIN_AUD, env.FILES_LOGIN_AUD),
+      passkey: audTags(env.FILES_PASSKEY_AUD),
     };
-  return { login: nonEmpty([env.ACCESS_ADMIN_AUD, ...(await stub.contentAudiences())]), passkey: null };
+  return { login: [...audTags(env.ACCESS_ADMIN_AUD), ...(await stub.contentAudiences())], passkey: [] };
 }
 
 /** The person of a content read, from its Access tokens. Null without Access, without a token, or for a bad token. */
@@ -322,6 +331,7 @@ async function contentViewer(
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     keys,
     audiences: await contentAudiences(env, library, stub),
+    signedOutAt: await stub.signedOutAt(),
   });
 }
 
@@ -350,8 +360,9 @@ async function fromBucket(
     if (v2) {
       headers.set("content-security-policy", contentSecurityPolicy(adminHosts(env)));
       headers.set("referrer-policy", "no-referrer");
-      headers.set("cache-control", "private, no-store");
     }
+    // A private answer depends on who asks, so no shared cache may keep it for the next visitor.
+    if (v2 || !answer.public) headers.set("cache-control", "private, no-store");
     return new Response(hasBody(object) ? object.body : null, { headers });
   }
   return text("Not found.", 404);
@@ -386,6 +397,11 @@ export async function serveHost(
   if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
   if (answer.kind === "private")
     return text("This address is private. Sign in with an account that holds it.", 403);
+  if (answer.kind === "broken") {
+    console.error(`v3 content of ${url.hostname} is broken: ${answer.reason}`);
+    // The reason names cards, so only the log gets it.
+    return text(`kitshn cannot serve ${url.hostname} now.`, 503);
+  }
   if (library !== null) return text(`kitshn has no ${library} here.`, 404);
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
@@ -399,14 +415,20 @@ const ASK_ROUTE = "/ask/";
 
 /**
  * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; every other path
- * gets its asset, or `index.html` through the SPA fallback of `wrangler.v3.jsonc`.
+ * gets its asset, or `index.html` through the SPA fallback of `wrangler.v3.jsonc`. No other site may frame the map or
+ * the Approval page, so a click on them cannot be hijacked.
  */
-export function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> | Response {
+export async function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> {
   if (assets === undefined) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
-  if (url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length)
-    return assets.fetch(new Request(new URL(ASK_PAGE, url), request));
-  return assets.fetch(request);
+  const asset =
+    url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length
+      ? await assets.fetch(new Request(new URL(ASK_PAGE, url), request))
+      : await assets.fetch(request);
+  const framed = new Response(asset.body, asset);
+  framed.headers.set("x-frame-options", "DENY");
+  framed.headers.append("content-security-policy", "frame-ancestors 'none'");
+  return framed;
 }
 
 /** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
