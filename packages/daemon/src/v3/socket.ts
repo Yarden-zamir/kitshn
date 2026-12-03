@@ -23,7 +23,6 @@ import {
   signPluginCall,
   verifyAttestation,
 } from "@kitshn/edge/attest";
-import { forwardUrl } from "@kitshn/edge/machine";
 import { isReservedPluginName } from "@kitshn/edge/kinds";
 import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
@@ -41,6 +40,7 @@ import {
   type LocalStatus,
   type Registered,
   type PluginMessage,
+  OP_NAME,
   V3_PROTOCOL,
   decodePluginMessage,
 } from "./protocol.ts";
@@ -124,17 +124,24 @@ export function exposureProblem(plugin: string, table: DaemonGrants | null, card
 }
 
 /**
- * The URL of a `forward` on `server`, or why the daemon refuses it. Only `/op/<op>` and `/mcp` pass, after URL
- * normalization. The passkey route needs the passkey session of a person, which an attested subject never has.
+ * The URL of a `forward` on `server`, or why the daemon refuses it. After URL normalization, only `/mcp` and
+ * `/op/<op>` with one op name (`OP_NAME`) pass, with no query or fragment. The passkey route needs the passkey session
+ * of a person, which an attested subject never has.
  */
 export function forwardTarget(server: string, path: string): URL | string {
-  if (path === "/mcp") return new URL(path, server);
-  const url = forwardUrl(server, path);
-  if (typeof url === "string") return url;
-  if (url.pathname.startsWith("/op/passkey/"))
+  let url: URL;
+  try {
+    url = new URL(path, server);
+  } catch {
+    return `${path} is not a path.`;
+  }
+  if (url.origin !== new URL(server).origin) return `${path} leaves the kitshn server.`;
+  if (url.search !== "" || url.hash !== "") return `the daemon forwards no query or fragment (${path}).`;
+  if (url.pathname === "/mcp") return url;
+  if (/^\/op\/+passkey(\/|$)/i.test(url.pathname))
     return "the daemon forwards no passkey op: it needs the passkey session of a person.";
-  if (!url.pathname.startsWith("/op/"))
-    return `the daemon forwards only /op/<op> and /mcp, not ${url.pathname}.`;
+  const op = url.pathname.startsWith("/op/") ? url.pathname.slice("/op/".length) : "";
+  if (!OP_NAME.test(op)) return `the daemon forwards only /op/<op> and /mcp, not ${url.pathname}.`;
   return url;
 }
 
@@ -246,6 +253,8 @@ class PluginSession {
     } catch (error) {
       return this.#drop(`sent a message that the contract does not allow: ${errorText(error)}`);
     }
+    if ((message.type === "register" || message.type === "status") && this.#forward !== null)
+      return this.#drop(`sent ${message.type} on a forward connection`);
     if (message.type === "register") return this.#register(message);
     if (message.type === "status") return this.#reply(message.id, { ok: true, data: this.deps.status() });
     // Synchronous up to `#forwardSend`, so the body parts keep their order.
@@ -516,6 +525,7 @@ class PluginSession {
       return void this.#forwardSend(forward);
     }
     const bytes = Buffer.from(message.data, "base64");
+    if (bytes.byteLength === 0) return;
     forward.size += bytes.byteLength;
     if (forward.size > MAX_FORWARD_BYTES)
       return this.#forwardEnd(forward, `the body is larger than ${MAX_FORWARD_BYTES} bytes.`);

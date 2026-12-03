@@ -89,9 +89,9 @@ export type Command =
 
 const isPlatform = (os: string): os is Platform => os === "linux" || os === "darwin" || os === "win32";
 
-/** The plugin socket of the daemon: `KITSHN_PLUGINS_SOCKET`, else `plugins.sock` in `data`, or a pipe on Windows. */
+/** The plugin socket of the daemon: `KITSHN_PLUGINS_SOCKET` when it is not empty, else `plugins.sock` in `data`, or a pipe on Windows. */
 const pluginSocketOf = (os: Platform, env: Record<string, string | undefined>, data: string) =>
-  env["KITSHN_PLUGINS_SOCKET"] ??
+  env["KITSHN_PLUGINS_SOCKET"] ||
   (os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : posix.join(data, "plugins.sock"));
 const isHelp = (args: readonly string[]) => args.includes("--help") || args.includes("-h");
 
@@ -154,7 +154,7 @@ export function parseCommand(
     return { kind: "usage", error: `${name} takes no --as-machine` };
   if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no daemon for ${os}` };
 
-  const server = values.server ?? env["KITSHN_SERVER"] ?? null;
+  const server = values.server ?? (env["KITSHN_SERVER"] || null);
   if (server !== null) {
     const protocol = URL.canParse(server) ? new URL(server).protocol : null;
     if (protocol !== "https:" && protocol !== "http:")

@@ -884,6 +884,7 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     const { token } = await signAttestation(s.key!, claim, NOW);
     const received = await forward(s.path, { attest: token, path: "/op/compose.logs_live" }, [
       '{"cardId"',
+      "",
       ':"app"}',
     ]);
     expect(s.calls).toHaveLength(1);
@@ -954,7 +955,16 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
       [{ path: "/op/passkey/card.delete" }, /no passkey op/],
       [{ path: "/agent/run" }, /only \/op\/<op> and \/mcp, not \/agent\/run/],
       [{ path: "/op/../agent/run" }, /only \/op\/<op> and \/mcp/],
-      [{ path: "/api/asks/a1" }, /is not below/],
+      [{ path: "/api/asks/a1" }, /only \/op\/<op> and \/mcp, not \/api\/asks\/a1/],
+      [{ path: "/op//passkey/card.delete" }, /no passkey op/],
+      [{ path: "/op/PASSKEY/card.delete" }, /no passkey op/],
+      [{ path: "/op/passkey" }, /no passkey op/],
+      [{ path: "/op/state.read?x=1" }, /no query or fragment/],
+      [{ path: "/op/state.read#x" }, /no query or fragment/],
+      [{ path: "/op/foo/bar" }, /only \/op\/<op> and \/mcp, not \/op\/foo\/bar/],
+      [{ path: "/op/state.read/" }, /only \/op\/<op> and \/mcp/],
+      [{ path: "/op/%73tate.read" }, /only \/op\/<op> and \/mcp/],
+      [{ path: "/mcp/x" }, /only \/op\/<op> and \/mcp/],
       [{ path: "https://evil.example/op/x" }, /leaves the kitshn server/],
       [{ headers: { "x-kitshn-plugin": "p.s" } }, /no x-kitshn-plugin header/],
       [{ headers: { "CF-Access-Client-Id": "id" } }, /no CF-Access-Client-Id header/],
@@ -970,6 +980,17 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     await plugin.reply("r");
     plugin.send({ type: "forward", attest, path: "/op/state.read", headers: {} });
     await plugin.closed;
+    // A forward connection takes no register or status either.
+    for (const message of [
+      { type: "register", id: "r", plugin: "t3code", version: "1", ops: [] },
+      { type: "status", id: "s" },
+    ]) {
+      const client = pluginClient(s.path);
+      client.send({ type: "forward", attest, path: "/op/state.read", headers: {} });
+      client.send(message);
+      await client.closed;
+      expect(client.received.filter((sent) => sent["type"] === "reply")).toEqual([]);
+    }
     expect(s.calls).toEqual([]);
   });
 

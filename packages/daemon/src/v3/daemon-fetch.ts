@@ -25,17 +25,28 @@ export function daemonFetch(socket: string, server: string, attest: string): Fet
     const method = init.method ?? "GET";
     if (method !== "POST") throw new CliError(`the daemon on ${socket} forwards only POST, not ${method}.`);
     const headers = Object.fromEntries(new Headers(init.headers));
+    if (init.signal?.aborted) throw new DOMException("The call was aborted.", "AbortError");
     const body = init.body === undefined || init.body === null ? null : new Response(init.body).body;
+    const reader = body?.getReader();
     const client = connect(socket);
+    /** Aborts when the call ends, so a wait for `drain` and the abort listener never outlive it. */
+    const ended = new AbortController();
+    let done = false;
     const write = async (message: object) => {
-      if (!client.write(`${JSON.stringify(message)}\n`)) await once(client, "drain");
+      if (done || client.destroyed) return;
+      if (!client.write(`${JSON.stringify(message)}\n`))
+        await once(client, "drain", { signal: ended.signal });
     };
     return new Promise<Response>((resolve, reject) => {
       let answer: ReadableStreamDefaultController<Uint8Array> | null = null;
-      let done = false;
+      const finish = () => {
+        done = true;
+        ended.abort();
+        void reader?.cancel().catch(() => {});
+      };
       const fail = (error: Error) => {
         if (done) return;
-        done = true;
+        finish();
         client.destroy();
         if (answer === null) reject(error);
         else answer.error(error);
@@ -76,8 +87,10 @@ export function daemonFetch(socket: string, server: string, attest: string): Fet
                   : `the answer of kitshn broke off: ${error}`,
               ),
             );
-          done = true;
-          answer?.close();
+          if (answer === null)
+            return fail(new CliError(`the daemon on ${socket} ended the answer with no status.`));
+          finish();
+          answer.close();
           client.end();
           return;
         }
@@ -87,8 +100,10 @@ export function daemonFetch(socket: string, server: string, attest: string): Fet
           ),
         );
       };
-      init.signal?.addEventListener("abort", () =>
-        fail(new DOMException("The call was aborted.", "AbortError")),
+      init.signal?.addEventListener(
+        "abort",
+        () => fail(new DOMException("The call was aborted.", "AbortError")),
+        { once: true, signal: ended.signal },
       );
       let buffer = "";
       client.setEncoding("utf8");
@@ -116,9 +131,12 @@ export function daemonFetch(socket: string, server: string, attest: string): Fet
       client.on("connect", () => {
         void (async () => {
           await write({ type: "forward", attest, path: url.pathname + url.search, headers });
-          const reader = body?.getReader();
-          for (let read = await reader?.read(); read !== undefined && !read.done; read = await reader?.read())
-            for (let start = 0; start < read.value.byteLength; start += CHUNK_BYTES) {
+          for (
+            let read = await reader?.read();
+            !done && read !== undefined && !read.done;
+            read = await reader?.read()
+          )
+            for (let start = 0; !done && start < read.value.byteLength; start += CHUNK_BYTES) {
               const piece = read.value.subarray(start, start + CHUNK_BYTES);
               await write({ type: "forward-data", data: Buffer.from(piece).toString("base64") });
             }

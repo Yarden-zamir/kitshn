@@ -106,9 +106,9 @@ export function machineEnv(
   asMachine: boolean,
   notice: (line: string) => void,
 ): Env {
-  const target = server ?? env["KITSHN_SERVER"] ?? machine.server;
+  const target = server ?? (env["KITSHN_SERVER"] || machine.server);
   const own = URL.canParse(target) && new URL(target).origin === new URL(machine.server).origin;
-  const withServer = { ...env, KITSHN_SERVER: env["KITSHN_SERVER"] ?? machine.server };
+  const withServer = { ...env, KITSHN_SERVER: env["KITSHN_SERVER"] || machine.server };
   const machineToken = (reason: string) => {
     if (!own)
       throw new CliError(`${reason} sends the machine token only to ${machine.server}, not to ${target}.`);
@@ -265,8 +265,10 @@ async function routeOf(
   const read = readMachine(files.machineFile);
   if (read.ok) return { env: machineEnv(server, io.env, read.machine, asMachine, io.err) };
   if (asMachine) throw new CliError(`${AS_MACHINE} needs a joined machine, but ${read.problem}.`);
-  if (hasOwnCredential(io.env)) return { env: io.env };
+  // attestOf runs first, so an unreadable or empty KITSHN_ATTEST_FILE fails with any credential.
   const attest = attestOf(io.env);
+  if (hasOwnCredential(io.env))
+    return { env: attest === null ? io.env : { ...io.env, KITSHN_ATTEST: attest } };
   if (attest === null)
     throw new CliError(
       `${read.problem}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
@@ -277,7 +279,7 @@ async function routeOf(
     throw new CliError(
       `${read.problem}, and no daemon answers on ${socket}. Set KITSHN_PLUGINS_SOCKET to the plugin socket of the daemon.`,
     );
-  const target = server ?? io.env["KITSHN_SERVER"] ?? daemon.server;
+  const target = server ?? (io.env["KITSHN_SERVER"] || daemon.server);
   if (!URL.canParse(target) || new URL(target).origin !== new URL(daemon.server).origin)
     throw new CliError(`the daemon on ${socket} sends requests only to ${daemon.server}, not to ${target}.`);
   const { daemonFetch } = await import("./daemon-fetch.ts");
@@ -297,7 +299,7 @@ async function callKitshn(
 ) {
   const { credentials } = await import("kitshn/v3");
   const { env, daemon } = await routeOf(config.server, config, asMachine, io);
-  const server = config.server ?? env["KITSHN_SERVER"];
+  const server = config.server ?? (env["KITSHN_SERVER"] || undefined);
   if (server === undefined) throw new CliError("Name the kitshn server with --server or KITSHN_SERVER.");
   const fetcher = daemon?.fetch ?? io.fetch ?? fetch;
   const headers = await (daemon?.credentials ?? credentials(server, env, fetcher))();

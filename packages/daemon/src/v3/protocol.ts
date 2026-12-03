@@ -34,7 +34,9 @@ const Hash = Schema.String.check(Schema.isMaxLength(128));
 export { PLUGIN_NAME };
 const PluginName = Schema.String.check(Schema.isPattern(PLUGIN_NAME));
 /** A namespaced op name, as `@kitshn/core` checks it: `<plugin>.<op>`. */
-const OpName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/));
+/** An op name: `<plugin>.<op>`, such as `compose.logs_live`. */
+export const OP_NAME = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/;
+const OpName = Schema.String.check(Schema.isPattern(OP_NAME));
 
 /** The plugin of an op name: the part before the first dot. */
 export const pluginOf = (op: string) => op.slice(0, op.indexOf("."));

@@ -137,6 +137,13 @@ describe("the command of a daemon v3 start", () => {
         "/h",
       ),
     ).toMatchObject({ kind: "app", pluginSocket: "/run/kitshn-plugins/plugins.sock" });
+    // An empty variable counts as unset.
+    expect(parseCommand(["logs", "app"], { KITSHN_PLUGINS_SOCKET: "" }, "linux", "/h")).toMatchObject({
+      pluginSocket: "/h/.local/share/kitshn/plugins.sock",
+    });
+    expect(parseCommand(["state"], { KITSHN_SERVER: "" }, "linux", "/h")).toMatchObject({
+      config: { server: null },
+    });
     for (const argv of [[], ["--help"], ["status", "--help"], ["run", "-h"]])
       expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "help", app: false });
     expect(parseCommand(["op", "--help"], {}, "linux", "/h")).toEqual({ kind: "help", app: true });
@@ -799,6 +806,26 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     expect(m.err.at(-1)).toContain("sends requests only to https://kit.example, not to https://evil.example");
     expect(m.sent).toEqual([]);
     expect(m.calls).toEqual([]);
+  });
+
+  it("keeps KITSHN_ATTEST_FILE with a KITSHN_TOKEN, and fails on an empty or unreadable file", async () => {
+    const m = await agentUser("missing");
+    m.env["KITSHN_TOKEN"] = "own-id:own-secret";
+    m.env["KITSHN_SERVER"] = "https://kit.example";
+    expect(await runMachineCommand(m.app(["op", "card.move", "{}"]), m.io)).toBe(0);
+    expect(m.calls[0]?.headers).toMatchObject({
+      "cf-access-client-id": "own-id",
+      "cf-access-client-secret": "own-secret",
+      "x-kitshn-attest": m.token,
+    });
+    writeFileSync(m.env["KITSHN_ATTEST_FILE"]!, "\n");
+    expect(await runMachineCommand(m.app(["op", "card.move", "{}"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("which is empty");
+    m.env["KITSHN_ATTEST_FILE"] = join(m.folder, "missing-attest");
+    expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("which cannot be read");
+    expect(m.calls).toHaveLength(1);
+    expect(m.sent).toEqual([]);
   });
 
   it.skipIf(isRoot)("names an unreadable machine.json in its error", async () => {
