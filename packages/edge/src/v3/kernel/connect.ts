@@ -136,6 +136,15 @@ export function placeOfClient(
   return null;
 }
 
+/** How the daemon of a place is connected (`ConnectBridge.report`). */
+export interface MachineReport {
+  readonly protocol: "v3" | "legacy" | "offline";
+  readonly version: string | null;
+  readonly plugins: readonly PluginReport[];
+}
+
+export const OFFLINE: MachineReport = { protocol: "offline", version: null, plugins: [] };
+
 /** What a daemon socket keeps across hibernation. */
 interface Attachment {
   readonly placeId: CardId;
@@ -252,6 +261,21 @@ export class ConnectBridge {
         return { online: true, version: attachment.version };
     }
     return { online: false, version: null };
+  }
+
+  /**
+   * How the daemon of a place is connected now, its version and the plugins that it reported. A daemon with no key
+   * reports status only (K-1708), as a legacy one does.
+   */
+  report(placeId: CardId): MachineReport {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const attachment = attachmentOf(socket);
+      if (attachment === null || attachment.phase === "challenged") continue;
+      return attachment.phase === "v3"
+        ? { protocol: "v3", version: attachment.version, plugins: attachment.plugins }
+        : { protocol: "legacy", version: attachment.version, plugins: [] };
+    }
+    return OFFLINE;
   }
 
   /** K-1708: closes every socket of the place, so its daemon connects again and gets a challenge for its new key. */
@@ -682,6 +706,7 @@ export class ConnectBridge {
     const job = jobOf(name, short);
     const base = {
       input: MachineTarget,
+      level: spec.level,
       requires: () => [{ ...cardTarget(cardId), level: spec.level }],
       ...(job === undefined ? {} : { job }),
     };

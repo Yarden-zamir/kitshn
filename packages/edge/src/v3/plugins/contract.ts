@@ -1,6 +1,14 @@
 // The plugin contract of kitshn v3 (docs/v3/architecture.md section 1.2): eight optional capabilities. Built-in edge
 // plugins implement it as plain modules; machine and remote plugins speak the same shapes over their transports.
-import { kernelOps, type CardId, type Level, type MemberId, type OpError, type Target } from "@kitshn/core";
+import {
+  cardTarget,
+  kernelOps,
+  type CardId,
+  type Level,
+  type MemberId,
+  type OpError,
+  type Target,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import type { JobKind } from "../db/schema.ts";
 import type { Identity } from "../kernel/router.ts";
@@ -94,8 +102,19 @@ export type Need = Target & { readonly level: Level };
  */
 interface OpBase<I extends Schema.Top> {
   readonly input: I;
-  /** The targets and levels that the one rule checks before `run`. At least one. */
+  /** The lowest level that `requires` asks for. `plugins.list` shows it; the rule reads `requires` only. */
+  readonly level: Level;
+  /**
+   * The targets and levels that the one rule checks before `run`. At least one, except for a `read: "caller"` op,
+   * which names none.
+   */
   requires(input: I["Type"]): readonly Need[];
+  /**
+   * The op writes nothing, so it also runs during a Pause (K-1504). `rule`: the one rule checks `requires` as for any
+   * op. `caller`: the op names no requirement, because its handler returns only what the caller reaches (pillar 2),
+   * as `GET /api/state` does. A `caller` op never makes an Ask.
+   */
+  readonly read?: "rule" | "caller";
   /** `bytes`: the call carries a raw body in `OpContext.body`, such as an upload. */
   readonly body?: "bytes";
   /** The kernel records a `jobs` row for each call of this op. */
@@ -114,6 +133,12 @@ export interface StreamOp<I extends Schema.Top> extends OpBase<I> {
 }
 
 export type PluginOp = CallOp<Schema.Top, Schema.Top> | StreamOp<Schema.Top>;
+
+/** The level and the requirement of the common op: one `level` on the card `input.cardId`. */
+export const onCard = (level: Level) => ({
+  level,
+  requires: (input: { readonly cardId: CardId }): readonly Need[] => [{ ...cardTarget(input.cardId), level }],
+});
 
 export const callOp = <I extends Schema.Top, O extends Schema.Top>(op: Omit<CallOp<I, O>, "mode">) =>
   ({ mode: "call", ...op }) as CallOp<I, O>;
@@ -204,3 +229,11 @@ export interface Plugin {
   backup?(card: PluginCard): BackupHook | null;
   readonly verifier?: IdentityVerifier;
 }
+
+/** A built-in plugin that stays off, and why: its secret or binding is not set. `plugins.list` shows it. */
+export interface PluginOff {
+  readonly kind: string;
+  readonly off: string;
+}
+
+export const isPluginOff = (slot: Plugin | PluginOff): slot is PluginOff => "off" in slot;

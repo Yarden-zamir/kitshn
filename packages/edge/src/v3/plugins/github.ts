@@ -9,6 +9,7 @@ import {
   CardIdSchema,
   PluginError,
   callOp,
+  onCard,
   readCard,
   type CardReader,
   type IdentityVerifier,
@@ -183,6 +184,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema, permission: Schema.Literals(["read", "write"]) }),
         output: Schema.Struct({ token: Schema.String, expiresAt: Schema.String }),
         // Reading the code is `use`; pushing to it is `control`.
+        level: "use",
         requires: (input) => [
           { ...cardTarget(input.cardId), level: input.permission === "read" ? "use" : "control" },
         ],
@@ -196,7 +198,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema, runId: RunId }),
         output: Schema.Struct({}),
         // A rerun gives the code of an untrusted pull request the repo's previews and secrets.
-        requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
+        ...onCard("control"),
         async run(_context, input) {
           const repo = repoOf(input.cardId);
           config.runs.allow(repo.repo, input.runId);

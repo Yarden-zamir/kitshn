@@ -1,5 +1,5 @@
-// The machine commands of the daemon v3 binary: `status`, `state`, `ops`, and the v3 app CLI (`op`, `logs`, `deploy`,
-// `check`, `share`, `try`). None of them uses the kitshn 2 socket. `status` asks the plugin socket of the running
+// The machine commands of the daemon v3 binary: `status`, `state`, `ops`, `plugins`, `inspect`, and the v3 app CLI
+// (`op`, `logs`, `deploy`, `check`, `share`, `try`). None of them uses the kitshn 2 socket. `status` asks the plugin socket of the running
 // daemon. The commands that call kitshn need one identity (`machineEnv`): `KITSHN_ATTEST`, a token of their own,
 // or `--as-machine` for the whole machine, so a local process never acts as the machine by default. `main.ts` loads this file only for
 // these commands, and `status` loads no `effect` and no app CLI, so it answers fast.
@@ -8,6 +8,7 @@ import { CliError, errorText } from "kitshn/cli-error";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { parseArgs } from "node:util";
+import type { Schema } from "effect";
 import type { Command, DaemonConfig } from "./main.ts";
 import type { LocalStatus } from "./protocol.ts";
 
@@ -237,16 +238,58 @@ async function callKitshn(
   );
 }
 
-/** `kitshn state`: the state that kitshn shows this machine's identity. */
-async function state(
+/**
+ * The data of a read op, decoded with the schema of its answer. An Ask or an answer of another shape throws, so an
+ * old CLI never prints half of a newer answer.
+ */
+async function readOp<T>(
   config: DaemonConfig,
-  json: boolean,
   asMachine: boolean,
   io: MachineIo,
-): Promise<number> {
-  const body = await callKitshn(config, asMachine, io, "/api/state", { method: "GET" });
-  io.out(json ? JSON.stringify(body) : JSON.stringify(body, null, 2));
-  return 0;
+  name: string,
+  input: object,
+  schema: Schema.Decoder<T>,
+): Promise<T> {
+  const body = await callKitshn(config, asMachine, io, `/op/${name}`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  if (isRecord(body) && typeof body["askId"] === "string")
+    throw new CliError(`${name} waits for the Ask ${body["askId"]}; an approver answers it on the map.`);
+  const data = isRecord(body) && body["ok"] === true ? body["data"] : undefined;
+  const { Option, Schema } = await import("effect");
+  const decoded = Schema.decodeUnknownOption(schema)(data);
+  if (Option.isNone(decoded))
+    throw new CliError(
+      `kitshn answered ${name} in a shape that this CLI does not know. Update kitshn on this machine.`,
+    );
+  return decoded.value;
+}
+
+/** `kitshn state`, `kitshn plugins`, `kitshn inspect` and `kitshn ops`: a read, as text or as its JSON answer. */
+async function read(command: Extract<Command, { cardId: string | null }>, io: MachineIo): Promise<number> {
+  const { config, asMachine, json } = command;
+  if (command.kind === "ops") return ops(config, json, asMachine, io);
+  const { Diagnostics, PluginsList, StateSummary } = await import("@kitshn/edge/reads");
+  const text = await import("./reads-text.ts");
+  const print = <T>(data: T, render: (value: T) => string) =>
+    io.out(json ? JSON.stringify(data) : render(data));
+  switch (command.kind) {
+    case "state":
+      print(await readOp(config, asMachine, io, "state.read", {}, StateSummary), text.stateText);
+      return 0;
+    case "plugins":
+      print(await readOp(config, asMachine, io, "plugins.list", {}, PluginsList), text.pluginsText);
+      return 0;
+    case "inspect": {
+      const input = command.cardId === null ? {} : { cardId: command.cardId };
+      print(
+        await readOp(config, asMachine, io, "diagnostics.read", input, Diagnostics),
+        text.diagnosticsText,
+      );
+      return 0;
+    }
+  }
 }
 
 /** `kitshn ops`: the MCP tools of kitshn, which are the ops that a JSON call reaches. */
@@ -288,7 +331,7 @@ async function app(argv: readonly string[], machineFile: string, io: MachineIo):
   });
 }
 
-type MachineCommand = Extract<Command, { kind: "status" | "state" | "ops" | "app" }>;
+type MachineCommand = Extract<Command, { kind: "status" | "state" | "ops" | "plugins" | "inspect" | "app" }>;
 
 /** Runs one machine command and returns its exit code. A `CliError` prints and exits 1. */
 export async function runMachineCommand(command: MachineCommand, io: MachineIo): Promise<number> {
@@ -297,9 +340,10 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
       case "status":
         return await status(command.config, command.json, io);
       case "state":
-        return await state(command.config, command.json, command.asMachine, io);
       case "ops":
-        return await ops(command.config, command.json, command.asMachine, io);
+      case "plugins":
+      case "inspect":
+        return await read(command, io);
       case "app":
         return await app(command.argv, command.machineFile, io);
     }

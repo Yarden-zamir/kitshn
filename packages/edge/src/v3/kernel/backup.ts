@@ -1,11 +1,18 @@
 // "Back up now" and "Restore" (docs/v3/architecture.md section 4): `backup.run` and `backup.restore` record a `jobs`
 // row and send the job to the daemon of the card's place over `/connect`. The daemon runs the backup hook of the
 // card's plugin (capability 7) and answers with `jobResult`, which ends the row (connect.ts).
-import { cardTarget, type CardId } from "@kitshn/core";
+import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
-import { CardIdSchema, PluginError, callOp, type OpContext, type Plugin } from "../plugins/contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  onCard,
+  type OpContext,
+  type Plugin,
+} from "../plugins/contract.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 
@@ -93,7 +100,7 @@ export function backupPlugin(config: BackupConfig): Plugin {
       run: callOp({
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Started,
-        requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
+        ...onCard("control"),
         async run(context, input) {
           const runId = crypto.randomUUID() as CardId;
           const jobId = await dispatch(context, input.cardId, "backup", { runId }, (password) => ({
@@ -117,7 +124,7 @@ export function backupPlugin(config: BackupConfig): Plugin {
           paths: Schema.Array(Path).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
         }),
         output: Started,
-        requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
+        ...onCard("control"),
         async run(context, input) {
           // K-1820: the daemon first keeps the current state as this run, so the restore can be undone.
           const beforeRunId = crypto.randomUUID() as CardId;

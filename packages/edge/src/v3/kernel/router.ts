@@ -61,6 +61,26 @@ export const LAYOUT_PATH = "/api/layout";
 export const ASKS_PREFIX = "/api/asks/";
 /** The Ask route that `@kitshn/ui` reads (`ask/source.ts`); the Durable Object serves it as `ASKS_PREFIX`. */
 export const ASKS_ALIAS_PREFIX = "/asks/";
+/** The plugins, machines and runtime flags (`plugins.list`). */
+export const PLUGINS_PATH = "/api/plugins";
+/** `GET /api/cards/<cardId>/meta` and `GET /api/cards/<cardId>/favicon` (site-meta.ts). */
+export const CARDS_PREFIX = "/api/cards/";
+const SITE_ROUTES = ["meta", "favicon"] as const;
+export type SiteRoute = { readonly cardId: string; readonly what: (typeof SITE_ROUTES)[number] };
+
+/** The card and the route of a site metadata path, or null for any other path. */
+export function siteRoute(path: string): SiteRoute | null {
+  if (!path.startsWith(CARDS_PREFIX)) return null;
+  const [encoded, what, ...rest] = path.slice(CARDS_PREFIX.length).split("/");
+  const route = SITE_ROUTES.find((each) => each === what);
+  if (encoded === undefined || encoded === "" || route === undefined || rest.length > 0) return null;
+  try {
+    return { cardId: decodeURIComponent(encoded), what: route };
+  } catch {
+    return null;
+  }
+}
+
 /** The daemon WebSocket (connect.ts). */
 export const CONNECT_PATH = "/connect";
 /** The operational routes of parity.ts: each root and every path below it. */
@@ -84,6 +104,8 @@ export const isKernelPath = (path: string) =>
   path === CONNECT_PATH ||
   path === STATE_PATH ||
   path === LAYOUT_PATH ||
+  path === PLUGINS_PATH ||
+  path.startsWith(CARDS_PREFIX) ||
   path.startsWith(ASKS_PREFIX) ||
   path.startsWith(ASKS_ALIAS_PREFIX) ||
   isParityPath(path);

@@ -97,6 +97,19 @@ describe("the command of a daemon v3 start", () => {
     });
     expect(parseCommand(["state"], {}, "linux", "/h")).toMatchObject({ kind: "state", json: false });
     expect(parseCommand(["ops", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "ops", json: true });
+    expect(parseCommand(["plugins", "--as-machine"], {}, "linux", "/h")).toMatchObject({
+      kind: "plugins",
+      asMachine: true,
+      cardId: null,
+    });
+    expect(parseCommand(["inspect", "groceries", "--json"], {}, "linux", "/h")).toMatchObject({
+      kind: "inspect",
+      json: true,
+      cardId: "groceries",
+    });
+    expect(parseCommand(["inspect"], {}, "linux", "/h")).toMatchObject({ kind: "inspect", cardId: null });
+    expect(parseCommand(["inspect", "a", "b"], {}, "linux", "/h").kind).toBe("usage");
+    expect(parseCommand(["state", "a"], {}, "linux", "/h").kind).toBe("usage");
     expect(parseCommand(["op", "card.move", "{}"], {}, "linux", "/h")).toEqual({
       kind: "app",
       argv: ["op", "card.move", "{}"],
@@ -194,7 +207,7 @@ describe("the external plugins that may register", () => {
 const machine = { server: "https://kit.example", machineId: "m1", clientId: "cid", clientSecret: "sec" };
 
 /** A joined machine in a temporary folder, and the io of one command that records its output and its calls. */
-function joined(env: Record<string, string> = {}) {
+function joined(env: Record<string, string> = {}, answers: Record<string, unknown> = {}) {
   const folder = tempFolder();
   writeFileSync(join(folder, "machine.json"), JSON.stringify(machine));
   const out: string[] = [];
@@ -211,9 +224,11 @@ function joined(env: Record<string, string> = {}) {
     fetch: async (url, init) => {
       calls.push({ url: url.href, headers: init.headers as Record<string, string>, body: init.body });
       const result =
-        url.pathname === "/mcp"
-          ? { result: { tools: [{ name: "card.move" }] } }
-          : { ok: true, data: { done: 1 } };
+        url.pathname in answers
+          ? answers[url.pathname]
+          : url.pathname === "/mcp"
+            ? { result: { tools: [{ name: "card.move" }] } }
+            : { ok: true, data: { done: 1 } };
       return Response.json(result);
     },
   };
@@ -224,7 +239,13 @@ function joined(env: Record<string, string> = {}) {
       "linux",
       folder,
     );
-    if (parsed.kind !== "status" && parsed.kind !== "state" && parsed.kind !== "ops")
+    if (
+      parsed.kind !== "status" &&
+      parsed.kind !== "state" &&
+      parsed.kind !== "ops" &&
+      parsed.kind !== "plugins" &&
+      parsed.kind !== "inspect"
+    )
       throw new Error(parsed.kind);
     return parsed;
   };
@@ -357,5 +378,215 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(parseCommand(["status", "--as-machine"], {}, "linux", tempFolder())).toMatchObject({
       kind: "usage",
     });
+  });
+});
+
+describe("kitshn state, plugins and inspect (read ops)", () => {
+  const machineInfo = {
+    placeId: "vps-1",
+    name: "vps-1",
+    connected: true,
+    protocol: "v3",
+    version: "3.0.1",
+    plugins: [
+      {
+        name: "compose",
+        version: "3.0.1",
+        scope: "builtin",
+        ops: [{ name: "compose.logs", level: "use", mode: "call" }],
+      },
+      { name: "t3", version: "1.2.0", scope: "external", ops: [] },
+    ],
+  };
+  const wire = {
+    id: "w1",
+    targetKind: "room",
+    targetId: "family",
+    who: "household",
+    whoName: "Household",
+    level: "use",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  };
+  const card = {
+    id: "groceries",
+    kind: "compose-app",
+    title: "Groceries",
+    roomId: "photos",
+    placeId: "vps-1",
+    public: false,
+    publicView: false,
+    body: { hostname: "groceries.example.com" },
+    status: { status: "online", facts: [{ label: "Address", value: "groceries.example.com" }] },
+    wires: [
+      { ...wire, id: "w2", targetKind: "card", targetId: "groceries", whoName: "Partner", level: "view" },
+    ],
+    grants: [
+      {
+        leafId: "partner",
+        name: "Partner",
+        verifier: "person",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+        wireId: "w1",
+        on: "room:family",
+      },
+    ],
+  };
+  const state = {
+    viewer: { memberId: "vps-1", name: "vps-1" },
+    admin: false,
+    pauseMode: "off",
+    rooms: [
+      { id: "family", name: "Family", parentRoomId: null, public: false, wires: [wire] },
+      { id: "photos", name: "Photos", parentRoomId: "family", public: true, wires: [] },
+    ],
+    cards: [card],
+    places: [machineInfo],
+    members: [],
+    asksToAnswer: [],
+    myAsks: [
+      {
+        id: "ask-1",
+        callerName: "vps-1",
+        approverName: "Owner",
+        op: "card.set_public",
+        text: "card.set_public groceries",
+        cardId: "groceries",
+        roomId: "photos",
+        reason: null,
+        createdAt: 1,
+        expiresAt: 2,
+      },
+    ],
+  };
+  const plugins = {
+    edgePlugins: [
+      {
+        name: "kernel",
+        scope: "edge",
+        enabled: true,
+        cardKinds: ["admin", "place"],
+        ops: [{ name: "ask.answer", level: null, mode: "call" }],
+      },
+      {
+        name: "stores",
+        scope: "edge",
+        enabled: false,
+        reason: "KITSHN_STORES_KEY is not set.",
+        cardKinds: [],
+        ops: [],
+      },
+    ],
+    machines: [
+      machineInfo,
+      {
+        ...machineInfo,
+        placeId: "pi",
+        name: "pi",
+        connected: false,
+        protocol: "offline",
+        version: null,
+        plugins: [],
+      },
+    ],
+    runtime: {
+      version: "3.0.1",
+      host: "kit.example",
+      zone: "example",
+      reconcileEnabled: true,
+      daemonUpgradeEnabled: true,
+      storesConfigured: false,
+      backupConfigured: true,
+      githubAppConfigured: false,
+      cloudflareApiConfigured: true,
+      connectedMachines: 1,
+      totalMachines: 2,
+    },
+  };
+  const diagnosis = {
+    scope: "card",
+    card,
+    room: state.rooms[1],
+    parentRoom: state.rooms[0],
+    inheritedWires: [wire],
+    cloudflare: [
+      {
+        kind: "access_app",
+        key: "groceries:groceries.example.com",
+        state: "error",
+        error: "Access refused",
+        retryAt: null,
+      },
+    ],
+    machine: machineInfo,
+    changes: [],
+    jobs: [],
+  };
+  const answers = {
+    "/op/state.read": { ok: true, data: state },
+    "/op/plugins.list": { ok: true, data: plugins },
+    "/op/diagnostics.read": { ok: true, data: diagnosis },
+  };
+
+  it("kitshn state calls state.read and prints Rooms, Folders, cards, Wires, places and Asks", async () => {
+    const m = joined({}, answers);
+    expect(await runMachineCommand(m.command(["state", "--as-machine"]), m.io)).toBe(0);
+    expect(m.calls[0]).toMatchObject({ url: "https://kit.example/op/state.read", body: "{}" });
+    const text = m.out[0]!;
+    for (const line of [
+      "viewer     vps-1   pause off",
+      "room Family",
+      "  wire Household use",
+      "  folder Photos  public",
+      '    card groceries  compose-app  "Groceries"  on vps-1  online',
+      "      wire Partner view",
+      "  vps-1  v3 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
+      "asks       0 to answer, 1 of mine",
+      "  ask-1  waits for Owner: card.set_public groceries",
+    ])
+      expect(text).toContain(line);
+    expect(await runMachineCommand(m.command(["state", "--json", "--as-machine"]), m.io)).toBe(0);
+    expect(JSON.parse(m.out[1]!)).toEqual(state);
+  });
+
+  it("kitshn plugins lists the edge plugins, the reason of one that is off, and each machine", async () => {
+    const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
+    expect(await runMachineCommand(m.command(["plugins"]), m.io)).toBe(0);
+    const text = m.out[0]!;
+    expect(text).toContain("runtime    kitshn 3.0.1 on kit.example (zone example)");
+    expect(text).toContain("machines 1 of 2 connected");
+    expect(text).toContain("  stores  off  KITSHN_STORES_KEY is not set.");
+    expect(text).toContain("  kernel  on   cards admin, place · ask.answer");
+    expect(text).toContain("    compose: compose.logs use");
+    expect(text).toContain("  pi  offline");
+  });
+
+  it("kitshn inspect sends the card, and refuses an Ask or an answer that it does not know", async () => {
+    const m = joined({ KITSHN_TOKEN: "a:b" }, answers);
+    expect(await runMachineCommand(m.command(["inspect", "groceries"]), m.io)).toBe(0);
+    expect(m.calls[0]?.body).toBe(JSON.stringify({ cardId: "groceries" }));
+    const text = m.out[0]!;
+    expect(text).toContain("room       Photos (photos) in Family");
+    expect(text).toContain("grants     Partner (person) use via room:family");
+    expect(text).toContain("cloudflare access_app groceries:groceries.example.com  error: Access refused");
+    expect(text).toContain("changes    none");
+
+    const asked = joined({ KITSHN_TOKEN: "a:b" }, { "/op/diagnostics.read": { ok: false, askId: "ask-9" } });
+    expect(await runMachineCommand(asked.command(["inspect"]), asked.io)).toBe(1);
+    expect(asked.calls[0]?.body).toBe("{}");
+    expect(asked.err.at(-1)).toContain("waits for the Ask ask-9");
+
+    const old = joined(
+      { KITSHN_TOKEN: "a:b" },
+      { "/op/plugins.list": { ok: true, data: { edgePlugins: "?" } } },
+    );
+    expect(await runMachineCommand(old.command(["plugins"]), old.io)).toBe(1);
+    expect(old.err.at(-1)).toContain("Update kitshn");
   });
 });

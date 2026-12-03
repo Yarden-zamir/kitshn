@@ -14,7 +14,11 @@ export const USAGE = `usage: kitshn run [--data <folder>] [--config <machine.jso
        kitshn status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]
                                                this machine, its key and its daemon (asks the plugin socket)
        kitshn state [--json] [--as-machine] [--config <machine.json>] [--server <url>]
-                                               the state that kitshn shows this machine (/api/state)
+                                               the Rooms, cards, places, Wires and Asks that this identity reaches
+       kitshn inspect [<cardId>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]
+                                               the diagnostics of a card, or of the whole kitshn without one
+       kitshn plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]
+                                               the edge and machine plugins, their ops, and the runtime flags
        kitshn ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]
                                                the ops that this machine can call (/mcp tools/list)
        kitshn version [--json]
@@ -26,6 +30,12 @@ machine.json when KITSHN_SERVER is not set, and needs one identity:
   --as-machine           the whole machine, with the token of machine.json
 The machine token goes only to the server of machine.json.
 join, rekey, service, doors, exec and skill are the commands of the kitshn 2 CLI.`;
+
+/** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */
+const READ_COMMANDS = ["state", "ops", "plugins", "inspect"] as const;
+type ReadCommand = (typeof READ_COMMANDS)[number];
+const isReadCommand = (name: string): name is ReadCommand =>
+  (READ_COMMANDS as readonly string[]).includes(name);
 
 /** The commands of the v3 app CLI (`runCli` of the `kitshn` package). */
 const APP_COMMANDS: ReadonlySet<string> = new Set(["check", "deploy", "logs", "share", "try", "op"]);
@@ -47,12 +57,16 @@ export interface DaemonConfig {
 export type Command =
   | { readonly kind: "run"; readonly config: DaemonConfig }
   | { readonly kind: "status"; readonly config: DaemonConfig; readonly json: boolean }
-  /** `asMachine`: `--as-machine`, the explicit choice to act as the whole machine. */
+  /**
+   * `asMachine`: `--as-machine`, the explicit choice to act as the whole machine. `cardId`: the card of `inspect`;
+   * null for the whole kitshn and for the other commands.
+   */
   | {
-      readonly kind: "state" | "ops";
+      readonly kind: ReadCommand;
       readonly config: DaemonConfig;
       readonly json: boolean;
       readonly asMachine: boolean;
+      readonly cardId: string | null;
     }
   /** A command of the v3 app CLI, with the machine file that gives it the server and the token. */
   | { readonly kind: "app"; readonly argv: readonly string[]; readonly machineFile: string }
@@ -93,7 +107,7 @@ export function parseCommand(
       kind: "fail",
       error: "daemon v3 cannot rotate its key yet. Use Reset key on the map, then kitshn rekey <code>.",
     };
-  if (name !== "run" && name !== "status" && name !== "state" && name !== "ops") return { kind: "cli" };
+  if (name !== "run" && name !== "status" && !isReadCommand(name)) return { kind: "cli" };
   if (isHelp(rest)) return { kind: "help", app: false };
   let parsed;
   try {
@@ -112,8 +126,8 @@ export function parseCommand(
   } catch (error) {
     return { kind: "usage", error: error instanceof Error ? error.message : String(error) };
   }
-  if (parsed.positionals.length > 0)
-    return { kind: "usage", error: `unexpected argument ${parsed.positionals.join(" ")}` };
+  const positionals = name === "inspect" ? parsed.positionals.slice(1) : parsed.positionals;
+  if (positionals.length > 0) return { kind: "usage", error: `unexpected argument ${positionals.join(" ")}` };
   const { values } = parsed;
   if (name === "run" && values.json !== undefined) return { kind: "usage", error: "run takes no --json" };
   if ((name === "run" || name === "status") && values["as-machine"] !== undefined)
@@ -144,7 +158,13 @@ export function parseCommand(
   };
   if (name === "run") return { kind: "run", config };
   if (name === "status") return { kind: name, config, json: values.json ?? false };
-  return { kind: name, config, json: values.json ?? false, asMachine: values["as-machine"] ?? false };
+  return {
+    kind: name,
+    config,
+    json: values.json ?? false,
+    asMachine: values["as-machine"] ?? false,
+    cardId: name === "inspect" ? (parsed.positionals[0] ?? null) : null,
+  };
 }
 
 export interface Runtime {
@@ -194,6 +214,8 @@ async function main() {
     case "status":
     case "state":
     case "ops":
+    case "plugins":
+    case "inspect":
     case "app": {
       const cli = await import("./machine-cli.ts");
       process.exit(await cli.runMachineCommand(command, cli.processIo(VERSION)));

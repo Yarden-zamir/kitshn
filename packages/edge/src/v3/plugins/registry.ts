@@ -106,8 +106,13 @@ export function createRegistry(list: readonly Plugin[]): Registry {
         throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
       }
       const needs = op.requires(input);
-      // A call with no requirement would run unchecked.
-      if (needs.length === 0) throw new Error(`The op ${name} names no requirement.`);
+      // A call with no requirement would run unchecked; only a `caller` read filters by the caller itself.
+      if ((needs.length === 0) !== (op.read === "caller"))
+        throw new Error(
+          op.read === "caller"
+            ? `The caller read ${name} names a requirement.`
+            : `The op ${name} names no requirement.`,
+        );
       return { name, op, input, requirements: needs.map((need) => ({ ...need, op: name })) };
     },
     async run(call, context) {

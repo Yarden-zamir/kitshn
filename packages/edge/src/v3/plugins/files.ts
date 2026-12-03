@@ -1,9 +1,17 @@
 // The `files` edge plugin: `file` and `site` cards in R2 with an `r2` exposure, and the ops `publish` and `delete`.
 // `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
 // publish replaces the old bytes in place and every address stays the same.
-import { cardTarget, type CardId } from "@kitshn/core";
+import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
-import { CardIdSchema, PluginError, callOp, readCard, type CardReader, type Plugin } from "./contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  onCard,
+  readCard,
+  type CardReader,
+  type Plugin,
+} from "./contract.ts";
 
 export const FILE_KIND = "file";
 export const SITE_KIND = "site";
@@ -121,7 +129,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
           contentType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
         }),
         output: Schema.Struct({ key: Schema.String }),
-        requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
+        ...onCard("control"),
         body: "bytes",
         async run(context, input) {
           if (context.body === null)
@@ -135,7 +143,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
       delete: callOp({
         input: Schema.Struct({ cardId: CardIdSchema, path: Schema.NullOr(Schema.String) }),
         output: Schema.Struct({}),
-        requires: (input) => [{ ...cardTarget(input.cardId), level: "control" }],
+        ...onCard("control"),
         async run(_context, input) {
           if (input.path === null) {
             readCard(config.cards, input.cardId, FILES_KINDS, FilesData);

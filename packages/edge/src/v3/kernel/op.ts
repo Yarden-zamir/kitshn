@@ -262,16 +262,13 @@ async function runPlugin(
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
-  // K-1504: the kernel cannot tell which plugin ops lower access, so no plugin op runs during a pause.
-  if (paused) throw new OpFailure("paused", "kitshn is paused.");
-  const gated = gate(
-    storage,
-    graph,
-    caller,
-    { op: name, text, hash, requirements: call.requirements },
-    paused,
-    now,
-  );
+  // K-1504: the kernel cannot tell which plugin ops lower access, so only a read op runs during a pause.
+  if (paused && call.op.read === undefined) throw new OpFailure("paused", "kitshn is paused.");
+  // A `caller` read names no requirement: its handler returns only what the caller reaches.
+  const gated =
+    call.op.read === "caller"
+      ? ({ kind: "run", approval: null } as const)
+      : gate(storage, graph, caller, { op: name, text, hash, requirements: call.requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
   // Used before the first await, so a second re-send cannot run on the same approval.
