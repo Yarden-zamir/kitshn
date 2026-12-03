@@ -666,6 +666,10 @@ export function RoomsMap(props: RoomsMapProps) {
       case "slot": {
         // Sum leaves Room B as it is and makes Room C, so the drop slot in B must not save.
         if (summing && canSum(card.roomId, intent.roomId)) {
+          if (!grids.has(intent.roomId)) {
+            roomGone(intent.roomId);
+            return;
+          }
           void sum(card, intent.roomId);
           return;
         }

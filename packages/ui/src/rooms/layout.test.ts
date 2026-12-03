@@ -114,4 +114,48 @@ describe("useSyncedLayout", () => {
     await act(async () => answer());
     expect(x()).toBe(7);
   });
+
+  it("serializes saves so a slower earlier save never overwrites a newer drag", async () => {
+    const { hook, save, move, wait, x } = mount(at(0));
+    let finishFirst = () => {};
+    let finishSecond = () => {};
+    const written: Layout[] = [];
+    save
+      .mockImplementationOnce(
+        (layout) =>
+          new Promise<void>((resolve) => {
+            finishFirst = () => {
+              written.push(layout);
+              resolve();
+            };
+          }),
+      )
+      .mockImplementationOnce(
+        (layout) =>
+          new Promise<void>((resolve) => {
+            finishSecond = () => {
+              written.push(layout);
+              resolve();
+            };
+          }),
+      );
+
+    await move(2);
+    await wait();
+    expect(save).toHaveBeenCalledTimes(1);
+
+    // Second edit's timer fires while the first save is still in flight; it must wait until the first finishes.
+    await move(5);
+    await wait();
+    expect(save).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishFirst());
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith(at(5));
+
+    await act(async () => finishSecond());
+    expect(written.map((l) => l.rooms.home?.x)).toEqual([2, 5]);
+    hook.rerender({ server: at(5) });
+    expect(x()).toBe(5);
+  });
 });

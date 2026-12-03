@@ -143,20 +143,27 @@ describe("card panel site preview", () => {
   });
 
   it("loads no frame and offers no link for an address that is no web URL", async () => {
-    const address = "data:text/html,<script>alert(1)</script><!--://-->";
-    const store = createSiteMetaStore(async () => meta({ url: address }));
-    render(
-      <CardSitePreview
-        card={card("evil", address)}
-        address={address}
-        siteMeta={store}
-        display={{ livePreview: "on" }}
-        onNotice={() => {}}
-      />,
-    );
-    expect(await screen.findByText("The handbook.")).toBeTruthy();
-    expect(screen.queryByLabelText(/^Live preview of/)).toBeNull();
-    expect(screen.queryByRole("link")).toBeNull();
+    for (const address of [
+      "data:text/html,<script>alert(1)</script><!--://-->",
+      "//evil.example",
+      "\\\\evil.example",
+      "https:///evil.example",
+    ]) {
+      const store = createSiteMetaStore(async () => meta({ url: address }));
+      const view = render(
+        <CardSitePreview
+          card={card("evil", address)}
+          address={address}
+          siteMeta={store}
+          display={{ livePreview: "on" }}
+          onNotice={() => {}}
+        />,
+      );
+      expect(await screen.findByText("The handbook.")).toBeTruthy();
+      expect(screen.queryByLabelText(/^Live preview of/)).toBeNull();
+      expect(screen.queryByRole("link")).toBeNull();
+      view.unmount();
+    }
   });
 
   it("loads the social image with no referrer", () => {

@@ -100,7 +100,7 @@ export function useSyncedLayout(
 
   useEffect(() => {
     const layout = synced.outbox;
-    if (layout === null) return;
+    if (layout === null || synced.inFlight > 0) return;
     if (save === null) {
       // The viewer lost the right to save after the timer accepted the layout.
       setSynced((current) => settle({ ...current, outbox: null }, false));
@@ -115,7 +115,7 @@ export function useSyncedLayout(
         onError(`Could not save the map layout: ${String(error)}`);
       })
       .finally(() => setSynced((current) => settle({ ...current, inFlight: current.inFlight - 1 }, true)));
-  }, [synced.outbox, save, onError]);
+  }, [synced.outbox, synced.inFlight, save, onError]);
 
   // The last save answered but its echo did not come: stop waiting after a short grace.
   const waitsForEcho = synced.inFlight === 0 && synced.awaiting !== null;

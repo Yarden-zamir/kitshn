@@ -93,6 +93,11 @@ describe("addressUrl", () => {
       "javascript:alert(1)",
       "file:///etc/passwd",
       "https://",
+      "https:///evil.example",
+      "http:///evil.example",
+      "//evil.example",
+      "\\\\evil.example",
+      "/relative/path",
       "host name with spaces",
     ])
       expect(addressUrl(address)).toBeNull();

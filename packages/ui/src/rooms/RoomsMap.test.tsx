@@ -118,6 +118,38 @@ describe("Rooms map", () => {
     expect(slots.flat()).not.toContain("card:minecraft");
   });
 
+  it("refuses a ⌘ Sum drop with a notice when the target Room disappears mid-drag", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    let notify: ((event: { readonly type: "graph.changed"; readonly changeId: string }) => void) | null =
+      null;
+    const origSubscribe = source.subscribe.bind(source);
+    vi.spyOn(source, "subscribe").mockImplementation((onEvent, onLive) => {
+      notify = onEvent as typeof notify;
+      return origSubscribe(onEvent, onLive);
+    });
+    const created = await source.call("room.create", {
+      name: "Ephemeral",
+      parentRoomId: null,
+      public: false,
+    });
+    if (!created.ok) throw new Error("failed to create Ephemeral room");
+    const ephemeralId = created.data.roomId;
+
+    const { call } = renderApp(source);
+    const ephemeral = await room("Ephemeral");
+    hold(tile(/^minecraft/), ephemeral, { metaKey: true });
+    expect(ghostPill()).toBe("⌘ Sum Wires of Games and Ephemeral");
+
+    // Target Room vanishes over WS while the drag is still held.
+    await source.call("room.delete", { roomId: ephemeralId });
+    act(() => notify?.({ type: "graph.changed", changeId: "ext-1" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Room Ephemeral" })).toBeNull());
+
+    release();
+    expect(await screen.findByText(/is gone, so nothing moved\./)).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+  });
+
   it("offers no Rename for the Private room, in its menu or on a double-click", async () => {
     renderApp();
     const privateRoom = await room("Private");

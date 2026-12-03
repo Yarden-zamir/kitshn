@@ -21,14 +21,16 @@ const changeIdOf = (data: unknown): ChangeId | null =>
   isRecord(data) && typeof data.changeId === "string" ? (data.changeId as ChangeId) : null;
 
 /**
- * The id that the optimistic view gives to a room or Wire that a call creates. Pure, so React may replay it. The index
- * in the batch keeps two creates of one batch apart.
+ * The id that the optimistic view gives to a room or Wire that a call creates. Pure, so React may replay it. The batch
+ * number and index keep overlapping batches and multiple creates in one batch apart.
  */
-const optimisticId = (call: Call, index: number) => `optimistic-${call.name}-${index}`;
+const optimisticId = (call: Call, batch: number, index: number) =>
+  `optimistic-${call.name}-${batch}-${index}`;
 
-/** A call of the batch with its place in it, for `optimisticId`. */
+/** A call of a batch with its stable batch number and index, for `optimisticId`. */
 interface Pending {
   readonly call: Call;
+  readonly batch: number;
   readonly index: number;
 }
 
@@ -64,35 +66,45 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [live, setLive] = useState<LiveStatus>("connecting");
   const [view, addOptimistic] = useOptimistic(
     snapshot,
-    (current: RoomsSnapshot | null, { call, index }: Pending) =>
-      current === null ? null : applyCall(current, call, optimisticId(call, index)),
+    (current: RoomsSnapshot | null, { call, batch, index }: Pending) =>
+      current === null ? null : applyCall(current, call, optimisticId(call, batch, index)),
   );
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
   const running = useRef(0);
   const missed = useRef(false);
+  /** The number of the last batch that started, so simultaneous batches get distinct optimistic IDs. */
+  const batchSeq = useRef(0);
   /** The number of the last snapshot load that started. A load that ends after a newer one started is stale. */
   const loadSeq = useRef(0);
 
-  /** Loads the snapshot. Resolves with null when a newer load started meanwhile, so its answer must not show. */
-  const loadLatest = async (): Promise<RoomsSnapshot | null> => {
+  /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
+  const loadLatest = async (): Promise<
+    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot }
+    | { readonly status: "stale" }
+    | { readonly status: "error"; readonly error: unknown }
+  > => {
     loadSeq.current += 1;
     const seq = loadSeq.current;
-    const next = await source.load();
-    return seq === loadSeq.current ? next : null;
+    try {
+      const next = await source.load();
+      return seq === loadSeq.current ? { status: "ok", snapshot: next } : { status: "stale" };
+    } catch (error) {
+      return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
+    }
   };
 
   const reload = async () => {
-    try {
-      const next = await loadLatest();
-      if (next === null) return;
-      startTransition(() => {
-        setSnapshot(next);
-        setLoad({ status: "ready" });
-      });
-    } catch (error) {
-      setLoad({ status: "failed", message: String(error) });
+    const result = await loadLatest();
+    if (result.status === "stale") return;
+    if (result.status === "error") {
+      setLoad({ status: "failed", message: String(result.error) });
+      return;
     }
+    startTransition(() => {
+      setSnapshot(result.snapshot);
+      setLoad({ status: "ready" });
+    });
   };
   const handle = useEffectEvent((event: LiveEvent) => {
     if (event.type === "graph.changed" || (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)) {
@@ -122,8 +134,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         return;
       }
       running.current += 1;
+      const batch = (batchSeq.current += 1);
       startTransition(async () => {
-        calls.forEach((call, index) => addOptimistic({ call, index }));
+        calls.forEach((call, index) => addOptimistic({ call, batch, index }));
         const results: OpResult<OpName>[] = [];
         try {
           for (const call of calls) {
@@ -139,15 +152,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const last = running.current === 1;
           const stale = results.some((result) => result.ok) || (last && missed.current);
           if (last) missed.current = false;
-          const reloaded = stale
-            ? await loadLatest().then(
-                (next) => ({ next, failure: null }),
-                (error: unknown) => ({
-                  next: null,
-                  failure: `Could not reload the map: ${message(error)}`,
-                }),
-              )
-            : { next: null, failure: null };
+          const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
+          const reloaded =
+            loaded.status === "ok"
+              ? { next: loaded.snapshot, failure: null }
+              : loaded.status === "error"
+                ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
+                : { next: null, failure: null };
           startTransition(() => {
             if (reloaded.next !== null) setSnapshot(reloaded.next);
             const lastResult = results.at(-1);

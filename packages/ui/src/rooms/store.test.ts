@@ -81,6 +81,54 @@ describe("useRooms", () => {
     });
     expect(hook.result.current.snapshot?.admin).toBe(false);
   });
+
+  it("ignores a stale snapshot load failure after a newer load succeeded", async () => {
+    const { source, hook } = await mountDemo();
+    const current = hook.result.current.snapshot;
+    if (current === null) throw new Error("no snapshot");
+    let failSlow: (err: Error) => void = () => {};
+    const slow = new Promise<RoomsSnapshot>((_, reject) => (failSlow = reject));
+    vi.spyOn(source, "load")
+      .mockImplementationOnce(() => slow)
+      .mockResolvedValueOnce({ ...current, admin: false });
+    let first: Promise<void> = Promise.resolve();
+    await act(async () => {
+      first = hook.result.current.reload();
+      await hook.result.current.reload();
+    });
+    expect(hook.result.current.load.status).toBe("ready");
+    await act(async () => {
+      failSlow(new Error("timed out"));
+      await first;
+    });
+    expect(hook.result.current.load.status).toBe("ready");
+    expect(hook.result.current.snapshot?.admin).toBe(false);
+  });
+
+  it("gives simultaneous batches distinct optimistic ids", async () => {
+    const { source, hook } = await mountDemo();
+    const gate = held<void>();
+    const send = source.call;
+    vi.spyOn(source, "call").mockImplementation(async (name, input) => {
+      await gate.promise;
+      return send(name, input);
+    });
+    let first: Promise<unknown> = Promise.resolve();
+    let second: Promise<unknown> = Promise.resolve();
+    act(() => {
+      first = hook.result.current.run("room.create", { name: "Alpha", parentRoomId: null, public: false });
+      second = hook.result.current.run("room.create", { name: "Beta", parentRoomId: null, public: false });
+    });
+    const created = hook.result.current.snapshot?.graph.rooms.filter((room) =>
+      room.id.startsWith("optimistic-"),
+    );
+    expect(created?.map((room) => room.name)).toEqual(["Alpha", "Beta"]);
+    expect(new Set(created?.map((room) => room.id)).size).toBe(2);
+    gate.release();
+    await act(async () => {
+      await Promise.all([first, second]);
+    });
+  });
 });
 
 describe("moveCards", () => {
