@@ -2,17 +2,40 @@
    (cells 112 × 88, gap 10, pad 12): about 10% over the prototype cells, so card text is 10% over its px sizes too. */
 .map {
   touch-action: none;
-  cursor: grab;
+  cursor: default;
 }
 .map.dragging {
   cursor: grabbing;
   user-select: none;
+}
+/* Hand mode or Space held: a drag pans from anywhere. */
+.map.hand,
+.map.space,
+.map.space .tile {
+  cursor: grab;
+}
+.map.panning,
+.map.panning .tile {
+  cursor: grabbing;
 }
 .world {
   position: absolute;
   left: 0;
   top: 0;
   transform-origin: 0 0;
+}
+/* One transition per jump (Fit, a room focus, a zoom button): GLIDE_MS in RoomsMap.tsx. */
+.world.glide {
+  transition: transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* The marquee of a box selection: an ink edge over a light accent tint. */
+.marquee {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: var(--bw) solid var(--ink);
+  border-radius: var(--r-tag);
 }
 
 /* --- rooms --------------------------------------------------------------------------------------------- */
@@ -263,8 +286,8 @@
   height: 17px;
 }
 .room:hover > .room-knob,
-.tile:hover > .knob,
-.tile.selected > .knob {
+.tile:hover .knob,
+.tile.selected .knob {
   opacity: 1;
   transform: none;
 }
@@ -304,9 +327,12 @@
 .tile.down {
   border-style: dashed;
 }
+/* Selected: an accent ring with an ink edge, outside the hard shadow. */
 .tile.selected {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
+  box-shadow:
+    0 0 0 3px var(--accent),
+    0 0 0 4.5px var(--ink),
+    var(--shadow);
 }
 .tile.pushed {
   box-shadow:
@@ -747,6 +773,23 @@
     filter 220ms ease;
   animation: lift-pop 200ms var(--spring);
 }
+/* The number of cards that a selection drag moves. */
+.ghost-count {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  min-width: 1.4rem;
+  padding: 0 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
 /* Above the tilted card, which paints over its flow siblings. */
 .ghost-pill {
   position: relative;
@@ -1175,20 +1218,50 @@ button.chip:hover .chip-tag {
 .pager-title strong {
   font-weight: 800;
 }
+/* Touch selection mode: the count, Cancel and Done, above the pager. */
+.pick-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  translate: -50% 0;
+  z-index: 31;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 16px);
+  padding: 5px 7px 5px 11px;
+  font-size: 0.82rem;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow);
+}
+.pick-bar strong {
+  font-weight: 800;
+  white-space: nowrap;
+}
+.pick-bar .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 @media (hover: none) {
   .room-actions,
   .room-knob,
-  .tile.selected > .knob {
+  .tile.selected .knob {
     opacity: 1;
     transform: none;
     pointer-events: auto;
   }
 }
 @media (max-width: 720px) {
-  /* Snapped to one room, the Who button sits in the pager. */
-  .map.snapped .who-fab {
+  /* On a phone the Who button sits in the pager. */
+  .map .who-fab {
     display: none;
+  }
+  .pick-bar {
+    bottom: calc(62px + env(safe-area-inset-bottom));
   }
   .who-dock {
     left: 8px;
@@ -1290,6 +1363,7 @@ button.chip:hover .chip-tag {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .world,
   .room,
   .tile,
   .tile-more,
@@ -1371,4 +1445,82 @@ button.chip:hover .chip-tag {
 .member-picks .toggle:has(input:disabled) {
   color: var(--muted);
   cursor: not-allowed;
+}
+
+/* --- Hoist to Room (Access Matrix) and the Group Detail panel -------------------------------------------- */
+.hoists {
+  display: grid;
+  gap: 5px;
+  margin: 0 10px 8px;
+  padding: 0;
+  list-style: none;
+}
+.hoists li,
+.group-wires li,
+.plan-wire {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+}
+.hoists li .btn {
+  margin-left: auto;
+}
+.group-list,
+.group-wires,
+.plan {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.group-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 6px;
+  font-size: 0.82rem;
+  background: var(--surface);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.group-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  font-size: 14px;
+  color: #19191b;
+  background: color-mix(in srgb, var(--accent) 70%, #ffffff);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.room-from,
+.promote {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.room-from {
+  padding: 8px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.room-from .field-wrap {
+  justify-self: stretch;
+}
+.plan {
+  font-size: 0.78rem;
+}
+.plan li {
+  padding-left: 8px;
+  border-left: 3px solid var(--hairline);
+}
+/* A change that takes access away: a coral edge, the text stays ink for contrast. */
+.plan .plan-warn {
+  border-left-color: var(--coral);
 }

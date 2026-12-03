@@ -19,6 +19,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { resultNotice } from "../lib/op.ts";
 import { localRefusal, publicCall } from "./apply.ts";
+import { hoistCalls, hoistable, type Hoist } from "./batch.ts";
 import { tierDrop } from "./drop.ts";
 import { cardFace } from "./face.ts";
 import {
@@ -107,17 +108,25 @@ export function AccessMatrix(props: AccessMatrixProps) {
   const inheritedPublic = !ownPublic && isPublic(graph, target);
   const via = inheritedPublic ? publicVia(graph, target) : null;
   const inside = room ? rollup(graph, room.id) : null;
+  const hoists = room ? hoistable(graph, room.id, now) : [];
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
 
+  /** Sends one call after the local checks. Resolves true when the Worker took it. */
   const send = async (call: Call) => {
     const refusal = localRefusal(props.snapshot, call, Date.now());
     if (refusal !== null) {
       setAlert(refusal);
-      return;
+      return false;
     }
     setAlert(null);
     const result = await props.runCall(call);
     setAlert(resultNotice(result));
+    return result.ok;
+  };
+  /** Hoist to Room: the calls run in order and stop at the first refusal. */
+  const hoist = async (shared: Hoist) => {
+    if (!room) return;
+    for (const call of hoistCalls(graph, room.id, shared)) if (!(await send(call))) return;
   };
 
   const closeEditor = () => {
@@ -158,6 +167,30 @@ export function AccessMatrix(props: AccessMatrixProps) {
                 inside.targets === 1 ? "card or Folder" : "cards and Folders"
               } inside`}
         </p>
+      )}
+      {room && hoists.length > 0 && (
+        <ul className="hoists" aria-label="Direct Wires that cards inside share">
+          {hoists.map((shared) => {
+            const { who, level } = shared.fields;
+            const cards = new Set(shared.wires.map((wire) => wire.targetId)).size;
+            return (
+              <li key={JSON.stringify(shared.fields)}>
+                <span className="chip inherited">
+                  <Icon name={memberIcon(getMember(graph, who))} />
+                  <span className="clip">{memberName(who)}</span>
+                  <span className="chip-tag">{LEVEL_MARK[level]}</span>
+                </span>
+                <span className="muted">
+                  on {cards} of {shared.reach} cards
+                  {cards < shared.reach && ` · all ${shared.reach} get it on the ${kind}`}
+                </span>
+                <Button size="sm" onClick={() => void hoist(shared)}>
+                  Hoist to {kind}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
       )}
 
       {isPrivate ? (

@@ -1,5 +1,5 @@
-// The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel, the dialogs, the `⌘K` palette and the
-// toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
+// The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
+// the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
   GraphError,
   buildGraph,
@@ -16,7 +16,7 @@ import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
-import { Dot, type DotState } from "../primitives/Dot.tsx";
+import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
 import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
@@ -35,13 +35,14 @@ import {
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { cardFace } from "../rooms/face.ts";
+import { GroupPanel, PromoteWires } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
 import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { moveCard, useRooms } from "../rooms/store.ts";
+import { moveCards, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer, formatBytes } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
@@ -76,6 +77,7 @@ const FILE_KINDS = new Set(["file", "site"]);
 /** The card kind that a file dropped on the map makes (the `files` plugin). */
 const FILE_KIND = "file";
 const CLOCK_MS = 30_000;
+const NO_CARDS: ReadonlySet<CardId> = new Set();
 
 /** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
 const PANELS = {
@@ -119,6 +121,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [inboxOpen, setInboxOpen] = useState(false);
   const [askToast, setAskToast] = useState<AskView | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
+  /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
+  const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
   const [newRoom, setNewRoom] = useState(false);
   /** The Member editor: `member: null` makes a new Member. */
   const [memberEdit, setMemberEdit] = useState<{ readonly member: MemberId | null } | null>(null);
@@ -202,24 +206,40 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (result.ok) await store.reload();
     return result;
   };
-  /** One overlay at a time on the right: a panel, the Inbox or a card. */
+  /** One overlay at a time on the right: a panel, the Inbox, a card or a selection. */
   const openPanel = (name: PanelName) => {
     setInboxOpen(false);
     setOpenCard(null);
+    setSelection(NO_CARDS);
     setPanel(name);
   };
   const closePanel = () => {
     setPanel(null);
     setSpotlight(null);
   };
+  /** Selects one card and opens its panel. */
   const openCardPanel = (cardId: CardId) => {
     closePanel();
     setInboxOpen(false);
+    setSelection(new Set([cardId]));
     setOpenCard(cardId);
+  };
+  const closeCardPanel = () => {
+    setOpenCard(null);
+    setSelection(NO_CARDS);
+  };
+  /** A selection from the map. One card shows its ring only; 2 or more open the Group Detail panel. */
+  const selectCards = (next: ReadonlySet<CardId>) => {
+    setSelection(next);
+    setOpenCard(null);
+    if (next.size < 2) return;
+    closePanel();
+    setInboxOpen(false);
   };
   const openInbox = () => {
     closePanel();
     setOpenCard(null);
+    setSelection(NO_CARDS);
     setAskToast(null);
     setInboxOpen(true);
   };
@@ -255,6 +275,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
+  /** The selected cards that still exist: a delete or an Undo can take one away. */
+  const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
   const cardActivity = byCard(activities.values());
   const looseJobs = [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length;
 
@@ -421,6 +443,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             now={now}
             store={store}
             activity={cardActivity}
+            selection={selection}
+            onSelect={selectCards}
             onOpenCard={openCardPanel}
             onEditMember={(member) => setMemberEdit({ member })}
             onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
@@ -474,7 +498,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               store={store}
               source={source}
               activity={cardActivity.get(card.id)}
-              onClose={() => setOpenCard(null)}
+              onClose={closeCardPanel}
+            />
+          )}
+          {selected.length >= 2 && (
+            <GroupPanel
+              graph={ready}
+              now={now}
+              store={store}
+              cards={selected}
+              onDeselect={(cardId) =>
+                selectCards(new Set(selected.map((each) => each.id).filter((id) => id !== cardId)))
+              }
+              onClose={() => selectCards(NO_CARDS)}
             />
           )}
         </main>
@@ -550,7 +586,7 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
         <div className="card-panel-row">
           <Tag>{card.kind}</Tag>
           <Dot state={face.status} />
-          <span className="muted">{face.status}</span>
+          <span className="muted">{DOT_TEXT[face.status]}</span>
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
         </div>
         {face.address !== null && <AddressPill address={face.address} status={face.status} />}
@@ -563,9 +599,10 @@ function CardPanel({ card, graph, snapshot, now, store, source, activity, onClos
         <div className="label">Room</div>
         <MoveTo
           graph={graph}
-          card={card}
-          onMove={(toRoomId) => void moveCard(store, graph, card, toRoomId)}
+          current={card.roomId}
+          onMove={(toRoomId) => void moveCards(store, graph, [card], toRoomId)}
         />
+        <PromoteWires graph={graph} now={now} store={store} card={card} />
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}

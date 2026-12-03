@@ -58,6 +58,12 @@ export const foldersOf = (graph: Graph, roomId: RoomId): Room[] =>
 export const cardsIn = (graph: Graph, roomId: RoomId): Card[] =>
   [...graph.cards.values()].filter((card) => card.roomId === roomId);
 
+/** The cards of a Room and of its Folders: every card that inherits the Wires of the Room. */
+export const cardsInside = (graph: Graph, roomId: RoomId): Card[] => [
+  ...cardsIn(graph, roomId),
+  ...foldersOf(graph, roomId).flatMap((folder) => cardsIn(graph, folder.id)),
+];
+
 /** Bloom: a card shows in full color once anyone can reach it, through a Wire or `public`. */
 export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
@@ -236,12 +242,9 @@ export const roomInHighlight = (highlight: Highlight, box: RoomBox) =>
 
 /** The rollup of a room: the direct Wires on its cards and Folders, which the room Wires do not show. */
 export function rollup(graph: Graph, roomId: RoomId) {
-  const folders = foldersOf(graph, roomId);
   const targets: Target[] = [
-    ...folders.map((folder) => roomTarget(folder.id)),
-    ...[roomId, ...folders.map((folder) => folder.id)].flatMap((id) =>
-      cardsIn(graph, id).map((card) => cardTarget(card.id)),
-    ),
+    ...foldersOf(graph, roomId).map((folder) => roomTarget(folder.id)),
+    ...cardsInside(graph, roomId).map((card) => cardTarget(card.id)),
   ];
   const counts = targets.map((target) => directWires(graph, target).length).filter((count) => count > 0);
   return { wires: counts.reduce((sum, count) => sum + count, 0), targets: counts.length };
@@ -264,11 +267,15 @@ export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireF
   return [...out.values()];
 }
 
-/** The Folder that moving `card` to `toRoomId` leaves with no card, or null. Folders hold no Folders. */
-export function emptiedFolder(graph: Graph, card: Card, toRoomId: RoomId): Room | null {
-  const from = graph.rooms.get(card.roomId);
-  if (!from || from.parentRoomId === null || from.id === toRoomId) return null;
-  return cardsIn(graph, from.id).every((each) => each.id === card.id) ? from : null;
+/** The Folders that moving `cards` to `toRoomId` leaves with no card. Folders hold no Folders. */
+export function emptiedFolders(graph: Graph, cards: readonly Card[], toRoomId: RoomId): Room[] {
+  const moving = new Set(cards.map((card) => card.id));
+  const sources = new Set(cards.map((card) => card.roomId));
+  return [...sources].flatMap((roomId) => {
+    const from = graph.rooms.get(roomId);
+    if (!from || from.parentRoomId === null || from.id === toRoomId) return [];
+    return cardsIn(graph, from.id).every((each) => moving.has(each.id)) ? [from] : [];
+  });
 }
 
 /** Whether `card.delete` would refuse `card`, with the reason, as the Worker checks it (store keys aside). */

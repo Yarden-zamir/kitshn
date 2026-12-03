@@ -1,0 +1,109 @@
+import {
+  buildGraph,
+  type CardId,
+  type GraphInput,
+  type MemberId,
+  type RoomId,
+  type Wire,
+  type WireId,
+} from "@kitshn/core/client";
+import { describe, expect, it } from "vitest";
+import { cardsInRect, commonRoom, hoistCalls, hoistable, roomPlan, sharedWires } from "./batch.ts";
+import { demoGraph } from "./demo.ts";
+import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
+import { layoutRooms } from "./model.ts";
+
+const NOW = Date.UTC(2026, 11, 1, 12);
+const card = (id: string) => id as CardId;
+const cardWire = (id: string, cardId: string, who: string, level: Wire["level"]): Wire => ({
+  id: id as WireId,
+  who: who as MemberId,
+  level,
+  ops: null,
+  needsPasskey: false,
+  asks: null,
+  endsAt: null,
+  targetKind: "card",
+  targetId: cardId as CardId,
+});
+/** The demo graph, where `docs` and `config` (both in Sites) hold the same direct Wire for sam. */
+const graph = (extra: readonly Wire[] = []) => {
+  const input = demoGraph(NOW);
+  const wires: GraphInput["wires"] = [
+    ...input.wires,
+    cardWire("w-docs-sam", "docs", "sam", "view"),
+    cardWire("w-config-sam", "config", "sam", "view"),
+    cardWire("w-config-dana", "config", "dana", "use"),
+    ...extra,
+  ];
+  return buildGraph({ ...input, wires });
+};
+
+describe("selection plans", () => {
+  it("finds the direct Wires that every selected card holds, and only those", () => {
+    const shared = sharedWires(graph(), [card("docs"), card("config")], NOW);
+    expect(shared.map((group) => [group.fields.who, group.fields.level])).toEqual([["sam", "view"]]);
+    expect(shared[0]?.wires.map((wire) => wire.id)).toEqual(["w-docs-sam", "w-config-sam"]);
+    expect(sharedWires(graph(), [card("docs"), card("minecraft")], NOW)).toEqual([]);
+  });
+
+  it("previews a new Room: the shared Wires move, the rest stay, and the Wires of the old Room stop", () => {
+    const plan = roomPlan(graph(), [card("docs"), card("config")], NOW);
+    expect(plan.grants).toHaveLength(1);
+    expect(plan.kept).toBe(1);
+    expect(plan.leaves.map(({ room, wires }) => [room.id, wires.length])).toEqual([["sites", 2]]);
+    // A Private card has nothing to lose: Private holds no Wires.
+    const promote = roomPlan(graph(), [card("trip-video")], NOW);
+    expect(promote.grants.map((group) => group.fields.who)).toEqual(["dana"]);
+    expect(promote.leaves).toEqual([]);
+  });
+
+  it("names the one top-level Room that holds every card, for a Folder", () => {
+    const g = graph();
+    const of = (...ids: string[]) => ids.flatMap((id) => g.cards.get(card(id)) ?? []);
+    expect(commonRoom(g, of("docs", "config"))?.id).toBe("sites");
+    expect(commonRoom(g, of("docs", "minecraft"))).toBeNull();
+    expect(commonRoom(g, of("pr-412", "pr-415"))).toBeNull();
+  });
+
+  it("hoists a Wire that 2 cards inside share: grant on the Room first, then remove the card copies", () => {
+    const g = graph();
+    const [hoist] = hoistable(g, "sites" as RoomId, NOW);
+    if (!hoist) throw new Error("no hoist");
+    // Sites holds 4 cards and its Folder Previews 2: all 6 get the Wire.
+    expect(hoist.reach).toBe(6);
+    expect(hoistCalls(g, "sites" as RoomId, hoist).map((call) => call.name)).toEqual([
+      "wire.set",
+      "wire.delete",
+      "wire.delete",
+    ]);
+    expect(hoistable(g, "games" as RoomId, NOW)).toEqual([]);
+    // The Room holds the Wire already: only the copies go.
+    const onRoom = graph([
+      { ...cardWire("w-sites-sam", "x", "sam", "view"), targetKind: "room", targetId: "sites" as RoomId },
+    ]);
+    const [again] = hoistable(onRoom, "sites" as RoomId, NOW);
+    if (!again) throw new Error("no hoist");
+    expect(hoistCalls(onRoom, "sites" as RoomId, again).map((call) => call.name)).toEqual([
+      "wire.delete",
+      "wire.delete",
+    ]);
+  });
+
+  it("selects the card tiles that a marquee touches, on the logical grid", () => {
+    const g = graph();
+    const boxes = layoutRooms(g, EMPTY_LAYOUT);
+    const placed = boxes.map((box) => ({ x: box.x + PAD, y: box.y + HEAD + PAD, items: box.items }));
+    const games = boxes.find((box) => box.room.id === "games");
+    const tile = games?.items.find((item) => item.kind === "card");
+    if (!games || tile?.kind !== "card") throw new Error("no Games tile");
+    const left = games.x + PAD + 4;
+    const top = games.y + HEAD + PAD + 4;
+    expect(cardsInRect(placed, { left, top, right: left + 10, bottom: top + 10 })).toEqual([tile.card.id]);
+    expect(cardsInRect(placed, { left: -900, top: -900, right: -800, bottom: -800 })).toEqual([]);
+    const all = cardsInRect(placed, { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 });
+    // Folder tiles are not cards: the cards inside a closed Folder stay out.
+    expect(all).not.toContain("pr-412");
+    expect(all).toContain("minecraft");
+  });
+});
