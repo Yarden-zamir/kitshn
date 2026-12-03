@@ -71,7 +71,7 @@ describe("createRegistry", () => {
     const cards = cardsOf();
     const { keys } = await jwtSigner();
     const registry = createRegistry([
-      cfAccessPlugin({ teamDomain: "team.example.com", audiences: ["aud"], passkeyAudience: "pk", keys }),
+      cfAccessPlugin({ teamDomain: "team.example.com", audiences: ["aud"], passkeyAudiences: ["pk"], keys }),
       githubPlugin({
         verify: { audience: "https://kit.example.com", ownerIds: ["1"], keys },
         cards,

@@ -22,7 +22,8 @@ import {
   type PlanInput,
   type TunnelSites,
 } from "../reconcile/plan.ts";
-import { daemonTunnels, placeMachines, type DaemonTunnel } from "./connect.ts";
+import { placeMachines } from "./connect.ts";
+import { cardHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 
@@ -45,8 +46,9 @@ const ingressOf = (service: Service) =>
 /**
  * The exposures of every card whose plugin declares them, then the tunnel exposures that daemons reported (`daemon`,
  * from `daemonTunnels`). A card whose body does not decode loses its exposures, so its hostnames close and the rest of
- * the map still reconciles; the error goes to the log. A daemon exposure of a hostname that another exposure claims
- * stays out, so it can never take a hostname away or stop the plan.
+ * the map still reconciles; the error goes to the log. A hostname that two cards declare stays with the first card
+ * in id order, and a daemon exposure of a hostname that another exposure claims stays out, so no card can take a
+ * hostname away or stop the plan. Hostnames compare in lowercase.
  * Known limit: `offline` is always false, because the kernel has no machine state yet (K-1108). Revisit with WP3.
  */
 export function exposuresOf(
@@ -55,16 +57,21 @@ export function exposuresOf(
   config: CloudflareConfig,
   daemon: readonly (DaemonTunnel & { readonly placeId: CardId })[] = [],
 ): Exposure[] {
-  const declared = declaredExposures(graph, registry, config);
-  const claimed = new Set(declared.map((exposure) => exposure.hostname));
+  const claimed = new Set<string>();
+  const declared = declaredExposures(graph, registry, config).filter(({ cardId, hostname }) => {
+    const host = hostname.toLowerCase();
+    if (!claimed.has(host)) return claimed.add(host);
+    console.warn(`v3 exposure ${hostname} of ${cardId} is claimed already; it stays out`);
+    return false;
+  });
   const reported = daemon.flatMap(({ placeId, cardId, hostname, service, httpHostHeader }): Exposure[] => {
-    if (claimed.has(hostname)) {
+    if (claimed.has(hostname.toLowerCase())) {
       console.warn(`v3 daemon exposure ${hostname} of ${cardId} is claimed already; it stays out`);
       return [];
     }
     const tunnelId = config.tunnelOf(placeId);
     if (tunnelId === null) return [];
-    claimed.add(hostname);
+    claimed.add(hostname.toLowerCase());
     const target = {
       kind: "tunnel",
       tunnelId,
@@ -111,37 +118,24 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
 /** #348: the kinds of cards that a tunnel of their place serves under their hostnames. */
 const TUNNEL_SITE_KINDS: ReadonlySet<string> = new Set([COMPOSE_APP_KIND, "site.compose", "site.live"]);
 
-/** The hostnames on the body of a site card: v3 `hostname`, the face `address`, and the v2 `addresses`. */
-const SiteBody = Schema.Struct({
-  hostname: Schema.optionalKey(Schema.String),
-  address: Schema.optionalKey(Schema.String),
-  v2: Schema.optionalKey(
-    Schema.Struct({
-      addresses: Schema.optionalKey(Schema.Array(Schema.String)),
-      /** K-824: an instance on another machine serves its own address there. */
-      instances: Schema.optionalKey(
-        Schema.Array(Schema.Struct({ machine: Schema.String, address: Schema.String })),
-      ),
-    }),
-  ),
+/** K-824: the instances of a v2 Compose card; an instance on another machine serves its own address there. */
+const V2Instances = Schema.Struct({
+  v2: Schema.Struct({
+    instances: Schema.Array(Schema.Struct({ machine: Schema.String, address: Schema.String })),
+  }),
 });
-const decodeSiteBody = Schema.decodeUnknownOption(SiteBody);
+const decodeInstances = Schema.decodeUnknownOption(V2Instances);
 
+/** The hostnames that the tunnel of the place of a site card serves for it. */
 function siteHostnames(card: Card): string[] {
-  const body = decodeSiteBody(card.body);
-  if (Option.isNone(body)) {
-    console.error(
-      `v3 site card ${card.id} has a body with no readable hostnames; its tunnel rules are not guarded`,
-    );
-    return [];
-  }
-  const { hostname, address, v2 } = body.value;
+  const instances = Option.match(decodeInstances(card.body), {
+    onNone: () => [],
+    onSome: (body) => body.v2.instances,
+  });
   const elsewhere = new Set(
-    (v2?.instances ?? []).filter((each) => each.machine !== card.placeId).map((each) => each.address),
+    instances.filter((each) => each.machine !== card.placeId).map((each) => each.address.toLowerCase()),
   );
-  return [hostname, address, ...(v2?.addresses ?? [])].filter(
-    (each): each is string => each !== undefined && !elsewhere.has(each),
-  );
+  return cardHostnames(card.body).filter((hostname) => !elsewhere.has(hostname));
 }
 
 const IngressRule = Schema.Struct({

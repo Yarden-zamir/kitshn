@@ -1,4 +1,4 @@
-import { verifyAttestation } from "@kitshn/edge/attest";
+import { verifyAttestation, verifyPluginCall } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
@@ -11,7 +11,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
 import { type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
-import { OWNER_ONLY, type SocketAccess, servePlugins, socketAccess } from "./socket.ts";
+import { OWNER_ONLY, type SocketAccess, exposureProblem, servePlugins, socketAccess } from "./socket.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
 
 /** A plugin process: sends lines and records what the daemon sends. */
@@ -355,7 +355,7 @@ describe("local plugin socket", () => {
   });
 
   it("lets a bare call-op reach only the plugin's own card lifecycle", async () => {
-    const { path, calls } = await setup();
+    const { path, calls, key } = await setup();
     const client = pluginClient(path);
     client.send(t3);
     await client.reply("1");
@@ -373,8 +373,50 @@ describe("local plugin socket", () => {
       error: expect.stringContaining("needs a subject"),
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.headers.get("x-kitshn-plugin")).toBe("t3code");
+    // The machine key signs the plugin name and the place, so the Access service token alone cannot name a plugin.
+    const signed = await verifyPluginCall(
+      String(calls[0]?.headers.get("x-kitshn-plugin")),
+      () => key!.x,
+      1_000_001,
+    );
+    expect(signed).toEqual({
+      ok: true,
+      payload: { v: 1, placeId: "m1", plugin: "t3code", exp: 1_000_000 + 60_000 },
+    });
     expect(calls[0]?.headers.get("x-kitshn-attest")).toBeNull();
+  });
+
+  it("sends no bare call-op without a machine key", async () => {
+    const { path, calls } = await setup(null, { key: null });
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    const input = { kind: "t3code-thread", roomId: "dev", placeId: null, body: {} };
+    client.send({ type: "call-op", id: "o1", op: "card.create", input });
+    expect(await client.reply("o1")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no machine.key"),
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("lets a plugin expose only cards of its own kinds, with no reserved name", () => {
+    const table = (kind?: string) => ({
+      cardId: C("c"),
+      ...(kind === undefined ? {} : { kind }),
+      public: false,
+      rows: [],
+    });
+    expect(exposureProblem("t3code", table("t3code-app"), C("c"))).toBeNull();
+    expect(exposureProblem("t3code", table("t3code"), C("c"))).toBeNull();
+    expect(exposureProblem("t3code", null, C("c"))).toContain("not placed on this machine");
+    for (const kind of ["compose-app", "claude-proxy-endpoint", "t3codex", "place"])
+      expect(exposureProblem("t3code", table(kind), C("c"))).toContain(`not ${kind}`);
+    // A name that owns a kind of kitshn itself exposes nothing, not even a card of a kind that it would own.
+    expect(exposureProblem("local", table("local-port"), C("c"))).toContain("exposes only cards");
+    expect(exposureProblem("compose", table("compose-app"), C("c"))).toContain("exposes only cards");
+    // A Worker older than the kind field sends none, so nothing is exposed until it upgrades.
+    expect(exposureProblem("t3code", table(), C("c"))).toContain("until kitshn upgrades");
   });
 
   it("routes Worker ops and streams to the plugin process", async () => {
@@ -415,7 +457,13 @@ describe("local plugin socket", () => {
   it("names the link proxy only for a reached card, and relays exposures and state", async () => {
     const { path, reach, grants, states, host, linkSocket } = await setup();
     reach.replace([{ cardId: C("peer"), machineId: "m2", address: "peer.example.com" }]);
-    grants.replace([{ cardId: C("t3"), public: false, rows: [] }], "h");
+    grants.replace(
+      [
+        { cardId: C("t3"), kind: "t3code-app", public: false, rows: [] },
+        { cardId: C("app"), kind: "compose-app", public: false, rows: [] },
+      ],
+      "h",
+    );
     states.set("t3code", "machine", { projects: 2 }, "r1");
     const client = pluginClient(path);
     client.send(t3);
@@ -439,11 +487,26 @@ describe("local plugin socket", () => {
       hostname: "t3.example.com",
       service: { kind: "port", port: 3773 },
     };
+    // A placed card of another plugin's kind takes no exposure of this plugin.
+    client.send({ type: "expose", id: "e0", exposures: [{ ...tunnel, cardId: "app" }] });
+    expect(await client.reply("e0")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("not compose-app"),
+    });
+    // A card of its own kind takes an exposure at once, with no bare call-op since the daemon started.
     client.send({ type: "expose", id: "e1", exposures: [tunnel] });
     await client.reply("e1");
     expect(host.exposures()).toEqual([tunnel]);
     client.send({ type: "expose", id: "e2", exposures: [{ ...tunnel, cardId: "elsewhere" }] });
     expect(await client.reply("e2")).toMatchObject({ ok: false });
+    // A socket path could name Docker or kitshn's own sockets.
+    const docker = { ...tunnel, service: { kind: "unix", path: "/var/run/docker.sock" } };
+    client.send({ type: "expose", id: "e3", exposures: [docker] });
+    expect(await client.reply("e3")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("loopback port"),
+    });
+    expect(host.exposures()).toEqual([tunnel]);
     client.send({ type: "state-set", id: "s1", blob: {} });
     expect(await client.reply("s1")).toMatchObject({
       ok: false,
@@ -513,7 +576,7 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
     });
   });
 
-  it("reads the status of an Ask as the attested subject or as the machine", async () => {
+  it("reads the status of an Ask as the attested subject only", async () => {
     const view = {
       id: "ask/1",
       state: "approved",
@@ -537,10 +600,10 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
     expect(calls[0]?.headers.get("cf-access-client-id")).toBe("m1-client");
     const check = await verifyAttestation(calls[0]!.headers.get("x-kitshn-attest")!, () => key!.x, 1_000_001);
     expect(check).toMatchObject({ ok: true, payload: { subject: "thread-1" } });
+    // A call without a subject makes no Ask, so a read without one would only see Asks of the machine or another plugin.
     client.send({ type: "ask-status", id: "q2", askId: "ask/1" });
-    await client.reply("q2");
-    expect(calls[1]?.headers.get("x-kitshn-attest")).toBeNull();
-    expect(calls[1]?.headers.get("x-kitshn-plugin")).toBeNull();
+    expect(await client.reply("q2")).toMatchObject({ ok: false, error: expect.stringContaining("subject") });
+    expect(calls).toHaveLength(1);
   });
 
   it("answers a missing Ask with its code", async () => {
@@ -549,7 +612,7 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
     const client = pluginClient(path);
     client.send(t3);
     await client.reply("1");
-    client.send({ type: "ask-status", id: "q1", askId: "gone" });
+    client.send({ type: "ask-status", id: "q1", askId: "gone", subject: "thread-1" });
     expect(await client.reply("q1")).toMatchObject({ ok: false, code: "not-found" });
   });
 

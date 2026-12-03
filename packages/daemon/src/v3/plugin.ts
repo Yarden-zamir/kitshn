@@ -11,6 +11,8 @@ export interface OpContext {
   readonly caller: Caller;
   /** Undecoded: each handler decodes its own input. */
   readonly input: unknown;
+  /** Aborts when nobody waits for the answer any more (the Worker link closed). Missing: the op is never cancelled. */
+  readonly signal?: AbortSignal;
 }
 
 /** Where a stream op writes its bytes. The bytes go out live and are never stored. */

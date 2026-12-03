@@ -6,8 +6,13 @@ import { signText, verifyText, type MachinePrivateKey } from "./machine.ts";
 
 /** The header that carries an attestation on `/op/*` and `/mcp`. */
 export const ATTEST_HEADER = "x-kitshn-attest";
-/** The header with which the daemon names the plugin of a call that carries no attestation (bare `call-op`). */
+/**
+ * The header of a call that carries no attestation (bare `call-op`): a plugin-call token that the machine key signs
+ * (`signPluginCall`), so the Access service token of a machine alone cannot name a plugin.
+ */
 export const PLUGIN_HEADER = "x-kitshn-plugin";
+/** A plugin-call token proves one call, so it lives this long. */
+export const PLUGIN_CALL_TTL_MS = 60_000;
 
 /** A plugin name: lowercase, the part of an op or card kind before the dot. */
 export const PLUGIN_NAME = /^[a-z][a-z0-9-]{0,39}$/;
@@ -36,8 +41,19 @@ export interface AttestPayload {
   readonly exp: number;
 }
 
-export type AttestCheck =
-  { readonly ok: true; readonly payload: AttestPayload } | { readonly ok: false; readonly reason: string };
+/** The claim of a plugin-call token: the daemon of `placeId` sends this call for its plugin `plugin`. */
+export interface PluginCallPayload {
+  readonly v: 1;
+  readonly placeId: string;
+  readonly plugin: string;
+  /** Epoch ms. The token is valid while `now < exp`. */
+  readonly exp: number;
+}
+
+export type TokenCheck<P> =
+  { readonly ok: true; readonly payload: P } | { readonly ok: false; readonly reason: string };
+export type AttestCheck = TokenCheck<AttestPayload>;
+export type PluginCallCheck = TokenCheck<PluginCallPayload>;
 
 const isControl = (code: number) => code <= 0x1f || (code >= 0x7f && code <= 0x9f);
 const hasControl = (text: string) => [...text].some((char) => isControl(char.codePointAt(0)!));
@@ -105,8 +121,56 @@ const toBase64url = (bytes: Uint8Array) =>
 const fromBase64url = (text: string) =>
   Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
 
-/** The domain prefix keeps a connect or forward signature from passing as an attestation. */
-const signedText = (body: string) => `kitshn-attest-v1\n${body}`;
+/** The domain prefix of each token kind keeps a connect or forward signature, or another token, from passing as one. */
+const ATTEST_DOMAIN = "kitshn-attest-v1";
+const PLUGIN_CALL_DOMAIN = "kitshn-plugin-call-v1";
+
+/** `<base64url JSON payload>.<signature of the domain and the payload>`. */
+async function signToken(key: MachinePrivateKey, domain: string, payload: object): Promise<string> {
+  const body = toBase64url(new TextEncoder().encode(JSON.stringify(payload)));
+  return `${body}.${await signText(key, `${domain}\n${body}`)}`;
+}
+
+/**
+ * Opens a token of `signToken`: `decode` checks the payload, and the signature must come from the key of the place that
+ * the payload names. `keyOf` returns null for a place with no key, which fails closed like a bad signature. The caller
+ * checks the expiry.
+ */
+async function openToken<P extends { readonly placeId: string }>(
+  token: string,
+  domain: string,
+  decode: (value: Record<string, unknown>) => P | string,
+  keyOf: (placeId: string) => string | null,
+): Promise<TokenCheck<P>> {
+  const dot = token.indexOf(".");
+  if (dot < 1 || dot !== token.lastIndexOf("."))
+    return { ok: false, reason: "the token is not <payload>.<signature>" };
+  const body = token.slice(0, dot);
+  let value: unknown;
+  try {
+    value = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(fromBase64url(body)),
+    );
+  } catch {
+    return { ok: false, reason: "the token is not base64url JSON" };
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return { ok: false, reason: "the token holds no object" };
+  const payload = decode(value as Record<string, unknown>);
+  if (typeof payload === "string") return { ok: false, reason: payload };
+  const publicKey = keyOf(payload.placeId);
+  if (publicKey === null) return { ok: false, reason: `the place ${payload.placeId} has no machine key` };
+  if (!(await verifyText(publicKey, `${domain}\n${body}`, token.slice(dot + 1))))
+    return { ok: false, reason: "the token does not carry a signature of its machine" };
+  return { ok: true, payload };
+}
+
+/** Why an expiry is not valid at `now`, or null. An expiry may lie at most `maxTtlMs` and the clock skew ahead. */
+function expiryProblem(exp: number, now: number, maxTtlMs: number): string | null {
+  if (now >= exp) return "the token expired";
+  if (exp > now + maxTtlMs + CLOCK_SKEW_MS) return "the token lives longer than the longest TTL";
+  return null;
+}
 
 /** Signs a token for one subject of one plugin. Throws for a subject, plugin, labels or TTL that the rules refuse. */
 export async function signAttestation(
@@ -137,21 +201,11 @@ export async function signAttestation(
     ...(claim.group === undefined ? {} : { group: claim.group }),
     exp,
   };
-  const body = toBase64url(new TextEncoder().encode(JSON.stringify(payload)));
-  return { token: `${body}.${await signText(key, signedText(body))}`, exp };
+  return { token: await signToken(key, ATTEST_DOMAIN, payload), exp };
 }
 
-function decodePayload(body: string): AttestPayload | string {
-  let value: unknown;
-  try {
-    value = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(fromBase64url(body)),
-    );
-  } catch {
-    return "the token is not base64url JSON";
-  }
-  if (typeof value !== "object" || value === null) return "the token holds no object";
-  const { v, placeId, plugin, subject, labels, group, exp } = value as Record<string, unknown>;
+function decodeAttestPayload(value: Record<string, unknown>): AttestPayload | string {
+  const { v, placeId, plugin, subject, labels, group, exp } = value;
   if (v !== 1) return "the token has an unknown version";
   if (typeof placeId !== "string" || placeId === "") return "the token names no place";
   if (typeof plugin !== "string" || !PLUGIN_NAME.test(plugin)) return "the token names no valid plugin";
@@ -183,18 +237,45 @@ export async function verifyAttestation(
   keyOf: (placeId: string) => string | null,
   now: number,
 ): Promise<AttestCheck> {
-  const dot = token.indexOf(".");
-  if (dot < 1 || dot !== token.lastIndexOf("."))
-    return { ok: false, reason: "the token is not <payload>.<signature>" };
-  const body = token.slice(0, dot);
-  const payload = decodePayload(body);
-  if (typeof payload === "string") return { ok: false, reason: payload };
-  const publicKey = keyOf(payload.placeId);
-  if (publicKey === null) return { ok: false, reason: `the place ${payload.placeId} has no machine key` };
-  if (!(await verifyText(publicKey, signedText(body), token.slice(dot + 1))))
-    return { ok: false, reason: "the token does not carry a signature of its machine" };
-  if (now >= payload.exp) return { ok: false, reason: "the token expired" };
-  if (payload.exp > now + ATTEST_MAX_TTL_MS + CLOCK_SKEW_MS)
-    return { ok: false, reason: "the token lives longer than the longest TTL" };
-  return { ok: true, payload };
+  const check = await openToken(token, ATTEST_DOMAIN, decodeAttestPayload, keyOf);
+  if (!check.ok) return check;
+  const problem = expiryProblem(check.payload.exp, now, ATTEST_MAX_TTL_MS);
+  return problem === null ? check : { ok: false, reason: problem };
+}
+
+/** Signs the plugin-call token of one bare `call-op` of `plugin` (`PLUGIN_HEADER`). */
+export function signPluginCall(
+  key: MachinePrivateKey,
+  claim: { readonly placeId: string; readonly plugin: string },
+  now: number,
+): Promise<string> {
+  if (!PLUGIN_NAME.test(claim.plugin)) throw new Error(`${claim.plugin} is no plugin name`);
+  const payload: PluginCallPayload = {
+    v: 1,
+    placeId: claim.placeId,
+    plugin: claim.plugin,
+    exp: now + PLUGIN_CALL_TTL_MS,
+  };
+  return signToken(key, PLUGIN_CALL_DOMAIN, payload);
+}
+
+function decodePluginCallPayload(value: Record<string, unknown>): PluginCallPayload | string {
+  const { v, placeId, plugin, exp } = value;
+  if (v !== 1) return "the token has an unknown version";
+  if (typeof placeId !== "string" || placeId === "") return "the token names no place";
+  if (typeof plugin !== "string" || !PLUGIN_NAME.test(plugin)) return "the token names no valid plugin";
+  if (typeof exp !== "number" || !Number.isSafeInteger(exp)) return "the token has no expiry";
+  return { v, placeId, plugin, exp };
+}
+
+/** Verifies a plugin-call token against the public key of the place that it names, like `verifyAttestation`. */
+export async function verifyPluginCall(
+  token: string,
+  keyOf: (placeId: string) => string | null,
+  now: number,
+): Promise<PluginCallCheck> {
+  const check = await openToken(token, PLUGIN_CALL_DOMAIN, decodePluginCallPayload, keyOf);
+  if (!check.ok) return check;
+  const problem = expiryProblem(check.payload.exp, now, PLUGIN_CALL_TTL_MS);
+  return problem === null ? check : { ok: false, reason: problem };
 }

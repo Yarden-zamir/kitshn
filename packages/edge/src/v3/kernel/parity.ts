@@ -4,11 +4,12 @@
 import { PLACE_KIND, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
-import { FILE_KIND, SITE_KIND } from "../plugins/files.ts";
+import { FILE_KIND, SITE_KIND } from "../../core/kinds.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
 import { cardTitle, nameOf } from "./graph.ts";
+import { ACCESS_KIND } from "./kinds.ts";
 import { error } from "./router.ts";
 import { isAdmin, visibleGraph } from "./state.ts";
 
@@ -429,10 +430,22 @@ async function signOutAll(context: ParityContext): Promise<Response> {
   store.putMeta(context.sql, SIGNED_OUT_KEY, String(Math.floor(context.now / 1000) * 1000));
   const client = context.cloudflare;
   if (client === null) return ok({ revoked: [], left: [] });
-  const apps = store.cfObjectsOfKind(context.sql, "access_app").flatMap((row) => {
-    const applied = Schema.decodeUnknownOption(AppliedId)(row.applied);
-    return Option.isSome(applied) ? [{ key: row.key, id: applied.value.id }] : [];
-  });
+  // The reconciler's apps, then the v2 apps that the importer adopted (`app:<cardId>:<host>`) and the reconciler
+  // has not replaced yet. One Access app counts once.
+  const rows = [
+    ...store.cfObjectsOfKind(context.sql, "access_app"),
+    ...store.cfObjectsOfKind(context.sql, ACCESS_KIND).filter((row) => row.key.startsWith("app:")),
+  ];
+  const apps = [
+    ...new Map(
+      rows.flatMap((row) => {
+        const applied = Schema.decodeUnknownOption(AppliedId)(row.applied);
+        return Option.isSome(applied)
+          ? [[applied.value.id, { key: row.key, id: applied.value.id }] as const]
+          : [];
+      }),
+    ).values(),
+  ];
   const revoked: string[] = [];
   const left: string[] = [];
   // K-406: one request stays under the subrequest limit; the rest is left for the next call.

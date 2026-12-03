@@ -1,6 +1,7 @@
 // The `github` edge plugin: capability 8 for `repo` leaves from GitHub Actions OIDC tokens with the preview `actor`
 // gate (docs/v3/architecture.md section 2.4), the `repo` card, and the ops `github.mint_token` and
 // `github.rerun_on_allow`.
+import { REPO_KIND } from "../../core/kinds.ts";
 import { cardTarget } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Schema } from "effect";
@@ -18,7 +19,6 @@ import {
 } from "./contract.ts";
 
 export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
-export const REPO_KIND = "repo";
 
 const PREVIEW_EVENTS = new Set(["pull_request", "pull_request_target"]);
 

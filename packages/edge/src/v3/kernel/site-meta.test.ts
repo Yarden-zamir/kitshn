@@ -38,5 +38,7 @@ describe("frameCheck", () => {
     expect(check({ "x-frame-options": "deny" })).toBe(false);
     expect(check({ "x-frame-options": "DENY", "content-security-policy": "frame-ancestors *" })).toBe(true);
     expect(check({})).toBe(true);
+    // A header sent twice reaches the Worker joined with a comma; any blocking value blocks.
+    expect(check({ "x-frame-options": "ALLOWALL, DENY" })).toBe(false);
   });
 });

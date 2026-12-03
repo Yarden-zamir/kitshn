@@ -1,14 +1,13 @@
 // The `cf-app` edge plugin: a Cloudflare Worker as a card, with a `worker` exposure for its hostnames and the ops
 // `deploy`, `teardown`, `logs` and `logs_live`. `logs_live` returns the URL of a Cloudflare tail, so the browser
 // streams from Cloudflare directly and the kitshn Worker serves 0 requests for it (section 4).
+import { CF_APP_KIND } from "../../core/kinds.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import type { LogAnswer } from "../../core/logs.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";
 import { CardIdSchema, callOp, onCard, readCard, type CardReader, type Plugin } from "./contract.ts";
-
-export const CF_APP_KIND = "cf-app";
 
 /** A script name that Cloudflare accepts. */
 const Script = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/));

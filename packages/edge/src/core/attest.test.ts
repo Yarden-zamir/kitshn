@@ -4,8 +4,10 @@ import {
   attestTtl,
   pluginOwnsKind,
   signAttestation,
+  signPluginCall,
   subjectProblem,
   verifyAttestation,
+  verifyPluginCall,
 } from "./attest.ts";
 import { newMachineKey } from "./machine.ts";
 
@@ -62,5 +64,20 @@ describe("plugin attestations", () => {
     expect(pluginOwnsKind("t3", "t3-thread")).toBe(true);
     expect(pluginOwnsKind("t3", "t30")).toBe(false);
     expect(pluginOwnsKind("t3", "compose-app")).toBe(false);
+  });
+
+  it("keeps a plugin-call token and an attestation apart, though one machine key signs both", async () => {
+    const key = await newMachineKey();
+    const call = await signPluginCall(key, { placeId: "p1", plugin: "t3" }, 1000);
+    expect(await verifyPluginCall(call, () => key.x, 1001)).toEqual({
+      ok: true,
+      payload: { v: 1, placeId: "p1", plugin: "t3", exp: 61_000 },
+    });
+    const { token } = await signAttestation(key, { placeId: "p1", plugin: "t3", subject: "agents" }, 1000);
+    expect(await verifyPluginCall(token, () => key.x, 1001)).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("signature"),
+    });
+    expect(await verifyAttestation(call, () => key.x, 1001)).toMatchObject({ ok: false });
   });
 });

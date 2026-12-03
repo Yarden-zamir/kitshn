@@ -269,7 +269,16 @@ export function decodePlugins(body: unknown): PluginsList {
 
 // ── HTTP ────────────────────────────────────────────────────────────────────
 
-/** Sends an action route. Answers its `data`; a refusal throws with the Worker's message. */
+/** A refusal of an action route, with the Worker's error code. */
+class ActRefused extends Error {
+  readonly code: string | null;
+  constructor(message: string, code: string | null) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Sends an action route. Answers its `data`; a refusal throws `ActRefused` with the Worker's message. */
 async function act(method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> {
   const response = await fetch(path, {
     method,
@@ -280,8 +289,22 @@ async function act(method: "POST" | "DELETE", path: string, body?: unknown): Pro
   });
   const answer: unknown = await response.json().catch(() => null);
   if (isRecord(answer) && answer.ok === true) return answer.data;
-  const message = isRecord(answer) && isRecord(answer.error) ? answer.error.message : null;
-  throw new Error(typeof message === "string" ? message : `${path}: HTTP ${response.status}`);
+  const error = isRecord(answer) && isRecord(answer.error) ? answer.error : null;
+  const message = typeof error?.message === "string" ? error.message : `${path}: HTTP ${response.status}`;
+  throw new ActRefused(message, typeof error?.code === "string" ? error.code : null);
+}
+
+/**
+ * Sends a machine owner route (`join-token`, `<placeId>/reset-key`). When the admin Wire needs a passkey, it sends the
+ * same route again through the passkey Access app (K-1723).
+ */
+async function machineAct(route: string, body?: unknown): Promise<unknown> {
+  try {
+    return await act("POST", `/api/machines/${route}`, body);
+  } catch (error) {
+    if (!(error instanceof ActRefused) || error.code !== "passkey") throw error;
+    return act("POST", `/op/passkey/machines/${route}`, body);
+  }
 }
 
 export const httpPanelsSource: PanelsSource = {
@@ -316,14 +339,15 @@ export const httpPanelsSource: PanelsSource = {
       version: orNull(str),
     }),
   async joinToken(name) {
-    const data = await act("POST", "/api/machines/join-token", name === null ? {} : { name });
+    const data = await machineAct("join-token", name === null ? {} : { name });
     if (!isRecord(data) || typeof data.token !== "string" || typeof data.expiresAt !== "number")
       throw new Error("/api/machines/join-token: no token");
     return { token: data.token, expiresAt: data.expiresAt };
   },
   async resetKey(placeId) {
-    const path = `/api/machines/${encodeURIComponent(placeId)}/reset-key`;
-    const data = await act("POST", path);
+    const route = `${encodeURIComponent(placeId)}/reset-key`;
+    const path = `/api/machines/${route}`;
+    const data = await machineAct(route);
     if (
       !isRecord(data) ||
       typeof data.code !== "string" ||

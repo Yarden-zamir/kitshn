@@ -12,6 +12,7 @@ import {
   higherLevel,
   isOpName,
   placeGrantTable,
+  type Card,
   type CardId,
   type Graph,
   type Level,
@@ -20,7 +21,6 @@ import {
 import { Option, Schema } from "effect";
 import {
   HOSTNAME,
-  Service,
   V3_PROTOCOL,
   decodeDaemonMessage,
   decodeFrame,
@@ -37,6 +37,7 @@ import {
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
 import { logAnswerOf, type LogAnswer, type LogSearch } from "../../core/logs.ts";
+import { pluginOwnsKind } from "../../core/attest.ts";
 import { connectText, newChallenge, verifyForHosts, type ServerToDaemon } from "../../core/machine.ts";
 import { JOB_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -45,8 +46,13 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
 import { legacyAsk } from "./agent-compat.ts";
 import { argsHash } from "./asks.ts";
+import { pauseModeOf } from "./op.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, findLeaf } from "./graph.ts";
+import { DAEMON_EXPOSURES_KIND, claimedHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
+import { MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../../core/kinds.ts";
+
+export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 
 /** Every daemon socket has this tag. A colon cannot be part of a Member id, so no tab tag equals it. */
 export const DAEMON_TAG = "kitshn:connect";
@@ -93,20 +99,6 @@ export const PLUGIN_SHARED_STATE_KIND = "plugin-state-shared";
 /** Capability 5: a plugin state holds at most this much JSON. */
 export const PLUGIN_STATE_MAX_BYTES = 256 * 1024;
 
-/** Capability 3: the `plugin_kv` kind of the tunnel exposures that a daemon reported. The scope key is `<placeId>`. */
-export const DAEMON_EXPOSURES_KIND = "daemon-exposures";
-
-/** A tunnel exposure that the daemon of a place reported and the Worker accepted (`acceptExposures`). */
-const DaemonTunnel = Schema.Struct({
-  cardId: CardIdSchema,
-  hostname: Schema.String,
-  service: Service,
-  /** K-1105: a dev server gets the Host header `localhost`. */
-  httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
-});
-export type DaemonTunnel = typeof DaemonTunnel.Type;
-const decodeTunnels = Schema.decodeUnknownSync(Schema.Array(DaemonTunnel));
-
 /** What a tunnel exposure of a daemon may claim. */
 export interface ExposureRules {
   /** The DNS zone of every tunnel hostname; null takes none. */
@@ -119,9 +111,9 @@ export interface ExposureRules {
 
 /**
  * The tunnel exposures of the daemon of `placeId` that the Worker takes, and why it drops each other one. A tunnel
- * exposure needs a card that runs on that place and a hostname inside the zone that no other card and no host of
- * kitshn holds. Known limit: `dns` exposures (the `ports` plugin) stay out until the reconciler makes machine DNS
- * records; revisit with the ports plugin cutover.
+ * exposure needs a card that runs on that place and a hostname inside the zone that no other card, no host of kitshn
+ * and no earlier exposure of the same report holds. Hostnames compare in lowercase. Known limit: `dns` exposures (the
+ * `ports` plugin) stay out until the reconciler makes machine DNS records; revisit with the ports plugin cutover.
  */
 export function acceptExposures(
   graph: Graph,
@@ -129,69 +121,45 @@ export function acceptExposures(
   reported: readonly ReportedExposure[],
   rules: ExposureRules,
 ): { readonly accepted: DaemonTunnel[]; readonly dropped: string[] } {
-  const claimed = new Map(rules.claimed);
+  const claimed = new Map([...rules.claimed].map(([host, cardId]) => [host.toLowerCase(), cardId]));
+  const reserved = new Set([...rules.reserved].map((host) => host.toLowerCase()));
+  const zone = rules.zone?.toLowerCase() ?? null;
+  const taken = new Set<string>();
   const accepted: DaemonTunnel[] = [];
   const dropped: string[] = [];
   for (const exposure of reported) {
     if (exposure.kind !== "tunnel") continue;
-    const { cardId, hostname, service, httpHostHeader } = exposure;
+    const { cardId, service, httpHostHeader } = exposure;
+    const hostname = exposure.hostname.toLowerCase();
     const owner = claimed.get(hostname);
     const problem =
       graph.cards.get(cardId)?.placeId !== placeId
         ? `the card ${cardId} does not run on ${placeId}`
-        : rules.zone === null
+        : zone === null
           ? "this kitshn names no zone, so it takes no tunnel exposure"
           : !HOSTNAME.test(hostname)
             ? `${hostname} is no DNS name`
-            : !hostname.endsWith(`.${rules.zone}`)
-              ? `${hostname} is not inside ${rules.zone}`
-              : rules.reserved.has(hostname)
+            : !hostname.endsWith(`.${zone}`)
+              ? `${hostname} is not inside ${zone}`
+              : reserved.has(hostname)
                 ? `${hostname} is a host of kitshn itself`
                 : owner !== undefined && owner !== cardId
                   ? `${hostname} belongs to the card ${owner}`
-                  : null;
+                  : taken.has(hostname)
+                    ? `${hostname} is in the report twice`
+                    : null;
     if (problem !== null) {
       dropped.push(problem);
       continue;
     }
-    claimed.set(hostname, cardId);
+    taken.add(hostname);
     accepted.push({ cardId, hostname, service, ...(httpHostHeader === undefined ? {} : { httpHostHeader }) });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
-  return { accepted: accepted.sort((a, b) => (order(a) < order(b) ? -1 : 1)), dropped };
-}
-
-/**
- * The tunnel exposures that daemons reported, of the cards that still run on the place that reported them. A card
- * that went away or moved to another place loses its exposure at once, before its daemon reports again.
- */
-export function daemonTunnels(
-  sql: SqlStorage,
-  graph: Graph,
-): Array<DaemonTunnel & { readonly placeId: CardId }> {
-  return sql
-    .exec<{ scope_key: string; blob: ArrayBuffer }>(
-      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ? ORDER BY scope_key",
-      DAEMON_EXPOSURES_KIND,
-    )
-    .toArray()
-    .flatMap((row) =>
-      decodeTunnels(JSON.parse(new TextDecoder().decode(row.blob)))
-        .filter((tunnel) => graph.cards.get(tunnel.cardId)?.placeId === row.scope_key)
-        .map((tunnel) => ({ ...tunnel, placeId: row.scope_key as CardId })),
-    );
-}
-
-/** The hostnames that cards other than those of `placeId` hold: in their body, or as a daemon exposure. */
-function claimedHosts(sql: SqlStorage, graph: Graph, placeId: CardId): Map<string, CardId> {
-  const claimed = new Map<string, CardId>();
-  for (const card of graph.cards.values()) {
-    const hostname = textField(card.body, "hostname");
-    if (hostname !== null) claimed.set(hostname, card.id);
-  }
-  for (const tunnel of daemonTunnels(sql, graph))
-    if (tunnel.placeId !== placeId) claimed.set(tunnel.hostname, tunnel.cardId);
-  return claimed;
+  return {
+    accepted: accepted.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0)),
+    dropped,
+  };
 }
 
 /**
@@ -235,10 +203,13 @@ interface MachineKey {
   readonly fingerprint: string;
 }
 
-/** K-1714: the place leaf of the machine that holds this Access service token, or null. */
+/**
+ * K-1714: the place leaf of the machine that holds this Access service token, or null. A machine with no key (a reset
+ * key that waits for `kitshn rekey`, K-1708) acts as no one, so a revoked key also stops its service token.
+ */
 export function machineMember(graph: Graph, clientId: string): MemberId | null {
   const place = placeOfClient(graph, clientId);
-  return place === null ? null : findLeaf(graph, "place", place.placeId);
+  return place === null || place.key === null ? null : findLeaf(graph, "place", place.placeId);
 }
 
 /** The place card whose machine holds this Access service token, and its key (null: it has none yet, K-1708). */
@@ -374,6 +345,13 @@ export class ConnectBridge {
     private readonly exposuresChanged: () => void = () => {},
   ) {}
 
+  /** The hosts of kitshn itself, in lowercase: no daemon exposure and no Path A address may name one. */
+  private reservedHosts(): ReadonlySet<string> {
+    return new Set(
+      [...this.config.hosts, ...(this.config.reservedHosts ?? [])].map((host) => host.toLowerCase()),
+    );
+  }
+
   /** Whether a daemon of the place is connected now (past the challenge), and the version that it reported. */
   status(placeId: CardId): { readonly online: boolean; readonly version: string | null } {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
@@ -407,7 +385,7 @@ export class ConnectBridge {
 
   /** Upgrades a daemon request. `clientId` is the Access service token that the Worker verified. */
   open(request: Request, graph: Graph, clientId: string): Response {
-    if (request.headers.get("upgrade") !== "websocket")
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
       return Response.json(
         { ok: false, error: { code: "invalid", message: "Expected a WebSocket." } },
         { status: 426 },
@@ -604,8 +582,8 @@ export class ConnectBridge {
     const sql = this.ctx.storage.sql;
     const { accepted, dropped } = acceptExposures(graph, placeId, reported, {
       zone: this.config.zone || null,
-      reserved: new Set([...this.config.hosts, ...(this.config.reservedHosts ?? [])]),
-      claimed: claimedHosts(sql, graph, placeId),
+      reserved: this.reservedHosts(),
+      claimed: claimedHostnames(sql, graph, placeId),
     });
     for (const reason of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
     const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
@@ -717,10 +695,13 @@ export class ConnectBridge {
         hash,
       }));
     }
-    const tunnels = new Map(
-      daemonTunnels(this.ctx.storage.sql, graph).map((tunnel) => [tunnel.cardId, tunnel.hostname]),
-    );
-    const peers = reachOf(graph, placeId, now, tunnels);
+    const sql = this.ctx.storage.sql;
+    const tunnels = new Map(daemonTunnels(sql, graph).map((tunnel) => [tunnel.cardId, tunnel.hostname]));
+    const peers = reachOf(graph, placeId, now, tunnels, {
+      zone: this.config.zone?.toLowerCase() || null,
+      reserved: this.reservedHosts(),
+      claimed: claimedHostnames(sql, graph),
+    });
     await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
   }
 
@@ -778,6 +759,9 @@ export class ConnectBridge {
   ) {
     const answer = (error: string | null) =>
       send(socket, { type: "request-answer", requestId: message.requestId, error });
+    // K-1504: a plugin state can carry desired access (such as a placement), so it waits for Resume like an op.
+    if (pauseModeOf(this.ctx.storage.sql) !== "off")
+      return answer("kitshn is paused, so it keeps no new plugin state.");
     const scope = message.scope ?? "machine";
     const [kind, key, tag] =
       scope === "shared"
@@ -796,9 +780,15 @@ export class ConnectBridge {
       return answer(`A plugin state holds at most ${PLUGIN_STATE_MAX_BYTES} bytes of JSON.`);
     store.putPluginKv(sql, kind, key, bytes.buffer as ArrayBuffer);
     answer(null);
-    for (const each of this.ctx.getWebSockets(tag))
-      if (attachmentOf(each)?.phase === "v3" && each.readyState === WebSocket.OPEN)
+    for (const each of this.ctx.getWebSockets(tag)) {
+      if (attachmentOf(each)?.phase !== "v3" || each.readyState !== WebSocket.OPEN) continue;
+      try {
         send(each, { type: "state", plugin: message.plugin, blob: message.blob ?? null, rev: next, scope });
+      } catch (sendError) {
+        // A socket that closed meanwhile gets every state again when its daemon connects.
+        console.warn(`v3 plugin state of ${message.plugin} not sent to a daemon`, sendError);
+      }
+    }
   }
 
   /** The accepted socket of a place in `phase`, or null when its machine is not connected that way. */
@@ -849,8 +839,10 @@ export class ConnectBridge {
   /**
    * The machine op `name` as a one-op plugin, for the registry of one call, or null when no connected machine of the
    * target card reports it. The registry decodes the target and the one rule checks the level that the daemon
-   * declared, before `run` sends the op. The same null for a missing card and an offline machine, so a refusal cannot
-   * tell whether a card exists.
+   * declared, before `run` sends the op. An op reaches only the card kinds of its own plugin: a built-in plugin its
+   * `MACHINE_PLUGIN_KINDS` (so `exec.*` runs only on a place card, at the level of that place), an external plugin
+   * the kinds that it owns (`pluginOwnsKind`). The same null for a missing card, a card of another kind and an
+   * offline machine, so a refusal cannot tell whether a card exists.
    */
   machinePlugin(graph: Graph, name: string, rawInput: unknown): Plugin | null {
     if (isOpName(name)) return null;
@@ -864,11 +856,13 @@ export class ConnectBridge {
     // `exec.run` targets the place card itself; every other machine op targets a card that runs on a place.
     const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
     if (placeId === null) return null;
-    const connected = this.socketOf(placeId);
-    const spec = connected?.attachment.plugins
-      .flatMap((plugin) => plugin.ops)
-      .find((op: OpSpec) => op.name === name);
-    if (spec === undefined) return null;
+    const plugin = this.socketOf(placeId)?.attachment.plugins.find((each) => each.plugin === kind);
+    const spec = plugin?.ops.find((op: OpSpec) => op.name === name);
+    if (plugin === undefined || spec === undefined) return null;
+    const ownsCard = plugin.external
+      ? !isReservedPluginName(kind) && pluginOwnsKind(kind, card.kind)
+      : (MACHINE_PLUGIN_KINDS[kind] ?? []).includes(card.kind);
+    if (!ownsCard) return null;
     const cardId = card.id;
     const message = (memberId: MemberId) => {
       const leaf = getLeaf(graph, memberId);
@@ -1009,17 +1003,36 @@ function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[
 
 /**
  * Path A: the cards on other machines that the place leaf reaches with a full, no-ask grant, the address of each, its
- * kind, and the highest such level. The address is the `address` or `hostname` of the card body, else the hostname of
- * its daemon exposure (`tunnels`); a card with none has nothing to link to.
+ * kind, and the highest such level. The address is the hostname of the card's accepted daemon exposure (`tunnels`),
+ * else the `address` or `hostname` of its body when that is a bare hostname inside the zone, no host of kitshn, and
+ * held by this card (`claimed`). The link proxy sends the machine's credentials to the address, so a card body can
+ * never point it elsewhere. A card with no such address has nothing to link to.
  */
-function reachOf(graph: Graph, placeId: CardId, now: number, tunnels: ReadonlyMap<CardId, string>): Peer[] {
+function reachOf(
+  graph: Graph,
+  placeId: CardId,
+  now: number,
+  tunnels: ReadonlyMap<CardId, string>,
+  rules: ExposureRules,
+): Peer[] {
   const leaf = findLeaf(graph, "place", placeId);
   if (leaf === null) return [];
+  const bodyAddress = (card: Card) => {
+    const text = (textField(card.body, "address") ?? textField(card.body, "hostname"))?.toLowerCase();
+    const { zone } = rules;
+    return text !== undefined &&
+      zone !== null &&
+      HOSTNAME.test(text) &&
+      text.endsWith(`.${zone}`) &&
+      !rules.reserved.has(text) &&
+      rules.claimed.get(text) === card.id
+      ? text
+      : null;
+  };
   const peers: Peer[] = [];
   for (const card of graph.cards.values()) {
     if (card.placeId === null || card.placeId === placeId) continue;
-    const address =
-      textField(card.body, "address") ?? textField(card.body, "hostname") ?? tunnels.get(card.id) ?? null;
+    const address = tunnels.get(card.id) ?? bodyAddress(card);
     if (address === null) continue;
     const level = daemonGrants(graph, card.id, now)
       .rows.filter((row) => row.leafId === leaf)

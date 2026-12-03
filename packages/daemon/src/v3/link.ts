@@ -10,7 +10,7 @@ import { type IncomingMessage, type ServerResponse, createServer } from "node:ht
 import { type Socket, connect as connectTcp, createServer as createListener } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
-import type { Peer } from "./protocol.ts";
+import { HOSTNAME, type Peer } from "./protocol.ts";
 import { errorText } from "./run.ts";
 import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 
@@ -61,7 +61,11 @@ const HOP_HEADERS: ReadonlySet<string> = new Set([
   "transfer-encoding",
 ]);
 
-/** Where a link request goes, or why it cannot. */
+/**
+ * Where a link request goes, or why it cannot. The address of a peer must be a bare hostname (no scheme, path, port,
+ * user or space), so a reach list can never send the machine's credentials anywhere else. Never throws: both the HTTP
+ * and the WebSocket path answer a refusal.
+ */
 export function linkTarget(
   reach: ReachTable,
   url: URL,
@@ -70,7 +74,19 @@ export function linkTarget(
   const [, cardId = "", ...rest] = url.pathname.split("/");
   const peer = reach.get(cardId as CardId);
   if (peer === null) return { error: `this machine reaches no card ${cardId}.`, status: 403 };
-  const target = new URL(`${scheme}://${peer.address}/${rest.join("/")}${url.search}`);
+  // `http` is for tests only (`LinkOptions.scheme`): their peers listen on a loopback port.
+  const testPeer = scheme === "http" && peer.address.startsWith("127.0.0.1:");
+  if (!HOSTNAME.test(peer.address) && !testPeer)
+    return {
+      error: `the card ${peer.cardId} has the address ${peer.address}, which is no hostname.`,
+      status: 502,
+    };
+  let target: URL;
+  try {
+    target = new URL(`${scheme}://${peer.address}/${rest.join("/")}${url.search}`);
+  } catch {
+    return { error: `${url.pathname} makes no URL.`, status: 400 };
+  }
   // A path cannot change the host: the proxy reaches only the card's own address.
   if (target.host !== peer.address) return { error: `${url.pathname} leaves ${peer.address}.`, status: 400 };
   return { cardId: peer.cardId, target };
