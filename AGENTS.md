@@ -6,6 +6,7 @@
   - [docs/v3/pillars.md](docs/v3/pillars.md) — Core pillars and non-negotiable values.
   - [docs/v3/architecture.md](docs/v3/architecture.md) — Full from-scratch specification (4 nouns + `public: boolean`, 8-capability plugin contract, relational SQLite DO schema, typed `OpRegistry`, React 19 UI, mobile `/ask/<askId>` Approval UI, Logs/Backups rethink, cutover plan).
   - [docs/v3/roadmap.md](docs/v3/roadmap.md) — Work packages (WP1–WP5) and deliverables.
+  - [docs/v3/migration.md](docs/v3/migration.md) — Live v2 → v3 in-place migration, compatibility bridges, env vars, and recovery procedure.
   - [docs/v3/WORKFLOW.md](docs/v3/WORKFLOW.md) — Multi-agent orchestration, worktrees, testing tiers, and merge flow.
 - Local skills in `.claude/skills/`:
   - `kitshn-ui` — Reconciled tick3d neo-brutalism UI standard (`12px`/`8px`/`5px`/`4px` radius grammar, React 19 + pure CSS tokens). Mandatory for all UI work.
