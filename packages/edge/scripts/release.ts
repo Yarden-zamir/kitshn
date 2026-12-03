@@ -1,0 +1,66 @@
+// Packs a release bundle that the bootstrap script uploads (K-1203): worker.js, assets/, assets.json with the hash,
+// size and content type of each asset, and version.
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { extname, join, relative } from "node:path";
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
+  ".woff2": "font/woff2",
+  // K-625: Windows PowerShell 5.1 `irm` reads text with no charset as ISO-8859-1.
+  ".ps1": "text/plain; charset=utf-8",
+  "": "text/plain; charset=utf-8",
+};
+
+/** Every file under `dir`, as `{ path, name }` with the name relative to `dir`. */
+export const filesIn = (dir: string): Array<{ path: string; name: string }> =>
+  readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .map((name) => ({ path: join(dir, name), name }))
+    .filter(({ path, name }) => statSync(path).isFile() && name !== ".assetsignore");
+
+export interface Release {
+  /** The bundled Worker module. */
+  readonly worker: string;
+  /** Each asset and its served name, without the leading slash. */
+  readonly assets: ReadonlyArray<{ readonly path: string; readonly name: string }>;
+  /** The folder that holds the unpacked bundle. */
+  readonly out: string;
+  readonly tarball: string;
+}
+
+export function packRelease({ worker, assets, out, tarball }: Release): void {
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(join(out, "assets"), { recursive: true });
+  cpSync(worker, join(out, "worker.js"));
+  const manifest: Record<string, { hash: string; size: number; type: string }> = {};
+  for (const { path, name } of assets) {
+    if (`/${name}` in manifest) throw new Error(`Two assets have the name ${name}.`);
+    const bytes = readFileSync(path);
+    const extension = extname(name);
+    const type = TYPES[extension];
+    if (type === undefined) throw new Error(`No content type for ${name}. Add its extension to TYPES.`);
+    // The Workers API takes any 32 hex characters; this is the hash of its own examples.
+    const hash = createHash("sha256")
+      .update(bytes.toString("base64") + extension.slice(1))
+      .digest("hex")
+      .slice(0, 32);
+    manifest[`/${name}`] = { hash, size: bytes.length, type };
+    mkdirSync(join(out, "assets", hash.slice(0, 2)), { recursive: true });
+    cpSync(path, join(out, "assets", hash.slice(0, 2), hash));
+  }
+  writeFileSync(join(out, "assets.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  const version = (process.env["KITSHN_SHA"] ?? process.env["GITHUB_SHA"])?.slice(0, 12) ?? "local";
+  writeFileSync(join(out, "version"), `${version}\n`);
+  execFileSync("tar", ["-czf", tarball, "-C", out, "."]);
+  const size = (statSync(tarball).size / 1024).toFixed(0);
+  console.log(
+    `${relative(process.cwd(), tarball)}: ${assets.length} assets, ${size} KiB, version ${version}`,
+  );
+}

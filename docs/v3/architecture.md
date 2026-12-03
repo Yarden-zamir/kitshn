@@ -192,6 +192,8 @@ blobs         -- small icons / thumbnails
    - Staging smoke test on a spare zone + spare machine (Compose, Worker, Files, Game port, Backups).
 4. **One cutover release (in-place DO migration):**
    - Importer runs in-place inside the DO (preserving VAPID keys, push subscriptions, sealed GitHub tokens; push subscriptions and the pause also move to their v3 rows) and **adopts existing Cloudflare Access App IDs & AUD tags** so tunnel ingress never breaks.
+   - The release (`build:v3`, `dist/kitshn-v3-edge.tar.gz`) keeps the script name `kitshn` and the `KITSHN` binding of the class `Kitshn`. The importer runs on the first start of that object.
+   - The new Worker serves public v2 pages and files at their `pages.<zone>` and `files.<zone>` addresses. A private one answers 403 until the Worker can check its visitor.
    - New Worker keeps a **minimal old-daemon `/connect` path** (`challenge`, `status`, `update` job only) until every machine reports the new release.
    - New daemon keeps a thin, temporary local-socket shim for old T3 / `claude-proxy` binaries (if cheap) so they can upgrade right after cutover.
 5. **Post-cutover:** Remove temporary shims; ship the remote HTTPS plugin runner and extra SSO verifiers.

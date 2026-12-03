@@ -36,13 +36,15 @@ export const FilesData = Schema.Struct({ hostname: Schema.NullOr(Hostname), name
 export const cardPrefix = (cardId: CardId) => `files/${cardId}/`;
 
 /** A relative path of a site: no empty, `.` or `..` segment, no backslash and no control character. */
+export const isRelativePath = (path: string) =>
+  path.length > 0 &&
+  path.length <= 512 &&
+  ![...path].some((char) => char === "\\" || char.charCodeAt(0) < 0x20 || char === "\u007f") &&
+  !path.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
+
 function checkPath(path: string): string {
-  const bad =
-    path.length === 0 ||
-    path.length > 512 ||
-    [...path].some((char) => char === "\\" || char.charCodeAt(0) < 0x20 || char === "\u007f") ||
-    path.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
-  if (bad) throw new PluginError("invalid", `${JSON.stringify(path)} is not a relative path.`);
+  if (!isRelativePath(path))
+    throw new PluginError("invalid", `${JSON.stringify(path)} is not a relative path.`);
   return path;
 }
 

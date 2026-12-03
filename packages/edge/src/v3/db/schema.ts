@@ -227,7 +227,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;
-const VERSION_KEY = "v3_schema_version";
+export const V3_VERSION_KEY = "v3_schema_version";
 
 /**
  * Brings the schema to `V3_SCHEMA_VERSION` in one transaction; a second call does nothing.
@@ -238,7 +238,7 @@ export function migrateV3(storage: Pick<DurableObjectStorage, "sql" | "transacti
   // Connection setting, and a no-op inside a transaction, so it runs first on every start.
   sql.exec("PRAGMA foreign_keys = ON");
   sql.exec(TABLES.meta);
-  const [row] = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", VERSION_KEY).toArray();
+  const [row] = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", V3_VERSION_KEY).toArray();
   const from = row === undefined ? 0 : Number(row.value);
   if (!Number.isInteger(from) || from < 0 || from > V3_SCHEMA_VERSION)
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
@@ -246,7 +246,7 @@ export function migrateV3(storage: Pick<DurableObjectStorage, "sql" | "transacti
     for (const statements of MIGRATIONS.slice(from)) for (const statement of statements) sql.exec(statement);
     sql.exec(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      VERSION_KEY,
+      V3_VERSION_KEY,
       String(V3_SCHEMA_VERSION),
     );
   });
