@@ -293,6 +293,17 @@ describe("the folder of a group plugin socket", () => {
     expect(() => prepareSocketFolder(join(linkDir, "plugins.sock"), join(root, "data"), group)).toThrow(
       /not a symlink/,
     );
+
+    const wrongGroup = join(root, "wrong-group");
+    mkdirSync(wrongGroup, { mode: 0o750 });
+    chmodSync(wrongGroup, 0o750);
+    const otherGid = (process.getgid!() + 1) % 60000;
+    expect(() =>
+      prepareSocketFolder(join(wrongGroup, "plugins.sock"), join(root, "data"), {
+        mode: 0o660,
+        group: otherGid,
+      }),
+    ).toThrow(/not traversable by group/);
   });
 
   it("finds a group id in the group file", () => {

@@ -516,8 +516,17 @@ export function servePlugins(
   });
   if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
+    // Bind with umask 0077 so the Unix socket is created owner-only (0600) with zero pre-chmod window.
+    const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
+    const restoreUmask = () => {
+      if (prevUmask !== null) process.umask(prevUmask);
+    };
+    server.once("error", (error) => {
+      restoreUmask();
+      reject(error);
+    });
     server.listen(path, () => {
+      restoreUmask();
       if (!isPipe(path)) {
         try {
           // Lock to 0600 first, assign the group, then open to 0660 when requested.

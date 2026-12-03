@@ -250,8 +250,17 @@ export function serveLinks(
   listener.maxConnections = LINK_CONNECTIONS;
   if (!isPipe(path)) rmSync(path, { force: true });
   return new Promise((resolve, reject) => {
-    listener.once("error", reject);
+    // Bind with umask 0077 so the Unix socket is created owner-only (0600) with zero pre-chmod window.
+    const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
+    const restoreUmask = () => {
+      if (prevUmask !== null) process.umask(prevUmask);
+    };
+    listener.once("error", (error) => {
+      restoreUmask();
+      reject(error);
+    });
     listener.listen(path, () => {
+      restoreUmask();
       if (!isPipe(path)) {
         try {
           chmodSync(path, 0o600);
