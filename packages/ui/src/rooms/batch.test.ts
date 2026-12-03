@@ -8,7 +8,15 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
-import { cardsInRect, commonRoom, hoistCalls, hoistable, roomPlan, sharedWires } from "./batch.ts";
+import {
+  cardsInRect,
+  commonRoom,
+  hoistCalls,
+  hoistable,
+  roomPlan,
+  roomsInRect,
+  sharedWires,
+} from "./batch.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
 import { layoutRooms } from "./model.ts";
@@ -93,7 +101,12 @@ describe("selection plans", () => {
   it("selects the card tiles that a marquee touches, on the logical grid", () => {
     const g = graph();
     const boxes = layoutRooms(g, EMPTY_LAYOUT);
-    const placed = boxes.map((box) => ({ x: box.x + PAD, y: box.y + HEAD + PAD, items: box.items }));
+    const placed = boxes.map((box) => ({
+      x: box.x + PAD,
+      y: box.y + HEAD + PAD,
+      items: box.items,
+      roomId: box.room.id,
+    }));
     const games = boxes.find((box) => box.room.id === "games");
     const tile = games?.items.find((item) => item.kind === "card");
     if (!games || tile?.kind !== "card") throw new Error("no Games tile");
@@ -105,5 +118,19 @@ describe("selection plans", () => {
     // Folder tiles are not cards: the cards inside a closed Folder stay out.
     expect(all).not.toContain("pr-412");
     expect(all).toContain("minecraft");
+  });
+
+  it("selects a Room when a marquee touches its head, and never when it touches only its cards", () => {
+    const boxes = layoutRooms(graph(), EMPTY_LAYOUT);
+    const games = boxes.find((box) => box.room.id === "games");
+    if (!games) throw new Error("no Games");
+    const head = { left: games.x + 30, top: games.y - 4, right: games.x + 40, bottom: games.y + 4 };
+    expect(roomsInRect(boxes, head)).toEqual(["games"]);
+    const grid = games.y + HEAD + PAD + 4;
+    expect(
+      roomsInRect(boxes, { left: games.x + 30, top: grid, right: games.x + 40, bottom: grid + 10 }),
+    ).toEqual([]);
+    const all = roomsInRect(boxes, { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 });
+    expect(all).toEqual(boxes.map((box) => box.room.id));
   });
 });

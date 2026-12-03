@@ -1,0 +1,123 @@
+import { buildGraph, cardTarget, targetKey, type Card, type CardId, type RoomId } from "@kitshn/core/client";
+import { describe, expect, it } from "vitest";
+import { demoGraph } from "./demo.ts";
+import { commitGroupSlots, resolveCardDrop, type DropGrid, type Lifted, type SlotIntent } from "./drop.ts";
+import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, cellOrigin, type GridRect, type Layout } from "./grid.ts";
+import { layoutRooms } from "./model.ts";
+
+const NOW = Date.UTC(2026, 11, 1, 12);
+const graph = buildGraph(demoGraph(NOW));
+const grids = new Map<RoomId, DropGrid>(layoutRooms(graph, EMPTY_LAYOUT).map((box) => [box.room.id, box]));
+const gridOf = (roomId: string) => {
+  const grid = grids.get(roomId as RoomId);
+  if (!grid) throw new Error(`no grid ${roomId}`);
+  return grid;
+};
+const cardOf = (id: string): Card => {
+  const card = graph.cards.get(id as CardId);
+  if (!card) throw new Error(`no card ${id}`);
+  return card;
+};
+const rectOf = (card: Card) =>
+  gridOf(card.roomId).items.find((item) => item.rect.id === targetKey(cardTarget(card.id)))?.rect;
+const lifted = (id: string): Lifted => ({ card: cardOf(id), rect: rectOf(cardOf(id)) });
+/** The logical point at the center of a tile. */
+const center = (rect: GridRect) => {
+  const { x, y } = cellOrigin(rect);
+  return [x + (rect.w * (CELL_W + GAP)) / 2, y + (rect.h * (CELL_H + GAP)) / 2] as const;
+};
+
+/** Every tile of `roomId` after the commit: the cards and Folders that stay, and the moved cards. */
+function tilesIn(layout: Layout, roomId: string, moved: readonly string[]): GridRect[] {
+  const ids = new Set([
+    ...gridOf(roomId).items.map((item) => item.rect.id),
+    ...moved.map((id) => targetKey(cardTarget(id as CardId))),
+  ]);
+  return [...ids].map((id) => {
+    const slot = layout.slots[id];
+    if (!slot) throw new Error(`no slot for ${id}`);
+    return { id, ...slot };
+  });
+}
+function expectNoOverlap(rects: readonly GridRect[], cols: number) {
+  for (const rect of rects) {
+    expect(rect.col).toBeGreaterThanOrEqual(0);
+    expect(rect.col + rect.w).toBeLessThanOrEqual(cols);
+  }
+  for (const [index, a] of rects.entries())
+    for (const b of rects.slice(index + 1)) {
+      const overlap =
+        a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
+      expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false);
+    }
+}
+
+describe("selection drops", () => {
+  it("never folds a selection onto one of its own cards", () => {
+    const sites = gridOf("sites");
+    const [lead, other] = sites.items.flatMap((item) => (item.kind === "card" ? [item.card] : []));
+    if (!lead || !other) throw new Error("Sites needs 2 cards");
+    const otherRect = rectOf(other);
+    if (!otherRect) throw new Error("no rect");
+    const alone = resolveCardDrop(sites, lead, { w: 1, h: 1 }, ...center(otherRect), []);
+    expect(alone).toMatchObject({ kind: "folder-new", target: { id: other.id } });
+    const together = resolveCardDrop(sites, lead, { w: 1, h: 1 }, ...center(otherRect), [other]);
+    expect(together.kind).toBe("slot");
+    // The other selected card moves with the lead, so it is not pushed aside either.
+    if (together.kind === "slot") expect(together.pushed.has(otherRect.id)).toBe(false);
+  });
+
+  it("reorders a selection inside its Room with no two tiles on one cell", () => {
+    const sites = gridOf("sites");
+    const cards = sites.items.flatMap((item) => (item.kind === "card" ? [item.card.id] : []));
+    const [first, second, third] = cards;
+    if (!first || !second || !third) throw new Error("Sites needs 3 cards");
+    // The lead drops on the first cell: the offsets of the others point at taken or clamped cells.
+    const intent = resolveCardDrop(sites, cardOf(second), { w: 1, h: 1 }, 5, 5, [
+      cardOf(first),
+      cardOf(third),
+    ]);
+    if (intent.kind !== "slot") throw new Error(`expected a slot, got ${intent.kind}`);
+    const layout = commitGroupSlots(EMPTY_LAYOUT, sites, intent, lifted(second), [
+      lifted(first),
+      lifted(third),
+    ]);
+    expect(layout.slots[targetKey(cardTarget(second as CardId))]).toMatchObject({ col: 0, row: 0 });
+    expectNoOverlap(tilesIn(layout, "sites", []), sites.cols);
+  });
+
+  it("moves a selection from 2 Rooms into a third with no two tiles on one cell", () => {
+    const machines = gridOf("machines");
+    const moved = ["minecraft", "trek-site", "docs", "config"];
+    const [lead, ...rest] = moved;
+    if (!lead) throw new Error("no lead");
+    // The lead drops on the first cell, where a Machines card sits: it moves aside, and the rest fill free cells.
+    const intent = resolveCardDrop(machines, cardOf(lead), { w: 1, h: 1 }, 5, 5, rest.map(cardOf));
+    if (intent.kind !== "slot") throw new Error(`expected a slot, got ${intent.kind}`);
+    expect(intent.pushed.size).toBeGreaterThan(0);
+    const layout = commitGroupSlots(EMPTY_LAYOUT, machines, intent, lifted(lead), rest.map(lifted));
+    expectNoOverlap(tilesIn(layout, "machines", moved), machines.cols);
+  });
+
+  it("keeps the shape of cards from the lead's Room when their cells are free", () => {
+    const sites = gridOf("sites");
+    const cards = sites.items.flatMap((item) => (item.kind === "card" ? [item.card.id] : []));
+    const [lead, other] = cards;
+    if (!lead || !other) throw new Error("Sites needs 2 cards");
+    const games = gridOf("games");
+    const from = rectOf(cardOf(lead));
+    const to = rectOf(cardOf(other));
+    if (!from || !to) throw new Error("no rect");
+    // A free row far below the Games tiles: every offset cell there is free.
+    const row = 20;
+    const intent: SlotIntent = {
+      kind: "slot",
+      roomId: games.room.id,
+      slot: { id: from.id, col: from.col, row, w: from.w, h: from.h },
+      pushed: new Map(),
+      edge: null,
+    };
+    const layout = commitGroupSlots(EMPTY_LAYOUT, games, intent, lifted(lead), [lifted(other)]);
+    expect(layout.slots[to.id]).toMatchObject({ col: to.col, row: row + to.row - from.row });
+  });
+});

@@ -106,9 +106,16 @@ export function edgeInsertCell(target: GridRect, edge: Edge, w: number, cols: nu
 const fits = (placed: readonly GridRect[], rect: GridRect, cols: number) =>
   rect.col >= 0 && rect.row >= 0 && rect.col + rect.w <= cols && !placed.some((o) => overlaps(rect, o));
 
-function firstFree(placed: readonly GridRect[], id: string, w: number, h: number, cols: number): Cell {
+function firstFree(
+  placed: readonly GridRect[],
+  id: string,
+  w: number,
+  h: number,
+  cols: number,
+  fromRow = 0,
+): Cell {
   if (w > cols) throw new Error(`grid: a ${w}-wide rect never fits in ${cols} columns`);
-  for (let row = 0; ; row += 1)
+  for (let row = fromRow; ; row += 1)
     for (let col = 0; col + w <= cols; col += 1)
       if (fits(placed, { id, col, row, w, h }, cols)) return { col, row };
 }
@@ -161,6 +168,38 @@ export function computePushLayout(rects: readonly GridRect[], cols: number, movi
   }
   const rows = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), 1);
   return { slot, pushed, rows };
+}
+
+/** One more card of a dropped batch: its footprint, and the cell that keeps its offset from the lead card, if any. */
+export interface BatchItem {
+  readonly id: string;
+  readonly w: number;
+  readonly h: number;
+  readonly prefer: Cell | null;
+}
+
+/**
+ * Places the rest of a dropped batch around the lead card. `placed` holds the lead slot and every card that stays.
+ * Each card takes its preferred cell when that cell is free, else the first free cell from the row of the lead card
+ * on. No rect of the result overlaps another or any rect of `placed`.
+ */
+export function placeBatch(
+  placed: readonly GridRect[],
+  cols: number,
+  lead: GridRect,
+  rest: readonly BatchItem[],
+) {
+  const taken = [...placed];
+  return rest.map((item): GridRect => {
+    const w = Math.max(1, Math.min(item.w, cols));
+    const preferred = item.prefer && { id: item.id, ...item.prefer, w, h: item.h };
+    const rect =
+      preferred && fits(taken, preferred, cols)
+        ? preferred
+        : { id: item.id, ...firstFree(taken, item.id, w, item.h, cols, lead.row), w, h: item.h };
+    taken.push(rect);
+    return rect;
+  });
 }
 
 /** The footprint after a corner resize drag of `(dx, dy)` world units. */

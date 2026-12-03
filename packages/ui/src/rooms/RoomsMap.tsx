@@ -39,8 +39,9 @@ import type { Activity } from "./activity.ts";
 import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall, publicCall } from "./apply.ts";
 import { useArrivals } from "./arrivals.ts";
-import { cardsInRect, type PlacedGrid } from "./batch.ts";
+import { cardsInRect, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
+  commitGroupSlots,
   commitSlots,
   parseDrop,
   resolveCardDrop,
@@ -133,11 +134,13 @@ type DragKind =
     }
   | {
       readonly kind: "marquee";
-      /** The selection before the marquee: Shift, ⌘ or Ctrl toggles the boxed cards against it. */
+      /** The selection before the marquee: Shift, ⌘ or Ctrl toggles the boxed Rooms and cards against it. */
       readonly base: ReadonlySet<CardId>;
+      readonly baseRooms: ReadonlySet<RoomId>;
       readonly additive: boolean;
       /** The selection that a release makes now. */
       readonly hits: ReadonlySet<CardId>;
+      readonly rooms: ReadonlySet<RoomId>;
       /** The top-left corner of the viewport on the page, for the marquee box. */
       readonly frame: Point;
     }
@@ -166,10 +169,14 @@ type DragKind =
       readonly roomId: RoomId;
       readonly origin: Point;
       readonly tilt: number;
-      /** ⌘ or Ctrl is held: a drop on another top-level Room nests this Room in it as a Folder. */
+      /** ⌘ or Ctrl is held: a drop on another top-level Room nests this Room in it as a Folder. Never for a group. */
       readonly nest: boolean;
       /** The other top-level Room under the pointer. */
       readonly over: RoomId | null;
+      /** Shift, ⌘ or Ctrl was held: a click toggles the Room in the selection and leaves the Access Matrix. */
+      readonly toggle: boolean;
+      /** The other selected Rooms and their places at the press: they move with this one. */
+      readonly group: readonly { readonly roomId: RoomId; readonly origin: Point }[];
     }
   | { readonly kind: "room-size"; readonly roomId: RoomId; readonly cols: number }
   | {
@@ -232,9 +239,10 @@ const MODES = [
 ] as const;
 type Mode = (typeof MODES)[number]["value"];
 const NO_CARDS: ReadonlySet<CardId> = new Set();
+const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
-const toggled = (set: ReadonlySet<CardId>, id: CardId): ReadonlySet<CardId> => {
+const toggled = <T,>(set: ReadonlySet<T>, id: T): ReadonlySet<T> => {
   const next = new Set(set);
   if (!next.delete(id)) next.add(id);
   return next;
@@ -368,7 +376,9 @@ export function RoomsMap(props: RoomsMapProps) {
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
-  const [landedRoom, setLandedRoom] = useState<RoomId | null>(null);
+  const [landedRooms, setLandedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
+  /** The selected top-level Rooms: a marquee over a Room head, or Shift, ⌘ or Ctrl and a click on a Room tab. */
+  const [selectedRooms, setSelectedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
   /** The room that the phone pager names: the last room that a jump showed. */
   const [jump, setJump] = useState(0);
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
@@ -571,9 +581,10 @@ export function RoomsMap(props: RoomsMapProps) {
     setLanded(key);
     setTimeout(() => setLanded((current) => (current === key ? null : current)), LAND_MS);
   };
-  const landRoom = (roomId: RoomId) => {
-    setLandedRoom(roomId);
-    setTimeout(() => setLandedRoom((current) => (current === roomId ? null : current)), LAND_MS);
+  const landRooms = (roomIds: readonly RoomId[]) => {
+    const next: ReadonlySet<RoomId> = new Set(roomIds);
+    setLandedRooms(next);
+    setTimeout(() => setLandedRooms((current) => (current === next ? NO_ROOMS : current)), LAND_MS);
   };
 
   const roomName = (roomId: RoomId) => graph.rooms.get(roomId)?.name ?? roomId;
@@ -634,7 +645,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const dropCard = (card: Card, intent: DropIntent, summing: boolean) => {
     land(cardTarget(card.id));
-    if ("roomId" in intent && intent.roomId !== card.roomId) landRoom(intent.roomId);
+    if ("roomId" in intent && intent.roomId !== card.roomId) landRooms([intent.roomId]);
     switch (intent.kind) {
       case "slot": {
         commitSlot(intent);
@@ -659,36 +670,19 @@ export function RoomsMap(props: RoomsMapProps) {
     return item?.rect;
   };
 
-  /**
-   * A drop of a selection: the dragged card takes the drop, and the others keep their offset from it, clamped to the
-   * grid. Limit: an offset slot that is taken flows to the first free slot, so a crowded Room reorders the rest.
-   * Revisit when owners ask to keep the shape of a selection in a full Room. Sum is for one card only.
-   */
+  /** A drop of a selection: the dragged card takes the drop, and the room saves with no two tiles on one cell. */
   const dropGroup = (card: Card, group: readonly Card[], intent: DropIntent) => {
     land(cardTarget(card.id));
     const all = [card, ...group];
     switch (intent.kind) {
       case "slot": {
-        commitSlot(intent);
-        const from = rectOf(card);
-        const cols = grids.get(intent.roomId)?.cols;
-        if (from && cols !== undefined) {
-          const slots = group.flatMap((other) => {
-            const rect = rectOf(other);
-            if (!rect) return [];
-            const span = toSpan(Math.min(rect.w, cols), rect.h);
-            const col = clampInt(rect.col + intent.slot.col - from.col, 0, cols - span.w);
-            const row = Math.max(0, rect.row + intent.slot.row - from.row);
-            return [[targetKey(cardTarget(other.id)), { col, row, ...span }] as const];
-          });
-          props.onLayout((current) => ({
-            ...current,
-            slots: { ...current.slots, ...Object.fromEntries(slots) },
-          }));
-        }
+        const grid = grids.get(intent.roomId);
+        if (!grid) throw new Error(`dropGroup: no grid for ${intent.roomId}`);
+        const lifted = (each: Card) => ({ card: each, rect: rectOf(each) });
+        props.onLayout((current) => commitGroupSlots(current, grid, intent, lifted(card), group.map(lifted)));
         const leaving = all.filter((each) => each.roomId !== intent.roomId);
         if (leaving.length === 0) return;
-        landRoom(intent.roomId);
+        landRooms([intent.roomId]);
         void moveAll(leaving, intent.roomId);
         return;
       }
@@ -708,7 +702,7 @@ export function RoomsMap(props: RoomsMapProps) {
     land(roomTarget(folder.id));
     commitSlot(intent);
     if (intent.roomId === folder.parentRoomId) return;
-    landRoom(intent.roomId);
+    landRooms([intent.roomId]);
     void store.run("room.move", { roomId: folder.id, toParentRoomId: intent.roomId });
   };
 
@@ -769,6 +763,37 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The selection that tiles show: the marquee under way, the touch draft, or the selection. */
   const chosen: ReadonlySet<CardId> =
     drag?.kind === "marquee" && drag.moved ? drag.hits : (picking ?? props.selection);
+  const chosenRooms: ReadonlySet<RoomId> =
+    drag?.kind === "marquee" && drag.moved ? drag.rooms : selectedRooms;
+  /** The top-level Room that holds `roomId`: itself, or the parent of a Folder. */
+  const topRoomOf = (roomId: RoomId) => graph.rooms.get(roomId)?.parentRoomId ?? roomId;
+  /** The cards outside `rooms`: a selected Room moves its cards whole, so they never also count as selected cards. */
+  const outside = (cards: ReadonlySet<CardId>, rooms: ReadonlySet<RoomId>): ReadonlySet<CardId> => {
+    if (rooms.size === 0) return cards;
+    return new Set(
+      [...cards].filter((id) => {
+        const card = graph.cards.get(id);
+        return card === undefined || !rooms.has(topRoomOf(card.roomId));
+      }),
+    );
+  };
+  const clearSelection = () => {
+    if (props.selection.size > 0) props.onSelect(NO_CARDS);
+    setSelectedRooms(NO_ROOMS);
+  };
+  const toggleRoom = (roomId: RoomId) => {
+    const rooms = toggled(selectedRooms, roomId);
+    setSelectedRooms(rooms);
+    const cards = outside(props.selection, rooms);
+    if (cards.size !== props.selection.size) props.onSelect(cards);
+  };
+  /** The other selected Rooms that move with `roomId`, when it is one of them. */
+  const roomGroupOf = (roomId: RoomId) =>
+    selectedRooms.has(roomId)
+      ? boxes
+          .filter((box) => box.room.id !== roomId && selectedRooms.has(box.room.id))
+          .map((box) => ({ roomId: box.room.id, origin: { x: box.x, y: box.y } }))
+      : [];
   /** The cards that move with `card`: the rest of the selection when `card` is in it. */
   const groupOf = (card: Card): Card[] =>
     chosen.has(card.id) && chosen.size > 1
@@ -777,33 +802,59 @@ export function RoomsMap(props: RoomsMapProps) {
   /** A click on a card: toggle it in the touch draft, toggle it with a modifier, or select it alone and open it. */
   const clickCard = (card: Card, toggle: boolean) => {
     if (picking !== null) setPicking(toggled(picking, card.id));
-    else if (toggle) props.onSelect(toggled(props.selection, card.id));
-    else props.onOpenCard(card.id);
+    else if (toggle) {
+      // A card picked inside a selected Room: the Room leaves the selection, so the card can count on its own.
+      const top = topRoomOf(card.roomId);
+      if (selectedRooms.has(top)) setSelectedRooms(toggled(selectedRooms, top));
+      props.onSelect(toggled(props.selection, card.id));
+    } else {
+      setSelectedRooms(NO_ROOMS);
+      props.onOpenCard(card.id);
+    }
   };
 
   /** The card grids on the canvas, for the marquee hit test. */
   const placed: PlacedGrid[] = [
-    ...boxes.map((box) => ({ x: box.x + PAD, y: box.y + HEAD + PAD, items: box.items })),
-    ...(windowPlace && folderPack
-      ? [{ x: windowPlace.x + PAD, y: windowPlace.y + WIN_HEAD + PAD, items: folderPack.items }]
+    ...boxes.map((box) => ({ x: box.x + PAD, y: box.y + HEAD + PAD, items: box.items, roomId: box.room.id })),
+    ...(windowPlace && folderPack && folderParent
+      ? [
+          {
+            x: windowPlace.x + PAD,
+            y: windowPlace.y + WIN_HEAD + PAD,
+            items: folderPack.items,
+            roomId: folderParent.room.id,
+          },
+        ]
       : []),
   ];
   const toWorld = (point: Point, rect: DOMRect) => ({
     x: (point.x - rect.left - view.x) / view.s,
     y: (point.y - rect.top - view.y) / view.s,
   });
-  const marqueeHits = (current: Extract<Drag, { kind: "marquee" }>, pointer: Point): ReadonlySet<CardId> => {
+  /** The Rooms and cards that a marquee selects. A card in a selected Room stays out: the Room moves it whole. */
+  const marqueeHits = (current: Extract<Drag, { kind: "marquee" }>, pointer: Point) => {
     const rect = viewport.current?.getBoundingClientRect();
-    if (!rect) return current.base;
+    if (!rect) return { hits: current.base, rooms: current.baseRooms };
     const a = toWorld(current.start, rect);
     const b = toWorld(pointer, rect);
-    const hits = cardsInRect(placed, {
+    const box = {
       left: Math.min(a.x, b.x),
       top: Math.min(a.y, b.y),
       right: Math.max(a.x, b.x),
       bottom: Math.max(a.y, b.y),
-    });
-    return current.additive ? hits.reduce(toggled, current.base) : new Set(hits);
+    };
+    const roomHits = roomsInRect(boxes, box);
+    const rooms = current.additive
+      ? roomHits.reduce<ReadonlySet<RoomId>>(toggled, current.baseRooms)
+      : new Set(roomHits);
+    const cardHits = cardsInRect(
+      placed.filter((grid) => !rooms.has(grid.roomId)),
+      box,
+    );
+    const cards = current.additive
+      ? cardHits.reduce<ReadonlySet<CardId>>(toggled, current.base)
+      : new Set(cardHits);
+    return { hits: outside(cards, rooms), rooms };
   };
 
   /** Two fingers: the map zooms by their spread around their midpoint and pans with the midpoint. */
@@ -897,28 +948,33 @@ export function RoomsMap(props: RoomsMapProps) {
         return;
       }
       case "marquee":
-        setDrag({ ...current, ...moved, hits: marqueeHits(current, pointer) });
+        setDrag({ ...current, ...moved, ...marqueeHits(current, pointer) });
         return;
-      case "room":
+      case "room": {
+        // A group of selected Rooms moves as one and never nests, so no Room lands inside another by accident.
+        const solo = current.group.length === 0;
         setDrag({
           ...current,
           ...moved,
           tilt: nextTilt(current.tilt, event.movementX),
-          nest: event.metaKey || event.ctrlKey,
-          over: topRoomAt(pointer, current.roomId),
+          nest: solo && (event.metaKey || event.ctrlKey),
+          over: solo ? topRoomAt(pointer, current.roomId) : null,
         });
+        const all = [{ roomId: current.roomId, origin: current.origin }, ...current.group];
         props.onLayout((layout) => ({
           ...layout,
           rooms: {
             ...layout.rooms,
-            [current.roomId]: {
-              cols: layout.rooms[current.roomId]?.cols ?? MIN_COLS,
-              x: current.origin.x + dx,
-              y: current.origin.y + dy,
-            },
+            ...Object.fromEntries(
+              all.map(({ roomId, origin }) => [
+                roomId,
+                { cols: layout.rooms[roomId]?.cols ?? MIN_COLS, x: origin.x + dx, y: origin.y + dy },
+              ]),
+            ),
           },
         }));
         return;
+      }
       case "room-size":
         props.onLayout((layout) => {
           const place = layout.rooms[current.roomId];
@@ -957,7 +1013,8 @@ export function RoomsMap(props: RoomsMapProps) {
         const roomId = roomAt(pointer);
         const grid = roomId === null ? undefined : grids.get(roomId);
         const at = roomId === null ? null : gridPoint(roomId, pointer);
-        const intent = grid && at ? resolveCardDrop(grid, current.card, current.span, at.lx, at.ly) : null;
+        const intent =
+          grid && at ? resolveCardDrop(grid, current.card, current.span, at.lx, at.ly, current.group) : null;
         const tilt = nextTilt(current.tilt, event.movementX);
         setDrag({ ...current, ...moved, intent, tilt, sum: event.metaKey || event.ctrlKey });
         return;
@@ -984,13 +1041,14 @@ export function RoomsMap(props: RoomsMapProps) {
     const current = dragRef.current;
     setDrag(null);
     if (!current) return;
-    // A room drag ends on its tab, which then fires a click that must not toggle the Access Matrix.
-    justDragged.current = current.moved && current.kind === "room";
+    // A room drag or a toggle click ends on its tab, which then fires a click that must not toggle the Access Matrix.
+    justDragged.current = current.kind === "room" && (current.moved || current.toggle);
     if (!current.moved) {
       if (current.kind === "card") clickCard(current.card, current.toggle);
+      if (current.kind === "room" && current.toggle) toggleRoom(current.roomId);
       // A click on empty canvas clears the selection. The touch draft stays until Done or Cancel.
       if ((current.kind === "marquee" || current.kind === "pan") && event.button === 0 && picking === null)
-        if (props.selection.size > 0) props.onSelect(NO_CARDS);
+        clearSelection();
       if (current.kind === "folder") {
         const folderId = current.folder.room.id;
         setOpenFolder((id) => (id === folderId ? null : folderId));
@@ -1003,6 +1061,7 @@ export function RoomsMap(props: RoomsMapProps) {
         if (current.touch && event.timeStamp - velocity.current.at < COAST_RECENT_MS) coast();
         return;
       case "marquee":
+        setSelectedRooms(current.rooms);
         props.onSelect(current.hits);
         return;
       case "card":
@@ -1016,13 +1075,13 @@ export function RoomsMap(props: RoomsMapProps) {
       case "room": {
         const target = nestTarget(current);
         if (target !== null && nestRefusal(current.roomId, target) === null) {
-          landRoom(target);
+          landRooms([target]);
           void store.run("room.move", { roomId: current.roomId, toParentRoomId: target });
-        } else landRoom(current.roomId);
+        } else landRooms([current.roomId, ...current.group.map((each) => each.roomId)]);
         return;
       }
       case "window":
-        landRoom(current.roomId);
+        landRooms([current.roomId]);
         return;
       case "who":
         if (current.over) wireWho(current.who, current.over);
@@ -1044,7 +1103,8 @@ export function RoomsMap(props: RoomsMapProps) {
     const current = dragRef.current;
     const held = event.metaKey || event.ctrlKey;
     if (current?.kind === "card" && current.sum !== held) setDrag({ ...current, sum: held });
-    if (current?.kind === "room" && current.nest !== held) setDrag({ ...current, nest: held });
+    if (current?.kind === "room" && current.group.length === 0 && current.nest !== held)
+      setDrag({ ...current, nest: held });
   });
 
   const dragging = drag !== null;
@@ -1105,7 +1165,7 @@ export function RoomsMap(props: RoomsMapProps) {
     else if (openFolder !== null) setOpenFolder(null);
     else if (who !== null) setWho(null);
     else if (picking !== null) setPicking(null);
-    else if (props.selection.size > 0) props.onSelect(NO_CARDS);
+    else if (props.selection.size > 0 || selectedRooms.size > 0) clearSelection();
   });
   useEffect(() => {
     const release = () => setSpace(false);
@@ -1338,19 +1398,21 @@ export function RoomsMap(props: RoomsMapProps) {
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
 
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
-  const groupGhostText = (card: Card, count: number, intent: DropIntent | null) => {
-    const cards = `${count} cards`;
-    if (intent === null) return `${cards}: drop on a Room`;
+  const groupGhostText = (cards: readonly Card[], intent: DropIntent | null) => {
+    const count = cards.length;
+    const text = `${count} cards`;
+    if (intent === null) return `${text}: drop on a Room`;
     switch (intent.kind) {
       case "folder-new":
         return `Group ${count + 1} cards in a new folder`;
       case "into-folder":
-        return `${cards} into folder ${intent.folder.name}`;
+        return `${text} into folder ${intent.folder.name}`;
       case "slot":
-        if (intent.roomId === card.roomId) return `Move ${cards}`;
+        // Name the Room as soon as one card changes rooms, also when the dragged card stays.
+        if (cards.every((each) => each.roomId === intent.roomId)) return `Move ${text}`;
         return intent.roomId === PRIVATE_ROOM_ID
-          ? `Make ${cards} private`
-          : `Move ${cards} to ${roomName(intent.roomId)}`;
+          ? `Make ${text} private`
+          : `Move ${text} to ${roomName(intent.roomId)}`;
     }
   };
 
@@ -1392,8 +1454,7 @@ export function RoomsMap(props: RoomsMapProps) {
         folder: false,
         count: group.length + 1,
         face: <TileFace card={card} w={span.w} h={span.h} activity={undefined} tips={false} />,
-        text:
-          group.length > 0 ? groupGhostText(card, group.length + 1, intent) : ghostText(card, intent, sums),
+        text: group.length > 0 ? groupGhostText([card, ...group], intent) : ghostText(card, intent, sums),
       };
     }
     if (drag?.kind === "folder" && drag.moved) {
@@ -1425,6 +1486,13 @@ export function RoomsMap(props: RoomsMapProps) {
     drag?.kind === "room" && nestingTarget !== null && nestRefusal(drag.roomId, nestingTarget) === null
       ? nestingTarget
       : null;
+  const roomPill =
+    drag?.kind === "room" && drag.moved && drag.group.length > 0
+      ? `Move ${drag.group.length + 1} Rooms`
+      : nestingText;
+  /** The Rooms that move now: the pressed Room and the selected Rooms that go with it. */
+  const movingRooms: ReadonlySet<RoomId> =
+    drag?.kind === "room" ? new Set([drag.roomId, ...drag.group.map((each) => each.roomId)]) : NO_ROOMS;
 
   return (
     <div
@@ -1482,9 +1550,10 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         const additive = event.shiftKey || event.metaKey || event.ctrlKey;
         const base = additive ? props.selection : NO_CARDS;
+        const baseRooms = additive ? selectedRooms : NO_ROOMS;
         const rect = event.currentTarget.getBoundingClientRect();
         const frame = { x: rect.left, y: rect.top };
-        setDrag({ kind: "marquee", base, additive, hits: base, frame, ...held });
+        setDrag({ kind: "marquee", base, baseRooms, additive, hits: base, rooms: baseRooms, frame, ...held });
       }}
       onDragOver={(event) => {
         if (!hasFiles(event)) return;
@@ -1557,13 +1626,14 @@ export function RoomsMap(props: RoomsMapProps) {
                 "room",
                 box.isPrivate && "private",
                 bornRooms.has(box.room.id) && "born",
-                landedRoom === box.room.id && drag?.kind !== "room" && "landed",
+                landedRooms.has(box.room.id) && drag?.kind !== "room" && "landed",
                 overRoom(box.room.id) && "over",
                 summing(box.room.id) && "sum",
                 highlight !== null && (lit ? "lit" : "dim"),
-                matrixRoomId === box.room.id && "selected",
+                matrixRoomId === box.room.id && "open",
+                chosenRooms.has(box.room.id) && "selected",
                 fileOver === box.room.id && "over",
-                drag?.kind === "room" && drag.roomId === box.room.id && "moving",
+                movingRooms.has(box.room.id) && "moving",
                 nesting === box.room.id && "over-combine",
               )}
               style={
@@ -1574,7 +1644,7 @@ export function RoomsMap(props: RoomsMapProps) {
                   height: box.height,
                   ...accentStyle(box.room.id),
                   ...(drag?.kind === "room" &&
-                    drag.roomId === box.room.id && { "--tilt": `${(drag.tilt * ROOM_TILT).toFixed(2)}deg` }),
+                    movingRooms.has(box.room.id) && { "--tilt": `${(drag.tilt * ROOM_TILT).toFixed(2)}deg` }),
                 } as CSSProperties
               }
               data-drop={roomDrop(box.room.id)}
@@ -1608,6 +1678,8 @@ export function RoomsMap(props: RoomsMapProps) {
                         tilt: 0,
                         nest: false,
                         over: null,
+                        toggle: event.shiftKey || event.metaKey || event.ctrlKey,
+                        group: roomGroupOf(box.room.id),
                       })
                     }
                     onClick={() => {
@@ -1683,7 +1755,7 @@ export function RoomsMap(props: RoomsMapProps) {
             directWires={directWires(graph, roomTarget(folder.id)).length}
             over={overRoom(folder.id) || fileOver === folder.id}
             moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
-            landed={landedRoom === folder.id}
+            landed={landedRooms.has(folder.id)}
             dim={
               highlight !== null &&
               !folderPack.items.some((item) => item.kind === "card" && highlight.cards.has(item.card.id))
@@ -1755,6 +1827,16 @@ export function RoomsMap(props: RoomsMapProps) {
         <div className="marquee" aria-hidden="true" style={marqueeStyle(drag)} />
       )}
 
+      {picking === null && selectedRooms.size > 1 && (
+        <div className="pick-bar" role="toolbar" aria-label="Room selection">
+          <strong>{`${selectedRooms.size} Rooms selected`}</strong>
+          <span className="muted">Drag one Room tab to move them all</span>
+          <Button size="sm" onClick={clearSelection}>
+            Clear
+          </Button>
+        </div>
+      )}
+
       {picking !== null && (
         <div className="pick-bar" role="toolbar" aria-label="Selection">
           <strong>{picking.size === 1 ? "1 card selected" : `${picking.size} cards selected`}</strong>
@@ -1823,13 +1905,13 @@ export function RoomsMap(props: RoomsMapProps) {
           <span className="ghost-pill">{ghost.text}</span>
         </div>
       )}
-      {nestingText !== null && drag && (
+      {roomPill !== null && drag && (
         <div
-          className={cx("ghost", nesting === null && "blocked")}
+          className={cx("ghost", nestingText !== null && nesting === null && "blocked")}
           style={{ left: drag.pointer.x, top: drag.pointer.y }}
           aria-hidden="true"
         >
-          <span className="ghost-pill">{nestingText}</span>
+          <span className="ghost-pill">{roomPill}</span>
         </div>
       )}
       {drag?.kind === "who" && drag.moved && (
