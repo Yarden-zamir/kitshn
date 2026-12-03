@@ -120,4 +120,23 @@ describe("selection drops", () => {
     const layout = commitGroupSlots(EMPTY_LAYOUT, games, intent, lifted(lead), [lifted(other)]);
     expect(layout.slots[to.id]).toMatchObject({ col: to.col, row: row + to.row - from.row });
   });
+
+  it("keeps the saved size of a card from a closed Folder, which has no tile now", () => {
+    const games = gridOf("games");
+    const lead = lifted("minecraft");
+    if (!lead.rect) throw new Error("no rect");
+    const key = targetKey(cardTarget("pr-412" as CardId));
+    const saved: Layout = { ...EMPTY_LAYOUT, slots: { [key]: { col: 0, row: 0, w: 2, h: 2 } } };
+    const intent: SlotIntent = {
+      kind: "slot",
+      roomId: games.room.id,
+      slot: { ...lead.rect, row: 20 },
+      pushed: new Map(),
+      edge: null,
+    };
+    const layout = commitGroupSlots(saved, games, intent, lead, [
+      { card: cardOf("pr-412"), rect: undefined },
+    ]);
+    expect(layout.slots[key]).toMatchObject({ w: 2, h: 2 });
+  });
 });

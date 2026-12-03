@@ -34,6 +34,7 @@ import {
   packGrid,
   roomHeight,
   roomWidth,
+  toSpan,
   type Box,
   type GridRect,
   type Layout,
@@ -48,6 +49,13 @@ const defaultSpan = (card: Card): Span =>
   card.kind === "place" || (!COMPACT_KINDS.has(card.kind) && cardFace(card).address !== null)
     ? { w: 2, h: 1 }
     : { w: 1, h: 1 };
+
+/** The footprint of a card's tile from the layout: its saved slot, else the default of its kind. A card in a closed
+ * Folder has no tile on any grid, so this is its real size. */
+export const savedSpan = (layout: Layout, card: Card): Span => {
+  const slot = layout.slots[targetKey(cardTarget(card.id))];
+  return slot ? toSpan(slot.w, slot.h) : defaultSpan(card);
+};
 
 export const directWires = (graph: Graph, target: Target): readonly Wire[] =>
   graph.wiresOn.get(targetKey(target)) ?? [];

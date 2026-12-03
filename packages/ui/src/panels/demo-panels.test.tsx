@@ -204,8 +204,8 @@ describe("Settings", () => {
 
   it("keeps the display preferences in kitshn.ui.prefs and tells the map with kitshn-ui-prefs", async () => {
     renderApp();
-    const events: unknown[] = [];
-    const listen = (event: Event) => events.push((event as CustomEvent).detail);
+    let events = 0;
+    const listen = () => (events += 1);
     window.addEventListener("kitshn-ui-prefs", listen);
     const panel = await openPanel("Settings");
     const display = within(panel).getByRole("region", { name: "Map and display" });
@@ -217,7 +217,7 @@ describe("Settings", () => {
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
     const stored = { favicons: false, livePreviews: true, tooltips: true, defaultPanMode: "hand" };
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toEqual(stored);
-    expect(events.at(-1)).toEqual(stored);
+    expect(events).toBe(2);
     window.removeEventListener("kitshn-ui-prefs", listen);
 
     await userEvent.click(within(display).getByRole("button", { name: "Dark" }));

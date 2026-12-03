@@ -383,7 +383,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const [landed, setLanded] = useState<string | null>(null);
   const [landedRooms, setLandedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
   /** The selected top-level Rooms: a marquee over a Room head, or Shift, ⌘ or Ctrl and a click on a Room tab. */
-  const [selectedRooms, setSelectedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
+  const [pickedRooms, setSelectedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
+  /** The selected Rooms that still exist: a Room deleted over the socket leaves the selection. */
+  const selectedRooms: ReadonlySet<RoomId> = [...pickedRooms].every((id) => graph.rooms.has(id))
+    ? pickedRooms
+    : new Set([...pickedRooms].filter((id) => graph.rooms.has(id)));
   /** The room that the phone pager names: the last room that a jump showed. */
   const [jump, setJump] = useState(0);
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
@@ -641,11 +645,18 @@ export function RoomsMap(props: RoomsMapProps) {
     if (await moveAll([intent.target, ...cards], folderId)) setOpenFolder(folderId);
   };
 
-  /** Saves the room that a slot drop lands in. */
-  const commitSlot = (intent: SlotIntent) => {
+  /** Says that the Room under a drop is gone: another tab deleted it while the drag ran. */
+  const roomGone = (roomId: RoomId) => store.setNotice(`${roomName(roomId)} is gone, so nothing moved.`);
+
+  /** Saves the room that a slot drop lands in. False when that Room is gone. */
+  const commitSlot = (intent: SlotIntent): boolean => {
     const grid = grids.get(intent.roomId);
-    if (!grid) throw new Error(`commitSlot: no grid for ${intent.roomId}`);
+    if (!grid) {
+      roomGone(intent.roomId);
+      return false;
+    }
     props.onLayout((current) => commitSlots(current, grid.items, intent));
+    return true;
   };
 
   const dropCard = (card: Card, intent: DropIntent, summing: boolean) => {
@@ -653,10 +664,13 @@ export function RoomsMap(props: RoomsMapProps) {
     if ("roomId" in intent && intent.roomId !== card.roomId) landRooms([intent.roomId]);
     switch (intent.kind) {
       case "slot": {
-        commitSlot(intent);
-        if (intent.roomId === card.roomId) return;
-        if (summing && canSum(card.roomId, intent.roomId)) void sum(card, intent.roomId);
-        else void moveAll([card], intent.roomId);
+        // Sum leaves Room B as it is and makes Room C, so the drop slot in B must not save.
+        if (summing && canSum(card.roomId, intent.roomId)) {
+          void sum(card, intent.roomId);
+          return;
+        }
+        if (!commitSlot(intent) || intent.roomId === card.roomId) return;
+        void moveAll([card], intent.roomId);
         return;
       }
       case "folder-new":
@@ -682,7 +696,10 @@ export function RoomsMap(props: RoomsMapProps) {
     switch (intent.kind) {
       case "slot": {
         const grid = grids.get(intent.roomId);
-        if (!grid) throw new Error(`dropGroup: no grid for ${intent.roomId}`);
+        if (!grid) {
+          roomGone(intent.roomId);
+          return;
+        }
         const lifted = (each: Card) => ({ card: each, rect: rectOf(each) });
         props.onLayout((current) => commitGroupSlots(current, grid, intent, lifted(card), group.map(lifted)));
         const leaving = all.filter((each) => each.roomId !== intent.roomId);
@@ -705,8 +722,7 @@ export function RoomsMap(props: RoomsMapProps) {
   /** A Folder drop: a new slot in its Room, or a slot in another top-level Room that it moves into. */
   const dropFolder = (folder: Room, intent: SlotIntent) => {
     land(roomTarget(folder.id));
-    commitSlot(intent);
-    if (intent.roomId === folder.parentRoomId) return;
+    if (!commitSlot(intent) || intent.roomId === folder.parentRoomId) return;
     landRooms([intent.roomId]);
     void store.run("room.move", { roomId: folder.id, toParentRoomId: intent.roomId });
   };
@@ -1048,6 +1064,12 @@ export function RoomsMap(props: RoomsMapProps) {
     if (!current) return;
     // A room drag or a toggle click ends on its tab, which then fires a click that must not toggle the Access Matrix.
     justDragged.current = current.kind === "room" && (current.moved || current.toggle);
+    // A release outside the tab fires no click there, so the flag must not wait for one. The click of a release on
+    // the tab comes in this same task, before the timer.
+    if (justDragged.current)
+      setTimeout(() => {
+        justDragged.current = false;
+      }, 0);
     if (!current.moved) {
       if (current.kind === "card") clickCard(current.card, current.toggle);
       if (current.kind === "room" && current.toggle) toggleRoom(current.roomId);
@@ -1621,7 +1643,10 @@ export function RoomsMap(props: RoomsMapProps) {
             ...(box.isPrivate
               ? []
               : [{ id: "access", label: "Access", onSelect: () => setMatrix(roomTarget(box.room.id)) }]),
-            { id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) },
+            // The kernel never renames Private.
+            ...(box.isPrivate
+              ? []
+              : [{ id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) }]),
             { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
             {
               id: "folder",
@@ -1714,7 +1739,7 @@ export function RoomsMap(props: RoomsMapProps) {
                     }}
                     onDoubleClick={(event) => {
                       event.stopPropagation();
-                      startRename(box.room.id);
+                      if (!box.isPrivate) startRename(box.room.id);
                     }}
                   >
                     <span className="clip">{box.room.name}</span>

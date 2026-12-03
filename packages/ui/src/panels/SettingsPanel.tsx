@@ -3,6 +3,7 @@
 import type { PauseMode } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
+import { useUiPrefs, writeUiPrefs, type UiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -18,53 +19,6 @@ import {
   type RuntimeInfo,
   type SignOutResult,
 } from "./source.ts";
-
-// Known limit: the map reads the same key and event on its own side (Wave 2A), so this shape lives in two places.
-// Revisit when packages/ui/src/lib/prefs.ts lands: then import the type, the defaults and the read from there.
-export const UI_PREFS_KEY = "kitshn.ui.prefs";
-/** Dispatched on `window` after each write, so the map and its cards follow at once. */
-export const UI_PREFS_EVENT = "kitshn-ui-prefs";
-export const PAN_MODES = ["select", "hand"] as const;
-export interface UiPrefs {
-  readonly favicons: boolean;
-  readonly livePreviews: boolean;
-  readonly tooltips: boolean;
-  readonly defaultPanMode: (typeof PAN_MODES)[number];
-}
-export const DEFAULT_UI_PREFS: UiPrefs = {
-  favicons: true,
-  livePreviews: true,
-  tooltips: true,
-  defaultPanMode: "select",
-};
-
-/** The stored preferences. A missing or broken field takes its default, so an old or edited value never breaks the map. */
-export function readUiPrefs(): UiPrefs {
-  let stored: unknown = null;
-  try {
-    stored = JSON.parse(localStorage.getItem(UI_PREFS_KEY) ?? "null");
-  } catch {
-    // A broken value reads as no value.
-  }
-  const field = (key: keyof UiPrefs) =>
-    typeof stored === "object" && stored !== null ? Reflect.get(stored, key) : undefined;
-  const flag = (key: "favicons" | "livePreviews" | "tooltips") => {
-    const value = field(key);
-    return typeof value === "boolean" ? value : DEFAULT_UI_PREFS[key];
-  };
-  const pan = field("defaultPanMode");
-  return {
-    favicons: flag("favicons"),
-    livePreviews: flag("livePreviews"),
-    tooltips: flag("tooltips"),
-    defaultPanMode: PAN_MODES.find((mode) => mode === pan) ?? DEFAULT_UI_PREFS.defaultPanMode,
-  };
-}
-
-function writeUiPrefs(prefs: UiPrefs) {
-  localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
-  window.dispatchEvent(new CustomEvent(UI_PREFS_EVENT, { detail: prefs }));
-}
 
 const THEME_OPTIONS = [
   { value: "light", label: "Light" },
@@ -183,12 +137,8 @@ export function SettingsPanel({
 }
 
 function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "onTheme">) {
-  const [prefs, setPrefs] = useState(readUiPrefs);
-  const change = (patch: Partial<UiPrefs>) => {
-    const next = { ...prefs, ...patch };
-    writeUiPrefs(next);
-    setPrefs(next);
-  };
+  const prefs = useUiPrefs();
+  const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
   return (
     <section className="ops-group" aria-label="Map and display">
       <h3>Map & display</h3>

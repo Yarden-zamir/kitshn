@@ -37,7 +37,9 @@ describe("useRooms", () => {
         { name: "room.create", input: { name: "Two", parentRoomId: null, public: false } },
       ]);
     });
-    const created = hook.result.current.snapshot?.graph.rooms.filter((room) => room.id.startsWith("optimistic-"));
+    const created = hook.result.current.snapshot?.graph.rooms.filter((room) =>
+      room.id.startsWith("optimistic-"),
+    );
     expect(created?.map((room) => room.name)).toEqual(["One", "Two"]);
     expect(new Set(created?.map((room) => room.id)).size).toBe(2);
     gate.release();

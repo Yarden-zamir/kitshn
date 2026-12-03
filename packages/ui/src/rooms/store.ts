@@ -62,8 +62,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [undo, setUndo] = useState<readonly ChangeId[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [live, setLive] = useState<LiveStatus>("connecting");
-  const [view, addOptimistic] = useOptimistic(snapshot, (current: RoomsSnapshot | null, { call, index }: Pending) =>
-    current === null ? null : applyCall(current, call, optimisticId(call, index)),
+  const [view, addOptimistic] = useOptimistic(
+    snapshot,
+    (current: RoomsSnapshot | null, { call, index }: Pending) =>
+      current === null ? null : applyCall(current, call, optimisticId(call, index)),
   );
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */

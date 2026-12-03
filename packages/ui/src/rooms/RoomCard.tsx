@@ -62,20 +62,21 @@ export const RESIZE_TIP = "Drag to resize tile";
 /** `2 direct Wires`, for the pill and its tooltip. */
 const wireCount = (count: number) => `${count} direct ${count === 1 ? "Wire" : "Wires"}`;
 
-/** The `⚡ N` pill of the direct Wires on a card, Folder or Room. */
-export const wirePill = (count: number, on: "card" | "Folder") =>
-  count > 0 && (
-    <Tooltip content={`${wireCount(count)} on this ${on}`}>
-      <span className="wire-pill" aria-label={wireCount(count)}>
-        <Icon name="bolt" />
-        {count}
-      </span>
-    </Tooltip>
-  );
-
-/** Wraps `element` in a tooltip, or leaves it bare when `on` is false (the drag ghost). */
+/** Wraps `element` in a tooltip, or leaves it bare when `on` is false (the drag ghost, or tooltips turned off). */
 const tip = (on: boolean, content: string, element: ReactElement<{ "aria-describedby"?: string }>) =>
   on ? <Tooltip content={content}>{element}</Tooltip> : element;
+
+/** The `⚡ N` pill of the direct Wires on a card, Folder or Room. `tips: false` leaves out its tooltip. */
+export const wirePill = (count: number, on: "card" | "Folder", tips = true) =>
+  count > 0 &&
+  tip(
+    tips,
+    `${wireCount(count)} on this ${on}`,
+    <span className="wire-pill" aria-label={wireCount(count)}>
+      <Icon name="bolt" />
+      {count}
+    </span>,
+  );
 
 const reachMark = (reach: Level | null | undefined) =>
   reach && <span className={cx("tier-mark", `tier-${reach}`)}>{LEVEL_MARK[reach]}</span>;
@@ -299,6 +300,8 @@ export function RoomCard(props: RoomCardProps) {
   const { card, rect, activity } = props;
   const face = cardFace(card);
   const site = useTileSite(card, toSpan(rect.w, rect.h), props.display, props.siteMeta);
+  /** Settings → "Show card part tooltips". */
+  const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
   const below = (element: Element) => {
     const box = element.getBoundingClientRect();
@@ -350,23 +353,21 @@ export function RoomCard(props: RoomCardProps) {
           w={rect.w}
           h={rect.h}
           activity={activity}
-          tips
+          tips={tips}
           site={site}
           marks={
             <>
               {reachMark(props.reach)}
-              {card.public && (
-                <Tooltip content={PUBLIC_TIP}>
-                  <span className="tier-mark public">PUBLIC</span>
-                </Tooltip>
-              )}
-              {wirePill(props.directWires, "card")}
+              {card.public && tip(tips, PUBLIC_TIP, <span className="tier-mark public">PUBLIC</span>)}
+              {wirePill(props.directWires, "card", tips)}
             </>
           }
         />
-        <Tooltip content={RESIZE_TIP}>
-          <span className="knob" aria-hidden="true" onPointerDown={props.onResizeStart} />
-        </Tooltip>
+        {tip(
+          tips,
+          RESIZE_TIP,
+          <span className="knob" aria-hidden="true" onPointerDown={props.onResizeStart} />,
+        )}
       </div>
       {/* A sibling, not a child: a button inside the tile button would be a nested control. */}
       <button

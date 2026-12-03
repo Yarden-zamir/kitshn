@@ -35,6 +35,18 @@ describe("card tile tooltips", () => {
   });
 });
 
+describe("card part tooltips setting", () => {
+  it("leaves out the card part tooltips when Settings turns them off", async () => {
+    localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ tooltips: false }));
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    const trek = tile(/^trek-site/);
+    expect(trek.querySelector(".tile-icon")?.getAttribute("aria-describedby")).toBeNull();
+    expect(within(trek).getByText("PUBLIC").getAttribute("aria-describedby")).toBeNull();
+    expect(trek.querySelector(".knob")?.getAttribute("aria-describedby")).toBeNull();
+  });
+});
+
 describe("card tile site display", () => {
   const panel = () => screen.getByRole("dialog", { name: "trek-site" });
   const openTrek = async () => {

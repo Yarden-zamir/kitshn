@@ -24,7 +24,9 @@ describe("card address", () => {
   it("reads the fields of native v3 cards in the order of the Worker's site meta", () => {
     expect(address({ hostname: "a.example.com" })).toBe("a.example.com");
     expect(address({ hostnames: [" b.example.com ", "c.example.com"] })).toBe("b.example.com");
-    expect(address({ url: "https://d.example.com/x", hostname: "a.example.com" })).toBe("https://d.example.com/x");
+    expect(address({ url: "https://d.example.com/x", hostname: "a.example.com" })).toBe(
+      "https://d.example.com/x",
+    );
     expect(address({ address: "e.example.com", url: "https://d.example.com" })).toBe("e.example.com");
     expect(address({ v2: { addresses: ["f.example.com"] } })).toBe("f.example.com");
     expect(address({ hostname: "", hostnames: [], title: "none" })).toBeNull();

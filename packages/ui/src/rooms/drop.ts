@@ -27,7 +27,7 @@ import {
   type Slot,
   type Span,
 } from "./grid.ts";
-import type { GridItem } from "./model.ts";
+import { savedSpan, type GridItem } from "./model.ts";
 
 export type DropIntent =
   /** Land in a slot of the room, pushing colliding cards aside. */
@@ -133,7 +133,9 @@ export function commitGroupSlots(
     .filter((item) => !moving.has(item.rect.id))
     .map(({ rect }) => ({ ...rect, ...intent.pushed.get(rect.id) }));
   const rest = group.map(({ card, rect }): BatchItem => {
-    const span = toSpan(Math.min(rect?.w ?? 1, grid.cols), rect?.h ?? 1);
+    // A card in a closed Folder has no tile now: it keeps the size that the layout saves for it.
+    const size = rect ?? savedSpan(layout, card);
+    const span = toSpan(Math.min(size.w, grid.cols), size.h);
     const keeps = rect && lead.rect && card.roomId === lead.card.roomId;
     const prefer = keeps
       ? {
