@@ -1,12 +1,13 @@
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
-// 2. A daemon of protocol 3 gets `accepted`, then `grants` on accept and after each graph change (K-706), and the
-//    machine plugin ops that passed the one rule. A daemon of another protocol gets the legacy subset only: `accepted`
+// 2. A daemon of protocol 3 gets `accepted`, then `grants`, `access` and `reach` on accept and after each graph or
+//    reconciler change (K-706), its stored plugin `state`, and the machine plugin ops that passed the one rule. A daemon of another protocol gets the legacy subset only: `accepted`
 //    and one `update` job to the release of this Worker, so no machine is stranded at the cutover (K-627, K-724).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import {
   PLACE_KIND,
   cardTarget,
+  daemonGrants,
   getLeaf,
   isOpName,
   placeGrantTable,
@@ -19,10 +20,13 @@ import {
   V3_PROTOCOL,
   decodeDaemonMessage,
   decodeFrame,
+  type CardAccess,
   type DaemonV3Message,
   type JobCommand,
   type LegacyWorkerMessage,
   type OpSpec,
+  type Peer,
+  type PlaceClient,
   type PluginReport,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
@@ -30,6 +34,8 @@ import { logAnswerOf, type LogAnswer, type LogSearch } from "../../core/logs.ts"
 import { connectText, newChallenge, verifyForHosts, type ServerToDaemon } from "../../core/machine.ts";
 import { JOB_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import { ACCESS_KIND } from "../migrate/import.ts";
+import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
 import { legacyAsk } from "./agent-compat.ts";
 import { argsHash } from "./asks.ts";
@@ -61,7 +67,14 @@ export interface ConnectConfig {
   readonly release: string;
   /** K-627: false keeps legacy daemons on their release: they get no `update` job. Missing counts as true. */
   readonly upgradeLegacy?: boolean;
+  /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
+  readonly teamDomain?: string;
 }
+
+/** Capability 5: the `plugin_kv` kind of the plugin states of machines. The scope key is `<placeId>/<plugin>`. */
+export const PLUGIN_STATE_KIND = "plugin-state";
+/** Capability 5: a plugin state holds at most this much JSON. */
+export const PLUGIN_STATE_MAX_BYTES = 256 * 1024;
 
 /**
  * The machine of a place card, as the in-place importer (`body.machine`, the v2 `Machine`) and `POST
@@ -133,6 +146,9 @@ interface Attachment {
   readonly version: string | null;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
+  /** The hashes of the last `access` and `reach` pushes. Missing on a socket that hibernated before they came. */
+  readonly accessHash?: string | null;
+  readonly reachHash?: string | null;
   /**
    * K-627: the release of the last `update` job on this socket. `true` is the shape of a socket that hibernated before
    * the release was kept; it is not equal to any release, so the next Worker release sends its `update` job again.
@@ -323,7 +339,9 @@ export class ConnectBridge {
     const accepted: Attachment = { ...attachment, phase: majorOf(protocol) === V3_MAJOR ? "v3" : "legacy" };
     socket.serializeAttachment(accepted);
     send(socket, { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL });
-    if (accepted.phase === "v3") await this.pushGrantsTo(socket, graph(), Date.now());
+    if (accepted.phase !== "v3") return;
+    await this.pushTo(socket, graph(), Date.now());
+    for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
   }
 
   /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
@@ -405,13 +423,7 @@ export class ConnectBridge {
         return;
       }
       case "state-set":
-        // Known limit: capability 5 has no Worker store yet. Revisit when a machine plugin needs its state blob.
-        send(socket, {
-          type: "request-answer",
-          requestId: message.requestId,
-          error: "kitshn v3 does not store plugin state yet.",
-        });
-        return;
+        return this.setState(socket, attachment.placeId, message);
       case "jobResult":
         return this.jobResult(attachment, message);
       case "exposures":
@@ -490,24 +502,94 @@ export class ConnectBridge {
       }
   }
 
-  /** K-706: pushes the grant table of each v3 daemon whose table changed. */
+  /** K-706: pushes the grant table, the Access settings and the reach list of each v3 daemon whose copy changed. */
   async pushGrants(graph: Graph, now: number): Promise<void> {
-    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) await this.pushGrantsTo(socket, graph, now);
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) await this.pushTo(socket, graph, now);
   }
 
-  private async pushGrantsTo(socket: WebSocket, graph: Graph, now: number) {
+  private async pushTo(socket: WebSocket, graph: Graph, now: number) {
     const attachment = attachmentOf(socket);
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
+    const { placeId } = attachment;
     // A place card that went away leaves an empty table, so the daemon closes every card of it.
-    const tables = graph.cards.has(attachment.placeId)
-      ? [...placeGrantTable(graph, attachment.placeId, now).values()]
-      : [];
-    const hash = await argsHash(JSON.stringify(tables));
-    // Read again after the await: another push may have sent this table meanwhile.
+    const tables = graph.cards.has(placeId) ? [...placeGrantTable(graph, placeId, now).values()] : [];
+    const places = placeClients(graph, tables);
+    await this.pushOnce(socket, "grantsHash", { tables, places }, (hash) => ({
+      type: "grants",
+      tables,
+      places,
+      hash,
+    }));
+    const teamDomain = this.config.teamDomain ?? "";
+    if (teamDomain !== "") {
+      const cards = cardAccess(this.ctx.storage.sql, graph, placeId);
+      await this.pushOnce(socket, "accessHash", { teamDomain, cards }, (hash) => ({
+        type: "access",
+        teamDomain,
+        cards,
+        hash,
+      }));
+    }
+    const peers = reachOf(graph, placeId, now);
+    await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
+  }
+
+  /** Sends `message` unless the socket got the same content last time. */
+  private async pushOnce(
+    socket: WebSocket,
+    field: "grantsHash" | "accessHash" | "reachHash",
+    content: unknown,
+    message: (hash: string) => WorkerMessage,
+  ) {
+    const hash = await argsHash(JSON.stringify(content));
+    // Read again after the await: another push may have sent this content meanwhile.
     const current = attachmentOf(socket);
-    if (current === null || current.grantsHash === hash || socket.readyState !== WebSocket.OPEN) return;
-    socket.serializeAttachment({ ...current, grantsHash: hash });
-    send(socket, { type: "grants", tables, hash });
+    if (current === null || current[field] === hash || socket.readyState !== WebSocket.OPEN) return;
+    socket.serializeAttachment({ ...current, [field]: hash });
+    send(socket, message(hash));
+  }
+
+  /** Capability 5: the stored plugin states of a place, each with its revision. */
+  private statesOf(placeId: CardId): Array<{ plugin: string; blob: unknown; rev: string }> {
+    return this.ctx.storage.sql
+      .exec<{ scope_key: string; blob: ArrayBuffer }>(
+        "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ? AND scope_key >= ? AND scope_key < ? ORDER BY scope_key",
+        PLUGIN_STATE_KIND,
+        `${placeId}/`,
+        `${placeId}0`,
+      )
+      .toArray()
+      .map((row) => ({ plugin: row.scope_key.slice(placeId.length + 1), ...decodeState(row.blob) }));
+  }
+
+  /**
+   * Capability 5: stores a plugin state of the place with the next revision, and pushes it to the daemon of the place.
+   * State is per machine, so no other machine sees it (docs/v3/architecture.md section 1.2).
+   */
+  private setState(
+    socket: WebSocket,
+    placeId: CardId,
+    message: Extract<DaemonV3Message, { type: "state-set" }>,
+  ) {
+    const answer = (error: string | null) =>
+      send(socket, { type: "request-answer", requestId: message.requestId, error });
+    const scope = `${placeId}/${message.plugin}`;
+    const sql = this.ctx.storage.sql;
+    const stored = store.getPluginKv(sql, PLUGIN_STATE_KIND, scope);
+    const rev = stored === null ? null : decodeState(stored).rev;
+    if (message.expectedRev !== undefined && message.expectedRev !== rev)
+      return answer(
+        `The state of ${message.plugin} is at revision ${rev ?? "none"}, not ${message.expectedRev ?? "none"}.`,
+      );
+    const next = String(rev === null ? 1 : Number(rev) + 1);
+    const bytes = new TextEncoder().encode(JSON.stringify({ rev: next, blob: message.blob ?? null }));
+    if (bytes.byteLength > PLUGIN_STATE_MAX_BYTES)
+      return answer(`A plugin state holds at most ${PLUGIN_STATE_MAX_BYTES} bytes of JSON.`);
+    store.putPluginKv(sql, PLUGIN_STATE_KIND, scope, bytes.buffer as ArrayBuffer);
+    answer(null);
+    for (const each of this.ctx.getWebSockets(placeTag(placeId)))
+      if (attachmentOf(each)?.phase === "v3" && each.readyState === WebSocket.OPEN)
+        send(each, { type: "state", plugin: message.plugin, blob: message.blob ?? null, rev: next });
   }
 
   /** The accepted socket of a place in `phase`, or null when its machine is not connected that way. */
@@ -656,7 +738,84 @@ const JOB_SUMMARY_MAX_CHARS = 2000;
 const isObject = (value: unknown): value is Record<string, store.Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const placeKey = (graph: Graph, placeId: CardId): MachineKey | null => {
+const decodeState = (blob: ArrayBuffer): { blob: unknown; rev: string } => {
+  const value = JSON.parse(new TextDecoder().decode(blob)) as { rev?: unknown; blob?: unknown };
+  if (typeof value.rev !== "string") throw new Error("a stored plugin state has no revision");
+  return { blob: value.blob ?? null, rev: value.rev };
+};
+
+/**
+ * The Access service token of each machine that a `place` row of the tables names, so the daemon knows a machine
+ * visitor. A client id that a `token` leaf also holds stays out: the Worker resolves that token to the token leaf.
+ */
+function placeClients(
+  graph: Graph,
+  tables: readonly { rows: readonly { verifier: string; externalId: string }[] }[],
+) {
+  const machines = placeMachines(graph);
+  const clients = new Map<CardId, string>();
+  for (const row of tables.flatMap((table) => table.rows)) {
+    if (row.verifier !== "place") continue;
+    const clientId = machines.get(row.externalId as CardId)?.clientId;
+    if (clientId !== undefined && findLeaf(graph, "token", clientId) === null)
+      clients.set(row.externalId as CardId, clientId);
+  }
+  return [...clients]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([placeId, clientId]): PlaceClient => ({ placeId, clientId }));
+}
+
+const textField = (body: unknown, key: string) => {
+  const value =
+    typeof body === "object" && body !== null ? (body as Record<string, unknown>)[key] : undefined;
+  return typeof value === "string" && value !== "" ? value : null;
+};
+
+/**
+ * K-1723: the Access applications of each card of the place, from `cf_objects`: the reconciler's `access_app` rows
+ * and the adopted v2 rows (`app:<cardId>:<host>`). Known limit: v3 puts passkey policies in the card's own app, so no
+ * app proves a passkey and `passkey` is false. Revisit when the reconciler makes a passkey app per card.
+ */
+function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[] {
+  const rows = sql
+    .exec<{ kind: string; key: string; aud: string }>(
+      `SELECT kind, key, json_extract(applied, '$.aud') AS aud FROM cf_objects
+       WHERE kind IN (?, 'access_app') AND json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != ''`,
+      ACCESS_KIND,
+    )
+    .toArray();
+  const cards: CardAccess[] = [];
+  for (const card of graph.cards.values()) {
+    if (card.placeId !== placeId) continue;
+    const prefix = (kind: string) => (kind === ACCESS_KIND ? `app:${card.id}:` : appKey(card.id, ""));
+    const auds = [
+      ...new Set(rows.filter((row) => row.key.startsWith(prefix(row.kind))).map((row) => row.aud)),
+    ];
+    if (auds.length > 0)
+      cards.push({ cardId: card.id, audiences: auds.sort().map((aud) => ({ aud, passkey: false })) });
+  }
+  return cards.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
+}
+
+/**
+ * Path A: the cards on other machines that the place leaf reaches with a full, no-ask grant, and the address of each.
+ * A card with no `address` or `hostname` in its body has nothing to link to.
+ */
+function reachOf(graph: Graph, placeId: CardId, now: number): Peer[] {
+  const leaf = findLeaf(graph, "place", placeId);
+  if (leaf === null) return [];
+  const peers: Peer[] = [];
+  for (const card of graph.cards.values()) {
+    if (card.placeId === null || card.placeId === placeId) continue;
+    const address = textField(card.body, "address") ?? textField(card.body, "hostname");
+    if (address === null) continue;
+    if (daemonGrants(graph, card.id, now).rows.some((row) => row.leafId === leaf))
+      peers.push({ cardId: card.id, machineId: card.placeId, address });
+  }
+  return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
+}
+
+export const placeKey = (graph: Graph, placeId: CardId): MachineKey | null => {
   const key = placeMachines(graph).get(placeId)?.key;
   return key?.kind === "public" ? key : null;
 };

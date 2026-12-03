@@ -95,9 +95,11 @@ export interface Caller {
 export interface AskHint {
   readonly reason: string | null;
   readonly requestedDuration: AskDuration;
+  /** The labels of an attested plugin subject; null for any other caller. */
+  readonly labels: Readonly<Record<string, string>> | null;
 }
 
-export const NO_ASK_HINT: AskHint = { reason: null, requestedDuration: "once" };
+export const NO_ASK_HINT: AskHint = { reason: null, requestedDuration: "once", labels: null };
 
 /** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
@@ -390,6 +392,7 @@ function createAsk(
     })),
     usedAt: null,
     reason: caller.ask.reason,
+    ...(caller.ask.labels === null ? {} : { labels: caller.ask.labels }),
     requestedDuration: caller.ask.requestedDuration,
     answer: null,
   };

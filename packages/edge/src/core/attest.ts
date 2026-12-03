@@ -127,7 +127,9 @@ export async function signAttestation(
 function decodePayload(body: string): AttestPayload | string {
   let value: unknown;
   try {
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64url(body)));
+    value = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(fromBase64url(body)),
+    );
   } catch {
     return "the token is not base64url JSON";
   }

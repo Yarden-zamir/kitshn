@@ -1,6 +1,26 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
-import { ASK_DURATIONS, isOpName, leavesOf, opNames, type MemberId, type OpError } from "@kitshn/core";
+import {
+  ASK_DURATIONS,
+  isOpName,
+  leavesOf,
+  opNames,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type OpError,
+  type Verifier,
+} from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
+import {
+  ATTEST_HEADER,
+  BARE_PLUGIN_OPS,
+  PLUGIN_HEADER,
+  PLUGIN_NAME,
+  attestedExternalId,
+  pluginOwnsKind,
+  verifyAttestation,
+  type AttestPayload,
+} from "../../core/attest.ts";
 import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -13,11 +33,27 @@ import { answerableAsks, askView } from "./asks.ts";
 import { accessAudiences, resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
 import { reconcileCloudflare, type CloudflareConfig } from "./cloudflare.ts";
-import { ConnectBridge, DAEMON_TAG, machineMember, type ConnectConfig } from "./connect.ts";
+import { Writer } from "./changes.ts";
+import {
+  ConnectBridge,
+  DAEMON_TAG,
+  machineMember,
+  placeKey,
+  placeOfClient,
+  type ConnectConfig,
+} from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
-import { findLeaf, loadGraph } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import { handleMcp, mcpTools } from "./mcp.ts";
-import { NO_ASK_HINT, runOp, type AnyOpResult, type AskHint, type Caller, type OpOutcome } from "./op.ts";
+import {
+  NO_ASK_HINT,
+  commit,
+  runOp,
+  type AnyOpResult,
+  type AskHint,
+  type Caller,
+  type OpOutcome,
+} from "./op.ts";
 import { JOIN_PATH, joinMachine, parityRoute } from "./parity.ts";
 import {
   ASKS_ALIAS_PREFIX,
@@ -64,7 +100,37 @@ function askHint(request: Request): AskHint | string {
   const requestedDuration =
     rawDuration === null ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
   if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { reason, requestedDuration };
+  return { reason, requestedDuration, labels: null };
+}
+
+/** Who calls `/op` or `/mcp`: the leaf, the labels of an attested subject, and the plugin of a bare plugin call. */
+interface OpCaller {
+  readonly memberId: MemberId;
+  readonly labels: Readonly<Record<string, string>> | null;
+  readonly plugin: string | null;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Why a bare plugin call (`PLUGIN_HEADER`, no attestation) may not run, or null. It acts as the whole machine, so it
+ * reaches only the plugin's own card lifecycle: `card.create` of its kinds, and `card.set_data` or `card.delete` of
+ * one of its cards.
+ */
+export function bareOpProblem(graph: Graph, plugin: string, name: string, input: unknown): string | null {
+  if (!(BARE_PLUGIN_OPS as readonly string[]).includes(name))
+    return `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`;
+  const fields = isRecord(input) ? input : {};
+  const kind =
+    name === "card.create"
+      ? fields["kind"]
+      : typeof fields["cardId"] === "string"
+        ? graph.cards.get(fields["cardId"] as CardId)?.kind
+        : undefined;
+  return typeof kind === "string" && pluginOwnsKind(plugin, kind)
+    ? null
+    : `The plugin ${plugin} reaches only cards of the kind ${plugin} or ${plugin}-<name> without a subject.`;
 }
 
 const STATUS: Record<OpError["code"], number> = {
@@ -318,6 +384,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return Response.json({ ok: true, data: { placeId, memberId } }, { status: 201 });
     }
     const { verifier, externalId } = forwarded.value;
+    // An attested call never falls back to the machine, so the v2 bridge refuses it.
+    if (
+      url.pathname.startsWith(AGENT_PREFIX) &&
+      (request.headers.has(ATTEST_HEADER) || request.headers.has(PLUGIN_HEADER))
+    )
+      return error(403, "refused", `${ATTEST_HEADER} and ${PLUGIN_HEADER} work only on /op and /mcp.`);
     if (url.pathname.startsWith(AGENT_PREFIX))
       return agentRoute(request, url.pathname, {
         sql,
@@ -335,15 +407,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.bridge()?.legacyLogs(placeId, project, search) ??
           Promise.resolve({ state: "error", error: "This kitshn takes no daemon connections." }),
       });
-    const memberId = findLeaf(graph, verifier, externalId);
-    if (memberId === null) return error(403, "refused", "No member holds this identity.");
+    const opPath = url.pathname.startsWith("/op/") || url.pathname === "/mcp";
+    const resolved = await this.callerOf(request, graph, forwarded.value, opPath);
+    if (resolved instanceof Response) return resolved;
+    const { memberId, labels, plugin } = resolved;
     const hint = url.pathname.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
     const caller: Caller = {
       memberId,
       passkey: forwarded.value.passkey,
       preview: forwarded.value.preview,
-      ask: hint,
+      ask: { ...hint, labels },
     };
     // `@kitshn/ui` reads an Ask at `/asks/<askId>`; it is the same route as `/api/asks/<askId>`.
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
@@ -354,6 +428,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path.startsWith("/op/")) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
       const name = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
+      if (plugin !== null && !(BARE_PLUGIN_OPS as readonly string[]).includes(name))
+        return error(403, "refused", bareOpProblem(graph, plugin, name, null) ?? "");
       if (this.registry().ops.get(name)?.op.body === "bytes") {
         const input = parseJson(request.headers.get(INPUT_HEADER));
         if (Option.isNone(input))
@@ -365,10 +441,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       const body = await readJson(request);
       if (Option.isNone(body)) return error(400, "invalid", "The body is not JSON.");
+      const problem = plugin === null ? null : bareOpProblem(graph, plugin, name, body.value);
+      if (problem !== null) return error(403, "refused", problem);
       return answer(await this.op(caller, name, body.value));
     }
     if (path === "/mcp") {
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
+      if (plugin !== null) return error(403, "refused", "A plugin call without a subject goes to /op.");
       const body = await readJson(request);
       const tools = mcpTools(this.registry());
       const reply = await handleMcp(Option.getOrNull(body), tools, (name, input) =>
@@ -420,6 +499,94 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         cloudflare: this.cloudflare()?.client ?? null,
       });
     return error(404, "not-found", "No such kernel route.");
+  }
+
+  /**
+   * The leaf of a kernel request. On `/op` and `/mcp`, a machine's Access service token acts as its place leaf
+   * (K-1714), or, with `ATTEST_HEADER`, as the attested subject alone: never as the place leaf, so the subject gets
+   * only its own grants. A token leaf of the same client id wins over the machine, as on `/agent`.
+   */
+  private async callerOf(
+    request: Request,
+    graph: Graph,
+    identity: { readonly verifier: Verifier; readonly externalId: string },
+    opPath: boolean,
+  ): Promise<OpCaller | Response> {
+    const attest = request.headers.get(ATTEST_HEADER);
+    const plugin = request.headers.get(PLUGIN_HEADER);
+    const own = findLeaf(graph, identity.verifier, identity.externalId);
+    const machine =
+      identity.verifier === "token" && own === null ? placeOfClient(graph, identity.externalId) : null;
+    if (attest !== null || plugin !== null) {
+      if (!opPath)
+        return error(403, "refused", `${ATTEST_HEADER} and ${PLUGIN_HEADER} work only on /op and /mcp.`);
+      if (machine === null)
+        return error(
+          403,
+          "refused",
+          `Only a machine's own service token sends ${ATTEST_HEADER} or ${PLUGIN_HEADER}.`,
+        );
+      if (attest !== null && plugin !== null)
+        return error(400, "invalid", `Send ${ATTEST_HEADER} or ${PLUGIN_HEADER}, not both.`);
+    }
+    if (attest !== null && machine !== null) {
+      const check = await verifyAttestation(
+        attest,
+        (placeId) => placeKey(graph, placeId as CardId)?.publicKey ?? null,
+        Date.now(),
+      );
+      if (!check.ok) return error(403, "refused", `The attestation is not valid: ${check.reason}.`);
+      if (check.payload.placeId !== machine.placeId)
+        return error(403, "refused", "The attestation names another machine than its service token.");
+      return {
+        memberId: this.attestedLeaf(check.payload),
+        labels: check.payload.labels ?? null,
+        plugin: null,
+      };
+    }
+    if (plugin !== null && !PLUGIN_NAME.test(plugin))
+      return error(400, "invalid", `${PLUGIN_HEADER} holds no plugin name.`);
+    const memberId = own ?? (opPath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
+    if (memberId === null) return error(403, "refused", "No member holds this identity.");
+    return { memberId, labels: null, plugin };
+  }
+
+  /**
+   * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
+   * the Who drawer name it and an owner can wire it. Known limit: the leaf stays after its last token expires; an
+   * owner deletes it like any other Member.
+   */
+  private attestedLeaf(payload: AttestPayload): MemberId {
+    const sql = this.ctx.storage.sql;
+    const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const created = this.ctx.storage.transactionSync(() => {
+      // Read again: another request may have made the leaf while the signature was checked.
+      const graph = loadGraph(sql);
+      const found = findLeaf(graph, "place", externalId);
+      if (found !== null) return { memberId: found, changeId: null };
+      const place = graph.cards.get(payload.placeId as CardId);
+      const machineLeaf = findLeaf(graph, "place", payload.placeId);
+      if (place === undefined || machineLeaf === null)
+        throw new Error(`the attested place ${payload.placeId} has no card or leaf`);
+      const memberId = crypto.randomUUID() as MemberId;
+      const name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      const writer = new Writer(sql);
+      writer.member(memberId, {
+        member: {
+          id: memberId,
+          kind: "leaf",
+          verifier: "place",
+          externalId,
+          body: { name, parentPlaceId: payload.placeId },
+        },
+        memberIds: [],
+      });
+      const now = Date.now();
+      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${name}`, now, null) };
+    });
+    if (created.changeId !== null)
+      this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
+    return created.memberId;
   }
 
   /** `ui_layout` only: it never changes access, so it makes no Cloudflare call and no History entry. */
@@ -526,6 +693,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now,
       expired,
     });
+    // The reconciler may have made Access apps, so daemons get their new `access` push.
+    this.pushGrants();
     return result.nextRetryAt;
   }
 
