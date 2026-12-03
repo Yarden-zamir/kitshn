@@ -1,7 +1,7 @@
 import { verifyAttestation } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -702,6 +702,14 @@ describe("Path A link proxy", () => {
       ),
     ).toThrow(/collides with link\.sock/);
     expect(() => linkSocketPath("/var/lib/kitshn", "/var/lib/kitshn/link.sock", OWNER_ONLY, "linux")).toThrow(
+      /collides with link\.sock/,
+    );
+    const root = tempFolder();
+    const data = join(root, "data");
+    mkdirSync(data);
+    const alias = join(root, "data-alias");
+    symlinkSync(data, alias);
+    expect(() => linkSocketPath(data, join(alias, "link.sock"), OWNER_ONLY, "linux")).toThrow(
       /collides with link\.sock/,
     );
   });

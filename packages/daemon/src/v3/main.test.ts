@@ -346,6 +346,20 @@ describe("the folder of a group plugin socket", () => {
       prepareSocketFolder(join(linkToWritable, "kitshn", "plugins.sock"), join(root, "data"), group),
     ).toThrow(/writable by another user/);
 
+    // Symlink target containing an intermediate symlink followed by `..` must follow filesystem semantics,
+    // not lexical normalization (e.g. safe/pivot/../good where pivot -> writableParent/child reaches writableParent/good).
+    const safePivotDir = join(root, "safe-pivot");
+    mkdirSync(safePivotDir, { mode: 0o755 });
+    mkdirSync(join(safePivotDir, "good"), { mode: 0o755 });
+    const writableGood = join(writableParent, "good");
+    mkdirSync(writableGood, { mode: 0o755 });
+    symlinkSync(safeInsideWritable, join(safePivotDir, "pivot"));
+    const pivotLink = join(root, "pivot-link");
+    symlinkSync("safe-pivot/pivot/../good", pivotLink);
+    expect(() =>
+      prepareSocketFolder(join(pivotLink, "kitshn", "plugins.sock"), join(root, "data"), group),
+    ).toThrow(/writable by another user/);
+
     // Attacker-owned symlink inside a sticky directory (/tmp) must be rejected even if its target is trusted.
     const attackerLink = join("/tmp", `kitshn-attacker-link-${process.pid}-${Date.now()}`);
     symlinkSync(trustedParent, attackerLink);
