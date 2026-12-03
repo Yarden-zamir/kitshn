@@ -27,9 +27,9 @@ import {
 } from "../src/v3/kernel/connect.ts";
 import {
   ACCESS_APPS_MS,
-  foreignAccessApps,
+  listedAccessApps,
   reconcileCloudflare,
-  tunnelSites,
+  placedTunnels,
   type CloudflareConfig,
 } from "../src/v3/kernel/cloudflare.ts";
 import { attestedGroupId } from "../src/v3/kernel/do.ts";
@@ -2123,12 +2123,19 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         public: false,
         body: {},
       });
-      // The tunnel of vps-1 has no rule of the placed card groceries yet, so the plan does not hold it (#348).
+      // The tunnel of vps-1 serves the placed card groceries, which no daemon reports, so the plan keeps its rule (#348).
       putCfObject(sql, {
         kind: "tunnel_ingress",
         key: "tun-1",
         desired: null,
-        applied: { id: "tun-1", aud: "", body: { tunnelId: "tun-1", ingress: [] } },
+        applied: {
+          id: "tun-1",
+          aud: "",
+          body: {
+            tunnelId: "tun-1",
+            ingress: [{ hostname: "groceries.example.com", service: "unix:/g.sock" }],
+          },
+        },
         error: null,
         retryAt: null,
       });
@@ -2152,6 +2159,8 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         edgeScript: "kitshn",
         tunnelOf: (placeId) => (placeId === "vps-1" ? "tun-1" : null),
         teamName: "team",
+        zone: "example.com",
+        reservedHosts: new Set(["kit.example.com", "pages.example.com"]),
       };
     });
     try {
@@ -2207,6 +2216,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         tunnelId: "tun-1",
         ingress: [
           { hostname: "app.example.com", service: "http://localhost:3773" },
+          { hostname: "groceries.example.com", service: "unix:/g.sock" },
           {
             hostname: "sock.example.com",
             service: "unix:/run/t3.sock",
@@ -2241,7 +2251,10 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       });
       fake.take();
       await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
-      expect(fake.take()).toContain("remove access_app");
+      // The kept rule of groceries stays, and the rules, records and Access apps of the card go.
+      expect(fake.take()).toEqual(
+        expect.arrayContaining(["put tunnel_ingress", "remove dns", "remove access_app"]),
+      );
       daemon.socket.close();
     } finally {
       await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
@@ -2306,18 +2319,20 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
   });
 });
 
-describe("tunnel rules of placed site cards (#348)", () => {
+describe("tunnel rules of placed cards (#348)", () => {
   const inDurable = <T>(work: (sql: SqlStorage) => T) =>
     runInDurableObject(v3Env.KITSHN.getByName("kitshn-348"), (_, durable) => work(durable.storage.sql));
   const config: CloudflareConfig = {
     client: new FakeCloudflare(),
     zoneId: "zone-1",
     edgeScript: "kitshn",
-    tunnelOf: (placeId) => (placeId === "vps-1" ? "tun-1" : null),
+    tunnelOf: (placeId) => (placeId === "vps-1" ? "tun-1" : placeId === "vps-3" ? "tun-3" : null),
     teamName: "team",
+    zone: "example.com",
+    reservedHosts: new Set(["kit.example.com"]),
   };
 
-  it("reads the hostnames of placed site cards, and the rules of kitshn 2 that the reconciler did not write", async () => {
+  it("reads the hostnames of placed cards of any kind, and the rules of kitshn 2 that the reconciler did not write", async () => {
     const sites = await inDurable((sql) => {
       const card = (id: string, kind: string, placeId: string | null, body: Json) =>
         putCard(sql, { id, kind, placeId, roomId: PRIVATE_ROOM_ID, public: false, body });
@@ -2333,6 +2348,14 @@ describe("tunnel rules of placed site cards (#348)", () => {
       });
       card("atuin", "site.live", "vps-1", { address: "atuin.example.com" });
       card("t3", "t3-app", "vps-1", { hostname: "t3-vps.example.com" });
+      card("proxy", "claude-proxy-endpoint", "vps-1", { address: "https://Claude-Proxy.example.com/v1" });
+      // A place whose cards name no hostname still counts, so its tunnel never loses every route at once.
+      card("vps-3", "place", null, {});
+      card("t3-mac", "t3-app", "vps-3", {});
+      // A body hostname that no daemon exposure could claim never reaches Access.
+      card("odd", "claude-proxy-endpoint", "vps-1", {
+        hostnames: ["https://api.anthropic.com", "foo.example.com/bar", "kit.example.com", "localhost:3773"],
+      });
       card("far", "compose-app", "vps-2", { hostname: "far.example.com" });
       const rule = (hostname: string, service: string) => ({ hostname, service });
       putCfObject(sql, {
@@ -2368,15 +2391,18 @@ describe("tunnel rules of placed site cards (#348)", () => {
         JSON.stringify(v2),
         JSON.stringify(v2),
       );
-      return tunnelSites(sql, loadGraph(sql), config);
+      return placedTunnels(sql, loadGraph(sql), config);
     });
-    expect([...sites.keys()]).toEqual(["tun-1"]);
+    expect([...sites.keys()].sort()).toEqual(["tun-1", "tun-3"]);
+    expect(sites.get("tun-3")?.placed.size).toBe(0);
     const tunnel = sites.get("tun-1")!;
-    expect([...tunnel.placed].sort()).toEqual([
-      "atuin.example.com",
-      "money-old.example.com",
-      "money.example.com",
-    ]);
+    expect(Object.fromEntries(tunnel.placed)).toEqual({
+      "atuin.example.com": "atuin",
+      "claude-proxy.example.com": "proxy",
+      "money-old.example.com": "money",
+      "money.example.com": "money",
+      "t3-vps.example.com": "t3",
+    });
     expect(tunnel.applied).toEqual([
       { hostname: "money.example.com", service: "unix:/v3" },
       {
@@ -2387,7 +2413,7 @@ describe("tunnel rules of placed site cards (#348)", () => {
     ]);
   });
 
-  it("reads the Access applications at most every 10 minutes and keeps only path applications of others", async () => {
+  it("reads the Access applications at most every 10 minutes: path applications of others, and kitshn's own", async () => {
     const cf = new FakeCloudflare();
     cf.accessApps = [
       {
@@ -2397,6 +2423,8 @@ describe("tunnel rules of placed site cards (#348)", () => {
         policies: [{ decision: "non_identity" }],
       },
       { name: "kitshn t3-vps.example.com", domain: "t3-vps.example.com/x", aud: "aud-own" },
+      // #348: an app with a kitshn name that the engine adopts when it has no row for it.
+      { id: "app-t3", name: "kitshn t3-mac.example.com", domain: "t3-mac.example.com", aud: "aud-t3" },
       { name: "Whole host", domain: "other.example.com", aud: "aud-other" },
       // The Access API answers null for an empty list.
       {
@@ -2407,13 +2435,15 @@ describe("tunnel rules of placed site cards (#348)", () => {
         policies: null,
       } as unknown as AccessAppListing,
     ];
-    const read = (now: number) => inDurable((sql) => foreignAccessApps(sql, cf, now));
+    const read = (now: number) => inDurable((sql) => listedAccessApps(sql, cf, now));
     const T = 1_000_000_000_000;
     const first = await read(T);
-    expect(first).toEqual([
-      cf.accessApps[0],
-      { name: "T3 guest", domain: "t3-vps.example.com/guest", aud: "aud-guest" },
-    ]);
+    expect(first).toEqual({
+      foreign: [cf.accessApps[0], { name: "T3 guest", domain: "t3-vps.example.com/guest", aud: "aud-guest" }],
+      kitshn: [
+        { id: "app-t3", name: "kitshn t3-mac.example.com", domain: "t3-mac.example.com", aud: "aud-t3" },
+      ],
+    });
     expect(await read(T + ACCESS_APPS_MS - 1)).toEqual(first);
     expect(cf.lists).toBe(1);
     cf.listAccessApps = () => Promise.reject(new Error("down"));

@@ -215,6 +215,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       edgeScript: EDGE_SCRIPT,
       tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
       teamName: env.ACCESS_TEAM_DOMAIN.split(".")[0] || null,
+      zone: env.KITSHN_ZONE || null,
+      reservedHosts: new Set(
+        [...adminHosts(env), ...libraryHosts(env.KITSHN_ZONE)].map((host) => host.toLowerCase()),
+      ),
     };
   }
 
@@ -229,7 +233,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
       zone: this.env.KITSHN_ZONE,
-      reservedHosts: LIBRARIES.map((library) => libraryHost(library, this.env.KITSHN_ZONE)),
+      reservedHosts: libraryHosts(this.env.KITSHN_ZONE),
     };
   }
 
@@ -372,6 +376,7 @@ async function fromBucket(
 /** K-1116: the page and file libraries, each on its own host of the zone. */
 const LIBRARIES = ["page", "file"] as const;
 const libraryHost = (library: (typeof LIBRARIES)[number], zone: string) => `${library}s.${zone}`;
+const libraryHosts = (zone: string) => LIBRARIES.map((library) => libraryHost(library, zone));
 
 /**
  * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the

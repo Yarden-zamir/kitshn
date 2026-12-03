@@ -3,7 +3,6 @@ import type { Card, CardId, Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Service } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
-import { COMPOSE_APP_KIND } from "../migrate/import.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
@@ -12,6 +11,7 @@ import {
   reconcile,
   revokeSessionsForExpiredWires,
   type CfApiClient,
+  type KitshnAppListing,
   type ReconcileResult,
 } from "../reconcile/engine.ts";
 import {
@@ -21,9 +21,9 @@ import {
   type CloudflaredRule,
   type Exposure,
   type PlanInput,
-  type TunnelSites,
+  type PlacedTunnel,
 } from "../reconcile/plan.ts";
-import { placeMachines } from "./connect.ts";
+import { placeMachines, tunnelHostProblem } from "./connect.ts";
 import { cardHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -38,6 +38,10 @@ export interface CloudflareConfig {
   readonly tunnelOf: (placeId: CardId) => string | null;
   /** K-603: the Access team of the origin checks, the first label of `ACCESS_TEAM_DOMAIN`. null: no check. */
   readonly teamName: string | null;
+  /** The DNS zone of tunnel hostnames (`tunnelHostProblem`). null: no card body names one (#348). */
+  readonly zone: string | null;
+  /** The lowercase hosts of kitshn itself, which no card body may hold on a tunnel (#348). */
+  readonly reservedHosts: ReadonlySet<string>;
 }
 
 /** The cloudflared ingress service of a daemon exposure. */
@@ -47,7 +51,7 @@ const ingressOf = (service: Service) =>
 /**
  * The exposures of every card whose plugin declares them, then the tunnel exposures that daemons reported (`daemon`,
  * from `daemonTunnels`). A card whose body does not decode loses its exposures, so its hostnames close and the rest of
- * the map still reconciles; the error goes to the log. A hostname that two cards declare stays with the first card
+ * the map still reconciles; the error goes to the log. A placed card keeps its hostnames through `placedTunnels` (#348). A hostname that two cards declare stays with the first card
  * in id order, and a daemon exposure of a hostname that another exposure claims stays out, so no card can take a
  * hostname away or stop the plan. Hostnames compare in lowercase.
  * Known limit: `offline` is always false, because the kernel has no machine state yet (K-1108). Revisit with WP3.
@@ -116,9 +120,6 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
   });
 }
 
-/** #348: the kinds of cards that a tunnel of their place serves under their hostnames. */
-const TUNNEL_SITE_KINDS: ReadonlySet<string> = new Set([COMPOSE_APP_KIND, "site.compose", "site.live"]);
-
 /** K-824: the instances of a v2 Compose card; an instance on another machine serves its own address there. */
 const V2Instances = Schema.Struct({
   v2: Schema.Struct({
@@ -127,8 +128,11 @@ const V2Instances = Schema.Struct({
 });
 const decodeInstances = Schema.decodeUnknownOption(V2Instances);
 
-/** The hostnames that the tunnel of the place of a site card serves for it. */
-function siteHostnames(card: Card): string[] {
+/**
+ * The hostnames that the tunnel of the place of a card serves for it: those of its body that a daemon exposure could
+ * claim too (`tunnelHostProblem`), so no outside URL or host of kitshn gets an Access application.
+ */
+function placedHostnames(card: Card, config: CloudflareConfig): string[] {
   const instances = Option.match(decodeInstances(card.body), {
     onNone: () => [],
     onSome: (body) => body.v2.instances,
@@ -136,7 +140,10 @@ function siteHostnames(card: Card): string[] {
   const elsewhere = new Set(
     instances.filter((each) => each.machine !== card.placeId).map((each) => each.address.toLowerCase()),
   );
-  return cardHostnames(card.body).filter((hostname) => !elsewhere.has(hostname));
+  return cardHostnames(card.body).filter(
+    (hostname) =>
+      !elsewhere.has(hostname) && tunnelHostProblem(hostname, config.zone, config.reservedHosts) === null,
+  );
 }
 
 const IngressRule = Schema.Struct({
@@ -191,32 +198,42 @@ function v2Rules(sql: SqlStorage, machineId: string): CloudflaredRule[] | null {
 }
 
 /**
- * #348: per tunnel, the hostnames of its placed site cards and the rules that it holds now: those that the reconciler
- * wrote, then the kitshn 2 rules of hostnames that it did not write.
+ * #348: per tunnel, the hostnames of every card that its place holds, of any kind (a site, a T3 app, a plugin card),
+ * and the rules that it holds now: those that the reconciler wrote, then the kitshn 2 rules of hostnames that it did
+ * not write. A place with no card besides its place card gets no entry. A hostname that two cards name stays with the
+ * first card in graph order, as in `claimedHostnames`.
  */
-export function tunnelSites(
+export function placedTunnels(
   sql: SqlStorage,
   graph: Graph,
   config: CloudflareConfig,
-): Map<string, TunnelSites> {
-  const placed = new Map<string, { placeId: CardId; hosts: Set<string> }>();
+): Map<string, PlacedTunnel> {
+  const placed = new Map<string, { placeId: CardId; hosts: Map<string, CardId> }>();
+  const claimed = new Set<string>();
   for (const card of graph.cards.values()) {
-    if (!TUNNEL_SITE_KINDS.has(card.kind) || card.placeId === null) continue;
+    if (card.placeId === null || card.placeId === card.id) continue;
     const tunnelId = config.tunnelOf(card.placeId);
     if (tunnelId === null) continue;
-    const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Set<string>() };
-    for (const hostname of siteHostnames(card)) entry.hosts.add(hostname);
+    const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Map<string, CardId>() };
+    for (const hostname of placedHostnames(card, config))
+      if (!claimed.has(hostname)) {
+        claimed.add(hostname);
+        entry.hosts.set(hostname, card.id);
+      }
     placed.set(tunnelId, entry);
   }
-  const tunnels = new Map<string, TunnelSites>();
+  const tunnels = new Map<string, PlacedTunnel>();
   for (const [tunnelId, { placeId, hosts }] of placed) {
     const written = appliedRules(sql, tunnelId);
     const older = v2Rules(sql, placeId);
-    const writtenHosts = new Set((written ?? []).map((rule) => rule.hostname));
+    const writtenHosts = new Set((written ?? []).map((rule) => rule.hostname.toLowerCase()));
     const applied =
       written === null && older === null
         ? null
-        : [...(written ?? []), ...(older ?? []).filter((rule) => !writtenHosts.has(rule.hostname))];
+        : [
+            ...(written ?? []),
+            ...(older ?? []).filter((rule) => !writtenHosts.has(rule.hostname.toLowerCase())),
+          ];
     tunnels.set(tunnelId, { placed: hosts, applied });
   }
   return tunnels;
@@ -241,26 +258,51 @@ const AccessApp = Schema.Struct({
   self_hosted_domains: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   policies: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ decision: Schema.String })))),
 });
-const decodeApp = Schema.decodeUnknownOption(AccessApp);
+const decodeApp = Schema.decodeUnknownOption(
+  Schema.Struct({ ...AccessApp.fields, id: Schema.optionalKey(Schema.String) }),
+);
+const KitshnApp = Schema.Struct({
+  id: Schema.String,
+  aud: Schema.String,
+  name: Schema.String,
+  domain: Schema.String,
+});
 const decodeAppsCache = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ at: Schema.Number, apps: Schema.Array(CachedApp) })),
+  Schema.fromJsonString(
+    Schema.Struct({ at: Schema.Number, apps: Schema.Array(CachedApp), kitshn: Schema.Array(KitshnApp) }),
+  ),
 );
 
+/** The Access applications that one reconciler run reads. */
+export interface ListedAccessApps {
+  /** K-1623: the path applications that kitshn did not make. */
+  readonly foreign: readonly AccessAppListing[];
+  /** #348: the applications with a kitshn name, which the engine adopts when it has no row for one. */
+  readonly kitshn: readonly KitshnAppListing[];
+}
+
 /**
- * K-1623: the path applications that kitshn did not make, from the cache of at most `ACCESS_APPS_MS`. A failed read
- * keeps the old list; with none, the answer is null, so the plan holds every tunnel.
+ * The Access applications of the account, from the cache of at most `ACCESS_APPS_MS`. A failed read keeps the old
+ * lists; with none, the answer is null, so the plan holds every tunnel.
  */
-export async function foreignAccessApps(
+export async function listedAccessApps(
   sql: SqlStorage,
   client: CfApiClient,
   now: number,
-): Promise<readonly AccessAppListing[] | null> {
+): Promise<ListedAccessApps | null> {
   const text = store.getMeta(sql, ACCESS_APPS_KEY);
   const cached = text === null ? null : Option.getOrNull(decodeAppsCache(text));
-  if (cached !== null && cached.at + ACCESS_APPS_MS > now) return cached.apps;
+  const lists = (from: { apps: readonly AccessAppListing[]; kitshn: readonly KitshnAppListing[] }) => ({
+    foreign: from.apps,
+    kitshn: from.kitshn,
+  });
+  if (cached !== null && cached.at + ACCESS_APPS_MS > now) return lists(cached);
   try {
-    const apps = (await client.listAccessApps())
-      .flatMap((app) => Option.toArray(decodeApp(app)))
+    const all = (await client.listAccessApps()).flatMap((app) => Option.toArray(decodeApp(app)));
+    const kitshn = all.flatMap(({ id, aud, name, domain }) =>
+      id !== undefined && name.startsWith(ACCESS_NAME_PREFIX) ? [{ id, aud, name, domain }] : [],
+    );
+    const apps = all
       .filter(
         (app) =>
           !app.name.startsWith(ACCESS_NAME_PREFIX) &&
@@ -273,11 +315,11 @@ export async function foreignAccessApps(
         ...(self_hosted_domains == null ? {} : { self_hosted_domains }),
         ...(policies == null ? {} : { policies: policies.map(({ decision }) => ({ decision })) }),
       }));
-    store.putMeta(sql, ACCESS_APPS_KEY, JSON.stringify({ at: now, apps }));
-    return apps;
+    store.putMeta(sql, ACCESS_APPS_KEY, JSON.stringify({ at: now, apps, kitshn }));
+    return { foreign: apps, kitshn };
   } catch (error) {
     console.warn(`v3 could not read the Access applications (K-1623): ${String(error)}`);
-    return cached?.apps ?? null;
+    return cached === null ? null : lists(cached);
   }
 }
 
@@ -329,9 +371,13 @@ export async function reconcileCloudflare(input: {
 }): Promise<ReconcileResult> {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
-  const tunnels = tunnelSites(sql, graph, config);
-  const hasTunnels = tunnels.size > 0 || exposures.some((exposure) => exposure.target.kind === "tunnel");
-  const accessApps = hasTunnels ? await foreignAccessApps(sql, config.client, now) : [];
+  const tunnels = placedTunnels(sql, graph, config);
+  // Every exposure and every placed card may need an Access application, which the engine may adopt.
+  const listed =
+    tunnels.size > 0 || exposures.length > 0
+      ? await listedAccessApps(sql, config.client, now)
+      : { foreign: [], kitshn: [] };
+  const accessApps = listed?.foreign ?? null;
   const plan = planDesired({
     graph,
     exposures,
@@ -349,7 +395,7 @@ export async function reconcileCloudflare(input: {
     console.warn(`v3 leaves the ingress of tunnel ${tunnelId} as it is: ${reason}`);
   if (plan.keptHostnames.length > 0)
     console.warn(
-      `v3 keeps the ingress and DNS of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
+      `v3 keeps the ingress, DNS and Access of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
     );
   const run = {
     desired: plan.objects,
@@ -358,6 +404,7 @@ export async function reconcileCloudflare(input: {
     now,
     heldTunnels: plan.heldTunnels.map((held) => held.tunnelId),
     keptHostnames: plan.keptHostnames,
+    kitshnApps: listed?.kitshn ?? [],
   };
   const result = await (expired.length === 0
     ? reconcile(run)

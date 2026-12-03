@@ -110,6 +110,28 @@ export interface ExposureRules {
 }
 
 /**
+ * Why a card may not hold `hostname` on a tunnel, or null when it may: a DNS name inside the zone that is no host of
+ * kitshn. `zone` null takes no hostname. `reserved` holds lowercase hosts.
+ */
+export function tunnelHostProblem(
+  hostname: string,
+  zone: string | null,
+  reserved: ReadonlySet<string>,
+): string | null {
+  const host = hostname.toLowerCase();
+  const inZone = zone?.toLowerCase() ?? null;
+  return inZone === null
+    ? "this kitshn names no zone, so it takes no tunnel exposure"
+    : !HOSTNAME.test(host)
+      ? `${host} is no DNS name`
+      : !host.endsWith(`.${inZone}`)
+        ? `${host} is not inside ${inZone}`
+        : reserved.has(host)
+          ? `${host} is a host of kitshn itself`
+          : null;
+}
+
+/**
  * The tunnel exposures of the daemon of `placeId` that the Worker takes, and why it drops each other one. A tunnel
  * exposure needs a card that runs on that place and a hostname inside the zone that no other card, no host of kitshn
  * and no earlier exposure of the same report holds. Hostnames compare in lowercase. Known limit: `dns` exposures (the
@@ -123,7 +145,6 @@ export function acceptExposures(
 ): { readonly accepted: DaemonTunnel[]; readonly dropped: string[] } {
   const claimed = new Map([...rules.claimed].map(([host, cardId]) => [host.toLowerCase(), cardId]));
   const reserved = new Set([...rules.reserved].map((host) => host.toLowerCase()));
-  const zone = rules.zone?.toLowerCase() ?? null;
   const taken = new Set<string>();
   const accepted: DaemonTunnel[] = [];
   const dropped: string[] = [];
@@ -135,19 +156,12 @@ export function acceptExposures(
     const problem =
       graph.cards.get(cardId)?.placeId !== placeId
         ? `the card ${cardId} does not run on ${placeId}`
-        : zone === null
-          ? "this kitshn names no zone, so it takes no tunnel exposure"
-          : !HOSTNAME.test(hostname)
-            ? `${hostname} is no DNS name`
-            : !hostname.endsWith(`.${zone}`)
-              ? `${hostname} is not inside ${zone}`
-              : reserved.has(hostname)
-                ? `${hostname} is a host of kitshn itself`
-                : owner !== undefined && owner !== cardId
-                  ? `${hostname} belongs to the card ${owner}`
-                  : taken.has(hostname)
-                    ? `${hostname} is in the report twice`
-                    : null;
+        : (tunnelHostProblem(hostname, rules.zone, reserved) ??
+          (owner !== undefined && owner !== cardId
+            ? `${hostname} belongs to the card ${owner}`
+            : taken.has(hostname)
+              ? `${hostname} is in the report twice`
+              : null));
     if (problem !== null) {
       dropped.push(problem);
       continue;

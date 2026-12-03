@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { CardId } from "@kitshn/core/client";
 import { ACCESS_KIND } from "../migrate/import.ts";
-import { BACKOFF_BASE_MS, reconcile, revokeSessionsForExpiredWires } from "./engine.ts";
-import type { Exposure } from "./plan.ts";
+import {
+  BACKOFF_BASE_MS,
+  reconcile,
+  revokeSessionsForExpiredWires,
+  type KitshnAppListing,
+} from "./engine.ts";
+import { ACCESS_NAME_PREFIX, type CloudflaredRule, type Exposure, type PlacedTunnel } from "./plan.ts";
 import { FakeCloudflare, HOUR, MemoryStore, T0, ZONE, exposure, plan, wire, world } from "./testkit.ts";
 
 const tunnel = (offline: boolean) =>
@@ -308,7 +313,9 @@ describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
       retryAt: null,
     };
     const held = plan(graph, [], T0, "off", {
-      tunnels: new Map([["tun-1", { placed: new Set(["groceries.example.com"]), applied: null }]]),
+      tunnels: new Map([
+        ["tun-1", { placed: new Map([["groceries.example.com", "money" as CardId]]), applied: null }],
+      ]),
     });
     expect(held.heldTunnels.map((each) => each.tunnelId)).toEqual(["tun-1"]);
     const store = new MemoryStore([row]);
@@ -320,12 +327,13 @@ describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
       now: T0,
       heldTunnels: held.heldTunnels.map((each) => each.tunnelId),
     });
-    expect(cf.take()).toEqual([]);
+    // The kept hostname gets its Access application at once, so it fails closed.
+    expect(cf.take()).toEqual(["put access_policy", "put access_app"]);
     expect(store.get("tunnel_ingress", "tun-1")).toEqual(row);
     expect(result.settled).toBe(true);
 
     await reconcile({ desired: plan(graph, []).objects, store, client: cf, now: T0 });
-    expect(cf.take()).toEqual(["remove tunnel_ingress"]);
+    expect(cf.take()).toEqual(["remove tunnel_ingress", "remove access_app", "remove access_policy"]);
   });
 
   it("keeps the DNS record of a placed card whose kept rule serves it, and deletes it once nothing keeps it", async () => {
@@ -346,16 +354,203 @@ describe("reconcile tunnel ingress (K-603, K-1105, #348)", () => {
       dns,
     ]);
     const kept = plan(graph, [], T0, "off", {
-      tunnels: new Map([["tun-1", { placed: new Set(["groceries.example.com"]), applied: ingress.ingress }]]),
+      tunnels: new Map([
+        [
+          "tun-1",
+          { placed: new Map([["groceries.example.com", "money" as CardId]]), applied: ingress.ingress },
+        ],
+      ]),
     });
     expect(kept.keptHostnames).toEqual(["groceries.example.com"]);
     const cf = new FakeCloudflare();
     const run = { store, client: cf, now: T0 };
     await reconcile({ ...run, desired: kept.objects, keptHostnames: kept.keptHostnames });
-    expect(cf.take()).toEqual([]);
+    // The kept host rule takes the check of the new app of its card.
+    expect(cf.take()).toEqual(["put access_policy", "put access_app", "put tunnel_ingress"]);
     expect(store.get("dns", "groceries.example.com")).toEqual(dns);
 
     await reconcile({ ...run, desired: plan(graph, []).objects });
-    expect(cf.take()).toEqual(["remove tunnel_ingress", "remove dns"]);
+    expect(cf.take()).toEqual([
+      "remove tunnel_ingress",
+      "remove dns",
+      "remove access_app",
+      "remove access_policy",
+    ]);
+  });
+});
+
+/**
+ * The live wipe after a daemon restart: the T3 app on `mac` had not reconnected to the plugin socket, so the daemon
+ * reported no exposure. Card bodies name both hostnames.
+ */
+describe("reconcile placed plugin cards that no daemon reports (#348)", () => {
+  const T3 = "t3-mac.example.com";
+  const PROXY = "claude-proxy-mac.example.com";
+  const withCards = world([wire("a", { room: "work" }, "alice")], {
+    cards: [
+      { id: "t3", kind: "t3-app" },
+      { id: "proxy", kind: "claude-proxy-endpoint" },
+    ],
+  });
+  const withoutCards = world([wire("a", { room: "work" }, "alice")]);
+  const at = (cardId: string, hostname: string, port: number): Exposure => ({
+    cardId: cardId as CardId,
+    hostname,
+    zoneId: ZONE,
+    target: { kind: "tunnel", tunnelId: "tun-1", service: `http://localhost:${port}`, offline: false },
+  });
+  const reported = [at("t3", T3, 3773), at("proxy", PROXY, 8787)];
+  /** K-1623: a T3 path application that kitshn did not make. */
+  const accessApps = [{ name: "T3 MCP", domain: `${T3}/mcp`, aud: "aud-mcp" }];
+  const placed = { [T3]: "t3" as CardId, [PROXY]: "proxy" as CardId };
+  const appliedIngress = (store: MemoryStore) =>
+    (store.get("tunnel_ingress", "tun-1")?.applied as { body: { ingress: CloudflaredRule[] } } | undefined)
+      ?.body.ingress ?? null;
+  const run = async (
+    store: MemoryStore,
+    cf: FakeCloudflare,
+    graph: typeof withCards,
+    exposures: Exposure[],
+    hosts: Record<string, CardId> | null,
+    kitshnApps: KitshnAppListing[] = [],
+  ) => {
+    const tunnels = new Map<string, PlacedTunnel>(
+      hosts === null
+        ? []
+        : [["tun-1", { placed: new Map(Object.entries(hosts)), applied: appliedIngress(store) }]],
+    );
+    const result = plan(graph, exposures, T0, "off", { accessApps, tunnels });
+    await reconcile({
+      desired: result.objects,
+      store,
+      client: cf,
+      now: T0,
+      heldTunnels: result.heldTunnels.map((held) => held.tunnelId),
+      keptHostnames: result.keptHostnames,
+      kitshnApps,
+    });
+    return result;
+  };
+  /** What Cloudflare holds, by row; the stored plan of a row may change without a call. */
+  const appliedRows = (store: MemoryStore) =>
+    [...store.rows.values()].map((row) => [row.kind, row.key, row.applied]);
+  /** The state of a machine whose daemon reported both hostnames. */
+  async function live() {
+    const store = new MemoryStore();
+    const cf = new FakeCloudflare();
+    await run(store, cf, withCards, reported, placed);
+    expect(appliedIngress(store)?.map((rule) => [rule.hostname, rule.path ?? null])).toEqual([
+      [PROXY, null],
+      [T3, "^/mcp(/|$)"],
+      [T3, null],
+    ]);
+    cf.calls.length = 0;
+    return { store, cf };
+  }
+
+  it("keeps the tunnel rules, DNS records, Access applications and policies while the daemon reports nothing", async () => {
+    const { store, cf } = await live();
+    const before = [...store.rows.values()];
+    const result = await run(store, cf, withCards, [], placed);
+    expect(result.keptHostnames).toEqual([PROXY, T3].sort());
+    expect(result.heldTunnels).toEqual([]);
+    expect(cf.take()).toEqual([]);
+    expect([...store.rows.values()]).toEqual(before);
+    expect(
+      appliedIngress(store)?.find((rule) => rule.path !== undefined)?.originRequest?.access?.audTag,
+    ).toEqual(["aud-mcp"]);
+    expect(applied(store, "access_app", `t3:${T3}`)).toBeDefined();
+  });
+
+  it("holds the tunnel when no card body names a hostname, and never writes a tunnel with no route", async () => {
+    const { store, cf } = await live();
+    const before = appliedRows(store);
+    const result = await run(store, cf, withCards, [], {});
+    expect(result.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
+    // The held tunnel keeps its DNS records, and still routes the hostnames of the Access apps, so nothing changes.
+    expect(cf.take()).toEqual([]);
+    expect(appliedRows(store)).toEqual(before);
+  });
+
+  /** The ingress that `cf_objects` holds for the tunnel, which can be older than the tunnel. */
+  const setApplied = (store: MemoryStore, ingress: CloudflaredRule[]) => {
+    const row = store.get("tunnel_ingress", "tun-1")!;
+    store.put({ ...row, applied: { id: "tun-1", aud: "", body: { tunnelId: "tun-1", ingress } } });
+  };
+
+  it("holds the tunnel when the known ingress is empty, and never writes a tunnel with no route", async () => {
+    for (const hosts of [placed, {}]) {
+      const { store, cf } = await live();
+      setApplied(store, []);
+      const before = appliedRows(store);
+      const result = await run(store, cf, withCards, [], hosts);
+      expect(result.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
+      expect(cf.take()).toEqual([]);
+      expect(appliedRows(store)).toEqual(before);
+    }
+  });
+
+  it("holds the tunnel when the known ingress lacks one of two unreported placed hostnames", async () => {
+    const { store, cf } = await live();
+    setApplied(
+      store,
+      appliedIngress(store)!.filter((rule) => rule.hostname === T3),
+    );
+    const before = [...store.rows.values()];
+    const result = await run(store, cf, withCards, [], placed);
+    expect(result.heldTunnels[0]?.reason).toContain(PROXY);
+    expect(cf.take()).toEqual([]);
+    expect([...store.rows.values()]).toEqual(before);
+  });
+
+  it("adopts a kitshn Access app that Cloudflare holds with no row, and checks its real AUD", async () => {
+    const store = new MemoryStore();
+    const cf = new FakeCloudflare();
+    const listed = [{ id: "app-live", aud: "aud-live", name: `${ACCESS_NAME_PREFIX}${T3}`, domain: T3 }];
+    await run(store, cf, withCards, reported, placed, listed);
+    const puts = cf.calls.flatMap((call) => (call.op === "put" ? [call] : []));
+    expect(puts.find((call) => call.key === `t3:${T3}`)?.id).toBe("app-live");
+    expect(applied(store, "access_app", `t3:${T3}`)).toMatchObject({ id: "app-live", aud: "aud-live" });
+    const ingress = puts.find((call) => call.kind === "tunnel_ingress")?.body as {
+      ingress: CloudflaredRule[];
+    };
+    expect(
+      ingress.ingress.find((rule) => rule.hostname === T3 && rule.path === undefined)?.originRequest,
+    ).toEqual({
+      access: { required: true, teamName: "team", audTag: ["aud-live"] },
+    });
+  });
+
+  it("moves a kept host rule to the AUD of an app that a person made again, and keeps path rules", async () => {
+    const { store, cf } = await live();
+    store.remove("access_app", `t3:${T3}`);
+    const listed = [{ id: "app-new", aud: "aud-new", name: `${ACCESS_NAME_PREFIX}${T3}`, domain: T3 }];
+    await run(store, cf, withCards, [], placed, listed);
+    expect(cf.take()).toEqual(["put access_app", "put tunnel_ingress"]);
+    expect(
+      appliedIngress(store)
+        ?.filter((rule) => rule.hostname === T3)
+        .map((rule) => [rule.path ?? null, rule.originRequest?.access?.audTag]),
+    ).toEqual([
+      ["^/mcp(/|$)", ["aud-mcp"]],
+      [null, ["aud-new"]],
+    ]);
+  });
+
+  it("removes the rules, records and Access of the cards once they leave the machine", async () => {
+    const { store, cf } = await live();
+    await run(store, cf, withoutCards, [], null);
+    expect(cf.take().sort()).toEqual(
+      [
+        "remove tunnel_ingress",
+        "remove dns",
+        "remove dns",
+        "remove access_app",
+        "remove access_app",
+        "remove access_policy",
+        "remove access_policy",
+      ].sort(),
+    );
+    expect(store.rows.size).toBe(0);
   });
 });
