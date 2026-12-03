@@ -109,12 +109,20 @@ export async function routeKernel(
   // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
   if (passkeyRoute && !identity.passkeyApp)
     return refuse(403, "passkey", "This route needs a session of the passkey Access app.");
-  const caller: typeof ForwardedCaller.Type = {
+  return forwardCaller(request, stub, {
     verifier: identity.verifier,
     externalId: identity.externalId,
     passkey: passkeyRoute,
     preview: identity.preview,
-  };
+  });
+}
+
+/** Forwards a verified request to `stub` with the caller header, which the Worker alone sets (it replaces any copy). */
+export function forwardCaller(
+  request: Request,
+  stub: { fetch(request: Request): Promise<Response> },
+  caller: typeof ForwardedCaller.Type,
+): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set(CALLER_HEADER, JSON.stringify(caller));
   return stub.fetch(new Request(request, { headers }));

@@ -102,6 +102,7 @@ export default defineConfig({
                 ACCESS_TEAM_DOMAIN: "team.example.com",
                 ACCESS_ADMIN_AUD: "admin-aud",
                 ACCESS_CONNECT_AUD: "connect-aud",
+                ACCESS_AGENT_AUD: "agent-aud",
                 DEV_IDENTITY: "owner@example.com",
                 DEV_DEMO: "1",
                 // Only a request on the real host bootstraps owners; a localhost request seeds the demo first.

@@ -33,7 +33,8 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
 
 ## 3. Compatibility bridges across cutover
 
-- **Old daemons (K-627):** The v3 Worker's `/connect` handler accepts v2 daemons (protocol 2 or unversioned), answers `accepted`, and dispatches one `update` job pointing to `KITSHN_VERSION` so offline laptops and Windows machines self-update cleanly without stranding.
+- **Old daemons (K-627):** The v3 Worker's `/connect` handler accepts v2 daemons (protocol 2 or unversioned), answers `accepted`, and dispatches one `update` job per Worker release pointing to `KITSHN_VERSION` so offline laptops and Windows machines self-update cleanly without stranding. `KITSHN_V3_DAEMON_UPGRADE=0` stops these jobs.
+- **v2 `/agent/*` routes (temporary):** `packages/edge/src/v3/kernel/agent-compat.ts` serves `GET /agent/state`, `GET /agent/ops` and `POST /agent/logs` (Worker logs only) in the v2 answer shapes, and answers the `state` ask of a v2 daemon socket. So `kitshn status`, `kitshn state --json` and `kitshn logs` of a v2 daemon keep working. Only a service token gets in: an agent key's token leaf, or the place leaf of a machine. It sees only what `effectiveAudience` gives that Member, a log search needs `use` with no Ask, and every route answers 423 while the Pause mode is on. Other `/agent/*` routes answer 404. Remove the bridge when every machine runs a v3 daemon.
 - **Published R2 sites & files:** Non-admin hostnames serve v3 `file`/`site` cards (`files/<cardId>/...`) and v2 pages and files at their `pages.<zone>` and `files.<zone>` addresses (`pages/<id>.html`, `files/<id>/<name>`). A public card answers anyone, except in lockdown. A private card answers only while the Pause mode is off, and only to a person whom a Wire with no `ops` and no `asks` gives the card. The Worker reads the person from an Access token (header or cookie) of the v2 content login apps (`PAGES_LOGIN_AUD`, `FILES_LOGIN_AUD`; the `*_PASSKEY_AUD` apps prove a passkey), the admin app, or, on a card host, an app in `cf_objects`. A login from before "Sign out everywhere" counts as anonymous. Anything else answers 403 (fails closed). v3 has no `/login` step route yet, so a visitor needs an Access session from the login app.
 - **Passkey Access app:** `ACCESS_PASSKEY_AUD` automatically falls back to the existing live `ACCESS_FRESH_AUD` binding.
 - **GitHub Actions workflows:** Pin app repos' shared workflow ref off `@main` before changing workflow inputs.
@@ -48,6 +49,7 @@ When the v3 Worker (`packages/edge/src/v3/worker.ts`, exporting `ProductionKitsh
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_ADMIN_AUD`, `ACCESS_CONNECT_AUD` | Yes | Already set on live Worker. |
 | `ACCESS_PASSKEY_AUD` | Optional | Falls back to existing `ACCESS_FRESH_AUD`. |
 | `KITSHN_STORES_KEY` | Optional (32+ chars) | Master key for AES-256-GCM `secret-store` cards. Without it, `stores` plugin stays off (fail closed). A shorter key fails each `stores` op. |
+| `KITSHN_V3_DAEMON_UPGRADE` | Optional (`"0"`) | `"0"` keeps v2 daemons on their release: the Worker sends them no K-627 `update` job. Any other value or no value updates them. |
 | `KITSHN_V3_RECONCILE` | Optional (`"1"`) | Enables the single Cloudflare reconciler. It also needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE_ID`. Keep unset during initial smoke check, then set to `"1"`. |
 | `KITSHN_BACKUP_KEY`, `CLOUDFLARE_API_TOKEN`, `GITHUB_APP_ID`, `GITHUB_APP_KEY`, `DEPLOY_OWNER_IDS`, `OWNER_EMAILS` | Existing | Preserved from v2 Worker. |
 
@@ -90,10 +92,10 @@ curl -fsS -X PUT "https://api.cloudflare.com/client/v4/accounts/<account id>/wor
 ```
 
 ### Daemon auto-upgrade (K-627 bridge)
-1. A v2 daemon connects to `/connect` and reports its version. The v3 Worker answers `accepted` and sends one `update` job to `KITSHN_VERSION`.
+1. A v2 daemon connects to `/connect` and reports its version. The v3 Worker answers `accepted` and sends one `update` job to `KITSHN_VERSION`, unless `KITSHN_V3_DAEMON_UPGRADE` is `"0"`.
 2. The v2 daemon downloads `kitshn-<os>-<cpu>.gz` of `edge-<version>`, checks it against `SHA256SUMS`, keeps the previous binary and restarts.
 3. The v3 daemon confirms the update when it reaches kitshn again. If it does not reach kitshn within 5 minutes, the previous daemon comes back (K-629).
-4. A daemon that is offline at the cutover gets its `update` job on its next connection. The Worker sends one `update` job per connection, so a failed update retries on the next reconnect.
+4. A daemon that is offline at the cutover gets its `update` job on its next connection. The Worker sends one `update` job per connection and release, so a failed update retries on the next reconnect, and a new Worker release updates a socket that stayed open across the deploy.
 
 ### Verify
 1. `curl https://<KITSHN_HOST>/join/version` and `curl https://<KITSHN_HOST>/deploy/version` answer `<version>`. The join scripts read the first, and the app repo deploy workflow reads the second.

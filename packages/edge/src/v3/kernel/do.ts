@@ -1,5 +1,5 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
-import { ASK_DURATIONS, isOpName, leavesOf, type MemberId, type OpError } from "@kitshn/core";
+import { ASK_DURATIONS, isOpName, leavesOf, opNames, type MemberId, type OpError } from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
 import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
@@ -8,11 +8,12 @@ import { ACCESS_KIND, importV2 } from "../migrate/import.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import type { Plugin } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
+import { AGENT_PREFIX, agentRoute, type WorkerLogsApi } from "./agent-compat.ts";
 import { answerableAsks, askView } from "./asks.ts";
 import { accessAudiences, resolveContent, type ContentAnswer, type ContentRequest } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
 import { reconcileCloudflare, type CloudflareConfig } from "./cloudflare.ts";
-import { ConnectBridge, DAEMON_TAG, type ConnectConfig } from "./connect.ts";
+import { ConnectBridge, DAEMON_TAG, machineMember, type ConnectConfig } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { handleMcp, mcpTools } from "./mcp.ts";
@@ -174,6 +175,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** The Cloudflare API of the v2 `/agent/logs` bridge (agent-compat.ts). null: it reads no Worker logs. */
+  protected workerLogsApi(): WorkerLogsApi | null {
+    return null;
+  }
+
   /** The daemon link (`/connect`). null turns `/connect` off, as in the kernel tests. */
   protected createConnect(): ConnectConfig | null {
     return null;
@@ -275,7 +281,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
       return Response.json({ ok: true, data: { placeId, memberId } }, { status: 201 });
     }
-    const memberId = findLeaf(graph, forwarded.value.verifier, forwarded.value.externalId);
+    const { verifier, externalId } = forwarded.value;
+    if (url.pathname.startsWith(AGENT_PREFIX))
+      return agentRoute(request, url.pathname, {
+        sql,
+        graph,
+        // K-1714: a machine's token acts as its place leaf; an agent key's token is its own leaf.
+        caller:
+          verifier === "token"
+            ? (findLeaf(graph, verifier, externalId) ?? machineMember(graph, externalId))
+            : null,
+        now: Date.now(),
+        machineStatus: (placeId) => this.bridge()?.status(placeId) ?? { online: false, version: null },
+        opNames: () => [...opNames, ...this.registry().ops.keys()],
+        logs: this.workerLogsApi(),
+      });
+    const memberId = findLeaf(graph, verifier, externalId);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
     const hint = url.pathname.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);

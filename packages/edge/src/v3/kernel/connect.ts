@@ -26,12 +26,14 @@ import {
   type PluginReport,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
-import { connectText, newChallenge, verifyForHosts } from "../../core/machine.ts";
+import { connectText, newChallenge, verifyForHosts, type ServerToDaemon } from "../../core/machine.ts";
 import { JOB_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
+import { legacyAsk } from "./agent-compat.ts";
 import { argsHash } from "./asks.ts";
 import type { Broadcast } from "./events.ts";
+import { findLeaf } from "./graph.ts";
 
 /** Every daemon socket has this tag. A colon cannot be part of a Member id, so no tab tag equals it. */
 export const DAEMON_TAG = "kitshn:connect";
@@ -53,6 +55,8 @@ export interface ConnectConfig {
   readonly hosts: readonly string[];
   /** K-627: the release that a daemon of another protocol updates to. */
   readonly release: string;
+  /** K-627: false keeps legacy daemons on their release: they get no `update` job. Missing counts as true. */
+  readonly upgradeLegacy?: boolean;
 }
 
 /**
@@ -96,6 +100,12 @@ interface MachineKey {
   readonly fingerprint: string;
 }
 
+/** K-1714: the place leaf of the machine that holds this Access service token, or null. */
+export function machineMember(graph: Graph, clientId: string): MemberId | null {
+  const place = placeOfClient(graph, clientId);
+  return place === null ? null : findLeaf(graph, "place", place.placeId);
+}
+
 /** The place card whose machine holds this Access service token, and its key (null: it has none yet, K-1708). */
 export function placeOfClient(
   graph: Graph,
@@ -119,7 +129,11 @@ interface Attachment {
   readonly version: string | null;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
-  readonly updateSent: boolean;
+  /**
+   * K-627: the release of the last `update` job on this socket. `true` is the shape of a socket that hibernated before
+   * the release was kept; it is not equal to any release, so the next Worker release sends its `update` job again.
+   */
+  readonly updateSent: boolean | string;
 }
 
 const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as Attachment | null;
@@ -130,9 +144,17 @@ const AnswerMessage = Schema.Struct({
   /** A daemon before K-724 names no protocol; it reads as protocol 2. */
   protocol: Schema.optionalKey(Schema.String),
 });
-/** The only legacy messages that the Worker reads (K-724): the version in `status`, and the `jobResult` of the update. */
+/**
+ * The only legacy messages that the Worker reads (K-724): the version in `status`, the `jobResult` of the update, and
+ * an `ask` of a local agent, which the cutover bridge answers (agent-compat.ts).
+ */
 const LegacyMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("status"), status: Schema.Struct({ version: Schema.String }) }),
+  Schema.Struct({
+    type: Schema.Literal("ask"),
+    requestId: Schema.String,
+    ask: Schema.Struct({ action: Schema.String }),
+  }),
   Schema.Struct({
     type: Schema.Literal("jobResult"),
     id: Schema.Number,
@@ -153,8 +175,10 @@ const parse = (text: string): unknown => {
   }
 };
 
-const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =>
-  socket.send(JSON.stringify(message));
+const send = (
+  socket: WebSocket,
+  message: WorkerMessage | LegacyWorkerMessage | Extract<ServerToDaemon, { type: "askAnswer" }>,
+) => socket.send(JSON.stringify(message));
 
 /** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
@@ -252,7 +276,7 @@ export class ConnectBridge {
       }
       case "keyless":
       case "legacy":
-        return this.legacy(socket, attachment, json);
+        return this.legacy(socket, attachment, json, graph);
       case "v3": {
         let message: DaemonV3Message;
         try {
@@ -295,9 +319,24 @@ export class ConnectBridge {
   }
 
   /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
-  private legacy(socket: WebSocket, attachment: Attachment, json: unknown) {
+  private legacy(socket: WebSocket, attachment: Attachment, json: unknown, graph: () => Graph) {
     const message = decodeLegacy(json);
     if (Option.isNone(message)) return;
+    if (message.value.type === "ask") {
+      // K-1708: a machine with no key cannot ask; its daemon sends no ask either.
+      if (attachment.phase !== "legacy") return;
+      const current = graph();
+      const outcome = legacyAsk(
+        this.ctx.storage.sql,
+        current,
+        findLeaf(current, "place", attachment.placeId),
+        message.value.ask.action,
+        Date.now(),
+        (placeId) => this.status(placeId),
+      );
+      send(socket, { type: "askAnswer", requestId: message.value.requestId, ...outcome });
+      return;
+    }
     if (message.value.type === "jobResult") {
       const { ok, output } = message.value.result;
       console.log(
@@ -306,9 +345,17 @@ export class ConnectBridge {
       return;
     }
     const version = message.value.status.version;
-    // K-1708: a machine with no key reports status only and gets no job.
-    const update = attachment.phase === "legacy" && !attachment.updateSent && version !== this.config.release;
-    socket.serializeAttachment({ ...attachment, version, updateSent: attachment.updateSent || update });
+    // K-1708: a machine with no key reports status only and gets no job. One `update` job per release and socket.
+    const update =
+      this.config.upgradeLegacy !== false &&
+      attachment.phase === "legacy" &&
+      attachment.updateSent !== this.config.release &&
+      version !== this.config.release;
+    socket.serializeAttachment({
+      ...attachment,
+      version,
+      updateSent: update ? this.config.release : attachment.updateSent,
+    });
     if (update)
       send(socket, {
         type: "job",
