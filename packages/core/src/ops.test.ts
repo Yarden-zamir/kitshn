@@ -46,6 +46,52 @@ describe("OpRegistry", () => {
     for (const name of opNames) expect(decodeOpInput(name, samples[name])).toEqual(samples[name]);
   });
 
+  it("accepts all imported v2 Room, Wire, and Member id formats while keeping CardId path-safe", () => {
+    const maxResource = "r".repeat(63);
+    const maxCircle = "c".repeat(63);
+    const maxWireId = `w:${maxResource}:${maxCircle}`; // 129 chars
+    expect(maxWireId.length).toBe(129);
+
+    expect(decodeOpInput("card.move", { cardId: "c1", toRoomId: "circle:c-6e0c7a11" })).toEqual({
+      cardId: "c1",
+      toRoomId: "circle:c-6e0c7a11",
+    });
+    expect(decodeOpInput("wire.delete", { wireId: maxWireId })).toEqual({ wireId: maxWireId });
+    expect(decodeOpInput("wire.delete", { wireId: "w:room:owner" })).toEqual({ wireId: "w:room:owner" });
+
+    for (const memberId of [
+      "circle:c-5ee2607f",
+      "repo:yarden-zamir/kitshn",
+      "a-ayelet/login/o'brien..test+1@example.com",
+      "a-ayelet/token/6d5e2f47-e3c5-4b1c-9126-6e36ca612d27",
+      "550e8400-e29b-41d4-a716-446655440000",
+      "attest-grp-0123456789abcdef",
+    ]) {
+      expect(
+        decodeOpInput("wire.set", {
+          ...samples["wire.set"],
+          wireId: maxWireId,
+          targetKind: "room",
+          targetId: "circle:c-5ee2607f",
+          who: memberId,
+          asks: memberId,
+        }),
+      ).toMatchObject({ wireId: maxWireId, targetId: "circle:c-5ee2607f", who: memberId, asks: memberId });
+      expect(
+        decodeOpInput("member.set", {
+          ...samples["member.set"],
+          memberId,
+        }),
+      ).toMatchObject({ memberId });
+    }
+
+    expect(() => decodeOpInput("card.move", { cardId: "a/b", toRoomId: "r1" })).toThrow();
+    expect(() => decodeOpInput("card.move", { cardId: "c1", toRoomId: "circle:..bad" })).toThrow();
+    expect(() => decodeOpInput("wire.set", { ...samples["wire.set"], who: "has space" })).toThrow();
+    expect(() => decodeOpInput("wire.set", { ...samples["wire.set"], who: "bad\nid" })).toThrow();
+    expect(() => decodeOpInput("wire.set", { ...samples["wire.set"], who: "" })).toThrow();
+  });
+
   it("rejects input that breaks a schema", () => {
     const bad: [OpName, unknown][] = [
       ["card.move", { cardId: "has space", toRoomId: "r1" }],
