@@ -32,18 +32,23 @@ export const refusesFrame = (meta: SiteMeta) =>
  */
 export const behindAccess = (meta: SiteMeta) => !meta.frameable && reasonHas(meta, ["Cloudflare Access"]);
 
-/** The address that a frame loads: the address after redirects when the metadata knows it. */
-export const frameSrc = (address: string, meta: SiteMeta | null) => meta?.url ?? addressUrl(address);
+/**
+ * The address that a frame loads: the address after redirects when the metadata knows it. null when neither is an
+ * http(s) URL (`addressUrl`), so no frame loads it.
+ */
+export const frameSrc = (address: string, meta: SiteMeta | null): string | null =>
+  (meta === null ? null : addressUrl(meta.url)) ?? addressUrl(address);
 
 /** A frame of this app inside itself would nest without end (an admin card that points at this host). */
-const isThisOrigin = (url: string) => URL.canParse(url) && new URL(url).origin === window.location.origin;
+const isThisOrigin = (url: string) => new URL(url).origin === window.location.origin;
 
 /**
  * Whether to try a live frame of the site. `on` tries even a site that refuses frames (the panel offers the summary
  * when it stays blank); `auto` tries a site that allows frames or that only the Worker could not pass Access for.
  */
 export function canTryLive(address: string, meta: SiteMeta | null, livePreview: ShowMode): boolean {
-  if (livePreview === "off" || isThisOrigin(frameSrc(address, meta))) return false;
+  const src = frameSrc(address, meta);
+  if (livePreview === "off" || src === null || isThisOrigin(src)) return false;
   if (livePreview === "on") return true;
   return meta !== null && (meta.frameable || behindAccess(meta));
 }

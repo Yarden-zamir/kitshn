@@ -104,6 +104,77 @@ describe("Rooms map", () => {
     expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
   });
 
+  it("leaves the layout of the target Room alone on a ⌘ Sum drop", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const save = vi.spyOn(source, "saveLayout");
+    const { call } = renderApp(source);
+    const machines = await room("Machines");
+    hold(tile(/^minecraft/), machines, { metaKey: true });
+    expect(ghostPill()).toBe("⌘ Sum Wires of Games and Machines");
+    release();
+    await waitFor(() => expect(call).toHaveBeenCalledWith("card.move", expect.anything()));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const slots = save.mock.calls.map(([layout]) => Object.keys(layout.slots));
+    expect(slots.flat()).not.toContain("card:minecraft");
+  });
+
+  it("refuses a ⌘ Sum drop with a notice when the target Room disappears mid-drag", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    let notify: ((event: { readonly type: "graph.changed"; readonly changeId: string }) => void) | null =
+      null;
+    const origSubscribe = source.subscribe.bind(source);
+    vi.spyOn(source, "subscribe").mockImplementation((onEvent, onLive) => {
+      notify = onEvent as typeof notify;
+      return origSubscribe(onEvent, onLive);
+    });
+    const created = await source.call("room.create", {
+      name: "Ephemeral",
+      parentRoomId: null,
+      public: false,
+    });
+    if (!created.ok) throw new Error("failed to create Ephemeral room");
+    const ephemeralId = created.data.roomId;
+
+    const { call } = renderApp(source);
+    const ephemeral = await room("Ephemeral");
+    hold(tile(/^minecraft/), ephemeral, { metaKey: true });
+    expect(ghostPill()).toBe("⌘ Sum Wires of Games and Ephemeral");
+
+    // Target Room vanishes over WS while the drag is still held.
+    await source.call("room.delete", { roomId: ephemeralId });
+    act(() => notify?.({ type: "graph.changed", changeId: "ext-1" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Room Ephemeral" })).toBeNull());
+
+    release();
+    expect(await screen.findByText(/is gone, so nothing moved\./)).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+  });
+
+  it("offers no Rename for the Private room, in its menu or on a double-click", async () => {
+    renderApp();
+    const privateRoom = await room("Private");
+    await userEvent.click(within(privateRoom).getByRole("button", { name: "Room Private actions" }));
+    const menu = screen.getByRole("menu", { name: "Room Private actions" });
+    expect(within(menu).queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    fireEvent.keyDown(menu, { key: "Escape" });
+    fireEvent.doubleClick(within(privateRoom).getByRole("button", { name: /^Private \d+/ }));
+    expect(within(privateRoom).queryByRole("textbox")).toBeNull();
+  });
+
+  it("opens the Access Matrix on the next tab click after a Room drag that ended off the tab", async () => {
+    renderApp();
+    const games = await room("Games");
+    const tab = within(games).getByRole("button", { name: /^Games \d+$/ });
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+    fireEvent.pointerDown(tab, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 90, clientY: 10 });
+    // The release lands off the tab, so no click follows it.
+    release();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    fireEvent.click(tab);
+    expect(await screen.findByRole("dialog", { name: /^Access for/ })).toBeTruthy();
+  });
+
   it("nests a Room in another Room as a Folder on ⌘+drag, and refuses a Room that holds Folders", async () => {
     const { call } = renderApp();
     const machines = await room("Machines");

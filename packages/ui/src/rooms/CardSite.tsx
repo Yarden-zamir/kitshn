@@ -42,6 +42,7 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
   const busy = state === null || state.status === "loading" || state.refreshing;
   const livePreview = display?.livePreview ?? "auto";
   const liveAllowed = canTryLive(address, meta, livePreview);
+  const src = frameSrc(address, meta);
 
   const refreshButton = (
     <Tooltip content={REFRESH_TIP}>
@@ -62,18 +63,20 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
   );
 
   let body: ReactNode;
-  if (liveAllowed && !summary)
+  if (liveAllowed && src !== null && !summary)
     body = (
       <SiteFrame
-        src={frameSrc(address, meta)}
+        src={src}
         title={title}
         variant="detail"
         actions={
           <>
             {refreshButton}
-            <a className="btn sm" href={openHref} target="_blank" rel="noreferrer">
-              Open ↗
-            </a>
+            {openHref !== null && (
+              <a className="btn sm" href={openHref} target="_blank" rel="noreferrer">
+                Open ↗
+              </a>
+            )}
             <Button size="sm" onClick={() => setSummary(true)}>
               {meta !== null && !meta.frameable ? "Blocked? Show summary" : "Show summary"}
             </Button>

@@ -17,13 +17,24 @@ export const UNLOCK_TIP = "Double-click to use the site here";
 export function OgImage({ src, className }: { readonly src: string; readonly className: string }) {
   const [broken, setBroken] = useState<string | null>(null);
   if (broken === src) return null;
-  return <img className={className} src={src} alt="" draggable={false} onError={() => setBroken(src)} />;
+  return (
+    <img
+      className={className}
+      src={src}
+      alt=""
+      draggable={false}
+      // The image lives on another site: it must not learn which kitshn page shows it.
+      referrerPolicy="no-referrer"
+      onError={() => setBroken(src)}
+    />
+  );
 }
 
 export interface SiteSummaryProps {
   readonly meta: SiteMeta | null;
   readonly title: string;
-  readonly openHref: string;
+  /** null: the address is no http(s) URL, so no `Open site ↗` link. */
+  readonly openHref: string | null;
   /** Extra actions, such as `Try live` in the card panel. */
   readonly actions?: ReactNode;
 }
@@ -46,9 +57,11 @@ export function SiteSummary({ meta, title, openHref, actions }: SiteSummaryProps
               </span>
             </Tooltip>
           )}
-          <a className="btn sm" href={openHref} target="_blank" rel="noreferrer">
-            Open site ↗
-          </a>
+          {openHref !== null && (
+            <a className="btn sm" href={openHref} target="_blank" rel="noreferrer">
+              Open site ↗
+            </a>
+          )}
           {actions}
         </div>
         {reason !== null && <p className="muted site-reason">{reason}</p>}
