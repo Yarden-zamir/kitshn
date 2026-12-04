@@ -71,4 +71,95 @@ describe("cf-app", () => {
     ]);
     expect(registry.ops.get("cf-app.deploy")?.op.job).toBe("deploy");
   });
+
+  it("deploys a legacy site.static card with static assets and upgrades it via onDeploy", async () => {
+    const staticCard = { id: "app-gr52-1-prod", kind: "site.static", body: { title: "gr52" } };
+    const deployed: Array<{ cardId: string; script: string; hostnames: readonly string[] }> = [];
+    const { api, calls } = fakeApi({
+      [`POST ${scripts}/kitshn-app-gr52-1-prod/assets-upload-session`]: {
+        jwt: "asset-jwt",
+        buckets: [["h1"]],
+      },
+      [`GET ${scripts}`]: [{ id: "kitshn-app-gr52-1-prod" }],
+    });
+    const p = cfAppPlugin({
+      accountId: "acct",
+      api,
+      cards: cardsOf(staticCard),
+      onDeploy: (id, info) => deployed.push({ cardId: id, ...info }),
+    });
+    const session = await callPlugin(p, "cf-app.assets_session", {
+      cardId: "app-gr52-1-prod",
+      manifest: { "/index.html": { hash: "0".repeat(32), size: 12 } },
+    });
+    expect(session).toMatchObject({ jwt: "asset-jwt", buckets: [["h1"]] });
+    const res = await callPlugin(p, "cf-app.deploy", {
+      cardId: "app-gr52-1-prod",
+      assets: { jwt: "asset-jwt", redirects: "/ /cv.pdf 302" },
+      hostnames: ["gr52.example.com", "extra.org"],
+    });
+    expect(res).toEqual({ script: "kitshn-app-gr52-1-prod" });
+    expect(deployed).toEqual([
+      {
+        cardId: "app-gr52-1-prod",
+        script: "kitshn-app-gr52-1-prod",
+        hostnames: ["gr52.example.com", "extra.org"],
+      },
+    ]);
+    expect(calls).toContain(`UPLOAD ${scripts}/kitshn-app-gr52-1-prod metadata,worker.js`);
+  });
+
+  it("creates KV namespaces via storage and skips crons on preview deploys", async () => {
+    const kvMap = new Map<string, string>();
+    const { api, calls } = fakeApi({
+      [`POST /accounts/acct/storage/kv/namespaces`]: { id: "ns-1" },
+      [`GET ${scripts}`]: [{ id: "my-app" }],
+    });
+    const p = cfAppPlugin({
+      accountId: "acct",
+      api,
+      cards: cardsOf(app),
+      kv: {
+        get: (id, name) => kvMap.get(`${id}/${name}`) ?? null,
+        put: (id, name, ns) => void kvMap.set(`${id}/${name}`, ns),
+        list: (id) =>
+          [...kvMap.entries()]
+            .filter(([k]) => k.startsWith(`${id}/`))
+            .map(([k, namespaceId]) => ({ name: k.slice(id.length + 1), namespaceId })),
+        removeAll: () => kvMap.clear(),
+      },
+    });
+    expect(await callPlugin(p, "cf-app.storage", { cardId: "app1", kv: ["CACHE"] })).toEqual({
+      created: ["CACHE"],
+    });
+    expect(await callPlugin(p, "cf-app.storage", { cardId: "app1", kv: ["CACHE"] })).toEqual({ created: [] });
+    // Preview deploy must not register crons.
+    await callPlugin(
+      p,
+      "cf-app.deploy",
+      {
+        cardId: "app1",
+        module: "export default {}",
+        compatibilityDate: "2026-11-01",
+        kv: ["CACHE"],
+        crons: ["*/5 * * * *"],
+      },
+      { preview: true },
+    );
+    expect(calls.some((c) => c.includes("/schedules"))).toBe(false);
+    // Prod deploy registers crons.
+    await callPlugin(
+      p,
+      "cf-app.deploy",
+      {
+        cardId: "app1",
+        module: "export default {}",
+        compatibilityDate: "2026-11-01",
+        kv: ["CACHE"],
+        crons: ["*/5 * * * *"],
+      },
+      { preview: false },
+    );
+    expect(calls).toContain(`PUT ${scripts}/my-app/schedules`);
+  });
 });

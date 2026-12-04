@@ -541,6 +541,53 @@ describe("reconcile placed plugin cards that no daemon reports (#348)", () => {
     ]);
   });
 
+  it("updates stored AUD and tunnel audTag when a 404 recreates an Access app", async () => {
+    const { store, cf } = await live();
+    const row = store.get("access_app", `t3:${T3}`)!;
+    const oldApplied = row.applied as { id: string; aud: string; body: Record<string, unknown> };
+    // Simulate an Access app body change (card gains a second policy) whose Cloudflare id was deleted externally (404 on PUT → POST).
+    cf.fail((call) => call.op === "put" && call.kind === "access_app" && call.id === oldApplied.id, 404);
+    const updatedGraph = world(
+      [
+        wire("a", { room: "work" }, "alice"),
+        wire("b", { card: "t3" }, "bob", { level: "view", needsPasskey: true }),
+      ],
+      {
+        cards: [
+          { id: "t3", kind: "t3-app" },
+          { id: "proxy", kind: "claude-proxy-endpoint" },
+        ],
+      },
+    );
+    await run(store, cf, updatedGraph, reported, placed);
+    const after = applied(store, "access_app", `t3:${T3}`) as { id: string; aud: string };
+    expect(after.id).not.toBe(oldApplied.id);
+    expect(after.aud).not.toBe(oldApplied.aud);
+    expect(
+      appliedIngress(store)?.find((rule) => rule.hostname === T3 && rule.path === undefined)?.originRequest
+        ?.access?.audTag,
+    ).toEqual([after.aud]);
+  });
+
+  it("self-heals a stale access_app AUD from kitshnApps and updates tunnel audTag", async () => {
+    const { store, cf } = await live();
+    const row = store.get("access_app", `t3:${T3}`)!;
+    const current = row.applied as {
+      id: string;
+      aud: string;
+      body: Record<string, string>;
+      revoke: boolean;
+    };
+    store.put({ ...row, applied: { ...current, aud: "aud-stale" } });
+    const listed = [{ id: current.id, aud: "aud-healed", name: `${ACCESS_NAME_PREFIX}${T3}`, domain: T3 }];
+    await run(store, cf, withCards, reported, placed, listed);
+    expect((applied(store, "access_app", `t3:${T3}`) as { aud: string }).aud).toBe("aud-healed");
+    expect(
+      appliedIngress(store)?.find((rule) => rule.hostname === T3 && rule.path === undefined)?.originRequest
+        ?.access?.audTag,
+    ).toEqual(["aud-healed"]);
+  });
+
   it("removes the rules, records and Access of the cards once they leave the machine", async () => {
     const { store, cf } = await live();
     await run(store, cf, withoutCards, [], null);

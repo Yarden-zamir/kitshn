@@ -108,24 +108,138 @@ export type Recipe<Key extends string = string> =
       readonly needs?: Needs<Key>;
     };
 
-/**
- * K-804: the apps of one repo by key: a lowercase letter, then up to 19 lowercase letters or digits. The app with
- * the key `app` keeps the card ids and addresses of a repo with one app; every other key is part of them. 1 to 10.
- */
-export type Apps = { readonly [key: string]: Recipe };
+/** v3 backup hook for machine apps (`compose`, `ports`, `plugin`). */
+export interface V3Backup {
+  readonly paths: ReadonlyArray<string>;
+  readonly dump?: ReadonlyArray<string>;
+  readonly quiesce?: ReadonlyArray<string>;
+  readonly resume?: ReadonlyArray<string>;
+  readonly stop?: ReadonlyArray<string>;
+  readonly start?: ReadonlyArray<string>;
+  readonly service?: string;
+}
 
-/**
- * K-801: the one export of `kitshn.config.ts`, for a repo with one app (the key `app`). The value is one object
- * literal; `kitshn check` refuses anything that computes (K-802), because kitshn reads the recipe without running
- * it (K-803).
- */
-export const defineApp = (recipe: Recipe<never>): Recipe => recipe;
+/** v3 store reference (`secret-store` or `value-store` card). */
+export interface V3StoreRef {
+  readonly kind: "secret-store" | "value-store";
+  readonly keys?: ReadonlyArray<string>;
+}
 
-/**
- * K-804: the one export of `kitshn.config.ts`, for a repo with several apps. The keys of the object are the only keys
- * that `needs.apps` takes, so the editor completes them and marks a typo. `NoInfer` keeps `needs.apps` from adding
- * keys of its own.
- */
+/** v3 pull request preview settings. */
+export interface V3Previews {
+  /** Preview hostname pattern containing `{pr}`, e.g. `app-pr-{pr}.example.com`. */
+  readonly hostname?: string;
+  /** Open previews to everyone (`view`); default false. */
+  readonly public?: boolean;
+  /** Optional Room id for non-public previews. */
+  readonly room?: string;
+  /** Swap a store for another store card in previews, or `null` to omit it. */
+  readonly stores?: { readonly [cardId: string]: string | null };
+}
+
+/** v3 Docker Compose app on a placed machine card. */
+export interface V3ComposeApp {
+  readonly file: string;
+  readonly hostname: string | ReadonlyArray<string>;
+  readonly port?: number;
+  readonly build?: boolean;
+}
+
+/** v3 Cloudflare Worker or Workers Static Assets site. Set `main`, `assets`, or both. */
+export interface V3CfApp {
+  readonly main?: string;
+  readonly compatibilityDate?: string;
+  readonly compatibilityFlags?: ReadonlyArray<string>;
+  readonly build?: string;
+  readonly assets?: {
+    readonly folder: string;
+    readonly runWorkerFirst?: boolean | ReadonlyArray<string>;
+  };
+  readonly kv?: ReadonlyArray<string>;
+  readonly durableObjects?: { readonly [binding: string]: string };
+  readonly crons?: ReadonlyArray<string>;
+  readonly vars?: { readonly [name: string]: string };
+  readonly hostname?: string | ReadonlyArray<string>;
+}
+
+interface V3AppCommon<Key extends string> {
+  /** Target card id (defaults to the app key). Set to deploy onto an existing card. */
+  readonly card?: string;
+  /** Branch filter for `push` deploys (defaults to the repository default branch). */
+  readonly branch?: string;
+  readonly needs?: Needs<Key>;
+  readonly stores?: { readonly [cardId: string]: V3StoreRef };
+  readonly previews?: V3Previews;
+  readonly backup?: V3Backup;
+}
+
+/** One app in a v3 `kitshn.config.ts`: set exactly one plugin field. */
+export type V3App<Key extends string = string> = V3AppCommon<Key> &
+  (
+    | {
+        readonly compose: V3ComposeApp;
+        readonly "cf-app"?: never;
+        readonly site?: never;
+        readonly file?: never;
+        readonly ports?: never;
+        readonly plugin?: never;
+      }
+    | {
+        readonly "cf-app": V3CfApp;
+        readonly compose?: never;
+        readonly site?: never;
+        readonly file?: never;
+        readonly ports?: never;
+        readonly plugin?: never;
+      }
+    | {
+        readonly site: { readonly output: string };
+        readonly compose?: never;
+        readonly "cf-app"?: never;
+        readonly file?: never;
+        readonly ports?: never;
+        readonly plugin?: never;
+      }
+    | {
+        readonly file: { readonly path: string };
+        readonly compose?: never;
+        readonly "cf-app"?: never;
+        readonly site?: never;
+        readonly ports?: never;
+        readonly plugin?: never;
+      }
+    | {
+        readonly ports: {
+          readonly hostname: string;
+          readonly port: number;
+          readonly protocol: "tcp" | "udp";
+          readonly srv?: string;
+        };
+        readonly compose?: never;
+        readonly "cf-app"?: never;
+        readonly site?: never;
+        readonly file?: never;
+        readonly plugin?: never;
+      }
+    | {
+        readonly plugin: { readonly kind: string; readonly config: unknown };
+        readonly compose?: never;
+        readonly "cf-app"?: never;
+        readonly site?: never;
+        readonly file?: never;
+        readonly ports?: never;
+      }
+  );
+
+export type V3Apps = { readonly [key: string]: V3App };
+
+/** The apps of a repo by key. */
+export type Apps = V3Apps;
+
+/** The one export of `kitshn.config.ts` for a repo with one app (key `app`). */
+export const defineApp = <const T extends V3App<never>>(app: T): T => app;
+
+/** The one export of `kitshn.config.ts` for a repo with several apps. */
 export const defineApps = <const Key extends string>(apps: {
-  readonly [K in Key]: Recipe<NoInfer<Key>>;
-}): Apps => apps;
+  readonly [K in Key]: V3App<NoInfer<Key>>;
+}): V3Apps => apps;

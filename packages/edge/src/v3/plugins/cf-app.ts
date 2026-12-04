@@ -1,17 +1,39 @@
-// The `cf-app` edge plugin: a Cloudflare Worker as a card, with a `worker` exposure for its hostnames and the ops
-// `deploy`, `teardown`, `logs` and `logs_live`. `logs_live` returns the URL of a Cloudflare tail, so the browser
-// streams from Cloudflare directly and the kitshn Worker serves 0 requests for it (section 4).
+// The `cf-app` edge plugin: a Cloudflare Worker (or Workers Static Assets site) as a card, with a `worker` exposure
+// for its hostnames and the ops `storage`, `assets_session`, `deploy`, `teardown`, `logs` and `logs_live`.
+// `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
 import { CF_APP_KIND } from "../../core/kinds.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
+import { STATIC_SITE } from "kitshn/recipe";
 import type { LogAnswer } from "../../core/logs.ts";
+import {
+  STATIC_WORKER,
+  parseConfigFile,
+  parseManifest,
+  parseWorkerSecrets,
+  workerMetadata,
+} from "../../core/cf-worker.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
+import { cardHostnames } from "../kernel/hosts.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";
-import { CardIdSchema, callOp, onCard, readCard, type CardReader, type Plugin } from "./contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  onCard,
+  readCard,
+  type CardReader,
+  type Plugin,
+} from "./contract.ts";
+
+/** Legacy static site card kind upgraded in place to `cf-app` on its first v3 deploy. */
+const LEGACY_STATIC_KIND = "site.static";
+const CF_APP_KINDS = [CF_APP_KIND, LEGACY_STATIC_KIND] as const;
 
 /** A script name that Cloudflare accepts. */
 const Script = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/));
 const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253));
+const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
 
 export const CfAppData = Schema.Struct({ script: Script, hostnames: Schema.Array(Hostname) });
 
@@ -43,14 +65,35 @@ export const cloudflareApi = (token: string): CloudflareApi => ({
   },
 });
 
+/** Storage for Worker KV namespace IDs per `(cardId, binding)`. */
+export interface CfKvStore {
+  get(cardId: CardId, name: string): string | null;
+  put(cardId: CardId, name: string, namespaceId: string): void;
+  list(cardId: CardId): ReadonlyArray<{ readonly name: string; readonly namespaceId: string }>;
+  removeAll(cardId: CardId): void;
+}
+
 export interface CfAppConfig {
   readonly accountId: string;
   readonly api: CloudflareApi;
   readonly cards: CardReader;
+  readonly kv?: CfKvStore;
+  /** Optional Access team domain + card audience reader for `KITSHN_ACCESS_*` bindings. */
+  readonly accessOf?: (cardId: CardId) => {
+    readonly teamDomain: string;
+    readonly audiences: readonly string[];
+  };
+  /** Called before deploy to reject reserved, out-of-zone, or already-claimed hostnames. */
+  readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[]) => void;
+  /** Called after a deploy succeeds to persist `script`, `hostnames`, and upgrade `site.static` → `cf-app`. */
+  readonly onDeploy?: (
+    cardId: CardId,
+    deployed: { readonly script: string; readonly hostnames: readonly string[] },
+  ) => void;
 }
 
-/** The free plan's limit on a Worker script. */
-const MAX_MODULE_CHARS = 3 * 1024 * 1024;
+/** The free plan's limit on a Worker script (uncompressed input cap; CLI checks 3 MB gzip). */
+const MAX_MODULE_CHARS = 10 * 1024 * 1024;
 
 const LogLine = Schema.Struct({ at: Schema.Number, source: Schema.String, text: Schema.String });
 const LogAnswerSchema: Schema.Decoder<LogAnswer> = Schema.Union([
@@ -64,9 +107,85 @@ const LogAnswerSchema: Schema.Decoder<LogAnswer> = Schema.Union([
   Schema.Struct({ state: Schema.Literal("needs-permission") }),
 ]);
 
+const AssetsInput = Schema.Struct({
+  jwt: Schema.String.check(Schema.isMinLength(1)),
+  runWorkerFirst: Schema.optionalKey(
+    Schema.Union([
+      Schema.Boolean,
+      Schema.Array(Schema.String.check(Schema.isPattern(/^!?\/\S{0,200}$/))).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(20),
+      ),
+    ]),
+  ),
+  headers: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  redirects: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const DeployInput = Schema.Struct({
+  cardId: CardIdSchema,
+  module: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_MODULE_CHARS)),
+  ),
+  compatibilityDate: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))),
+  compatibilityFlags: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9_]{1,80}$/))).check(Schema.isMaxLength(20)),
+  ),
+  assets: Schema.optionalKey(AssetsInput),
+  kv: Schema.optionalKey(Schema.Array(Identifier).check(Schema.isMaxLength(10))),
+  durableObjects: Schema.optionalKey(Schema.Record(Identifier, Identifier).check(Schema.isMaxProperties(10))),
+  crons: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(/^\S+( \S+){4,5}$/))).check(Schema.isMaxLength(3)),
+  ),
+  vars: Schema.optionalKey(
+    Schema.Record(Identifier, Schema.String.check(Schema.isMaxLength(5000))).check(
+      Schema.isMaxProperties(50),
+    ),
+  ),
+  secrets: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5))),
+});
+
+/** Default Cloudflare Worker script name for a card id (63 chars max). */
+export function defaultScriptName(cardId: CardId): string {
+  const name = `kitshn-${cardId.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`.slice(0, 63).replace(/-+$/, "");
+  if (!Schema.is(Script)(name))
+    throw new PluginError("invalid", `Cannot form a Worker script name for ${cardId}.`);
+  return name;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 export function cfAppPlugin(config: CfAppConfig): Plugin {
   const account = `/accounts/${config.accountId}`;
-  const appOf = (cardId: CardId) => readCard(config.cards, cardId, [CF_APP_KIND], CfAppData).data;
+
+  /** Reads the Worker script name of a `cf-app` or legacy `site.static` card. */
+  function scriptOf(cardId: CardId): { readonly script: string; readonly hostnames: readonly string[] } {
+    const card = config.cards.get(cardId);
+    if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    if (!(CF_APP_KINDS as readonly string[]).includes(card.kind))
+      throw new PluginError("invalid", `Card ${cardId} is a ${card.kind}, not cf-app.`);
+    if (
+      isRecord(card.body) &&
+      typeof card.body["script"] === "string" &&
+      Schema.is(Script)(card.body["script"])
+    ) {
+      const explicit = Array.isArray(card.body["hostnames"])
+        ? card.body["hostnames"].filter((each): each is string => typeof each === "string")
+        : [];
+      const hostnames = explicit.length > 0 ? explicit : cardHostnames(card.body);
+      return { script: card.body["script"], hostnames };
+    }
+    if (card.kind === LEGACY_STATIC_KIND)
+      return { script: defaultScriptName(cardId), hostnames: cardHostnames(card.body) };
+    // Let readCard surface the exact schema error for a malformed cf-app card.
+    const { data } = readCard(config.cards, cardId, [CF_APP_KIND], CfAppData);
+    return {
+      script: data.script,
+      hostnames: data.hostnames.length > 0 ? data.hostnames : cardHostnames(card.body),
+    };
+  }
 
   return {
     kind: CF_APP_KIND,
@@ -90,6 +209,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     exposures: {
       kinds: ["worker"],
       desired(card) {
+        if (card.kind !== CF_APP_KIND) return [];
         const data = Schema.decodeUnknownSync(CfAppData)(card.body);
         return data.hostnames.map((hostname) => ({
           hostname,
@@ -99,31 +219,160 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       },
     },
     ops: {
-      deploy: callOp({
+      storage: callOp({
         input: Schema.Struct({
           cardId: CardIdSchema,
-          module: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_MODULE_CHARS)),
-          compatibilityDate: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+          kv: Schema.Array(Identifier).check(Schema.isMaxLength(10)),
         }),
+        output: Schema.Struct({ created: Schema.Array(Schema.String) }),
+        ...onCard("control"),
+        async run(_context, input) {
+          const { script } = scriptOf(input.cardId);
+          if (input.kv.length === 0) return { created: [] };
+          if (config.kv === undefined)
+            throw new PluginError("internal", "KV storage is not configured on this kitshn.");
+          const created: string[] = [];
+          for (const name of input.kv) {
+            if (config.kv.get(input.cardId, name) !== null) continue;
+            const ns = await config.api.call<{ id: string }>("POST", `${account}/storage/kv/namespaces`, {
+              title: `${script}-${name}`.slice(0, 64),
+            });
+            config.kv.put(input.cardId, name, ns.id);
+            created.push(name);
+          }
+          return { created };
+        },
+      }),
+      assets_session: callOp({
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          manifest: Schema.Unknown,
+        }),
+        output: Schema.Struct({
+          jwt: Schema.String,
+          buckets: Schema.Array(Schema.Array(Schema.String)),
+          uploadUrl: Schema.String,
+        }),
+        ...onCard("control"),
+        async run(_context, input) {
+          const { script } = scriptOf(input.cardId);
+          const manifest = parseManifest(input.manifest);
+          if (typeof manifest === "string") throw new PluginError("invalid", manifest);
+          const session = await config.api.call<{ jwt: string; buckets?: Array<Array<string>> }>(
+            "POST",
+            `${account}/workers/scripts/${script}/assets-upload-session`,
+            { manifest },
+          );
+          return {
+            jwt: session.jwt,
+            buckets: session.buckets ?? [],
+            uploadUrl: `https://api.cloudflare.com/client/v4${account}/workers/assets/upload?base64=true`,
+          };
+        },
+      }),
+      deploy: callOp({
+        input: DeployInput,
         output: Schema.Struct({ script: Script }),
         ...onCard("control"),
         job: "deploy",
-        async run(_context, input) {
-          const { script } = appOf(input.cardId);
+        async run(context, input) {
+          const current = scriptOf(input.cardId);
+          const { script } = current;
+          const nextHostnames = input.hostnames ?? current.hostnames;
+          if (nextHostnames.length > 0) config.validateHostnames?.(input.cardId, nextHostnames);
+          if (input.module === undefined && input.assets === undefined)
+            throw new PluginError("invalid", "cf-app.deploy needs either a module or assets.");
+          const headers = parseConfigFile("_headers", input.assets?.headers ?? null);
+          if (headers !== null && typeof headers !== "string")
+            throw new PluginError("invalid", headers.error);
+          const redirects = parseConfigFile("_redirects", input.assets?.redirects ?? null);
+          if (redirects !== null && typeof redirects !== "string")
+            throw new PluginError("invalid", redirects.error);
+
+          let metadata: Record<string, unknown>;
+          let moduleCode: string;
+          const isStatic = input.module === undefined;
+          if (isStatic) {
+            moduleCode = STATIC_WORKER;
+            metadata = {
+              main_module: "worker.js",
+              compatibility_date: input.compatibilityDate ?? STATIC_SITE.compatibilityDate,
+              bindings: [{ type: "assets", name: "ASSETS" }],
+              assets: {
+                jwt: input.assets!.jwt,
+                config: {
+                  ...STATIC_SITE.assets,
+                  ...(headers === null ? {} : { _headers: headers }),
+                  ...(redirects === null ? {} : { _redirects: redirects }),
+                },
+              },
+            };
+          } else {
+            moduleCode = input.module;
+            const parsedSecrets = parseWorkerSecrets(input.secrets);
+            if ("error" in parsedSecrets) throw new PluginError("invalid", parsedSecrets.error);
+            const kvMap = new Map<string, string>();
+            for (const name of input.kv ?? []) {
+              const nsId = config.kv?.get(input.cardId, name) ?? null;
+              if (nsId === null)
+                throw new PluginError(
+                  "invalid",
+                  `The KV namespace of ${name} is missing. Run cf-app.storage first.`,
+                );
+              kvMap.set(name, nsId);
+            }
+            const built = workerMetadata(
+              {
+                main: "worker.js",
+                compatibilityDate: input.compatibilityDate ?? STATIC_SITE.compatibilityDate,
+                ...(input.compatibilityFlags === undefined
+                  ? {}
+                  : { compatibilityFlags: input.compatibilityFlags }),
+                ...(input.assets === undefined
+                  ? {}
+                  : {
+                      assets: {
+                        folder: ".",
+                        ...(input.assets.runWorkerFirst === undefined
+                          ? {}
+                          : { runWorkerFirst: input.assets.runWorkerFirst }),
+                      },
+                    }),
+                ...(input.kv === undefined ? {} : { kv: input.kv }),
+                ...(input.durableObjects === undefined ? {} : { durableObjects: input.durableObjects }),
+                ...(input.vars === undefined ? {} : { vars: input.vars }),
+              },
+              {
+                kv: kvMap,
+                secrets: parsedSecrets.secrets,
+                access: config.accessOf?.(input.cardId) ?? { teamDomain: "", audiences: [] },
+                assets: input.assets === undefined ? null : { jwt: input.assets.jwt, headers, redirects },
+              },
+            );
+            if ("error" in built) throw new PluginError("invalid", built.error);
+            metadata = built.metadata;
+          }
+
           const scripts = await config.api.call<ReadonlyArray<{ id: string }>>(
             "GET",
             `${account}/workers/scripts`,
           );
           const isNew = !scripts.some((item) => item.id === script);
           const form = new FormData();
-          const metadata = { main_module: "worker.js", compatibility_date: input.compatibilityDate };
           form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
           form.append(
             "worker.js",
-            new Blob([input.module], { type: "application/javascript+module" }),
+            new Blob([moduleCode], { type: "application/javascript+module" }),
             "worker.js",
           );
           await config.api.upload(`${account}/workers/scripts/${script}`, form);
+          if (input.crons !== undefined && !context.caller.preview) {
+            await config.api.call(
+              "PUT",
+              `${account}/workers/scripts/${script}/schedules`,
+              input.crons.map((cron) => ({ cron })),
+            );
+          }
           // The workers.dev address would skip Access. If it cannot be turned off, a new script goes away again.
           try {
             await config.api.call("POST", `${account}/workers/scripts/${script}/subdomain`, {
@@ -134,6 +383,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             if (isNew) await teardown(script);
             throw error;
           }
+          config.onDeploy?.(input.cardId, { script, hostnames: nextHostnames });
           return { script };
         },
       }),
@@ -143,7 +393,15 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         ...onCard("control"),
         job: "teardown",
         async run(_context, input) {
-          await teardown(appOf(input.cardId).script);
+          await teardown(scriptOf(input.cardId).script);
+          for (const { namespaceId } of config.kv?.list(input.cardId) ?? []) {
+            try {
+              await config.api.call("DELETE", `${account}/storage/kv/namespaces/${namespaceId}`);
+            } catch (error) {
+              if (!(error instanceof CloudflareError && error.status === 404)) throw error;
+            }
+          }
+          config.kv?.removeAll(input.cardId);
           return {};
         },
       }),
@@ -158,7 +416,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: LogAnswerSchema,
         ...onCard("use"),
         async run(_context, input) {
-          const { script } = appOf(input.cardId);
+          const { script } = scriptOf(input.cardId);
           return searchWorker(config.api.call, config.accountId, script, input);
         },
       }),
@@ -171,7 +429,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({ tailId: Schema.String, url: Schema.String }),
         ...onCard("use"),
         async run(_context, input) {
-          const { script } = appOf(input.cardId);
+          const { script } = scriptOf(input.cardId);
           const { id, url } = await startWorkerTail(config.api.call, config.accountId, script);
           if (!url.startsWith("wss://"))
             throw new Error(`Cloudflare sent a tail address that is no wss URL.`);

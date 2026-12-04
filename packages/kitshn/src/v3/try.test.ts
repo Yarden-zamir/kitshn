@@ -97,7 +97,7 @@ describe("kitshn try: which app runs how", () => {
     expect(up.env["KITSHN_SOCKET_DIR"]).toMatch(/kitshn-try-.*\/s$/);
     const door = fake.started.find((proc) => proc.argv[1] === "run")!;
     expect(door.argv).toContain("127.0.0.1:4321:8080");
-    expect(door.argv).toContain("UNIX-CONNECT:/sockets/app.sock");
+    expect(door.argv).toContain("UNIX-CONNECT:/sockets/default.sock");
     // The steps in order; the cleanup runs in reverse: stop the log follower, remove the door, then `down`.
     expect(
       fake.started.map((proc) =>

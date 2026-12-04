@@ -3,6 +3,7 @@ import {
   ASK_DURATIONS,
   cardTarget,
   effectiveAudience,
+  evaluateRule,
   isOpName,
   leavesOf,
   opNames,
@@ -27,7 +28,7 @@ import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
-import { isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
 import { answerableAsks, argsHash, askView } from "./asks.ts";
@@ -39,6 +40,8 @@ import {
   type ContentRequest,
 } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
+import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
+import { claimedHostnames } from "./hosts.ts";
 import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import {
@@ -48,6 +51,7 @@ import {
   machineMember,
   placeKey,
   placeOfClient,
+  tunnelHostProblem,
   type ConnectConfig,
 } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
@@ -76,13 +80,14 @@ import {
   type JoinAnswer,
   type JoinContext,
 } from "./join.ts";
-import { isReservedPluginName } from "../../core/kinds.ts";
+import { CF_APP_KIND, isReservedPluginName } from "../../core/kinds.ts";
 import { parityRoute } from "./parity.ts";
 import {
   ASKS_ALIAS_PREFIX,
   ASKS_PREFIX,
   CALLER_HEADER,
   CONNECT_PATH,
+  DEPLOY_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
   PASSKEY_PREFIX,
@@ -349,9 +354,61 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.registryOnce;
   }
 
+  /** Rejects reserved, out-of-zone, or already-claimed hostnames before a deploy mutates a card. */
+  protected validateDeployHostnames(cardId: CardId, hostnames: readonly string[]): void {
+    const sql = this.ctx.storage.sql;
+    const cf = this.cloudflare();
+    const extraZoneNames = (cf?.extraZones ?? []).map((zone) => zone.name);
+    const claimed = claimedHostnames(sql, loadGraph(sql));
+    for (const raw of hostnames) {
+      const host = raw.toLowerCase();
+      if (cf !== null) {
+        if (cf.reservedHosts.has(host))
+          throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
+        if (cf.zone !== null) {
+          const problem = tunnelHostProblem(host, cf.zone, cf.reservedHosts, extraZoneNames);
+          if (problem !== null)
+            throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
+        }
+      }
+      const owner = claimed.get(host);
+      if (owner !== undefined && owner !== cardId)
+        throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
+    }
+  }
+
+  /** Called when an R2 compose deploy bundle is no longer needed; ProductionKitshnV3 deletes it from R2. */
+  protected onBundleDone(_bundleId: string): void {}
+
+  /** Updates a `cf-app` or legacy `site.static` card after a deploy and schedules Cloudflare reconciliation. */
+  protected deployCardUpdated(
+    cardId: CardId,
+    deployed: { readonly script: string; readonly hostnames: readonly string[] },
+  ): void {
+    const sql = this.ctx.storage.sql;
+    const card = store.getCard(sql, cardId);
+    if (card === null) return;
+    const prev =
+      typeof card.body === "object" && card.body !== null && !Array.isArray(card.body)
+        ? (card.body as Record<string, store.Json>)
+        : {};
+    const nextBody: store.Json = {
+      ...prev,
+      script: deployed.script,
+      hostnames: [...deployed.hostnames],
+      ...(deployed.hostnames[0] === undefined ? {} : { address: deployed.hostnames[0] }),
+      status: "online",
+    };
+    store.putCard(sql, { ...card, kind: CF_APP_KIND, body: nextBody });
+    this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    if (this.cloudflare() !== null) {
+      this.reconcileAgain = true;
+      void this.scheduleAlarm(Date.now());
+    }
+  }
+
   /**
-   * The plugins that the kernel itself serves: the read-only introspection ops, and backups, which need the daemon
-   * link and the backup key.
+   * The plugins that the kernel itself serves: introspection, deploy/preview orchestration, and backups.
    */
   private kernelPlugins(): Plugin[] {
     const sql = this.ctx.storage.sql;
@@ -369,10 +426,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }),
     });
     const bridge = this.bridge();
-    const key = this.backupKey();
-    if (bridge === null || key === null) return introspection;
     const publish = (events: readonly Broadcast[]) => this.publish(events);
-    return [...introspection, backupPlugin({ key, sql, bridge, publish })];
+    const deploy = deployPlugin({
+      sql,
+      bridge,
+      publish,
+      scheduleReconcile: async () => {
+        if (this.cloudflare() === null) return;
+        this.reconcileAgain = true;
+        await this.scheduleAlarm(Date.now());
+      },
+      validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
+      onBundleDone: (bundleId) => this.onBundleDone(bundleId),
+    });
+    const key = this.backupKey();
+    if (bridge === null || key === null) return [...introspection, deploy];
+    return [...introspection, deploy, backupPlugin({ key, sql, bridge, publish })];
   }
 
   private cloudflare(): CloudflareConfig | null {
@@ -394,6 +463,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 void this.exposuresChanged().catch((scheduleError: unknown) => {
                   console.error("v3 reconcile after a daemon exposure change not scheduled", scheduleError);
                 }),
+              (bundleId) => this.onBundleDone(bundleId),
             );
     }
     return this.connectOnce;
@@ -429,6 +499,87 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */
   signedOutAt(): number {
     return signedOutAt(this.ctx.storage.sql);
+  }
+
+  /** RPC of the Worker: authorizes a Compose source bundle upload (`POST /deploy/bundle`) via the one rule. */
+  authorizeBundle(
+    identity: typeof ForwardedCaller.Type,
+    cardId: string,
+  ):
+    | { readonly ok: true; readonly bundleId: string }
+    | {
+        readonly ok: false;
+        readonly status: number;
+        readonly code: OpError["code"];
+        readonly message: string;
+      } {
+    const sql = this.ctx.storage.sql;
+    if (pauseModeOf(sql) !== "off")
+      return { ok: false, status: 423, code: "paused", message: "kitshn is paused." };
+    const graph = loadGraph(sql);
+    const memberId =
+      findLeaf(graph, identity.verifier, identity.externalId) ??
+      (identity.verifier === "token" ? machineMember(graph, identity.externalId) : null);
+    if (memberId === null) return { ok: false, status: 403, code: "refused", message: "Unknown caller." };
+    const card = store.getCard(sql, cardId);
+    if (card === null) return { ok: false, status: 404, code: "not-found", message: `No card ${cardId}.` };
+    if (identity.preview) {
+      if (identity.oidcPr === undefined || identity.oidcPr === null)
+        return {
+          ok: false,
+          status: 403,
+          code: "refused",
+          message: "A pull request run without a pull request number cannot upload deploy bundles.",
+        };
+      const body = card.body;
+      const isOwnPreview =
+        typeof body === "object" &&
+        body !== null &&
+        !Array.isArray(body) &&
+        typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
+        (body as Record<string, unknown>)["pr"] === identity.oidcPr;
+      if (!isOwnPreview)
+        return {
+          ok: false,
+          status: 403,
+          code: "refused",
+          message: `A pull request run (#${identity.oidcPr}) can upload bundles only for its own preview card, not ${cardId}.`,
+        };
+    }
+    const decision = evaluateRule(
+      graph,
+      {
+        caller: memberId,
+        passkey: identity.passkey,
+        requirements: [{ ...cardTarget(cardId as CardId), level: "control", op: "deploy.compose_start" }],
+      },
+      Date.now(),
+    );
+    if (decision.verdict !== "run")
+      return {
+        ok: false,
+        status: 403,
+        code: "refused",
+        message: `Refused: needs control on card:${cardId}.`,
+      };
+    if (card.placeId === null)
+      return { ok: false, status: 400, code: "invalid", message: `Card ${cardId} runs on no machine.` };
+    const bundleId = crypto.randomUUID();
+    putBundleRecord(sql, bundleId, {
+      cardId: cardId as CardId,
+      placeId: card.placeId as CardId,
+      createdAt: Date.now(),
+    });
+    return { ok: true, bundleId };
+  }
+
+  /** RPC of the Worker: verifies that the machine owning `clientId` is the target of `bundleId`. */
+  authorizeMachineBundle(clientId: string, bundleId: string): boolean {
+    const sql = this.ctx.storage.sql;
+    const bundle = getBundleRecord(sql, bundleId);
+    if (bundle === null) return false;
+    const place = placeOfClient(loadGraph(sql), clientId);
+    return place !== null && place.key !== null && place.placeId === bundle.placeId;
   }
 
   /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
@@ -476,10 +627,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.bridge()?.legacyLogs(placeId, project, search) ??
           Promise.resolve({ state: "error", error: "This kitshn takes no daemon connections." }),
       });
-    // `@kitshn/ui` reads an Ask at `/asks/<askId>`; it is the same route as `/api/asks/<askId>`.
+    // `@kitshn/ui` reads an Ask at `/asks/<askId>`, and GitHub OIDC calls ops at `/deploy/op/<name>`.
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
-      : url.pathname;
+      : url.pathname.startsWith(DEPLOY_OP_PREFIX)
+        ? "/op/" + url.pathname.slice(DEPLOY_OP_PREFIX.length)
+        : url.pathname;
     const opPath = path.startsWith("/op/") || path === "/mcp";
     // A machine, or a plugin subject of it, reads the Asks that its calls made (`ask-status` of the plugin socket).
     const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX) && path !== "/api/asks/pending";
@@ -506,6 +659,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       memberId,
       passkey: forwarded.value.passkey,
       preview: forwarded.value.preview,
+      ...(forwarded.value.oidcPr === undefined ? {} : { oidcPr: forwarded.value.oidcPr }),
       ask: { ...hint, labels },
       plugin,
     };
@@ -955,6 +1109,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     try {
       const now = Date.now();
+      for (const expiredBundle of sweepExpiredBundles(this.ctx.storage.sql, now))
+        this.onBundleDone(expiredBundle);
       const expired = store.expiredWires(this.ctx.storage.sql, now);
       this.reconcileAgain = false;
       let due: number | null;

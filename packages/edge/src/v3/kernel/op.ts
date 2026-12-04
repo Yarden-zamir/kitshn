@@ -90,6 +90,8 @@ export interface Caller {
   readonly passkey: boolean;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
   readonly preview: boolean;
+  /** Verified pull request number from a GitHub Actions OIDC token, when present. */
+  readonly oidcPr?: number | null;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -301,6 +303,34 @@ function gate(
   paused: boolean,
   now: number,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+  // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
+  // another PR's preview. `deploy.preview_ensure` / `deploy.preview_remove` enforce their own parent + PR checks.
+  if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
+    const controlNeeds = call.requirements.filter((requirement) => requirement.level === "control");
+    if (controlNeeds.length > 0) {
+      if (caller.oidcPr === undefined || caller.oidcPr === null)
+        throw new OpFailure(
+          "refused",
+          "A pull request run without a pull request number cannot control cards.",
+        );
+      for (const need of controlNeeds) {
+        if (need.targetKind !== "card")
+          throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
+        const body = graph.cards.get(need.targetId)?.body;
+        const isOwnPreview =
+          typeof body === "object" &&
+          body !== null &&
+          !Array.isArray(body) &&
+          typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
+          (body as Record<string, unknown>)["pr"] === caller.oidcPr;
+        if (!isOwnPreview)
+          throw new OpFailure(
+            "refused",
+            `A pull request run (#${caller.oidcPr}) can control only its own preview card, not ${need.targetId}.`,
+          );
+      }
+    }
+  }
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
@@ -351,7 +381,11 @@ async function runPlugin(
   // Used before the first await, so a second re-send cannot run on the same approval.
   if (used !== null) storage.transactionSync(() => markUsed(sql, used.id as AskId, now));
   const context: OpContext = {
-    caller: { memberId: caller.memberId, preview: caller.preview },
+    caller: {
+      memberId: caller.memberId,
+      preview: caller.preview,
+      ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
+    },
     now,
     body: plugins.body,
   };

@@ -10,7 +10,10 @@ import { AGENT_PREFIX, routeAgent } from "./kernel/agent-compat.ts";
 import { routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
-import { KitshnV3 } from "./kernel/do.ts";
+import { MAX_BUNDLE_BYTES } from "./kernel/deploy.ts";
+import { ACCESS_KIND } from "./migrate/import.ts";
+import { appKey } from "./reconcile/plan.ts";
+import { INPUT_HEADER, KitshnV3 } from "./kernel/do.ts";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
@@ -29,7 +32,7 @@ import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { filesPlugin, r2Bucket } from "./plugins/files.ts";
 import { githubAppClient, githubPlugin, type GithubVerifyConfig } from "./plugins/github.ts";
-import { sqlAllowedRuns, sqlCards, sqlValues } from "./plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "./plugins/sql.ts";
 import { storesPlugin } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 
@@ -191,6 +194,28 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             accountId: env.CLOUDFLARE_ACCOUNT_ID,
             api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
             cards,
+            kv: sqlCfKv(sql),
+            accessOf: (cardId) => {
+              const rows = sql
+                .exec<{ kind: string; key: string; aud: string }>(
+                  `SELECT kind, key, json_extract(applied, '$.aud') AS aud FROM cf_objects
+                   WHERE kind IN (?, 'access_app') AND json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != ''`,
+                  ACCESS_KIND,
+                )
+                .toArray();
+              const audiences = [
+                ...new Set(
+                  rows
+                    .filter((row) =>
+                      row.key.startsWith(row.kind === ACCESS_KIND ? `app:${cardId}:` : appKey(cardId, "")),
+                    )
+                    .map((row) => row.aud),
+                ),
+              ].sort();
+              return { teamDomain: env.ACCESS_TEAM_DOMAIN, audiences };
+            },
+            validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
+            onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
@@ -224,6 +249,16 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         [...adminHosts(env), ...libraryHosts(env.KITSHN_ZONE)].map((host) => host.toLowerCase()),
       ),
     };
+  }
+
+  protected override onBundleDone(bundleId: string): void {
+    const bucket = this.env.BUCKET;
+    if (bucket === undefined) return;
+    this.ctx.waitUntil(
+      bucket.delete(`deploys/${bundleId}.tar.gz`).catch((error: unknown) => {
+        console.warn(`v3 deploy bundle ${bundleId} cleanup failed`, error);
+      }),
+    );
   }
 
   protected override backupKey(): string | null {
@@ -445,6 +480,100 @@ export async function serveAssets(request: Request, assets: Fetcher | undefined)
 /** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
 const verifiers = new WeakMap<V3Env, Verify>();
 
+async function handleBundleUpload(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+): Promise<Response> {
+  if (request.method !== "POST")
+    return Response.json(
+      { ok: false, error: { code: "invalid", message: "Upload bundles with POST." } },
+      { status: 405 },
+    );
+  if (env.BUCKET === undefined)
+    return Response.json(
+      { ok: false, error: { code: "internal", message: "R2 BUCKET is not configured on this kitshn." } },
+      { status: 503 },
+    );
+  const identity = await verify(request);
+  if (identity === null)
+    return Response.json(
+      { ok: false, error: { code: "refused", message: "Sign in first." } },
+      { status: 401 },
+    );
+  let cardId = "";
+  try {
+    const parsed = JSON.parse(request.headers.get(INPUT_HEADER) ?? "") as { cardId?: unknown };
+    if (typeof parsed.cardId === "string") cardId = parsed.cardId;
+  } catch {
+    // Handled below.
+  }
+  if (cardId === "")
+    return Response.json(
+      { ok: false, error: { code: "invalid", message: `Send {"cardId":"..."} in ${INPUT_HEADER}.` } },
+      { status: 400 },
+    );
+  const length = Number(request.headers.get("content-length") ?? "");
+  if (request.body === null || !Number.isFinite(length) || length <= 0)
+    return Response.json(
+      {
+        ok: false,
+        error: { code: "invalid", message: "A bundle upload needs a body with a Content-Length." },
+      },
+      { status: 411 },
+    );
+  if (length > MAX_BUNDLE_BYTES)
+    return Response.json(
+      { ok: false, error: { code: "invalid", message: "The source bundle is larger than 95 MB." } },
+      { status: 413 },
+    );
+  const auth = await stub.authorizeBundle(
+    {
+      verifier: identity.verifier,
+      externalId: identity.externalId,
+      passkey: false,
+      preview: identity.preview,
+      ...(identity.oidcPr === undefined ? {} : { oidcPr: identity.oidcPr }),
+    },
+    cardId,
+  );
+  if (!auth.ok)
+    return Response.json(
+      { ok: false, error: { code: auth.code, message: auth.message } },
+      { status: auth.status },
+    );
+  await env.BUCKET.put(`deploys/${auth.bundleId}.tar.gz`, request.body, {
+    httpMetadata: { contentType: "application/gzip" },
+  });
+  return Response.json({ ok: true, data: { bundleId: auth.bundleId } });
+}
+
+async function handleMachineBundleDownload(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+  bundleId: string,
+): Promise<Response> {
+  if (request.method !== "GET") return text("Use GET.", 405);
+  if (env.BUCKET === undefined) return text("R2 BUCKET is not configured.", 503);
+  if (!/^[a-z0-9-]{8,64}$/i.test(bundleId)) return text("Invalid bundle id.", 400);
+  const identity = await verify(request);
+  if (identity === null || identity.verifier !== "token") return text("Unauthorized.", 403);
+  const allowed = await stub.authorizeMachineBundle(identity.externalId, bundleId);
+  if (!allowed) return text("Forbidden.", 403);
+  const object = await env.BUCKET.get(`deploys/${bundleId}.tar.gz`);
+  if (object === null) return text("Bundle not found.", 404);
+  return new Response(object.body, {
+    headers: {
+      "content-type": "application/gzip",
+      "content-length": String(object.size),
+      "cache-control": "no-store",
+    },
+  });
+}
+
 export default {
   async fetch(request: Request, env: V3Env): Promise<Response> {
     let verify = verifiers.get(env);
@@ -465,6 +594,16 @@ export default {
         headers: { "content-type": "text/plain", "cache-control": "no-store" },
       });
     }
+    if (url.pathname === "/deploy/bundle" || url.pathname === "/op/bundle")
+      return handleBundleUpload(request, env, stub, verify);
+    if (url.pathname.startsWith("/connect/bundle/"))
+      return handleMachineBundleDownload(
+        request,
+        env,
+        stub,
+        verify,
+        url.pathname.slice("/connect/bundle/".length),
+      );
     // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;

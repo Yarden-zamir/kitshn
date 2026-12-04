@@ -1,8 +1,13 @@
-// The v3 CLI: `check`, `deploy`, `logs`, `share`, `try` and `op`. Every command but `check` and `try` is a call of
-// `/op/<plugin>.<op>`, the same endpoint as the UI and `/mcp`; there is no CLI route such as `/agent/logs`.
-import { existsSync, openAsBlob, readFileSync, readdirSync } from "node:fs";
+// The v3 CLI: `check`, `deploy`, `logs`, `share`, `try` and `op`. Every command but `check` and `try` calls
+// `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the same endpoint as the UI and `/mcp`.
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
+import { type AssetSession, uploadAssets } from "../assets.ts";
+import { bundleWorker, insideRepo, runBuild } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
 import { isHiddenName } from "../names.ts";
@@ -21,6 +26,7 @@ import {
   FIELD_TARGETS,
   PLUGIN_KIND,
   cardOf,
+  hostnamesOf,
   pluginFieldOf,
   pluginKindOf,
   validateRecipe,
@@ -116,6 +122,89 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 // ── deploy ───────────────────────────────────────────────────────────────────
 
+/** Maximum source archive size (under Cloudflare's 100 MB request body limit). */
+const MAX_ARCHIVE = 95 * 1024 * 1024;
+/** Transient status poll misses tolerated before failing a Compose deploy. */
+const STATUS_MISSES = 10;
+/** Legacy infrastructure and CLI-reserved KITSHN_* names that must never reach app environments. */
+const INFRASTRUCTURE = new Set([
+  "SSH_KEY",
+  "VPS_HOST",
+  "SSH_KNOWN_HOSTS",
+  "TOKEN",
+  "SERVER",
+  "ATTEST",
+  "ATTEST_FILE",
+  "PARAMS_JSON",
+  "ARTIFACT_PATH",
+  "ARTIFACTS",
+  "ARTIFACT_DIR",
+  "PLUGINS_SOCKET",
+]);
+
+/**
+ * Reads `KITSHN_<NAME>` GitHub secrets and variables from `$KITSHN_PARAMS_JSON` (written by the workflow) and removes
+ * the file before any build command runs. A secret overrides a variable with the same name.
+ */
+function readDeployParams(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const file = env["KITSHN_PARAMS_JSON"];
+  delete process.env["KITSHN_PARAMS_JSON"];
+  if (!file) return {};
+  if (!existsSync(file)) fail(`the params file ${file} is missing; the workflow and the CLI do not match.`);
+  const text = readFileSync(file, "utf8");
+  rmSync(file, { force: true });
+  const parsed = JSON.parse(text) as {
+    secrets?: Record<string, unknown>;
+    vars?: Record<string, unknown>;
+  };
+  const values: Record<string, string> = {};
+  for (const source of [parsed.vars ?? {}, parsed.secrets ?? {}]) {
+    for (const [key, value] of Object.entries(source)) {
+      if (!key.startsWith("KITSHN_") || typeof value !== "string") continue;
+      const name = key.slice("KITSHN_".length);
+      if (name === "" || !/^[A-Z0-9_]+$/.test(name) || INFRASTRUCTURE.has(name)) continue;
+      values[name] = value;
+    }
+  }
+  return values;
+}
+
+interface GithubRunContext {
+  readonly eventName: string | null;
+  readonly ref: string | null;
+  readonly defaultBranch: string;
+  readonly pr: number | null;
+  readonly action: string | null;
+}
+
+function readGithubContext(env: Readonly<Record<string, string | undefined>>): GithubRunContext {
+  const eventName = env["GITHUB_EVENT_NAME"] ?? null;
+  const ref = env["GITHUB_REF"] ?? null;
+  const eventPath = env["GITHUB_EVENT_PATH"];
+  let defaultBranch = "main";
+  let pr: number | null = null;
+  let action: string | null = null;
+  if (eventPath && existsSync(eventPath)) {
+    const payload = JSON.parse(readFileSync(eventPath, "utf8")) as {
+      action?: string;
+      pull_request?: { number?: number };
+      repository?: { default_branch?: string };
+    };
+    if (typeof payload.repository?.default_branch === "string" && payload.repository.default_branch !== "")
+      defaultBranch = payload.repository.default_branch;
+    if (typeof payload.action === "string") action = payload.action;
+    if (typeof payload.pull_request?.number === "number" && payload.pull_request.number > 0)
+      pr = payload.pull_request.number;
+  }
+  return { eventName, ref, defaultBranch, pr, action };
+}
+
+/** Deterministic preview card id matching the Worker's `previewCardId`. */
+function previewCardIdOf(prodCardId: string, pr: number): string {
+  const base = prodCardId.endsWith("-prod") ? prodCardId.slice(0, -"-prod".length) : prodCardId;
+  return `${base}-pr-${pr}`;
+}
+
 /** The values of the stores of an app. In a pull request run, `previews.stores` swaps or drops a store. */
 async function storeValues(client: OpClient, app: App, preview: boolean): Promise<Record<string, string>> {
   const values: Record<string, string> = {};
@@ -152,33 +241,313 @@ const readRepoFile = (dir: string, path: string) => {
   return readFileSync(file, "utf8");
 };
 
-/** Deploys one app with its plugin's deploy op. Returns the lines to print. */
-async function deployApp(client: OpClient, dir: string, key: string, app: App, preview: boolean) {
-  const cardId = cardOf(key, app);
+const composeNeedsBuild = (compose: NonNullable<App["compose"]>, text: string) =>
+  compose.build === true || (compose.build !== false && /^\s*build\s*:/m.test(text));
+
+/** Prepares an assets folder from a build artifact (when passed by the workflow) before upload. */
+function prepareArtifact(
+  dir: string,
+  key: string,
+  label: string,
+  folderPath: string,
+  hasBuild: boolean,
+  artifact: Artifact | null,
+  env: Readonly<Record<string, string | undefined>>,
+  io: CliIo,
+) {
+  if (artifact === null) return;
+  const output = resolve(dir, folderPath);
+  const artifactPath = artifact.path;
+  if (artifactPath && (artifactPath.startsWith("/") || artifactPath.split("/").includes("..")))
+    fail(`the artifact path ${artifactPath} must be a folder inside the repo.`);
+  if (artifactPath && resolve(dir, artifactPath) !== output)
+    fail(
+      `the artifact went to ${artifactPath}, but the assets folder of the recipe is ${folderPath}. Make them the same folder.`,
+    );
+  if (artifact.from) {
+    const named = Object.keys(JSON.parse(env["KITSHN_ARTIFACTS"] ?? "{}") as object).length;
+    const folder =
+      artifactFolder({ ...artifact, from: artifact.from }, named, existsSync) ??
+      fail(`the artifact of ${key} was not downloaded; check its name.`);
+    if (folder !== artifact.from)
+      io.err(`kitshn: ${label}taking the single downloaded artifact into ${folderPath}.`);
+    cpSync(folder, output, { recursive: true });
+  }
+  if (artifactPath && hasBuild)
+    io.err(
+      "kitshn: warning: the recipe builds too, over the artifact; an app with its own build job names no build.",
+    );
+}
+
+async function deployComposeBundle(
+  client: OpClient,
+  dir: string,
+  cardId: string,
+  key: string,
+  environment: string,
+  compose: NonNullable<App["compose"]>,
+  hostnames: readonly string[],
+  env: Record<string, string>,
+  dump: { readonly service: string; readonly command: readonly string[] } | null,
+  io: CliIo,
+): Promise<string[]> {
+  const archive = execFileSync(
+    "tar",
+    ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", dir, "."],
+    {
+      maxBuffer: MAX_ARCHIVE + 1,
+    },
+  );
+  if (archive.length > MAX_ARCHIVE) fail("the source archive is larger than 95 MB.");
+  io.err(`kitshn: sending source bundle (${Math.round(archive.length / 1024)} KB) for ${cardId}...`);
+  const uploaded = dataOf(client, "bundle", await client.uploadBundle(cardId, new Blob([archive]))) as {
+    bundleId?: string;
+  };
+  if (typeof uploaded.bundleId !== "string" || uploaded.bundleId === "")
+    fail("bundle upload returned no bundleId.");
+  const started = (await callData(client, "deploy.compose_start", {
+    cardId,
+    bundleId: uploaded.bundleId,
+    file: compose.file,
+    hostnames: [...hostnames],
+    port: compose.port ?? null,
+    environment,
+    recipeKey: key,
+    env,
+    dump,
+  })) as { jobId: string; machine: string };
+  io.err(`kitshn: building and starting ${cardId} on ${started.machine} (job ${started.jobId})...`);
+  let offset = 0;
+  let misses = 0;
+  const until = Date.now() + 38 * 60_000;
+  for (;;) {
+    if (Date.now() > until) fail("the compose deploy did not finish within 38 minutes.");
+    await new Promise((done) => setTimeout(done, 3000));
+    let status: { state: string; output: string; offset?: number } | null = null;
+    try {
+      status = (await callData(client, "deploy.job_status", {
+        cardId,
+        jobId: started.jobId,
+        since: offset,
+      })) as { state: string; output: string; offset?: number };
+      misses = 0;
+    } catch (error) {
+      misses++;
+      if (misses >= STATUS_MISSES) throw error;
+      io.err(`kitshn: status poll failed (${errorText(error)}); retrying.`);
+      continue;
+    }
+    if (status.output.length > 0) {
+      io.write(new TextEncoder().encode(status.output));
+    }
+    if (typeof status.offset === "number" && status.offset > offset) {
+      offset = status.offset;
+    } else if (status.output.length > 0) {
+      offset += status.output.length;
+    }
+    if (status.state === "succeeded") break;
+    if (status.state === "failed") fail(`compose deploy failed (job ${started.jobId}).`);
+  }
+  return hostnames.map((h) => `https://${h}`);
+}
+
+/** Deploys one app with its plugin's deploy op. Returns the lines to print, or null when skipped. */
+async function deployApp(
+  client: OpClient,
+  dir: string,
+  key: string,
+  label: string,
+  app: App,
+  gh: GithubRunContext,
+  deployParams: Readonly<Record<string, string>>,
+  artifact: Artifact | null,
+  io: CliIo,
+): Promise<string[] | null> {
+  const prodCardId = cardOf(key, app);
   const field = pluginFieldOf(app);
   const backup = app.backup ?? null;
+  const preview = gh.eventName === "pull_request";
+
+  // Branch filter for push events in GitHub Actions.
+  if (gh.eventName === "push" && gh.ref !== null) {
+    const branch = app.branch ?? gh.defaultBranch;
+    if (gh.ref !== `refs/heads/${branch}`) {
+      io.out(`kitshn: ${label}skipped (${gh.ref} does not match branch ${branch}).`);
+      return null;
+    }
+  }
+
+  let targetCardId = prodCardId;
+  let environment = "prod";
+  let previewHostname: string | null = null;
+
+  if (preview) {
+    const pr = gh.pr;
+    if (pr === null)
+      return fail(
+        "pull_request run has no pull request number in GITHUB_EVENT_PATH; refusing to deploy to production.",
+      );
+    const previewPattern = app.previews?.hostname;
+    if (previewPattern === undefined) {
+      io.out(`kitshn: ${label}skipped (no previews.hostname configured for pull requests).`);
+      return null;
+    }
+    previewHostname = previewPattern.replaceAll("{pr}", String(pr));
+    environment = `pr-${pr}`;
+    if (gh.action === "closed") {
+      const previewId = previewCardIdOf(prodCardId, pr);
+      if (field === "compose") {
+        const rm = await client.call("compose.remove", { cardId: previewId, volumes: true });
+        if (!rm.ok && !("error" in rm && rm.error.code === "not-found")) dataOf(client, "compose.remove", rm);
+      } else if (field === "cf-app") {
+        const td = await client.call("cf-app.teardown", { cardId: previewId });
+        if (!td.ok && !("error" in td && td.error.code === "not-found"))
+          dataOf(client, "cf-app.teardown", td);
+      }
+      await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr });
+      return [`removed preview pr-${pr} (${previewId})`];
+    }
+    const ensured = (await callData(client, "deploy.preview_ensure", {
+      cardId: prodCardId,
+      pr,
+      hostname: previewHostname,
+      public: app.previews?.public ?? false,
+      roomId: app.previews?.room ?? null,
+    })) as { cardId: string };
+    targetCardId = ensured.cardId;
+  }
+
   switch (field) {
     case "compose": {
       const compose = app.compose!;
-      const env = await storeValues(client, app, preview);
+      const storeEnv = await storeValues(client, app, preview);
+      const env = { ...deployParams, ...storeEnv };
+      const hostnames = previewHostname !== null ? [previewHostname] : hostnamesOf(compose.hostname);
+      const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
+      const text = readRepoFile(dir, compose.file);
+      if (composeNeedsBuild(compose, text)) {
+        return deployComposeBundle(
+          client,
+          dir,
+          targetCardId,
+          key,
+          environment,
+          compose,
+          hostnames,
+          env,
+          dump,
+          io,
+        );
+      }
       await callData(client, FIELD_TARGETS.compose.deploy, {
-        cardId,
-        compose: readRepoFile(dir, compose.file),
+        cardId: targetCardId,
+        compose: text,
         env,
-        hostname: compose.hostname,
+        hostname: hostnames[0]!,
+        ...(hostnames.length > 1 ? { hostnames: [...hostnames] } : {}),
         port: compose.port ?? null,
-        dump: backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null,
+        dump,
       });
-      return [`https://${compose.hostname}`];
+      return hostnames.map((h) => `https://${h}`);
     }
     case "cf-app": {
       const cfApp = app["cf-app"]!;
-      const data = await callData(client, FIELD_TARGETS["cf-app"].deploy, {
-        cardId,
-        module: readRepoFile(dir, cfApp.main),
-        compatibilityDate: cfApp.compatibilityDate,
-      });
-      return [`Worker ${isRecord(data) ? String(data["script"]) : "?"}`];
+      const isStaticOnly = cfApp.main === undefined;
+      if (cfApp.assets !== undefined) {
+        prepareArtifact(dir, key, label, cfApp.assets.folder, Boolean(cfApp.build), artifact, io.env, io);
+      }
+      let moduleCode: string | undefined;
+      const shouldBundle =
+        cfApp.main !== undefined &&
+        (cfApp.main.endsWith(".ts") ||
+          cfApp.main.endsWith(".tsx") ||
+          cfApp.main.endsWith(".mts") ||
+          cfApp.build !== undefined ||
+          cfApp.assets !== undefined ||
+          cfApp.durableObjects !== undefined ||
+          cfApp.kv !== undefined);
+      if (cfApp.main !== undefined) {
+        if (shouldBundle) {
+          const work = mkdtempSync(join(tmpdir(), "kitshn-worker-"));
+          try {
+            moduleCode = bundleWorker(
+              dir,
+              {
+                main: cfApp.main,
+                compatibilityDate: cfApp.compatibilityDate!,
+                ...(cfApp.build === undefined ? {} : { build: cfApp.build }),
+                ...(cfApp.durableObjects === undefined ? {} : { durableObjects: cfApp.durableObjects }),
+              },
+              work,
+            ).module;
+          } finally {
+            rmSync(work, { recursive: true, force: true });
+          }
+        } else {
+          moduleCode = readRepoFile(dir, cfApp.main);
+        }
+      } else if (cfApp.build !== undefined) {
+        runBuild(dir, cfApp.build);
+      }
+
+      if ((cfApp.kv?.length ?? 0) > 0) {
+        const storage = (await callData(client, "cf-app.storage", {
+          cardId: targetCardId,
+          kv: cfApp.kv,
+        })) as { created?: string[] };
+        for (const name of storage.created ?? []) io.err(`kitshn: ${label}created KV namespace ${name}.`);
+      }
+
+      const uploadedAssets =
+        cfApp.assets === undefined
+          ? null
+          : await uploadAssets(
+              insideRepo(dir, cfApp.assets.folder, "the assets folder"),
+              async (manifest) =>
+                (await callData(client, "cf-app.assets_session", {
+                  cardId: targetCardId,
+                  manifest,
+                })) as AssetSession,
+            );
+
+      const storeEnv = isStaticOnly ? {} : await storeValues(client, app, preview);
+      const secrets = isStaticOnly ? {} : { ...deployParams, ...storeEnv };
+      const hostnames =
+        previewHostname !== null
+          ? [previewHostname]
+          : cfApp.hostname === undefined
+            ? undefined
+            : [...hostnamesOf(cfApp.hostname)];
+
+      const payload: Record<string, unknown> = {
+        cardId: targetCardId,
+        ...(moduleCode === undefined ? {} : { module: moduleCode }),
+        ...(cfApp.compatibilityDate === undefined ? {} : { compatibilityDate: cfApp.compatibilityDate }),
+        ...(cfApp.compatibilityFlags === undefined ? {} : { compatibilityFlags: cfApp.compatibilityFlags }),
+        ...(uploadedAssets === null
+          ? {}
+          : {
+              assets: {
+                jwt: uploadedAssets.jwt,
+                ...(cfApp.assets?.runWorkerFirst === undefined
+                  ? {}
+                  : { runWorkerFirst: cfApp.assets.runWorkerFirst }),
+                ...(uploadedAssets.headers === null ? {} : { headers: uploadedAssets.headers }),
+                ...(uploadedAssets.redirects === null ? {} : { redirects: uploadedAssets.redirects }),
+              },
+            }),
+        ...(cfApp.kv === undefined ? {} : { kv: cfApp.kv }),
+        ...(cfApp.durableObjects === undefined ? {} : { durableObjects: cfApp.durableObjects }),
+        ...(cfApp.crons === undefined ? {} : { crons: cfApp.crons }),
+        ...(cfApp.vars === undefined ? {} : { vars: cfApp.vars }),
+        ...(Object.keys(secrets).length === 0 ? {} : { secrets }),
+        ...(hostnames === undefined ? {} : { hostnames }),
+      };
+
+      const data = await callData(client, FIELD_TARGETS["cf-app"].deploy, payload);
+      const script = isRecord(data) ? String(data["script"]) : "?";
+      const urls = (hostnames ?? []).map((h) => `https://${h}`);
+      return [`Worker ${script}`, ...urls];
     }
     case "site": {
       const folder = join(dir, app.site!.output);
@@ -188,7 +557,7 @@ async function deployApp(client: OpClient, dir: string, key: string, app: App, p
         await callData(
           client,
           FIELD_TARGETS.site.deploy,
-          { cardId, path, contentType: contentType(path) },
+          { cardId: targetCardId, path, contentType: contentType(path) },
           { body: await openAsBlob(join(folder, path)) },
         );
       return [`${paths.length} file(s)`];
@@ -198,7 +567,7 @@ async function deployApp(client: OpClient, dir: string, key: string, app: App, p
       await callData(
         client,
         FIELD_TARGETS.file.deploy,
-        { cardId, path: null, contentType: contentType(path) },
+        { cardId: targetCardId, path: null, contentType: contentType(path) },
         { body: await openAsBlob(join(dir, path)) },
       );
       return [path];
@@ -206,7 +575,7 @@ async function deployApp(client: OpClient, dir: string, key: string, app: App, p
     case "ports": {
       const ports = app.ports!;
       const data = await callData(client, FIELD_TARGETS.ports.deploy, {
-        cardId,
+        cardId: targetCardId,
         hostname: ports.hostname,
         port: ports.port,
         protocol: ports.protocol,
@@ -227,9 +596,10 @@ async function deployApp(client: OpClient, dir: string, key: string, app: App, p
     }
     case "plugin": {
       const plugin = app.plugin!;
-      const env = await storeValues(client, app, preview);
+      const storeEnv = await storeValues(client, app, preview);
+      const env = { ...deployParams, ...storeEnv };
       const data = await callData(client, `${plugin.kind}.deploy`, {
-        cardId,
+        cardId: targetCardId,
         config: plugin.config,
         env,
         backup,
@@ -244,19 +614,24 @@ async function deployApp(client: OpClient, dir: string, key: string, app: App, p
  * the apps that need it do not deploy.
  */
 async function deploy(client: OpClient, io: CliIo, dir: string, only: string | null): Promise<ExitCode> {
+  const deployParams = readDeployParams(io.env);
   const apps = loadApps(dir);
   if (only !== null && !Object.hasOwn(apps, only)) return usage(`No app has the key ${only}.`);
   const ordered = deployOrder(apps);
   if ("error" in ordered) return fail(ordered.error);
-  const preview = io.env["GITHUB_EVENT_NAME"] === "pull_request";
+  const gh = readGithubContext(io.env);
+  const closing = gh.eventName === "pull_request" && gh.action === "closed";
+  const artifacts = artifactsByApp(Object.keys(apps), io.env);
+  if (!(artifacts instanceof Map)) return fail(artifacts.error);
+  const order = closing ? [...ordered.order].reverse() : ordered.order;
   const results = new Map<string, AppResult>();
   /** An app waits for an Ask: it is not a failure, so the run exits 3 unless another app failed. */
   let failed = false;
-  for (const key of ordered.order) {
+  for (const key of order) {
     if (only !== null && key !== only) continue;
     const app = apps[key]!;
     const label = Object.keys(apps).length === 1 ? "" : `[${key}] `;
-    const missing = only === null ? missingNeeds(app, results) : [];
+    const missing = only === null && !closing ? missingNeeds(app, results) : [];
     if (missing.length > 0) {
       io.err(
         `kitshn: ${label}not deployed, because it needs ${missing.join(", ")}, which did not deploy (K-820).`,
@@ -265,8 +640,18 @@ async function deploy(client: OpClient, io: CliIo, dir: string, only: string | n
       continue;
     }
     try {
-      const lines = await deployApp(client, dir, key, app, preview);
-      io.out(`kitshn: ${label}deployed ${cardOf(key, app)}: ${lines.join(" ")}`);
+      const lines = await deployApp(
+        client,
+        dir,
+        key,
+        label,
+        app,
+        gh,
+        deployParams,
+        artifacts.get(key) ?? null,
+        io,
+      );
+      if (lines !== null) io.out(`kitshn: ${label}deployed ${cardOf(key, app)}: ${lines.join(" ")}`);
       results.set(key, "done");
     } catch (error) {
       if (!(error instanceof CliError)) throw error;

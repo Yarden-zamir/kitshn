@@ -11,7 +11,7 @@ import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
 import { cardOf, pluginFieldOf, type App, type Apps } from "./recipe.ts";
 
 /** The socket of a Compose app in `$KITSHN_SOCKET_DIR`, as the `compose` machine plugin names it (K-607). */
-export const APP_SOCKET = "app.sock";
+export const APP_SOCKET = "default.sock";
 /** The file of local store values in the app folder. `--env` overrides it. */
 export const LOCAL_ENV_FILE = ".env.local";
 
@@ -219,9 +219,23 @@ async function startCompose(run: Run, key: string, app: App, port: number, value
   mkdirSync(sockets);
   // The container user may not be this user; the folder must take its socket.
   chmodSync(sockets, 0o777);
+  const dataDir = join(run.root, "data");
+  const logDir = join(run.root, "logs");
+  mkdirSync(dataDir);
+  mkdirSync(logDir);
   const project = `kitshn-try-${cardOf(key, app)}-${process.pid}`;
   const base = ["docker", "compose", "-p", project, "--project-directory", run.dir, "-f", file] as const;
-  const env = { ...childEnv(), ...values, KITSHN_SOCKET_DIR: sockets };
+  const env = {
+    ...childEnv(),
+    ...values,
+    KITSHN_RECIPE: key,
+    KITSHN_ENVIRONMENT: "try",
+    KITSHN_DEPLOYMENT: project,
+    KITSHN_SOCKET_DIR: sockets,
+    KITSHN_DEFAULT_SOCKET: join(sockets, APP_SOCKET),
+    KITSHN_DATA_DIR: dataDir,
+    KITSHN_LOG_DIR: logDir,
+  };
   // Before `up`, so an `up` that fails half-way is taken down too. Not stoppable: it must finish.
   run.cleanups.push(() =>
     step(run, "docker compose down", [...base, "down", "--remove-orphans", "--volumes", "--rmi", "local"], {
@@ -363,10 +377,12 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
             run,
             field === "site"
               ? siteConfig(insideRepo(options.dir, app.site!.output, "the site folder"))
-              : workerConfig(
-                  insideRepo(options.dir, app["cf-app"]!.main, "the Worker module"),
-                  app["cf-app"]!.compatibilityDate,
-                ),
+              : app["cf-app"]!.main === undefined
+                ? siteConfig(insideRepo(options.dir, app["cf-app"]!.assets!.folder, "the assets folder"))
+                : workerConfig(
+                    insideRepo(options.dir, app["cf-app"]!.main, "the Worker module"),
+                    app["cf-app"]!.compatibilityDate ?? "2026-10-20",
+                  ),
             port,
           );
     const address = `http://127.0.0.1:${port}/`;
