@@ -5,6 +5,8 @@ import {
   lchownSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,7 +17,19 @@ import { type MachinePrivateKey, newMachineKey } from "@kitshn/edge/machine";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { PluginStates } from "./connect.ts";
-import { allowedPlugins, groupIdOf, prepareSocketFolder, readIdentity, startDaemon } from "./daemon.ts";
+import { AGENT_COMMANDS } from "kitshn/agent";
+import { OP_IDS } from "kitshn/operations";
+import { skillVersion } from "kitshn/skill";
+import { MACHINE_HELP } from "../cli.ts";
+import { globalSkillPaths, installGlobalSkill } from "../skill.ts";
+import {
+  allowedPlugins,
+  groupIdOf,
+  prepareSocketFolder,
+  readIdentity,
+  startChores,
+  startDaemon,
+} from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import {
@@ -25,6 +39,7 @@ import {
   daemonSocketOf,
   machineEnv,
   runMachineCommand,
+  runningV3Daemon,
 } from "./machine-cli.ts";
 import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main.ts";
 import { PluginHost } from "./plugin.ts";
@@ -166,8 +181,36 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["op", "--help"], {}, "linux", "/h")).toEqual({ kind: "help", app: true });
     expect(parseCommand(["rotate-key"], {}, "linux", "/h").kind).toBe("fail");
     expect(parseCommand(["status", "x"], {}, "linux", "/h").kind).toBe("usage");
-    for (const argv of [["join", "code"], ["rekey", "code"], ["service", "install"], ["provider"]])
+    for (const argv of [
+      ["join", "code"],
+      ["rekey", "code"],
+      ["service", "install"],
+      ["skill", "install"],
+      ["servers"],
+    ])
       expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "cli" });
+  });
+
+  it("stops each other kitshn 2 command with its v3 way, and calls an unknown command a usage error", () => {
+    // Every command of the kitshn 2 CLI: v3 runs it, gives it to the kitshn 2 CLI, or names the v3 way.
+    for (const name of [...Object.keys(MACHINE_HELP), ...AGENT_COMMANDS, ...OP_IDS, "git-credential"])
+      expect(parseCommand([name], {}, "linux", "/h").kind, name).not.toBe("usage");
+    const hint = (name: string) => {
+      const command = parseCommand([name], {}, "linux", "/h");
+      if (command.kind !== "fail") throw new Error(`${name}: ${command.kind}`);
+      return command.error;
+    };
+    expect(hint("agent")).toContain("kitshn op <name>");
+    expect(hint("expose")).toContain("kitshn share");
+    expect(hint("publish")).toContain("kitshn op files.publish");
+    expect(hint("local-users")).toContain("KITSHN_PLUGINS_SOCKET_GROUP");
+    expect(hint("exec")).toContain("needs no exec helper");
+    expect(hint("doors")).toContain("sudo -n nft -f -");
+    expect(hint("rollout")).toContain("kitshn op <name>");
+    expect(parseCommand(["nope"], {}, "linux", "/h")).toEqual({
+      kind: "usage",
+      error: "kitshn does not know nope",
+    });
   });
 });
 
@@ -205,6 +248,40 @@ describe("the start of a daemon v3", () => {
     await runDaemon(config.config, r.value);
     expect(r.calls).toEqual(["gate"]);
     expect(r.handlers.size).toBe(0);
+  });
+});
+
+describe("the chores of a daemon v3 start (K-618, K-620)", () => {
+  /** A home with the global skill of release `a`, and a binary folder with three old copies from updates. */
+  function machine() {
+    const home = tempFolder();
+    installGlobalSkill(home, "a", "---\nname: kitshn\n---\n");
+    const bin = tempFolder();
+    const binary = join(bin, "kitshn.exe");
+    for (const name of ["kitshn.exe", "kitshn.old-1.exe", "kitshn.old-2.exe", "kitshn.old-3.exe"])
+      writeFileSync(join(bin, name), "");
+    return { home, bin, binary, logs: [] as string[] };
+  }
+
+  it("writes the global skill of this release, and on Windows deletes all old copies but the newest", () => {
+    const m = machine();
+    startChores("win32", m.binary, m.home, "b", (line) => m.logs.push(line));
+    const copy = readFileSync(join(globalSkillPaths(m.home).dir, "SKILL.md"), "utf8");
+    expect(skillVersion(copy)).toBe("b");
+    expect(m.logs.join("\n")).toContain("edge-b");
+    expect(readdirSync(m.bin).toSorted()).toEqual(["kitshn.exe", "kitshn.old-3.exe"]);
+  });
+
+  it("keeps the old copies on Linux and macOS, and logs a skill that it cannot write", () => {
+    const m = machine();
+    startChores("linux", m.binary, m.home, "a", (line) => m.logs.push(line));
+    expect(readdirSync(m.bin)).toHaveLength(4);
+    expect(m.logs).toEqual([]);
+    // The skills folder is a file, so the skill of release b cannot be linked.
+    rmSync(join(m.home, ".claude", "skills"), { recursive: true });
+    writeFileSync(join(m.home, ".claude", "skills"), "");
+    startChores("linux", m.binary, m.home, "b", (line) => m.logs.push(line));
+    expect(m.logs).toEqual([expect.stringContaining("the global kitshn skill was not written again")]);
   });
 });
 
@@ -608,6 +685,24 @@ describe("kitshn status (no kitshn 2 socket)", () => {
     });
     expect(await runMachineCommand(m.command(["status"]), m.io)).toBe(0);
     expect(m.out[1]).toContain("kitshn   connected");
+  });
+
+  it("asks the group socket of the split-user setup when this user has no socket of its own", async () => {
+    const m = joined();
+    const io = { ...m.io, exists: (path: string) => path === GROUP_PLUGIN_SOCKET };
+    expect(await runMachineCommand(m.command(["status"]), io)).toBe(1);
+    expect(m.out[0]).toContain(`not running (no answer on ${GROUP_PLUGIN_SOCKET})`);
+  });
+
+  it("finds a running daemon v3 of this machine for kitshn rekey, on any of its sockets", async () => {
+    const m = joined();
+    expect(await runningV3Daemon("linux", {}, m.folder, "m1", 500)).toBeNull();
+    await serveDaemon(m.folder);
+    const own = join(m.folder, "plugins.sock");
+    expect(await runningV3Daemon("linux", {}, m.folder, "m1", 500)).toBe(own);
+    expect(await runningV3Daemon("linux", { KITSHN_PLUGINS_SOCKET: own }, tempFolder(), "m1", 500)).toBe(own);
+    // The daemon of another machine does not take this key.
+    expect(await runningV3Daemon("linux", {}, m.folder, "m2", 500)).toBeNull();
   });
 
   it("exits 1 when no daemon answers, and when the machine has not joined", async () => {

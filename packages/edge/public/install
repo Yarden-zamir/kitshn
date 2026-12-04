@@ -7,15 +7,15 @@
 #
 # Optional: KITSHN_ACCOUNT_ID (when the token sees more than one account), KITSHN_BUNDLE (a URL or a
 # local path of kitshn-edge.tar.gz), KITSHN_SET_TOKEN=1 (store a new API token in the Worker),
-# KITSHN_GITHUB_CLIENT_ID and KITSHN_GITHUB_CLIENT_SECRET (add GitHub login, K-102),
-# KITSHN_OWNER_DEVICES (a JSON list of {tokenId, clientId, name} service tokens that join the Owner
-# circle when kitshn starts for the first time, for agents; K-106), KITSHN_DEPLOY_OWNERS (comma-separated
+# KITSHN_GITHUB_CLIENT_ID and KITSHN_GITHUB_CLIENT_SECRET (add GitHub login, K-102), KITSHN_DEPLOY_OWNERS (comma-separated
 # GitHub user or organization names whose repos may deploy, K-811; a second run keeps the list when it is not set),
 # KITSHN_ZONES (comma-separated further zones of the account that the extra addresses of an app may use, K-817;
 # a second run keeps the list when it is not set), KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY (the id and the private key file of the kitshn GitHub
 # App, so agent keys can start a repo's kitshn workflow, K-718; a second run keeps them unless
-# KITSHN_SET_GITHUB_APP=1), KITSHN_IMPORT (a state export, .json or .json.gz, that rebuilds the state of an empty
-# kitshn on the same Cloudflare account, K-1833).
+# KITSHN_SET_GITHUB_APP=1), KITSHN_V3_RECONCILE (0 or 1: the Cloudflare reconciler; a new install turns it on, a second
+# run keeps the value of the Worker), KITSHN_V3_DAEMON_UPGRADE (0 or 1: 0 keeps v2 daemons on their release, K-627; a
+# second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of secret-store cards, at least 32
+# characters; without it the script makes one, and a second run keeps the stored key unless KITSHN_SET_STORES_KEY=1).
 set -eu
 
 API=https://api.cloudflare.com/client/v4
@@ -40,7 +40,14 @@ done
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
 [ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kit.example.com."
 [ -n "${KITSHN_OWNER_EMAILS:-}" ] || die "set KITSHN_OWNER_EMAILS to your email (a comma-separated list for more)."
-[ -z "${KITSHN_IMPORT:-}" ] || [ -r "$KITSHN_IMPORT" ] || die "KITSHN_IMPORT names no readable file: $KITSHN_IMPORT"
+[ -z "${KITSHN_IMPORT:-}" ] || die "kitshn v3 does not import a state export yet. Run the script again without KITSHN_IMPORT."
+[ -z "${KITSHN_OWNER_DEVICES:-}" ] || die "kitshn v3 does not read KITSHN_OWNER_DEVICES. Run the script again without it."
+case "${KITSHN_V3_RECONCILE-0}" in 0 | 1) ;; *) die "set KITSHN_V3_RECONCILE to 0 or 1." ;; esac
+case "${KITSHN_V3_DAEMON_UPGRADE-0}" in 0 | 1) ;; *) die "set KITSHN_V3_DAEMON_UPGRADE to 0 or 1." ;; esac
+[ -z "${KITSHN_STORES_KEY:-}" ] || [ ${#KITSHN_STORES_KEY} -ge 32 ] || die "KITSHN_STORES_KEY needs at least 32 characters."
+# A new stores key cannot read the secrets that the old key wrote, so a replacement is always a key that the owner gives.
+[ "${KITSHN_SET_STORES_KEY:-}" != 1 ] || [ -n "${KITSHN_STORES_KEY:-}" ] ||
+  die "KITSHN_SET_STORES_KEY=1 replaces the stored key with KITSHN_STORES_KEY. Set KITSHN_STORES_KEY too."
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -206,11 +213,16 @@ policy() {
   fi
   printf '%s' "$id"
 }
+# APP_BODY: a jq filter that turns an application of the list into the body of a PUT.
+APP_BODY='del(.id, .uid, .aud, .created_at, .updated_at, .scim_config)
+  | .policies = [(.policies // [])[] | {id} + (if .precedence == null then {} else {precedence} end)]'
 # with_page APP_JSON PAGE: the application with the kitshn login page PAGE (K-1130), as the body of a PUT.
 with_page() {
-  printf '%s' "$1" | jq -c --arg page "$2" 'del(.id, .uid, .aud, .created_at, .updated_at, .scim_config)
-    | .policies = [(.policies // [])[] | {id} + (if .precedence == null then {} else {precedence} end)]
-    | .custom_pages = [$page]'
+  printf '%s' "$1" | jq -c --arg page "$2" "$APP_BODY"' | .custom_pages = [$page]'
+}
+# with_policy APP_JSON POLICY_ID: the application with POLICY_ID after its other policies, as the body of a PUT.
+with_policy() {
+  printf '%s' "$1" | jq -c --arg policy "$2" "$APP_BODY"' | .policies += [{id: $policy, precedence: (([.policies[].precedence // 0] | max // 0) + 1)}]'
 }
 # set_page APP_JSON PAGE: gives a kitshn application the login page PAGE when it has another one.
 set_page() {
@@ -219,8 +231,9 @@ set_page() {
   api PUT "/accounts/$ACCOUNT/access/apps/$(printf '%s' "$1" | jq -r .id)" "$(with_page "$1" "$2")" >/dev/null
   changed "gave \"$(printf '%s' "$1" | jq -r .name)\" the kitshn login page (K-1130)" >&2
 }
-# app DOMAIN NAME SESSION POLICY_ID [PAGE]: prints the audience tag of the application on DOMAIN. It never
+# app DOMAIN NAME SESSION POLICY_IDS [PAGE] [FIELDS]: prints the audience tag of the application on DOMAIN. It never
 # changes an application that it did not make (K-408), and gives the ones it made the login page PAGE (K-1130).
+# POLICY_IDS is a space-separated list in order of precedence. FIELDS is a JSON object of more fields of a new application.
 app() {
   found=$(printf '%s' "$APPS" | jq -c --arg domain "$1" 'map(select(.domain == $domain)) | .[0] // empty')
   if [ -n "$found" ]; then
@@ -235,9 +248,13 @@ app() {
     printf '%s' "$found" | jq -r .aud
     return
   fi
-  body=$(jq -nc --arg domain "$1" --arg name "$2" --arg session "$3" --arg policy "$4" \
-    --arg page "${5:-}" \
-    '{name:$name,type:"self_hosted",domain:$domain,session_duration:$session,same_site_cookie_attribute:"lax"} + (if $policy == "" then {} else {policies:[{id:$policy,precedence:1}]} end) + (if $page == "" then {} else {custom_pages:[$page]} end)')
+  fields=${6:-}
+  [ -n "$fields" ] || fields='{}'
+  body=$(jq -nc --arg domain "$1" --arg name "$2" --arg session "$3" --arg policies "$4" \
+    --arg page "${5:-}" --argjson fields "$fields" \
+    '{name:$name,type:"self_hosted",domain:$domain,session_duration:$session,same_site_cookie_attribute:"lax"}
+      + (if $policies == "" then {} else {policies: ($policies | split(" ") | to_entries | map({id: .value, precedence: (.key + 1)}))} end)
+      + (if $page == "" then {} else {custom_pages:[$page]} end) + $fields')
   created=$(api POST "/accounts/$ACCOUNT/access/apps" "$body")
   changed "created the application \"$2\" on $1" >&2
   printf '%s' "$created" | jq -r .aud
@@ -252,6 +269,15 @@ if ! printf '%s' "$APPS" | jq -e --arg d "$KITSHN_HOST" 'any(.[]; .domain == $d)
 fi
 public_policy=$(policy "kitshn public paths" '{"name":"kitshn public paths","decision":"bypass","include":[{"everyone":{}}],"require":[],"exclude":[]}')
 machines_policy=$(policy "kitshn machines" '{"name":"kitshn machines","decision":"non_identity","include":[{"any_valid_service_token":{}}],"require":[],"exclude":[]}')
+# Machines, agents and the CLI reach /op, /mcp and /api/asks on the admin host with their service token, and the browser
+# reaches the same paths with its admin cookie, so the admin application also takes the machines policy. The Worker
+# still refuses unknown tokens. An admin application of an older run gets the policy after its other policies.
+admin=$(printf '%s' "$APPS" | jq -c --arg d "$KITSHN_HOST" 'map(select(.domain == $d and (.name | startswith("kitshn")))) | .[0] // empty')
+if [ -n "$admin" ] && ! printf '%s' "$admin" | jq -e --arg p "$machines_policy" 'any(.policies[]?; .id == $p)' >/dev/null; then
+  admin=$(api PUT "/accounts/$ACCOUNT/access/apps/$(printf '%s' "$admin" | jq -r .id)" "$(with_policy "$admin" "$machines_policy")")
+  APPS=$(printf '%s' "$APPS" | jq -c --argjson app "$admin" 'map(if .id == $app.id then $app else . end)')
+  changed "gave \"$(printf '%s' "$admin" | jq -r .name)\" the policy \"kitshn machines\""
+fi
 # K-1130: the kitshn Access login pages, so no kitshn application shows the bare Cloudflare login: "chef" for a card that
 # only the Owner circle opens, "closed" for a card in no circle, and "login" for every other one. Optional: without
 # "Account > Access: Custom Pages > Edit", or on a plan that refuses login pages, the applications keep the Cloudflare login.
@@ -315,10 +341,6 @@ HTML
   esac
   cat <<'HTML'
 <cf-access-authbox></cf-access-authbox>
-HTML
-  # K-1130: the public help page of K-1132, for a visitor who does not know this login.
-  printf '<p class="note"><a href="https://%s/public/help/login">What is this login?</a></p>\n' "$KITSHN_HOST"
-  cat <<'HTML'
 </main>
 </body>
 </html>
@@ -384,44 +406,28 @@ with_old() {
     printf 'warning: no kitshn application covers %s%s, so only the new host takes this path (K-1209).\n' "$KITSHN_OLD_HOST" "$2" >&2
   if [ -n "$old" ] && [ "$old" != "$1" ]; then printf '%s,%s' "$1" "$old"; else printf '%s' "$1"; fi
 }
-ADMIN_AUD=$(with_old "$(app "$KITSHN_HOST" "kitshn admin" 24h "$owner_policy")" "")
+ADMIN_AUD=$(with_old "$(app "$KITSHN_HOST" "kitshn admin" 24h "${owner_policy:+$owner_policy }$machines_policy")" "")
 app "$KITSHN_HOST/install" "kitshn install (public)" 24h "$public_policy" >/dev/null
 # K-602: the join script and the join code exchange. The one-time code protects the exchange.
 app "$KITSHN_HOST/join" "kitshn join (public)" 24h "$public_policy" >/dev/null
 # K-811: GitHub Actions deploys here; the Worker checks its OIDC token.
 app "$KITSHN_HOST/deploy" "kitshn deploy (public)" 24h "$public_policy" >/dev/null
-# K-1908: apps send their notifications here; the Worker checks each notify token itself.
-app "$KITSHN_HOST/notify" "kitshn notify (public)" 24h "$public_policy" >/dev/null
-# K-1118: the list of public app cards, for sites such as kitshn.com.
-app "$KITSHN_HOST/public/cards.json" "kitshn public cards (public)" 24h "$public_policy" >/dev/null
-# K-1119: deploy badges for READMEs. The path covers every badge below it.
-app "$KITSHN_HOST/public/badges" "kitshn badges (public)" 24h "$public_policy" >/dev/null
-# K-1132: the help pages: "What is this login?" and the page that Access sends a refused visitor to.
-app "$KITSHN_HOST/public/help" "kitshn help (public)" 24h "$public_policy" >/dev/null
 # The Worker makes the application of /ask itself, from the people of the circles, so no stranger takes a seat (K-111).
 CONNECT_AUD=$(with_old "$(app "$KITSHN_HOST/connect" "kitshn connect" 24h "$machines_policy" "$(page login)")" /connect)
 # K-718: agent keys reach /agent with their service token; the Worker decides what each key may do.
 AGENT_AUD=$(with_old "$(app "$KITSHN_HOST/agent" "kitshn agent keys" 24h "$machines_policy" "$(page login)")" /agent)
-# K-1601: phones and desktop apps read their machines here with their service token; the Worker decides what each opens.
-DEVICE_AUD=$(with_old "$(app "$KITSHN_HOST/device" "kitshn devices" 24h "$machines_policy" "$(page login)")" /device)
-# K-1504: "Resume" needs a fresh passkey: a 10-minute application and MFA session for the owner emails.
+# K-1601: the v2 path of phones and desktop apps. v3 has no /device route, so only an account that has the
+# application keeps its tag; a new install makes none.
+DEVICE_AUD=$(printf '%s' "$APPS" | jq -r --arg d "$KITSHN_HOST/device" 'map(select(.domain == $d and (.name | startswith("kitshn")))) | .[0].aud // empty')
+[ -z "$DEVICE_AUD" ] || DEVICE_AUD=$(with_old "$DEVICE_AUD" /device)
+# K-1504, K-1723: the passkey ops (Resume, answers, join codes) post to /op/passkey and need a fresh passkey: a 10-minute
+# application and MFA session for the owner emails. It has no machines policy, because only people prove a passkey.
+# Its cookie stays on its path, so the admin application's cookie of the whole host does not replace it.
+# The v2 application on /api/fresh of an older run stays as it is; the Worker reads only ACCESS_PASSKEY_AUD.
 fresh_rules=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0) | {email: {email: .}})')
 fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson include "$fresh_rules" \
   '{name:"kitshn fresh passkey",decision:"allow",include:$include,require:[],exclude:[],mfa_config:{allowed_authenticators:["biometrics","security_key"],session_duration:"10m"}}')")
-# Its cookie stays on its path, so the admin application's cookie of the whole host does not replace it.
-FRESH_AUD=$(printf '%s' "$APPS" | jq -r --arg d "$KITSHN_HOST/api/fresh" 'map(select(.domain == $d)) | .[0].aud // empty')
-fresh_name=$(printf '%s' "$APPS" | jq -r --arg d "$KITSHN_HOST/api/fresh" 'map(select(.domain == $d)) | .[0].name // empty')
-case "$fresh_name" in "" | kitshn*) ;; *) die "the Access application \"$fresh_name\" already covers $KITSHN_HOST/api/fresh. kitshn does not change it." ;; esac
-if [ -n "$FRESH_AUD" ]; then
-  kept "application \"kitshn fresh passkey\" on $KITSHN_HOST/api/fresh"
-  set_page "$(printf '%s' "$APPS" | jq -c --arg d "$KITSHN_HOST/api/fresh" 'map(select(.domain == $d)) | .[0]')" "$(page chef)"
-else
-  FRESH_AUD=$(api POST "/accounts/$ACCOUNT/access/apps" "$(jq -nc --arg domain "$KITSHN_HOST/api/fresh" --arg policy "$fresh_policy" \
-    --arg page "$(page chef)" \
-    '{name:"kitshn fresh passkey",type:"self_hosted",domain:$domain,session_duration:"10m",same_site_cookie_attribute:"lax",path_cookie_attribute:true,policies:[{id:$policy,precedence:1}]} + (if $page == "" then {} else {custom_pages:[$page]} end)')" | jq -r .aud)
-  changed "created the application \"kitshn fresh passkey\" on $KITSHN_HOST/api/fresh"
-fi
-FRESH_AUD=$(with_old "$FRESH_AUD" /api/fresh)
+PASSKEY_AUD=$(with_old "$(app "$KITSHN_HOST/op/passkey" "kitshn passkey" 10m "$fresh_policy" "$(page chef)" '{"path_cookie_attribute":true}')" /op/passkey)
 # K-1004: pages and files have no Access application on the whole host; the Worker checks the shares.
 # Only the login paths have one. The Worker gives them the policies of the circles that may log in, so
 # the script makes them with the machines policy only (the passkey paths with none) and never changes
@@ -443,19 +449,6 @@ if try GET "/accounts/$ACCOUNT/r2/buckets"; then
     changed "created the R2 bucket kitshn"
   fi
   R2=kitshn
-  # K-1833: the export waits in R2; the Durable Object imports it once when it sees the new KITSHN_IMPORT_AT.
-  if [ -n "${KITSHN_IMPORT:-}" ]; then
-    case "$KITSHN_IMPORT" in
-    *.gz) cp "$KITSHN_IMPORT" "$WORK/import.json.gz" ;;
-    *) gzip -c "$KITSHN_IMPORT" >"$WORK/import.json.gz" ;;
-    esac
-    curl -sS -X PUT "$API/accounts/$ACCOUNT/r2/buckets/kitshn/objects/import%2Fstate.json.gz" \
-      -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "content-type: application/gzip" \
-      --data-binary "@$WORK/import.json.gz" >"$WORK/out"
-    [ "$(jq -r .success "$WORK/out")" = true ] || die "the upload of the import failed: $(head -c 300 "$WORK/out")"
-    IMPORT_AT=$(date +%s)
-    changed "uploaded $KITSHN_IMPORT for the import (K-1833)"
-  fi
   # K-812: the files of a Compose deploy go when its job ends; a rule removes any left after a day.
   rules=$(api GET "/accounts/$ACCOUNT/r2/buckets/kitshn/lifecycle")
   if printf '%s' "$rules" | jq -e '.rules // [] | any(.id == "kitshn deploys")' >/dev/null; then
@@ -467,12 +460,10 @@ if try GET "/accounts/$ACCOUNT/r2/buckets"; then
   fi
 elif grep -q "enable R2" "$WORK/out"; then
   say "  later:   R2 is off on this account. Turn it on at https://dash.cloudflare.com/$ACCOUNT/r2/overview,"
-  say "           then run this script again. Pages and files (milestone 3) need it; the map does not."
+  say "           then run this script again. Published files and sites, and Compose deploys with build:, need it; the map does not."
 else
   die "the R2 check failed: $(jq -r '[.errors[]?.message] | join("; ")' "$WORK/out")"
 fi
-
-[ -z "${KITSHN_IMPORT:-}" ] || [ -n "$R2" ] || die "KITSHN_IMPORT needs R2, which is off on this account (K-1833)."
 
 say "7. Worker (K-1203)"
 NEED='"Account > Workers Scripts > Edit"'
@@ -539,18 +530,64 @@ if [ -n "${KITSHN_ZONES:-}" ]; then
   done
   kept "further zones $KITSHN_ZONES"
 fi
-if [ "$(printf '%s' "$scripts" | jq -r --arg s "$SCRIPT" 'map(select(.id == $s)) | .[0].migration_tag // empty')" = v1 ]; then
+# Any tag means that the Durable Object class exists already; v1 is the only tag that kitshn makes.
+migration_tag=$(printf '%s' "$scripts" | jq -r --arg s "$SCRIPT" 'map(select(.id == $s)) | .[0].migration_tag // empty')
+if [ -n "$migration_tag" ]; then
   migrations=null
 fi
+# binding_type NAME: the type of the binding NAME of the running Worker, or nothing.
+binding_type() { printf '%s' "$settings" | jq -r --arg n "$1" '[.bindings[]? | select(.name == $n) | .type][0] // empty'; }
+# The upload keeps the secret_text bindings, and an operator may set the variables below as secrets
+# (docs/v3/migration.md). A plain_text binding of the same name would clash, so bind updates such a secret instead.
+PLAIN='[]'
+SECRET_UPDATES='[]'
+# bind NAME VALUE: the variable NAME of the Worker, as plain_text or as an update of its secret.
+bind() {
+  if [ "$(binding_type "$1")" = secret_text ]; then
+    SECRET_UPDATES=$(printf '%s' "$SECRET_UPDATES" | jq -c --arg n "$1" --arg t "$2" '. + [{name: $n, text: $t, type: "secret_text"}]')
+  else
+    PLAIN=$(printf '%s' "$PLAIN" | jq -c --arg n "$1" --arg t "$2" '. + [{type: "plain_text", name: $n, text: $t}]')
+  fi
+}
+# switch NAME SET VALUE DEFAULT: the 0/1 variable NAME. VALUE wins when SET is not empty. Else the running Worker keeps
+# its value, and else the Worker gets DEFAULT (empty leaves the variable out).
+switch() {
+  if [ -n "$2" ]; then
+    bind "$1" "$3"
+  elif [ "$(binding_type "$1")" = secret_text ]; then
+    kept "Worker secret $1"
+  else
+    value=$(printf '%s' "$settings" | jq -r --arg n "$1" '[.bindings[]? | select(.name == $n and .type == "plain_text") | .text][0] // empty')
+    value=${value:-$4}
+    if [ -n "$value" ]; then
+      bind "$1" "$value"
+      kept "Worker variable $1=$value"
+    fi
+  fi
+}
+# A new install turns the reconciler on. A Worker of an older run without the variable keeps it off, because
+# docs/v3/migration.md turns it on only after every daemon runs v3.
+reconcile_default=""
+[ "$settings" != "{}" ] || reconcile_default=1
+switch KITSHN_V3_RECONCILE "${KITSHN_V3_RECONCILE+set}" "${KITSHN_V3_RECONCILE:-}" "$reconcile_default"
+switch KITSHN_V3_DAEMON_UPGRADE "${KITSHN_V3_DAEMON_UPGRADE+set}" "${KITSHN_V3_DAEMON_UPGRADE:-}" ""
+bind ACCESS_PASSKEY_AUD "$PASSKEY_AUD"
+i=0
+while [ "$i" -lt "$(printf '%s' "$SECRET_UPDATES" | jq length)" ]; do
+  update=$(printf '%s' "$SECRET_UPDATES" | jq -c ".[$i]")
+  api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" "$update" >/dev/null
+  changed "updated the Worker secret $(printf '%s' "$update" | jq -r .name)"
+  i=$((i + 1))
+done
 # run_worker_first: the offline routes of live sites (K-1108) need the Worker before the map's assets.
 # html_handling none: the v3 Worker serves /ask.html for /ask/<askId>; the default would redirect it to /ask.
 metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --argjson migrations "$migrations" \
-  --arg host "$KITSHN_HOST" --arg old_host "$KITSHN_OLD_HOST" --arg login_pages "$LOGIN_PAGES" --arg team "$TEAM" --arg admin_aud "$ADMIN_AUD" --arg connect_aud "$CONNECT_AUD" --arg agent_aud "$AGENT_AUD" --arg device_aud "$DEVICE_AUD" --arg fresh_aud "$FRESH_AUD" \
-  --arg owners "$KITSHN_OWNER_EMAILS" --arg devices "${KITSHN_OWNER_DEVICES:-}" --arg account "$ACCOUNT" \
+  --arg host "$KITSHN_HOST" --arg old_host "$KITSHN_OLD_HOST" --arg team "$TEAM" --arg admin_aud "$ADMIN_AUD" --arg connect_aud "$CONNECT_AUD" --arg agent_aud "$AGENT_AUD" --arg device_aud "$DEVICE_AUD" \
+  --arg owners "$KITSHN_OWNER_EMAILS" --arg account "$ACCOUNT" \
   --arg zone "$ZONE" --arg zone_name "$ZONE_NAME" --arg zones "$ZONES_JSON" --arg deployers "$DEPLOY_OWNER_IDS" \
   --arg version "$(cat "$WORK/bundle/version")" --arg r2 "$R2" --arg pages_login "$PAGES_LOGIN_AUD" \
   --arg pages_passkey "$PAGES_PASSKEY_AUD" --arg files_login "$FILES_LOGIN_AUD" --arg files_passkey "$FILES_PASSKEY_AUD" \
-  --arg import_at "${IMPORT_AT:-}" '
+  --argjson plain "$PLAIN" '
   {
     main_module: "worker.js",
     # K-1806: the kitshn Worker logs to Workers Logs too, so its alarm runs can be searched and timed.
@@ -566,11 +603,7 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
       {type: "plain_text", name: "ACCESS_ADMIN_AUD", text: $admin_aud},
       {type: "plain_text", name: "ACCESS_CONNECT_AUD", text: $connect_aud},
       {type: "plain_text", name: "ACCESS_AGENT_AUD", text: $agent_aud},
-      {type: "plain_text", name: "ACCESS_DEVICE_AUD", text: $device_aud},
-      {type: "plain_text", name: "ACCESS_FRESH_AUD", text: $fresh_aud},
-      {type: "plain_text", name: "KITSHN_HELP_PAGES", text: "1"},
       {type: "plain_text", name: "OWNER_EMAILS", text: $owners},
-      {type: "plain_text", name: "OWNER_DEVICES", text: $devices},
       {type: "plain_text", name: "CLOUDFLARE_ACCOUNT_ID", text: $account},
       {type: "plain_text", name: "CLOUDFLARE_ZONE_ID", text: $zone},
       {type: "plain_text", name: "KITSHN_ZONE", text: $zone_name},
@@ -581,10 +614,10 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
       {type: "plain_text", name: "PAGES_PASSKEY_AUD", text: $pages_passkey},
       {type: "plain_text", name: "FILES_LOGIN_AUD", text: $files_login},
       {type: "plain_text", name: "FILES_PASSKEY_AUD", text: $files_passkey}
-    ] + (if $old_host == "" then [] else [{type: "plain_text", name: "KITSHN_OLD_HOST", text: $old_host}] end)
-      + (if $login_pages == "" then [] else [{type: "plain_text", name: "KITSHN_LOGIN_PAGES", text: $login_pages}] end)
-      + (if $r2 == "" then [] else [{type: "r2_bucket", name: "BUCKET", bucket_name: $r2}] end)
-      + (if $import_at == "" then [] else [{type: "plain_text", name: "KITSHN_IMPORT_AT", text: $import_at}] end),
+    ] + $plain
+      + (if $device_aud == "" then [] else [{type: "plain_text", name: "ACCESS_DEVICE_AUD", text: $device_aud}] end)
+      + (if $old_host == "" then [] else [{type: "plain_text", name: "KITSHN_OLD_HOST", text: $old_host}] end)
+      + (if $r2 == "" then [] else [{type: "r2_bucket", name: "BUCKET", bucket_name: $r2}] end),
     keep_bindings: ["secret_text"]
   } + (if $migrations == null then {} else {migrations: $migrations} end)')
 printf '%s' "$metadata" >"$WORK/metadata.json"
@@ -621,6 +654,16 @@ elif [ "$has_app" = true ]; then
   kept "Worker secrets GITHUB_APP_ID and GITHUB_APP_KEY (set KITSHN_SET_GITHUB_APP=1 to replace them)"
 else
   say "  note:    no GitHub App; agent keys cannot start builds until KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY are set"
+fi
+# The master key of secret-store cards. A new key cannot read what the old key wrote, so a second run keeps the
+# stored key. The script never prints the key: Cloudflare keeps it, and nobody needs a copy.
+if printf '%s' "$secrets" | jq -e 'any(.[]; .name == "KITSHN_STORES_KEY")' >/dev/null && [ "${KITSHN_SET_STORES_KEY:-}" != 1 ]; then
+  kept "Worker secret KITSHN_STORES_KEY (set KITSHN_SET_STORES_KEY=1 and KITSHN_STORES_KEY to replace it)"
+else
+  stores_key=${KITSHN_STORES_KEY:-$(head -c 32 /dev/urandom | base64 | tr -d '\n')}
+  api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
+    "$(printf '%s' "$stores_key" | jq -Rc '{name:"KITSHN_STORES_KEY",text:.,type:"secret_text"}')" >/dev/null
+  changed "stored the master key of secret-store cards as the Worker secret KITSHN_STORES_KEY"
 fi
 # K-1815: the key of the backup passwords, made once. Cloudflare never shows a secret again, so the owner keeps
 # this copy outside Cloudflare; without it nobody can read the backups.
@@ -676,24 +719,6 @@ for zone_id in $zone_ids; do
   *) say "  warning: the check of the Configuration Rules of zone $zone_id failed ($status): $(jq -r '[.errors[]?.message] | join("; ")' "$WORK/out" 2>/dev/null || head -c 200 "$WORK/out")" ;;
   esac
 done
-
-if [ -n "${IMPORT_AT:-}" ]; then
-  say "9. Import (K-1833)"
-  answer=""
-  for _ in $(seq 1 24); do
-    answer=$(curl -fsS "https://$KITSHN_HOST/join/import-status" 2>/dev/null || true)
-    case "$(printf '%s' "$answer" | jq -r '.state // empty' 2>/dev/null)" in
-    done)
-      changed "imported $KITSHN_IMPORT; History names the import"
-      break
-      ;;
-    refused) die "kitshn refused the import ($(printf '%s' "$answer" | jq -r .code)); the Worker log names the details (K-1833)." ;;
-    esac
-    sleep 5
-  done
-  printf '%s' "$answer" | jq -e '.state == "done"' >/dev/null 2>&1 ||
-    die "kitshn did not answer the import within 2 minutes; check https://$KITSHN_HOST/join/import-status"
-fi
 
 say ""
 say "kitshn is ready: https://$KITSHN_HOST"

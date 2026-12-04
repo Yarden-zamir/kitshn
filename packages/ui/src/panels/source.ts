@@ -432,6 +432,10 @@ export const httpPanelsSource: PanelsSource = {
   },
 };
 
-/** The command that joins a machine with a join token (the K-602 join script). */
+/** The command that joins a Linux or macOS machine with a join token (the K-602 join script). */
 export const joinCommand = (origin: string, token: string) =>
   `curl -fsSL ${origin}/join | sh -s -- ${token} ${origin}`;
+
+/** The PowerShell command that joins a Windows machine with a join token (the K-625 join script). */
+export const windowsJoinCommand = (origin: string, token: string) =>
+  `& ([scriptblock]::Create((irm ${origin}/join/windows.ps1))) ${token} ${origin}`;

@@ -83,7 +83,9 @@ describe("Backups", () => {
 });
 
 describe("Machines", () => {
-  it("shows each machine LED and makes a join command that shows once", async () => {
+  it("shows each machine LED and makes a Linux / macOS and a Windows join command that shows once", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     renderApp();
     const panel = await openPanel("Machines");
     const studio = await within(panel).findByRole("listitem", { name: "studio" });
@@ -102,7 +104,19 @@ describe("Machines", () => {
       `curl -fsSL ${window.location.origin}/join | sh -s -- kjt_demo0001 ${window.location.origin}`,
     );
     expect(within(join).getByText(/shows only once/)).toBeTruthy();
-    expect(within(join).getByRole("button", { name: "Copy the join command" })).toBeTruthy();
+    await userEvent.click(within(join).getByRole("button", { name: "Copy the join command" }));
+    expect(writeText).toHaveBeenLastCalledWith(command.textContent);
+
+    const os = within(join).getByRole("group", { name: "Operating system of the new machine" });
+    await userEvent.click(within(os).getByRole("button", { name: "Windows" }));
+    expect(command.textContent).toBe(
+      `& ([scriptblock]::Create((irm ${window.location.origin}/join/windows.ps1))) kjt_demo0001 ${window.location.origin}`,
+    );
+    await userEvent.click(within(join).getByRole("button", { name: "Copy the join command" }));
+    expect(writeText).toHaveBeenLastCalledWith(command.textContent);
+    await userEvent.click(within(os).getByRole("button", { name: "Linux / macOS" }));
+    expect(command.textContent).toMatch(/^curl -fsSL /);
+
     await userEvent.click(within(join).getByRole("button", { name: "Done" }));
     expect(screen.queryByLabelText("Join command")).toBeNull();
   });

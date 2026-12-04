@@ -6,12 +6,13 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { skillVersion } from "kitshn/skill";
 import { checkSkill, installGlobalSkill, installRepoSkill, refreshGlobalSkill } from "./skill.ts";
@@ -60,6 +61,25 @@ describe("kitshn skill (K-618)", () => {
     expect(readlinkSync(join(moved, ".claude", "skills", "kitshn"))).toBe(
       "../../../../../.local/share/kitshn/skills/kitshn",
     );
+  });
+
+  it("links with a junction to the real folder on Windows, which needs no Administrator", () => {
+    const home = stowedHome();
+    const link = join(home, ".claude", "skills", "kitshn");
+    installGlobalSkill(home, A, SKILL, "win32");
+    const target = realpathSync(join(home, ".local", "share", "kitshn", "skills", "kitshn"));
+    expect(readlinkSync(link)).toBe(target);
+    // A second run keeps the junction, and the check and the refusal know it.
+    const before = lstatSync(link).ino;
+    installGlobalSkill(home, B, SKILL, "win32");
+    expect(lstatSync(link).ino).toBe(before);
+    expect(readlinkSync(link)).toBe(target);
+    expect(checkSkill(home, tmpdir(), B).ok).toBe(true);
+    // kitshn's own junction that does not resolve, with a trailing separator, becomes a junction that resolves.
+    unlinkSync(link);
+    symlinkSync(`/elsewhere/.local/share/kitshn/skills/kitshn${sep}`, link);
+    installGlobalSkill(home, A, SKILL, "win32");
+    expect(readlinkSync(link)).toBe(target);
   });
 
   it("leaves a folder or a link of the user alone and writes nothing, also at the daemon start", () => {

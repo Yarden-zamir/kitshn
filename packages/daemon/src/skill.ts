@@ -9,9 +9,10 @@ import {
   realpathSync,
   renameSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { SKILL_UPDATE, type SkillScope, skillText, skillVersion, versionedSkill } from "kitshn/skill";
 
 /** Where the global copy lives, and the link that agents read it through. */
@@ -34,7 +35,8 @@ export function globalLinkRefusal(home: string): string | null {
   const fix = "Move it away, then run kitshn skill install.";
   if (!stat.isSymbolicLink()) return `kitshn: ${link} is a folder that kitshn did not write. ${fix}`;
   const text = readlinkSync(link);
-  if (text.endsWith(OWN_LINK_END)) return null;
+  // A Windows junction can name its target with a trailing separator.
+  if (text.endsWith(OWN_LINK_END) || text.endsWith(`${OWN_LINK_END}${sep}`)) return null;
   if (existsSync(dir) && existsSync(link) && realpathSync(link) === realpathSync(dir)) return null;
   return `kitshn: ${link} links to ${text}, which is not kitshn's skill, so kitshn leaves it. ${fix}`;
 }
@@ -48,9 +50,16 @@ function writeAtomic(path: string, text: string) {
 
 /**
  * Writes the global copy and links `~/.claude/skills/kitshn` to it. The link is relative to the real skills folder,
- * so where dotfiles stow `~/.claude` it is the same link as the one that the dotfiles track. A refusal writes nothing.
+ * so where dotfiles stow `~/.claude` it is the same link as the one that the dotfiles track. On Windows the link is a
+ * junction with an absolute target: a junction needs no Administrator and no Developer Mode, where a symlink fails
+ * with EPERM. A refusal writes nothing.
  */
-export function installGlobalSkill(home: string, version: string, text = skillText()): string {
+export function installGlobalSkill(
+  home: string,
+  version: string,
+  text = skillText(),
+  os: NodeJS.Platform = process.platform,
+): string {
   const { dir, link } = globalSkillPaths(home);
   const refusal = globalLinkRefusal(home);
   if (refusal) throw new Error(refusal);
@@ -59,11 +68,18 @@ export function installGlobalSkill(home: string, version: string, text = skillTe
   writeAtomic(join(dir, "SKILL.md"), copy);
   const skills = join(home, ".claude", "skills");
   mkdirSync(skills, { recursive: true });
-  const target = relative(realpathSync(skills), realpathSync(dir));
-  if (lstatSync(link, { throwIfNoEntry: false }) === undefined || readlinkSync(link) !== target) {
+  const windows = os === "win32";
+  const target = windows ? realpathSync(dir) : relative(realpathSync(skills), realpathSync(dir));
+  const current = lstatSync(link, { throwIfNoEntry: false }) === undefined ? null : readlinkSync(link);
+  const linked = windows
+    ? current !== null && existsSync(link) && realpathSync(link) === target
+    : current === target;
+  if (!linked) {
     // A new link under a temporary name replaces the old one in one step.
     const temporary = `${link}.tmp-${process.pid}`;
-    symlinkSync(target, temporary);
+    symlinkSync(target, temporary, windows ? "junction" : undefined);
+    // Windows renames onto no existing link, so the old link goes first. Agents miss the skill only for that moment.
+    if (windows && current !== null) unlinkSync(link);
     renameSync(temporary, link);
   }
   return `kitshn: the skill of edge-${version} is in ${dir}, and ${link} links to it.`;
