@@ -30,7 +30,7 @@ import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
-import { PAUSED_MESSAGE, gateDeployEnsure, pauseModeOf } from "./op.ts";
+import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   deriveAppCardId,
   findCardByRepoKey,
@@ -517,6 +517,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostnames: [input.hostname],
             previewOf: input.cardId,
             pr: input.pr,
+            ...(context.caller.oidcHeadRef ? { headRef: context.caller.oidcHeadRef } : {}),
             ...(kind === CF_APP_KIND ? { script: defaultScriptName(previewId) } : {}),
             ...(kind === COMPOSE_APP_KIND ? { project: previewId } : {}),
           } as store.Json;
@@ -565,9 +566,25 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         output: Schema.Struct({ removed: Schema.Boolean, cardId: CardIdSchema }),
         ...onCard("control"),
         async run(context, input) {
-          checkPrMatch(input.pr, context.caller);
           const previewId = previewCardId(input.cardId, input.pr);
           const existing = store.getCard(sql, previewId);
+          if (context.caller.preview) {
+            const tokenPr = context.caller.oidcPr ?? null;
+            if (tokenPr !== null) {
+              checkPrMatch(input.pr, context.caller);
+            } else {
+              if (context.caller.oidcEvent !== "pull_request" || (context.caller.oidcHeadRef ?? "") === "")
+                throw new PluginError(
+                  "refused",
+                  `This pull request run has no pull request number and cannot touch preview pr-${input.pr}.`,
+                );
+              if (existing !== null && !canClosedPrTearDown(context.caller, existing.body))
+                throw new PluginError(
+                  "refused",
+                  `This closed pull request run (${context.caller.oidcHeadRef}) cannot remove preview pr-${input.pr}.`,
+                );
+            }
+          }
           if (existing === null) return { removed: false, cardId: previewId };
           const previewOf = isRecord(existing.body) ? existing.body["previewOf"] : undefined;
           if (previewId === input.cardId || previewOf !== input.cardId)

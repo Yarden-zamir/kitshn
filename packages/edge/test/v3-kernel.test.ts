@@ -57,6 +57,7 @@ type Identity = {
   externalId: string;
   preview?: boolean;
   oidcPr?: number | null;
+  oidcHeadRef?: string | null;
   oidcRepoId?: string;
   oidcRunId?: string;
   oidcActor?: string;
@@ -2129,6 +2130,106 @@ describe("deploy previews and OIDC isolation", () => {
     expect(removed.body).toEqual({ ok: true, data: { removed: true, cardId: "app-pr-42" } });
     const state = await request(object, "ana", "/api/state");
     expect(state.status).toBe(200);
+  });
+
+  it("allows closed pull_request teardown by signed head_ref (and legacy pre-headRef previews) while blocking other branches, prod cards, and pull_request_target", async () => {
+    const object = await seed();
+    const openPr = {
+      ...people.ci,
+      preview: true,
+      oidcPr: 42,
+      oidcEvent: "pull_request",
+      oidcHeadRef: "feat/alpha",
+    };
+    const closedSame = {
+      ...people.ci,
+      preview: true,
+      oidcPr: null,
+      oidcEvent: "pull_request",
+      oidcHeadRef: "feat/alpha",
+    };
+    const closedOther = {
+      ...people.ci,
+      preview: true,
+      oidcPr: null,
+      oidcEvent: "pull_request",
+      oidcHeadRef: "feat/other",
+    };
+    const prTarget = {
+      ...people.ci,
+      preview: true,
+      oidcPr: null,
+      oidcEvent: "pull_request_target",
+      oidcHeadRef: "feat/alpha",
+    };
+
+    // Create a cf-app preview card from the open PR (records headRef: "feat/alpha").
+    const ensured = await op(object, openPr, "deploy.preview_ensure", {
+      cardId: "worker",
+      pr: 42,
+      hostname: "worker-pr-42.example.com",
+      public: false,
+    });
+    expect(ensured.status).toBe(200);
+
+    // Closed PR cannot create/update previews or mutate cards, nor tear down prod cards.
+    expect(
+      (
+        await op(object, closedSame, "deploy.preview_ensure", {
+          cardId: "worker",
+          pr: 42,
+          hostname: "worker-pr-42.example.com",
+          public: false,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await op(object, closedSame, "card.set_data", { cardId: "worker-pr-42", data: { status: "offline" } }))
+        .status,
+    ).toBe(403);
+    expect((await op(object, closedSame, "cf-app.teardown", { cardId: "worker" })).status).toBe(403);
+
+    // A different branch's closed PR and pull_request_target cannot tear down PR #42's preview.
+    expect((await op(object, closedOther, "cf-app.teardown", { cardId: "worker-pr-42" })).status).toBe(403);
+    expect(
+      (await op(object, closedOther, "deploy.preview_remove", { cardId: "worker", pr: 42 })).status,
+    ).toBe(403);
+    expect((await op(object, prTarget, "cf-app.teardown", { cardId: "worker-pr-42" })).status).toBe(403);
+    expect((await op(object, prTarget, "deploy.preview_remove", { cardId: "worker", pr: 42 })).status).toBe(
+      403,
+    );
+
+    // Closed PR with matching signed head_ref succeeds on cf-app.teardown and deploy.preview_remove.
+    expect((await op(object, closedSame, "cf-app.teardown", { cardId: "worker-pr-42" })).status).toBe(200);
+    const removed = await op(object, closedSame, "deploy.preview_remove", { cardId: "worker", pr: 42 });
+    expect(removed.status).toBe(200);
+    expect(removed.body).toEqual({ ok: true, data: { removed: true, cardId: "worker-pr-42" } });
+
+    // Idempotent second teardown on already-removed preview returns not-found for teardown and removed: false.
+    expect((await op(object, closedSame, "cf-app.teardown", { cardId: "worker-pr-42" })).status).toBe(404);
+    const removedAgain = await op(object, closedSame, "deploy.preview_remove", { cardId: "worker", pr: 42 });
+    expect(removedAgain.status).toBe(200);
+    expect(removedAgain.body).toEqual({ ok: true, data: { removed: false, cardId: "worker-pr-42" } });
+
+    // Legacy preview created without headRef (pre-fix) can be torn down by closed pull_request, never pull_request_target.
+    const openLegacy = { ...people.ci, preview: true, oidcPr: 77, oidcEvent: "pull_request" };
+    expect(
+      (
+        await op(object, openLegacy, "deploy.preview_ensure", {
+          cardId: "worker",
+          pr: 77,
+          hostname: "worker-pr-77.example.com",
+          public: false,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await op(object, prTarget, "deploy.preview_remove", { cardId: "worker", pr: 77 })).status).toBe(
+      403,
+    );
+    expect((await op(object, closedSame, "cf-app.teardown", { cardId: "worker-pr-77" })).status).toBe(200);
+    expect((await op(object, closedSame, "deploy.preview_remove", { cardId: "worker", pr: 77 })).status).toBe(
+      200,
+    );
   });
 });
 

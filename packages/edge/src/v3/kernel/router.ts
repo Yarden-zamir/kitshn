@@ -58,6 +58,8 @@ export const ForwardedCaller = Schema.Struct({
   preview: Schema.Boolean,
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   oidcPr: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */
+  oidcHeadRef: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified numeric GitHub repository ID from OIDC, when present. */
   oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
@@ -80,6 +82,7 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
     passkey,
     preview: identity.preview,
     ...(identity.oidcPr === undefined ? {} : { oidcPr: identity.oidcPr }),
+    ...(identity.oidcHeadRef === undefined ? {} : { oidcHeadRef: identity.oidcHeadRef }),
     ...(identity.oidcRepoId === undefined ? {} : { oidcRepoId: identity.oidcRepoId }),
     ...(identity.oidcRunId === undefined ? {} : { oidcRunId: identity.oidcRunId }),
     ...(identity.oidcActor === undefined ? {} : { oidcActor: identity.oidcActor }),

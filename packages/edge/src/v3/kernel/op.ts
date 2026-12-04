@@ -98,6 +98,10 @@ export interface Caller {
   readonly preview: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
+  /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */
+  readonly oidcHeadRef?: string | null;
+  /** Verified GitHub Actions event name from OIDC, when present. */
+  readonly oidcEvent?: string | null;
   /** Verified numeric GitHub repository ID from OIDC, when present. */
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
@@ -334,6 +338,29 @@ async function run(
   return { result: { ok: true, data }, events } satisfies OpOutcome;
 }
 
+/** Ops that a closed `pull_request` run (no `refs/pull/<n>/merge` ref in its OIDC token) may run on a preview card. */
+const CLOSED_PR_TEARDOWN_OPS = new Set(["compose.remove", "cf-app.teardown"]);
+
+/**
+ * A merged or closed `pull_request` OIDC token has `ref = refs/heads/<base>`, so `oidcPr` is null while `oidcEvent`
+ * is `"pull_request"` and `oidcHeadRef` holds the signed source branch (`head_ref`). Allow teardown of a preview card
+ * when `oidcHeadRef` matches the `headRef` recorded at preview creation, or when `headRef` is absent on a pre-fix
+ * preview card (remove the missing-`headRef` fallback once pre-fix preview cards are gone).
+ */
+export function canClosedPrTearDown(
+  caller: { readonly oidcEvent?: string | null; readonly oidcHeadRef?: string | null },
+  body: unknown,
+): boolean {
+  if (caller.oidcEvent !== "pull_request") return false;
+  const headRef = caller.oidcHeadRef ?? "";
+  if (headRef === "") return false;
+  if (!isRecord(body)) return false;
+  if (typeof body["previewOf"] !== "string" || typeof body["pr"] !== "number") return false;
+  const storedHeadRef = body["headRef"];
+  if (typeof storedHeadRef === "string" && storedHeadRef !== "") return storedHeadRef === headRef;
+  return true;
+}
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -351,26 +378,44 @@ function gate(
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
     const controlNeeds = call.requirements.filter((requirement) => requirement.level === "control");
     if (controlNeeds.length > 0) {
-      if (caller.oidcPr === undefined || caller.oidcPr === null)
-        throw new OpFailure(
-          "refused",
-          "A pull request run without a pull request number cannot control cards.",
-        );
-      for (const need of controlNeeds) {
-        if (need.targetKind !== "card")
-          throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
-        const body = graph.cards.get(need.targetId)?.body;
-        const isOwnPreview =
-          typeof body === "object" &&
-          body !== null &&
-          !Array.isArray(body) &&
-          typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
-          (body as Record<string, unknown>)["pr"] === caller.oidcPr;
-        if (!isOwnPreview)
+      if (caller.oidcPr === undefined || caller.oidcPr === null) {
+        if (
+          !CLOSED_PR_TEARDOWN_OPS.has(call.op) ||
+          caller.oidcEvent !== "pull_request" ||
+          (caller.oidcHeadRef ?? "") === ""
+        )
           throw new OpFailure(
             "refused",
-            `A pull request run (#${caller.oidcPr}) can control only its own preview card, not ${need.targetId}.`,
+            "A pull request run without a pull request number cannot control cards.",
           );
+        for (const need of controlNeeds) {
+          if (need.targetKind !== "card")
+            throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
+          const card = graph.cards.get(need.targetId);
+          if (card === undefined) throw new OpFailure("not-found", `No card ${need.targetId}.`);
+          if (!canClosedPrTearDown(caller, card.body))
+            throw new OpFailure(
+              "refused",
+              `A closed pull request run (${caller.oidcHeadRef}) can tear down only its own preview card, not ${need.targetId}.`,
+            );
+        }
+      } else {
+        for (const need of controlNeeds) {
+          if (need.targetKind !== "card")
+            throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
+          const body = graph.cards.get(need.targetId)?.body;
+          const isOwnPreview =
+            typeof body === "object" &&
+            body !== null &&
+            !Array.isArray(body) &&
+            typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
+            (body as Record<string, unknown>)["pr"] === caller.oidcPr;
+          if (!isOwnPreview)
+            throw new OpFailure(
+              "refused",
+              `A pull request run (#${caller.oidcPr}) can control only its own preview card, not ${need.targetId}.`,
+            );
+        }
       }
     }
   }
@@ -437,6 +482,8 @@ async function runPlugin(
       memberId: caller.memberId,
       preview: caller.preview,
       ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
+      ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
+      ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
       ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
       ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
     },
