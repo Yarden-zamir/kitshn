@@ -53,6 +53,9 @@ describe("EntityText and ChangeSummary", () => {
       "Granted sam CONTROL on minecraft",
     );
     expect(formatChangeText("room.create Games", g)).toBe("Created Room Games");
+    expect(formatChangeText("ask.answer 550e8400-e29b-41d4-a716-446655440000 1h", g)).toBe(
+      "Approved a request (1h)",
+    );
     expect(formatChangeText("change.undo change-seed-2", g)).toBe("Undid a change");
 
     render(<ChangeSummary summary="card.move riffle to games" graph={g} nav={{ onOpenCard, onFocusRoom }} />);
@@ -60,5 +63,16 @@ describe("EntityText and ChangeSummary", () => {
     expect(onOpenCard).toHaveBeenCalledWith("riffle" as CardId);
     await userEvent.click(screen.getByRole("button", { name: "Games" }));
     expect(onFocusRoom).toHaveBeenCalledWith("games" as RoomId);
+  });
+
+  it("handles bare context ids, unknown ids, and null graph safely", () => {
+    const g = graph();
+    const { rerender } = render(
+      <EntityText text="Card riffle runs in Room games; missing card:nope." graph={g} />,
+    );
+    expect(document.body.textContent).toBe("riffle runs in Games; missing card:nope.");
+
+    rerender(<EntityText text="Refused: needs control on card:riffle." graph={null} />);
+    expect(document.body.textContent).toBe("Refused: needs control on card:riffle.");
   });
 });

@@ -144,11 +144,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
               ? source.call(call.name, call.input as never, { passkey: true })
               : source.call(call.name, call.input as never)
             ).catch((error: unknown) => unreached(error));
+          let usePasskey = false;
           for (const call of calls) {
             // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
-            let result = await send(call, false);
-            if (!result.ok && "error" in result && result.error.code === "passkey") {
-              // Retry once through the passkey Access app (K-1723) when a Wire requires a passkey.
+            let result = await send(call, usePasskey);
+            if (!usePasskey && !result.ok && "error" in result && result.error.code === "passkey") {
+              // Retry once through the passkey Access app (K-1723) and reuse it for the rest of the batch.
+              usePasskey = true;
               result = await send(call, true);
             }
             results.push(result);

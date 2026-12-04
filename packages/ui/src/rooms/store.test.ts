@@ -158,6 +158,22 @@ describe("useRooms", () => {
       { name: "Passkey Room", parentRoomId: null, public: false },
       { passkey: true },
     );
+
+    // A second passkey refusal stops after one retry instead of looping.
+    const alwaysPasskey = vi.spyOn(source, "call").mockResolvedValue({
+      ok: false as const,
+      error: { code: "passkey", message: "This route needs a session of the passkey Access app." },
+    });
+    alwaysPasskey.mockClear();
+    await act(async () => {
+      result = await hook.result.current.run("room.create", {
+        name: "Blocked",
+        parentRoomId: null,
+        public: false,
+      });
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: "passkey" } });
+    expect(alwaysPasskey).toHaveBeenCalledTimes(2);
   });
 });
 

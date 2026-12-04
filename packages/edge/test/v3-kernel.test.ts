@@ -995,7 +995,16 @@ describe("admin and the Private room", () => {
     expect(created.body.ok).toBe(true);
     const roomId = (created.body.data as { roomId: string }).roomId;
 
-    // Non-owner refusal names both the card title and Room name alongside target keys.
+    // Non-viewer refusal keeps Private titles opaque; a viewer lacking control sees the card title and Room name.
+    const opaque = await op(object, "bob", "card.move", { cardId: "proxy", toRoomId: roomId });
+    expect(opaque.body.error?.code).toBe("refused");
+    expect(opaque.body.error?.message).not.toContain("Claude Proxy");
+    expect(opaque.body.error?.message).toContain("card:proxy");
+
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-proxy-bob", { targetKind: "card", targetId: "proxy", who: "bob", level: "view" }));
+      putWire(sql, wire("w-agents-bob", { targetKind: "room", targetId: roomId, who: "bob", level: "view" }));
+    });
     const denied = await op(object, "bob", "card.move", { cardId: "proxy", toRoomId: roomId });
     expect(denied.body.error?.code).toBe("refused");
     expect(denied.body.error?.message).toContain('"Claude Proxy" (card:proxy)');

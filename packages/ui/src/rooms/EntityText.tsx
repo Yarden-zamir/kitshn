@@ -230,19 +230,22 @@ export function parseEntityText(text: string, graph: Graph): Segment[] {
           plainStart = cursor;
           continue;
         }
-        // Bare known id (only when prefixed by `Card ` / `Room ` / `Member `)
+        // Bare known id (only when preceded by a word-bounded `Card ` / `Room ` / `Member `)
         const sincePlain = text.slice(plainStart, cursor);
-        const byContext = sincePlain.endsWith("Card ")
-          ? resolveKey("card", raw, graph)
-          : sincePlain.endsWith("Room ")
-            ? resolveKey("room", raw, graph)
-            : sincePlain.endsWith("Member ")
-              ? resolveKey("member", raw, graph)
+        const contextPrefix = (prefix: string) =>
+          sincePlain.endsWith(prefix) &&
+          (sincePlain.length === prefix.length ||
+            !isIdChar(sincePlain[sincePlain.length - prefix.length - 1]!));
+        const byContext = contextPrefix("Card ")
+          ? { ref: resolveKey("card", raw, graph), strip: 5 }
+          : contextPrefix("Room ")
+            ? { ref: resolveKey("room", raw, graph), strip: 5 }
+            : contextPrefix("Member ")
+              ? { ref: resolveKey("member", raw, graph), strip: 7 }
               : null;
-        if (byContext !== null) {
-          const stripPrefix = sincePlain.endsWith("Card ") ? 5 : sincePlain.endsWith("Room ") ? 5 : 7;
-          flushPlain(cursor - stripPrefix);
-          out.push(byContext);
+        if (byContext?.ref) {
+          flushPlain(cursor - byContext.strip);
+          out.push(byContext.ref);
           cursor += raw.length;
           plainStart = cursor;
           continue;
@@ -370,6 +373,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "pause.set":
       return ["Changed pause state"];
+    case "ask.answer":
+      return [parts[2] ? `Approved a request (${parts[2]})` : "Approved a request"];
     case "change.undo":
       return ["Undid a change"];
   }
