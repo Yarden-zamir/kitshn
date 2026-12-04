@@ -21,6 +21,7 @@ import {
   getCard,
   getRoom,
   isOpName,
+  kernelOps,
   kernelRequirements,
   leavesOf,
   roomTarget,
@@ -52,12 +53,14 @@ import {
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../../core/attest.ts";
 import * as store from "../db/store.ts";
-import { PluginError, type OpContext } from "../plugins/contract.ts";
+import { PluginError, checksCallerItself, type OpContext } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
   argsHash,
+  askState,
   askText,
+  askUrl,
   decodeSpec,
   encodeSpec,
   markUsed,
@@ -70,7 +73,8 @@ import {
 import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
-import { cardTitle, loadGraph, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, loadGraph, nameOf, serviceTokenIdOf } from "./graph.ts";
+import { isAdmin } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../../core/kinds.ts";
 
@@ -195,6 +199,8 @@ export interface PluginRun {
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
   /** Called after an Ask is approved so the Durable Object can auto-rerun a waiting GitHub Actions run. */
   readonly onApprovedAsk?: (spec: AskSpec) => void;
+  /** The admin host of this kitshn, for the absolute `/ask/<askId>` link of `ask.read`. */
+  readonly host?: string | null;
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -219,8 +225,15 @@ const DURATIONS = { "15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "24h": 24 * 60 
 /** Lockdown is a pause too: it also closes public cards. */
 const isPaused = (sql: SqlStorage) => pauseModeOf(sql) !== "off";
 
-/** K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. */
+/** How to resume, in every refusal of a Pause. */
+const RESUME_HINT =
+  "Resume with the Pause button in the top bar of the map, or call pause.set { paused: false }.";
+export const PAUSED_MESSAGE = `kitshn is paused. ${RESUME_HINT}`;
+const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
+
+/** K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads run. */
 const allowedWhilePaused = (call: AnyCall) =>
+  kernelOps[call.op].read !== undefined ||
   call.op === "pause.set" ||
   call.op === "wire.delete" ||
   call.op === "ask.cancel" ||
@@ -285,7 +298,7 @@ async function run(
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
-  if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", "kitshn is paused.");
+  if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
 
   if (caller.plugin !== null) {
     // Checked on the graph that the write uses, with no await in between.
@@ -294,6 +307,8 @@ async function run(
   }
   if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now, plugins);
   if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
+  if (call.op === "ask.read")
+    return readAsk(sql, graph, caller, call.input.askId, now, plugins?.host ?? null);
 
   const requirements =
     call.op === "change.undo"
@@ -368,7 +383,7 @@ function gate(
     now,
   );
   if (approval !== null) return { kind: "run", approval };
-  if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
+  if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   // Any Ask of a GitHub Actions run reruns that run once approved, not only `deploy.ensure_card`.
   const repoRun = repoRunOf(graph, caller);
   return {
@@ -400,13 +415,14 @@ async function runPlugin(
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
-  // K-1504: the kernel cannot tell which plugin ops lower access, so only a read op runs during a pause.
-  if (paused && call.op.read === undefined) throw new OpFailure("paused", "kitshn is paused.");
-  // A `caller` read names no requirement: its handler returns only what the caller reaches.
-  const gated =
-    call.op.read === "caller"
-      ? ({ kind: "run", approval: null } as const)
-      : gate(storage, graph, caller, { op: name, text, hash, requirements: call.requirements }, paused, now);
+  // K-1504: the kernel cannot tell which plugin ops lower access, so only a read op runs during a pause. An op that
+  // gates itself checks the Pause itself.
+  if (paused && call.op.read === undefined && call.op.gate !== "handler")
+    throw new OpFailure("paused", PAUSED_MESSAGE);
+  // A `caller` read and a self-gated op name no requirement: the handler checks the caller itself.
+  const gated = checksCallerItself(call.op)
+    ? ({ kind: "run", approval: null } as const)
+    : gate(storage, graph, caller, { op: name, text, hash, requirements: call.requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
   // Used before the first await, so a second re-send cannot run on the same approval.
@@ -669,7 +685,7 @@ export async function gateDeployEnsure(
     return { chosenPlaceId: choice === null ? null : (choice as CardId) };
   }
   if (verdict.verdict === "run") return { chosenPlaceId: null };
-  if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
+  if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   const outcome = createAsk(
     storage,
     graph,
@@ -850,6 +866,69 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId): O
     result: { ok: true, data: {} },
     events: [{ event: { type: "ask.answered", askId, state: "denied" }, to }],
   };
+}
+
+/** What the caller of an Ask does next, in each state. */
+function nextStep(ask: store.Ask, spec: AskSpec, now: number): string {
+  switch (askState(ask, now)) {
+    case "pending":
+      return "Waiting for approval. Share askUrl with an approver, then read this Ask again.";
+    case "approved":
+      if (spec.usedAt !== null)
+        return spec.answer?.duration === "once"
+          ? "Approved, and the retry already ran. A new call makes a new Ask."
+          : "Approved, and the retry already ran. New calls run while the granted window lasts.";
+      // `unusedApproval` takes an approval only until the Ask expires.
+      return ask.expiresAt > now
+        ? "Approved. Retry the exact same call (same op, same input) now: it runs once."
+        : "The approval expired before the retry. Make the call again to make a new Ask.";
+    case "denied":
+      return spec.answer === null
+        ? "The caller cancelled this Ask."
+        : "Denied. Do not retry the same call; ask the approver what to change.";
+    case "expired":
+      return "Expired without an answer. Make the call again to make a new Ask.";
+  }
+}
+
+/**
+ * `ask.read`: the state of one Ask for its caller, its approvers and owners of admin. For anyone else it reads as
+ * missing, so its existence does not leak.
+ */
+function readAsk(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  askId: AskId,
+  now: number,
+  host: string | null,
+): OpOutcome {
+  const ask = store.getAsk(sql, askId);
+  const reads =
+    ask !== null &&
+    (ask.caller === caller.memberId ||
+      leavesOf(graph, ask.approver as MemberId).has(caller.memberId) ||
+      isAdmin(graph, caller.memberId, now));
+  if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
+  const spec = decodeSpec(ask.spec);
+  const data: OpOutput<"ask.read"> = {
+    askId: ask.id as AskId,
+    state: askState(ask, now),
+    askUrl: askUrl(host, ask.id),
+    op: spec.op,
+    text: spec.text,
+    reason: spec.reason,
+    callerName: nameOf(graph, ask.caller),
+    approverName: nameOf(graph, ask.approver),
+    requestedDuration: spec.requestedDuration,
+    createdAt: ask.createdAt,
+    expiresAt: ask.expiresAt,
+    answer:
+      spec.answer === null ? null : { byName: nameOf(graph, spec.answer.by), duration: spec.answer.duration },
+    used: spec.usedAt !== null,
+    next: nextStep(ask, spec, now),
+  };
+  return { result: { ok: true, data }, events: [] };
 }
 
 // ── Undo ────────────────────────────────────────────────────────────────────
@@ -1167,6 +1246,7 @@ function execute(
       return undo(sql, graph, caller, call.input.changeId, now);
     case "ask.answer":
     case "ask.cancel":
+    case "ask.read":
       throw new Error(`${call.op} has its own path`);
   }
 }

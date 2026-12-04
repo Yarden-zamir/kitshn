@@ -19,6 +19,8 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
+  /** Why the caller asks. If the call makes an Ask, the approver sees it (`ASK_REASON_HEADER`). */
+  readonly reason?: string;
 }
 
 export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
@@ -33,6 +35,8 @@ export interface OpClient {
 
 /** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */
 export const INPUT_HEADER = "x-kitshn-input";
+/** Why the caller asks, URI-encoded. The same name as `ASK_REASON_HEADER` of the Worker. */
+export const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 /** A plugin attestation (`KITSHN_ATTEST`). The same name as `ATTEST_HEADER` of `@kitshn/edge/attest`. */
 export const ATTEST_HEADER = "x-kitshn-attest";
 
@@ -86,6 +90,7 @@ export function opClient(
       method: "POST",
       headers: {
         ...authHeaders,
+        ...(options.reason === undefined ? {} : { [ASK_REASON_HEADER]: encodeURIComponent(options.reason) }),
         ...(options.body === undefined
           ? { "content-type": "application/json" }
           : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),

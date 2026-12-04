@@ -4,6 +4,7 @@ import { ADMIN_KIND, PLACE_KIND, opNames, type Requirement } from "@kitshn/core"
 import { Schema } from "effect";
 import {
   PluginError,
+  checksCallerItself,
   type CardKind,
   type Exposure,
   type OpContext,
@@ -106,11 +107,11 @@ export function createRegistry(list: readonly Plugin[]): Registry {
         throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
       }
       const needs = op.requires(input);
-      // A call with no requirement would run unchecked; only a `caller` read filters by the caller itself.
-      if ((needs.length === 0) !== (op.read === "caller"))
+      // A call with no requirement would run unchecked; only an op that checks the caller itself names none.
+      if ((needs.length === 0) !== checksCallerItself(op))
         throw new Error(
-          op.read === "caller"
-            ? `The caller read ${name} names a requirement.`
+          checksCallerItself(op)
+            ? `The op ${name} checks the caller itself but names a requirement.`
             : `The op ${name} names no requirement.`,
         );
       return { name, op, input, requirements: needs.map((need) => ({ ...need, op: name })) };

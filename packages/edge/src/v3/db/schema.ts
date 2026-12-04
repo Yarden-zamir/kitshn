@@ -1,4 +1,6 @@
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { ASK_STATES, PRIVATE_ROOM_ID, type AskState } from "@kitshn/core/client";
+
+export { ASK_STATES, type AskState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 
 /**
@@ -14,14 +16,12 @@ export const MEMBER_KINDS = ["leaf", "set"] as const;
 export const JOB_KINDS = ["deploy", "backup", "restore", "exec.run", "teardown"] as const;
 export const JOB_STATES = ["queued", "running", "succeeded", "failed", "canceled"] as const;
 export const ACTIVE_JOB_STATES = ["queued", "running"] as const satisfies ReadonlyArray<JobState>;
-export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
 
 export type Level = (typeof LEVELS)[number];
 export type TargetKind = (typeof TARGET_KINDS)[number];
 export type MemberKind = (typeof MEMBER_KINDS)[number];
 export type JobKind = (typeof JOB_KINDS)[number];
 export type JobState = (typeof JOB_STATES)[number];
-export type AskState = (typeof ASK_STATES)[number];
 
 /** A SQL list of constant strings, for `IN (...)` checks. The values are our own constants, never input. */
 export const sqlList = (values: ReadonlyArray<string>) => values.map((value) => `'${value}'`).join(", ");

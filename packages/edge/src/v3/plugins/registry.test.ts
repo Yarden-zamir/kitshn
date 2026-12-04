@@ -13,6 +13,7 @@ import { cardsOf, jwtSigner } from "./testkit.ts";
 const noop = callOp({
   input: Schema.Struct({ cardId: Schema.String }),
   output: Schema.Struct({}),
+  description: "Does nothing.",
   level: "use",
   requires: (input) => [{ targetKind: "card", targetId: input.cardId as never, level: "use" }],
   run: async () => ({}),
@@ -51,18 +52,20 @@ describe("createRegistry", () => {
     );
   });
 
-  it("lets only a caller read go without a requirement", () => {
+  it("lets only a caller read or a self-gated op go without a requirement", () => {
     const registry = createRegistry([
       {
         kind: "demo",
         ops: {
           mine: { ...noop, read: "caller", requires: () => [] },
+          self: { ...noop, gate: "handler", requires: () => [] },
           wrong: { ...noop, read: "caller" },
           open: { ...noop, requires: () => [] },
         },
       },
     ]);
     expect(registry.prepare("demo.mine", { cardId: "a" }).requirements).toEqual([]);
+    expect(registry.prepare("demo.self", { cardId: "a" }).requirements).toEqual([]);
     expect(() => registry.prepare("demo.wrong", { cardId: "a" })).toThrow(/names a requirement/);
     expect(() => registry.prepare("demo.open", { cardId: "a" })).toThrow(/names no requirement/);
   });

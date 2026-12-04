@@ -37,6 +37,7 @@ const samples = {
   "ask.answer": { askId: "a1", answer: "approve", duration: "1h", targetScope: "card", opScope: "op" },
   "place.set_labels": { placeId: "m1", labels: ["deploy", "docker", "arch:arm64"] },
   "ask.cancel": { askId: "a1" },
+  "ask.read": { askId: "a1" },
   "change.undo": { changeId: "ch1" },
   "pause.set": { paused: true },
 } satisfies Record<OpName, unknown>;

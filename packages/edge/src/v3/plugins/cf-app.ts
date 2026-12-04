@@ -220,6 +220,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     },
     ops: {
       storage: callOp({
+        description: "Create the KV namespaces that a Cloudflare Worker app card needs.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           kv: Schema.Array(Identifier).check(Schema.isMaxLength(10)),
@@ -244,6 +245,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         },
       }),
       assets_session: callOp({
+        description:
+          "Start a Workers static assets upload session for an asset manifest. Answers the upload token and the files to upload.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           manifest: Schema.Unknown,
@@ -271,6 +274,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         },
       }),
       deploy: callOp({
+        description: "Deploy the Cloudflare Worker script of an app card and route its hostnames.",
         input: DeployInput,
         output: Schema.Struct({ script: Script }),
         ...onCard("control"),
@@ -388,6 +392,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         },
       }),
       teardown: callOp({
+        description: "Delete the Cloudflare Worker script and the KV namespaces of an app card.",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({}),
         ...onCard("control"),
@@ -407,6 +412,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       }),
       /** K-1806: the events of the script that match, from Workers Observability. */
       logs: callOp({
+        description: "Search the Workers Observability events of the script of an app card in a time range.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           text: Schema.String.check(Schema.isMaxLength(200)),
@@ -425,6 +431,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
        * tail; Cloudflare ends it after a few hours. Revisit when a script hits the limit on open tails.
        */
       logs_live: callOp({
+        description: "Start a live Cloudflare tail of the script of an app card. Answers a wss URL to open.",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({ tailId: Schema.String, url: Schema.String }),
         ...onCard("use"),

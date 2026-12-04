@@ -122,6 +122,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
        * request with a Content-Length.
        */
       publish: callOp({
+        description: "Upload one file, sent as the raw request body, to a files card. Only over HTTP.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           path: Schema.NullOr(Schema.String),
@@ -140,6 +141,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
       }),
       /** `path: null` deletes every object of the card. */
       delete: callOp({
+        description: "Delete one file of a files card, or with path null every file of the card.",
         input: Schema.Struct({ cardId: CardIdSchema, path: Schema.NullOr(Schema.String) }),
         output: Schema.Struct({}),
         ...onCard("control"),

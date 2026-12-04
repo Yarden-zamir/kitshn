@@ -75,8 +75,9 @@ kitshn share <file|localhost:<port>> --card <id> --hostname <name>
 kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]
                                                run one compose, cf-app or site app on 127.0.0.1, with store
                                                values from .env.local and --env; --check stops after the route check
-kitshn op <name> [<json input>] [--passkey] [--body <file>]
-                                               call any kernel or plugin op
+kitshn op <name> [<json input>] [--passkey] [--body <file>] [--reason <text>]
+                                               call any kernel or plugin op; --reason tells the approver
+                                               why, if the call waits for approval
 Every command but check and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret> or a GitHub
 Actions OIDC token. An op that waits for approval prints its /ask link and exits 3: run it again once approved.`;
 
@@ -856,6 +857,7 @@ const OPTIONS = {
   hostname: { type: "string" },
   passkey: { type: "boolean" },
   body: { type: "string" },
+  reason: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
   check: { type: "boolean" },
@@ -931,6 +933,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
         return await op(client, io, name, rest[1], {
           passkey: values.passkey ?? false,
           ...(body === undefined ? {} : { body }),
+          ...(values.reason === undefined ? {} : { reason: values.reason }),
         });
       }
     }

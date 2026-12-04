@@ -190,6 +190,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
     verifier: githubVerifier(config.verify),
     ops: {
       mint_token: callOp({
+        description: "Mint a short-lived GitHub token for a repo card. read needs use; write needs control.",
         input: Schema.Struct({ cardId: CardIdSchema, permission: Schema.Literals(["read", "write"]) }),
         output: Schema.Struct({ token: Schema.String, expiresAt: Schema.String }),
         // Reading the code is `use`; pushing to it is `control`.
@@ -204,6 +205,8 @@ export function githubPlugin(config: GithubConfig): Plugin {
         },
       }),
       rerun_on_allow: callOp({
+        description:
+          "Allow a waiting GitHub Actions run of an untrusted pull request on a repo card, and rerun it.",
         input: Schema.Struct({ cardId: CardIdSchema, runId: RunId }),
         output: Schema.Struct({}),
         // A rerun gives the code of an untrusted pull request the repo's previews and secrets.

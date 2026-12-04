@@ -98,6 +98,8 @@ export function backupPlugin(config: BackupConfig): Plugin {
     kind: BACKUP_PLUGIN,
     ops: {
       run: callOp({
+        description:
+          "Start an encrypted backup of a card's data on its machine. Answers the job and run ids.",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Started,
         ...onCard("control"),
@@ -118,6 +120,8 @@ export function backupPlugin(config: BackupConfig): Plugin {
         },
       }),
       restore: callOp({
+        description:
+          "Restore paths of a card from a backup run. kitshn first keeps the current state as a new run, so a restore can be undone.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           runId: RunId,

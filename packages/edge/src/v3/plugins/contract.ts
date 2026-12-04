@@ -119,8 +119,8 @@ interface OpBase<I extends Schema.Top> {
   /** The lowest level that `requires` asks for. `plugins.list` shows it; the rule reads `requires` only. */
   readonly level: Level;
   /**
-   * The targets and levels that the one rule checks before `run`. At least one, except for a `read: "caller"` op,
-   * which names none.
+   * The targets and levels that the one rule checks before `run`. At least one, except for a `read: "caller"` or
+   * `gate: "handler"` op, which names none.
    */
   requires(input: I["Type"]): readonly Need[];
   /**
@@ -129,6 +129,13 @@ interface OpBase<I extends Schema.Top> {
    * as `GET /api/state` does. A `caller` op never makes an Ask.
    */
   readonly read?: "rule" | "caller";
+  /**
+   * `handler`: the op writes, but its handler runs the one rule and the Pause check itself (`gateDeployEnsure`), because
+   * what it needs depends on the graph. The kernel then checks neither, like for a `caller` read.
+   */
+  readonly gate?: "handler";
+  /** What the op does, for agents: the MCP `tools/list` shows it. One or two short sentences. */
+  readonly description: string;
   /** `bytes`: the call carries a raw body in `OpContext.body`, such as an upload. */
   readonly body?: "bytes";
   /** The kernel records a `jobs` row for each call of this op. */
@@ -147,6 +154,9 @@ export interface StreamOp<I extends Schema.Top> extends OpBase<I> {
 }
 
 export type PluginOp = CallOp<Schema.Top, Schema.Top> | StreamOp<Schema.Top>;
+
+/** The op names no requirement: its handler checks the caller itself, so the kernel runs no one rule for it. */
+export const checksCallerItself = (op: PluginOp) => op.read === "caller" || op.gate === "handler";
 
 /** The level and the requirement of the common op: one `level` on the card `input.cardId`. */
 export const onCard = (level: Level) => ({

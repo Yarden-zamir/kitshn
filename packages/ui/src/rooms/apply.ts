@@ -155,9 +155,10 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
         }),
       });
     }
-    // Ask answers and Undo: the reload shows them.
+    // Ask answers and Undo: the reload shows them. An Ask read changes nothing.
     case "ask.answer":
     case "ask.cancel":
+    case "ask.read":
     case "change.undo":
       return snapshot;
   }

@@ -632,6 +632,45 @@ describe("/mcp", () => {
     for (const tool of tools) expect(tool.inputSchema.type).toBe("object");
   });
 
+  it("describes each tool and marks reads from the op definition", async () => {
+    const object = await seed();
+    const { result } = await rpc(object, "agent", { id: 1, method: "tools/list" });
+    const tools = result?.tools as {
+      name: string;
+      description: string;
+      annotations: { readOnlyHint: boolean; destructiveHint: boolean };
+    }[];
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    for (const tool of tools) expect(tool.description, tool.name).not.toBe("");
+    expect(byName.get("ask.read")?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
+    expect(byName.get("state.read")?.annotations.readOnlyHint).toBe(true);
+    expect(byName.get("card.delete")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(byName.get("stores.set")?.annotations.readOnlyHint).toBe(false);
+  });
+
+  it("answers an Ask with its link and passes _reason and _duration to the approver", async () => {
+    const object = await seed();
+    const asked = await rpc(object, "agent", {
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "card.set_public",
+        arguments: { cardId: "app", public: true, _reason: "launch day", _duration: "1h" },
+      },
+    });
+    const content = asked.result?.["structuredContent"] as { askId: string; askUrl: string; state: string };
+    expect(asked.result?.["isError"]).toBe(false);
+    expect(content).toMatchObject({ ok: false, state: "pending" });
+    expect(content.askUrl).toBe(`https://kit.example.com/ask/${content.askId}`);
+    const read = await op(object, "ana", "ask.read", { askId: content.askId });
+    expect(read.body.data).toMatchObject({
+      state: "pending",
+      reason: "launch day",
+      requestedDuration: "1h",
+      askUrl: content.askUrl,
+    });
+  });
+
   it("calls a plugin op through the same rule as /op", async () => {
     const object = await seed();
     const call = (who: Who, name: string, args: object) =>
@@ -665,9 +704,85 @@ describe("/mcp", () => {
     const passkey = await call("bob", "card.set_public", { cardId: "site", public: true });
     expect(passkey.result).toMatchObject({
       isError: true,
-      structuredContent: { error: { code: "passkey" } },
+      structuredContent: { error: { code: "passkey", message: expect.stringContaining("in the browser") } },
     });
     expect((await call("ana", "card.nope", {})).error?.code).toBe(-32602);
+  });
+});
+
+describe("ask.read", () => {
+  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" } as const;
+  const makePublic = { cardId: "app", public: true };
+
+  it("tells the caller each state of its Ask and when to retry", async () => {
+    const object = await seed();
+    const asked = await op(object, "agent", "card.set_public", makePublic);
+    const askId = String(asked.body.askId);
+    const read = async (who: Who) => (await op(object, who, "ask.read", { askId })).body;
+    expect((await read("agent")).data).toMatchObject({
+      askId,
+      state: "pending",
+      askUrl: `https://kit.example.com/ask/${askId}`,
+      callerName: "agent",
+      approverName: "ana",
+      answer: null,
+      used: false,
+    });
+    // Neither the caller nor an approver nor an owner: the Ask reads as missing.
+    expect((await read("bob")).error?.code).toBe("not-found");
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    expect((await read("agent")).data).toMatchObject({
+      state: "approved",
+      answer: { byName: "ana", duration: "once" },
+      used: false,
+      next: expect.stringContaining("Retry the exact same call"),
+    });
+    expect((await op(object, "agent", "card.set_public", makePublic)).body.ok).toBe(true);
+    expect((await read("agent")).data).toMatchObject({ state: "approved", used: true });
+  });
+
+  it("tells a denial apart from a cancel and from an expiry", async () => {
+    const object = await seed();
+    const ask = async (input: object) =>
+      String((await op(object, "agent", "card.set_public", input)).body.askId);
+    const state = async (askId: string) => (await op(object, "agent", "ask.read", { askId })).body.data;
+    const denied = await ask(makePublic);
+    await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
+    expect(await state(denied)).toMatchObject({ state: "denied", answer: { byName: "ana", duration: null } });
+    const cancelled = await ask({ cardId: "worker", public: true });
+    await op(object, "agent", "ask.cancel", { askId: cancelled });
+    expect(await state(cancelled)).toMatchObject({
+      state: "denied",
+      answer: null,
+      next: expect.stringContaining("cancelled"),
+    });
+    const expired = await ask({ cardId: "vault", public: true });
+    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
+    expect(await state(expired)).toMatchObject({ state: "expired" });
+  });
+
+  it("runs during a pause, and a refused op says how to resume", async () => {
+    const object = await seed();
+    const askId = String((await op(object, "agent", "card.set_public", makePublic)).body.askId);
+    expect((await op(object, "ana", "pause.set", { paused: true })).body.ok).toBe(true);
+    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({ state: "pending" });
+    const refused = await op(object, "ana", "card.set_public", makePublic);
+    expect(refused.body.error).toMatchObject({
+      code: "paused",
+      message: expect.stringContaining("pause.set"),
+    });
+  });
+});
+
+describe("an unknown identity", () => {
+  it("is refused with the verifier and external id to add as a Member", async () => {
+    const object = await seed();
+    const nobody = { verifier: "token", externalId: "new-client.access" };
+    const refused = await op(object, nobody, "card.move", { cardId: "app", toRoomId: "lab" });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error?.message).toBe(
+      "No member holds token:new-client.access. Add it as a Member on the kitshn map.",
+    );
   });
 });
 
