@@ -63,6 +63,7 @@ import {
   markUsed,
   pluginAskText,
   recordAnswer,
+  repoRunOf,
   unusedApproval,
   type AskSpec,
 } from "./asks.ts";
@@ -368,9 +369,17 @@ function gate(
   );
   if (approval !== null) return { kind: "run", approval };
   if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
+  // Any Ask of a GitHub Actions run reruns that run once approved, not only `deploy.ensure_card`.
+  const repoRun = repoRunOf(graph, caller);
   return {
     kind: "ask",
-    outcome: createAsk(storage, graph, caller, { ...call, pending: verdict.pending }, now),
+    outcome: createAsk(
+      storage,
+      graph,
+      caller,
+      { ...call, pending: verdict.pending, ...(repoRun === undefined ? {} : { repoRun }) },
+      now,
+    ),
   };
 }
 

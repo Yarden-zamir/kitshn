@@ -54,7 +54,7 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
     throw new Error("This browser has no Web Push.");
   if ((await Notification.requestPermission()) !== "granted")
     throw new Error("The browser blocks notifications for kitshn. Allow them in its site settings.");
-  // The same service worker as kitshn 2 (packages/edge/public/sw.js), which shows the pushes.
+  // `public/sw.js` shows the pushes and opens the `/ask/<askId>` of a new Ask on a tap.
   const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
   const key = Uint8Array.from(atob(vapidPublicKey.replaceAll("-", "+").replaceAll("_", "/")), (c) =>

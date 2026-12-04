@@ -26,6 +26,7 @@ import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
 import { defaultScriptName } from "../plugins/cf-app.ts";
+import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
@@ -253,12 +254,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     return graph.rooms.has(owner) ? owner : PRIVATE_ROOM_ID;
   }
 
-  /** The `owner/name` of the repo leaf that calls, or null for any other caller. */
-  function callerRepo(graph: Graph, memberId: MemberId): string | null {
-    const member = graph.members.get(memberId);
-    return member?.kind === "leaf" && member.verifier === "repo" ? member.externalId : null;
-  }
-
   return {
     kind: DEPLOY_PLUGIN,
     ops: {
@@ -285,10 +280,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const { caller, now } = context;
           const graph = loadGraph(sql);
           const repo = callerRepo(graph, caller.memberId);
-          const repoRun =
-            repo !== null && caller.oidcRepoId && caller.oidcRunId
-              ? { repo, repoId: caller.oidcRepoId, runId: caller.oidcRunId }
-              : undefined;
+          const repoRun = repoRunOf(graph, caller);
           let cardId: CardId;
           if (input.cardId !== undefined && input.cardId !== null) cardId = input.cardId;
           else {

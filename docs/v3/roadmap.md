@@ -32,7 +32,7 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 - **WP4.2 Rooms map and Access Matrix: Shipped.**
 - **WP4.3 Viewers and `/ask/<askId>` page: Partial.** The approval page, the address pill, the file viewer and the store editor shipped. Open: live logs on a card (the Worker source gives no log stream yet), diagnostics, and teardown of a card from the UI.
 - **WP4.4 Playwright verification: Partial.** PRs attach captures. No capture script for the v3 UI is in the repo yet.
-- **Notifications: Partial.** Push subscriptions and the notification list shipped. Open: the Worker does not send Web Push messages yet.
+- **Notifications: Partial.** Push subscriptions and the notification list shipped. The Durable Object pushes each new Ask to the devices of its approvers, and a tap opens `/ask/<askId>`. Open: pushes for failed jobs and offline machines.
 
 ## WP5 — CLI, app deploys and cutover
 

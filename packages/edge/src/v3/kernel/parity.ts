@@ -1,12 +1,12 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
-import { PLACE_KIND, type CardId, type Graph, type MemberId } from "@kitshn/core";
+import { PLACE_KIND, leavesOf, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../../core/kinds.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
-import { answerableAsks } from "./asks.ts";
+import { answerableAsks, decodeSpec } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -217,6 +217,8 @@ function readMutes(sql: SqlStorage, viewer: MemberId): Mutes {
 const activeMutes = (mutes: Mutes, now: number): Mutes =>
   Object.fromEntries(Object.entries(mutes).filter(([, until]) => until === "forever" || until > now));
 
+const askTitle = (graph: Graph, ask: store.Ask) => `${nameOf(graph, ask.caller)} asks to run ${ask.shape}`;
+
 type NotificationEvent = {
   readonly id: string;
   /** Epoch ms of the event; null for a state that holds now, such as a machine that is offline. */
@@ -267,7 +269,7 @@ function notifications(context: ParityContext): Response {
       kind: "ask",
       id: `ask:${ask.id}`,
       at: ask.createdAt,
-      title: `${nameOf(graph, ask.caller)} asks to run ${ask.shape}`,
+      title: askTitle(graph, ask),
       askId: ask.id,
       muted: muted("ask"),
     })),
@@ -415,6 +417,49 @@ function unsubscribe(id: string, context: ParityContext): Response {
   if (left.length === devices.length) return error(404, "not-found", `No push device ${id}.`);
   writeDevices(context.sql, context.viewer, left);
   return ok({ id });
+}
+
+/** One device of one member that hears of a new Ask. */
+export interface AskPushTarget {
+  readonly viewer: MemberId;
+  readonly device: PushDevice;
+}
+
+/**
+ * The devices that hear of a new Ask: those of each leaf that can answer it (the rule of `answerableAsks`) and that did
+ * not mute or snooze Asks.
+ */
+export function askPushTargets(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): AskPushTarget[] {
+  return [...leavesOf(graph, ask.approver as MemberId)]
+    .filter((viewer) => viewer !== ask.caller && activeMutes(readMutes(sql, viewer), now).ask === undefined)
+    .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
+}
+
+/** A push message holds at most 3993 bytes (push.ts); a UTF-16 unit is at most 3 bytes, so these limits keep it under. */
+const PUSH_TITLE_MAX = 200;
+const PUSH_BODY_MAX = 900;
+const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+/** The push of a new Ask, in the shape that `public/sw.js` shows. A tap opens `path`, the Approval UI of the Ask. */
+export function askPushMessage(graph: Graph, ask: store.Ask) {
+  const spec = decodeSpec(ask.spec);
+  const body = spec.reason === null ? spec.text : `${spec.text}\nWhy: ${spec.reason}`;
+  return {
+    id: `ask:${ask.id}`,
+    tag: `ask:${ask.id}`,
+    title: clip(askTitle(graph, ask), PUSH_TITLE_MAX),
+    body: clip(body, PUSH_BODY_MAX),
+    path: `/ask/${encodeURIComponent(ask.id)}`,
+  };
+}
+
+/** Removes one device that the push service no longer takes (404 or 410). */
+export function removePushDevice(sql: SqlStorage, viewer: MemberId, id: string): void {
+  writeDevices(
+    sql,
+    viewer,
+    readDevices(sql, viewer).filter((device) => device.id !== id),
+  );
 }
 
 // ── Sign out everywhere (K-110) ─────────────────────────────────────────────

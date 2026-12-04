@@ -47,7 +47,8 @@ export function queueReducer(queue: Queue, action: QueueAction): Queue {
       if (known === undefined) return { ...queue, asks: [...queue.asks, action.ask] };
       // An answer is final, and the local one knows the chosen window and the Wire, which the kernel view lacks.
       if (known.state.status !== "pending") return queue;
-      return { ...queue, asks: withState(queue.asks, action.ask.id, action.ask.state) };
+      // The whole kernel view, so the machine choices of a pending Ask follow label changes live.
+      return { ...queue, asks: queue.asks.map((ask) => (ask.id === action.ask.id ? action.ask : ask)) };
     }
     case "revoked": {
       const ask = queue.asks.find((item) => item.id === action.id);

@@ -226,7 +226,7 @@ export function ApprovalCard({
                 {["deploy", ...(ask.placeRunsOn ?? [])].map((label) => (
                   <Tag key={label}>{label}</Tag>
                 ))}{" "}
-                to a machine, then refresh this page.
+                to a machine. It shows here at once.
               </p>
             ) : (
               <PlacePicker
