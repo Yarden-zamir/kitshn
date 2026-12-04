@@ -751,9 +751,10 @@ describe("live WebSocket", () => {
       compatibilityDate: "2026-10-20",
     });
     expect(deployed.body.ok).toBe(true);
-    await until(() => bob.events.length === 2);
+    const jobEvents = () => bob.events.filter((event) => (event as { type?: string }).type === "job.updated");
+    await until(() => jobEvents().length === 2);
     const job = { type: "job.updated", cardId: "worker", kind: "deploy", progress: null };
-    expect(bob.events).toEqual([
+    expect(jobEvents()).toEqual([
       { ...job, jobId: expect.any(String), state: "running" },
       { ...job, jobId: expect.any(String), state: "succeeded" },
     ]);
@@ -867,6 +868,53 @@ describe("Cloudflare reconciler", () => {
       (await request(object, "ana", "/api/layout", { method: "PUT", body: JSON.stringify({ scope: "" }) }))
         .status,
     ).toBe(400);
+  });
+
+  it("clears worker_route backoff immediately when cf-app.deploy uploads the script", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "worker",
+        kind: "cf-app",
+        placeId: null,
+        roomId: "team",
+        public: false,
+        body: { script: "worker", hostnames: ["worker.example.com"] },
+      }),
+    );
+    // Simulate a first reconcile running before the Worker script exists (e.g. right after preview_ensure):
+    // Access and DNS succeed, while worker_route fails 400 and enters the 1-hour backoff.
+    await runInDurableObject(stub(object), (instance) => {
+      instance.cf.fail((call) => call.op === "put" && call.kind === "worker_route", 400);
+    });
+    expect((await op(object, "ana", "card.set_public", { cardId: "worker", public: true })).body.ok).toBe(
+      true,
+    );
+    await until(async () =>
+      (await inDb(object, (sql) => cfObjectsOfKind(sql, "worker_route"))).some(
+        (row) => row.key === "worker.example.com" && row.retryAt !== null && row.applied === null,
+      ),
+    );
+    await cfTake(object);
+
+    // Once cf-app.deploy finishes uploading the script, it clears the backoff and retries worker_route at once
+    // instead of leaving the hostname returning 522 for an hour.
+    await runInDurableObject(stub(object), (instance) => {
+      instance.cf.heal();
+    });
+    const deployed = await op(object, "ana", "cf-app.deploy", {
+      cardId: "worker",
+      module: "export default {}",
+      compatibilityDate: "2026-10-20",
+      hostnames: ["worker.example.com"],
+    });
+    expect(deployed.body.ok).toBe(true);
+    await until(async () =>
+      (await inDb(object, (sql) => cfObjectsOfKind(sql, "worker_route"))).some(
+        (row) => row.key === "worker.example.com" && row.applied !== null && row.error === null,
+      ),
+    );
+    expect(await cfTake(object)).toContain("put worker_route");
   });
 });
 
