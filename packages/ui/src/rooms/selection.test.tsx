@@ -292,6 +292,44 @@ describe("selection", () => {
     await waitFor(() => expect(more(/^docs/)?.classList.contains("shown")).toBe(true));
   });
 
+  it("shows a labelled slot for every selected card where the drop puts it, and grows the Room to fit them", async () => {
+    const { call } = renderApp();
+    const machines = await room("Machines");
+    const gridOf = (region: HTMLElement) => region.querySelector<HTMLElement>(".room-grid");
+    const gridHeight = () => Number.parseFloat(gridOf(machines)?.style.height ?? "");
+    const before = gridHeight();
+    click(tile(/^minecraft/), { shiftKey: true });
+    click(tile(/^docs/), { metaKey: true });
+    click(tile(/^config/), { metaKey: true });
+    // The lead drops on the first cell of the second row, below the last row of Machines. The grid box sits at the
+    // page origin in the test DOM, so a grid point is the pointer over the zoom.
+    const { s } = viewOf();
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [machines] });
+    fireEvent.pointerDown(tile(/^minecraft/), { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 5 * s, clientY: 104 * s });
+    const ghosts = [...machines.querySelectorAll<HTMLElement>(".slot-ghost")];
+    const slots = new Map(
+      ghosts.map((ghost) => [ghost.textContent, { left: ghost.style.left, top: ghost.style.top }]),
+    );
+    expect([...slots.keys()].toSorted()).toEqual(["config", "docs", "minecraft"]);
+    expect(gridHeight()).toBeGreaterThan(before);
+    for (const ghost of ghosts)
+      expect(Number.parseFloat(ghost.style.top) + Number.parseFloat(ghost.style.height)).toBeLessThanOrEqual(
+        gridHeight(),
+      );
+    release();
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("card.move", { cardId: "config", toRoomId: "machines" }),
+    );
+    // Every card lands on the slot that its ghost showed.
+    for (const [name, slot] of slots) {
+      const landed = await within(await room("Machines")).findByRole("button", {
+        name: new RegExp(`^${name}`),
+      });
+      expect({ left: landed.style.left, top: landed.style.top }, name).toEqual(slot);
+    }
+  });
+
   it("makes the selection public, groups it into a Folder, and moves it to a Room", async () => {
     const { call } = renderApp();
     await room("Sites");
