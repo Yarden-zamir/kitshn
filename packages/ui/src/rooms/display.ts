@@ -76,6 +76,7 @@ export function tileLook(
   display: CardDisplay | undefined,
   prefs: UiPrefs,
   meta: SiteMeta | null,
+  liveZoom = true,
 ): TileLook {
   const iconMode = display?.iconMode ?? "auto";
   const livePreview = display?.livePreview ?? "auto";
@@ -88,6 +89,7 @@ export function tileLook(
         : null;
   const big = span.w >= 2 && span.h >= 2;
   const live =
+    liveZoom &&
     address !== null &&
     big &&
     canTryLive(address, meta, livePreview) &&

@@ -264,10 +264,37 @@ describe("Settings", () => {
     expect(favicons.checked).toBe(true);
     await userEvent.click(favicons);
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
-    const stored = { favicons: false, livePreviews: true, tooltips: true, defaultPanMode: "hand" };
+    await userEvent.click(
+      within(within(display).getByRole("group", { name: "Overview mode below" })).getByRole("button", {
+        name: "65%",
+      }),
+    );
+    await userEvent.click(
+      within(within(display).getByRole("group", { name: "Live previews above" })).getByRole("button", {
+        name: "100%",
+      }),
+    );
+    const stored = {
+      favicons: false,
+      livePreviews: true,
+      tooltips: true,
+      defaultPanMode: "hand",
+      overviewBelow: 0.65,
+      livePreviewsAbove: 1,
+    };
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toEqual(stored);
-    expect(events).toBe(2);
+    expect(events).toBe(4);
     window.removeEventListener("kitshn-ui-prefs", listen);
+
+    await userEvent.click(within(display).getByRole("button", { name: "Reset defaults" }));
+    expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toMatchObject({
+      favicons: true,
+      defaultPanMode: "select",
+      overviewBelow: 0.55,
+      livePreviewsAbove: 0.65,
+    });
+    await userEvent.click(favicons);
+    await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
 
     await userEvent.click(within(display).getByRole("button", { name: "Dark" }));
     expect(document.documentElement.dataset.theme).toBe("dark");

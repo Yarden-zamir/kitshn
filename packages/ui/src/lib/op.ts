@@ -35,7 +35,7 @@ let passkeyLoginPending: Promise<void> | null = null;
  * Opens the passkey Access login handshake in a popup so Cloudflare Access can mint the `/op/passkey` cookie without a
  * cross-origin fetch redirect. Concurrent callers share one popup.
  */
-function promptPasskeyLogin(): Promise<void> {
+export function promptPasskeyLogin(): Promise<void> {
   if (passkeyLoginPending !== null) return passkeyLoginPending;
   const run = new Promise<void>((resolve, reject) => {
     if (typeof window === "undefined" || typeof window.open !== "function") {

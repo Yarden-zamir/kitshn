@@ -26,8 +26,8 @@ const ACCESS = meta({
 });
 const DOWN = meta({ frameable: false, frameReason: "It did not answer in time." });
 const S = (w: Span["w"], h: Span["h"]) => ({ w, h }) as Span;
-const look = (span: Span, m: SiteMeta | null, display = {}, prefs: Partial<UiPrefs> = {}) =>
-  tileLook("trek.example.com", span, display, { ...DEFAULT_UI_PREFS, ...prefs }, m);
+const look = (span: Span, m: SiteMeta | null, display = {}, prefs: Partial<UiPrefs> = {}, liveZoom = true) =>
+  tileLook("trek.example.com", span, display, { ...DEFAULT_UI_PREFS, ...prefs }, m, liveZoom);
 
 describe("tile look", () => {
   it("shows the favicon unless the card says Type, the metadata has none, or the global pref is off on Auto", () => {
@@ -49,6 +49,8 @@ describe("tile look", () => {
     expect(look(S(3, 3), meta(), { livePreview: "off" }).body).toBe("image");
     expect(look(S(3, 2), meta(), {}, { livePreviews: false }).body).toBe("image");
     expect(look(S(3, 2), meta(), { livePreview: "on" }, { livePreviews: false }).body).toBe("live");
+    expect(look(S(3, 2), meta(), { livePreview: "on" }, {}, false).body).toBe("image");
+    expect(look(S(2, 2), meta(), { livePreview: "on" }, {}, false).body).toBe("description");
   });
 
   it("tries the frame behind Access and on On, and shows the summary for a refusal or a dead site", () => {
