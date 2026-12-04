@@ -128,6 +128,8 @@ describe("kitshn deploy", () => {
       cardId: "app-web-1-prod",
       compose: "services: {}\n",
       env: { DB: "pw", BETA: "1" },
+      recipeKey: "web",
+      environment: "prod",
       hostname: "web.example.com",
       port: null,
       dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },

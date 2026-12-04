@@ -489,6 +489,8 @@ async function deployApp(
         cardId: targetCardId,
         compose: text,
         env,
+        recipeKey: key,
+        environment,
         hostname: hostnames[0]!,
         ...(hostnames.length > 1 ? { hostnames: [...hostnames] } : {}),
         port: compose.port ?? null,

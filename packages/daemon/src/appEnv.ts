@@ -14,13 +14,19 @@ export function accessEnv(access: AppAccess): Record<string, string> {
  * K-1908, K-822: every service of a Compose app gets the kitshn variables of the job, so the app needs no Compose
  * change; a value that the app sets itself wins. No file holds the notify token: the key goes in as null, and each
  * place where Compose interpolated the token (another key, a command, a label, a build arg) becomes
- * `${KITSHN_NOTIFY_TOKEN}` again, which Compose fills in from its own environment at `up`.
+ * `${KITSHN_NOTIFY_TOKEN}` again, which Compose fills in from its own environment at `up`. Each name in `fromEnv` also
+ * goes in as null, so Compose fills it in from its own environment at `up` and no file holds its value.
  */
 export function withAppEnv(
   config: unknown,
-  job: { readonly notify?: Notify | undefined; readonly access?: AppAccess | undefined },
+  job: {
+    readonly notify?: Notify | undefined;
+    readonly access?: AppAccess | undefined;
+    readonly fromEnv?: readonly string[] | undefined;
+  },
 ): unknown {
   const values: Record<string, string | null> = {
+    ...Object.fromEntries((job.fromEnv ?? []).map((name) => [name, null])),
     ...(job.notify ? { KITSHN_NOTIFY_URL: job.notify.url, KITSHN_NOTIFY_TOKEN: null } : {}),
     ...(job.access ? accessEnv(job.access) : {}),
   };
