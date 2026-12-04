@@ -1,7 +1,7 @@
 // Temporary cutover bridge for v2 daemons (protocol 2, such as `89dd96f350c3`) and v2 agent keys. It serves the v2
 // `/agent/*` reads that they call today (`kitshn logs`, `kitshn state --json`) and the `state` ask of a legacy `/connect`
 // socket (`kitshn status`). Remove this file, and its wiring in worker.ts, do.ts and connect.ts, when every machine runs
-// a v3 daemon (K-627) and agents call `/op` (docs/v3/migration.md section 3).
+// a v3 daemon (K-627) and agents call `/op` (.claude/skills/kitshn-migrate-v3/SKILL.md).
 // Every route fails closed: only a verified service token, only the cards that `effectiveAudience` gives its Member,
 // and nothing while the Pause mode is on. Answers keep the v2 shape `{ error: string }`, which the v2 CLI prints.
 import {
