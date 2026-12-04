@@ -23,6 +23,17 @@
 .map.carrying .tile-more {
   pointer-events: none;
 }
+/* Active pan, wheel or touch coast: skip hover hit-tests across tiles and keep the world on its own compositor layer. */
+.map.panning .world,
+.map.pan-active .world,
+.map.wheeling .world,
+.world.glide {
+  will-change: transform;
+}
+.map.pan-active .world,
+.map.wheeling .world {
+  pointer-events: none;
+}
 .world {
   position: absolute;
   left: 0;
@@ -48,6 +59,7 @@
 .room {
   position: absolute;
   z-index: 1;
+  contain: style;
   background: color-mix(in srgb, var(--rc, var(--info)) 14%, var(--surface));
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
@@ -331,6 +343,7 @@
 .tile {
   position: absolute;
   z-index: 4;
+  contain: layout style;
   display: flex;
   flex-direction: column;
   overflow: hidden;

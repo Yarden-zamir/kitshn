@@ -11,7 +11,7 @@ import {
   type MemberId,
   type RoomId,
 } from "@kitshn/core/client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -218,29 +218,32 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setSelection(NO_CARDS);
     setPanel(name);
   };
-  const closePanel = () => {
+  const closePanel = useCallback(() => {
     setPanel(null);
     setSpotlight(null);
-  };
+  }, []);
   /** Selects one card and opens its panel. */
-  const openCardPanel = (cardId: CardId) => {
-    closePanel();
+  const openCardPanel = useCallback((cardId: CardId) => {
+    setPanel(null);
+    setSpotlight(null);
     setInboxOpen(false);
     setSelection(new Set([cardId]));
     setOpenCard(cardId);
-  };
-  const closeCardPanel = () => {
+  }, []);
+  const closeCardPanel = useCallback(() => {
     setOpenCard(null);
     setSelection(NO_CARDS);
-  };
+  }, []);
   /** A selection from the map. One card shows its ring only; 2 or more open the Group Detail panel. */
-  const selectCards = (next: ReadonlySet<CardId>) => {
+  const selectCards = useCallback((next: ReadonlySet<CardId>) => {
     setSelection(next);
     setOpenCard(null);
     if (next.size < 2) return;
-    closePanel();
+    setPanel(null);
+    setSpotlight(null);
     setInboxOpen(false);
-  };
+  }, []);
+  const editMember = useCallback((member: MemberId | null) => setMemberEdit({ member }), []);
   const openInbox = () => {
     closePanel();
     setOpenCard(null);
@@ -274,7 +277,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   };
 
   const snapshot = store.snapshot;
-  const graph = snapshot === null ? null : graphOf(snapshot.graph);
+  const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
   const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
   const pauseMode = snapshot?.pauseMode ?? "off";
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
@@ -282,8 +285,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
-  const cardActivity = byCard(activities.values());
-  const looseJobs = [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length;
+  const cardActivity = useMemo(() => byCard(activities.values()), [activities]);
+  const looseJobs = useMemo(
+    () => [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length,
+    [activities],
+  );
 
   const paletteEntries = (graph: Graph): PaletteEntry[] => [
     { id: "new-room", group: "Action", label: "New Room", run: () => setNewRoom(true) },
@@ -451,7 +457,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             selection={selection}
             onSelect={selectCards}
             onOpenCard={openCardPanel}
-            onEditMember={(member) => setMemberEdit({ member })}
+            onEditMember={editMember}
             onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
             ref={map}
           />

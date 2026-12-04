@@ -23,6 +23,8 @@ export function OgImage({ src, className }: { readonly src: string; readonly cla
       src={src}
       alt=""
       draggable={false}
+      loading="lazy"
+      decoding="async"
       // The image lives on another site: it must not learn which kitshn page shows it.
       referrerPolicy="no-referrer"
       onError={() => setBroken(src)}

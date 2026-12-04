@@ -117,9 +117,10 @@ export type IconName = keyof typeof ICONS;
 /** The strongest tilt in degrees, for an icon at the left or right edge of the page. */
 const MAX_TILT = 12;
 
-/** Each mounted icon and its own random share (50–100%) of the tilt. */
-const tilted = new Map<SVGSVGElement, number>();
+/** Each mounted icon, its random share (50–100%) of the tilt, and the last angle written to its style. */
+const tilted = new Map<SVGSVGElement, { readonly share: number; angle: string }>();
 let tiltFrame: number | null = null;
+let tiltTimer: ReturnType<typeof setTimeout> | null = null;
 
 const tiltOf = (svg: SVGSVGElement, share: number, half: number) => {
   const box = svg.getBoundingClientRect();
@@ -130,31 +131,49 @@ const tiltOf = (svg: SVGSVGElement, share: number, half: number) => {
 /** Tilts every icon again for its place now. All reads come before all writes, so layout runs once. */
 function retiltNow() {
   tiltFrame = null;
+  if (tiltTimer !== null) {
+    clearTimeout(tiltTimer);
+    tiltTimer = null;
+  }
   const half = window.innerWidth / 2;
-  if (half <= 0) return;
-  const angles = [...tilted].map(([svg, share]) => [svg, tiltOf(svg, share, half)] as const);
-  for (const [svg, angle] of angles) svg.style.rotate = angle;
+  if (half <= 0 || tilted.size === 0) return;
+  const updates: Array<readonly [SVGSVGElement, { readonly share: number; angle: string }, string]> = [];
+  for (const [svg, entry] of tilted) {
+    const angle = tiltOf(svg, entry.share, half);
+    if (angle !== entry.angle) updates.push([svg, entry, angle]);
+  }
+  for (const [svg, entry, angle] of updates) {
+    entry.angle = angle;
+    svg.style.rotate = angle;
+  }
 }
 
-/** Asks for one tilt pass on the next frame, for icons that moved (a pan, a zoom, a drag or a drop). */
+/** Asks for one tilt pass on the next frame, for icons that mounted or moved. */
 export function retiltIcons() {
   if (tiltFrame === null) tiltFrame = requestAnimationFrame(retiltNow);
 }
 
+/** Debounces `retiltIcons` until continuous motion (pan, wheel, pinch, glide) settles, avoiding per-frame layout reads. */
+export function scheduleRetilt(delayMs = 140) {
+  if (tiltTimer !== null) clearTimeout(tiltTimer);
+  tiltTimer = setTimeout(() => {
+    tiltTimer = null;
+    retiltIcons();
+  }, delayMs);
+}
+
 /**
  * Every icon tilts away from the page center: left of center to the left, right of center to the right. The angle
- * grows with the distance from the center, up to `MAX_TILT`, times a random 50–100% that the icon keeps. It tilts
- * when it mounts and again on each `retiltIcons`, with a CSS transition between angles.
+ * grows with the distance from the center, up to `MAX_TILT`, times a random 50–100% that the icon keeps. Initial
+ * mount tilts batch into one animation frame so mounting many cards does not force per-icon synchronous layouts.
  */
 function useTilt() {
   const ref = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
     const svg = ref.current;
     if (!svg) return;
-    const share = 0.5 + Math.random() / 2;
-    tilted.set(svg, share);
-    const half = window.innerWidth / 2;
-    if (half > 0) svg.style.rotate = tiltOf(svg, share, half);
+    tilted.set(svg, { share: 0.5 + Math.random() / 2, angle: "" });
+    retiltIcons();
     return () => {
       tilted.delete(svg);
     };

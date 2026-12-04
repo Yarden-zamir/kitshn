@@ -2,12 +2,19 @@
 // `effectiveAudience`); a drag onto a Room, a card or an Access Matrix tier wires a Member there, or makes the target
 // public for Everyone. `+ Member` and `Edit` (of the highlighted Member) open the Member editor.
 import type { Graph, Member, MemberId, RoomId } from "@kitshn/core/client";
-import type { PointerEvent } from "react";
+import { memo, useMemo, type PointerEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { memberIcon } from "./AccessMatrix.tsx";
-import { EVERYONE, EVERYONE_LABEL, sameWho, type Highlight, type WhoPick } from "./model.ts";
+import {
+  EVERYONE,
+  EVERYONE_LABEL,
+  memberRoomCounts,
+  sameWho,
+  type Highlight,
+  type WhoPick,
+} from "./model.ts";
 
 type Section = "people" | "agents" | "machines" | "sets";
 const SECTIONS: readonly { readonly key: Section; readonly title: string }[] = [
@@ -44,9 +51,9 @@ export const reachedRooms = (graph: Graph, highlight: Highlight): number => {
 
 export interface WhoDrawerProps {
   readonly graph: Graph;
+  readonly now: number;
   readonly open: boolean;
   readonly active: WhoPick | null;
-  readonly reach: (who: WhoPick) => Highlight;
   readonly onToggle: () => void;
   readonly onHighlight: (who: WhoPick | null) => void;
   /** Opens the Member editor: null for a new Member. */
@@ -87,12 +94,23 @@ function WhoChip({ who, icon, name, count, active, onHighlight, onPress }: WhoCh
   );
 }
 
-export function WhoDrawer(props: WhoDrawerProps) {
-  const { graph, active } = props;
+export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
+  const { graph, now, open, active } = props;
   const activeMember = active?.kind === "member" ? graph.members.get(active.memberId) : undefined;
-  const count = (who: WhoPick) => reachedRooms(graph, props.reach(who));
+  const needsCounts = open || activeMember !== undefined || active?.kind === "everyone";
+  const roomCounts = useMemo(
+    () => (needsCounts ? memberRoomCounts(graph, now) : null),
+    [needsCounts, graph, now],
+  );
+  const count = (who: WhoPick) =>
+    who.kind === "everyone" ? (roomCounts?.everyone ?? 0) : (roomCounts?.members.get(who.memberId) ?? 0);
 
-  if (!props.open)
+  const members = useMemo(
+    () => (open ? [...graph.members.values()].sort((a, b) => a.name.localeCompare(b.name)) : []),
+    [open, graph],
+  );
+
+  if (!open)
     return (
       <Button
         className="who-fab"
@@ -111,7 +129,6 @@ export function WhoDrawer(props: WhoDrawerProps) {
       </Button>
     );
 
-  const members = [...graph.members.values()].sort((a, b) => a.name.localeCompare(b.name));
   return (
     <aside className="who" aria-label="Who" onPointerDown={(event) => event.stopPropagation()}>
       <header className="who-head">
@@ -180,4 +197,4 @@ export function WhoDrawer(props: WhoDrawerProps) {
       </p>
     </aside>
   );
-}
+});

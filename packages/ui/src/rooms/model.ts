@@ -78,6 +78,13 @@ export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
   return audience.publicView || audience.grants.length > 0;
 }
 
+/** Every lit card id in `graph` at `now`, computed in one pass so callers do not repeat `isLit` per card. */
+export function litCardIds(graph: Graph, now: number): ReadonlySet<CardId> {
+  const lit = new Set<CardId>();
+  for (const id of graph.cards.keys()) if (isLit(graph, id, now)) lit.add(id);
+  return lit;
+}
+
 export type GridItem =
   | { readonly kind: "card"; readonly rect: GridRect; readonly card: Card }
   | {
@@ -328,6 +335,50 @@ export function publicVia(graph: Graph, target: Target): Room | null {
     if (room?.public) return room;
   }
   return null;
+}
+
+export interface MemberRoomCounts {
+  readonly everyone: number;
+  readonly members: ReadonlyMap<MemberId, number>;
+}
+
+/**
+ * How many top-level Rooms each Member (and Everyone) reaches at `now`, computed in a single O(cards + rooms) pass
+ * over `effectiveAudience` instead of calling `memberReach` once per Member.
+ */
+export function memberRoomCounts(graph: Graph, now: number): MemberRoomCounts {
+  const top = (id: RoomId) => graph.rooms.get(id)?.parentRoomId ?? id;
+  const leafRooms = new Map<MemberId, Set<RoomId>>();
+  const everyoneRooms = new Set<RoomId>();
+  const record = (target: Target, topRoomId: RoomId) => {
+    const audience = effectiveAudience(graph, target, now);
+    if (audience.publicView) everyoneRooms.add(topRoomId);
+    for (const grant of audience.grants) {
+      let set = leafRooms.get(grant.leafId);
+      if (set === undefined) {
+        set = new Set<RoomId>();
+        leafRooms.set(grant.leafId, set);
+      }
+      set.add(topRoomId);
+    }
+  };
+  for (const room of graph.rooms.values()) record(roomTarget(room.id), top(room.id));
+  for (const card of graph.cards.values()) record(cardTarget(card.id), top(card.roomId));
+
+  const members = new Map<MemberId, number>();
+  for (const member of graph.members.values()) {
+    if (member.kind === "leaf") {
+      members.set(member.id, leafRooms.get(member.id)?.size ?? 0);
+      continue;
+    }
+    const union = new Set<RoomId>();
+    for (const leaf of leavesOf(graph, member.id)) {
+      const rooms = leafRooms.get(leaf);
+      if (rooms) for (const roomId of rooms) union.add(roomId);
+    }
+    members.set(member.id, union.size);
+  }
+  return { everyone: everyoneRooms.size, members };
 }
 
 /** Why Everyone cannot go on `target` at `level`, or null when it can. */

@@ -12,7 +12,19 @@ import { applyCall, k105Refusal, newWireCall } from "./apply.ts";
 import { demoGraph } from "./demo.ts";
 import { parseDrop, resolveCardDrop, tierDrop } from "./drop.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
-import { PRIVATE_ROOM_ID, isLit, layoutRooms, memberReach, packRoom, rollup, sumWires } from "./model.ts";
+import {
+  PRIVATE_ROOM_ID,
+  isLit,
+  layoutRooms,
+  litCardIds,
+  memberReach,
+  memberRoomCounts,
+  packRoom,
+  publicReach,
+  rollup,
+  sumWires,
+} from "./model.ts";
+import { reachedRooms } from "./WhoDrawer.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -33,6 +45,19 @@ describe("rooms view model", () => {
     expect(isLit(g, card("trip-video"), NOW)).toBe(true);
     expect(isLit(g, card("trek-site"), NOW)).toBe(true);
     expect(isLit(g, card("trip-video"), NOW + 25 * 3_600_000)).toBe(false);
+    expect(litCardIds(g, NOW)).toEqual(new Set([...g.cards.keys()].filter((id) => isLit(g, id, NOW))));
+    expect(litCardIds(g, NOW + 25 * 3_600_000)).toEqual(
+      new Set([...g.cards.keys()].filter((id) => isLit(g, id, NOW + 25 * 3_600_000))),
+    );
+  });
+
+  it("computes every member's reached-room count in one pass, matching memberReach", () => {
+    const g = graph();
+    const counts = memberRoomCounts(g, NOW);
+    expect(counts.everyone).toBe(reachedRooms(g, publicReach(g)));
+    for (const memberId of g.members.keys()) {
+      expect(counts.members.get(memberId) ?? 0).toBe(reachedRooms(g, memberReach(g, memberId, NOW)));
+    }
   });
 
   it("finds where a Member reaches through its sets, with the best level", () => {

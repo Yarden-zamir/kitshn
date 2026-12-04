@@ -94,6 +94,47 @@ describe("site meta store", () => {
     });
     expect(listener).toHaveBeenCalled();
   });
+
+  it("notifies only the matching (cardId, address) subscriber via subscribeKey", async () => {
+    const { fetchMeta, calls } = deferredFetch();
+    const store = createSiteMetaStore(fetchMeta);
+    const trekListener = vi.fn();
+    const otherListener = vi.fn();
+    store.subscribeKey?.("trek", "trek.example.com", trekListener);
+    store.subscribeKey?.("other", "other.example.com", otherListener);
+
+    store.load("trek", "trek.example.com");
+    expect(trekListener).toHaveBeenCalledTimes(1);
+    expect(otherListener).toHaveBeenCalledTimes(0);
+
+    calls[0]!.resolve(meta());
+    await vi.waitFor(() => expect(store.get("trek", "trek.example.com")?.status).toBe("ready"));
+    expect(trekListener).toHaveBeenCalledTimes(2);
+    expect(otherListener).toHaveBeenCalledTimes(0);
+  });
+
+  it("caps concurrent background loads at 6 and drains queued cards as earlier fetches settle", async () => {
+    const { fetchMeta, calls } = deferredFetch();
+    const store = createSiteMetaStore(fetchMeta);
+    for (let i = 0; i < 9; i += 1) store.load(`c${i}`, `c${i}.example.com`);
+    expect(fetchMeta).toHaveBeenCalledTimes(6);
+    expect(store.get("c8", "c8.example.com")).toEqual({ status: "loading" });
+
+    // Explicit refresh bypasses the background queue.
+    const refreshed = store.refresh("urgent", "urgent.example.com");
+    expect(fetchMeta).toHaveBeenCalledTimes(7);
+    expect(calls[6]!.cardId).toBe("urgent");
+    calls[6]!.resolve(meta({ cardId: "urgent" }));
+    await refreshed;
+
+    // Settling the first 3 background loads (including a rejection) drains the remaining 3 queued cards.
+    calls[0]!.reject(new Error("HTTP 502"));
+    calls[1]!.resolve(meta({ cardId: "c1" }));
+    calls[2]!.resolve(meta({ cardId: "c2" }));
+    await vi.waitFor(() => expect(fetchMeta).toHaveBeenCalledTimes(10));
+    expect(calls.slice(7).map((call) => call.cardId)).toEqual(["c6", "c7", "c8"]);
+    expect(store.get("c0", "c0.example.com")).toMatchObject({ status: "failed", message: "HTTP 502" });
+  });
 });
 
 describe("meta route", () => {
