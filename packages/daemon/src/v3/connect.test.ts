@@ -379,7 +379,7 @@ describe("/connect after accepted", () => {
     host.unregisterExternal("t3");
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toHaveLength(1);
-    // Reconnecting and explicitly calling expose([]) clears the bucket cleanly.
+    // Explicitly calling expose([]) clears the bucket cleanly.
     host.registerExternal(external);
     host.setExternalExposures("t3", []);
     await until(() => worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3").length === 2);
@@ -388,6 +388,38 @@ describe("/connect after accepted", () => {
       plugin: "t3",
       exposures: [],
     });
+  });
+
+  it("re-emits an external plugin's exposures if it disconnected while offline and reconnected after accepted", async () => {
+    const host = new PluginHost([demo]);
+    const external = {
+      name: "t3",
+      version: "1.0.0",
+      ops: [],
+      call: async () => null,
+      stream: async () => {},
+    };
+    const route = {
+      kind: "tunnel" as const,
+      cardId: C("t3-card"),
+      hostname: "t3-mac.example.com",
+      service: { kind: "port" as const, port: 3773 },
+    };
+    // 1. Plugin exposes while daemon is offline, then disconnects before daemon connects.
+    host.registerExternal(external);
+    host.setExternalExposures("t3", [route]);
+    host.unregisterExternal("t3");
+    // 2. Daemon connects and completes handshake without t3.
+    const { worker } = await setup({ host });
+    await handshake(worker);
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toEqual([]);
+    // 3. Plugin reconnects and re-exposes the exact same route: daemon must emit it to the Worker.
+    host.registerExternal(external);
+    host.setExternalExposures("t3", [route]);
+    await until(() => worker.texts.some((m) => m.type === "exposures" && m.plugin === "t3"));
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toEqual([
+      { type: "exposures", plugin: "t3", exposures: [route] },
+    ]);
   });
 
   it("reads a reach push with the kind and level of each peer, and one from before them", async () => {

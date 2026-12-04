@@ -115,6 +115,9 @@ export class PluginHost {
    */
   unregisterExternal(name: string) {
     if (!this.#externals.delete(name)) return;
+    // Keep `#lastExposures` in sync without emitting `"exposures"`, so if the plugin later reconnects and reports the
+    // same list after a daemon reconnect, `#exposuresMaybeChanged()` still emits it.
+    this.#lastExposures = JSON.stringify(this.exposureBuckets());
     this.#emit("plugins");
   }
 

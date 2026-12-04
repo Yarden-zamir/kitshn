@@ -97,12 +97,17 @@ export function exposuresOf(
     });
   }
   // K-817: after explicit daemon exposures keep their exact service, any extra valid hostnames on a card's body
-  // (such as a custom domain in `KITSHN_ZONES`) share that card's tunnel service.
+  // (such as a custom domain in `KITSHN_ZONES`) share that card's tunnel service, provided no earlier card in graph
+  // order owns that hostname (`claimedHostnames` / `placedTunnels` first-holder rule).
+  const bodyOwner = new Map<string, CardId>();
+  for (const card of graph.cards.values())
+    for (const hostname of placedHostnames(card, config))
+      if (!bodyOwner.has(hostname)) bodyOwner.set(hostname, card.id);
   for (const [cardId, target] of cardTarget) {
     const card = graph.cards.get(cardId);
     if (card === undefined) continue;
     for (const extra of placedHostnames(card, config)) {
-      if (claimed.has(extra)) continue;
+      if (claimed.has(extra) || bodyOwner.get(extra) !== cardId) continue;
       claimed.add(extra);
       reported.push({
         cardId,

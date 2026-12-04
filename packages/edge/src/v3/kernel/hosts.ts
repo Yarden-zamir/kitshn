@@ -155,8 +155,9 @@ export function cardHostnames(body: unknown): string[] {
 
 /**
  * The hostnames that cards hold, and the card of each: every card body, then the daemon exposures of every bucket
- * except `(exceptPlace, exceptPlugin)` (whose new report replaces its old one; a per-plugin report also ignores any
- * pre-bucket flat row on `exceptPlace` so it can migrate its own hostnames). The first holder keeps a hostname.
+ * except `(exceptPlace, exceptPlugin)` (whose new report replaces its old one; pre-bucket flat rows stay claimed so
+ * another card cannot hijack a bare card's hostname during rolling upgrade, while the card itself may still reclaim
+ * its own hostname). The first holder keeps a hostname.
  */
 export function claimedHostnames(
   sql: SqlStorage,
@@ -172,7 +173,7 @@ export function claimedHostnames(
     const excluded =
       exceptPlace !== null &&
       tunnel.placeId === exceptPlace &&
-      (exceptPlugin === undefined || tunnel.plugin === exceptPlugin || tunnel.plugin === null);
+      (exceptPlugin === undefined || tunnel.plugin === exceptPlugin);
     if (!excluded && !claimed.has(tunnel.hostname)) claimed.set(tunnel.hostname, tunnel.cardId);
   }
   return claimed;

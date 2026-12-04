@@ -57,15 +57,13 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
           try {
             return await upsert(path, id, record);
           } catch (error) {
-            // Adopt an existing kitshn-commented DNS record on Cloudflare 81053 (record already exists) instead of
-            // retrying a failing POST every hour (for example records created by kitshn 2 before cutover).
-            if (
-              id !== null ||
-              !(error instanceof CfApiError) ||
-              error.status !== 400 ||
-              !error.message.includes("81053")
-            )
-              throw error;
+            // Adopt an existing kitshn-commented DNS record on Cloudflare 81053 (CNAME conflict) or 81057 (identical
+            // A/AAAA record already exists) instead of retrying a failing POST every hour.
+            const exists =
+              error instanceof CfApiError &&
+              error.status === 400 &&
+              (error.message.includes("81053") || error.message.includes("81057"));
+            if (id !== null || !exists) throw error;
             const existing = await api<readonly { id: string; type: string; comment?: string | null }[]>(
               "GET",
               `${path}?name=${encodeURIComponent(record.name)}`,
@@ -74,7 +72,7 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
               (item) =>
                 (item.type === "CNAME" || item.type === "A" || item.type === "AAAA") &&
                 typeof item.comment === "string" &&
-                item.comment.startsWith("kitshn"),
+                (item.comment === "kitshn" || item.comment.startsWith("kitshn ")),
             );
             if (match === undefined) throw error;
             return upsert(path, match.id, record);

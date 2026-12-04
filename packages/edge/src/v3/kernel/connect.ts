@@ -636,12 +636,14 @@ export class ConnectBridge {
         const coveredCards = new Set(accepted.map((each) => each.cardId));
         const coveredHosts = new Set(accepted.map((each) => each.hostname));
         const oldList = decodeTunnels(JSON.parse(new TextDecoder().decode(legacy)));
-        const kept = oldList.filter(
-          (each) =>
-            graph.cards.get(each.cardId)?.placeId === placeId &&
-            !coveredCards.has(each.cardId) &&
-            !coveredHosts.has(each.hostname.toLowerCase()),
-        );
+        const kept = oldList.filter((each) => {
+          const card = graph.cards.get(each.cardId);
+          if (card?.placeId !== placeId) return false;
+          if (coveredCards.has(each.cardId) || coveredHosts.has(each.hostname.toLowerCase())) return false;
+          // An immediate `expose([])` from a named plugin clears pre-migration flat-row entries of its own card kinds.
+          if (plugin !== "legacy" && pluginOwnsKind(plugin, card.kind)) return false;
+          return true;
+        });
         if (kept.length !== oldList.length) {
           changed = true;
           if (kept.length === 0) store.deletePluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
@@ -758,6 +760,7 @@ export class ConnectBridge {
     const tunnels = new Map(daemonTunnels(sql, graph).map((tunnel) => [tunnel.cardId, tunnel.hostname]));
     const peers = reachOf(graph, placeId, now, tunnels, {
       zone: this.config.zone?.toLowerCase() || null,
+      extraZones: this.config.extraZones ?? [],
       reserved: this.reservedHosts(),
       claimed: claimedHostnames(sql, graph),
     });
@@ -1078,12 +1081,8 @@ function reachOf(
   if (leaf === null) return [];
   const bodyAddress = (card: Card) => {
     const text = (textField(card.body, "address") ?? textField(card.body, "hostname"))?.toLowerCase();
-    const { zone } = rules;
     return text !== undefined &&
-      zone !== null &&
-      HOSTNAME.test(text) &&
-      text.endsWith(`.${zone}`) &&
-      !rules.reserved.has(text) &&
+      tunnelHostProblem(text, rules.zone, rules.reserved, rules.extraZones) === null &&
       rules.claimed.get(text) === card.id
       ? text
       : null;

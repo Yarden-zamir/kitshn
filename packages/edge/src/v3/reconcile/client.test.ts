@@ -89,7 +89,33 @@ describe("cloudflareClient", () => {
       ["PUT", "/zones/z1/dns_records/dns-v2", record],
     ]);
 
-    existing = [{ id: "manual-1", type: "CNAME", comment: "hand-made" }];
+    existing = [{ id: "manual-1", type: "CNAME", comment: "kitshn-like-not-ours" }];
     await expect(client.put({ kind: "dns", key: "onion-climbers.com", body }, null)).rejects.toThrow("81053");
+
+    // 81057 (identical AAAA record already exists) also adopts an exact "kitshn" comment.
+    existing = [{ id: "aaaa-1", type: "AAAA", comment: "kitshn" }];
+    const api81057: Api = async <T>(method: string, _path: string, _body?: unknown) => {
+      if (method === "POST")
+        throw new CfApiError(400, "POST /zones/z1/dns_records failed (400): 81057: Record already exists.");
+      if (method === "GET") return existing as T;
+      return { id: "aaaa-1" } as T;
+    };
+    const aaaa = {
+      zoneId: "z1",
+      type: "AAAA",
+      name: "files.example.com",
+      content: "100::",
+      proxied: true,
+      comment: "kitshn",
+    } as const;
+    expect(
+      await cloudflareClient(api81057, "acct").put(
+        { kind: "dns", key: "files.example.com", body: aaaa },
+        null,
+      ),
+    ).toEqual({
+      id: "aaaa-1",
+      aud: "",
+    });
   });
 });

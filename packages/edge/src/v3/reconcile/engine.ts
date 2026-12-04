@@ -614,12 +614,12 @@ function adoptListed(
   const owned = new Set(
     [...rows.values()].flatMap((each) => (each.applied === null ? [] : [each.applied.id])),
   );
-  const app = listed.find(
+  const domain = body.domain.toLowerCase();
+  const candidates = listed.filter(
     (each) =>
-      each.name.startsWith(ACCESS_NAME_PREFIX) &&
-      each.domain.toLowerCase() === body.domain.toLowerCase() &&
-      !owned.has(each.id),
+      each.name.startsWith(ACCESS_NAME_PREFIX) && each.domain.toLowerCase() === domain && !owned.has(each.id),
   );
+  const app = candidates.find((each) => each.name === body.name) ?? candidates[0];
   if (app === undefined) return;
   row.applied = { id: app.id, aud: app.aud, body: { name: app.name, domain: app.domain }, revoke: false };
 }

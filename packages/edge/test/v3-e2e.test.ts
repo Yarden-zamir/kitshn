@@ -2304,12 +2304,16 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await waitFor(async () => ((await readKey("vps-1"))?.length ?? 0) === 2, "flat row stored");
     // An upgraded daemon reports only the "legacy" bucket at boot before "t3" connects:
     // groceries moves to vps-1/legacy while t3 stays preserved in the flat row until "t3" reports.
+    // Another card in "legacy" cannot hijack t3.example.com out of the flat row.
     daemon.send({
       type: "exposures",
       plugin: "legacy",
-      exposures: [tunnel("groceries", "groceries.example.com")],
+      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("groceries", "t3.example.com")],
     });
     await waitFor(async () => ((await readKey("vps-1/legacy"))?.length ?? 0) === 1, "legacy bucket stored");
+    expect(await readKey("vps-1/legacy")).toEqual([
+      { cardId: "groceries", hostname: "groceries.example.com", service: { kind: "port", port: 3773 } },
+    ]);
     expect(await readKey("vps-1")).toEqual([
       { cardId: "t3-app", hostname: "t3.example.com", service: { kind: "port", port: 3773 } },
     ]);
@@ -2568,6 +2572,15 @@ describe("tunnel rules of placed cards (#348)", () => {
         public: false,
         body: {},
       });
+      // Earlier card in graph order owns taken.onion-climbers.com, so climbing cannot hijack it via extra hostnames.
+      putCard(sql, {
+        id: "aa-earlier",
+        kind: "compose-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: { address: "taken.onion-climbers.com" },
+      });
       putCard(sql, {
         id: "climbing",
         kind: "compose-app",
@@ -2576,8 +2589,23 @@ describe("tunnel rules of placed cards (#348)", () => {
         public: true,
         body: {
           address: "climbing.example.com",
-          v2: { addresses: ["climbing.example.com", "onion-climbers.com"] },
+          v2: { addresses: ["climbing.example.com", "onion-climbers.com", "taken.onion-climbers.com"] },
         },
+      });
+      putCfObject(sql, {
+        kind: "tunnel_ingress",
+        key: "tun-1",
+        desired: null,
+        applied: {
+          id: "tun-1",
+          aud: "",
+          body: {
+            tunnelId: "tun-1",
+            ingress: [{ hostname: "taken.onion-climbers.com", service: "unix:/run/earlier.sock" }],
+          },
+        },
+        error: null,
+        retryAt: null,
       });
       // A plugin card with no body.address: per-plugin bucket keeps it alive when other plugins report.
       putCard(sql, {
@@ -2629,6 +2657,7 @@ describe("tunnel rules of placed cards (#348)", () => {
         { hostname: "climbing.example.com", service: "unix:/run/climbing.sock" },
         { hostname: "onion-climbers.com", service: "unix:/run/climbing.sock" },
         { hostname: "t3-vps.example.com", service: "http://localhost:3773" },
+        { hostname: "taken.onion-climbers.com", service: "unix:/run/earlier.sock" },
       ],
     });
     const dnsPuts = cf.calls
