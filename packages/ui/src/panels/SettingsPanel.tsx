@@ -91,18 +91,9 @@ export interface SettingsPanelProps {
   readonly onClose: () => void;
 }
 
-export function SettingsPanel({
-  source,
-  admin,
-  now,
-  theme,
-  onTheme,
-  pauseMode,
-  onPause,
-  onInspectPlugins,
-  subscribeBrowser = browserPushDevice,
-  onClose,
-}: SettingsPanelProps) {
+export function SettingsPanel(props: SettingsPanelProps) {
+  const { source, admin, now, theme, onTheme, pauseMode, onPause, onInspectPlugins, onClose } = props;
+  const subscribeBrowser = props.subscribeBrowser ?? browserPushDevice;
   return (
     <OverlayPanel heading="Settings" onClose={onClose}>
       <div className="ops-panel">

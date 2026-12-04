@@ -7,7 +7,9 @@ export type FieldProps = Omit<ComponentProps<"input">, "title" | "id"> & {
   readonly error?: string | null;
 };
 
-export function Field({ label, error = null, className, ...rest }: FieldProps) {
+export function Field(props: FieldProps) {
+  const { label, className, ...rest } = props;
+  const error = props.error ?? null;
   const id = useId();
   const errorId = `${id}-error`;
   return (

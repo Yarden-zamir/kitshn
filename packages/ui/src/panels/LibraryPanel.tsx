@@ -43,13 +43,15 @@ export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClo
   };
   const removeCard = async (item: LibraryItem) => {
     setConfirm(null);
+    let refusal: string | null;
     try {
-      const refusal = resultNotice(await deleteCard(item.id));
-      setNotice(refusal ?? `Deleted ${item.name}. Undo brings it back.`);
-      if (refusal === null) reload();
+      refusal = resultNotice(await deleteCard(item.id));
     } catch (error) {
       setNotice(`Could not delete ${item.name}: ${messageOf(error)}`);
+      return;
     }
+    setNotice(refusal ?? `Deleted ${item.name}. Undo brings it back.`);
+    if (refusal === null) reload();
   };
 
   return (

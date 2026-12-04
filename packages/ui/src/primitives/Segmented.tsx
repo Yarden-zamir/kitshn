@@ -22,15 +22,10 @@ export interface SegmentedProps<T extends string> {
 const STEP: Partial<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
 /** One choice of a few. Each option is a toggle button with `aria-pressed`; arrow keys move the choice. */
-export function Segmented<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-  disabled = false,
-  size = "md",
-  className,
-}: SegmentedProps<T>) {
+export function Segmented<T extends string>(props: SegmentedProps<T>) {
+  const { label, options, value, onChange, className } = props;
+  const disabled = props.disabled ?? false;
+  const size = props.size ?? "md";
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const current = options.findIndex((option) => option.value === value);
     const step = STEP[event.key];

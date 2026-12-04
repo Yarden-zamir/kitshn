@@ -199,4 +199,17 @@ describe("applyCall and K-105", () => {
       k105Refusal(snapshot(), { name: "wire.delete", input: { wireId: "w-sites-dana" as WireId } }, NOW),
     ).toBeNull();
   });
+
+  it("keeps packed item and rect references intact when only room positions move", () => {
+    const graph = buildGraph(demoGraph(NOW));
+    const initial = layoutRooms(graph, EMPTY_LAYOUT);
+    const sites = initial.find((box) => box.room.id === ("sites" as RoomId))!;
+    const moved = layoutRooms(graph, {
+      ...EMPTY_LAYOUT,
+      rooms: { [sites.room.id]: { x: sites.x + 120, y: sites.y + 40, cols: sites.cols } },
+    });
+    const movedSites = moved.find((box) => box.room.id === ("sites" as RoomId))!;
+    expect(movedSites.items).toBe(sites.items);
+    expect(movedSites.items[0]?.rect).toBe(sites.items[0]?.rect);
+  });
 });

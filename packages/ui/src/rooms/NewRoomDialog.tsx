@@ -31,9 +31,8 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
       else setAlert(notice);
     } catch (error) {
       setAlert(String(error));
-    } finally {
-      setSending(false);
     }
+    setSending(false);
   };
 
   return (

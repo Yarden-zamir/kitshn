@@ -56,36 +56,54 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
   };
 }
 
-export const readUiPrefs = (): UiPrefs => decodeUiPrefs(readRaw());
+/** The decoded preferences, cached in memory so `useUiPrefs` avoids `localStorage.getItem` on every render. */
+let cached: { readonly raw: string | null; readonly prefs: UiPrefs } = { raw: null, prefs: DEFAULT_UI_PREFS };
+let subscribers = 0;
+
+function refreshCache(): UiPrefs {
+  const raw = readRaw();
+  if (raw !== cached.raw) cached = { raw, prefs: decodeUiPrefs(raw) };
+  return cached.prefs;
+}
+
+export const readUiPrefs = (): UiPrefs => refreshCache();
 
 export function writeUiPrefs(patch: Partial<UiPrefs>): void {
   const next = { ...readUiPrefs(), ...patch };
+  const raw = JSON.stringify(next);
   try {
-    localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next));
+    localStorage.setItem(UI_PREFS_KEY, raw);
   } catch {
     // Blocked storage loses the preference: the UI then keeps the defaults.
   }
+  cached = { raw, prefs: next };
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
 function subscribe(onChange: () => void) {
+  if (subscribers === 0) refreshCache();
+  subscribers += 1;
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === UI_PREFS_KEY) onChange();
+    if (event.key === null || event.key === UI_PREFS_KEY) {
+      refreshCache();
+      onChange();
+    }
+  };
+  const onLocal = () => {
+    refreshCache();
+    onChange();
   };
   window.addEventListener("storage", onStorage);
-  window.addEventListener(CHANGE_EVENT, onChange);
+  window.addEventListener(CHANGE_EVENT, onLocal);
   return () => {
+    subscribers = Math.max(0, subscribers - 1);
     window.removeEventListener("storage", onStorage);
-    window.removeEventListener(CHANGE_EVENT, onChange);
+    window.removeEventListener(CHANGE_EVENT, onLocal);
   };
 }
 
-/** The decoded preferences, memoized by the stored text so `useSyncExternalStore` sees a stable snapshot. */
-let cached: { readonly raw: string | null; readonly prefs: UiPrefs } = { raw: null, prefs: DEFAULT_UI_PREFS };
 function snapshot(): UiPrefs {
-  const raw = readRaw();
-  if (raw !== cached.raw) cached = { raw, prefs: decodeUiPrefs(raw) };
-  return cached.prefs;
+  return subscribers === 0 ? refreshCache() : cached.prefs;
 }
 
 /** The preferences, live: a change in this tab (`writeUiPrefs`) or in another tab renders again. */

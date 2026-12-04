@@ -42,6 +42,29 @@ const unreached = (error: unknown): OpResult<OpName> => ({
   error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
 });
 
+/** Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. */
+async function sendCalls(source: RoomsSource, calls: readonly Call[]): Promise<OpResult<OpName>[]> {
+  const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> =>
+    (passkey
+      ? source.call(call.name, call.input as never, { passkey: true })
+      : source.call(call.name, call.input as never)
+    ).catch((error: unknown) => unreached(error));
+  const results: OpResult<OpName>[] = [];
+  let usePasskey = false;
+  for (const call of calls) {
+    // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
+    let result = await send(call, usePasskey);
+    if (!usePasskey && !result.ok && "error" in result && result.error.code === "passkey") {
+      // Retry once through the passkey Access app (K-1723) and reuse it for the rest of the batch.
+      usePasskey = true;
+      result = await send(call, true);
+    }
+    results.push(result);
+    if (!result.ok) break;
+  }
+  return results;
+}
+
 /** The session Undo stack after `call` answered `result`. */
 function undoAfter(
   stack: readonly ChangeId[],
@@ -86,12 +109,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   > => {
     loadSeq.current += 1;
     const seq = loadSeq.current;
+    let next: RoomsSnapshot;
     try {
-      const next = await source.load();
-      return seq === loadSeq.current ? { status: "ok", snapshot: next } : { status: "stale" };
+      next = await source.load();
     } catch (error) {
       return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
     }
+    return seq === loadSeq.current ? { status: "ok", snapshot: next } : { status: "stale" };
   };
 
   const reload = async () => {
@@ -137,25 +161,17 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       const batch = (batchSeq.current += 1);
       startTransition(async () => {
         calls.forEach((call, index) => addOptimistic({ call, batch, index }));
-        const results: OpResult<OpName>[] = [];
+        let results: OpResult<OpName>[] = [];
+        let batchError: unknown = null;
         try {
-          const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> =>
-            (passkey
-              ? source.call(call.name, call.input as never, { passkey: true })
-              : source.call(call.name, call.input as never)
-            ).catch((error: unknown) => unreached(error));
-          let usePasskey = false;
-          for (const call of calls) {
-            // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
-            let result = await send(call, usePasskey);
-            if (!usePasskey && !result.ok && "error" in result && result.error.code === "passkey") {
-              // Retry once through the passkey Access app (K-1723) and reuse it for the rest of the batch.
-              usePasskey = true;
-              result = await send(call, true);
-            }
-            results.push(result);
-            if (!result.ok) break;
-          }
+          results = await sendCalls(source, calls);
+        } catch (error) {
+          batchError = error;
+        }
+        if (batchError !== null) {
+          // Only a bug lands here: the Worker calls above catch their own failures.
+          reject(batchError instanceof Error ? batchError : new Error(String(batchError)));
+        } else {
           // The live events that this run missed are in this load too. Another run under way leaves them to the
           // last run, which loads after its own ops.
           const last = running.current === 1;
@@ -177,15 +193,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             );
           });
           resolve(results);
-        } catch (error) {
-          // Only a bug lands here: the Worker calls and the load above catch their own failures.
-          reject(error instanceof Error ? error : new Error(String(error)));
-        } finally {
-          running.current -= 1;
-          if (running.current === 0 && missed.current) {
-            missed.current = false;
-            void reload();
-          }
+        }
+        running.current -= 1;
+        if (running.current === 0 && missed.current) {
+          missed.current = false;
+          void reload();
         }
       });
     });

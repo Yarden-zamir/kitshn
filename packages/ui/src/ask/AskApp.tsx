@@ -46,11 +46,11 @@ const failure = (result: OpResult<"ask.answer"> | OpResult<"wire.delete">) =>
       ? "This answer needs another approval, which kitshn never does."
       : result.error.message;
 
-/** The current time, stepped every `stepMs`. */
+/** The current time, stepped every `stepMs` as a low-priority transition so background ticks never block input. */
 export function useNow(stepMs: number) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), stepMs);
+    const timer = setInterval(() => startTransition(() => setNow(Date.now())), stepMs);
     return () => clearInterval(timer);
   }, [stepMs]);
   return now;

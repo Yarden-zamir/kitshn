@@ -164,20 +164,21 @@ describe("primitives", () => {
       </Tooltip>,
     );
     const button = screen.getByRole("button", { name: "Copy" });
-    const tip = document.getElementById(button.getAttribute("aria-describedby")!)!;
-    expect(tip.getAttribute("role")).toBe("tooltip");
-    expect(container.contains(tip)).toBe(false);
-    expect(tip.hidden).toBe(true);
+    const tip = () => document.getElementById(button.getAttribute("aria-describedby")!)!;
+    expect(tip().getAttribute("role")).toBe("tooltip");
+    expect(tip().hidden).toBe(true);
 
     fireEvent.pointerEnter(button.parentElement!);
     act(() => vi.advanceTimersByTime(TOOLTIP_DELAY_MS - 1));
-    expect(tip.hidden).toBe(true);
+    expect(tip().hidden).toBe(true);
     act(() => vi.advanceTimersByTime(1));
-    expect(tip.hidden).toBe(false);
+    expect(tip().hidden).toBe(false);
+    expect(container.contains(tip())).toBe(false);
     fireEvent.pointerLeave(button.parentElement!);
-    expect(tip.hidden).toBe(true);
+    expect(tip().hidden).toBe(true);
 
     fireEvent.focus(button);
-    expect(tip.hidden).toBe(false);
+    expect(tip().hidden).toBe(false);
+    expect(container.contains(tip())).toBe(false);
   });
 });

@@ -87,19 +87,29 @@ export function PauseDialog({
 
   const send = async (input: OpInput<"pause.set">, passkey: boolean) => {
     setSent({ status: "sending" });
+    let result: Awaited<ReturnType<SetPause>>;
     try {
-      const result = await setPause(input, passkey);
-      if (result.ok) return onClose();
-      if ("askId" in result)
-        return setSent({
-          status: "failed",
-          message: "This waits for an approval. It runs once someone approves.",
-        });
-      if (result.error.code === "passkey" && !passkey) return setSent({ status: "passkey", input });
-      setSent({ status: "failed", message: result.error.message });
+      result = await setPause(input, passkey);
     } catch (error) {
       setSent({ status: "failed", message: messageOf(error) });
+      return;
     }
+    if (result.ok) {
+      onClose();
+      return;
+    }
+    if ("askId" in result) {
+      setSent({
+        status: "failed",
+        message: "This waits for an approval. It runs once someone approves.",
+      });
+      return;
+    }
+    if (result.error.code === "passkey" && !passkey) {
+      setSent({ status: "passkey", input });
+      return;
+    }
+    setSent({ status: "failed", message: result.error.message });
   };
   const busy = sent.status === "sending";
 
