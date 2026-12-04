@@ -134,6 +134,11 @@ interface OpBase<I extends Schema.Top> {
    * what it needs depends on the graph. The kernel then checks neither, like for a `caller` read.
    */
   readonly gate?: "handler";
+  /**
+   * The op only takes access away, such as a teardown or a delete, so it also runs during a Pause (K-1504). The one
+   * rule, the passkey and the Ask checks stay as for any op.
+   */
+  readonly lowersAccess?: boolean;
   /** What the op does, for agents: the MCP `tools/list` shows it. One or two short sentences. */
   readonly description: string;
   /** `bytes`: the call carries a raw body in `OpContext.body`, such as an upload. */

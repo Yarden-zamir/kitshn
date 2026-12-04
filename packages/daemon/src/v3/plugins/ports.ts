@@ -195,6 +195,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin {
       "ports.remove": {
         mode: "call",
         level: "control",
+        lowersAccess: true,
         async run(context) {
           const cardId = cardOf(context, "ports.remove");
           find(cardId);

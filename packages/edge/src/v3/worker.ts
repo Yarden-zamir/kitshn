@@ -14,6 +14,7 @@ import { MAX_BUNDLE_BYTES } from "./kernel/deploy.ts";
 import { ACCESS_KIND } from "./migrate/import.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { INPUT_HEADER, KitshnV3 } from "./kernel/do.ts";
+import type { BucketLister } from "./kernel/backup.ts";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
@@ -270,6 +271,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override backupKey(): string | null {
     return this.env.KITSHN_BACKUP_KEY || null;
+  }
+
+  protected override backupBucket(): BucketLister | null {
+    return this.env.BUCKET ?? null;
   }
 
   protected override createConnect(): ConnectConfig {

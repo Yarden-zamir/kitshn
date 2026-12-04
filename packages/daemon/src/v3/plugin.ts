@@ -22,13 +22,11 @@ export interface StreamSink {
   readonly signal: AbortSignal;
 }
 
-export type OpHandler =
-  | { readonly mode: "call"; readonly level: Level; run(context: OpContext): Promise<unknown> }
-  | {
-      readonly mode: "stream";
-      readonly level: Level;
-      run(context: OpContext, sink: StreamSink): Promise<void>;
-    };
+/** `lowersAccess`: the op only takes access away, so it also runs during a Pause (K-1504). */
+export type OpHandler = { readonly level: Level; readonly lowersAccess?: boolean } & (
+  | { readonly mode: "call"; run(context: OpContext): Promise<unknown> }
+  | { readonly mode: "stream"; run(context: OpContext, sink: StreamSink): Promise<void> }
+);
 
 export interface MachinePlugin {
   readonly name: string;
@@ -143,6 +141,7 @@ export class PluginHost {
         name,
         mode: handler.mode,
         level: handler.level,
+        ...(handler.lowersAccess === true ? { lowersAccess: true } : {}),
       })),
     }));
     const externals = [...this.#externals.values()].map(({ plugin }) => ({

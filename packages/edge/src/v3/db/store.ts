@@ -453,6 +453,20 @@ export const jobsAt = (sql: SqlStorage, placeId: string, state: JobState): Reado
     .toArray()
     .map(job);
 
+/** The jobs of one card and of these kinds, newest first. */
+export const jobsOfCard = (
+  sql: SqlStorage,
+  cardId: string,
+  kinds: ReadonlyArray<JobKind>,
+): ReadonlyArray<Job> =>
+  sql
+    .exec<JobRow>(
+      `SELECT * FROM jobs WHERE card_id = ? AND kind IN (${sqlList(kinds)}) ORDER BY created_at DESC, id`,
+      cardId,
+    )
+    .toArray()
+    .map(job);
+
 /** Rolling 30 days: deletes finished jobs older than that; a job that still runs stays. */
 export const pruneJobs = (sql: SqlStorage, now: number): number =>
   sql

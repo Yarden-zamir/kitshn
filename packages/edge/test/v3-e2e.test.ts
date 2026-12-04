@@ -51,6 +51,7 @@ import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { TAB_TAG } from "../src/v3/kernel/do.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { DAILY_BACKUP_DAY_KEY } from "../src/v3/kernel/backup.ts";
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { routeAgent } from "../src/v3/kernel/agent-compat.ts";
 import { serveHost } from "../src/v3/worker.ts";
@@ -361,6 +362,72 @@ describe("/connect", () => {
     expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);
     daemon.socket.close();
   });
+
+  it("runs a built-in machine op that lowers access during a lockdown, and no other machine op (K-1504)", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const key = await seedWithMachine();
+    // A card of the external plugin `t3` on the same machine.
+    await runInDurableObject(object, (_, durable) =>
+      putCard(durable.storage.sql, {
+        id: "t3-box",
+        kind: "t3-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      }),
+    );
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    const remove = { mode: "call", level: "control", lowersAccess: true } as const;
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          ops: [
+            { name: "compose.deploy", mode: "call", level: "control" },
+            { name: "compose.remove", ...remove },
+          ],
+        },
+        // An external plugin cannot opt out of the pause with the same flag.
+        { plugin: "t3", version: "1.2.0", external: true, ops: [{ name: "t3.remove", ...remove }] },
+      ],
+    });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type === "op") daemon.send({ type: "result", id: message["id"], ok: true, data: null });
+    });
+    await daemon.next("grants");
+    const forwarded = () => daemon.messages.filter((message) => message.type === "op").map((op) => op["op"]);
+
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
+    );
+    try {
+      expect((await op("owner", "compose.deploy", { cardId: "groceries" })).status).toBe(423);
+      expect((await op("owner", "t3.remove", { cardId: "t3-box" })).status).toBe(423);
+      // The rule still applies during the pause: `use` is less than `control`.
+      expect((await op("partner", "compose.remove", { cardId: "groceries", volumes: false })).status).toBe(
+        403,
+      );
+      expect(forwarded()).toEqual([]);
+      const removed = await op("owner", "compose.remove", { cardId: "groceries", volumes: false });
+      expect(removed).toEqual({ status: 200, body: { ok: true, data: null } });
+      expect(forwarded()).toEqual(["compose.remove"]);
+    } finally {
+      await runInDurableObject(object, (_, durable) => {
+        putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off");
+        durable.storage.sql.exec("DELETE FROM cards WHERE id = 't3-box'");
+      });
+      daemon.socket.close();
+    }
+  });
 });
 describe("plugins.list and state.read on the production Worker", () => {
   it("names the plugins that are off and why, the connected daemon with its plugins, and the runtime", async () => {
@@ -397,7 +464,11 @@ describe("plugins.list and state.read on the production Worker", () => {
       ops: [],
     });
     expect(edge.get("github")?.reason).toBe("GITHUB_APP_ID or GITHUB_APP_KEY is not set.");
-    expect(edge.get("backup")?.ops.map((op) => op.name)).toEqual(["backup.run", "backup.restore"]);
+    expect(edge.get("backup")?.ops.map((op) => op.name)).toEqual([
+      "backup.run",
+      "backup.restore",
+      "backup.list",
+    ]);
     const vps = list.machines.find((machine) => machine.placeId === "vps-1");
     expect(vps).toEqual({
       placeId: "vps-1",
@@ -818,7 +889,8 @@ describe("backup.run and backup.restore", () => {
         cardId: "groceries",
         runId,
         password: await backupPassword("test-backup-key", "groceries"),
-        bucketBytes: 0,
+        // The size that the last daily run measured; the daily run test checks the value.
+        bucketBytes: expect.any(Number),
         prune: expect.any(Boolean),
       },
     });
@@ -848,6 +920,160 @@ describe("backup.run and backup.restore", () => {
     daemon.send({ type: "jobResult", id: restoreJob["id"], result: { ok: false, output: "disk full" } });
     expect(await ended(restoreId)).toMatchObject({ kind: "restore", state: "failed", summary: "disk full" });
     daemon.socket.close();
+  });
+
+  const report = (snapshotId: string, sizeBytes: number, kept: string[]) => ({
+    snapshotId,
+    sizeBytes,
+    addedBytes: 1,
+    mode: "dump",
+    pauseMs: 0,
+    paths: ["data"],
+    kept,
+  });
+  /** Separates two jobs in `created_at`, so their order does not depend on a tie. */
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it("lists the restore points that the repository keeps, at `use`, also during a pause (backup.list)", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    await daemon.next("grants");
+    /** Runs one backup and ends it with a report that keeps `kept` plus its own run. */
+    const backup = async (kept: (runId: string) => string[]) => {
+      const seen = daemon.messages.length;
+      const { jobId, runId } = (await op("owner", "backup.run", { cardId: "groceries" })).body.data as {
+        jobId: string;
+        runId: string;
+      };
+      const job = await daemon.next("job", seen);
+      daemon.send({
+        type: "jobResult",
+        id: job["id"],
+        result: { ok: true, output: `backed up ${runId}`, backup: report(`snap-${runId}`, 10, kept(runId)) },
+      });
+      await ended(jobId);
+      await tick();
+      return runId;
+    };
+    const gone = await backup((runId) => [runId]);
+    const kept = await backup((runId) => [runId]);
+    const seen = daemon.messages.length;
+    const restore = await op("owner", "backup.restore", {
+      cardId: "groceries",
+      runId: kept,
+      paths: ["data"],
+    });
+    const { jobId: restoreId, runId: beforeRunId } = restore.body.data as { jobId: string; runId: string };
+    const restoreJob = await daemon.next("job", seen);
+    // The restore failed after it kept the state from before it, so that run is a restore point too (K-1820).
+    daemon.send({
+      type: "jobResult",
+      id: restoreJob["id"],
+      result: { ok: false, output: "disk full", backup: report("snap-before", 20, [kept, beforeRunId]) },
+    });
+    await ended(restoreId);
+
+    // partner holds `family` at `use`: enough to list, not to run (the first test).
+    const listed = await op("partner", "backup.list", { cardId: "groceries" });
+    expect(listed.status).toBe(200);
+    const { points } = listed.body.data as { points: { runId: string }[] };
+    expect(points.slice(0, 2)).toEqual([
+      {
+        runId: beforeRunId,
+        kind: "before-restore",
+        at: expect.any(Number),
+        sizeBytes: 20,
+        state: "succeeded",
+        summary: "disk full",
+      },
+      {
+        runId: kept,
+        kind: "backup",
+        at: expect.any(Number),
+        sizeBytes: 10,
+        state: "succeeded",
+        summary: `backed up ${kept}`,
+      },
+    ]);
+    // The retention of the newest report forgot the older run, so a restore could not use it.
+    expect(points.map((point) => point.runId)).not.toContain(gone);
+    // partner reaches no Wire on the place card.
+    expect((await op("partner", "backup.list", { cardId: "vps-1" })).status).toBe(403);
+
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+      putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"),
+    );
+    try {
+      expect((await op("partner", "backup.list", { cardId: "groceries" })).status).toBe(200);
+      expect((await op("owner", "backup.run", { cardId: "groceries" })).status).toBe(423);
+    } finally {
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+        putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off"),
+      );
+    }
+    daemon.socket.close();
+  });
+
+  it("runs the daily backups once per UTC day after 03:00, skips a paused day, and measures R2 (K-1817, K-1818)", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const daily = (now: number) => runInDurableObject(object, (instance) => instance.dailyBackups(now));
+    const HOUR = 60 * 60 * 1000;
+    const key = await seedWithMachine();
+    // The run of the real day happens first with no daemon, so the alarm starts no job in this test.
+    await daily(Date.now());
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    await daemon.next("grants");
+    await v3Env.BUCKET!.put("test/daily-size.bin", new Uint8Array(4321));
+    let r2Bytes = 0;
+    for (const object of (await v3Env.BUCKET!.list()).objects) r2Bytes += object.size;
+
+    try {
+      // A Sunday in the future, so its day differs from the real one.
+      const sunday = Date.UTC(2031, 0, 5);
+      expect(await daily(sunday + 2 * HOUR)).toBeNull();
+      const seen = daemon.messages.length;
+      expect(await daily(sunday + 3 * HOUR)).toEqual(["groceries"]);
+      const job = await daemon.next("job", seen);
+      expect(job["command"]).toMatchObject({
+        kind: "backup",
+        cardId: "groceries",
+        bucketBytes: r2Bytes,
+        prune: true,
+      });
+      expect(await jobOf(String(job["id"]))).toMatchObject({ caller: "kitshn", state: "running" });
+      daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "daily" } });
+      // The alarm can wake many times a day; the run happens once.
+      expect(await daily(sunday + 20 * HOUR)).toBeNull();
+
+      // "Back up now" sends the same measured size, so the daemon's 8 GB guard sees the real total.
+      const now = daemon.messages.length;
+      expect((await op("owner", "backup.run", { cardId: "groceries" })).status).toBe(200);
+      expect((await daemon.next("job", now))["command"]).toMatchObject({ bucketBytes: r2Bytes });
+
+      await runInDurableObject(object, (_, durable) =>
+        putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
+      );
+      const monday = sunday + 24 * HOUR;
+      const before = daemon.messages.length;
+      expect(await daily(monday + 4 * HOUR)).toEqual([]);
+      await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off"));
+      // The paused day stays skipped after Resume; the next day runs again, without a prune.
+      expect(await daily(monday + 5 * HOUR)).toBeNull();
+      expect(daemon.messages.slice(before).some((message) => message.type === "job")).toBe(false);
+      const tuesday = monday + 24 * HOUR;
+      expect(await daily(tuesday + 3 * HOUR)).toEqual(["groceries"]);
+      expect((await daemon.next("job", before))["command"]).toMatchObject({ prune: false });
+    } finally {
+      await runInDurableObject(object, (_, durable) => {
+        putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off");
+        // The real day counts as done, so the alarm starts no job in a later test of this shared store.
+        putMeta(durable.storage.sql, DAILY_BACKUP_DAY_KEY, new Date().toISOString().slice(0, 10));
+      });
+      await v3Env.BUCKET!.delete("test/daily-size.bin");
+      daemon.socket.close();
+    }
   });
 });
 

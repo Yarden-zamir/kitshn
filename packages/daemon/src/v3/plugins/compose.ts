@@ -518,6 +518,7 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
       "compose.remove": {
         mode: "call",
         level: "control",
+        lowersAccess: true,
         async run(context) {
           const cardId = cardOf(context, "compose.remove");
           const { volumes } = decode(RemoveInput, context.input);

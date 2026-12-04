@@ -46,6 +46,8 @@ export const OpSpec = Schema.Struct({
   name: OpName,
   mode: Schema.Literals(["call", "stream"]),
   level: Level,
+  /** K-1504: the op only takes access away (a teardown or a delete), so the Worker runs it during a Pause too. */
+  lowersAccess: Schema.optionalKey(Schema.Boolean),
 });
 export type OpSpec = typeof OpSpec.Type;
 

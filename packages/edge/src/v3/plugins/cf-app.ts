@@ -397,6 +397,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         output: Schema.Struct({}),
         ...onCard("control"),
         job: "teardown",
+        lowersAccess: true,
         async run(_context, input) {
           await teardown(scriptOf(input.cardId).script);
           for (const { namespaceId } of config.kv?.list(input.cardId) ?? []) {
