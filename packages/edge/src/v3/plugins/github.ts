@@ -84,6 +84,7 @@ export interface RunClaims {
   readonly actorId: string;
   readonly eventName: string;
   readonly ref: string;
+  readonly headRef: string;
   readonly pr: number | null;
   readonly runId: string;
   readonly runAttempt: string;
@@ -205,6 +206,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       actorId: text("actor_id"),
       eventName: text("event_name"),
       ref: text("ref"),
+      headRef: text("head_ref"),
       pr: pullNumber(text("ref")),
       runId: text("run_id"),
       runAttempt: text("run_attempt"),
@@ -220,6 +222,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       passkeyApp: false,
       preview: run.preview,
       oidcPr: run.pr,
+      oidcHeadRef: run.headRef || null,
       oidcRepoId: run.repoId,
       oidcRunId: run.runId,
       oidcActor: run.actor,
@@ -253,6 +256,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
           passkeyApp: false,
           preview: run.preview,
           oidcPr: run.pr,
+          oidcHeadRef: run.headRef || null,
           oidcRepoId: run.repoId,
           oidcRunId: run.runId,
           oidcActor: run.actor,

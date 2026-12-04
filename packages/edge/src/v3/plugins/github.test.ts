@@ -75,6 +75,25 @@ describe("github OIDC verifier", () => {
       run: { actor: "tick3d-agents[bot]", pr: 5, preview: true },
       identity: { preview: true, oidcActor: "tick3d-agents[bot]", oidcEvent: "pull_request" },
     });
+    expect(
+      await run(
+        claims({
+          actor: "ann",
+          event_name: "pull_request",
+          ref: "refs/heads/main",
+          head_ref: "feat/closed-pr",
+        }),
+      ),
+    ).toMatchObject({
+      verdict: "trusted",
+      run: { pr: null, headRef: "feat/closed-pr", preview: true },
+      identity: {
+        preview: true,
+        oidcPr: null,
+        oidcHeadRef: "feat/closed-pr",
+        oidcEvent: "pull_request",
+      },
+    });
     expect(await run(pullRequest("mallory", "pull_request_target"))).toMatchObject({
       verdict: "blocked",
       run: { actor: "mallory", eventName: "pull_request_target" },

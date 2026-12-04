@@ -32,6 +32,8 @@ export type VerifiedIdentity = Identity & {
   readonly preview: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
+  /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */
+  readonly oidcHeadRef?: string | null;
   /** Verified numeric GitHub repository ID from OIDC, when present. */
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
@@ -102,6 +104,10 @@ export interface PluginCaller {
   readonly preview: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
+  /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */
+  readonly oidcHeadRef?: string | null;
+  /** Verified GitHub Actions event name from OIDC, when present. */
+  readonly oidcEvent?: string | null;
   /** Verified numeric GitHub repository ID from OIDC, when present. */
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */

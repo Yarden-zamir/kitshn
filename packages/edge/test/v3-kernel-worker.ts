@@ -28,6 +28,7 @@ const TestIdentity = Schema.fromJsonString(
     passkeyApp: Schema.Boolean,
     preview: Schema.optionalKey(Schema.Boolean),
     oidcPr: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    oidcHeadRef: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcActor: Schema.optionalKey(Schema.NullOr(Schema.String)),

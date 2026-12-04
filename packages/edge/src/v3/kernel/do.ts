@@ -868,6 +868,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passkey: forwarded.value.passkey,
       preview: forwarded.value.preview,
       ...(forwarded.value.oidcPr === undefined ? {} : { oidcPr: forwarded.value.oidcPr }),
+      ...(forwarded.value.oidcHeadRef === undefined ? {} : { oidcHeadRef: forwarded.value.oidcHeadRef }),
+      ...(forwarded.value.oidcEvent === undefined ? {} : { oidcEvent: forwarded.value.oidcEvent }),
       ...(forwarded.value.oidcRepoId === undefined ? {} : { oidcRepoId: forwarded.value.oidcRepoId }),
       ...(forwarded.value.oidcRunId === undefined ? {} : { oidcRunId: forwarded.value.oidcRunId }),
       ask: { ...hint, labels },
