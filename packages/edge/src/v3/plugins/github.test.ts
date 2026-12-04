@@ -41,10 +41,24 @@ async function setup(config: Partial<GithubVerifyConfig> = {}) {
 }
 
 describe("github OIDC verifier", () => {
-  it("proves a repo leaf by its lower-case name for a branch run", async () => {
-    const { run } = await setup();
+  it("proves a repo leaf by its lower-case name for a branch run, including a bot push to main", async () => {
+    const { run } = await setup({ previewTrust: "strict", blockedActors: () => ["tick3d-agents[bot]"] });
     expect(await run(claims())).toMatchObject({
       verdict: "trusted",
+      identity: { verifier: "repo", externalId: "ann/site", passkeyApp: false, preview: false },
+    });
+    expect(
+      await run(
+        claims({
+          actor: "tick3d-agents[bot]",
+          actor_id: "341341597",
+          event_name: "push",
+          ref: "refs/heads/main",
+        }),
+      ),
+    ).toMatchObject({
+      verdict: "trusted",
+      run: { actor: "tick3d-agents[bot]", preview: false },
       identity: { verifier: "repo", externalId: "ann/site", passkeyApp: false, preview: false },
     });
   });
