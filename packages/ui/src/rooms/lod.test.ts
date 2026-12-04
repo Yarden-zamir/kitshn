@@ -1,24 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_UI_PREFS } from "../lib/prefs.ts";
+import { DEFAULT_UI_PREFS, decodeUiPrefs } from "../lib/prefs.ts";
 import { INITIAL_LOD, resolveMapLod } from "./lod.ts";
 
 describe("resolveMapLod", () => {
   it("switches between overview, compact, and full at the configured defaults with hysteresis", () => {
     const prefs = {
       overviewBelow: DEFAULT_UI_PREFS.overviewBelow, // 0.55
-      livePreviewsAbove: DEFAULT_UI_PREFS.livePreviewsAbove, // 0.85
+      livePreviewsAbove: DEFAULT_UI_PREFS.livePreviewsAbove, // 0.65
     };
     const full = resolveMapLod(1, prefs, INITIAL_LOD);
     expect(full).toEqual({ lod: "full", liveZoom: true });
 
-    // Inside 3% hysteresis below 0.85 stays full.
-    expect(resolveMapLod(0.83, prefs, full)).toEqual({ lod: "full", liveZoom: true });
-    // Dropping past 0.85 - 0.03 switches to compact and unmounts live iframes.
-    const compact = resolveMapLod(0.8, prefs, full);
+    // Inside 3% hysteresis below 0.65 stays full.
+    expect(resolveMapLod(0.63, prefs, full)).toEqual({ lod: "full", liveZoom: true });
+    // Dropping past 0.65 - 0.03 switches to compact and unmounts live iframes.
+    const compact = resolveMapLod(0.6, prefs, full);
     expect(compact).toEqual({ lod: "compact", liveZoom: false });
-    // Rising back to 0.84 stays compact until >= 0.85.
-    expect(resolveMapLod(0.84, prefs, compact)).toEqual({ lod: "compact", liveZoom: false });
-    expect(resolveMapLod(0.85, prefs, compact)).toEqual({ lod: "full", liveZoom: true });
+    // Rising back to 0.64 stays compact until >= 0.65.
+    expect(resolveMapLod(0.64, prefs, compact)).toEqual({ lod: "compact", liveZoom: false });
+    expect(resolveMapLod(0.65, prefs, compact)).toEqual({ lod: "full", liveZoom: true });
 
     // Dropping below 0.55 switches to overview.
     const overview = resolveMapLod(0.5, prefs, compact);
@@ -41,5 +41,19 @@ describe("resolveMapLod", () => {
       lod: "full",
       liveZoom: true,
     });
+  });
+});
+
+describe("decodeUiPrefs zoom thresholds", () => {
+  it("preserves explicit 0 (Off / Always) and falls back on invalid or corrupt values", () => {
+    expect(decodeUiPrefs(JSON.stringify({ overviewBelow: 0, livePreviewsAbove: 0 }))).toMatchObject({
+      overviewBelow: 0,
+      livePreviewsAbove: 0,
+    });
+    expect(decodeUiPrefs(JSON.stringify({ overviewBelow: 0.99, livePreviewsAbove: "bad" }))).toMatchObject({
+      overviewBelow: DEFAULT_UI_PREFS.overviewBelow,
+      livePreviewsAbove: DEFAULT_UI_PREFS.livePreviewsAbove,
+    });
+    expect(decodeUiPrefs("{not-json")).toEqual(DEFAULT_UI_PREFS);
   });
 });

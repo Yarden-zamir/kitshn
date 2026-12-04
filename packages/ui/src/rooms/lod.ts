@@ -13,7 +13,7 @@ export interface LodState {
   readonly liveZoom: boolean;
 }
 
-export const INITIAL_LOD: LodState = { lod: "full", liveZoom: true };
+export const INITIAL_LOD: LodState = { lod: "compact", liveZoom: false };
 
 /** Resolves the active detail level and whether live tile iframes should mount at zoom scale `scale`. */
 export function resolveMapLod(

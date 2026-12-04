@@ -32,7 +32,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   tooltips: true,
   defaultPanMode: "select",
   overviewBelow: 0.55,
-  livePreviewsAbove: 0.85,
+  livePreviewsAbove: 0.65,
 };
 /** `writeUiPrefs` fires it, because the `storage` event reaches only the other tabs. */
 const CHANGE_EVENT = "kitshn-ui-prefs";

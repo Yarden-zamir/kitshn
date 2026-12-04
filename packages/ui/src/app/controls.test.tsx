@@ -461,6 +461,43 @@ describe("live jobs and file drop", () => {
     await waitFor(() => expect(upload).toHaveBeenCalledWith(expect.any(String), file));
     expect(await within(games).findByRole("button", { name: /^hello\.txt/ })).toBeTruthy();
   });
+  it("offers a Confirm passkey toast action that handles both a blocked popup and a completed handshake", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    call.mockRejectedValueOnce(
+      new Error("Passkey confirmation needed: allow popups or open /op/passkey/start in a new tab."),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
+    const form = await dialog("New Room");
+    await userEvent.type(within(form).getByLabelText("Name"), "Locked");
+    await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
+
+    const confirm = await screen.findByRole("button", { name: "Confirm passkey" });
+    const toast = confirm.closest(".toast") as HTMLElement;
+    expect(toast).toBeTruthy();
+    const open = vi.spyOn(window, "open").mockReturnValueOnce(null);
+    await userEvent.click(confirm);
+    expect(open).toHaveBeenCalledWith(
+      "/op/passkey/start?popup=1",
+      "kitshn-passkey",
+      "popup,width=520,height=680",
+    );
+    expect(await within(toast).findByText(/Confirm your passkey first: allow popups/i)).toBeTruthy();
+
+    open.mockImplementationOnce(() => {
+      queueMicrotask(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: window.location.origin,
+            data: { type: "kitshn:passkey-ready" },
+          }),
+        );
+      });
+      return { closed: false, close: vi.fn() } as unknown as Window;
+    });
+    await userEvent.click(within(toast).getByRole("button", { name: "Confirm passkey" }));
+    expect(await within(toast).findByText("Passkey confirmed — retry your change.")).toBeTruthy();
+  });
 });
 
 it("renders no native title and no <select> in the new dialogs and editors", async () => {

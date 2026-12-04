@@ -291,7 +291,7 @@ describe("Settings", () => {
       favicons: true,
       defaultPanMode: "select",
       overviewBelow: 0.55,
-      livePreviewsAbove: 0.85,
+      livePreviewsAbove: 0.65,
     });
     await userEvent.click(favicons);
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));

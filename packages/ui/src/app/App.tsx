@@ -14,7 +14,7 @@ import {
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
-import { PASSKEY_START_PATH } from "../lib/op.ts";
+import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
@@ -619,12 +619,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 ? {
                     label: "Confirm passkey",
                     onClick: () => {
-                      window.open(
-                        `${PASSKEY_START_PATH}?popup=1`,
-                        "kitshn-passkey",
-                        "popup,width=520,height=680",
+                      void promptPasskeyLogin().then(
+                        () => store.setNotice("Passkey confirmed — retry your change."),
+                        (error: unknown) =>
+                          store.setNotice(error instanceof Error ? error.message : String(error)),
                       );
-                      store.setNotice("Passkey opened — confirm there, then retry your change.");
                     },
                   }
                 : undefined

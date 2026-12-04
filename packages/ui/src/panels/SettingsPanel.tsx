@@ -5,10 +5,10 @@ import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
 import {
   DEFAULT_UI_PREFS,
+  LIVE_PREVIEW_ZOOM_OPTIONS,
+  OVERVIEW_ZOOM_OPTIONS,
   useUiPrefs,
   writeUiPrefs,
-  type LivePreviewZoom,
-  type OverviewZoom,
   type UiPrefs,
 } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -134,30 +134,22 @@ export function SettingsPanel(props: SettingsPanelProps) {
   );
 }
 
-const OVERVIEW_OPTIONS = [
-  { value: "0", label: "Off" },
-  { value: "0.45", label: "45%" },
-  { value: "0.55", label: "55%" },
-  { value: "0.65", label: "65%" },
-] as const;
+const OVERVIEW_OPTIONS = OVERVIEW_ZOOM_OPTIONS.map((zoom) => ({
+  value: String(zoom),
+  label: zoom === 0 ? "Off" : `${Math.round(zoom * 100)}%`,
+}));
 
-const LIVE_ZOOM_OPTIONS = [
-  { value: "0", label: "Always" },
-  { value: "0.65", label: "65%" },
-  { value: "0.85", label: "85%" },
-  { value: "1", label: "100%" },
-] as const;
+const LIVE_ZOOM_OPTIONS = LIVE_PREVIEW_ZOOM_OPTIONS.map((zoom) => ({
+  value: String(zoom),
+  label: zoom === 0 ? "Always" : `${Math.round(zoom * 100)}%`,
+}));
+
+const PREF_KEYS = Object.keys(DEFAULT_UI_PREFS) as readonly (keyof UiPrefs)[];
 
 function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "onTheme">) {
   const prefs = useUiPrefs();
   const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
-  const hasCustom =
-    prefs.favicons !== DEFAULT_UI_PREFS.favicons ||
-    prefs.livePreviews !== DEFAULT_UI_PREFS.livePreviews ||
-    prefs.tooltips !== DEFAULT_UI_PREFS.tooltips ||
-    prefs.defaultPanMode !== DEFAULT_UI_PREFS.defaultPanMode ||
-    prefs.overviewBelow !== DEFAULT_UI_PREFS.overviewBelow ||
-    prefs.livePreviewsAbove !== DEFAULT_UI_PREFS.livePreviewsAbove;
+  const hasCustom = PREF_KEYS.some((key) => prefs[key] !== DEFAULT_UI_PREFS[key]);
   return (
     <section className="ops-group" aria-label="Map and display">
       <h3>Map & display</h3>
@@ -182,8 +174,11 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
         <Segmented
           label="Overview mode below"
           options={OVERVIEW_OPTIONS}
-          value={String(prefs.overviewBelow) as (typeof OVERVIEW_OPTIONS)[number]["value"]}
-          onChange={(raw) => change({ overviewBelow: Number(raw) as OverviewZoom })}
+          value={String(prefs.overviewBelow)}
+          onChange={(raw) => {
+            const match = OVERVIEW_ZOOM_OPTIONS.find((zoom) => String(zoom) === raw);
+            if (match !== undefined) change({ overviewBelow: match });
+          }}
         />
       </div>
       {prefs.livePreviews && (
@@ -192,8 +187,11 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
           <Segmented
             label="Live previews above"
             options={LIVE_ZOOM_OPTIONS}
-            value={String(prefs.livePreviewsAbove) as (typeof LIVE_ZOOM_OPTIONS)[number]["value"]}
-            onChange={(raw) => change({ livePreviewsAbove: Number(raw) as LivePreviewZoom })}
+            value={String(prefs.livePreviewsAbove)}
+            onChange={(raw) => {
+              const match = LIVE_PREVIEW_ZOOM_OPTIONS.find((zoom) => String(zoom) === raw);
+              if (match !== undefined) change({ livePreviewsAbove: match });
+            }}
           />
         </div>
       )}
@@ -213,14 +211,12 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
         <span>Theme</span>
         <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={onTheme} />
       </div>
-      {hasCustom && (
-        <div className="settings-row">
-          <span className="muted">Restore default map & zoom settings</span>
-          <Button size="sm" onClick={() => writeUiPrefs(DEFAULT_UI_PREFS)}>
-            Reset defaults
-          </Button>
-        </div>
-      )}
+      <div className="settings-row">
+        <span className="muted">Restore browser display defaults</span>
+        <Button size="sm" disabled={!hasCustom} onClick={() => writeUiPrefs(DEFAULT_UI_PREFS)}>
+          Reset defaults
+        </Button>
+      </div>
     </section>
   );
 }

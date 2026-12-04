@@ -275,9 +275,8 @@ function useTileSite(
 ): TileSite {
   const prefs = useUiPrefs();
   const meta = readyMeta(useSiteMeta(siteMeta, cardId, address).state);
-  const effectivePrefs = liveZoom ? prefs : { ...prefs, livePreviews: false };
   return {
-    look: tileLook(address, span, display, effectivePrefs, meta),
+    look: tileLook(address, span, display, prefs, meta, liveZoom),
     meta,
     src: address === null ? null : frameSrc(address, meta),
   };

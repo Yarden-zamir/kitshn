@@ -480,6 +480,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const promoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const matrixAnchorRef = useRef<Point | null>(null);
   const phoneRef = useRef(false);
+  const boxesRef = useRef<readonly RoomBox[]>([]);
   const [drag, setDragState] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
   /** Whether React `drag` state is currently non-null, so pan/pinch and un-moved clicks skip `setDragState(null)`. */
@@ -520,7 +521,7 @@ export function RoomsMap(props: RoomsMapProps) {
     livePreviewsAbove: uiPrefs.livePreviewsAbove,
   });
   const lodRef = useRef<LodState>(INITIAL_LOD);
-  const [liveZoom, setLiveZoom] = useState(true);
+  const [liveZoom, setLiveZoom] = useState(false);
   /** Space is held: a left drag pans from anywhere. */
   const [space, setSpace] = useState(false);
   /** Touch selection mode, entered by a long-press: each tap toggles a card in this draft until Done or Cancel. */
@@ -656,24 +657,6 @@ export function RoomsMap(props: RoomsMapProps) {
     return measureViewport();
   }, [measureViewport]);
 
-  useEffect(() => {
-    const element = viewport.current;
-    if (!element) return;
-    measureViewport();
-    const update = () => {
-      measureViewport();
-    };
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    observer?.observe(element);
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [measureViewport]);
-
   const promoteWorld = useCallback((ms: number) => {
     worldRef.current?.classList.add("promoted");
     if (promoteTimer.current !== null) clearTimeout(promoteTimer.current);
@@ -734,6 +717,33 @@ export function RoomsMap(props: RoomsMapProps) {
     [syncViewDom],
   );
 
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const update = () => {
+      const rect = measureViewport();
+      const first = boxesRef.current[0];
+      if (!fitted.current && first && rect && rect.width > 0 && rect.height > 0) {
+        fitted.current = true;
+        applyView(
+          phoneRef.current
+            ? mobileSnapView(first, rect.width, PHONE_TOP)
+            : fitView(boxesRef.current, rect.width, rect.height),
+        );
+      }
+    };
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(element);
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [measureViewport, applyView]);
+
   const stopMotion = useCallback(() => {
     if (coastFrame.current !== null) cancelAnimationFrame(coastFrame.current);
     coastFrame.current = null;
@@ -782,20 +792,14 @@ export function RoomsMap(props: RoomsMapProps) {
   };
 
   useLayoutEffect(() => {
-    lodPrefsRef.current = {
-      overviewBelow: uiPrefs.overviewBelow,
-      livePreviewsAbove: uiPrefs.livePreviewsAbove,
-    };
-    syncViewDom(viewRef.current);
-  }, [uiPrefs.overviewBelow, uiPrefs.livePreviewsAbove, syncViewDom]);
-
-  useLayoutEffect(() => {
+    boxesRef.current = boxes;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
-    syncMatrixDom(viewRef.current);
-  }, [phone, matrixAnchor, matrixKey, syncMatrixDom]);
-
-  useLayoutEffect(() => {
+    // Phones snap one Room to viewport width, which can dip below 55% on wide Rooms; keep Full/Compact controls accessible.
+    lodPrefsRef.current = {
+      overviewBelow: phone ? 0 : uiPrefs.overviewBelow,
+      livePreviewsAbove: uiPrefs.livePreviewsAbove,
+    };
     const first = boxes[0];
     if (!fitted.current && first) {
       const rect = measureViewport();
@@ -809,7 +813,17 @@ export function RoomsMap(props: RoomsMapProps) {
       }
     }
     syncViewDom(viewRef.current);
-  }, [boxes, phone, applyView, syncViewDom, measureViewport]);
+  }, [
+    boxes,
+    phone,
+    matrixAnchor,
+    matrixKey,
+    uiPrefs.overviewBelow,
+    uiPrefs.livePreviewsAbove,
+    applyView,
+    syncViewDom,
+    measureViewport,
+  ]);
 
   const jumpBox = boxes[Math.min(jump, boxes.length - 1)];
   const step = (delta: number) => {
