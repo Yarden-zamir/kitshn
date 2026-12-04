@@ -37,6 +37,7 @@ import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
+import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { GroupPanel, PromoteWires } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
@@ -345,6 +346,23 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     })),
   ];
 
+  const entityNav = useMemo<EntityNav>(
+    () => ({
+      onOpenCard(cardId) {
+        const target = ready?.cards.get(cardId);
+        if (target) map.current?.focusRoom(target.roomId);
+        openCardPanel(cardId);
+      },
+      onFocusRoom(roomId) {
+        map.current?.focusRoom(roomId);
+      },
+      onHighlightMember(memberId) {
+        map.current?.highlight(memberId);
+      },
+    }),
+    [ready, openCardPanel],
+  );
+
   return (
     <div className="shell">
       <header className="topbar">
@@ -471,16 +489,27 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 if (target) map.current?.focusRoom(target.roomId);
                 setSpotlight(cardId);
               }}
+              nav={entityNav}
               onClose={closePanel}
             />
           )}
-          {panel === "backups" && <BackupsPanel source={source.panels} graph={ready} onClose={closePanel} />}
+          {panel === "backups" && (
+            <BackupsPanel source={source.panels} graph={ready} nav={entityNav} onClose={closePanel} />
+          )}
           {panel === "machines" && (
-            <MachinesPanel source={source.panels} origin={window.location.origin} onClose={closePanel} />
+            <MachinesPanel
+              source={source.panels}
+              origin={window.location.origin}
+              graph={ready}
+              nav={entityNav}
+              onClose={closePanel}
+            />
           )}
           {panel === "library" && (
             <LibraryPanel
               source={source.panels}
+              graph={ready}
+              nav={entityNav}
               onOpenCard={openCardPanel}
               deleteCard={(cardId) => store.run("card.delete", { cardId })}
               onClose={closePanel}
@@ -490,6 +519,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             <PortsReposPanel
               source={source.panels}
               graph={ready}
+              nav={entityNav}
               setPublic={(cardId, open) => store.run("card.set_public", { cardId, public: open })}
               onClose={closePanel}
             />
@@ -522,6 +552,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               activity={cardActivity.get(card.id)}
               layout={layout}
               onLayout={setLayout}
+              nav={entityNav}
               onClose={closeCardPanel}
             />
           )}
@@ -579,7 +610,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       )}
       {store.notice !== null && (
         <ToastRegion>
-          <Toast onDismiss={() => store.setNotice(null)}>{store.notice}</Toast>
+          <Toast onDismiss={() => store.setNotice(null)}>
+            <EntityText text={store.notice} graph={ready} nav={entityNav} />
+          </Toast>
         </ToastRegion>
       )}
     </div>
@@ -597,6 +630,7 @@ interface CardPanelProps {
   /** The map layout, for the card's Display settings and tile size. */
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
+  readonly nav?: EntityNav;
   readonly onClose: () => void;
 }
 
@@ -614,10 +648,12 @@ function CardPanel({
   activity,
   layout,
   onLayout,
+  nav,
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
   const logs = source.logs(card.id);
+  const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   return (
     <OverlayPanel heading={face.title} onClose={onClose}>
       <div className="card-panel">
@@ -626,6 +662,7 @@ function CardPanel({
           <Dot state={face.status} />
           <span className="muted">{DOT_TEXT[face.status]}</span>
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
+          {host && <CardChip card={host} nav={nav} />}
         </div>
         {face.address !== null && <AddressPill address={face.address} status={face.status} />}
         {face.address !== null && (
@@ -665,6 +702,7 @@ function CardPanel({
           runCall={store.runCall}
           dropTier={null}
           highlight={null}
+          nav={nav}
         />
         {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
         {logs && <LiveStreamViewer source={logs} label={`Logs of ${face.title}`} />}

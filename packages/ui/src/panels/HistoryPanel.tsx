@@ -6,6 +6,7 @@ import { Button } from "../primitives/Button.tsx";
 import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { ChangeSummary, EntityText, formatChangeText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import type { PanelsSource } from "./source.ts";
@@ -16,10 +17,11 @@ export interface HistoryPanelProps {
   readonly undo: (changeId: string) => Promise<OpResult<"change.undo">>;
   /** Points the map at a card. */
   readonly onShowCard: (cardId: CardId) => void;
+  readonly nav?: EntityNav;
   readonly onClose: () => void;
 }
 
-export function HistoryPanel({ source, graph, undo, onShowCard, onClose }: HistoryPanelProps) {
+export function HistoryPanel({ source, graph, undo, onShowCard, nav, onClose }: HistoryPanelProps) {
   const [query, setQuery] = useState("");
   const [cardId, setCardId] = useState<CardId | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -76,40 +78,45 @@ export function HistoryPanel({ source, graph, undo, onShowCard, onClose }: Histo
         )}
         {notice !== null && (
           <p className="panel-note" role="alert">
-            {notice}
+            <EntityText text={notice} graph={graph} nav={nav} />
           </p>
         )}
         <Loaded state={state} what="the History" onRetry={reload}>
           {(changes) => {
             const shown = changes.filter((change) =>
-              `${change.summary} ${change.memberName}`.toLowerCase().includes(needle),
+              `${change.summary} ${formatChangeText(change.summary, graph)} ${change.memberName}`
+                .toLowerCase()
+                .includes(needle),
             );
             return shown.length === 0 ? (
               <p className="muted">No change matches.</p>
             ) : (
               <ul className="ops-list" aria-label="Changes">
-                {shown.map((change) => (
-                  <li key={change.id} className="ops-item" aria-label={change.summary}>
-                    <div className="ops-item-main">
-                      <span className="mono clip">{change.summary}</span>
-                      <span className="muted ops-meta">
-                        {change.memberName} · {when(change.at)}
-                      </span>
-                    </div>
-                    {change.undoes !== null && <Tag tone="violet">UNDO</Tag>}
-                    {change.undoneBy !== null ? (
-                      <Tag tone="stone">UNDONE</Tag>
-                    ) : (
-                      <Button
-                        size="sm"
-                        aria-label={`Undo ${change.summary}`}
-                        onClick={() => void undoOne(change.id)}
-                      >
-                        Undo
-                      </Button>
-                    )}
-                  </li>
-                ))}
+                {shown.map((change) => {
+                  const label = formatChangeText(change.summary, graph);
+                  return (
+                    <li key={change.id} className="ops-item" aria-label={label}>
+                      <div className="ops-item-main">
+                        <ChangeSummary summary={change.summary} graph={graph} nav={nav} />
+                        <span className="muted ops-meta">
+                          {change.memberName} · {when(change.at)}
+                        </span>
+                      </div>
+                      {change.undoes !== null && <Tag tone="violet">UNDO</Tag>}
+                      {change.undoneBy !== null ? (
+                        <Tag tone="stone">UNDONE</Tag>
+                      ) : (
+                        <Button
+                          size="sm"
+                          aria-label={`Undo ${label}`}
+                          onClick={() => void undoOne(change.id)}
+                        >
+                          Undo
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             );
           }}

@@ -21,6 +21,7 @@ import { resultNotice } from "../lib/op.ts";
 import { localRefusal, publicCall } from "./apply.ts";
 import { hoistCalls, hoistable, type Hoist } from "./batch.ts";
 import { tierDrop } from "./drop.ts";
+import { EntityText, type EntityNav } from "./EntityText.tsx";
 import { cardFace } from "./face.ts";
 import {
   EVERYONE_LABEL,
@@ -87,6 +88,7 @@ export interface AccessMatrixProps {
   readonly highlight: WhoPick | null;
   /** Absent when a panel around the matrix has its own Close. */
   readonly onClose?: () => void;
+  readonly nav?: EntityNav | undefined;
   readonly style?: CSSProperties;
   readonly ref?: Ref<HTMLDivElement>;
 }
@@ -330,7 +332,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
 
       {alert !== null && (
         <p className="matrix-alert" role="alert">
-          {alert}
+          <EntityText text={alert} graph={graph} nav={props.nav} />
         </p>
       )}
       {!isPrivate && (

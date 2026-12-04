@@ -129,6 +129,36 @@ describe("useRooms", () => {
       await Promise.all([first, second]);
     });
   });
+
+  it("retries once through the passkey route when an op answers code=passkey", async () => {
+    const { source, hook } = await mountDemo();
+    const send = source.call;
+    const spy = vi.spyOn(source, "call").mockImplementationOnce(async () => ({
+      ok: false as const,
+      error: { code: "passkey", message: "This op needs a passkey: retry on /op/passkey/room.create." },
+    }));
+    spy.mockImplementationOnce((name, input, opts) => send(name, input, opts));
+    let result: unknown;
+    await act(async () => {
+      result = await hook.result.current.run("room.create", {
+        name: "Passkey Room",
+        parentRoomId: null,
+        public: false,
+      });
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(spy).toHaveBeenNthCalledWith(1, "room.create", {
+      name: "Passkey Room",
+      parentRoomId: null,
+      public: false,
+    });
+    expect(spy).toHaveBeenNthCalledWith(
+      2,
+      "room.create",
+      { name: "Passkey Room", parentRoomId: null, public: false },
+      { passkey: true },
+    );
+  });
 });
 
 describe("moveCards", () => {

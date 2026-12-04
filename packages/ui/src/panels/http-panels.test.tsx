@@ -128,12 +128,12 @@ describe("over the Worker", () => {
     });
     const undo = vi.fn(async () => ({ ok: true as const, data: { changeId: "3" as never } }));
     render(<HistoryPanel source={source} graph={graph} undo={undo} onShowCard={noop} onClose={noop} />);
-    expect(await screen.findByText("room.create Games")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Undo room.create Games" }));
+    expect(await screen.findByRole("listitem", { name: "Created Room Games" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Undo Created Room Games" }));
     expect(undo).toHaveBeenCalledWith("1");
     await userEvent.click(screen.getByRole("button", { name: "Card: all ▾" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "riffle" }));
-    await waitFor(() => expect(screen.queryByText("room.create Games")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull());
     expect(http.routes()).toContain("GET /api/changes?cardId=riffle");
   });
 

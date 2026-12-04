@@ -6,6 +6,7 @@ import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { activityTone } from "../rooms/activity.ts";
+import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import { BACKUP_KINDS, restorePointOf, type Job, type PanelsSource, type RestorePoint } from "./source.ts";
@@ -13,10 +14,11 @@ import { BACKUP_KINDS, restorePointOf, type Job, type PanelsSource, type Restore
 export interface BackupsPanelProps {
   readonly source: PanelsSource;
   readonly graph: Graph;
+  readonly nav?: EntityNav;
   readonly onClose: () => void;
 }
 
-export function BackupsPanel({ source, graph, onClose }: BackupsPanelProps) {
+export function BackupsPanel({ source, graph, nav, onClose }: BackupsPanelProps) {
   const { state, reload } = useLoad(source.jobs);
   const [notice, setNotice] = useState<string | null>(null);
   /** The backup job whose Restore waits for a second press. */
@@ -45,7 +47,7 @@ export function BackupsPanel({ source, graph, onClose }: BackupsPanelProps) {
       <div className="ops-panel">
         {notice !== null && (
           <p className="panel-note" role="status">
-            {notice}
+            <EntityText text={notice} graph={graph} nav={nav} />
           </p>
         )}
         <Loaded state={state} what="the backups" onRetry={reload}>
@@ -56,37 +58,44 @@ export function BackupsPanel({ source, graph, onClose }: BackupsPanelProps) {
             for (const card of graph.cards.values())
               if (card.placeId !== null && !byCard.has(card.id)) byCard.set(card.id, []);
             if (byCard.size === 0) return <p className="muted">No card runs on a machine yet.</p>;
-            return [...byCard].map(([cardId, list]) => (
-              <section key={cardId} className="ops-group" aria-label={`Backups of ${nameOf(cardId)}`}>
-                <div className="ops-row">
-                  <h3 className="grow clip">{nameOf(cardId)}</h3>
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      void start(`Backup of ${nameOf(cardId)}`, () => actions.backup(cardId as CardId))
-                    }
-                  >
-                    Back up now
-                  </Button>
-                </div>
-                {list.length === 0 ? (
-                  <p className="muted">No backup has run yet.</p>
-                ) : (
-                  <ul className="ops-list">
-                    {list.map((job) => (
-                      <BackupRow
-                        key={job.id}
-                        job={job}
-                        name={nameOf(cardId)}
-                        confirming={confirm === job.id}
-                        onConfirm={setConfirm}
-                        onRestore={(point) => restore(cardId as CardId, point)}
-                      />
-                    ))}
-                  </ul>
-                )}
-              </section>
-            ));
+            return [...byCard].map(([cardId, list]) => {
+              const card = graph.cards.get(cardId as CardId);
+              return (
+                <section key={cardId} className="ops-group" aria-label={`Backups of ${nameOf(cardId)}`}>
+                  <div className="ops-row">
+                    <h3 className="grow clip">
+                      {card ? <CardChip card={card} nav={nav} /> : nameOf(cardId)}
+                    </h3>
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        void start(`Backup of ${nameOf(cardId)}`, () => actions.backup(cardId as CardId))
+                      }
+                    >
+                      Back up now
+                    </Button>
+                  </div>
+                  {list.length === 0 ? (
+                    <p className="muted">No backup has run yet.</p>
+                  ) : (
+                    <ul className="ops-list">
+                      {list.map((job) => (
+                        <BackupRow
+                          key={job.id}
+                          job={job}
+                          graph={graph}
+                          nav={nav}
+                          name={nameOf(cardId)}
+                          confirming={confirm === job.id}
+                          onConfirm={setConfirm}
+                          onRestore={(point) => restore(cardId as CardId, point)}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              );
+            });
           }}
         </Loaded>
       </div>
@@ -96,6 +105,8 @@ export function BackupsPanel({ source, graph, onClose }: BackupsPanelProps) {
 
 interface BackupRowProps {
   readonly job: Job;
+  readonly graph: Graph;
+  readonly nav: EntityNav | undefined;
   readonly name: string;
   readonly confirming: boolean;
   /** null: cancel the confirm. */
@@ -103,7 +114,7 @@ interface BackupRowProps {
   readonly onRestore: (point: RestorePoint) => void;
 }
 
-function BackupRow({ job, name, confirming, onConfirm, onRestore }: BackupRowProps) {
+function BackupRow({ job, graph, nav, name, confirming, onConfirm, onRestore }: BackupRowProps) {
   const point = restorePointOf(job);
   return (
     <li className="ops-item">
@@ -113,7 +124,12 @@ function BackupRow({ job, name, confirming, onConfirm, onRestore }: BackupRowPro
         </span>
         <span className="muted ops-meta">
           {when(job.createdAt)} · {job.callerName}
-          {job.summary !== null && ` · ${job.summary}`}
+          {job.summary !== null && (
+            <>
+              {" · "}
+              <EntityText text={job.summary} graph={graph} nav={nav} />
+            </>
+          )}
         </span>
         {point && confirming && (
           <span className="muted ops-meta">

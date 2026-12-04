@@ -1,0 +1,396 @@
+// Human-facing entity chips and text formatting: turns raw `card:<id>`, `room:<id>`, `member:<id>` keys and kernel
+// change summaries into readable text with clickable chips that jump straight to the card, Room or Member on the map.
+import {
+  PRIVATE_ROOM_ID,
+  type Card,
+  type CardId,
+  type Graph,
+  type Member,
+  type MemberId,
+  type Room,
+  type RoomId,
+  type WireId,
+} from "@kitshn/core/client";
+import type { ReactNode } from "react";
+import { cx } from "../primitives/cx.ts";
+import { Icon } from "../primitives/Icons.tsx";
+import { memberIcon } from "./AccessMatrix.tsx";
+import { cardFace } from "./face.ts";
+import { glyph } from "./RoomCard.tsx";
+
+export interface EntityNav {
+  /** Focuses the card's Room and opens its panel. */
+  readonly onOpenCard?: (cardId: CardId) => void;
+  /** Glides the map to the Room (or opens a Folder in its parent). */
+  readonly onFocusRoom?: (roomId: RoomId) => void;
+  /** Highlights where the Member reaches on the map. */
+  readonly onHighlightMember?: (memberId: MemberId) => void;
+}
+
+export function CardChip({
+  card,
+  nav,
+  className,
+}: {
+  readonly card: Card;
+  readonly nav?: EntityNav | undefined;
+  readonly className?: string | undefined;
+}) {
+  const face = cardFace(card);
+  const content = (
+    <>
+      <span className="entity-chip-icon" aria-hidden="true">
+        {glyph(face.icon)}
+      </span>
+      <span className="clip">{face.title}</span>
+    </>
+  );
+  if (nav?.onOpenCard) {
+    return (
+      <button
+        type="button"
+        className={cx("entity-chip entity-card", className)}
+        onClick={(event) => {
+          event.stopPropagation();
+          nav.onOpenCard?.(card.id);
+        }}
+      >
+        {content}
+      </button>
+    );
+  }
+  return <span className={cx("entity-chip entity-card static", className)}>{content}</span>;
+}
+
+export function RoomChip({
+  room,
+  nav,
+  className,
+}: {
+  readonly room: Room;
+  readonly nav?: EntityNav | undefined;
+  readonly className?: string | undefined;
+}) {
+  const isPrivate = room.id === PRIVATE_ROOM_ID;
+  const content = (
+    <>
+      {room.parentRoomId !== null ? (
+        <span className="entity-chip-icon" aria-hidden="true">
+          <Icon name="folder" />
+        </span>
+      ) : (
+        <span className={cx("entity-chip-swatch", isPrivate && "private")} aria-hidden="true" />
+      )}
+      <span className="clip">{room.name}</span>
+    </>
+  );
+  if (nav?.onFocusRoom) {
+    return (
+      <button
+        type="button"
+        className={cx("entity-chip entity-room", isPrivate && "entity-private", className)}
+        onClick={(event) => {
+          event.stopPropagation();
+          nav.onFocusRoom?.(room.id);
+        }}
+      >
+        {content}
+      </button>
+    );
+  }
+  return (
+    <span className={cx("entity-chip entity-room static", isPrivate && "entity-private", className)}>
+      {content}
+    </span>
+  );
+}
+
+export function MemberChip({
+  member,
+  nav,
+  className,
+}: {
+  readonly member: Member;
+  readonly nav?: EntityNav | undefined;
+  readonly className?: string | undefined;
+}) {
+  const content = (
+    <>
+      <span className="entity-chip-icon" aria-hidden="true">
+        <Icon name={memberIcon(member)} />
+      </span>
+      <span className="clip">{member.name}</span>
+    </>
+  );
+  if (nav?.onHighlightMember) {
+    return (
+      <button
+        type="button"
+        className={cx("entity-chip entity-member", className)}
+        onClick={(event) => {
+          event.stopPropagation();
+          nav.onHighlightMember?.(member.id);
+        }}
+      >
+        {content}
+      </button>
+    );
+  }
+  return <span className={cx("entity-chip entity-member static", className)}>{content}</span>;
+}
+
+/** Characters that can appear inside an entity id (`card:<id>`, `room:circle:agents`, UUIDs). */
+const isIdChar = (char: string) =>
+  (char >= "a" && char <= "z") ||
+  (char >= "A" && char <= "Z") ||
+  (char >= "0" && char <= "9") ||
+  char === "-" ||
+  char === "_" ||
+  char === ":" ||
+  char === ".";
+
+/** Trims trailing sentence punctuation (`.`, `,`, `:`) that is not part of an id. */
+function trimId(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === "." || raw[end - 1] === ":")) end -= 1;
+  return raw.slice(0, end);
+}
+
+type RefToken =
+  | { readonly kind: "card"; readonly id: CardId; readonly label: string }
+  | { readonly kind: "room"; readonly id: RoomId; readonly label: string }
+  | { readonly kind: "member"; readonly id: MemberId; readonly label: string };
+
+type Segment = string | RefToken;
+
+function resolveKey(kind: "card" | "room" | "member", rawId: string, graph: Graph): RefToken | null {
+  if (kind === "card") {
+    const card = graph.cards.get(rawId as CardId);
+    return card ? { kind: "card", id: card.id, label: cardFace(card).title } : null;
+  }
+  if (kind === "room") {
+    const room = graph.rooms.get(rawId as RoomId);
+    return room ? { kind: "room", id: room.id, label: room.name } : null;
+  }
+  const member = graph.members.get(rawId as MemberId);
+  return member ? { kind: "member", id: member.id, label: member.name } : null;
+}
+
+/**
+ * Scans `text` for entity references:
+ * - Worker-labeled refs: `Room "<name>" (room:<id>)` and `"<title>" (card:<id>)`
+ * - Explicit target keys: `card:<id>`, `room:<id>`, `member:<id>`
+ * - Known bare ids preceded by `Card ` / `Room ` / `Member ` or standing as a whitespace-delimited token
+ */
+export function parseEntityText(text: string, graph: Graph): Segment[] {
+  const out: Segment[] = [];
+  let cursor = 0;
+  let plainStart = 0;
+
+  const flushPlain = (upTo: number) => {
+    if (upTo > plainStart) out.push(text.slice(plainStart, upTo));
+  };
+
+  while (cursor < text.length) {
+    // 1. Kernel labeled format: `Room "..." (room:<id>)` or `"..." (card:<id>)`
+    const isRoomLabeled = text.startsWith('Room "', cursor);
+    const isQuoted = isRoomLabeled || text[cursor] === '"';
+    if (isQuoted) {
+      const quoteOpen = isRoomLabeled ? cursor + 5 : cursor;
+      const quoteClose = text.indexOf('"', quoteOpen + 1);
+      if (quoteClose !== -1 && text.startsWith(" (", quoteClose + 1)) {
+        const parenStart = quoteClose + 3;
+        const parenClose = text.indexOf(")", parenStart);
+        if (parenClose !== -1) {
+          const inner = text.slice(parenStart, parenClose);
+          const ref = parseExplicitKey(inner, graph);
+          if (ref !== null) {
+            flushPlain(cursor);
+            out.push(ref);
+            cursor = parenClose + 1;
+            plainStart = cursor;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 2. Explicit `card:<id>`, `room:<id>`, `member:<id>` at a token boundary
+    const atBoundary = cursor === 0 || !isIdChar(text[cursor - 1]!);
+    if (atBoundary) {
+      let end = cursor;
+      while (end < text.length && isIdChar(text[end]!)) end += 1;
+      const raw = trimId(text.slice(cursor, end));
+      if (raw.length > 0) {
+        const explicit = parseExplicitKey(raw, graph);
+        if (explicit !== null) {
+          flushPlain(cursor);
+          out.push(explicit);
+          cursor += raw.length;
+          plainStart = cursor;
+          continue;
+        }
+        // Bare known id (only when prefixed by `Card ` / `Room ` / `Member `)
+        const sincePlain = text.slice(plainStart, cursor);
+        const byContext = sincePlain.endsWith("Card ")
+          ? resolveKey("card", raw, graph)
+          : sincePlain.endsWith("Room ")
+            ? resolveKey("room", raw, graph)
+            : sincePlain.endsWith("Member ")
+              ? resolveKey("member", raw, graph)
+              : null;
+        if (byContext !== null) {
+          const stripPrefix = sincePlain.endsWith("Card ") ? 5 : sincePlain.endsWith("Room ") ? 5 : 7;
+          flushPlain(cursor - stripPrefix);
+          out.push(byContext);
+          cursor += raw.length;
+          plainStart = cursor;
+          continue;
+        }
+      }
+      cursor = Math.max(cursor + 1, end);
+      continue;
+    }
+    cursor += 1;
+  }
+  flushPlain(text.length);
+  return out;
+}
+
+function parseExplicitKey(token: string, graph: Graph): RefToken | null {
+  if (token.startsWith("card:")) return resolveKey("card", token.slice(5), graph);
+  if (token.startsWith("room:")) return resolveKey("room", token.slice(5), graph);
+  if (token.startsWith("member:")) return resolveKey("member", token.slice(7), graph);
+  return null;
+}
+
+function renderSegments(segments: readonly Segment[], graph: Graph, nav?: EntityNav): ReactNode {
+  return segments.map((part, index) => {
+    if (typeof part === "string") return part;
+    if (part.kind === "card") {
+      const card = graph.cards.get(part.id);
+      return card ? <CardChip key={index} card={card} nav={nav} /> : part.label;
+    }
+    if (part.kind === "room") {
+      const room = graph.rooms.get(part.id);
+      return room ? <RoomChip key={index} room={room} nav={nav} /> : part.label;
+    }
+    const member = graph.members.get(part.id);
+    return member ? <MemberChip key={index} member={member} nav={nav} /> : part.label;
+  });
+}
+
+function segmentsToText(segments: readonly Segment[]): string {
+  return segments.map((part) => (typeof part === "string" ? part : part.label)).join("");
+}
+
+/** Renders a notice, refusal or summary with clickable chips for any card, Room or Member it names. */
+export function EntityText({
+  text,
+  graph,
+  nav,
+}: {
+  readonly text: string;
+  readonly graph: Graph | null;
+  readonly nav?: EntityNav | undefined;
+}) {
+  if (graph === null) return <>{text}</>;
+  const segments = parseEntityText(text, graph);
+  return <span className="entity-text">{renderSegments(segments, graph, nav)}</span>;
+}
+
+/** Turns a kernel change summary (e.g. `card.move <uuid> to <roomId>`) into human-readable segments with chips. */
+export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
+  const parts = summary.split(" ");
+  const op = parts[0] ?? "";
+  const cardPart = (id: string): Segment => resolveKey("card", id, graph) ?? id;
+  const roomPart = (id: string): Segment => resolveKey("room", id, graph) ?? id;
+  const memberPart = (id: string): Segment => resolveKey("member", id, graph) ?? id;
+
+  switch (op) {
+    case "card.move":
+      if (parts.length === 4 && parts[2] === "to")
+        return ["Moved ", cardPart(parts[1]!), " to ", roomPart(parts[3]!)];
+      if (parts.length === 3) return ["Moved ", cardPart(parts[1]!), " to ", roomPart(parts[2]!)];
+      break;
+    case "card.set_public":
+      if (parts.length === 3)
+        return ["Made ", cardPart(parts[1]!), parts[2] === "true" ? " public" : " private"];
+      break;
+    case "card.create":
+      if (parts.length === 5 && parts[3] === "in")
+        return ["Created ", cardPart(parts[2]!), " in ", roomPart(parts[4]!)];
+      break;
+    case "card.delete":
+      if (parts.length === 3) return [`Deleted ${parts[1]} `, cardPart(parts[2]!)];
+      break;
+    case "card.set_data":
+      if (parts.length >= 2) {
+        const keys = parts.slice(2).join(" ");
+        return keys ? ["Updated ", cardPart(parts[1]!), ` (${keys})`] : ["Updated ", cardPart(parts[1]!)];
+      }
+      break;
+    case "room.create":
+      if (parts.length >= 2) {
+        const name = parts.slice(1).join(" ");
+        const room = [...graph.rooms.values()].find((each) => each.name === name);
+        return ["Created Room ", room ? { kind: "room", id: room.id, label: room.name } : name];
+      }
+      break;
+    case "room.rename":
+      if (parts.length >= 2) return ["Renamed ", roomPart(parts[1]!)];
+      break;
+    case "room.set_public":
+      if (parts.length === 3)
+        return ["Made ", roomPart(parts[1]!), parts[2] === "true" ? " public" : " private"];
+      break;
+    case "room.delete":
+      if (parts.length >= 3) return [`Deleted Room ${parts.slice(1, -1).join(" ")}`];
+      break;
+    case "room.move":
+      if (parts.length === 4 && parts[2] === "into")
+        return ["Moved ", roomPart(parts[1]!), " into ", roomPart(parts[3]!)];
+      break;
+    case "room.turn_into_room":
+      if (parts.length === 2) return ["Turned ", roomPart(parts[1]!), " into a top-level Room"];
+      break;
+    case "wire.set": {
+      if (parts.length === 4 && parts[2] === "on") {
+        const wire = graph.wires.get(parts[1]! as WireId);
+        const target = parseExplicitKey(parts[3]!, graph) ?? parts[3]!;
+        if (wire) return ["Granted ", memberPart(wire.who), ` ${wire.level.toUpperCase()} on `, target];
+        return ["Updated access on ", target];
+      }
+      break;
+    }
+    case "wire.delete":
+      return ["Removed access grant"];
+    case "member.set":
+      if (parts.length >= 2) return ["Updated Member ", memberPart(parts[1]!)];
+      break;
+    case "pause.set":
+      return ["Changed pause state"];
+    case "change.undo":
+      return ["Undid a change"];
+  }
+  return parseEntityText(summary, graph);
+}
+
+/** Plain text version of a formatted change summary, for search matching and `aria-label`. */
+export const formatChangeText = (summary: string, graph: Graph): string =>
+  segmentsToText(parseChangeSummary(summary, graph));
+
+/** Renders a History change summary as human-readable text with clickable entity chips. */
+export function ChangeSummary({
+  summary,
+  graph,
+  nav,
+}: {
+  readonly summary: string;
+  readonly graph: Graph;
+  readonly nav?: EntityNav | undefined;
+}) {
+  return (
+    <span className="entity-text">{renderSegments(parseChangeSummary(summary, graph), graph, nav)}</span>
+  );
+}

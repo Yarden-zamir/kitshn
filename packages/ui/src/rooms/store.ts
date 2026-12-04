@@ -139,11 +139,18 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         calls.forEach((call, index) => addOptimistic({ call, batch, index }));
         const results: OpResult<OpName>[] = [];
         try {
+          const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> =>
+            (passkey
+              ? source.call(call.name, call.input as never, { passkey: true })
+              : source.call(call.name, call.input as never)
+            ).catch((error: unknown) => unreached(error));
           for (const call of calls) {
             // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
-            const result: OpResult<OpName> = await source
-              .call(call.name, call.input as never)
-              .catch((error: unknown) => unreached(error));
+            let result = await send(call, false);
+            if (!result.ok && "error" in result && result.error.code === "passkey") {
+              // Retry once through the passkey Access app (K-1723) when a Wire requires a passkey.
+              result = await send(call, true);
+            }
             results.push(result);
             if (!result.ok) break;
           }

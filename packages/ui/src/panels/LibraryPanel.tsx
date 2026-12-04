@@ -1,11 +1,12 @@
 // Library: every `file` and `site` card that the viewer reaches, searchable, with its address, Open, Delete files
 // (the card stays) and Delete card (`card.delete`, which Undo brings back).
-import type { CardId, OpResult } from "@kitshn/core/client";
+import type { CardId, Graph, OpResult } from "@kitshn/core/client";
 import { resultNotice } from "../lib/op.ts";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { formatBytes } from "../viewers/FileViewer.tsx";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
@@ -13,6 +14,8 @@ import type { LibraryItem, PanelsSource } from "./source.ts";
 
 export interface LibraryPanelProps {
   readonly source: PanelsSource;
+  readonly graph?: Graph;
+  readonly nav?: EntityNav;
   readonly onOpenCard: (cardId: CardId) => void;
   readonly deleteCard: (cardId: CardId) => Promise<OpResult<"card.delete">>;
   readonly onClose: () => void;
@@ -21,7 +24,7 @@ export interface LibraryPanelProps {
 /** The delete that waits for a second press: the uploaded files only, or the whole card. */
 type Confirm = { readonly id: CardId; readonly what: "files" | "card" };
 
-export function LibraryPanel({ source, onOpenCard, deleteCard, onClose }: LibraryPanelProps) {
+export function LibraryPanel({ source, graph, nav, onOpenCard, deleteCard, onClose }: LibraryPanelProps) {
   const { state, reload } = useLoad(source.library);
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -62,7 +65,7 @@ export function LibraryPanel({ source, onOpenCard, deleteCard, onClose }: Librar
         />
         {notice !== null && (
           <p className="panel-note" role="status">
-            {notice}
+            <EntityText text={notice} graph={graph ?? null} nav={nav} />
           </p>
         )}
         <Loaded state={state} what="the Library" onRetry={reload}>
@@ -74,50 +77,61 @@ export function LibraryPanel({ source, onOpenCard, deleteCard, onClose }: Librar
               <p className="muted">No file or site matches.</p>
             ) : (
               <ul className="ops-list" aria-label="Files and sites">
-                {shown.map((item) => (
-                  <li key={item.id} className="ops-item ops-item-wide" aria-label={item.name}>
-                    <div className="ops-row">
-                      <strong className="grow clip">{item.name}</strong>
-                      <Tag>{item.kind}</Tag>
-                      {item.public && <Tag tone="green">PUBLIC</Tag>}
-                      {item.size !== null && <span className="muted mono">{formatBytes(item.size)}</span>}
-                    </div>
-                    {item.url !== null && <AddressPill address={item.url} status="online" />}
-                    <div className="ops-row">
-                      <Button size="sm" onClick={() => onOpenCard(item.id)}>
-                        Open
-                      </Button>
-                      {confirm?.id === item.id ? (
-                        <>
-                          <span className="muted">
-                            {confirm.what === "files"
-                              ? `Delete every file of ${item.name}?`
-                              : `Delete the card ${item.name}?`}
-                          </span>
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            onClick={() => void (confirm.what === "files" ? remove(item) : removeCard(item))}
-                          >
-                            {confirm.what === "files" ? "Delete files" : "Delete card"}
-                          </Button>
-                          <Button size="sm" onClick={() => setConfirm(null)}>
-                            Keep
-                          </Button>
-                        </>
-                      ) : (
-                        <>
-                          <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "files" })}>
-                            Delete files…
-                          </Button>
-                          <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "card" })}>
-                            Delete card…
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </li>
-                ))}
+                {shown.map((item) => {
+                  const card = graph?.cards.get(item.id);
+                  return (
+                    <li key={item.id} className="ops-item ops-item-wide" aria-label={item.name}>
+                      <div className="ops-row">
+                        <span className="grow clip">
+                          {card ? (
+                            <CardChip card={card} nav={nav ?? { onOpenCard }} />
+                          ) : (
+                            <strong className="clip">{item.name}</strong>
+                          )}
+                        </span>
+                        <Tag>{item.kind}</Tag>
+                        {item.public && <Tag tone="green">PUBLIC</Tag>}
+                        {item.size !== null && <span className="muted mono">{formatBytes(item.size)}</span>}
+                      </div>
+                      {item.url !== null && <AddressPill address={item.url} status="online" />}
+                      <div className="ops-row">
+                        <Button size="sm" onClick={() => onOpenCard(item.id)}>
+                          Open
+                        </Button>
+                        {confirm?.id === item.id ? (
+                          <>
+                            <span className="muted">
+                              {confirm.what === "files"
+                                ? `Delete every file of ${item.name}?`
+                                : `Delete the card ${item.name}?`}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() =>
+                                void (confirm.what === "files" ? remove(item) : removeCard(item))
+                              }
+                            >
+                              {confirm.what === "files" ? "Delete files" : "Delete card"}
+                            </Button>
+                            <Button size="sm" onClick={() => setConfirm(null)}>
+                              Keep
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "files" })}>
+                              Delete files…
+                            </Button>
+                            <Button size="sm" onClick={() => setConfirm({ id: item.id, what: "card" })}>
+                              Delete card…
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             );
           }}

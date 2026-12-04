@@ -531,7 +531,7 @@ describe("room.delete and card.delete", () => {
     const code = async (cardId: string, who: Who = "ana") =>
       (await op(object, who, "card.delete", { cardId })).body.error?.code;
     expect(await code("admin")).toBe("invalid");
-    expect(await code("site")).toBe("refused");
+    expect(await code("app", "bob")).toBe("refused");
     expect(await code("gone")).toBe("not-found");
     await inDb(object, (sql) => {
       putCard(sql, { id: "vps", kind: "place", placeId: null, roomId: "team", public: false, body: {} });
@@ -973,6 +973,38 @@ describe("admin and the Private room", () => {
     ).toBe("refused");
     expect((await op(object, "ana", "card.move", { cardId: "secret", toRoomId: "team" })).body.ok).toBe(true);
     expect((await inDb(object, (sql) => getCard(sql, "secret")))?.roomId).toBe("team");
+  });
+
+  it("lets an owner of admin create and manage an unwired Room, and names missing targets in refusals", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "proxy",
+        kind: "claude-proxy",
+        placeId: null,
+        roomId: "private",
+        public: false,
+        body: { title: "Claude Proxy" },
+      }),
+    );
+    const created = await op(object, "ana", "room.create", {
+      name: "Agents",
+      parentRoomId: null,
+      public: false,
+    });
+    expect(created.body.ok).toBe(true);
+    const roomId = (created.body.data as { roomId: string }).roomId;
+
+    // Non-owner refusal names both the card title and Room name alongside target keys.
+    const denied = await op(object, "bob", "card.move", { cardId: "proxy", toRoomId: roomId });
+    expect(denied.body.error?.code).toBe("refused");
+    expect(denied.body.error?.message).toContain('"Claude Proxy" (card:proxy)');
+    expect(denied.body.error?.message).toContain(`Room "Agents" (room:${roomId})`);
+
+    // Full admin can move a card from Private into the brand-new unwired Room without an extra Room Wire.
+    const moved = await op(object, "ana", "card.move", { cardId: "proxy", toRoomId: roomId });
+    expect(moved.body.ok).toBe(true);
+    expect((await inDb(object, (sql) => getCard(sql, "proxy")))?.roomId).toBe(roomId);
   });
 
   it("lets only an owner of admin write the shared layout", async () => {

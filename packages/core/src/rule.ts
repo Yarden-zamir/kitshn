@@ -7,7 +7,6 @@ import {
   atLeast,
   cardTarget,
   effectiveWires,
-  getCard,
   getLeaf,
   getWire,
   leavesOf,
@@ -78,25 +77,15 @@ function audiences(graph: Graph, now: number) {
   };
 }
 
-/** The Private room and every card in it. */
-const inPrivate = (graph: Graph, target: Target) =>
-  target.targetKind === "room"
-    ? target.targetId === PRIVATE_ROOM_ID
-    : getCard(graph, target.targetId).roomId === PRIVATE_ROOM_ID;
-
 /**
- * Private holds no Wires, so full `control` on admin (no op list, no Ask) covers every requirement on Private and its
- * cards: an owner can always move, edit, wire or undo what is there. Like `ops` and `asks` Wires, this path lives in
- * the rule only; Access, grant tables and doors still read the audience, so a Private card stays closed to visitors.
+ * Full `control` on admin (no op list, no Ask) covers every op requirement in the rule, including Private and Rooms
+ * with no owner Wire: an owner can always move, edit, wire or undo anywhere on the map. Like `ops` and `asks` Wires,
+ * this path lives in the rule only; Access, grant tables and doors still read only the card's Wires so admin gets no
+ * unintended visitor reach.
  */
-function ownsPrivate(
-  graph: Graph,
-  audienceOf: (target: Target) => Audience,
-  request: CallRequest,
-  target: Target,
-): boolean {
+function ownsAdmin(graph: Graph, audienceOf: (target: Target) => Audience, request: CallRequest): boolean {
   const admin = adminCard(graph);
-  if (admin === null || !inPrivate(graph, target)) return false;
+  if (admin === null) return false;
   const full: Requirement = { ...cardTarget(admin.id), level: "control", op: null };
   return audienceOf(full).grants.some(
     (grant) => grant.leafId === request.caller && grant.asks === null && covers(grant, full, request.passkey),
@@ -109,6 +98,8 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
   const audienceOf = audiences(graph, now);
+  let adminChecked: boolean | null = null;
+  const isAdmin = () => (adminChecked ??= ownsAdmin(graph, audienceOf, request));
   const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
   const missing: Missing[] = [];
 
@@ -117,7 +108,7 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
       (grant) => grant.leafId === request.caller && covers(grant, requirement, request.passkey),
     );
     if (mine.some((grant) => grant.asks === null)) continue;
-    if (ownsPrivate(graph, audienceOf, request, requirement)) continue;
+    if (isAdmin()) continue;
     // Guardrail 3: an approver set that holds only the caller can never answer, so it does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
       (approver) => [...leavesOf(graph, approver)].some((leaf) => leaf !== request.caller),
