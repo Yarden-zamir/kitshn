@@ -127,10 +127,13 @@ describe("site meta store", () => {
     calls[6]!.resolve(meta({ cardId: "urgent" }));
     await refreshed;
 
-    // Settling the first 3 background loads drains the remaining 3 queued cards.
-    for (let i = 0; i < 3; i += 1) calls[i]!.resolve(meta({ cardId: `c${i}` }));
+    // Settling the first 3 background loads (including a rejection) drains the remaining 3 queued cards.
+    calls[0]!.reject(new Error("HTTP 502"));
+    calls[1]!.resolve(meta({ cardId: "c1" }));
+    calls[2]!.resolve(meta({ cardId: "c2" }));
     await vi.waitFor(() => expect(fetchMeta).toHaveBeenCalledTimes(10));
     expect(calls.slice(7).map((call) => call.cardId)).toEqual(["c6", "c7", "c8"]);
+    expect(store.get("c0", "c0.example.com")).toMatchObject({ status: "failed", message: "HTTP 502" });
   });
 });
 

@@ -481,6 +481,10 @@ export function RoomsMap(props: RoomsMapProps) {
     return map;
   }, [boxes, folder, folderPack]);
 
+  const matrixValid =
+    matrix !== null &&
+    (matrix.targetKind === "room" ? graph.rooms.has(matrix.targetId) : graph.cards.has(matrix.targetId));
+  const matrixKey = matrix !== null && matrixValid ? targetKey(matrix) : null;
   /** The Room box (or Folder window) that holds the matrix target, for its place on the canvas. */
   const matrixHome: RoomId | undefined =
     matrix === null
@@ -590,7 +594,7 @@ export function RoomsMap(props: RoomsMapProps) {
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
     syncMatrixDom(viewRef.current);
-  }, [phone, matrixAnchor, syncMatrixDom]);
+  }, [phone, matrixAnchor, matrixKey, syncMatrixDom]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -1041,6 +1045,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const [a, b] = [...touches.current.values()];
     const rect = viewport.current?.getBoundingClientRect();
     if (!a || !b || !rect) return;
+    viewport.current?.classList.add("pan-active");
     const { origin } = current;
     const mid = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
     const s = clampZoom((origin.s * Math.hypot(a.x - b.x, a.y - b.y)) / current.dist);
@@ -1553,9 +1558,6 @@ export function RoomsMap(props: RoomsMapProps) {
       void store.run("room.rename", { roomId: renaming.roomId, name });
   };
 
-  const matrixValid =
-    matrix !== null &&
-    (matrix.targetKind === "room" ? graph.rooms.has(matrix.targetId) : graph.cards.has(matrix.targetId));
   const dropTier = (target: Target): Level | null => {
     if (drag?.kind !== "who" || drag.over === null) return null;
     const spot = parseDrop(drag.over);

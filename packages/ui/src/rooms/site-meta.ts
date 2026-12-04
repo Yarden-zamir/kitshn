@@ -104,8 +104,8 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
     const pending = running.get(key);
     if (pending) return pending;
     const before = states.get(key);
-    if (before === undefined || before.status === "loading") put(key, { status: "loading" });
-    else put(key, { ...before, refreshing: true });
+    if (before === undefined) put(key, { status: "loading" });
+    else if (before.status !== "loading") put(key, { ...before, refreshing: true });
     if (!refresh) activeLoads += 1;
     const done = fetchMeta(cardId, refresh)
       .then(
@@ -136,8 +136,8 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
         // The state holds a failure, so the first read swallows it.
         read(cardId, address, false).catch(() => {});
       } else {
-        states.set(key, { status: "loading" });
         queued.set(key, { cardId, address });
+        put(key, { status: "loading" });
       }
     },
     refresh: (cardId, address) => read(cardId, address, true),
