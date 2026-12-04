@@ -9,7 +9,7 @@ import {
   type Lifted,
   type SlotIntent,
 } from "./drop.ts";
-import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, cellOrigin, type GridRect, type Layout } from "./grid.ts";
+import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, cellOrigin, toSpan, type GridRect, type Layout } from "./grid.ts";
 import { layoutRooms, packRoom } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -159,7 +159,7 @@ describe("selection drop plan", () => {
   ) {
     const [lead, ...group] = moved;
     if (!lead) throw new Error("no lead");
-    const span = lead.rect ?? { w: 1, h: 1 };
+    const span = lead.rect ? toSpan(lead.rect.w, lead.rect.h) : toSpan(1, 1);
     const intent = resolveCardDrop(
       grid,
       lead.card,
