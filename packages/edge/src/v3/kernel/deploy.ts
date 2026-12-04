@@ -30,7 +30,7 @@ import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
-import { gateDeployEnsure, pauseModeOf } from "./op.ts";
+import { PAUSED_MESSAGE, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   deriveAppCardId,
   findCardByRepoKey,
@@ -258,6 +258,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     kind: DEPLOY_PLUGIN,
     ops: {
       ensure_card: callOp({
+        description:
+          "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
           key: AppKey,
           kind: Schema.Literals([COMPOSE_APP_KIND, CF_APP_KIND]),
@@ -274,7 +276,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         level: "control",
         // The handler gates itself with `gateDeployEnsure`: what it needs depends on whether the card exists yet.
-        read: "caller",
+        gate: "handler",
         requires: () => [],
         async run(context, input) {
           const { caller, now } = context;
@@ -321,7 +323,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           // Before the gate, so a retry during a pause never uses up a one-time approval.
           const refusePaused = () => {
-            if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
+            if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
           };
           refusePaused();
           config.validateHostnames?.(cardId, input.hostnames);
@@ -441,6 +443,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       preview_ensure: callOp({
+        description: "Create or update the pull request preview card of an app card, on its own hostname.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           pr: PrNumber,
@@ -554,6 +557,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       preview_remove: callOp({
+        description: "Remove the pull request preview card of an app card.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           pr: PrNumber,
@@ -579,6 +583,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       compose_start: callOp({
+        description:
+          "Start a Docker Compose deploy of an uploaded source bundle on the machine of the card. Follow the job with deploy.job_status.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           bundleId: Text,
@@ -674,6 +680,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         },
       }),
       job_status: callOp({
+        description: "Read the state and output of a deploy job, from the output offset since.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           jobId: Text,

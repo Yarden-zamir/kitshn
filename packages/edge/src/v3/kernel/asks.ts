@@ -23,6 +23,13 @@ import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** The longest reason that a caller gives for an Ask, on `/op` (a header) and on `/mcp` (`_reason`). */
+export const ASK_REASON_MAX_CHARS = 500;
+
+/** The mobile Approval page of an Ask. Without a known admin host, the link is relative to the kitshn host. */
+export const askUrl = (host: string | null, askId: string) =>
+  `${host === null ? "" : `https://${host}`}/ask/${encodeURIComponent(askId)}`;
+
 const requirementFields = { level: Schema.Literals(LEVELS), op: Schema.NullOr(Schema.String) };
 const RequirementSchema = Schema.Union([
   Schema.Struct({

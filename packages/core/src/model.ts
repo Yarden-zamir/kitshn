@@ -12,6 +12,10 @@ export type ChangeId = string & Brand.Brand<"ChangeId">;
 export const LEVELS = ["view", "use", "control"] as const;
 export type Level = (typeof LEVELS)[number];
 
+/** The states of an Ask. A cancelled Ask reads as `denied` with no answer. */
+export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
+export type AskState = (typeof ASK_STATES)[number];
+
 export const atLeast = (have: Level, need: Level) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
 export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
 

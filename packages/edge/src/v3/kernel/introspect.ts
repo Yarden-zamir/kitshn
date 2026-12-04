@@ -456,6 +456,8 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
       kind: "plugins",
       ops: {
         list: callOp({
+          description:
+            "List the edge plugins, the machines with their plugins, and the runtime settings of kitshn. Owners only.",
           input: Schema.Struct({}),
           output: PluginsList,
           level: "view",
@@ -469,6 +471,8 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
       kind: "state",
       ops: {
         read: callOp({
+          description:
+            "Read the part of the map that you reach: Rooms, cards, Wires, Members, machines, and the Asks that you made or can answer.",
           input: Schema.Struct({}),
           output: StateSummary,
           level: "view",
@@ -483,6 +487,8 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
       kind: "diagnostics",
       ops: {
         read: callOp({
+          description:
+            "Diagnose one card (its Wires, Cloudflare objects, machine, changes and jobs), or without cardId the whole system (owners only).",
           /** Without `cardId`, the whole system. */
           input: Schema.Struct({ cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)) }),
           output: Diagnostics,

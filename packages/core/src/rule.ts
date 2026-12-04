@@ -176,7 +176,7 @@ export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number
 }
 
 /** Kernel ops that the graph alone gates. The kernel gates the others with records outside the graph. */
-export type GraphGatedOp = Exclude<OpName, "ask.answer" | "ask.cancel" | "change.undo">;
+export type GraphGatedOp = Exclude<OpName, "ask.answer" | "ask.cancel" | "ask.read" | "change.undo">;
 export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];

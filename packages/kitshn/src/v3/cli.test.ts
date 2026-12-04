@@ -418,6 +418,21 @@ describe("kitshn op", () => {
     expect(JSON.parse(out.join("\n"))).toEqual({ changeId: "c" });
   });
 
+  it("sends --reason URI-encoded, and no reason header without it", async () => {
+    const reason = "ship the fix — PR 12";
+    const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`, "--reason", reason], () =>
+      ask("a1"),
+    );
+    expect(code).toBe(EXIT.asked);
+    expect(server.calls[0]?.headers["x-kitshn-ask-reason"]).toBe(encodeURIComponent(reason));
+    expect(err.join("\n")).toContain("/ask/a1");
+    await server.close();
+    expect(
+      await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`], () => run({ changeId: "c" })),
+    ).toBe(EXIT.ok);
+    expect(server.calls[0]?.headers["x-kitshn-ask-reason"]).toBeUndefined();
+  });
+
   it("writes the bytes of a stream op", async () => {
     expect(await cli(["op", "exec.run", `{"cardId":"box","argv":["ls"]}`], () => ({ bytes: "a b\n" }))).toBe(
       EXIT.ok,

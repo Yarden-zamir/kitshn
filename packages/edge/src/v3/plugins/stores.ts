@@ -159,6 +159,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
     ops: {
       /** `view`: key names of a secret store; keys and values of a value store. */
       list: callOp({
+        description: "List the key names of a secret store, or the keys and values of a value store.",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Union([
           Schema.Struct({ kind: Schema.Literal(SECRET_STORE), keys: Schema.Array(KeyEntry) }),
@@ -189,6 +190,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
         },
       }),
       read: callOp({
+        description: "Read one value of a store.",
         input: Schema.Struct({ cardId: CardIdSchema, key: Key }),
         output: Schema.Struct({ value: Schema.String }),
         ...onCard("use"),
@@ -198,6 +200,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
       }),
       /** `use`: the values to put into a workload's environment; `keys: null` takes every key. */
       inject: callOp({
+        description: "Read the values that a workload gets in its environment. keys null takes every key.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           keys: Schema.NullOr(Schema.Array(Key).check(Schema.isUnique())),
@@ -226,6 +229,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
       }),
       /** `control`: sets a key, or with `preview: true` its preview override value. */
       set: callOp({
+        description: "Set a key of a store, or with preview: true its value for pull request previews.",
         input: Schema.Struct({ cardId: CardIdSchema, key: Key, value: Value, preview: Schema.Boolean }),
         output: Schema.Struct({}),
         ...onCard("control"),
@@ -242,6 +246,8 @@ export function storesPlugin(config: StoresConfig): Plugin {
       }),
       /** `control`: deletes a key with its preview value, or with `preview: true` only the preview value. */
       delete: callOp({
+        description:
+          "Delete a key of a store with its preview value, or with preview: true only the preview value.",
         input: Schema.Struct({ cardId: CardIdSchema, key: Key, preview: Schema.Boolean }),
         output: Schema.Struct({}),
         ...onCard("control"),

@@ -1,10 +1,11 @@
 // The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the kernel OpRegistry and the
 // plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
 // (pillar 3).
-import { kernelOps, opNames } from "@kitshn/core";
+import { ASK_DURATIONS, kernelOps, opNames, type AskDuration } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
-import type { OpOutcome } from "./op.ts";
+import { ASK_REASON_MAX_CHARS } from "./asks.ts";
+import type { AnyOpResult, OpOutcome } from "./op.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
 
@@ -16,19 +17,67 @@ const JsonRpcRequest = Schema.Struct({
 });
 const CallParams = Schema.Struct({ name: Schema.String, arguments: Schema.optionalKey(Schema.Unknown) });
 
+/** The arguments of a tool call that are no op input: why the agent asks, and the window it wants. */
+const REASON_ARG = "_reason";
+const DURATION_ARG = "_duration";
+
+const INSTRUCTIONS = `kitshn tools are the same ops as /op, under the same rule. A call that needs approval answers \
+with ok: false, askId and askUrl: share askUrl with a person, read ask.read { askId } until it is approved, then \
+retry the exact same call once. On a call that can need approval, add ${REASON_ARG} (why you ask, shown to the \
+approver) and ${DURATION_ARG} (${ASK_DURATIONS.join(", ")}: the window you want).`;
+
+/** A passkey session comes only from a person in the browser, so an MCP agent cannot retry on `/op/passkey/*`. */
+export const MCP_PASSKEY_MESSAGE =
+  "This action requires a passkey session from a person in the browser. Ask a person to do it on the kitshn map.";
+
 export interface McpTool {
   readonly name: string;
+  readonly description: string;
   readonly inputSchema: object;
+  readonly annotations: { readonly readOnlyHint: boolean; readonly destructiveHint: boolean };
 }
 
-/** A tool with the JSON Schema of the op's input. MCP wants an object at the root, also for unions. */
-function tool(name: string, input: Schema.Top): McpTool {
+/** What the op definition tells about a tool. `read`: it writes nothing and makes no Ask. */
+interface ToolMeta {
+  readonly description: string;
+  readonly read: boolean;
+}
+
+const hintProperties = {
+  [REASON_ARG]: {
+    type: "string",
+    maxLength: ASK_REASON_MAX_CHARS,
+    description: "Why you make this call. If it needs approval, the approver sees it.",
+  },
+  [DURATION_ARG]: {
+    type: "string",
+    enum: [...ASK_DURATIONS],
+    description: "If the call needs approval: the window that you ask the approver for. Default once.",
+  },
+};
+
+/**
+ * A tool with the JSON Schema of the op's input. MCP wants an object at the root, also for unions. A write also takes
+ * the Ask arguments; the op schemas allow extra keys, and `handleMcp` strips them before the op decodes its input.
+ * Known limit: MCP has no "additive" hint, so every write is marked destructive. Revisit when ops declare it.
+ */
+function tool(name: string, input: Schema.Top, meta: ToolMeta): McpTool {
   const document = Schema.toJsonSchemaDocument(input);
   const definitions = Object.keys(document.definitions).length > 0 ? { $defs: document.definitions } : {};
-  return { name, inputSchema: { type: "object", ...document.schema, ...definitions } };
+  const root = document.schema as { readonly properties?: object };
+  const properties = meta.read ? {} : { properties: { ...root.properties, ...hintProperties } };
+  return {
+    name,
+    description: meta.description,
+    inputSchema: { type: "object", ...document.schema, ...properties, ...definitions },
+    annotations: { readOnlyHint: meta.read, destructiveHint: !meta.read },
+  };
 }
 
-export const kernelTools: readonly McpTool[] = opNames.map((name) => tool(name, kernelOps[name].input));
+export const kernelTools: readonly McpTool[] = opNames.map((name) => {
+  const def = kernelOps[name];
+  return tool(name, def.input, { description: def.description, read: def.read !== undefined });
+});
 
 /**
  * The kernel tools and every plugin `call` op. Ops with a raw body or a byte stream need HTTP (`/op/<name>`), so
@@ -38,25 +87,70 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...kernelTools,
   ...[...(registry?.ops.values() ?? [])]
     .filter(({ op }) => op.mode === "call" && op.body !== "bytes")
-    .map(({ name, op }) => tool(name, op.input)),
+    .map(({ name, op }) =>
+      tool(name, op.input, { description: op.description, read: op.read !== undefined }),
+    ),
 ];
 
 /** Whether a JSON-RPC message calls a tool, so it can run an op. Every other method only reads. */
 export const isToolCall = (body: unknown) =>
   typeof body === "object" && body !== null && (body as { method?: unknown }).method === "tools/call";
 
+/** What a tool call tells a new Ask: the `_reason` and `_duration` arguments. */
+export interface McpAskHint {
+  readonly reason: string | null;
+  readonly requestedDuration: AskDuration;
+}
+
+export interface McpRun {
+  /** Runs an op for the verified caller of the request. */
+  call(name: string, input: unknown, hint: McpAskHint): Promise<OpOutcome>;
+  /** The Approval page of an Ask. */
+  askUrl(askId: string): string;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The op input without the Ask arguments, and the hint they give; or what is wrong with them. */
+function splitArguments(args: unknown): { readonly input: unknown; readonly hint: McpAskHint } | string {
+  if (!isRecord(args)) return { input: args, hint: { reason: null, requestedDuration: "once" } };
+  const { [REASON_ARG]: rawReason, [DURATION_ARG]: rawDuration, ...input } = args;
+  if (rawReason !== undefined && typeof rawReason !== "string") return `${REASON_ARG} is text.`;
+  const reason = rawReason?.trim() || null;
+  if (reason !== null && reason.length > ASK_REASON_MAX_CHARS)
+    return `${REASON_ARG} holds at most ${ASK_REASON_MAX_CHARS} characters.`;
+  const requestedDuration =
+    rawDuration === undefined ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
+  if (requestedDuration === undefined) return `${DURATION_ARG} is one of ${ASK_DURATIONS.join(", ")}.`;
+  return { input, hint: { reason, requestedDuration } };
+}
+
+/** The tool result of an op result. An Ask is no error: the call waits, and the agent gets what to do next. */
+function toolResult(result: AnyOpResult, askUrl: (askId: string) => string): object {
+  let structured: object = result;
+  if (!result.ok && "askId" in result) {
+    const url = askUrl(result.askId);
+    const message = `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } says approved, retry this exact call (same tool, same arguments) once.`;
+    structured = { ...result, state: "pending", askUrl: url, message };
+  } else if (!result.ok && result.error.code === "passkey")
+    structured = { ok: false, error: { code: "passkey", message: MCP_PASSKEY_MESSAGE } };
+  return {
+    content: [{ type: "text", text: JSON.stringify(structured) }],
+    structuredContent: structured,
+    isError: "error" in result,
+  };
+}
+
 type Id = string | number | null;
 const failure = (id: Id, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
 const success = (id: Id, result: object) => ({ jsonrpc: "2.0", id, result });
 
-/**
- * Answers one JSON-RPC message. Returns null for a notification, which gets no answer. `call` runs an op for the
- * verified caller of the request.
- */
+/** Answers one JSON-RPC message. Returns null for a notification, which gets no answer. */
 export async function handleMcp(
   body: unknown,
   tools: readonly McpTool[],
-  call: (name: string, input: unknown) => Promise<OpOutcome>,
+  run: McpRun,
 ): Promise<object | null> {
   const request = Schema.decodeUnknownOption(JsonRpcRequest)(body);
   if (Option.isNone(request)) return failure(null, -32600, "Invalid JSON-RPC request.");
@@ -69,6 +163,7 @@ export async function handleMcp(
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "kitshn", version: "3.0.0" },
+        instructions: INSTRUCTIONS,
       });
     case "ping":
       return success(id, {});
@@ -79,12 +174,12 @@ export async function handleMcp(
       if (Option.isNone(decoded)) return failure(id, -32602, "tools/call needs a tool name.");
       const name = decoded.value.name;
       if (!tools.some((each) => each.name === name)) return failure(id, -32602, `Unknown tool ${name}.`);
-      const { result } = await call(name, decoded.value.arguments ?? {});
-      return success(id, {
-        content: [{ type: "text", text: JSON.stringify(result) }],
-        structuredContent: result,
-        isError: "error" in result,
-      });
+      const split = splitArguments(decoded.value.arguments ?? {});
+      // A wrong argument is a tool error, so the agent can correct it (MCP 2025-11-25).
+      if (typeof split === "string")
+        return success(id, toolResult({ ok: false, error: { code: "invalid", message: split } }, run.askUrl));
+      const { result } = await run.call(name, split.input, split.hint);
+      return success(id, toolResult(result, run.askUrl));
     }
     default:
       return failure(id, -32601, `Unknown method ${method}.`);

@@ -974,6 +974,7 @@ export class ConnectBridge {
       input: MachineTarget,
       level: spec.level,
       requires: () => [{ ...cardTarget(cardId), level: spec.level }],
+      description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
       ...(job === undefined ? {} : { job }),
     };
     const op =

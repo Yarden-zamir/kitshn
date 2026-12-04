@@ -1,0 +1,97 @@
+import { kernelOps, opNames, type AskId } from "@kitshn/core";
+import { describe, expect, it } from "vitest";
+import { ASK_REASON_MAX_CHARS } from "./asks.ts";
+import { MCP_PASSKEY_MESSAGE, handleMcp, kernelTools, type McpAskHint, type McpRun } from "./mcp.ts";
+import type { AnyOpResult } from "./op.ts";
+
+/** A run that records each call and answers with `result`. */
+function fakeRun(result: AnyOpResult) {
+  const calls: { name: string; input: unknown; hint: McpAskHint }[] = [];
+  const run: McpRun = {
+    call: async (name, input, hint) => {
+      calls.push({ name, input, hint });
+      return { result, events: [] };
+    },
+    askUrl: (askId) => `https://kit.example.com/ask/${askId}`,
+  };
+  return { calls, run };
+}
+
+const callTool = (run: McpRun, name: string, args: unknown) =>
+  handleMcp(
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    kernelTools,
+    run,
+  );
+
+describe("kernel tools", () => {
+  it("describe every kernel op and mark reads and writes from the op definition", () => {
+    expect(kernelTools.map((tool) => tool.name)).toEqual(opNames);
+    for (const tool of kernelTools) {
+      const read = kernelOps[tool.name as keyof typeof kernelOps].read !== undefined;
+      expect(tool.description.length).toBeGreaterThan(10);
+      expect(tool.annotations).toEqual({ readOnlyHint: read, destructiveHint: !read });
+      // A write can make an Ask, so it offers the Ask arguments; a read does not.
+      const properties = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
+      expect("_reason" in properties).toBe(!read);
+    }
+    expect(kernelTools.find((tool) => tool.name === "ask.read")?.annotations.readOnlyHint).toBe(true);
+  });
+});
+
+describe("tools/call", () => {
+  it("answers an Ask with its link, the pending state and what to do next, and no error", async () => {
+    const { run } = fakeRun({ ok: false, askId: "a1" as AskId });
+    const reply = (await callTool(run, "card.move", { cardId: "c", toRoomId: "r" })) as {
+      result: { isError: boolean; structuredContent: Record<string, unknown> };
+    };
+    expect(reply.result.isError).toBe(false);
+    expect(reply.result.structuredContent).toEqual({
+      ok: false,
+      askId: "a1",
+      state: "pending",
+      askUrl: "https://kit.example.com/ask/a1",
+      message: expect.stringContaining("retry this exact call"),
+    });
+  });
+
+  it("strips _reason and _duration from the op input and passes them as the Ask hint", async () => {
+    const { calls, run } = fakeRun({ ok: true, data: {} });
+    await callTool(run, "card.move", { cardId: "c", toRoomId: "r", _reason: "  ship it  ", _duration: "1h" });
+    expect(calls).toEqual([
+      {
+        name: "card.move",
+        input: { cardId: "c", toRoomId: "r" },
+        hint: { reason: "ship it", requestedDuration: "1h" },
+      },
+    ]);
+    await callTool(run, "card.move", { cardId: "c", toRoomId: "r" });
+    expect(calls[1]?.hint).toEqual({ reason: null, requestedDuration: "once" });
+  });
+
+  it.each([
+    ["a reason that is no text", { _reason: 5 }],
+    ["a reason that is too long", { _reason: "x".repeat(ASK_REASON_MAX_CHARS + 1) }],
+    ["an unknown window", { _duration: "2d" }],
+  ])("refuses %s as a tool error and runs no op", async (_, args) => {
+    const { calls, run } = fakeRun({ ok: true, data: {} });
+    const reply = (await callTool(run, "card.move", { cardId: "c", toRoomId: "r", ...args })) as {
+      result: { isError: boolean; structuredContent: { error: { code: string } } };
+    };
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.structuredContent.error.code).toBe("invalid");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("replaces the /op/passkey retry hint, which MCP cannot follow", async () => {
+    const { run } = fakeRun({
+      ok: false,
+      error: { code: "passkey", message: "This op needs a passkey: retry on /op/passkey/card.move." },
+    });
+    const reply = (await callTool(run, "card.move", { cardId: "c", toRoomId: "r" })) as {
+      result: { isError: boolean; structuredContent: { error: { code: string; message: string } } };
+    };
+    expect(reply.result.isError).toBe(true);
+    expect(reply.result.structuredContent.error).toEqual({ code: "passkey", message: MCP_PASSKEY_MESSAGE });
+  });
+});

@@ -32,7 +32,7 @@ import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
-import { answerableAsks, argsHash, askView, type AskSpec } from "./asks.ts";
+import { ASK_REASON_MAX_CHARS, answerableAsks, argsHash, askUrl, askView, type AskSpec } from "./asks.ts";
 import {
   accessAudiences,
   resolveContent,
@@ -62,6 +62,7 @@ import type { PlaceRuntimeInfo } from "./placement.ts";
 import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
+  PAUSED_MESSAGE,
   commit,
   pauseModeOf,
   runOp,
@@ -131,7 +132,6 @@ export const INPUT_HEADER = "x-kitshn-input";
 export const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
 export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
-export const ASK_REASON_MAX_CHARS = 500;
 
 /** The Ask hint of an `/op` request, or a message that says what is wrong with its headers. */
 function askHint(request: Request): AskHint | string {
@@ -181,6 +181,10 @@ const STATUS: Record<OpError["code"], number> = {
   "not-found": 404,
   internal: 500,
 };
+
+/** The refusal of an identity that no leaf holds: it names the identity, so an owner knows which Member to add. */
+const noMemberMessage = (identity: { readonly verifier: Verifier; readonly externalId: string }) =>
+  `No member holds ${identity.verifier}:${identity.externalId}. Add it as a Member on the kitshn map.`;
 
 /** Why an owner route refuses the viewer, or null: it needs a full admin grant, with a passkey login where the Wire asks one. */
 function adminRefusal(graph: Graph, viewer: MemberId, passkey: boolean, now: number): Response | null {
@@ -324,6 +328,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The release, admin host and zone of this kitshn, for `plugins.list` and the frame check of site metadata. */
   protected deployment(): Deployment | null {
     return null;
+  }
+
+  /** The host of the Approval links: the deployment's admin host, else the host that the request came to. */
+  private adminHost(url: URL): string {
+    return this.deployment()?.host ?? url.host;
   }
 
   /** The outbound fetch of site metadata. Tests replace it, so no test reaches the internet. */
@@ -619,12 +628,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } {
     const sql = this.ctx.storage.sql;
     if (pauseModeOf(sql) !== "off")
-      return { ok: false, status: 423, code: "paused", message: "kitshn is paused." };
+      return { ok: false, status: 423, code: "paused", message: PAUSED_MESSAGE };
     const graph = loadGraph(sql);
     const memberId =
       findLeaf(graph, identity.verifier, identity.externalId) ??
       (identity.verifier === "token" ? machineMember(graph, identity.externalId) : null);
-    if (memberId === null) return { ok: false, status: 403, code: "refused", message: "Unknown caller." };
+    if (memberId === null)
+      return { ok: false, status: 403, code: "refused", message: noMemberMessage(identity) };
     const card = store.getCard(sql, cardId);
     if (card === null) return { ok: false, status: 404, code: "not-found", message: `No card ${cardId}.` };
     if (identity.preview) {
@@ -752,8 +762,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // An attested subject with no leaf never called an op: it made no Ask, and it runs no MCP tool.
       if (path !== "/mcp") return error(404, "not-found", "No such Ask.");
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
-      const reply = await handleMcp(mcpBody, mcpTools(this.registry()), () => {
-        throw new Error("an MCP read ran a tool");
+      const reply = await handleMcp(mcpBody, mcpTools(this.registry()), {
+        call: () => {
+          throw new Error("an MCP read ran a tool");
+        },
+        askUrl: (askId) => askUrl(this.adminHost(url), askId),
       });
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
     }
@@ -803,7 +816,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
       if (plugin !== null) return error(403, "refused", "A plugin call without a subject goes to /op.");
       const tools = mcpTools(this.registry());
-      const reply = await handleMcp(mcpBody, tools, (name, input) => this.op(caller, name, input));
+      const reply = await handleMcp(mcpBody, tools, {
+        call: (name, input, hint) => this.op({ ...caller, ask: { ...hint, labels } }, name, input),
+        askUrl: (askId) => askUrl(this.adminHost(url), askId),
+      });
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
     }
     if (path === "/ws") {
@@ -969,7 +985,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const memberId =
       own ?? (machinePath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
-    if (memberId === null) return error(403, "refused", "No member holds this identity.");
+    if (memberId === null) return error(403, "refused", noMemberMessage(identity));
     return {
       memberId,
       labels: null,
@@ -1154,6 +1170,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
+      host: this.deployment()?.host ?? null,
     });
     this.publish(outcome.events);
     for (const { event } of outcome.events)

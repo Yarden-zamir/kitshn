@@ -122,7 +122,7 @@ jobs:
 | `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or streams `<plugin>.logs_live`. `--tail` is 1 to 5000, default 200. |
 | `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
 | `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Store values come from `.env.local` and `--env`. `--check` stops after the route check. |
-| `kitshn op <name> [<json input>] [--passkey] [--body <file>]` | Calls any kernel or plugin op. |
+| `kitshn op <name> [<json input>] [--passkey] [--body <file>] [--reason <text>]` | Calls any kernel or plugin op. `--reason` tells the approver why, if the call waits for approval. |
 
 - Every command but `check` and `try` needs `--server <url>` or `KITSHN_SERVER`.
 - Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), or the OIDC token of a GitHub Actions run with `id-token: write`.
@@ -145,9 +145,11 @@ Every owner ability is an op. Three routes run the same ops under the same rule:
 Rules for all three:
 
 - Send the Access service token as the `cf-access-client-id` and `cf-access-client-secret` headers. The CLI reads them from `KITSHN_TOKEN`.
-- The answer is `{ ok: true, data }`, `{ ok: false, error }`, or `{ ok: false, askId }`. With `askId`, give the approver `<server>/ask/<askId>`, then call again. A `tools/call` result carries the same object.
+- The answer is `{ ok: true, data }`, `{ ok: false, error }`, or `{ ok: false, askId }`. With `askId`, give the approver `<server>/ask/<askId>`. Read `ask.read { askId }` until its `state` is `approved`, then make the exact same call again: it runs once. `denied` and `expired` mean that the same call does not run.
+- A `tools/call` result carries the same object. An Ask result also has `state: "pending"`, the full `askUrl` and a `message`, with `isError: false`.
+- Tell the approver why you ask: the `x-kitshn-ask-reason` header (URI-encoded) on `/op`, `--reason` on the CLI, or the `_reason` argument on `/mcp`. Ask for a window with `x-kitshn-ask-duration` or `_duration` (`once`, `15m`, `1h`, `24h`, `forever`).
 - An op with a raw body (`files.publish`) or a byte stream (`*.logs_live`, `exec.run`) is not an MCP tool. Use `/op/<name>`, `kitshn share` or `kitshn logs --live`.
-- A Wire with a passkey step needs `/op/passkey/<name>` (`--passkey`) from a passkey session.
+- A Wire with a passkey step needs `/op/passkey/<name>` (`--passkey`) from a passkey session. MCP has no passkey route: ask a person to do it on the map.
 - `/api/state` and the map are for people only. Read the map with the `state.read` op.
 
 ### On a joined machine
