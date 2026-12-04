@@ -8,8 +8,8 @@ export type FieldProps = Omit<ComponentProps<"input">, "title" | "id"> & {
 };
 
 export function Field(props: FieldProps) {
-  const { label, className, ...rest } = props;
-  const error = props.error ?? null;
+  const { label, error: rawError, className, ...rest } = props;
+  const error = rawError ?? null;
   const id = useId();
   const errorId = `${id}-error`;
   return (

@@ -160,18 +160,16 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       running.current += 1;
       const batch = (batchSeq.current += 1);
       startTransition(async () => {
-        calls.forEach((call, index) => addOptimistic({ call, batch, index }));
-        let results: OpResult<OpName>[] = [];
-        let batchError: unknown = null;
-        try {
-          results = await sendCalls(source, calls);
-        } catch (error) {
-          batchError = error;
-        }
-        if (batchError !== null) {
-          // Only a bug lands here: the Worker calls above catch their own failures.
-          reject(batchError instanceof Error ? batchError : new Error(String(batchError)));
-        } else {
+        const finish = () => {
+          running.current -= 1;
+          if (running.current === 0 && missed.current) {
+            missed.current = false;
+            void reload();
+          }
+        };
+        const execute = async () => {
+          calls.forEach((call, index) => addOptimistic({ call, batch, index }));
+          const results = await sendCalls(source, calls);
           // The live events that this run missed are in this load too. Another run under way leaves them to the
           // last run, which loads after its own ops.
           const last = running.current === 1;
@@ -192,12 +190,16 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );
           });
+          return results;
+        };
+        try {
+          const results = await execute();
+          finish();
           resolve(results);
-        }
-        running.current -= 1;
-        if (running.current === 0 && missed.current) {
-          missed.current = false;
-          void reload();
+        } catch (error) {
+          finish();
+          // Only a bug lands here: the Worker calls above catch their own failures.
+          reject(error instanceof Error ? error : new Error(String(error)));
         }
       });
     });

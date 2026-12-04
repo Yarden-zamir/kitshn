@@ -1123,30 +1123,37 @@ export function RoomsMap(props: RoomsMapProps) {
     modifier: (_event: KeyboardEvent) => {},
     selectStart: (_event: Event) => {},
   });
+  const stableDragListeners = useMemo(
+    () => ({
+      move: (event: PointerEvent) => dragHandlersRef.current.move(event),
+      up: (event: PointerEvent) => dragHandlersRef.current.up(event),
+      modifier: (event: KeyboardEvent) => dragHandlersRef.current.modifier(event),
+      selectStart: (event: Event) => dragHandlersRef.current.selectStart(event),
+    }),
+    [],
+  );
 
   const attachDragListeners = useCallback(() => {
     if (listenersActiveRef.current) return;
     listenersActiveRef.current = true;
-    const h = dragHandlersRef.current;
-    window.addEventListener("pointermove", h.move);
-    window.addEventListener("pointerup", h.up);
-    window.addEventListener("pointercancel", h.up);
-    window.addEventListener("keydown", h.modifier);
-    window.addEventListener("keyup", h.modifier);
-    window.addEventListener("selectstart", h.selectStart);
-  }, []);
+    window.addEventListener("pointermove", stableDragListeners.move);
+    window.addEventListener("pointerup", stableDragListeners.up);
+    window.addEventListener("pointercancel", stableDragListeners.up);
+    window.addEventListener("keydown", stableDragListeners.modifier);
+    window.addEventListener("keyup", stableDragListeners.modifier);
+    window.addEventListener("selectstart", stableDragListeners.selectStart);
+  }, [stableDragListeners]);
 
   const detachDragListeners = useCallback(() => {
     if (!listenersActiveRef.current) return;
     listenersActiveRef.current = false;
-    const h = dragHandlersRef.current;
-    window.removeEventListener("pointermove", h.move);
-    window.removeEventListener("pointerup", h.up);
-    window.removeEventListener("pointercancel", h.up);
-    window.removeEventListener("keydown", h.modifier);
-    window.removeEventListener("keyup", h.modifier);
-    window.removeEventListener("selectstart", h.selectStart);
-  }, []);
+    window.removeEventListener("pointermove", stableDragListeners.move);
+    window.removeEventListener("pointerup", stableDragListeners.up);
+    window.removeEventListener("pointercancel", stableDragListeners.up);
+    window.removeEventListener("keydown", stableDragListeners.modifier);
+    window.removeEventListener("keyup", stableDragListeners.modifier);
+    window.removeEventListener("selectstart", stableDragListeners.selectStart);
+  }, [stableDragListeners]);
 
   /** Starts a drag in `dragRef` without forcing a React render on press; visual drag state commits only once moved. */
   const beginDrag = (next: Drag) => {
@@ -1287,6 +1294,10 @@ export function RoomsMap(props: RoomsMapProps) {
     if (!a || !b || !rect) return;
     cancelLongPress();
     stopMotion();
+    clearRoomTilts(dragRef.current);
+    viewport.current?.classList.remove("drag-active");
+    commitDragState(null);
+    syncDragDom(null);
     const mid = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
     const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
     viewport.current?.classList.add("pan-active");
@@ -1316,6 +1327,57 @@ export function RoomsMap(props: RoomsMapProps) {
     applyView({ s, x: mid.x - wx * s, y: mid.y - wy * s });
   };
 
+  /** The slot that a moved card or Folder would land in now. */
+  const dropSlot: SlotIntent | null =
+    (drag?.kind === "card" || drag?.kind === "folder") && drag.moved && drag.intent?.kind === "slot"
+      ? drag.intent
+      : null;
+  /** The slot preview of the active drop or card resize, computed once per intent change (not per Room). */
+  const activePreview = useMemo<{ readonly roomId: RoomId; readonly preview: RoomPreview } | null>(() => {
+    if (dropSlot !== null) {
+      const grid = grids.get(dropSlot.roomId);
+      if (!grid) return null;
+      let ghosts: readonly { readonly rect: GridRect; readonly label: string | null }[];
+      if (drag?.kind === "card" && drag.group.length > 0) {
+        const lead = drag.card;
+        const group = drag.group;
+        const titles = new Map(
+          [lead, ...group].map((card) => [targetKey(cardTarget(card.id)), cardFace(card).title]),
+        );
+        const rectFor = (card: Card) => {
+          const item = grids
+            .get(card.roomId)
+            ?.items.find((each) => each.kind === "card" && each.card.id === card.id);
+          return { card, rect: item?.rect };
+        };
+        const { moving } = planGroupSlots(layout, grid, dropSlot, rectFor(lead), group.map(rectFor));
+        ghosts = moving.map((rect) => ({ rect, label: titles.get(rect.id) ?? null }));
+      } else {
+        ghosts = [{ rect: dropSlot.slot, label: null }];
+      }
+      const rects = ghosts.map((ghost) => ghost.rect);
+      return {
+        roomId: dropSlot.roomId,
+        preview: {
+          pushed: dropSlot.pushed,
+          ghosts,
+          edge: dropSlot.edge,
+          rows: previewRows(grid.items, dropSlot.pushed, rects),
+        },
+      };
+    }
+    if (drag?.kind === "card-size" && drag.preview) {
+      const grid = grids.get(drag.roomId);
+      if (!grid) return null;
+      const { slot, pushed } = drag.preview;
+      return {
+        roomId: drag.roomId,
+        preview: { pushed, ghosts: [], edge: null, rows: previewRows(grid.items, pushed, [slot]) },
+      };
+    }
+    return null;
+  }, [dropSlot, drag, grids, layout]);
+
   /**
    * Pure geometry hit test against the open Folder window (on top) and top-level Rooms, using the cached viewport rect.
    * Falls back to DOM hit tests only when the viewport has no layout box (happy-dom unit tests mocking `elementsFromPoint`).
@@ -1329,8 +1391,10 @@ export function RoomsMap(props: RoomsMapProps) {
     if (rect !== null && rect.width > 0 && rect.height > 0) {
       const world = toWorld(point, rect);
       if (!topOnly && folder && windowPlace && folderPack && folder.id !== except) {
+        const folderPreviewRows = activePreview?.roomId === folder.id ? activePreview.preview.rows : 0;
         const winW = PAD * 2 + gridWidth(windowPlace.cols);
-        const winH = WIN_HEAD + PAD * 2 + gridHeight(Math.max(folderPack.rows, windowPlace.rows));
+        const winH =
+          WIN_HEAD + PAD * 2 + gridHeight(Math.max(folderPack.rows, windowPlace.rows, folderPreviewRows));
         if (
           world.x >= windowPlace.x &&
           world.x <= windowPlace.x + winW &&
@@ -1346,11 +1410,13 @@ export function RoomsMap(props: RoomsMapProps) {
       }
       for (const box of boxes) {
         if (box.room.id === except) continue;
+        const boxPreviewRows = activePreview?.roomId === box.room.id ? activePreview.preview.rows : 0;
+        const boxHeight = boxPreviewRows > box.rows ? roomHeight(boxPreviewRows) : box.height;
         if (
           world.x >= box.x &&
           world.x <= box.x + box.width &&
           world.y >= box.y - HEAD &&
-          world.y <= box.y + box.height
+          world.y <= box.y + boxHeight
         ) {
           return {
             roomId: box.room.id,
@@ -1676,7 +1742,7 @@ export function RoomsMap(props: RoomsMapProps) {
       up: onUp,
       modifier: onModifier,
       selectStart(event: Event) {
-        if (dragRef.current?.moved) event.preventDefault();
+        if (dragRef.current !== null) event.preventDefault();
       },
     };
   });
@@ -1741,56 +1807,6 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // --- render ----------------------------------------------------------------------------------------------
 
-  /** The slot that a moved card or Folder would land in now. */
-  const dropSlot: SlotIntent | null =
-    (drag?.kind === "card" || drag?.kind === "folder") && drag.moved && drag.intent?.kind === "slot"
-      ? drag.intent
-      : null;
-  /** The slot preview of the active drop or card resize, computed once per intent change (not per Room). */
-  const activePreview = useMemo<{ readonly roomId: RoomId; readonly preview: RoomPreview } | null>(() => {
-    if (dropSlot !== null) {
-      const grid = grids.get(dropSlot.roomId);
-      if (!grid) return null;
-      let ghosts: readonly { readonly rect: GridRect; readonly label: string | null }[];
-      if (drag?.kind === "card" && drag.group.length > 0) {
-        const lead = drag.card;
-        const group = drag.group;
-        const titles = new Map(
-          [lead, ...group].map((card) => [targetKey(cardTarget(card.id)), cardFace(card).title]),
-        );
-        const rectFor = (card: Card) => {
-          const item = grids
-            .get(card.roomId)
-            ?.items.find((each) => each.kind === "card" && each.card.id === card.id);
-          return { card, rect: item?.rect };
-        };
-        const { moving } = planGroupSlots(layout, grid, dropSlot, rectFor(lead), group.map(rectFor));
-        ghosts = moving.map((rect) => ({ rect, label: titles.get(rect.id) ?? null }));
-      } else {
-        ghosts = [{ rect: dropSlot.slot, label: null }];
-      }
-      const rects = ghosts.map((ghost) => ghost.rect);
-      return {
-        roomId: dropSlot.roomId,
-        preview: {
-          pushed: dropSlot.pushed,
-          ghosts,
-          edge: dropSlot.edge,
-          rows: previewRows(grid.items, dropSlot.pushed, rects),
-        },
-      };
-    }
-    if (drag?.kind === "card-size" && drag.preview) {
-      const grid = grids.get(drag.roomId);
-      if (!grid) return null;
-      const { slot, pushed } = drag.preview;
-      return {
-        roomId: drag.roomId,
-        preview: { pushed, ghosts: [], edge: null, rows: previewRows(grid.items, pushed, [slot]) },
-      };
-    }
-    return null;
-  }, [dropSlot, drag, grids, layout]);
   const previewIn = (roomId: RoomId): RoomPreview | null =>
     activePreview?.roomId === roomId ? activePreview.preview : null;
   const folderPreview = folder ? previewIn(folder.id) : null;
