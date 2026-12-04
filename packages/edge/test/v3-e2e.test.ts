@@ -252,6 +252,20 @@ describe("Asks", () => {
   });
 });
 
+/** Waits until the Durable Object has processed the daemon's `status` message (not just `hello`'s `grants`). */
+async function waitDaemonStatus(placeId: string, minPlugins = 1) {
+  for (let i = 0; i < 100; i++) {
+    const res = await send("owner", "/api/plugins");
+    if (res.status === 200) {
+      const list = (await res.json()) as PluginsList;
+      const machine = list.machines.find((m) => m.placeId === placeId);
+      if (machine?.connected && machine.version !== null && machine.plugins.length >= minPlugins) return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Timed out waiting for daemon status on ${placeId}`);
+}
+
 describe("/connect", () => {
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
@@ -332,6 +346,7 @@ describe("/connect", () => {
       }
     });
     await daemon.next("grants");
+    await waitDaemonStatus("vps-1");
 
     // partner holds `family` at `use` through the household set.
     const logs = await op("partner", "compose.logs", { cardId: "groceries", tail: 10 });
@@ -404,6 +419,7 @@ describe("/connect", () => {
       if (message.type === "op") daemon.send({ type: "result", id: message["id"], ok: true, data: null });
     });
     await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 2);
     const forwarded = () => daemon.messages.filter((message) => message.type === "op").map((op) => op["op"]);
 
     await runInDurableObject(object, (_, durable) =>
@@ -449,6 +465,7 @@ describe("plugins.list and state.read on the production Worker", () => {
       ],
     });
     await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 2);
     const response = await send("owner", "/api/plugins");
     expect(response.status).toBe(200);
     const list = (await response.json()) as PluginsList;
@@ -2590,8 +2607,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         });
     });
     await daemon.next("grants");
-    // The status lands after the grants push; give the Durable Object a moment to store its op list.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await waitDaemonStatus("vps-1");
     const ran = await op("owner", "exec.call", { cardId: "vps-1", argv: ["echo", "hi"], cwd: null, env: {} });
     expect(ran).toEqual({
       status: 200,

@@ -30,6 +30,10 @@ const TestIdentity = Schema.fromJsonString(
     oidcPr: Schema.optionalKey(Schema.NullOr(Schema.Number)),
     oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    oidcActor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    oidcActorId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    oidcEvent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    oidcOwner: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
 
@@ -128,6 +132,10 @@ export class TestKitshnV3 extends KitshnV3 {
 
   protected override deployment(): Deployment {
     return { version: "3.0.0-test", host: "kit.example.com", zone: "example.com" };
+  }
+
+  protected override previewGateConfig() {
+    return { ownerIds: ["7"], defaultTrust: "same-repo" as const, trustedActors: () => [] };
   }
 
   protected override accountApi(): AccountApi {

@@ -29,6 +29,7 @@ import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
+import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { Diagnostics, PluginsList, StateSummary } from "../src/core/reads.ts";
 import worker, {
@@ -58,6 +59,10 @@ type Identity = {
   oidcPr?: number | null;
   oidcRepoId?: string;
   oidcRunId?: string;
+  oidcActor?: string;
+  oidcActorId?: string;
+  oidcEvent?: string;
+  oidcOwner?: string;
 };
 type Who = keyof typeof people | Identity;
 const identityOf = (who: Who): Identity => (typeof who === "string" ? people[who] : who);
@@ -2557,5 +2562,89 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
         (await op(object, shop, "deploy.ensure_card", { ...composeInput, key })).body.error?.code,
         key,
       ).toBe("invalid");
+  });
+
+  it("enforces PR preview trust in the DO: trusts same-repo pull_request bots, gates pull_request_target and repo card policies with 403", async () => {
+    const object = await seed();
+    const input = { key: "app", kind: "cf-app", hostnames: [], cardId: "worker" };
+    const botPr = (extra: Partial<Identity> = {}): Identity => ({
+      ...people.ci,
+      preview: true,
+      oidcPr: 327,
+      oidcRepoId: "42",
+      oidcRunId: "55501",
+      oidcActor: "tick3d-agents[bot]",
+      oidcActorId: "341341597",
+      oidcEvent: "pull_request",
+      oidcOwner: "example",
+      ...extra,
+    });
+
+    // Default (`same-repo`): a same-repo pull_request from a bot actor passes without blocking.
+    expect((await op(object, botPr(), "deploy.ensure_card", input)).status).toBe(200);
+
+    // `pull_request_target` from an untrusted actor returns 403 naming the actor and run (not 401).
+    const prTarget = botPr({ oidcEvent: "pull_request_target", oidcRunId: "55502" });
+    const blockedTarget = await op(object, prTarget, "deploy.ensure_card", input);
+    expect(blockedTarget.status).toBe(403);
+    expect(blockedTarget.body.error?.message).toContain("tick3d-agents[bot]");
+    expect(blockedTarget.body.error?.message).toContain("55502");
+
+    // Allowing that specific run in SQLite (`github.rerun_on_allow`) lets the rerun pass.
+    await inDb(object, (sql) => sqlAllowedRuns(sql).allow("example/app", "55502"));
+    expect((await op(object, prTarget, "deploy.ensure_card", input)).status).toBe(200);
+
+    // A repo card with `previewTrust: "strict"` gates even same-repo pull_request runs until the actor is trusted.
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "repo-example-app",
+        kind: "repo",
+        placeId: null,
+        roomId: "team",
+        public: false,
+        body: { repo: "example/app", repoId: "42", previewTrust: "strict" },
+      }),
+    );
+    const strictBlocked = await op(object, botPr({ oidcRunId: "55503" }), "deploy.ensure_card", input);
+    expect(strictBlocked.status).toBe(403);
+    expect(strictBlocked.body.error?.message).toContain("trustedActors");
+
+    // Adding the actor to `trustedActors` on the repo card allows it in strict mode.
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "repo-example-app",
+        kind: "repo",
+        placeId: null,
+        roomId: "team",
+        public: false,
+        body: {
+          repo: "example/app",
+          repoId: "42",
+          previewTrust: "strict",
+          trustedActors: ["tick3d-agents[bot]"],
+        },
+      }),
+    );
+    expect((await op(object, botPr({ oidcRunId: "55503" }), "deploy.ensure_card", input)).status).toBe(200);
+
+    // `blockedActors` on the repo card blocks a specific actor even in `same-repo` mode.
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "repo-example-app",
+        kind: "repo",
+        placeId: null,
+        roomId: "team",
+        public: false,
+        body: {
+          repo: "example/app",
+          repoId: "42",
+          previewTrust: "same-repo",
+          blockedActors: ["tick3d-agents[bot]"],
+        },
+      }),
+    );
+    const actorBlocked = await op(object, botPr({ oidcRunId: "55504" }), "deploy.ensure_card", input);
+    expect(actorBlocked.status).toBe(403);
+    expect(actorBlocked.body.error?.message).toContain("blockedActors");
   });
 });

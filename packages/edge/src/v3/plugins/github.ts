@@ -4,7 +4,7 @@
 import { REPO_KIND } from "../../core/kinds.ts";
 import { cardTarget } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { repoToken, rerunWorkflowRun, type GitHubApp } from "./github-app.ts";
 import {
   CardIdSchema,
@@ -21,6 +21,57 @@ import {
 export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
 
 const PREVIEW_EVENTS = new Set(["pull_request", "pull_request_target"]);
+
+/**
+ * How PR preview runs pass the actor gate:
+ * - `"same-repo"` (default): GitHub Actions only mints OIDC tokens for same-repo `pull_request` runs (never forks),
+ *   so same-repo `pull_request` runs are trusted unless explicitly blocked; `pull_request_target` still requires an
+ *   explicitly trusted actor or an allowed run.
+ * - `"strict"`: every PR preview run requires the repo owner, a `DEPLOY_OWNER_IDS` actor, a listed trusted actor, or
+ *   an allowed run (`github.rerun_on_allow`).
+ */
+export const PREVIEW_TRUST_MODES = ["same-repo", "strict"] as const;
+export type PreviewTrustMode = (typeof PREVIEW_TRUST_MODES)[number];
+
+/** Per-repo preview policy stored optionally on a `repo` card (`card.body`). */
+export interface RepoPreviewPolicy {
+  readonly previewTrust?: PreviewTrustMode;
+  readonly trustedActors?: readonly string[];
+  readonly blockedActors?: readonly string[];
+}
+
+/** Parses `DEPLOY_PREVIEW_TRUST`: `"strict"` enforces strict actor gating; anything else defaults to `"same-repo"`. */
+export const parsePreviewTrustEnv = (raw: string | undefined): PreviewTrustMode =>
+  raw?.trim().toLowerCase() === "strict" ? "strict" : "same-repo";
+
+/**
+ * Parses `DEPLOY_TRUSTED_ACTORS` (comma-separated logins, or `owner/repo:login` scoped entries).
+ * Global entries trust that login on every repo; scoped entries trust it only on the named repo (case-insensitive).
+ */
+export function parseTrustedActorsEnv(raw: string | undefined): (repo: string) => readonly string[] {
+  const global: string[] = [];
+  const byRepo = new Map<string, string[]>();
+  for (const part of (raw ?? "").split(",")) {
+    const entry = part.trim();
+    if (entry === "") continue;
+    const colon = entry.indexOf(":");
+    if (colon > 0) {
+      const repo = entry.slice(0, colon).trim().toLowerCase();
+      const actor = entry.slice(colon + 1).trim();
+      if (repo !== "" && actor !== "") {
+        const list = byRepo.get(repo) ?? [];
+        list.push(actor);
+        byRepo.set(repo, list);
+      }
+    } else {
+      global.push(entry);
+    }
+  }
+  return (repo: string) => {
+    const scoped = byRepo.get(repo.toLowerCase());
+    return scoped === undefined ? global : [...global, ...scoped];
+  };
+}
 
 /** The claims of one GitHub Actions run, all from the signed token. */
 export interface RunClaims {
@@ -43,21 +94,76 @@ export type RunVerdict =
   | { readonly verdict: "absent" }
   | { readonly verdict: "invalid"; readonly reason: string }
   /** A pull request run of an actor that the gate does not trust. The kernel can ask the owner, then rerun it. */
-  | { readonly verdict: "blocked"; readonly run: RunClaims }
+  | { readonly verdict: "blocked"; readonly run: RunClaims; readonly reason: string }
   | { readonly verdict: "trusted"; readonly run: RunClaims; readonly identity: VerifiedIdentity };
+
+export interface PreviewTrustEvaluation {
+  readonly ownerIds: readonly string[];
+  readonly defaultTrust?: PreviewTrustMode;
+  readonly trustedActors?: readonly string[];
+  readonly blockedActors?: readonly string[];
+  readonly repoPolicy?: RepoPreviewPolicy | null;
+  readonly runAllowed?: boolean;
+}
+
+/** Evaluates whether a verified GitHub Actions run passes the PR preview actor gate. */
+export function evaluatePreviewTrust(
+  run: Pick<RunClaims, "repo" | "owner" | "actor" | "actorId" | "eventName" | "runId" | "preview">,
+  options: PreviewTrustEvaluation,
+): { readonly allowed: true } | { readonly allowed: false; readonly reason: string } {
+  if (!run.preview) return { allowed: true };
+  if (options.runAllowed) return { allowed: true };
+  const actorLower = run.actor.toLowerCase();
+  const blocked = [...(options.blockedActors ?? []), ...(options.repoPolicy?.blockedActors ?? [])].map(
+    (login) => login.toLowerCase(),
+  );
+  if (blocked.includes(actorLower)) {
+    return {
+      allowed: false,
+      reason: `PR preview for ${run.repo} blocked actor ${run.actor} (listed in blockedActors, run ${run.runId}). Allow this run with github.rerun_on_allow or remove ${run.actor} from blockedActors.`,
+    };
+  }
+  // A PR actor whose numeric GitHub user id is itself in `ownerIds` (for example a kitshn owner opening a PR in a
+  // trusted organization repo, where `repository_owner` is the org login and never matches a human actor) is trusted.
+  if (run.actorId !== "" && options.ownerIds.includes(run.actorId)) return { allowed: true };
+  const trusted = [
+    run.owner,
+    ...(options.trustedActors ?? []),
+    ...(options.repoPolicy?.trustedActors ?? []),
+  ].map((login) => login.toLowerCase());
+  if (trusted.includes(actorLower)) return { allowed: true };
+  const mode = options.repoPolicy?.previewTrust ?? options.defaultTrust ?? "same-repo";
+  // GitHub Actions never grants `id-token: write` to fork PRs on `pull_request`, only to same-repo branches pushed by
+  // collaborators or bots with write access to the repo. `pull_request_target` stays gated by explicit actor trust.
+  if (mode === "same-repo" && run.eventName === "pull_request") return { allowed: true };
+  return {
+    allowed: false,
+    reason: `PR preview for ${run.repo} blocked actor ${run.actor} (${run.eventName}, run ${run.runId}). Allow this run with github.rerun_on_allow, or add ${run.actor} to trustedActors on the repo card.`,
+  };
+}
 
 export interface GithubVerifyConfig {
   /** The `aud` that the workflow asks for: the kitshn origin. */
   readonly audience: string;
   /** K-811: the GitHub ids of the owner accounts whose repos kitshn trusts. */
   readonly ownerIds: readonly string[];
+  /** Default PR preview trust mode (`"same-repo"` unless `"strict"` is set). */
+  readonly previewTrust?: PreviewTrustMode;
   /**
    * Logins whose pull request runs count as trusted previews, besides the repo owner. An organization owner is never
-   * an actor, so an organization's repo trusts only these.
+   * an actor, so an organization's repo trusts only these when strict or on `pull_request_target`.
    */
   readonly trustedActors?: (repo: string) => readonly string[];
+  /** Logins blocked from PR previews unless that run is allowed via `github.rerun_on_allow`. */
+  readonly blockedActors?: (repo: string) => readonly string[];
   /** A blocked run that an owner allowed (`github.rerun_on_allow`) passes the gate on its rerun. */
   readonly isAllowedRun?: (repo: string, runId: string) => Promise<boolean>;
+  /**
+   * When true, `verify()` returns the cryptographically verified OIDC identity (including actor/event claims) so the
+   * Durable Object can enforce the preview gate with its SQLite `repo` card policy and `allowed_runs` table and return
+   * an actionable 403 instead of 401.
+   */
+  readonly deferPreviewGate?: boolean;
   /** The signing keys. Default: GitHub's JWKS. Tests pass a local key set. */
   readonly keys?: JWTVerifyGetKey;
 }
@@ -116,27 +222,46 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       oidcPr: run.pr,
       oidcRepoId: run.repoId,
       oidcRunId: run.runId,
+      oidcActor: run.actor,
+      oidcActorId: run.actorId,
+      oidcEvent: run.eventName,
+      oidcOwner: run.owner,
     };
     if (!run.preview) return { verdict: "trusted", run, identity };
-    // A PR actor whose numeric GitHub user id is itself in `ownerIds` (for example a kitshn owner opening a PR in a
-    // trusted organization repo, where `repository_owner` is the org login and never matches a human actor) is trusted.
-    if (run.actorId !== "" && config.ownerIds.includes(run.actorId))
-      return { verdict: "trusted", run, identity };
-    // GitHub logins ignore case.
-    const trusted = [run.owner, ...(config.trustedActors?.(run.repo) ?? [])].map((login) =>
-      login.toLowerCase(),
-    );
-    if (trusted.includes(run.actor.toLowerCase())) return { verdict: "trusted", run, identity };
-    if (await (config.isAllowedRun?.(run.repo, run.runId) ?? Promise.resolve(false)))
-      return { verdict: "trusted", run, identity };
-    return { verdict: "blocked", run };
+    const runAllowed = await (config.isAllowedRun?.(run.repo, run.runId) ?? Promise.resolve(false));
+    const check = evaluatePreviewTrust(run, {
+      ownerIds: config.ownerIds,
+      ...(config.previewTrust === undefined ? {} : { defaultTrust: config.previewTrust }),
+      trustedActors: config.trustedActors?.(run.repo) ?? [],
+      blockedActors: config.blockedActors?.(run.repo) ?? [],
+      runAllowed,
+    });
+    if (check.allowed) return { verdict: "trusted", run, identity };
+    return { verdict: "blocked", run, reason: check.reason };
   }
 
   return {
     verifyRun,
     async verify(request) {
       const verdict = await verifyRun(request);
-      return verdict.verdict === "trusted" ? verdict.identity : null;
+      if (verdict.verdict === "trusted") return verdict.identity;
+      if (verdict.verdict === "blocked" && config.deferPreviewGate) {
+        const { run } = verdict;
+        return {
+          verifier: "repo",
+          externalId: run.repo,
+          passkeyApp: false,
+          preview: run.preview,
+          oidcPr: run.pr,
+          oidcRepoId: run.repoId,
+          oidcRunId: run.runId,
+          oidcActor: run.actor,
+          oidcActorId: run.actorId,
+          oidcEvent: run.eventName,
+          oidcOwner: run.owner,
+        };
+      }
+      return null;
     },
   };
 }
@@ -144,8 +269,35 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
 // ── ops ──────────────────────────────────────────────────────────────────────
 
 /** The data blob of a `repo` card. kitshn names the repo by id for GitHub calls, so a rename cannot redirect them. */
-export const RepoData = Schema.Struct({ repo: Schema.String, repoId: Schema.String });
+export const RepoData = Schema.Struct({
+  repo: Schema.String,
+  repoId: Schema.String,
+  previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
+  trustedActors: Schema.optionalKey(Schema.Array(Schema.String)),
+  blockedActors: Schema.optionalKey(Schema.Array(Schema.String)),
+});
 export type RepoData = typeof RepoData.Type;
+
+const RepoPolicySchema = Schema.Struct({
+  repo: Schema.optionalKey(Schema.String),
+  previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
+  trustedActors: Schema.optionalKey(Schema.Array(Schema.String)),
+  blockedActors: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+const decodeRepoPolicy = Schema.decodeUnknownOption(RepoPolicySchema);
+
+/** Extracts optional preview trust settings from a `repo` card body if it matches `repo` (case-insensitive). */
+export function repoPolicyFromBody(body: unknown, repo: string): RepoPreviewPolicy | null {
+  const decoded = decodeRepoPolicy(body);
+  if (Option.isNone(decoded)) return null;
+  if (decoded.value.repo === undefined || decoded.value.repo.toLowerCase() !== repo.toLowerCase())
+    return null;
+  return {
+    ...(decoded.value.previewTrust === undefined ? {} : { previewTrust: decoded.value.previewTrust }),
+    ...(decoded.value.trustedActors === undefined ? {} : { trustedActors: decoded.value.trustedActors }),
+    ...(decoded.value.blockedActors === undefined ? {} : { blockedActors: decoded.value.blockedActors }),
+  };
+}
 
 /** The GitHub App calls of the ops. Tests pass a fake. */
 export interface GitHubAppClient {

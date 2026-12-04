@@ -36,6 +36,14 @@ export type VerifiedIdentity = Identity & {
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
   readonly oidcRunId?: string | null;
+  /** Verified GitHub actor login from OIDC, when present. */
+  readonly oidcActor?: string | null;
+  /** Verified numeric GitHub actor ID from OIDC, when present. */
+  readonly oidcActorId?: string | null;
+  /** Verified GitHub Actions event name from OIDC (e.g. `pull_request`, `pull_request_target`), when present. */
+  readonly oidcEvent?: string | null;
+  /** Verified GitHub repository owner login from OIDC, when present. */
+  readonly oidcOwner?: string | null;
 };
 
 /** Capability 8 (edge plugins only). Returns null for a request that carries no valid credential of this verifier. */
