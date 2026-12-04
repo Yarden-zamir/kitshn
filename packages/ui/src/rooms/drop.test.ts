@@ -1,9 +1,16 @@
 import { buildGraph, cardTarget, targetKey, type Card, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "./demo.ts";
-import { commitGroupSlots, resolveCardDrop, type DropGrid, type Lifted, type SlotIntent } from "./drop.ts";
-import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, cellOrigin, type GridRect, type Layout } from "./grid.ts";
-import { layoutRooms } from "./model.ts";
+import {
+  commitGroupSlots,
+  planGroupSlots,
+  resolveCardDrop,
+  type DropGrid,
+  type Lifted,
+  type SlotIntent,
+} from "./drop.ts";
+import { CELL_H, CELL_W, EMPTY_LAYOUT, GAP, cellOrigin, toSpan, type GridRect, type Layout } from "./grid.ts";
+import { layoutRooms, packRoom } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
 const graph = buildGraph(demoGraph(NOW));
@@ -138,5 +145,83 @@ describe("selection drops", () => {
       { card: cardOf("pr-412"), rect: undefined },
     ]);
     expect(layout.slots[key]).toMatchObject({ w: 2, h: 2 });
+  });
+});
+
+describe("selection drop plan", () => {
+  const keyOf = (id: string) => targetKey(cardTarget(id as CardId));
+  /** Drops `moved` (the lead first) at a logical point of `grid`, and checks that the plan is what the commit saves. */
+  function expectPlanIsCommit(
+    saved: Layout,
+    grid: DropGrid,
+    moved: readonly Lifted[],
+    point: readonly [number, number],
+  ) {
+    const [lead, ...group] = moved;
+    if (!lead) throw new Error("no lead");
+    const span = lead.rect ? toSpan(lead.rect.w, lead.rect.h) : toSpan(1, 1);
+    const intent = resolveCardDrop(
+      grid,
+      lead.card,
+      span,
+      ...point,
+      group.map(({ card }) => card),
+    );
+    if (intent.kind !== "slot") throw new Error(`expected a slot, got ${intent.kind}`);
+    const plan = planGroupSlots(saved, grid, intent, lead, group);
+    const layout = commitGroupSlots(saved, grid, intent, lead, group);
+    const rects = [...plan.moving, ...plan.staying];
+    for (const { id, col, row, w, h } of rects) expect(layout.slots[id], id).toEqual({ col, row, w, h });
+    expect(plan.moving[0]).toEqual(intent.slot);
+    expect(plan.moving.map(({ id }) => id).toSorted()).toEqual(
+      moved.map(({ card }) => keyOf(card.id)).toSorted(),
+    );
+    expectNoOverlap(rects, grid.cols);
+    return { intent, plan };
+  }
+
+  it("plans a reorder inside one Room with mixed spans as the commit saves it", () => {
+    expectPlanIsCommit(
+      EMPTY_LAYOUT,
+      gridOf("sites"),
+      [lifted("docs"), lifted("config"), lifted("trek-site")],
+      [5, 5],
+    );
+  });
+
+  it("plans a drop from 2 Rooms onto a taken cell as the commit saves it, with the taken card pushed aside", () => {
+    const { intent } = expectPlanIsCommit(
+      EMPTY_LAYOUT,
+      gridOf("machines"),
+      [lifted("minecraft"), lifted("trek-site"), lifted("docs"), lifted("config")],
+      [5, 5],
+    );
+    expect(intent.pushed.size).toBeGreaterThan(0);
+  });
+
+  it("plans cards from closed Folders at their saved spans as the commit saves them", () => {
+    const saved: Layout = { ...EMPTY_LAYOUT, slots: { [keyOf("pr-412")]: { col: 0, row: 0, w: 2, h: 2 } } };
+    const closed = (id: string): Lifted => ({ card: cardOf(id), rect: undefined });
+    const { plan } = expectPlanIsCommit(
+      saved,
+      gridOf("games"),
+      [lifted("riffle"), closed("pr-412"), closed("jellyfin")],
+      [5, 5],
+    );
+    expect(plan.moving.find(({ id }) => id === keyOf("pr-412"))).toMatchObject({ w: 2, h: 2 });
+  });
+
+  it("plans a wide card into a narrow Room at the Room width", () => {
+    const room = graph.rooms.get("machines" as RoomId);
+    if (!room) throw new Error("no Machines");
+    const narrow = packRoom(graph, room, EMPTY_LAYOUT, 2);
+    const saved: Layout = { ...EMPTY_LAYOUT, slots: { [keyOf("pr-412")]: { col: 0, row: 0, w: 3, h: 1 } } };
+    const { plan } = expectPlanIsCommit(
+      saved,
+      { room, cols: narrow.cols, items: narrow.items },
+      [lifted("config"), { card: cardOf("pr-412"), rect: undefined }, lifted("trek-site")],
+      [5, 5],
+    );
+    for (const rect of plan.moving) expect(rect.w).toBeLessThanOrEqual(2);
   });
 });

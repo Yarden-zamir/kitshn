@@ -116,18 +116,27 @@ export interface Lifted {
   readonly rect: GridRect | undefined;
 }
 
+/** Every tile of the room that a selection drops in, after the drop. No two tiles share a cell. */
+export interface GroupPlan {
+  /** The tile of each dropped card: the lead card first, then the rest in placing order. */
+  readonly moving: readonly GridRect[];
+  /** The tiles that stay in the room, at the cells that the drop pushes them to. */
+  readonly staying: readonly GridRect[];
+}
+
 /**
- * Saves the room that a selection drops in, with no two tiles on one cell. The lead card takes the slot, and the
- * cards that stay move aside as the preview showed. A card from the room of the lead card keeps its offset from it
- * when that cell is free; every other card takes the first free cell from the lead row on.
+ * Where a selection lands in a slot drop. The live preview and the commit both read it, so they always agree. The
+ * lead card takes the slot, and the cards that stay move aside as the intent says. A card from the room of the lead
+ * card keeps its offset from it when that cell is free; every other card takes the first free cell from the lead row
+ * on.
  */
-export function commitGroupSlots(
+export function planGroupSlots(
   layout: Layout,
   grid: DropGrid,
   intent: SlotIntent,
   lead: Lifted,
   group: readonly Lifted[],
-): Layout {
+): GroupPlan {
   const moving = new Set([lead, ...group].map(({ card }) => targetKey(cardTarget(card.id))));
   const staying = grid.items
     .filter((item) => !moving.has(item.rect.id))
@@ -148,8 +157,20 @@ export function commitGroupSlots(
   // The cards that keep their shape go first, so a card from another room never takes their cell.
   const ordered = rest.toSorted((a, b) => Number(b.prefer !== null) - Number(a.prefer !== null));
   const placed = placeBatch([intent.slot, ...staying], grid.cols, intent.slot, ordered);
+  return { moving: [intent.slot, ...placed], staying };
+}
+
+/** Saves the room that a selection drops in, exactly as `planGroupSlots` places it. */
+export function commitGroupSlots(
+  layout: Layout,
+  grid: DropGrid,
+  intent: SlotIntent,
+  lead: Lifted,
+  group: readonly Lifted[],
+): Layout {
+  const { moving, staying } = planGroupSlots(layout, grid, intent, lead, group);
   const slots: Record<string, Slot> = { ...layout.slots };
-  for (const rect of [intent.slot, ...staying, ...placed])
+  for (const rect of [...moving, ...staying])
     slots[rect.id] = { col: rect.col, row: rect.row, ...toSpan(rect.w, rect.h) };
   return { ...layout, slots };
 }

@@ -46,11 +46,13 @@ import {
   commitGroupSlots,
   commitSlots,
   parseDrop,
+  planGroupSlots,
   resolveCardDrop,
   resolveSlotDrop,
   roomDrop,
   type DropGrid,
   type DropIntent,
+  type Lifted,
   type SlotIntent,
 } from "./drop.ts";
 import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
@@ -72,6 +74,7 @@ import {
   gridHeight,
   gridWidth,
   mobileSnapView,
+  roomHeight,
   snapSpan,
   spanPx,
   toSpan,
@@ -123,6 +126,15 @@ interface Press {
   readonly slop: number;
 }
 type SizePreview = { readonly slot: GridRect; readonly pushed: ReadonlyMap<string, Cell> };
+/** What a room shows while a drop or a resize previews in it. */
+interface RoomPreview {
+  readonly pushed: ReadonlyMap<string, Cell>;
+  /** The slots that the dragged tiles land in. A selection labels each slot with the title of its card. */
+  readonly ghosts: readonly { readonly rect: GridRect; readonly label: string | null }[];
+  readonly edge: SlotIntent["edge"];
+  /** The rows that the preview fills, so the room grows to show every slot. */
+  readonly rows: number;
+}
 type FolderItem = Extract<GridItem, { kind: "folder" }>;
 
 type DragKind =
@@ -280,6 +292,16 @@ function roomAt(point: Point): RoomId | null {
   if (value === null) return null;
   const spot = parseDrop(value);
   return spot.kind === "room" ? spot.roomId : null;
+}
+
+/** The rows that a room needs to show its tiles at the cells that a preview pushes them to, and every slot. */
+function previewRows(
+  items: readonly GridItem[],
+  pushed: ReadonlyMap<string, Cell>,
+  slots: readonly GridRect[],
+) {
+  const rects = [...items.map(({ rect }) => ({ ...rect, ...pushed.get(rect.id) })), ...slots];
+  return rects.reduce((max, rect) => Math.max(max, rect.row + rect.h), 1);
 }
 
 /** The blue bar in the gap at the card edge that a drop pushes aside. */
@@ -822,6 +844,7 @@ export function RoomsMap(props: RoomsMapProps) {
       ?.items.find((each) => each.kind === "card" && each.card.id === card.id);
     return item?.rect;
   };
+  const lifted = (card: Card): Lifted => ({ card, rect: rectOf(card) });
 
   /** A drop of a selection: the dragged card takes the drop, and the room saves with no two tiles on one cell. */
   const dropGroup = (card: Card, group: readonly Card[], intent: DropIntent) => {
@@ -834,7 +857,6 @@ export function RoomsMap(props: RoomsMapProps) {
           roomGone(intent.roomId);
           return;
         }
-        const lifted = (each: Card) => ({ card: each, rect: rectOf(each) });
         props.onLayout((current) => commitGroupSlots(current, grid, intent, lifted(card), group.map(lifted)));
         const leaving = all.filter((each) => each.roomId !== intent.roomId);
         if (leaving.length === 0) return;
@@ -1372,11 +1394,37 @@ export function RoomsMap(props: RoomsMapProps) {
     (drag?.kind === "card" || drag?.kind === "folder") && drag.moved && drag.intent?.kind === "slot"
       ? drag.intent
       : null;
-  const previewIn = (roomId: RoomId): SizePreview | null => {
-    if (dropSlot?.roomId === roomId) return dropSlot;
-    if (drag?.kind === "card-size" && drag.roomId === roomId) return drag.preview;
+  /** The slot of each card of a dragged selection: the plan that the drop commits, so the two always agree. */
+  const groupGhosts = (grid: DropGrid, intent: SlotIntent, lead: Card, group: readonly Card[]) => {
+    const titles = new Map(
+      [lead, ...group].map((card) => [targetKey(cardTarget(card.id)), cardFace(card).title]),
+    );
+    const { moving } = planGroupSlots(layout, grid, intent, lifted(lead), group.map(lifted));
+    return moving.map((rect) => ({ rect, label: titles.get(rect.id) ?? null }));
+  };
+  const previewIn = (roomId: RoomId): RoomPreview | null => {
+    const grid = grids.get(roomId);
+    if (!grid) return null;
+    if (dropSlot?.roomId === roomId) {
+      const ghosts =
+        drag?.kind === "card" && drag.group.length > 0
+          ? groupGhosts(grid, dropSlot, drag.card, drag.group)
+          : [{ rect: dropSlot.slot, label: null }];
+      const rects = ghosts.map((ghost) => ghost.rect);
+      return {
+        pushed: dropSlot.pushed,
+        ghosts,
+        edge: dropSlot.edge,
+        rows: previewRows(grid.items, dropSlot.pushed, rects),
+      };
+    }
+    if (drag?.kind === "card-size" && drag.roomId === roomId && drag.preview) {
+      const { slot, pushed } = drag.preview;
+      return { pushed, ghosts: [], edge: null, rows: previewRows(grid.items, pushed, [slot]) };
+    }
     return null;
   };
+  const folderPreview = folder ? previewIn(folder.id) : null;
 
   /** Stable callbacks for memoized tile and drawer children; latest render closures stay in `tileActionsRef`. */
   const tileActionsRef = useRef({
@@ -1436,7 +1484,7 @@ export function RoomsMap(props: RoomsMapProps) {
     [],
   );
 
-  const renderItem = (item: GridItem, roomId: RoomId, preview: SizePreview | null) => {
+  const renderItem = (item: GridItem, roomId: RoomId, preview: RoomPreview | null) => {
     const pushedTo = preview?.pushed.get(item.rect.id);
     if (item.kind === "folder") {
       const inFolder = (id: CardId) => highlight?.cards.has(id) ?? false;
@@ -1504,21 +1552,24 @@ export function RoomsMap(props: RoomsMapProps) {
     );
   };
 
-  const slotGhost = (preview: SizePreview | null) => {
-    if (!preview || dropSlot === null) return null;
-    const { x, y } = cellOrigin(preview.slot);
-    const { edge } = dropSlot;
+  const slotGhost = (preview: RoomPreview | null) => {
+    if (!preview) return null;
+    const { edge } = preview;
     return (
       <>
-        <div
-          className="slot-ghost"
-          style={{
-            left: x,
-            top: y,
-            width: spanPx(preview.slot.w, CELL_W),
-            height: spanPx(preview.slot.h, CELL_H),
-          }}
-        />
+        {preview.ghosts.map(({ rect, label }) => {
+          const { x, y } = cellOrigin(rect);
+          return (
+            <div
+              key={rect.id}
+              className="slot-ghost"
+              aria-hidden="true"
+              style={{ left: x, top: y, width: spanPx(rect.w, CELL_W), height: spanPx(rect.h, CELL_H) }}
+            >
+              {label !== null && <span className="slot-ghost-label">{label}</span>}
+            </div>
+          );
+        })}
         {edge && <div key={`${edge.rect.id}-${edge.zone}`} className="edge-bar" style={edgeBar(edge)} />}
       </>
     );
@@ -1815,6 +1866,8 @@ export function RoomsMap(props: RoomsMapProps) {
       <div ref={worldRef} className={cx("world", glide && "glide")}>
         {boxes.map((box) => {
           const preview = previewIn(box.room.id);
+          // The room grows while a drop previews below its last row, so no slot shows outside its frame.
+          const rows = Math.max(box.rows, preview?.rows ?? 0);
           const lit = highlight !== null && roomInHighlight(highlight, box);
           const direct = directWires(graph, roomTarget(box.room.id));
           const isRenaming = renaming?.roomId === box.room.id;
@@ -1868,7 +1921,7 @@ export function RoomsMap(props: RoomsMapProps) {
                   left: box.x,
                   top: box.y,
                   width: box.width,
-                  height: box.height,
+                  height: roomHeight(rows),
                   ...accentStyle(box.room.id),
                   ...(drag?.kind === "room" &&
                     movingRooms.has(box.room.id) && { "--tilt": `${(drag.tilt * ROOM_TILT).toFixed(2)}deg` }),
@@ -1949,7 +2002,7 @@ export function RoomsMap(props: RoomsMapProps) {
                   top: HEAD + PAD,
                   left: PAD,
                   width: gridWidth(box.cols),
-                  height: gridHeight(box.rows),
+                  height: gridHeight(rows),
                 }}
               >
                 {box.items.length === 0 && (
@@ -1977,7 +2030,7 @@ export function RoomsMap(props: RoomsMapProps) {
             accent={accentStyle(folder.id)}
             parentName={folderParent.room.name}
             place={windowPlace}
-            rows={folderPack.rows}
+            rows={Math.max(folderPack.rows, folderPreview?.rows ?? 0)}
             cardCount={folderPack.cardCount}
             directWires={directWires(graph, roomTarget(folder.id)).length}
             over={overRoom(folder.id) || fileOver === folder.id}
@@ -1998,8 +2051,8 @@ export function RoomsMap(props: RoomsMapProps) {
             }}
             onClose={() => setOpenFolder(null)}
           >
-            {folderPack.items.map((item) => renderItem(item, folder.id, previewIn(folder.id)))}
-            {slotGhost(previewIn(folder.id))}
+            {folderPack.items.map((item) => renderItem(item, folder.id, folderPreview))}
+            {slotGhost(folderPreview)}
           </FolderWindow>
         )}
       </div>

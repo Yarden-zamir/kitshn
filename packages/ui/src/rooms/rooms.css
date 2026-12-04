@@ -290,6 +290,24 @@
     width 140ms var(--spring),
     height 140ms var(--spring);
 }
+/* A selection drop names the card of each slot, so every card shows where it lands. */
+.slot-ghost-label {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  padding: 1px 5px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
 .edge-bar {
   position: absolute;
   z-index: 18;
