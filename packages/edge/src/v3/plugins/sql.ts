@@ -84,10 +84,22 @@ export const sqlCfKv = (sql: SqlStorage): CfKvStore => {
           `${cardId}0`,
         )
         .toArray();
-      return rows.map((row) => ({
-        name: row.scope_key.slice(prefix.length),
-        namespaceId: new TextDecoder().decode(row.blob),
-      }));
+      const byName = new Map<string, string>();
+      for (const row of rows) {
+        byName.set(row.scope_key.slice(prefix.length), new TextDecoder().decode(row.blob));
+      }
+      if (hasV2Table()) {
+        const legacy = sql
+          .exec<{ name: string; cf_id: string }>(
+            "SELECT name, cf_id FROM worker_storage WHERE card_id = ? AND kind = 'kv'",
+            cardId,
+          )
+          .toArray();
+        for (const row of legacy) {
+          if (row.cf_id !== "" && !byName.has(row.name)) byName.set(row.name, row.cf_id);
+        }
+      }
+      return [...byName.entries()].map(([name, namespaceId]) => ({ name, namespaceId }));
     },
     removeAll(cardId) {
       const prefix = `${cardId}/`;
@@ -97,6 +109,9 @@ export const sqlCfKv = (sql: SqlStorage): CfKvStore => {
         prefix,
         `${cardId}0`,
       );
+      if (hasV2Table()) {
+        sql.exec("DELETE FROM worker_storage WHERE card_id = ? AND kind = 'kv'", cardId);
+      }
     },
   };
 };

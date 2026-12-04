@@ -26,6 +26,7 @@ const TestIdentity = Schema.fromJsonString(
     externalId: Schema.String,
     passkeyApp: Schema.Boolean,
     preview: Schema.optionalKey(Schema.Boolean),
+    oidcPr: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   }),
 );
 

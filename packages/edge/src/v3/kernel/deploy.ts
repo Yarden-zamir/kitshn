@@ -4,8 +4,11 @@
 //   daemon over `/connect`, avoiding Cloudflare's 100s proxy timeout on long Docker/Rust builds.
 import {
   PRIVATE_ROOM_ID,
+  adminCard,
   cardTarget,
   effectiveAudience,
+  roomTarget,
+  targetKey,
   type CardId,
   type MemberId,
   type RoomId,
@@ -29,10 +32,19 @@ export const JOB_OUTPUT_MAX_CHARS = 64 * 1024;
 /** Maximum source bundle size in bytes (under Cloudflare's 100 MB request body limit). */
 export const MAX_BUNDLE_BYTES = 95 * 1024 * 1024;
 
+/** Maximum age of an unclaimed or stale R2 compose bundle before the DO alarm sweeps it (1 hour). */
+export const BUNDLE_TTL_MS = 60 * 60 * 1000;
+
 export interface StoredBundle {
   readonly cardId: CardId;
   readonly placeId: CardId;
   readonly createdAt: number;
+  readonly consumed?: boolean;
+}
+
+export interface JobOutputState {
+  readonly offset: number;
+  readonly text: string;
 }
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
@@ -94,19 +106,60 @@ export function deleteBundleRecord(sql: SqlStorage, bundleId: string): void {
   store.deletePluginKv(sql, DEPLOY_BUNDLES_KIND, bundleId);
 }
 
-export function appendJobOutput(sql: SqlStorage, jobId: string, chunk: string): void {
-  if (chunk === "") return;
-  const current = readJobOutput(sql, jobId);
-  const next = (current + chunk).slice(-JOB_OUTPUT_MAX_CHARS);
-  const bytes = new TextEncoder().encode(next);
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buffer).set(bytes);
-  store.putPluginKv(sql, JOB_OUTPUT_KIND, jobId, buffer);
+/** Deletes expired bundle records older than `maxAgeMs` and returns their bundle IDs for R2 cleanup. */
+export function sweepExpiredBundles(sql: SqlStorage, now: number, maxAgeMs = BUNDLE_TTL_MS): string[] {
+  const rows = sql
+    .exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      DEPLOY_BUNDLES_KIND,
+    )
+    .toArray();
+  const expired: string[] = [];
+  for (const row of rows) {
+    let createdAt = 0;
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(row.blob)) as Partial<StoredBundle>;
+      if (typeof parsed.createdAt === "number") createdAt = parsed.createdAt;
+    } catch {
+      createdAt = 0;
+    }
+    if (now - createdAt >= maxAgeMs) {
+      store.deletePluginKv(sql, DEPLOY_BUNDLES_KIND, row.scope_key);
+      expired.push(row.scope_key);
+    }
+  }
+  return expired;
 }
 
-export function readJobOutput(sql: SqlStorage, jobId: string): string {
+export function readJobOutputState(sql: SqlStorage, jobId: string): JobOutputState {
   const blob = store.getPluginKv(sql, JOB_OUTPUT_KIND, jobId);
-  return blob === null ? "" : new TextDecoder().decode(blob);
+  if (blob === null) return { offset: 0, text: "" };
+  const raw = new TextDecoder().decode(blob);
+  try {
+    const parsed = JSON.parse(raw) as Partial<JobOutputState>;
+    if (typeof parsed.offset === "number" && typeof parsed.text === "string")
+      return { offset: parsed.offset, text: parsed.text };
+  } catch {
+    // Legacy plain-text row written before offset tracking.
+  }
+  return { offset: raw.length, text: raw };
+}
+
+export function appendJobOutput(sql: SqlStorage, jobId: string, chunk: string): void {
+  if (chunk === "") return;
+  const current = readJobOutputState(sql, jobId);
+  const nextOffset = current.offset + chunk.length;
+  const nextText = (current.text + chunk).slice(-JOB_OUTPUT_MAX_CHARS);
+  store.putPluginKv(sql, JOB_OUTPUT_KIND, jobId, encodeJson({ offset: nextOffset, text: nextText }));
+}
+
+export function readJobOutput(sql: SqlStorage, jobId: string, since = 0): { output: string; offset: number } {
+  const { offset, text } = readJobOutputState(sql, jobId);
+  if (since <= 0) return { output: text, offset };
+  const startOffset = offset - text.length;
+  if (since >= offset) return { output: "", offset };
+  if (since <= startOffset) return { output: text, offset };
+  return { output: text.slice(since - startOffset), offset };
 }
 
 export interface DeployPluginConfig {
@@ -115,15 +168,34 @@ export interface DeployPluginConfig {
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */
   readonly scheduleReconcile: () => Promise<void>;
+  /** Validates that `cardId` may claim every hostname (zone, reserved hosts, no conflict with other cards). */
+  readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[]) => void;
+  /** Deletes an R2 bundle when a compose job fails to dispatch. */
+  readonly onBundleDone?: (bundleId: string) => void;
 }
 
 export function deployPlugin(config: DeployPluginConfig): Plugin {
   const { sql, bridge, publish } = config;
 
   function checkPrMatch(pr: number, caller: { readonly preview: boolean; readonly oidcPr?: number | null }) {
+    if (!caller.preview) return;
     const tokenPr = caller.oidcPr ?? null;
-    if (caller.preview && tokenPr !== null && tokenPr !== pr)
+    if (tokenPr === null)
+      throw new PluginError(
+        "refused",
+        `This pull request run has no pull request number and cannot touch preview pr-${pr}.`,
+      );
+    if (tokenPr !== pr)
       throw new PluginError("refused", `This pull request run (#${tokenPr}) cannot touch preview pr-${pr}.`);
+  }
+
+  function callerIsAdmin(graph: ReturnType<typeof loadGraph>, memberId: MemberId, now: number): boolean {
+    const admin = adminCard(graph);
+    if (admin === null) return false;
+    return effectiveAudience(graph, cardTarget(admin.id), now).grants.some(
+      (grant) =>
+        grant.leafId === memberId && grant.level === "control" && grant.ops === null && grant.asks === null,
+    );
   }
 
   return {
@@ -146,20 +218,50 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const previewId = previewCardId(input.cardId, input.pr);
           const kind = parent.kind === "site.static" ? CF_APP_KIND : parent.kind;
           const existing = store.getCard(sql, previewId);
-          const hasRoom = (id: string) => store.getRoom(sql, id) !== null;
-          const roomId: RoomId =
-            existing !== null
-              ? (existing.roomId as RoomId)
-              : input.public
-                ? hasRoom("circle:everyone")
-                  ? ("circle:everyone" as RoomId)
-                  : PRIVATE_ROOM_ID
-                : input.roomId && hasRoom(input.roomId)
-                  ? (input.roomId as RoomId)
-                  : hasRoom("circle:owner")
-                    ? ("circle:owner" as RoomId)
-                    : PRIVATE_ROOM_ID;
+          if (existing !== null) {
+            const existingParent = isRecord(existing.body) ? existing.body["previewOf"] : undefined;
+            if (existingParent !== input.cardId)
+              throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
+          }
           const graph = loadGraph(sql);
+          const isAdmin = callerIsAdmin(graph, context.caller.memberId, context.now);
+          const parentRoom = graph.rooms.get(parent.roomId as RoomId);
+          const parentIsPublic = parent.public || parentRoom?.public === true;
+          if (input.public && !parentIsPublic && !isAdmin)
+            throw new PluginError(
+              "refused",
+              `Cannot make preview ${previewId} public because ${input.cardId} is not public.`,
+            );
+          config.validateHostnames?.(previewId, [input.hostname]);
+          const hasRoom = (id: string) => store.getRoom(sql, id) !== null;
+          let targetRoomId: RoomId;
+          if (existing !== null) {
+            targetRoomId = existing.roomId as RoomId;
+          } else if (input.public) {
+            targetRoomId = hasRoom("circle:everyone") ? ("circle:everyone" as RoomId) : PRIVATE_ROOM_ID;
+          } else if (input.roomId && hasRoom(input.roomId)) {
+            const requested = input.roomId as RoomId;
+            const allowedRoom =
+              requested === (parent.roomId as RoomId) ||
+              requested === PRIVATE_ROOM_ID ||
+              requested === ("circle:owner" as RoomId) ||
+              isAdmin ||
+              effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
+                (grant) =>
+                  grant.leafId === context.caller.memberId &&
+                  grant.level === "control" &&
+                  grant.ops === null &&
+                  grant.asks === null,
+              );
+            if (!allowedRoom)
+              throw new PluginError(
+                "refused",
+                `Caller cannot place preview ${previewId} in room ${requested}.`,
+              );
+            targetRoomId = requested;
+          } else {
+            targetRoomId = hasRoom("circle:owner") ? ("circle:owner" as RoomId) : PRIVATE_ROOM_ID;
+          }
           const parentCard = graph.cards.get(input.cardId);
           const parentName = parentCard ? cardTitle(parentCard) : input.cardId;
           const title = `${parentName} pr-${input.pr}`;
@@ -180,7 +282,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             id: previewId,
             kind,
             placeId: parent.placeId,
-            roomId,
+            roomId: targetRoomId,
             public: input.public,
             body,
           });
@@ -225,9 +327,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const existing = store.getCard(sql, previewId);
           if (existing === null) return { removed: false, cardId: previewId };
           const previewOf = isRecord(existing.body) ? existing.body["previewOf"] : undefined;
-          const matchesParent = previewOf === input.cardId || previewId.endsWith(`-pr-${input.pr}`);
-          if (previewId === input.cardId || !matchesParent)
+          if (previewId === input.cardId || previewOf !== input.cardId)
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
+          // Delete every Wire targeting the preview card before deleting the card so loadGraph never sees a dangling Wire.
+          const graph = loadGraph(sql);
+          for (const wire of graph.wiresOn.get(targetKey(cardTarget(previewId))) ?? [])
+            store.deleteWire(sql, wire.id);
           store.deleteCard(sql, previewId);
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
@@ -256,9 +361,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
           if (card.placeId === null)
             throw new PluginError("invalid", `Card ${input.cardId} runs on no machine.`);
+          config.validateHostnames?.(input.cardId, input.hostnames);
           const bundle = getBundleRecord(sql, input.bundleId);
           if (bundle === null || bundle.cardId !== input.cardId || bundle.placeId !== card.placeId)
             throw new PluginError("invalid", `Bundle ${input.bundleId} does not belong to ${input.cardId}.`);
+          if (bundle.consumed === true)
+            throw new PluginError("invalid", `Bundle ${input.bundleId} was already used.`);
+          putBundleRecord(sql, input.bundleId, { ...bundle, consumed: true });
 
           // Update card hostnames/address so reconciler & claimedHostnames cover every hostname (including extra zones).
           const prevBody = isRecord(card.body) ? card.body : {};
@@ -287,11 +396,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             env: input.env,
             dump: input.dump,
           };
-          if (!bridge.sendJob(card.placeId as CardId, id, command))
+          if (!bridge.sendJob(card.placeId as CardId, id, command)) {
+            deleteBundleRecord(sql, input.bundleId);
+            config.onBundleDone?.(input.bundleId);
             throw new PluginError(
               "offline",
               `The machine ${card.placeId} is not connected. Try again when it is online.`,
             );
+          }
           const job: store.Job = {
             id: String(id),
             placeId: card.placeId,
@@ -326,19 +438,28 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         input: Schema.Struct({
           cardId: CardIdSchema,
           jobId: Text,
+          since: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
         }),
         output: Schema.Struct({
           state: Schema.Literals(JOB_STATES),
           output: Schema.String,
+          offset: Schema.Int,
         }),
         ...onCard("use"),
         async run(_context, input) {
           const job = store.getJob(sql, input.jobId);
           if (job === null || job.cardId !== input.cardId)
             throw new PluginError("not-found", `No job ${input.jobId} for ${input.cardId}.`);
-          const streamed = readJobOutput(sql, input.jobId);
-          const output = streamed !== "" ? streamed : (job.summary ?? "");
-          return { state: job.state, output };
+          const since = input.since ?? 0;
+          const streamed = readJobOutput(sql, input.jobId, since);
+          if (streamed.offset > 0)
+            return { state: job.state, output: streamed.output, offset: streamed.offset };
+          const summary = job.summary ?? "";
+          return {
+            state: job.state,
+            output: since >= summary.length ? "" : summary.slice(since),
+            offset: summary.length,
+          };
         },
       }),
     },

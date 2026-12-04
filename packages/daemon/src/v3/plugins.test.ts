@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GrantTable } from "./grants.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
-import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
+import { gzipSync } from "node:zlib";
+import { composePlugin, deployComposeBundle, validateTarGz } from "./plugins/compose.ts";
 import { CALL_OUTPUT_MAX_BYTES, execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
@@ -139,7 +140,7 @@ describe("compose plugin", () => {
         identity: { server: "https://kit.example.com", clientId: "cid", clientSecret: "csec" },
         fetcher: (async (input: URL | string) => {
           downloadedUrl = String(input);
-          return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+          return new Response(makeTarGz([{ name: "compose.yml", body: "services: {}\n" }]), { status: 200 });
         }) as unknown as typeof fetch,
         onDeployed: () => {
           deployed = true;
@@ -421,5 +422,62 @@ describe("exec plugin (Path B)", () => {
     const output = chunks.join("");
     expect(output).toHaveLength(6);
     expect(output.replace("out", "").replace("err", "")).toBe("");
+  });
+});
+
+function makeTarGz(entries: ReadonlyArray<{ name: string; type?: string; link?: string; body?: string }>) {
+  const blocks: Uint8Array[] = [];
+  for (const entry of entries) {
+    const header = new Uint8Array(512);
+    const data = new TextEncoder().encode(entry.body ?? "");
+    header.set(new TextEncoder().encode(entry.name), 0);
+    header.set(new TextEncoder().encode(data.length.toString(8).padStart(11, "0") + "\0"), 124);
+    header[156] = (entry.type ?? "0").charCodeAt(0);
+    if (entry.link) header.set(new TextEncoder().encode(entry.link), 157);
+    header.set(new TextEncoder().encode("ustar\0"), 257);
+    blocks.push(header);
+    if (data.length > 0) {
+      const padded = new Uint8Array(Math.ceil(data.length / 512) * 512);
+      padded.set(data);
+      blocks.push(padded);
+    }
+  }
+  blocks.push(new Uint8Array(1024));
+  const total = blocks.reduce((sum, b) => sum + b.length, 0);
+  const tar = new Uint8Array(total);
+  let off = 0;
+  for (const b of blocks) {
+    tar.set(b, off);
+    off += b.length;
+  }
+  return new Uint8Array(gzipSync(tar));
+}
+
+describe("validateTarGz", () => {
+  it("accepts clean archives with internal symlinks and rejects traversal, escaping symlinks, and hardlinks", () => {
+    expect(() =>
+      validateTarGz(
+        makeTarGz([
+          { name: "compose.yml", body: "services: {}\n" },
+          { name: "sub/link", type: "2", link: "../compose.yml" },
+        ]),
+      ),
+    ).not.toThrow();
+    expect(() => validateTarGz(makeTarGz([{ name: "../escape.txt", body: "x" }]))).toThrow("path traversal");
+    expect(() => validateTarGz(makeTarGz([{ name: "/etc/passwd", body: "x" }]))).toThrow("unsafe path");
+    expect(() => validateTarGz(makeTarGz([{ name: "bad", type: "2", link: "../../outside" }]))).toThrow(
+      "escapes archive root",
+    );
+    expect(() =>
+      validateTarGz(
+        makeTarGz([
+          { name: "dirlink", type: "2", link: "sub" },
+          { name: "dirlink/file", body: "overwrite" },
+        ]),
+      ),
+    ).toThrow("traverses symlink");
+    expect(() => validateTarGz(makeTarGz([{ name: "hard", type: "1", link: "compose.yml" }]))).toThrow(
+      "disallowed tar entry type",
+    );
   });
 });

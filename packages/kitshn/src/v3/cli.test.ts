@@ -76,7 +76,7 @@ describe("kitshn deploy", () => {
     web: {
       compose: { file: "compose.yaml", hostname: "web.example.com" },
       stores: { "web-secrets": { kind: "secret-store", keys: ["DB"] }, flags: { kind: "value-store" } },
-      previews: { stores: { "web-secrets": "preview-secrets", flags: null } },
+      previews: { hostname: "web-pr-{pr}.example.com", stores: { "web-secrets": "preview-secrets", flags: null } },
       backup: { paths: [], dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"], service: "app" },
     },
     docs: { site: { output: "dist" }, needs: { apps: ["web"] } },
@@ -126,11 +126,28 @@ describe("kitshn deploy", () => {
     });
   });
 
-  it("swaps and drops stores in a pull request run", async () => {
+  it("swaps and drops stores in a pull request run, and refuses PR runs missing PR metadata", async () => {
     files(repo);
-    await cli(["deploy", "--app", "web"], answer, { GITHUB_EVENT_NAME: "pull_request" });
+    const eventFile = join(dir, "pr-event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 7 } }));
+    const code = await cli(
+      ["deploy", "--app", "web"],
+      (call) => (call.path === "/op/deploy.preview_ensure" ? run({ cardId: "web-pr-7" }) : answer(call)),
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
+    );
+    expect(code).toBe(EXIT.ok);
     const injected = server.calls.filter((call) => call.path === "/op/stores.inject");
     expect(injected.map((call) => call.input)).toEqual([{ cardId: "preview-secrets", keys: ["DB"] }]);
+    expect(op("compose.deploy")?.input).toMatchObject({
+      cardId: "web-pr-7",
+      hostname: "web-pr-7.example.com",
+    });
+
+    // Missing PR number fails closed instead of deploying to prod.
+    server.calls.length = 0;
+    const noPr = await cli(["deploy", "--app", "web"], answer, { GITHUB_EVENT_NAME: "pull_request" });
+    expect(noPr).toBe(EXIT.failed);
+    expect(server.calls).toHaveLength(0);
   });
 
   it("prints the /ask link of an Ask, skips the apps that need it, and exits 3", async () => {

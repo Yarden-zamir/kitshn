@@ -15,7 +15,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join, posix, resolve, sep } from "node:path";
+import { gunzipSync } from "node:zlib";
 import type { BackupHook, BackupPath } from "../backup.ts";
 import type { JobOutcome, MachineIdentity } from "../connect.ts";
 import type { AccessTable } from "../grants.ts";
@@ -119,6 +120,131 @@ export interface ComposeBundleDeps {
 }
 
 /**
+ * Validates every entry in a gzipped tar archive before extraction so crafted archives cannot escape the staging
+ * directory via absolute paths, `..` traversal, unsafe symlinks, symlinked ancestors, hardlinks, or device nodes.
+ */
+export function validateTarGz(bytes: Uint8Array): void {
+  const tar = gunzipSync(bytes);
+  const decoder = new TextDecoder();
+  const readStr = (start: number, len: number): string => {
+    let end = start;
+    while (end < start + len && tar[end] !== 0) end++;
+    return decoder.decode(tar.subarray(start, end));
+  };
+  const readSize = (start: number): number => {
+    const first = tar[start] ?? 0;
+    if ((first & 0x80) !== 0) {
+      let value = 0;
+      for (let i = start + 1; i < start + 12; i++) value = value * 256 + (tar[i] ?? 0);
+      return value;
+    }
+    const raw = readStr(start, 12).trim();
+    return raw === "" ? 0 : Number.parseInt(raw, 8);
+  };
+  const symlinks = new Set<string>();
+  let nextPath: string | null = null;
+  let nextLink: string | null = null;
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    let empty = true;
+    for (let i = offset; i < offset + 512; i++) {
+      if (tar[i] !== 0) {
+        empty = false;
+        break;
+      }
+    }
+    if (empty) break;
+    const size = readSize(offset + 124);
+    if (!Number.isFinite(size) || size < 0) throw new Error("source bundle has an invalid tar entry size.");
+    const typeByte = tar[offset + 156] ?? 0;
+    const typeFlag = typeByte === 0 ? "0" : String.fromCharCode(typeByte);
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tar.length) throw new Error("source bundle is truncated.");
+    const nextOffset = dataStart + Math.ceil(size / 512) * 512;
+
+    if (typeFlag === "L") {
+      nextPath = decoder.decode(tar.subarray(dataStart, dataEnd)).replace(/\0+$/, "");
+      offset = nextOffset;
+      continue;
+    }
+    if (typeFlag === "K") {
+      nextLink = decoder.decode(tar.subarray(dataStart, dataEnd)).replace(/\0+$/, "");
+      offset = nextOffset;
+      continue;
+    }
+    if (typeFlag === "x" || typeFlag === "g") {
+      if (typeFlag === "x") {
+        const pax = decoder.decode(tar.subarray(dataStart, dataEnd));
+        let pos = 0;
+        while (pos < pax.length) {
+          const sp = pax.indexOf(" ", pos);
+          if (sp < 0) break;
+          const recLen = Number.parseInt(pax.slice(pos, sp), 10);
+          if (!Number.isFinite(recLen) || recLen <= 0) break;
+          const rec = pax.slice(sp + 1, pos + recLen).replace(/\n$/, "");
+          const eq = rec.indexOf("=");
+          if (eq > 0) {
+            const key = rec.slice(0, eq);
+            const val = rec.slice(eq + 1);
+            if (key === "path") nextPath = val;
+            else if (key === "linkpath") nextLink = val;
+          }
+          pos += recLen;
+        }
+      }
+      offset = nextOffset;
+      continue;
+    }
+
+    if (typeFlag !== "0" && typeFlag !== "5" && typeFlag !== "2") {
+      throw new Error(`source bundle contains disallowed tar entry type '${typeFlag}'.`);
+    }
+
+    const magic = readStr(offset + 257, 6);
+    const rawName = readStr(offset, 100);
+    const prefix = magic.startsWith("ustar") ? readStr(offset + 345, 155) : "";
+    const entryPath = nextPath ?? (prefix ? `${prefix}/${rawName}` : rawName);
+    const linkTarget = nextLink ?? readStr(offset + 157, 100);
+    nextPath = null;
+    nextLink = null;
+
+    if (entryPath.includes("\0") || entryPath.includes("\\") || entryPath.startsWith("/")) {
+      throw new Error(`source bundle contains unsafe path '${entryPath}'.`);
+    }
+    const stripped = entryPath.replace(/\/+$/, "");
+    if (stripped !== "" && stripped !== ".") {
+      const segments = stripped.split("/");
+      if (segments.some((seg) => seg === "..")) {
+        throw new Error(`source bundle contains path traversal '${entryPath}'.`);
+      }
+      const normalized = posix.normalize(stripped);
+      if (normalized === ".." || normalized.startsWith("../") || normalized.startsWith("/")) {
+        throw new Error(`source bundle contains path traversal '${entryPath}'.`);
+      }
+      const parts = normalized.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const ancestor = parts.slice(0, i).join("/");
+        if (symlinks.has(ancestor)) {
+          throw new Error(`source bundle entry '${entryPath}' traverses symlink '${ancestor}'.`);
+        }
+      }
+      if (typeFlag === "2") {
+        if (linkTarget === "" || linkTarget.includes("\0") || linkTarget.startsWith("/")) {
+          throw new Error(`source bundle contains unsafe symlink '${entryPath}' -> '${linkTarget}'.`);
+        }
+        const resolved = posix.normalize(posix.join(posix.dirname(normalized), linkTarget));
+        if (resolved === ".." || resolved.startsWith("../") || resolved.startsWith("/")) {
+          throw new Error(`source bundle symlink '${entryPath}' escapes archive root.`);
+        }
+        symlinks.add(normalized);
+      }
+    }
+    offset = nextOffset;
+  }
+}
+
+/**
  * Runs a `compose-deploy` job from a source archive stored in R2: downloads the tarball with the machine's Access
  * service token, extracts into a fresh staging folder under `apps/<cardId>`, runs `docker compose up -d --build`,
  * streams output to `onProgress`, writes `kitshn.json` with all hostnames, and cleans up old source folders.
@@ -152,10 +278,11 @@ export async function deployComposeBundle(
       throw new Error(`bundle download failed (HTTP ${response.status}): ${detail.slice(0, 300)}`);
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
+    validateTarGz(bytes);
     writeFileSync(archiveFile, bytes);
     const extractArgs: [string, ...string[]] =
       process.platform === "linux"
-        ? ["tar", "--no-same-owner", "-xzf", archiveFile, "-C", stage]
+        ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archiveFile, "-C", stage]
         : ["tar", "-xzf", archiveFile, "-C", stage];
     await must(deps.runner, "tar extract", extractArgs);
     rmSync(archiveFile, { force: true });
@@ -219,6 +346,7 @@ export async function deployComposeBundle(
     }
 
     const hostnames = [...command.hostnames];
+    pruneLegacySite(deps.data, cardId);
     writeJson(join(folder, "kitshn.json"), {
       cardId,
       hostname: hostnames[0]!,
@@ -303,6 +431,7 @@ export function composePlugin({ data, runner }: ComposeOptions): MachinePlugin {
             },
           );
           const hostnames = input.hostnames ?? [input.hostname];
+          pruneLegacySite(data, cardId);
           // The record goes last, so a failed `up` leaves no exposure to an app that never came up.
           writeJson(recordFile(cardId), {
             cardId,
@@ -355,6 +484,12 @@ export function composePlugin({ data, runner }: ComposeOptions): MachinePlugin {
           else {
             rmSync(recordFile(cardId), { force: true });
             rmSync(join(appFolder(cardId), "compose.yaml"), { force: true });
+            if (existsSync(appFolder(cardId))) {
+              for (const entry of readdirSync(appFolder(cardId))) {
+                if (entry.startsWith("src-"))
+                  rmSync(join(appFolder(cardId), entry), { recursive: true, force: true });
+              }
+            }
           }
           return null;
         },

@@ -45,7 +45,7 @@ import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
 import { legacyAsk } from "./agent-compat.ts";
-import { appendJobOutput, deleteBundleRecord } from "./deploy.ts";
+import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { argsHash } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
 import type { Broadcast } from "./events.ts";
@@ -695,7 +695,9 @@ export class ConnectBridge {
       progress,
     };
     store.putJob(sql, next);
-    if (output !== "") appendJobOutput(sql, job.id, ok ? "" : `\n${output.slice(-JOB_SUMMARY_MAX_CHARS)}`);
+    if (!ok && output !== "" && readJobOutputState(sql, job.id).offset === 0) {
+      appendJobOutput(sql, job.id, output.slice(-JOB_SUMMARY_MAX_CHARS));
+    }
     if (bundleId !== null) {
       deleteBundleRecord(sql, bundleId);
       this.bundleDone(bundleId);

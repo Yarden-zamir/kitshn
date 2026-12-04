@@ -73,6 +73,8 @@ export interface ConnectionDeps {
   readonly reach: ReachTable;
   readonly states: PluginStates;
   readonly jobs: JobRunner;
+  /** Survives WebSocket reconnects so running jobs deliver progress and results on the active connection. */
+  readonly jobHub?: JobHub;
   readonly log: (text: string) => void;
   /**
    * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
@@ -82,6 +84,50 @@ export interface ConnectionDeps {
     readonly machineName: string | null;
     readonly zone: string | null;
   }) => void;
+}
+
+/** Coordinates sequential jobs across WebSocket reconnects so `jobProgress` and `jobResult` are never lost. */
+export class JobHub {
+  #active: Connection | null = null;
+  #queue: Promise<void> = Promise.resolve();
+  readonly #pendingResults = new Map<number, JobOutcome>();
+
+  attach(connection: Connection) {
+    this.#active = connection;
+    for (const [id, result] of this.#pendingResults) {
+      if (connection.sendJobMessage({ type: "jobResult", id, result })) {
+        this.#pendingResults.delete(id);
+      }
+    }
+  }
+
+  detach(connection: Connection) {
+    if (this.#active === connection) this.#active = null;
+  }
+
+  enqueue(jobs: JobRunner, id: number, command: JobCommand) {
+    this.#queue = this.#queue.then(async () => {
+      let result: JobOutcome;
+      const progress = (chunk: string) => {
+        if (chunk === "") return;
+        for (let start = 0; start < chunk.length; start += 16_384) {
+          this.#active?.sendJobMessage({
+            type: "jobProgress",
+            id,
+            chunk: chunk.slice(start, start + 16_384),
+          });
+        }
+      };
+      try {
+        result = await jobs.run(command, progress);
+      } catch (error) {
+        result = { ok: false, output: errorText(error) };
+      }
+      if (!this.#active?.sendJobMessage({ type: "jobResult", id, result })) {
+        this.#pendingResults.set(id, result);
+      }
+    });
+  }
 }
 
 /** What the connection needs of a WebSocket. Tests pass a real one against a fake Worker. */
@@ -124,6 +170,13 @@ export class Connection {
     this.transport.send(JSON.stringify(message));
   }
 
+  /** Sends a job progress/result message if this connection is accepted. Returns false when not open/accepted. */
+  sendJobMessage(message: Extract<DaemonV3Message, { type: "jobProgress" | "jobResult" }>): boolean {
+    if (this.#phase !== "accepted") return false;
+    this.transport.send(JSON.stringify(message));
+    return true;
+  }
+
   #sendStatus() {
     this.#send({
       type: "status",
@@ -162,6 +215,7 @@ export class Connection {
       this.deps.onAccepted?.({ machineName: message.machineName ?? null, zone: message.zone ?? null });
       this.#sendStatus();
       this.#sendExposures(true);
+      this.deps.jobHub?.attach(this);
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -235,7 +289,8 @@ export class Connection {
         return;
       case "job":
         // Jobs run one after another, as in kitshn 2, so two backups never compete for the disk.
-        this.#jobs = this.#jobs.then(() => this.#job(message));
+        if (deps.jobHub) deps.jobHub.enqueue(deps.jobs, message.id, message.command);
+        else this.#jobs = this.#jobs.then(() => this.#job(message));
         return;
     }
   }
@@ -348,6 +403,7 @@ export class Connection {
   closed() {
     if (this.#phase === "closed") return;
     this.#phase = "closed";
+    this.deps.jobHub?.detach(this);
     this.#unsubscribe();
     for (const controller of [...this.#streams.values(), ...this.#calls]) controller.abort();
     this.#streams.clear();
@@ -392,10 +448,11 @@ export async function connectLoop(
   signal: AbortSignal,
   onConnection: (connection: Connection | null) => void,
 ): Promise<void> {
+  const loopDeps: ConnectionDeps = deps.jobHub ? deps : { ...deps, jobHub: new JobHub() };
   let delay = 1000;
   while (!signal.aborted) {
     const startedAt = Date.now();
-    const code = await connect(deps, onConnection);
+    const code = await connect(loopDeps, onConnection);
     onConnection(null);
     deps.log(`the connection to kitshn closed (${code})`);
     // A connection that held for a minute was healthy: the next try starts fast again.

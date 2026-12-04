@@ -214,6 +214,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               ].sort();
               return { teamDomain: env.ACCESS_TEAM_DOMAIN, audiences };
             },
+            validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
             onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),

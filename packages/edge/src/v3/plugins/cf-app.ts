@@ -14,6 +14,7 @@ import {
   workerMetadata,
 } from "../../core/cf-worker.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
+import { cardHostnames } from "../kernel/hosts.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";
 import {
   CardIdSchema,
@@ -82,6 +83,8 @@ export interface CfAppConfig {
     readonly teamDomain: string;
     readonly audiences: readonly string[];
   };
+  /** Called before deploy to reject reserved, out-of-zone, or already-claimed hostnames. */
+  readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[]) => void;
   /** Called after a deploy succeeds to persist `script`, `hostnames`, and upgrade `site.static` → `cf-app`. */
   readonly onDeploy?: (
     cardId: CardId,
@@ -168,15 +171,20 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       typeof card.body["script"] === "string" &&
       Schema.is(Script)(card.body["script"])
     ) {
-      const hostnames = Array.isArray(card.body["hostnames"])
+      const explicit = Array.isArray(card.body["hostnames"])
         ? card.body["hostnames"].filter((each): each is string => typeof each === "string")
         : [];
+      const hostnames = explicit.length > 0 ? explicit : cardHostnames(card.body);
       return { script: card.body["script"], hostnames };
     }
-    if (card.kind === LEGACY_STATIC_KIND) return { script: defaultScriptName(cardId), hostnames: [] };
+    if (card.kind === LEGACY_STATIC_KIND)
+      return { script: defaultScriptName(cardId), hostnames: cardHostnames(card.body) };
     // Let readCard surface the exact schema error for a malformed cf-app card.
     const { data } = readCard(config.cards, cardId, [CF_APP_KIND], CfAppData);
-    return { script: data.script, hostnames: data.hostnames };
+    return {
+      script: data.script,
+      hostnames: data.hostnames.length > 0 ? data.hostnames : cardHostnames(card.body),
+    };
   }
 
   return {
@@ -270,6 +278,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         async run(context, input) {
           const current = scriptOf(input.cardId);
           const { script } = current;
+          const nextHostnames = input.hostnames ?? current.hostnames;
+          if (nextHostnames.length > 0) config.validateHostnames?.(input.cardId, nextHostnames);
           if (input.module === undefined && input.assets === undefined)
             throw new PluginError("invalid", "cf-app.deploy needs either a module or assets.");
           const headers = parseConfigFile("_headers", input.assets?.headers ?? null);
@@ -299,62 +309,48 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             };
           } else {
             moduleCode = input.module;
-            const hasExtended =
-              input.assets !== undefined ||
-              (input.kv?.length ?? 0) > 0 ||
-              Object.keys(input.durableObjects ?? {}).length > 0 ||
-              Object.keys(input.vars ?? {}).length > 0 ||
-              Object.keys(input.secrets ?? {}).length > 0 ||
-              (input.compatibilityFlags?.length ?? 0) > 0;
-            if (!hasExtended) {
-              metadata = {
-                main_module: "worker.js",
-                compatibility_date: input.compatibilityDate ?? STATIC_SITE.compatibilityDate,
-              };
-            } else {
-              const parsedSecrets = parseWorkerSecrets(input.secrets);
-              if ("error" in parsedSecrets) throw new PluginError("invalid", parsedSecrets.error);
-              const kvMap = new Map<string, string>();
-              for (const name of input.kv ?? []) {
-                const nsId = config.kv?.get(input.cardId, name) ?? null;
-                if (nsId === null)
-                  throw new PluginError(
-                    "invalid",
-                    `The KV namespace of ${name} is missing. Run cf-app.storage first.`,
-                  );
-                kvMap.set(name, nsId);
-              }
-              const built = workerMetadata(
-                {
-                  main: "worker.js",
-                  compatibilityDate: input.compatibilityDate ?? STATIC_SITE.compatibilityDate,
-                  ...(input.compatibilityFlags === undefined
-                    ? {}
-                    : { compatibilityFlags: input.compatibilityFlags }),
-                  ...(input.assets === undefined
-                    ? {}
-                    : {
-                        assets: {
-                          folder: ".",
-                          ...(input.assets.runWorkerFirst === undefined
-                            ? {}
-                            : { runWorkerFirst: input.assets.runWorkerFirst }),
-                        },
-                      }),
-                  ...(input.kv === undefined ? {} : { kv: input.kv }),
-                  ...(input.durableObjects === undefined ? {} : { durableObjects: input.durableObjects }),
-                  ...(input.vars === undefined ? {} : { vars: input.vars }),
-                },
-                {
-                  kv: kvMap,
-                  secrets: parsedSecrets.secrets,
-                  access: config.accessOf?.(input.cardId) ?? { teamDomain: "", audiences: [] },
-                  assets: input.assets === undefined ? null : { jwt: input.assets.jwt, headers, redirects },
-                },
-              );
-              if ("error" in built) throw new PluginError("invalid", built.error);
-              metadata = built.metadata;
+            const parsedSecrets = parseWorkerSecrets(input.secrets);
+            if ("error" in parsedSecrets) throw new PluginError("invalid", parsedSecrets.error);
+            const kvMap = new Map<string, string>();
+            for (const name of input.kv ?? []) {
+              const nsId = config.kv?.get(input.cardId, name) ?? null;
+              if (nsId === null)
+                throw new PluginError(
+                  "invalid",
+                  `The KV namespace of ${name} is missing. Run cf-app.storage first.`,
+                );
+              kvMap.set(name, nsId);
             }
+            const built = workerMetadata(
+              {
+                main: "worker.js",
+                compatibilityDate: input.compatibilityDate ?? STATIC_SITE.compatibilityDate,
+                ...(input.compatibilityFlags === undefined
+                  ? {}
+                  : { compatibilityFlags: input.compatibilityFlags }),
+                ...(input.assets === undefined
+                  ? {}
+                  : {
+                      assets: {
+                        folder: ".",
+                        ...(input.assets.runWorkerFirst === undefined
+                          ? {}
+                          : { runWorkerFirst: input.assets.runWorkerFirst }),
+                      },
+                    }),
+                ...(input.kv === undefined ? {} : { kv: input.kv }),
+                ...(input.durableObjects === undefined ? {} : { durableObjects: input.durableObjects }),
+                ...(input.vars === undefined ? {} : { vars: input.vars }),
+              },
+              {
+                kv: kvMap,
+                secrets: parsedSecrets.secrets,
+                access: config.accessOf?.(input.cardId) ?? { teamDomain: "", audiences: [] },
+                assets: input.assets === undefined ? null : { jwt: input.assets.jwt, headers, redirects },
+              },
+            );
+            if ("error" in built) throw new PluginError("invalid", built.error);
+            metadata = built.metadata;
           }
 
           const scripts = await config.api.call<ReadonlyArray<{ id: string }>>(
@@ -387,7 +383,6 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             if (isNew) await teardown(script);
             throw error;
           }
-          const nextHostnames = input.hostnames ?? current.hostnames;
           config.onDeploy?.(input.cardId, { script, hostnames: nextHostnames });
           return { script };
         },

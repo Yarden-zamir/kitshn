@@ -1824,3 +1824,74 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     );
   });
 });
+
+describe("deploy previews and OIDC isolation", () => {
+  it("cleans up preview wires on preview_remove without breaking loadGraph, and enforces PR isolation + hostname checks", async () => {
+    const object = await seed();
+    const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
+    const prTarget = { ...people.ci, preview: true, oidcPr: null };
+
+    // pull_request_target (preview without oidcPr) fails closed.
+    const noPr = await op(object, prTarget, "deploy.preview_ensure", {
+      cardId: "app",
+      pr: 42,
+      hostname: "app-pr-42.example.com",
+      public: false,
+    });
+    expect([noPr.status, noPr.body.error?.code]).toEqual([403, "refused"]);
+
+    // Private prod card cannot be escalated to public by a non-admin PR caller.
+    const pubEsc = await op(object, pr42, "deploy.preview_ensure", {
+      cardId: "app",
+      pr: 42,
+      hostname: "app-pr-42.example.com",
+      public: true,
+    });
+    expect([pubEsc.status, pubEsc.body.error?.code]).toEqual([403, "refused"]);
+
+    // Cannot claim a hostname already owned by another card (app.example.com).
+    const hijack = await op(object, pr42, "deploy.preview_ensure", {
+      cardId: "app",
+      pr: 42,
+      hostname: "app.example.com",
+      public: false,
+    });
+    expect([hijack.status, hijack.body.error?.code]).toEqual([403, "refused"]);
+
+    // Cannot control prod card directly from a PR OIDC run.
+    const prodMut = await op(object, pr42, "card.set_data", {
+      cardId: "app",
+      data: { title: "hijacked" },
+    });
+    expect([prodMut.status, prodMut.body.error?.code]).toEqual([403, "refused"]);
+
+    // Valid PR preview ensure succeeds, creates control wire, and lets PR #42 mutate its own preview.
+    const ensured = await op(object, pr42, "deploy.preview_ensure", {
+      cardId: "app",
+      pr: 42,
+      hostname: "app-pr-42.example.com",
+      public: false,
+    });
+    expect(ensured.status).toBe(200);
+    expect(ensured.body).toEqual({ ok: true, data: { cardId: "app-pr-42" } });
+    const ownMut = await op(object, pr42, "card.set_data", {
+      cardId: "app-pr-42",
+      data: { status: "online" },
+    });
+    expect(ownMut.status).toBe(200);
+
+    // Another PR (#99) cannot touch PR #42's preview card or remove it.
+    const pr99 = { ...people.ci, preview: true, oidcPr: 99 };
+    expect(
+      (await op(object, pr99, "card.set_data", { cardId: "app-pr-42", data: { status: "offline" } })).status,
+    ).toBe(403);
+    expect((await op(object, pr99, "deploy.preview_remove", { cardId: "app", pr: 42 })).status).toBe(403);
+
+    // Removing the preview deletes its Wire cleanly; subsequent /api/state (loadGraph) succeeds with 200.
+    const removed = await op(object, pr42, "deploy.preview_remove", { cardId: "app", pr: 42 });
+    expect(removed.status).toBe(200);
+    expect(removed.body).toEqual({ ok: true, data: { removed: true, cardId: "app-pr-42" } });
+    const state = await request(object, "ana", "/api/state");
+    expect(state.status).toBe(200);
+  });
+});

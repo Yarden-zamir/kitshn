@@ -121,6 +121,7 @@ export function exposuresOf(
 }
 
 function declaredExposures(graph: Graph, registry: Registry, config: CloudflareConfig): Exposure[] {
+  const extraZoneNames = (config.extraZones ?? []).map((zone) => zone.name);
   return [...graph.cards.values()].flatMap((card): Exposure[] => {
     let desired;
     try {
@@ -130,9 +131,18 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
       return [];
     }
     return desired.flatMap(({ hostname, target }): Exposure[] => {
-      const zoneId = zoneIdForHost(hostname, config.zoneId, config.extraZones);
+      const lower = hostname.toLowerCase();
+      if (target.kind === "worker" || target.kind === "tunnel") {
+        if (config.reservedHosts.has(lower)) return [];
+        if (
+          config.zone !== null &&
+          tunnelHostProblem(lower, config.zone, config.reservedHosts, extraZoneNames) !== null
+        )
+          return [];
+      }
+      const zoneId = zoneIdForHost(lower, config.zoneId, config.extraZones);
       const exposure = (planTarget: Exposure["target"]): Exposure[] => [
-        { cardId: card.id, hostname, zoneId, target: planTarget },
+        { cardId: card.id, hostname: lower, zoneId, target: planTarget },
       ];
       switch (target.kind) {
         case "tunnel": {

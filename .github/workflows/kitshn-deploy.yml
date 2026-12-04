@@ -107,7 +107,7 @@ jobs:
         env:
           SERVER: ${{ inputs.server }}
           KITSHN_PARAMS_JSON: ${{ runner.temp }}/kitshn-params.json
-          KITSHN_ARTIFACT_PATH: ${{ inputs.artifact != '' && inputs.artifact-path || '' }}
+          KITSHN_ARTIFACT_PATH: ${{ github.event.action != 'closed' && inputs.artifact != '' && inputs.artifact-path || '' }}
           KITSHN_ARTIFACTS: ${{ github.event.action != 'closed' && inputs.artifacts || '' }}
           KITSHN_ARTIFACT_DIR: ${{ runner.temp }}/kitshn-artifacts
         run: node "$RUNNER_TEMP/kitshn.mjs" deploy --server "$SERVER"

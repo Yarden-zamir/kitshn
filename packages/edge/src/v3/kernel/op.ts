@@ -303,6 +303,34 @@ function gate(
   paused: boolean,
   now: number,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+  // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
+  // another PR's preview. `deploy.preview_ensure` / `deploy.preview_remove` enforce their own parent + PR checks.
+  if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
+    const controlNeeds = call.requirements.filter((requirement) => requirement.level === "control");
+    if (controlNeeds.length > 0) {
+      if (caller.oidcPr === undefined || caller.oidcPr === null)
+        throw new OpFailure(
+          "refused",
+          "A pull request run without a pull request number cannot control cards.",
+        );
+      for (const need of controlNeeds) {
+        if (need.targetKind !== "card")
+          throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
+        const body = graph.cards.get(need.targetId)?.body;
+        const isOwnPreview =
+          typeof body === "object" &&
+          body !== null &&
+          !Array.isArray(body) &&
+          typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
+          (body as Record<string, unknown>)["pr"] === caller.oidcPr;
+        if (!isOwnPreview)
+          throw new OpFailure(
+            "refused",
+            `A pull request run (#${caller.oidcPr}) can control only its own preview card, not ${need.targetId}.`,
+          );
+      }
+    }
+  }
   const verdict = evaluateRule(
     graph,
     { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },

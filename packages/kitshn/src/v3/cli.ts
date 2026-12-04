@@ -126,8 +126,21 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const MAX_ARCHIVE = 95 * 1024 * 1024;
 /** Transient status poll misses tolerated before failing a Compose deploy. */
 const STATUS_MISSES = 10;
-/** Legacy infrastructure params that must never reach app environments. */
-const INFRASTRUCTURE = new Set(["SSH_KEY", "VPS_HOST", "SSH_KNOWN_HOSTS"]);
+/** Legacy infrastructure and CLI-reserved KITSHN_* names that must never reach app environments. */
+const INFRASTRUCTURE = new Set([
+  "SSH_KEY",
+  "VPS_HOST",
+  "SSH_KNOWN_HOSTS",
+  "TOKEN",
+  "SERVER",
+  "ATTEST",
+  "ATTEST_FILE",
+  "PARAMS_JSON",
+  "ARTIFACT_PATH",
+  "ARTIFACTS",
+  "ARTIFACT_DIR",
+  "PLUGINS_SOCKET",
+]);
 
 /**
  * Reads `KITSHN_<NAME>` GitHub secrets and variables from `$KITSHN_PARAMS_JSON` (written by the workflow) and removes
@@ -278,9 +291,13 @@ async function deployComposeBundle(
   dump: { readonly service: string; readonly command: readonly string[] } | null,
   io: CliIo,
 ): Promise<string[]> {
-  const archive = execFileSync("tar", ["-czf", "-", "--exclude=./node_modules", "-C", dir, "."], {
-    maxBuffer: MAX_ARCHIVE + 1,
-  });
+  const archive = execFileSync(
+    "tar",
+    ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", dir, "."],
+    {
+      maxBuffer: MAX_ARCHIVE + 1,
+    },
+  );
   if (archive.length > MAX_ARCHIVE) fail("the source archive is larger than 95 MB.");
   io.err(`kitshn: sending source bundle (${Math.round(archive.length / 1024)} KB) for ${cardId}...`);
   const uploaded = dataOf(client, "bundle", await client.uploadBundle(cardId, new Blob([archive]))) as {
@@ -300,18 +317,19 @@ async function deployComposeBundle(
     dump,
   })) as { jobId: string; machine: string };
   io.err(`kitshn: building and starting ${cardId} on ${started.machine} (job ${started.jobId})...`);
-  let shown = 0;
+  let offset = 0;
   let misses = 0;
   const until = Date.now() + 38 * 60_000;
   for (;;) {
     if (Date.now() > until) fail("the compose deploy did not finish within 38 minutes.");
     await new Promise((done) => setTimeout(done, 3000));
-    let status: { state: string; output: string } | null = null;
+    let status: { state: string; output: string; offset?: number } | null = null;
     try {
       status = (await callData(client, "deploy.job_status", {
         cardId,
         jobId: started.jobId,
-      })) as { state: string; output: string };
+        since: offset,
+      })) as { state: string; output: string; offset?: number };
       misses = 0;
     } catch (error) {
       misses++;
@@ -319,9 +337,13 @@ async function deployComposeBundle(
       io.err(`kitshn: status poll failed (${errorText(error)}); retrying.`);
       continue;
     }
-    if (status.output.length > shown) {
-      io.write(new TextEncoder().encode(status.output.slice(shown)));
-      shown = status.output.length;
+    if (status.output.length > 0) {
+      io.write(new TextEncoder().encode(status.output));
+    }
+    if (typeof status.offset === "number" && status.offset > offset) {
+      offset = status.offset;
+    } else if (status.output.length > 0) {
+      offset += status.output.length;
     }
     if (status.state === "succeeded") break;
     if (status.state === "failed") fail(`compose deploy failed (job ${started.jobId}).`);
@@ -360,34 +382,39 @@ async function deployApp(
   let previewHostname: string | null = null;
 
   if (preview) {
+    const pr = gh.pr;
+    if (pr === null)
+      return fail(
+        "pull_request run has no pull request number in GITHUB_EVENT_PATH; refusing to deploy to production.",
+      );
     const previewPattern = app.previews?.hostname;
-    if (previewPattern !== undefined && gh.pr !== null) {
-      previewHostname = previewPattern.replaceAll("{pr}", String(gh.pr));
-      environment = `pr-${gh.pr}`;
-      if (gh.action === "closed") {
-        const previewId = previewCardIdOf(prodCardId, gh.pr);
-        if (field === "compose") {
-          const rm = await client.call("compose.remove", { cardId: previewId, volumes: true });
-          if (!rm.ok && "error" in rm && rm.error.code !== "not-found") dataOf(client, "compose.remove", rm);
-        } else if (field === "cf-app") {
-          const td = await client.call("cf-app.teardown", { cardId: previewId });
-          if (!td.ok && "error" in td && td.error.code !== "not-found") dataOf(client, "cf-app.teardown", td);
-        }
-        await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr: gh.pr });
-        return [`removed preview pr-${gh.pr} (${previewId})`];
-      }
-      const ensured = (await callData(client, "deploy.preview_ensure", {
-        cardId: prodCardId,
-        pr: gh.pr,
-        hostname: previewHostname,
-        public: app.previews?.public ?? false,
-        roomId: app.previews?.room ?? null,
-      })) as { cardId: string };
-      targetCardId = ensured.cardId;
-    } else if (app.previews?.stores === undefined && gh.pr !== null) {
-      io.out(`kitshn: ${label}skipped (no previews configured for pull requests).`);
+    if (previewPattern === undefined) {
+      io.out(`kitshn: ${label}skipped (no previews.hostname configured for pull requests).`);
       return null;
     }
+    previewHostname = previewPattern.replaceAll("{pr}", String(pr));
+    environment = `pr-${pr}`;
+    if (gh.action === "closed") {
+      const previewId = previewCardIdOf(prodCardId, pr);
+      if (field === "compose") {
+        const rm = await client.call("compose.remove", { cardId: previewId, volumes: true });
+        if (!rm.ok && !("error" in rm && rm.error.code === "not-found")) dataOf(client, "compose.remove", rm);
+      } else if (field === "cf-app") {
+        const td = await client.call("cf-app.teardown", { cardId: previewId });
+        if (!td.ok && !("error" in td && td.error.code === "not-found"))
+          dataOf(client, "cf-app.teardown", td);
+      }
+      await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr });
+      return [`removed preview pr-${pr} (${previewId})`];
+    }
+    const ensured = (await callData(client, "deploy.preview_ensure", {
+      cardId: prodCardId,
+      pr,
+      hostname: previewHostname,
+      public: app.previews?.public ?? false,
+      roomId: app.previews?.room ?? null,
+    })) as { cardId: string };
+    targetCardId = ensured.cardId;
   }
 
   switch (field) {

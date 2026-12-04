@@ -28,7 +28,7 @@ import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
-import { isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
 import { answerableAsks, argsHash, askView } from "./asks.ts";
@@ -40,7 +40,8 @@ import {
   type ContentRequest,
 } from "./content.ts";
 import { backupPlugin } from "./backup.ts";
-import { deployPlugin, getBundleRecord, putBundleRecord } from "./deploy.ts";
+import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
+import { claimedHostnames } from "./hosts.ts";
 import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import {
@@ -50,6 +51,7 @@ import {
   machineMember,
   placeKey,
   placeOfClient,
+  tunnelHostProblem,
   type ConnectConfig,
 } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
@@ -352,6 +354,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.registryOnce;
   }
 
+  /** Rejects reserved, out-of-zone, or already-claimed hostnames before a deploy mutates a card. */
+  protected validateDeployHostnames(cardId: CardId, hostnames: readonly string[]): void {
+    const sql = this.ctx.storage.sql;
+    const cf = this.cloudflare();
+    const extraZoneNames = (cf?.extraZones ?? []).map((zone) => zone.name);
+    const claimed = claimedHostnames(sql, loadGraph(sql));
+    for (const raw of hostnames) {
+      const host = raw.toLowerCase();
+      if (cf !== null) {
+        if (cf.reservedHosts.has(host))
+          throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
+        if (cf.zone !== null) {
+          const problem = tunnelHostProblem(host, cf.zone, cf.reservedHosts, extraZoneNames);
+          if (problem !== null)
+            throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
+        }
+      }
+      const owner = claimed.get(host);
+      if (owner !== undefined && owner !== cardId)
+        throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
+    }
+  }
+
   /** Called when an R2 compose deploy bundle is no longer needed; ProductionKitshnV3 deletes it from R2. */
   protected onBundleDone(_bundleId: string): void {}
 
@@ -411,6 +436,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.reconcileAgain = true;
         await this.scheduleAlarm(Date.now());
       },
+      validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
+      onBundleDone: (bundleId) => this.onBundleDone(bundleId),
     });
     const key = this.backupKey();
     if (bridge === null || key === null) return [...introspection, deploy];
@@ -496,6 +523,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (memberId === null) return { ok: false, status: 403, code: "refused", message: "Unknown caller." };
     const card = store.getCard(sql, cardId);
     if (card === null) return { ok: false, status: 404, code: "not-found", message: `No card ${cardId}.` };
+    if (identity.preview) {
+      if (identity.oidcPr === undefined || identity.oidcPr === null)
+        return {
+          ok: false,
+          status: 403,
+          code: "refused",
+          message: "A pull request run without a pull request number cannot upload deploy bundles.",
+        };
+      const body = card.body;
+      const isOwnPreview =
+        typeof body === "object" &&
+        body !== null &&
+        !Array.isArray(body) &&
+        typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
+        (body as Record<string, unknown>)["pr"] === identity.oidcPr;
+      if (!isOwnPreview)
+        return {
+          ok: false,
+          status: 403,
+          code: "refused",
+          message: `A pull request run (#${identity.oidcPr}) can upload bundles only for its own preview card, not ${cardId}.`,
+        };
+    }
     const decision = evaluateRule(
       graph,
       {
@@ -1059,6 +1109,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     try {
       const now = Date.now();
+      for (const expiredBundle of sweepExpiredBundles(this.ctx.storage.sql, now))
+        this.onBundleDone(expiredBundle);
       const expired = store.expiredWires(this.ctx.storage.sql, now);
       this.reconcileAgain = false;
       let due: number | null;
