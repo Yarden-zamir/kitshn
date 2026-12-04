@@ -232,6 +232,16 @@ jobs:
             fi
             sleep 5
           done
-          live="$(curl -fsS "https://$KITSHN_HOST/deploy/version")"
-          echo "live: $live (expected: $expected)"
+          # The Cloudflare edge serves the new Worker after a short lag, so poll up to 12 x 5 s.
+          live=""
+          for try in $(seq 1 12); do
+            live="$(curl -fsS "https://$KITSHN_HOST/deploy/version" || true)"
+            echo "try $try: live $live (expected: $expected)"
+            if [ "$live" = "$expected" ]; then
+              break
+            fi
+            if [ "$try" != 12 ]; then
+              sleep 5
+            fi
+          done
           test "$live" = "$expected"

@@ -1,0 +1,350 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const installPath = join(import.meta.dirname, "../../public/install");
+const HOST = "kit.example.com";
+
+/** The ids that the fake Cloudflare gives a new application or policy; fixtures of existing ones use the same. */
+const slug = (text: string) => text.replaceAll(/[^a-z0-9]/g, "-");
+const appId = (domain: string) => `app-${slug(domain)}`;
+const aud = (domain: string) => `aud-${slug(domain)}`;
+const policyId = (name: string) => `policy-${slug(name)}`;
+
+interface Call {
+  readonly method: string;
+  readonly path: string;
+  readonly body: string;
+}
+interface Binding {
+  readonly type: string;
+  readonly name: string;
+  readonly text?: string;
+}
+
+/**
+ * A fake `curl` on the PATH. It logs each call, answers from routes.json ("METHOD path" without the query), and
+ * makes the result of a new application, policy or login page from the request body as Cloudflare does.
+ */
+const FAKE_CURL = `#!/bin/sh
+out="" code="" url="" method=GET body=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+  -o) out=$2; shift ;;
+  -w) code=$2; shift ;;
+  -X) method=$2; shift ;;
+  -H) shift ;;
+  -d) body=$2; shift ;;
+  --data-binary) body=$(cat "\${2#@}"); shift ;;
+  -F) case "$2" in metadata=@*) file=\${2#metadata=@}; body=$(cat "\${file%%;*}") ;; esac; shift ;;
+  https://*) url=$1 ;;
+  esac
+  shift
+done
+path=\${url#https://api.cloudflare.com/client/v4}
+path=\${path%%\\?*}
+jq -nc --arg method "$method" --arg path "$path" --arg body "$body" '{$method, $path, $body}' >>"$FAKE_DIR/calls"
+ok() { jq -c '{success: true, errors: [], result: .}'; }
+id='gsub("[^a-z0-9]"; "-")'
+answer=$(jq -c --arg key "$method $path" '.[$key] // empty' "$FAKE_DIR/routes.json")
+if [ -z "$answer" ]; then
+  case "$method $path" in
+  "POST /accounts/acc/access/apps" | "PUT /accounts/acc/access/apps/"*)
+    answer=$(printf '%s' "$body" | jq -c "{id: (\\"app-\\" + (.domain | $id)), aud: (\\"aud-\\" + (.domain | $id))} + ." | ok) ;;
+  "POST /accounts/acc/access/policies") answer=$(printf '%s' "$body" | jq -c "{id: (\\"policy-\\" + (.name | $id))} + ." | ok) ;;
+  "POST /accounts/acc/access/custom_pages") answer=$(printf '%s' "$body" | jq -c '{uid: ("page-" + .name)}' | ok) ;;
+  *) answer=$(echo '{}' | ok) ;;
+  esac
+fi
+if [ -n "$out" ]; then printf '%s' "$answer" >"$out"; else printf '%s' "$answer"; fi
+[ -z "$code" ] || printf 200
+`;
+
+const ok = (result: unknown) => ({ success: true, errors: [], result });
+
+/** The routes that both accounts answer the same. */
+const commonRoutes = {
+  "GET /user/tokens/verify": ok({ status: "active" }),
+  "GET /accounts": ok([{ id: "acc", name: "Account" }]),
+  "GET /zones": ok([{ id: "zone", name: "example.com" }]),
+  "GET /accounts/acc/access/organizations": ok({ auth_domain: "team.cloudflareaccess.com" }),
+  "GET /accounts/acc/access/identity_providers": ok([{ type: "onetimepin" }]),
+  "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: "jwt", buckets: [] }),
+};
+
+const existingApp = (domain: string, name: string, policies: string[], custom_pages: string[] = []) => ({
+  id: appId(domain),
+  aud: aud(domain),
+  uid: appId(domain),
+  name,
+  domain,
+  type: "self_hosted",
+  session_duration: "24h",
+  custom_pages,
+  policies: policies.map((policy, index) => ({
+    id: policyId(policy),
+    precedence: index + 1,
+    name: policy,
+    decision: "allow",
+  })),
+});
+
+const freshRoutes = {
+  ...commonRoutes,
+  "GET /accounts/acc/access/apps": ok([]),
+  "GET /accounts/acc/access/policies": ok([]),
+  "GET /accounts/acc/access/custom_pages": ok([]),
+  "GET /accounts/acc/workers/scripts/kitshn/settings": {
+    success: false,
+    errors: [{ code: 10007, message: "not found" }],
+  },
+  "GET /accounts/acc/r2/buckets": ok({ buckets: [] }),
+  "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [] }),
+  "GET /accounts/acc/workers/scripts": ok([]),
+  "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([]),
+  "GET /accounts/acc/workers/domains": ok([]),
+};
+
+/** The secret_text bindings that an operator set on the migrated Worker (docs/v3/migration.md). */
+const MIGRATED_SECRETS = [
+  "KITSHN_V3_RECONCILE",
+  "KITSHN_V3_DAEMON_UPGRADE",
+  "ACCESS_PASSKEY_AUD",
+  "KITSHN_STORES_KEY",
+];
+
+const migratedRoutes = {
+  ...commonRoutes,
+  "GET /accounts/acc/access/apps": ok([
+    existingApp(HOST, "kitshn admin", ["kitshn circle Owner"], ["page-kitshn chef"]),
+    existingApp(`${HOST}/install`, "kitshn install (public)", ["kitshn public paths"]),
+    existingApp(`${HOST}/join`, "kitshn join (public)", ["kitshn public paths"]),
+    existingApp(`${HOST}/deploy`, "kitshn deploy (public)", ["kitshn public paths"]),
+    existingApp(`${HOST}/connect`, "kitshn connect", ["kitshn machines"]),
+    existingApp(`${HOST}/agent`, "kitshn agent keys", ["kitshn machines"]),
+    existingApp(`${HOST}/device`, "kitshn devices", ["kitshn machines"]),
+    existingApp(`${HOST}/api/fresh`, "kitshn fresh passkey", ["kitshn fresh passkey"]),
+    existingApp(`${HOST}/op/passkey`, "kitshn passkey", ["kitshn fresh passkey"]),
+    existingApp("pages.example.com/login", "kitshn pages login", ["kitshn machines"]),
+    existingApp("pages.example.com/login/passkey", "kitshn pages login (passkey)", []),
+    existingApp("files.example.com/login", "kitshn files login", ["kitshn machines"]),
+    existingApp("files.example.com/login/passkey", "kitshn files login (passkey)", []),
+  ]),
+  "GET /accounts/acc/access/policies": ok(
+    ["kitshn circle Owner", "kitshn public paths", "kitshn machines", "kitshn fresh passkey"].map((name) => ({
+      id: policyId(name),
+      name,
+    })),
+  ),
+  // Without the custom pages permission the applications keep their pages as they are.
+  "GET /accounts/acc/access/custom_pages": {
+    success: false,
+    errors: [{ code: 10000, message: "Authentication error" }],
+  },
+  "GET /accounts/acc/workers/scripts/kitshn/settings": ok({
+    bindings: [
+      { type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn" },
+      { type: "plain_text", name: "KITSHN_HOST", text: HOST },
+      ...MIGRATED_SECRETS.map((name) => ({ type: "secret_text", name })),
+    ],
+  }),
+  "GET /accounts/acc/r2/buckets": ok({ buckets: [{ name: "kitshn" }] }),
+  "GET /accounts/acc/r2/buckets/kitshn/lifecycle": ok({ rules: [{ id: "kitshn deploys" }] }),
+  "GET /accounts/acc/workers/scripts": ok([{ id: "kitshn", migration_tag: "v1" }]),
+  "GET /accounts/acc/workers/scripts/kitshn/secrets": ok(
+    ["CLOUDFLARE_API_TOKEN", ...MIGRATED_SECRETS].map((name) => ({ name, type: "secret_text" })),
+  ),
+  "GET /accounts/acc/workers/domains": ok(
+    [HOST, "pages.example.com", "files.example.com"].map((hostname) => ({ hostname, service: "kitshn" })),
+  ),
+};
+
+/** Runs the whole bootstrap against the fake Cloudflare and a minimal bundle. */
+function bootstrap(routes: object, env: Record<string, string> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "kitshn-install-"));
+  try {
+    writeFileSync(join(dir, "curl"), FAKE_CURL);
+    chmodSync(join(dir, "curl"), 0o755);
+    writeFileSync(join(dir, "routes.json"), JSON.stringify(routes));
+    writeFileSync(join(dir, "calls"), "");
+    const bundle = join(dir, "bundle");
+    mkdirSync(bundle);
+    writeFileSync(join(bundle, "version"), "test-version");
+    writeFileSync(join(bundle, "assets.json"), "{}");
+    writeFileSync(join(bundle, "worker.js"), "export default {};");
+    spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
+    const run = spawnSync("sh", [installPath], {
+      encoding: "utf8",
+      env: {
+        PATH: `${dir}:${process.env["PATH"] ?? ""}`,
+        FAKE_DIR: dir,
+        CLOUDFLARE_API_TOKEN: "token",
+        KITSHN_HOST: HOST,
+        KITSHN_OWNER_EMAILS: "owner@example.com",
+        KITSHN_BUNDLE: join(dir, "bundle.tar.gz"),
+        ...env,
+      },
+    });
+    const calls = readFileSync(join(dir, "calls"), "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as Call);
+    const upload = calls.find(
+      ({ method, path }) => method === "PUT" && path === "/accounts/acc/workers/scripts/kitshn",
+    );
+    const metadata = JSON.parse(upload?.body ?? "{}") as { bindings?: Binding[]; migrations?: unknown };
+    const plain = new Map(
+      (metadata.bindings ?? [])
+        .filter(({ type }) => type === "plain_text")
+        .map(({ name, text }) => [name, text]),
+    );
+    const secretPuts = calls
+      .filter(
+        ({ method, path }) => method === "PUT" && path === "/accounts/acc/workers/scripts/kitshn/secrets",
+      )
+      .map(({ body }) => JSON.parse(body) as Binding);
+    const bodies = (method: string, path: string) =>
+      calls
+        .filter((call) => call.method === method && call.path === path)
+        .map(({ body }) => JSON.parse(body) as unknown);
+    return { run, calls, metadata, plain, secretPuts, bodies };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const DEAD_V2_BINDINGS = [
+  "KITSHN_HELP_PAGES",
+  "OWNER_DEVICES",
+  "KITSHN_LOGIN_PAGES",
+  "KITSHN_IMPORT_AT",
+  "ACCESS_FRESH_AUD",
+];
+
+describe("the bootstrap on a new account (K-1201)", () => {
+  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(freshRoutes);
+  const created = bodies("POST", "/accounts/acc/access/apps") as Array<{
+    domain: string;
+    session_duration: string;
+    path_cookie_attribute?: boolean;
+    policies?: Array<{ id: string; precedence: number }>;
+  }>;
+  const createdOn = (domain: string) => created.find((app) => app.domain === domain);
+
+  it("finishes", () => {
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain(`kitshn is ready: https://${HOST}`);
+  });
+
+  it("lets the Owner circle and machine service tokens through the admin application", () => {
+    expect(createdOn(HOST)?.policies).toEqual([
+      { id: policyId("kitshn circle Owner"), precedence: 1 },
+      { id: policyId("kitshn machines"), precedence: 2 },
+    ]);
+  });
+
+  it("puts the passkey application on /op/passkey, for people only", () => {
+    expect(createdOn(`${HOST}/op/passkey`)).toMatchObject({
+      session_duration: "10m",
+      path_cookie_attribute: true,
+      policies: [{ id: policyId("kitshn fresh passkey"), precedence: 1 }],
+    });
+    expect(plain.get("ACCESS_PASSKEY_AUD")).toBe(aud(`${HOST}/op/passkey`));
+  });
+
+  it("makes no application for v2 paths", () => {
+    expect(created.map(({ domain }) => domain).sort()).toEqual(
+      [
+        HOST,
+        `${HOST}/install`,
+        `${HOST}/join`,
+        `${HOST}/deploy`,
+        `${HOST}/connect`,
+        `${HOST}/agent`,
+        `${HOST}/op/passkey`,
+        "pages.example.com/login",
+        "pages.example.com/login/passkey",
+        "files.example.com/login",
+        "files.example.com/login/passkey",
+      ].sort(),
+    );
+  });
+
+  it("uploads the Worker with the Durable Object migration, the reconciler on and no v2 bindings", () => {
+    expect(metadata.migrations).toEqual({ new_tag: "v1", new_sqlite_classes: ["Kitshn"] });
+    expect(plain.get("KITSHN_V3_RECONCILE")).toBe("1");
+    expect(plain.has("KITSHN_V3_DAEMON_UPGRADE")).toBe(false);
+    expect(metadata.bindings).toContainEqual({ type: "r2_bucket", name: "BUCKET", bucket_name: "kitshn" });
+    const names = (metadata.bindings ?? []).map(({ name }) => name);
+    expect([...DEAD_V2_BINDINGS, "ACCESS_DEVICE_AUD"].filter((name) => names.includes(name))).toEqual([]);
+  });
+
+  it("stores a new stores key as a secret and never prints it", () => {
+    const stores = secretPuts.filter(({ name }) => name === "KITSHN_STORES_KEY");
+    expect(stores).toHaveLength(1);
+    expect(stores[0]?.type).toBe("secret_text");
+    expect(stores[0]?.text?.length).toBeGreaterThanOrEqual(32);
+    expect(run.stdout + run.stderr).not.toContain(stores[0]?.text);
+    expect(calls.some(({ body }) => body.includes("/public/help"))).toBe(false);
+  });
+});
+
+describe("a second bootstrap run on a migrated account (K-1205)", () => {
+  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(migratedRoutes, {
+    KITSHN_V3_RECONCILE: "0",
+  });
+
+  it("finishes", () => {
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain('changed: gave "kitshn admin" the policy "kitshn machines"');
+  });
+
+  it("makes no application and leaves the v2 passkey application alone", () => {
+    expect(bodies("POST", "/accounts/acc/access/apps")).toEqual([]);
+    expect(calls.filter(({ path }) => path.endsWith(appId(`${HOST}/api/fresh`)))).toEqual([]);
+  });
+
+  it("adds the machines policy to the admin application and keeps its policies and login page", () => {
+    expect(bodies("PUT", `/accounts/acc/access/apps/${appId(HOST)}`)).toEqual([
+      expect.objectContaining({
+        name: "kitshn admin",
+        custom_pages: ["page-kitshn chef"],
+        policies: [
+          { id: policyId("kitshn circle Owner"), precedence: 1 },
+          { id: policyId("kitshn machines"), precedence: 2 },
+        ],
+      }),
+    ]);
+  });
+
+  it("keeps the Durable Object and sends no plain_text binding that clashes with a secret", () => {
+    expect(metadata).not.toHaveProperty("migrations");
+    expect(MIGRATED_SECRETS.filter((name) => plain.has(name))).toEqual([]);
+    expect(DEAD_V2_BINDINGS.filter((name) => plain.has(name))).toEqual([]);
+    expect(plain.get("ACCESS_DEVICE_AUD")).toBe(aud(`${HOST}/device`));
+  });
+
+  it("updates only the secrets that it must, and never rotates the stores key", () => {
+    expect(secretPuts).toEqual([
+      { name: "KITSHN_V3_RECONCILE", text: "0", type: "secret_text" },
+      { name: "ACCESS_PASSKEY_AUD", text: aud(`${HOST}/op/passkey`), type: "secret_text" },
+    ]);
+  });
+});
+
+describe("the bootstrap input check", () => {
+  it.each([
+    [{ KITSHN_IMPORT: "state.json" }, "does not import"],
+    [{ KITSHN_OWNER_DEVICES: "[]" }, "KITSHN_OWNER_DEVICES"],
+    [{ KITSHN_V3_RECONCILE: "yes" }, "KITSHN_V3_RECONCILE to 0 or 1"],
+    [{ KITSHN_STORES_KEY: "short" }, "at least 32 characters"],
+    [{ KITSHN_SET_STORES_KEY: "1" }, "Set KITSHN_STORES_KEY too"],
+  ])("stops before any change for %o", (env, message) => {
+    const { run, calls } = bootstrap(freshRoutes, env);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(message);
+    expect(calls).toEqual([]);
+  });
+});

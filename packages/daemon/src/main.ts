@@ -362,7 +362,8 @@ async function rekeyCommand(code: string | undefined) {
   }
   // A daemon v3 promotes machine.key.rekey itself (`signingKey`) when the next challenge names it, and kitshn makes it
   // connect again (K-1708). A rename here would race that promotion, so the key waits for the daemon.
-  if (pathFacts(join(paths.data, "plugins.sock"))?.socket === true) {
+  const { runningV3Daemon } = await import("./v3/machine-cli.ts");
+  if ((await runningV3Daemon(platform, process.env, paths.data, config.machineId)) !== null) {
     console.log(`Saved the new key ${body?.fingerprint}. The daemon v3 takes it when it connects again.`);
     return;
   }
@@ -3016,7 +3017,7 @@ async function serversCommand(asJson: boolean) {
   if (asJson) return void process.stdout.write(`${JSON.stringify(servers)}\n`);
   if (servers.length === 0) return void console.log("No server listens on this machine.");
   for (const line of serverTable(servers, readSites() ?? [])) console.log(line);
-  console.log("Share one with: kitshn expose <port> --name <name> [--circle <circle>] [--time 1h]");
+  console.log("Share one with: kitshn share localhost:<port> --card <id> --hostname <name>");
 }
 
 function unexposeCommand(name: string | undefined) {

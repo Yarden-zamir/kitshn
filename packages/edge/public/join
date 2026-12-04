@@ -13,6 +13,8 @@ server=${2:-}
   echo "usage: curl -fsSL <kitshn address>/join | sh -s -- <code> <kitshn address>" >&2
   exit 1
 }
+# A trailing slash makes "$server//join/version", which misses the public Access path of /join.
+server=${server%/}
 
 case "$(uname -s)" in
 Linux) os=linux ;;
@@ -75,3 +77,7 @@ mv "$bin/kitshn.new" "$bin/kitshn"
 # K-618: the skill for coding agents on this machine. A failure here stops no join.
 "$bin/kitshn" skill install || echo "kitshn: the skill was not installed; run $bin/kitshn skill install later." >&2
 echo "Done. To remove kitshn from this machine: $bin/kitshn service uninstall"
+case ":${PATH:-}:" in
+*":$bin:"*) ;;
+*) echo "To run kitshn by its short name, add $bin to your PATH." ;;
+esac

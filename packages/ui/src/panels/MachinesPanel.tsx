@@ -9,12 +9,14 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
+import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import {
   MACHINE_LABEL,
   joinCommand,
+  windowsJoinCommand,
   type JoinToken,
   type Machine,
   type PanelsSource,
@@ -263,10 +265,27 @@ type Join =
   | { readonly status: "sending" }
   | { readonly status: "shown"; readonly token: JoinToken };
 
-/** Asks for an optional name, then shows the join command once. Closing the dialog drops the token for good. */
+type JoinOs = "unix" | "windows";
+
+const JOIN_OS_OPTIONS: readonly SegmentedOption<JoinOs>[] = [
+  { value: "unix", label: "Linux / macOS" },
+  { value: "windows", label: "Windows" },
+];
+
+const JOIN_COMMAND: Record<JoinOs, (origin: string, token: string) => string> = {
+  unix: joinCommand,
+  windows: windowsJoinCommand,
+};
+
+/**
+ * Asks for an optional name, then shows the join command once, for Linux / macOS or for Windows.
+ * Closing the dialog drops the token for good.
+ */
 function JoinDialog({ source, origin, onClose }: MachinesPanelProps) {
   const [name, setName] = useState("");
   const [join, setJoin] = useState<Join>({ status: "form", error: null });
+  // The new machine is often the one that opens this dialog, so its OS is the first guess.
+  const [os, setOs] = useState<JoinOs>(() => (navigator.userAgent.includes("Windows") ? "windows" : "unix"));
   const mint = async () => {
     setJoin({ status: "sending" });
     try {
@@ -275,7 +294,7 @@ function JoinDialog({ source, origin, onClose }: MachinesPanelProps) {
       setJoin({ status: "form", error: messageOf(error) });
     }
   };
-  const command = join.status === "shown" ? joinCommand(origin, join.token.token) : null;
+  const command = join.status === "shown" ? JOIN_COMMAND[os](origin, join.token.token) : null;
   return (
     <Dialog
       open
@@ -299,9 +318,22 @@ function JoinDialog({ source, origin, onClose }: MachinesPanelProps) {
       {command !== null && join.status === "shown" ? (
         <div className="ops-panel">
           <p>Run this on the new machine. It shows only once and works until {when(join.token.expiresAt)}.</p>
+          <div className="ops-row">
+            <Segmented
+              label="Operating system of the new machine"
+              options={JOIN_OS_OPTIONS}
+              value={os}
+              onChange={setOs}
+            />
+          </div>
           <pre className="mono ops-secret" aria-label="Join command">
             {command}
           </pre>
+          {os === "windows" && (
+            <p className="muted ops-meta">
+              Use a normal PowerShell window, not one that runs as administrator.
+            </p>
+          )}
           <div className="ops-row">
             <CopyButton text={command} label="Copy the join command" />
           </div>

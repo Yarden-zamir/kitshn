@@ -48,7 +48,7 @@ export function askActionsText(): string {
 }
 
 /** C5 of the UX audit: the help of each command of a machine, for `kitshn <command> --help` and `kitshn --help`. */
-const MACHINE_HELP = {
+export const MACHINE_HELP = {
   join: "kitshn join <code> --server <address>   join this machine to kitshn (K-602)",
   service: `kitshn service install                  run the daemon as a user service (K-601)
 kitshn service uninstall                stop and remove the user service`,

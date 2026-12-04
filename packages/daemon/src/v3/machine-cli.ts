@@ -11,7 +11,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
-import type { Command, DaemonConfig } from "./main.ts";
+import type { Platform } from "../service.ts";
+import { type Command, type DaemonConfig, defaultPluginSocket } from "./main.ts";
 import { LOGS_BRIDGE, logsBridgeProblem } from "./logs-bridge.ts";
 import type { LocalStatus } from "./protocol.ts";
 
@@ -137,6 +138,8 @@ export interface MachineIo extends CliIo {
   readonly version: string;
   /** How long `status` waits for the daemon. */
   readonly statusTimeoutMs?: number;
+  /** Whether a socket path exists, for `daemonSocketOf`; `existsSync` when it is not set. */
+  readonly exists?: (path: string) => boolean;
 }
 
 export const processIo = (version: string): MachineIo => ({
@@ -216,7 +219,9 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
   const { machine } = read;
   const fingerprint = await keyFingerprint(config.keyFile);
   const pending = existsSync(`${config.keyFile}.rekey`);
-  const daemon = await askStatus(config.pluginSocket, io.statusTimeoutMs ?? 2000);
+  // The split-user setup: the daemon of another OS user listens on GROUP_PLUGIN_SOCKET.
+  const socket = daemonSocketOf(config, io.exists);
+  const daemon = await askStatus(socket, io.statusTimeoutMs ?? 2000);
   if (json) {
     io.out(
       JSON.stringify({
@@ -237,7 +242,7 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
       `machine  ${machine.machineId}`,
       `server   ${daemon?.server ?? machine.server}`,
       `key      ${key}${pending ? " (a key from a code waits in machine.key.rekey until kitshn names it)" : ""}`,
-      `daemon   ${daemon === null ? `not running (no answer on ${config.pluginSocket})` : `protocol ${daemon.protocol}`}`,
+      `daemon   ${daemon === null ? `not running (no answer on ${socket})` : `protocol ${daemon.protocol}`}`,
       ...(daemon === null
         ? []
         : [
@@ -274,6 +279,38 @@ export function daemonSocketOf(
   if (files.pluginSocketNamed || exists(files.pluginSocket) || !exists(GROUP_PLUGIN_SOCKET))
     return files.pluginSocket;
   return GROUP_PLUGIN_SOCKET;
+}
+
+/**
+ * The plugin socket where a daemon v3 of `machineId` answers, or null. `kitshn rekey` of the kitshn 2 CLI asks it,
+ * because a daemon v3 promotes `machine.key.rekey` itself and a rename would race it. It tries every socket that a
+ * daemon v3 of this machine can have: `KITSHN_PLUGINS_SOCKET`, the default socket or pipe, and the group socket of the
+ * split-user setup. A daemon that answers with no status still counts as running.
+ */
+export async function runningV3Daemon(
+  os: Platform,
+  env: Record<string, string | undefined>,
+  data: string,
+  machineId: string,
+  timeoutMs = 2000,
+): Promise<string | null> {
+  const named = env["KITSHN_PLUGINS_SOCKET"];
+  const sockets = new Set([
+    ...(named ? [named] : []),
+    defaultPluginSocket(os, data),
+    ...(os === "win32" ? [] : [GROUP_PLUGIN_SOCKET]),
+  ]);
+  const found = await Promise.all(
+    [...sockets].map(async (socket) => {
+      try {
+        const status = await askStatus(socket, timeoutMs);
+        return status !== null && status.machineId === machineId ? socket : null;
+      } catch {
+        return socket;
+      }
+    }),
+  );
+  return found.find((socket) => socket !== null) ?? null;
 }
 
 /**
@@ -320,7 +357,7 @@ async function routeOf(
     throw new CliError(
       `${read.problem}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
     );
-  const socket = daemonSocketOf(files);
+  const socket = daemonSocketOf(files, io.exists);
   const daemon = await askStatus(socket, io.statusTimeoutMs ?? 2000);
   if (daemon === null)
     throw new CliError(

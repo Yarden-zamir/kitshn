@@ -4,6 +4,7 @@
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
+import { isOpId } from "kitshn/operations";
 import { exitLog, updateGate } from "../boot.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
 
@@ -33,13 +34,55 @@ The machine token goes only to the server of machine.json. A user that cannot re
 with KITSHN_ATTEST or KITSHN_ATTEST_FILE through the daemon on KITSHN_PLUGINS_SOCKET, which adds the machine token.
 With no --socket, no KITSHN_PLUGINS_SOCKET and no socket of its own, it uses /run/kitshn-plugins/plugins.sock when that exists.
 For now, kitshn logs with no identity reads compose logs as the whole machine, as kitshn 2 did.
-join, rekey, service, doors, exec and skill are the commands of the kitshn 2 CLI.`;
+join, rekey, service, skill and servers are the commands of the kitshn 2 CLI.`;
 
 /** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */
 const READ_COMMANDS = ["state", "ops", "plugins", "inspect"] as const;
 type ReadCommand = (typeof READ_COMMANDS)[number];
 const isReadCommand = (name: string): name is ReadCommand =>
   (READ_COMMANDS as readonly string[]).includes(name);
+
+/** The kitshn 2 commands that work on a daemon v3 machine: the kitshn 2 CLI runs them. */
+const V2_COMMANDS: ReadonlySet<string> = new Set(["join", "rekey", "service", "skill", "servers"]);
+
+const OP_HINT = "run its v3 op with kitshn op <name> [<json input>]; kitshn ops lists them";
+const SHARE_HINT = "use kitshn share <file|localhost:<port>> --card <id> --hostname <name>";
+const GITHUB_HINT =
+  "kitshn op github.mint_token gives a GitHub token; daemon v3 has no git credential helper yet";
+
+/**
+ * The kitshn 2 commands that need the kitshn 2 socket or helpers, which daemon v3 does not have, with the v3 way.
+ * main.test.ts checks this list against every command of the kitshn 2 CLI. The kitshn 2 ops (`isOpId`) take OP_HINT.
+ */
+const REMOVED_V2_COMMANDS: Readonly<Record<string, string>> = {
+  agent: OP_HINT,
+  expose: SHARE_HINT,
+  unexpose: "delete the card of the share on the map, or with kitshn op card.delete",
+  publish: `${SHARE_HINT}, or kitshn op files.publish`,
+  unpublish: "use kitshn op files.delete",
+  "local-users":
+    "set KITSHN_PLUGINS_SOCKET_GROUP (or pluginsSocketGroup in machine.json) to let a group use the plugin socket",
+  exec: "daemon v3 runs its jobs itself and needs no exec helper",
+  doors:
+    "daemon v3 does not use the doors helper yet: its ports plugin runs sudo -n nft -f -, which the sudoers line of kitshn doors install does not allow. Wait for the v3 doors helper",
+  health: "use kitshn status, or kitshn inspect for the diagnostics",
+  providers: "a provider connects to the plugin socket of daemon v3 (kitshn status names it)",
+  provider: "a provider connects to the plugin socket of daemon v3 (kitshn status names it)",
+  gh: GITHUB_HINT,
+  "git-credential": GITHUB_HINT,
+  "setup-git": GITHUB_HINT,
+  address: OP_HINT,
+  repo: OP_HINT,
+  redirect: OP_HINT,
+  time: OP_HINT,
+  port: OP_HINT,
+};
+
+/** The hint of a kitshn 2 command that daemon v3 does not run, or null for a name that kitshn 2 did not know. */
+function removedHint(name: string): string | null {
+  if (Object.hasOwn(REMOVED_V2_COMMANDS, name)) return REMOVED_V2_COMMANDS[name]!;
+  return isOpId(name) ? OP_HINT : null;
+}
 
 /** The commands of the v3 app CLI (`runCli` of the `kitshn` package). */
 const APP_COMMANDS: ReadonlySet<string> = new Set(["check", "deploy", "logs", "share", "try", "op"]);
@@ -87,17 +130,19 @@ export type Command =
     }
   | { readonly kind: "version"; readonly json: boolean }
   | { readonly kind: "help"; readonly app: boolean }
-  /** join, rekey, service and the other kitshn 2 commands: the kitshn 2 CLI runs them. */
+  /** A command of `V2_COMMANDS`: the kitshn 2 CLI runs it. */
   | { readonly kind: "cli" }
   | { readonly kind: "fail"; readonly error: string }
   | { readonly kind: "usage"; readonly error: string };
 
 const isPlatform = (os: string): os is Platform => os === "linux" || os === "darwin" || os === "win32";
 
-/** The plugin socket of the daemon: `KITSHN_PLUGINS_SOCKET` when it is not empty, else `plugins.sock` in `data`, or a pipe on Windows. */
+/** The plugin socket of a daemon that no flag or variable names: `plugins.sock` in `data`, or a pipe on Windows. */
+export const defaultPluginSocket = (os: Platform, data: string) =>
+  os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : posix.join(data, "plugins.sock");
+/** The plugin socket of the daemon: `KITSHN_PLUGINS_SOCKET` when it is not empty, else `defaultPluginSocket`. */
 const pluginSocketOf = (os: Platform, env: Record<string, string | undefined>, data: string) =>
-  env["KITSHN_PLUGINS_SOCKET"] ||
-  (os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : posix.join(data, "plugins.sock"));
+  env["KITSHN_PLUGINS_SOCKET"] || defaultPluginSocket(os, data);
 const isHelp = (args: readonly string[]) => args.includes("--help") || args.includes("-h");
 
 /** The command of this start from its arguments and environment. The defaults are the paths of kitshn 2. */
@@ -133,7 +178,12 @@ export function parseCommand(
       kind: "fail",
       error: "daemon v3 cannot rotate its key yet. Use Reset key on the map, then kitshn rekey <code>.",
     };
-  if (name !== "run" && name !== "status" && !isReadCommand(name)) return { kind: "cli" };
+  if (V2_COMMANDS.has(name)) return { kind: "cli" };
+  if (name !== "run" && name !== "status" && !isReadCommand(name)) {
+    const hint = removedHint(name);
+    if (hint === null) return { kind: "usage", error: `kitshn does not know ${name}` };
+    return { kind: "fail", error: `${name} is a kitshn 2 command that daemon v3 does not run. ${hint}.` };
+  }
   if (isHelp(rest)) return { kind: "help", app: false };
   let parsed;
   try {
@@ -247,9 +297,7 @@ async function main() {
     }
     case "cli":
       // The kitshn 2 CLI reads process.argv itself. It loads only here, so `kitshn run` keeps its small start (K-629).
-      // Known limit: the kitshn 2 commands that ask the daemon over the kitshn 2 local socket (`provider`, `publish`,
-      // `git-credential` and more) find no daemon, because daemon v3 serves only its plugin socket. Revisit when the
-      // local-socket shim of docs/v3/architecture.md section 7, step 4 lands.
+      // Only V2_COMMANDS come here: they need no kitshn 2 local socket, which daemon v3 does not serve.
       await import("../main.ts");
       return;
     case "fail":

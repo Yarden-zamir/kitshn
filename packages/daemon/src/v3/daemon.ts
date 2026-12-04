@@ -11,14 +11,19 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
+import type { Platform } from "../service.ts";
+import { refreshGlobalSkill } from "../skill.ts";
+import { oldBinaries } from "../update.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
 import {
   type Connection,
@@ -590,6 +595,34 @@ export function readIdentity(
   };
 }
 
+/**
+ * The chores of a start that the kitshn 2 daemon also did. K-618: the global skill follows this release after an
+ * update. K-620: on Windows, the copies of `binary` that earlier updates renamed go. A copy that still runs stays
+ * until a later start. A skill that cannot be written and a copy that cannot be deleted do not stop the start.
+ */
+export function startChores(
+  os: Platform,
+  binary: string,
+  home: string,
+  version: string,
+  log: (text: string) => void,
+): void {
+  try {
+    const refreshed = refreshGlobalSkill(home, version);
+    if (refreshed) log(refreshed);
+  } catch (error) {
+    log(`the global kitshn skill was not written again: ${String(error)}`);
+  }
+  if (os !== "win32") return;
+  for (const file of oldBinaries(binary, readdirSync(dirname(binary))))
+    try {
+      rmSync(file, { force: true });
+    } catch (error) {
+      // EBUSY or EPERM: the copy still runs, such as a kitshn 2 provider bridge.
+      log(`${file} is still in use; a later start deletes it (${String(error)})`);
+    }
+}
+
 /** Starts the daemon of a `kitshn run` with its self-update, and returns its stop function. */
 export async function startMachine(
   config: DaemonConfig,
@@ -615,6 +648,7 @@ export async function startMachine(
   log(
     `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets status only (K-1708)"}`,
   );
+  startChores(config.os, process.execPath, homedir(), version, log);
   const io = nodeUpdateIo(config.data, config.os, log);
   const watch = new UpdateWatch(io.watch, version);
   watch.start();

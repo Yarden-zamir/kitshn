@@ -7,6 +7,8 @@
 param([string]$Code, [string]$Server)
 $ErrorActionPreference = 'Stop'
 if (-not $Code -or -not $Server) { throw 'usage: & ([scriptblock]::Create((irm <kitshn address>/join/windows.ps1))) <code> <kitshn address>' }
+# A trailing slash makes "$Server//join/version", which misses the public Access path of /join.
+$Server = $Server.TrimEnd('/')
 # K-622: the daemon runs as this user. Tasks that an administrator window makes carry an access list that the user's
 # normal token cannot use, so the daemon would be denied. An elevated window stops here, before anything changes.
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -66,8 +68,9 @@ if ($LASTEXITCODE -ne 0) { throw 'kitshn: the daemon task could not start.' }
 & $exe skill install
 if ($LASTEXITCODE -ne 0) { Write-Warning "kitshn: the skill was not installed; run $exe skill install later." }
 # The user Path gets the folder; only windows that open after this see it.
-$path = [Environment]::GetEnvironmentVariable('Path', 'User')
-if (($path -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', "$path;$bin", 'User') }
+# Empty entries are dropped, so an empty or ';'-terminated Path never gets a leading ';' or ';;'.
+$entries = @([string][Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -ne '' })
+if ($entries -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', (($entries + $bin) -join ';'), 'User') }
 Write-Host "Done. kitshn is at $exe"
 Write-Host "In this window, run it by that full path. A new PowerShell window also knows the short name kitshn."
 Write-Host "To remove kitshn from this machine: kitshn service uninstall"
