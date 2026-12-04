@@ -13,9 +13,9 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=2026-11-23" />
-    <link rel="stylesheet" href="/install/install.css?v=2026-11-23" />
-    <script src="/install/install.js?v=2026-11-23" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261204" />
+    <link rel="stylesheet" href="/install/install.css?v=20261204" />
+    <script src="/install/install.js?v=20261204" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -82,10 +82,10 @@
   KITSHN_HOST=kit.example.com \
   KITSHN_OWNER_EMAILS=you@example.com \
   KITSHN_DEPLOY_OWNERS=your-github-name sh</code></pre></div>
-              <p>It creates the Worker, its database, the R2 bucket, the Access applications and the Owner circle. You can run it again at any time: it changes only what is not right, and prints each change.</p>
+              <p>It creates the Worker, its database, the R2 bucket and the Access applications. Your map starts with the <code>admin</code> card in the <code>Private</code> room, and a <code>control</code> wire on it for the owner emails. You can run the setup again at any time: it changes only what is not right, and prints each change.</p>
               <label class="tick done"><input type="checkbox" data-step="setup" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> Worker</p><p><b>✓</b> R2 bucket</p><p><b>✓</b> Access applications</p><p><b>✓</b> Owner circle</p><p>Admin: https://kit.example.com</p><p>Passkey: register link</p></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> Worker</p><p><b>✓</b> R2 bucket</p><p><b>✓</b> Access applications</p><p><b>✓</b> Owners wire on admin</p><p>Admin: https://kit.example.com</p><p>Passkey: register link</p></div></div></figure>
           </li>
           <li class="card step" data-card="passkey">
             <div class="step-main">
@@ -93,7 +93,7 @@
               <p>At the end, the setup prints the admin address and a link to register your passkey. Register it, then open <code>https://kit.example.com</code>. You log in with an email code and the passkey.</p>
               <label class="tick done"><input type="checkbox" data-step="passkey" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-circle owner"><em>Owner</em></span></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">admin</span></span></div></div></figure>
           </li>
         </ol>
       </section>
@@ -104,15 +104,17 @@
           <li class="card step" data-card="recipe">
             <div class="step-main">
               <h3>Add a recipe</h3>
-              <p>Put <code>kitshn.config.ts</code> at the root of your repo. This one deploys a static site. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/kitshn/skill/SKILL.md">recipe guide</a> for Compose and Worker apps.</p>
+              <p>Put <code>kitshn.config.ts</code> at the root of your repo. This one deploys a static site that everyone can open, and gives each pull request its own address. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/kitshn/skill/SKILL.md">recipe guide</a> for Compose apps, Workers and game ports.</p>
               <div class="code"><button type="button" class="copy">Copy</button><pre><code>import { defineApp } from "kitshn";
 
 export default defineApp({
-  static: { build: "npm ci &amp;&amp; npm run build", output: "dist" },
-  deploy: [
-    { on: "push", branch: "main", name: "prod", startsIn: "Everyone" },
-    { on: "pull_request", name: "pr-{pr}", ephemeral: true },
-  ],
+  "cf-app": {
+    build: "npm ci &amp;&amp; npm run build",
+    assets: { folder: "dist" },
+    hostname: "site.example.com",
+  },
+  public: true,
+  previews: { hostname: "site-pr-{pr}.example.com" },
 });</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="recipe" /><span>Mark this step done</span></label>
             </div>
@@ -132,7 +134,7 @@ permissions:
   id-token: write
 jobs:
   kitshn:
-    uses: Yarden-zamir/kitshn/.github/workflows/kitshn2-deploy.yml@main
+    uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
     with:
       server: https://kit.example.com
     secrets: inherit</code></pre></div>
@@ -142,20 +144,20 @@ jobs:
           </li>
           <li class="card step" data-card="allow">
             <div class="step-main">
-              <h3>Push, then click Allow</h3>
-              <p>The first push of a new repo waits. Open your map, where it shows "1 repo waiting", and click <strong>Allow</strong>. The deploy starts, and every later push deploys at once.</p>
+              <h3>Push, then approve the first deploy</h3>
+              <p>The first deploy of a new app waits for you. The workflow log prints an approval link, <code>https://kit.example.com/ask/&lt;id&gt;</code>, and the request also shows in the Inbox of your map. Open it on your computer or your phone, then click <strong>Approve</strong>. kitshn creates the card, gives the repo a <code>control</code> wire on it, and runs the workflow again. Every later push deploys at once.</p>
               <div class="code"><button type="button" class="copy">Copy</button><pre><code>git add . &amp;&amp; git commit -m "Deploy with kitshn" &amp;&amp; git push</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="allow" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>1 repo waiting</b><span class="see-row"><span>you/your-repo</span><span class="see-btn yes">Allow</span></span></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>Create the card of your-repo?</b><span class="see-row"><span>you/your-repo</span><span class="see-btn yes">Approve</span></span></div></div></figure>
           </li>
           <li class="card step" data-card="share">
             <div class="step-main">
               <h3>Share it</h3>
-              <p>The new card starts in the <code>startsIn</code> circle, or in the tray, private. Drag it into a circle to share it. Its address is <code>&lt;repo&gt;.&lt;your domain&gt;</code>.</p>
+              <p>The new card starts in the <code>Private</code> room, at the address in its recipe. With <code>public: true</code>, everyone can open it. To share it with some people only, turn off <strong>Public</strong> on the card, then drag it into a room: the wires of the room decide who gets in.</p>
               <label class="tick done"><input type="checkbox" data-step="share" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-circle everyone"><em>Everyone</em><span class="see-card">your-repo</span></span></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">admin</span><span class="see-card">your-repo <i class="see-public">Public</i></span></span></div></div></figure>
           </li>
         </ol>
       </section>
@@ -166,16 +168,19 @@ jobs:
           <li class="card step" data-card="joincode">
             <div class="step-main">
               <h3>Get a join command</h3>
-              <p>On your map, click <strong>+</strong>, then <strong>Add a machine</strong>. kitshn shows a command with a one-time code that ends after 10 minutes.</p>
+              <p>On your map, open <strong>Machines</strong>, then click <strong>Add machine</strong>. kitshn shows a command with a one-time code. The code works for 1 hour, and kitshn shows it only once.</p>
               <label class="tick done"><input type="checkbox" data-step="joincode" data-optional /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>Add a machine</b><span class="see-secret">curl … | sh -s -- &lt;code&gt;</span><span class="see-note">Ends in 10 minutes</span></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>Add a machine</b><span class="see-secret">curl … | sh -s -- &lt;code&gt;</span><span class="see-note">Works for 1 hour</span></div></div></figure>
           </li>
           <li class="card step" data-card="join">
             <div class="step-main">
               <h3>Run it on the machine</h3>
-              <p>Copy the command from the map, or use this one with your code. It installs the daemon and its tunnel as services of your user. The machine needs no Node.js and opens no port.</p>
-              <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://kit.example.com/join | sh -s -- &lt;code> https://kit.example.com</code></pre></div>
+              <p>Copy the command from the map, or use one of these with your code. It installs the daemon and its tunnel as services of your user. The machine needs no Node.js and opens no port.</p>
+              <p class="code-label">Linux or macOS</p>
+              <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://kit.example.com/join | sh -s -- &lt;code&gt; https://kit.example.com</code></pre></div>
+              <p class="code-label">Windows, in a normal PowerShell window (not as administrator)</p>
+              <div class="code"><button type="button" class="copy">Copy</button><pre><code>&amp; ([scriptblock]::Create((irm https://kit.example.com/join/windows.ps1))) &lt;code&gt; https://kit.example.com</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="join" data-optional /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> daemon installed</p><p><b>✓</b> tunnel started</p><p><b>✓</b> machine on your map</p></div></div></figure>
@@ -183,7 +188,7 @@ jobs:
           <li class="card step" data-card="labels">
             <div class="step-main">
               <h3>Give it labels</h3>
-              <p>In the machine panel, add the label <code>deploy</code> so that apps may run there, and labels such as <code>docker</code> that recipes ask for in <code>runsOn</code>.</p>
+              <p>In <strong>Machines</strong>, add the label <code>deploy</code> so that apps may run there, and labels such as <code>docker</code> that recipes ask for in <code>runsOn</code>. Labels such as <code>os:linux</code> and <code>arch:arm64</code> come by themselves. You pick the machine of a Compose app when you approve its first deploy.</p>
               <label class="tick done"><input type="checkbox" data-step="labels" data-optional /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>build-01</b><span class="see-row"><i class="ok">deploy</i><i class="ok">docker</i></span></div></div></figure>
@@ -196,25 +201,35 @@ jobs:
         <div class="extras">
           <div class="card">
             <h3>Pull request previews</h3>
-            <p>A <code>pull_request</code> entry gives each pull request its own address, <code>&lt;repo&gt;-pr-&lt;n&gt;.&lt;your domain&gt;</code>. It starts private, and goes away when the pull request closes.</p>
+            <p>A <code>previews</code> block gives each pull request its own card, at an address with <code>{pr}</code> in it, such as <code>site-pr-{pr}.example.com</code>. It starts private unless you add <code>public: true</code>, and goes away when the pull request closes.</p>
           </div>
           <div class="card">
             <h3>Values and secrets</h3>
-            <p>A <a href="https://docs.github.com/en/actions/security-guides/using-secrets-in-github-actions">GitHub secret</a> or <a href="https://docs.github.com/en/actions/learn-github-actions/variables">variable</a> named <code>KITSHN_&lt;NAME&gt;</code> reaches the app as <code>&lt;NAME&gt;</code>. A secret only for production goes in the <a href="https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment">GitHub Environment</a> <code>prod</code>.</p>
+            <p>A <a href="https://docs.github.com/en/actions/security-guides/using-secrets-in-github-actions">GitHub secret</a> or <a href="https://docs.github.com/en/actions/learn-github-actions/variables">variable</a> named <code>KITSHN_&lt;NAME&gt;</code> reaches the app as <code>&lt;NAME&gt;</code>. A secret only for production goes in the <a href="https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment">GitHub Environment</a> <code>prod</code>. To keep values on your map instead, list <code>secret-store</code> and <code>value-store</code> cards in <code>stores</code> in the recipe.</p>
           </div>
           <div class="card">
             <h3>More addresses</h3>
-            <p>A push entry can list up to 5 addresses. The first one is under your kitshn domain. Others may use further domains that you add with <code>KITSHN_ZONES</code> in the setup.</p>
+            <p><code>hostname</code> takes one address or a list of up to 5. Each one is under your kitshn domain, or under a further domain that you add with <code>KITSHN_ZONES</code> in the setup.</p>
           </div>
           <div class="card">
             <h3>Share a dev server</h3>
-            <p>Share a dev server of a machine at <code>demo.&lt;your domain&gt;</code>, behind its circles.</p>
-            <div class="code"><button type="button" class="copy">Copy</button><pre><code>kitshn expose 5173 --name demo --dev</code></pre></div>
+            <p>Share a dev server of a joined machine at an address of your domain. The wires of its room decide who gets in.</p>
+            <div class="code"><button type="button" class="copy">Copy</button><pre><code>kitshn share localhost:5173 \
+  --card demo \
+  --hostname demo.example.com</code></pre></div>
           </div>
           <div class="card">
-            <h3>Rebuild from an export</h3>
-            <p>"Download state export" in the Safety panel saves your map, cards, circles and settings, with no secret. Run the setup with this value to rebuild an empty kitshn on the same account.</p>
-            <div class="code"><button type="button" class="copy">Copy</button><pre><code>KITSHN_IMPORT=kitshn-state.json</code></pre></div>
+            <h3>Backups</h3>
+            <p>A <code>backup</code> block backs up the data of a Compose app or a game port to your R2 bucket every night. The <strong>Backups</strong> panel of the map lists each run, and restores one.</p>
+          </div>
+          <div class="card">
+            <h3>Game ports</h3>
+            <p>A <code>ports</code> app opens a TCP or UDP port of a machine at an address of your domain, such as a game server. The <strong>Ports &amp; repos</strong> panel opens and closes each one.</p>
+            <div class="code"><button type="button" class="copy">Copy</button><pre><code>ports: {
+  hostname: "mc.example.com",
+  port: 25565,
+  protocol: "tcp",
+},</code></pre></div>
           </div>
         </div>
       </section>
@@ -225,7 +240,7 @@ jobs:
         <p>
           KitSHn 1 deployed over SSH to one VPS with Caddy. kitshn replaces it. To move an app, replace
           <code>.kitshn.yaml</code> with <code>kitshn.config.ts</code>, and point the workflow at
-          <code>kitshn2-deploy.yml</code>. A <code>compose.yml</code> of KitSHn 1 keeps working, within the safety checks that kitshn runs on Compose files.
+          <code>kitshn-deploy.yml</code>. A <code>compose.yml</code> of KitSHn 1 keeps working, within the safety checks that kitshn runs on Compose files.
         </p>
         <p>
           Then move the DNS record of the address to kitshn.

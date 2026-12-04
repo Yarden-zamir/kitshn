@@ -5,37 +5,37 @@ const PARTS = {
   github: {
     name: "GitHub",
     where: "Your repos",
-    does: "Actions runs kitshn check and kitshn deploy with the run's OIDC token, so you store no deploy keys. The kitshn GitHub App removes a preview when its pull request closes, writes deployment statuses, and starts a waiting run when you click Allow.",
+    does: "Actions runs kitshn deploy with the run's OIDC token, so you store no deploy keys. The token makes the repo a Member, and Wires decide what it may do. When you approve the Ask of a first deploy, the kitshn GitHub App reruns the waiting run.",
   },
   you: {
     name: "You, on the map",
     where: "Your browser",
-    does: "You open the map at kit.your-domain, behind Access with an email code and a passkey. The map keeps one WebSocket to the Durable Object and gets every change live, from you or from another tab.",
+    does: "You open the map at kit.your-domain, behind Access with an email code, and a passkey for the Wires that ask for one. Each open tab keeps one Hibernatable WebSocket to the Durable Object and gets every change, Ask and job update live.",
   },
   visitor: {
     name: "Visitors",
     where: "Anywhere",
-    does: "Anyone who opens an app: people in your circles, your own devices, or the public for a site in Everyone. They open an app's address, and Access allows or blocks the request. They never interact with kitshn.",
+    does: "Anyone who opens an app: people and tokens that hold a Wire on its card or its Room, your machines, or the public for a card with public on. They open an app's address, and Access allows or blocks the request. They never interact with kitshn.",
   },
   access: {
     name: "Cloudflare Access",
     where: "Cloudflare's edge",
-    does: "Protects every private address. It logs people in with an email code, GitHub or a passkey, and checks the circles before a request reaches your app. kitshn writes your circles into it: one policy per circle, one application per card.",
+    does: "Protects every private address. It logs people in with an email code or a passkey, and checks the policies before a request reaches your app. kitshn compiles each card's Wires into its own policies (people, people-passkey, tokens, or bypass for a public card) and one application per address.",
   },
   worker: {
     name: "kitshn Worker",
     where: "Cloudflare",
-    does: "It serves the map, checks Access tokens and GitHub OIDC tokens, and serves pages, files and the offline page. A visit to an app does not pass through it.",
+    does: "It serves the map, the mobile Approval page at /ask/<askId>, every operation at /op/<plugin>.<op>, and the MCP server at /mcp. The map, the CLI and agents all call the same /op endpoint. It checks Access tokens and GitHub OIDC tokens, and serves pages and files. A visit to an app does not pass through it.",
   },
   do: {
     name: "Durable Object",
     where: "Cloudflare, one instance",
-    does: "One SQLite database holds all state: circles, shares, card places, history, app values and encrypted secrets. It keeps the sockets of the daemons and of open maps, and an alarm queue writes changes to the Cloudflare API, at most 40 calls a run.",
+    does: "One relational SQLite database holds all state: rooms, cards, wires, members, asks, jobs, history and encrypted values. One function, effectiveAudience, reads it for every check. One reconciler writes Cloudflare from it: DNS, tunnels, Access apps and policies, at most 40 calls a run, with retries after a failure.",
   },
   apps: {
     name: "App Workers",
     where: "Cloudflare",
-    does: "One Worker script per environment of a static site or Worker app. Static requests are free, and a visit never wakes kitshn.",
+    does: "One Worker script per cf-app card and per preview. Static requests are free, and a visit never wakes kitshn.",
   },
   tunnel: {
     name: "Tunnel",
@@ -45,12 +45,12 @@ const PARTS = {
   r2: {
     name: "R2",
     where: "Cloudflare",
-    does: "Pages and files, encrypted backups of Compose apps, a daily copy of kitshn's state, and the source of a deploy while it runs.",
+    does: "Pages and files, encrypted backups of Compose apps, a daily copy of kitshn's state without the values, and the source of a deploy while it runs.",
   },
   daemon: {
     name: "kitshn daemon",
     where: "Your machine",
-    does: "One binary per machine. It runs cloudflared, deploys Compose apps in rootless Docker, checks local sites, and keeps 30 days of samples on its own disk. It keeps one WebSocket to the Durable Object.",
+    does: "One binary per machine. It runs cloudflared and the machine plugins: compose for Docker apps, localhost for dev servers, ports for game servers, and exec. External plugins such as T3 Code talk to it over a local socket. It keeps one WebSocket to the Durable Object.",
   },
   compose: {
     name: "Compose app",
@@ -58,14 +58,14 @@ const PARTS = {
     does: "Built at low CPU priority and started on a Unix socket that cloudflared reaches directly. Its data and logs stay on the machine's disk; backups of its volumes go to R2.",
   },
   live: {
-    name: "Live site",
+    name: "Local port",
     where: "Your machine",
-    does: "A dev server on the machine, shared at its own address through the same tunnel. When the machine is off, visitors get the offline page instead of an error.",
+    does: "A dev server on the machine, shared as a card at its own address through the same tunnel.",
   },
   more: {
     name: "More machines",
     where: "Anywhere",
-    does: "Each machine joins with one command and gets its own daemon and its own tunnel. A Compose deploy goes to the first online machine with the labels its recipe asks for.",
+    does: "Each machine joins with one command and gets its own daemon, tunnel and place card. On a first deploy, the approver picks one of the machines that have the labels of the recipe's runsOn.",
   },
 };
 
@@ -93,7 +93,7 @@ const WIRES = [
 const JOURNEYS = {
   visit: {
     title: "Someone opens a private app",
-    sum: "A person in the Friends circle opens a photo album that runs in Docker on your machine.",
+    sum: "A person with a Wire on the Friends Room opens a photo album that runs in Docker on your machine.",
     steps: [
       {
         t: "The visitor opens the address",
@@ -109,9 +109,9 @@ const JOURNEYS = {
       },
       {
         t: "Access checks the policy",
-        d: "The app is in Friends, and the visitor is in Friends, so the policy allows the request. Cloudflare does this at its edge, without calling kitshn.",
+        d: "The card is in the Friends Room, and the Room has a Wire for this person, so the card's people policy allows the request. Cloudflare does this at its edge, without calling kitshn.",
         lit: ["access", "visitor"],
-        say: { access: ["Friends ✓", "ok"] },
+        say: { access: ["Wire ✓", "ok"] },
       },
       {
         t: "The tunnel forwards the request",
@@ -127,7 +127,7 @@ const JOURNEYS = {
       },
       {
         t: "kitshn is not involved",
-        d: "The kitshn Worker and Durable Object are not on this path. A static site has a shorter one: Access, then its own Worker, where static requests are free.",
+        d: "The kitshn Worker and Durable Object are not on this path. A cf-app has a shorter one: Access, then its own Worker, where static requests are free.",
         go: [["visitor", "access", "apps"]],
         say: { worker: "not on this path", apps: "free" },
       },
@@ -135,23 +135,23 @@ const JOURNEYS = {
   },
   share: {
     title: "You share an app",
-    sum: "You drag a trip planner into the Friends circle.",
+    sum: "You drag a trip planner into the Friends Room.",
     steps: [
       {
         t: "You drop the card",
-        d: "You drag Trip planner into Friends on the map. The map itself is behind Access, with an email code and a passkey.",
+        d: "You drag Trip planner into the Friends Room on the map. The map calls card.move on /op, which needs control on the card and on the Friends Room.",
         go: [["you", "access", "worker"]],
         say: { you: "Trip planner → Friends" },
       },
       {
         t: "The change is stored",
-        d: "The Worker passes the change to the Durable Object, which writes the share and a history entry to SQLite.",
+        d: "The Durable Object checks the rule, writes the card's new room_id and a history entry to SQLite. You can undo it.",
         go: [["worker", "do"]],
-        say: { do: "+ share  + history" },
+        say: { do: "card.move  + history" },
       },
       {
         t: "Connected clients update",
-        d: "The Durable Object pushes the change over WebSockets to every open map and to the machines that need it.",
+        d: "The Durable Object pushes the change over WebSockets to every open tab and to the machines whose grant tables change.",
         go: [
           ["do", "worker", "access", "you"],
           ["do", "daemon"],
@@ -159,14 +159,14 @@ const JOURNEYS = {
         say: { you: ["updated", "ok"] },
       },
       {
-        t: "kitshn updates Access",
-        d: "An alarm queue writes the change to Access through the Cloudflare API, so the Friends policy now covers the trip planner. Each run makes at most 40 calls.",
+        t: "The reconciler updates Access",
+        d: "The card now inherits the Wires of the Friends Room. The reconciler compiles them with effectiveAudience and writes the card's people and tokens policies through the Cloudflare API, at most 40 calls a run.",
         go: [["do", "access"]],
-        say: { access: "Friends → Trip planner" },
+        say: { access: "kitshn trip people" },
       },
       {
-        t: "Members can open the app",
-        d: "People in Friends now pass the policy. If you remove someone from Friends later, kitshn ends their open sessions.",
+        t: "Friends can open the app",
+        d: "Everyone with a Wire on Friends now passes the policy. If you remove a Wire later, or a timed Wire ends, kitshn ends the open sessions of the card.",
         go: [["visitor", "access", "apps"]],
         say: { access: ["allowed", "ok"] },
       },
@@ -174,25 +174,34 @@ const JOURNEYS = {
   },
   deploy: {
     title: "You push code",
-    sum: "A push to main deploys a Compose app to your machine.",
+    sum: "The first push of a repo deploys a Compose app to your machine.",
     steps: [
       {
         t: "You push",
-        d: "A push to main starts GitHub Actions. kitshn check reads kitshn.config.ts as data, and kitshn never runs your recipe.",
+        d: "A push to main starts GitHub Actions. kitshn deploy reads kitshn.config.ts as data, and kitshn never runs your recipe.",
         lit: ["github"],
         say: { github: "git push" },
       },
       {
-        t: "Actions sends the recipe",
-        d: "Actions sends the recipe with the run's OIDC token, which GitHub signs, so no deploy key is stored.",
+        t: "Actions calls kitshn",
+        d: "Actions calls kitshn with the run's OIDC token, which GitHub signs. The token makes the repo a Member, so no deploy key is stored.",
         go: [["github", "worker"]],
         say: { worker: ["OIDC ✓", "ok"] },
       },
       {
-        t: "kitshn checks the repo",
-        d: "kitshn accepts only repos of the GitHub accounts on its list. A repo it has not deployed before waits for Allow on the map. Later pushes deploy directly.",
-        go: [["worker", "do"]],
-        say: { do: "allowed ✓" },
+        t: "The first deploy asks you",
+        d: "The repo holds no Wire on a Room or machine yet, so kitshn creates an Ask. You open /ask/<askId> on your phone, pick a machine with the recipe's runsOn labels, and approve.",
+        go: [
+          ["worker", "do"],
+          ["do", "worker", "access", "you"],
+        ],
+        say: { do: "Ask", you: "/ask/<askId>" },
+      },
+      {
+        t: "kitshn creates the card",
+        d: "kitshn creates the card in the Room of the recipe (read only on this first deploy) and gives the repo a control Wire on it. The GitHub App reruns the waiting run, and later pushes deploy with no Ask.",
+        go: [["do", "worker", "github"]],
+        say: { do: ["+ card  + Wire", "ok"], github: "rerun" },
       },
       {
         t: "The source goes to R2",
@@ -201,13 +210,13 @@ const JOURNEYS = {
         say: { r2: "source.tar.gz" },
       },
       {
-        t: "A machine gets the job",
-        d: "kitshn picks the first online machine with the labels the recipe asks for and sends the job over its WebSocket. The daemon downloads the source from R2.",
+        t: "The machine gets the job",
+        d: "kitshn sends the job to the chosen machine over its WebSocket and tracks it as a job. The daemon downloads the source from R2.",
         go: [
           ["do", "daemon"],
           ["r2", "daemon"],
         ],
-        say: { daemon: "job: photos" },
+        say: { daemon: "compose.deploy" },
       },
       {
         t: "The daemon builds it",
@@ -216,13 +225,13 @@ const JOURNEYS = {
         say: { compose: ["running", "ok"] },
       },
       {
-        t: "kitshn publishes the address",
-        d: "kitshn creates the Access application first, then the DNS record and the tunnel route, so the address is never reachable without a check.",
+        t: "The reconciler publishes the address",
+        d: "The single Cloudflare reconciler creates the Access application first, then the DNS record and the tunnel route, so the address is never reachable without a check.",
         go: [["do", "access", "tunnel"]],
         say: { access: "1 · Access", tunnel: "2 · route" },
       },
       {
-        t: "Static sites and Workers skip the machine",
+        t: "A cf-app skips the machine",
         d: "For a static site or Worker app, Actions uploads the files and kitshn deploys the Worker through the Cloudflare API. No machine is involved.",
         go: [["worker", "apps"]],
         say: { apps: ["deployed", "ok"] },
@@ -235,19 +244,11 @@ const JOURNEYS = {
     steps: [
       {
         t: "The machine goes offline",
-        d: "The machine loses power, and the daemon's WebSocket to kitshn closes.",
+        d: "The machine loses power, and the daemon's WebSocket to kitshn closes. The map shows the machine offline.",
         lit: ["daemon", "do"],
         off: true,
         broken: ["do", "daemon"],
         say: { daemon: ["offline", "warn"] },
-      },
-      {
-        t: "kitshn adds a route",
-        d: "The Durable Object sees the socket close and adds a Worker route for each address on that machine.",
-        go: [["do", "worker"]],
-        off: true,
-        broken: ["do", "daemon"],
-        say: { worker: "+ route" },
       },
       {
         t: "Access still checks first",
@@ -255,24 +256,24 @@ const JOURNEYS = {
         go: [["visitor", "access"]],
         off: true,
         broken: ["do", "daemon"],
-        say: { access: ["Friends ✓", "ok"] },
+        say: { access: ["Wire ✓", "ok"] },
       },
       {
-        t: "The Worker serves the offline page",
-        d: "The route sends the request to the Worker, which tries the machine, gets no answer, and serves an offline page with a retry button.",
-        go: [["access", "worker"]],
+        t: "The tunnel has no machine",
+        d: "The tunnel has no connection to the machine, so Cloudflare answers with an error page. kitshn already has an offline page for this case; the reconciler does not put it in front of the tunnel yet.",
+        go: [["access", "tunnel"]],
         off: true,
         broken: ["do", "daemon"],
-        say: { visitor: "offline page" },
+        say: { tunnel: ["no machine", "warn"] },
       },
       {
         t: "The machine comes back",
-        d: "The daemon reconnects and kitshn removes the route. Requests go directly through the tunnel again, and use no Worker requests.",
+        d: "The daemon dials out again and reconnects its tunnel and its WebSocket. Requests go directly through the tunnel again, and use no Worker requests.",
         go: [
           ["daemon", "do"],
           ["visitor", "access", "tunnel", "daemon"],
         ],
-        say: { worker: "− route", daemon: ["online", "ok"] },
+        say: { daemon: ["online", "ok"] },
       },
     ],
   },

@@ -7,7 +7,7 @@
     <title>How kitshn works</title>
     <meta
       name="description"
-      content="How kitshn works: a Worker and Durable Object on Cloudflare, Access policies generated from your map, and a daemon on each machine. See each step of a visit, a share, a deploy and an outage."
+      content="How kitshn works: a Worker and one SQLite Durable Object on Cloudflare, Access policies compiled from the Rooms and Wires of your map, and a daemon on each machine. See each step of a visit, a share, a deploy and an outage."
     />
     <meta property="og:title" content="How kitshn works" />
     <meta property="og:url" content="https://kitshn.com/architecture/" />
@@ -16,12 +16,12 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=2026-11-23" />
-    <link rel="stylesheet" href="/architecture/how.css?v=2026-11-23" />
+    <link rel="stylesheet" href="/style.css?v=20261204" />
+    <link rel="stylesheet" href="/architecture/how.css?v=20261204" />
     <script>
       document.documentElement.classList.add("js");
     </script>
-    <script src="/architecture/how.js?v=2026-11-23" defer></script>
+    <script src="/architecture/how.js?v=20261204" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -38,18 +38,18 @@
       <section class="wrap how-hero">
         <h1>How kitshn <span class="mark">works</span></h1>
         <p class="lede">
-          kitshn is a Cloudflare Worker and Durable Object that store your map, plus a small daemon on each of your machines. kitshn writes your map into Cloudflare Access as policies, and Access checks every visit, so opening an app does not go through kitshn.
+          kitshn is a Cloudflare Worker and one SQLite Durable Object that store your map, plus a small daemon on each of your machines. Your map has four nouns: Cards, Rooms, Wires and Members. kitshn compiles the Wires into Cloudflare Access, and Access checks every visit, so opening an app does not go through kitshn.
         </p>
         <ul class="ideas">
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🗄️</span>
             <h3>Control plane</h3>
-            <p>A Cloudflare Worker and one Durable Object store the map, the rules and all state.</p>
+            <p>A Cloudflare Worker and one Durable Object keep the map in relational SQLite tables. One reconciler writes every Cloudflare object.</p>
           </li>
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🚪</span>
             <h3>Access control</h3>
-            <p>Circles become Access policies. Cloudflare checks them at its edge on every visit.</p>
+            <p>Rooms, Wires and the <code>public</code> flag become Access policies. Cloudflare checks them at its edge on every visit.</p>
           </li>
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🔌</span>
@@ -59,7 +59,7 @@
         </ul>
         <nav class="jump" aria-label="On this page">
           <a href="#follow">Request paths</a>
-          <a href="#access">Circles and Access</a>
+          <a href="#access">Rooms, Wires and Access</a>
           <a href="#state">Data storage</a>
         </nav>
       </section>
@@ -101,13 +101,13 @@
                 <i aria-hidden="true">👋</i><b>Visitors</b><small>people and devices</small>
               </button>
               <button class="node gate" data-node="access" style="grid-area: access">
-                <i aria-hidden="true">🚪</i><b>Cloudflare Access</b><small>checks circles on every visit</small>
+                <i aria-hidden="true">🚪</i><b>Cloudflare Access</b><small>checks Wires on every visit</small>
               </button>
               <button class="node brain" data-node="worker" style="grid-area: worker">
-                <i aria-hidden="true">⚙️</i><b>Worker</b><small>API and map UI</small>
+                <i aria-hidden="true">⚙️</i><b>Worker</b><small>/op, /mcp, map, /ask</small>
               </button>
               <button class="node brain" data-node="do" style="grid-area: do">
-                <i aria-hidden="true">🗄️</i><b>Durable Object</b><small>all state, SQLite</small>
+                <i aria-hidden="true">🗄️</i><b>Durable Object</b><small>relational SQLite</small>
               </button>
               <button class="node" data-node="apps" style="grid-area: apps">
                 <i aria-hidden="true">📦</i><b>App Workers</b><small>sites and APIs</small>
@@ -119,13 +119,13 @@
                 <i aria-hidden="true">🗄️</i><b>R2</b><small>pages, files</small>
               </button>
               <button class="node hands" data-node="daemon" style="grid-area: daemon">
-                <i aria-hidden="true">🤲</i><b>kitshn daemon</b><small>cloudflared, Docker, checks</small>
+                <i aria-hidden="true">🤲</i><b>kitshn daemon</b><small>cloudflared, Docker, plugins</small>
               </button>
               <button class="node" data-node="compose" style="grid-area: compose">
                 <i aria-hidden="true">🐳</i><b>Compose app</b><small>a container app</small>
               </button>
               <button class="node" data-node="live" style="grid-area: live">
-                <i aria-hidden="true">⚡</i><b>Live site</b><small>a dev server</small>
+                <i aria-hidden="true">⚡</i><b>Local port</b><small>a dev server</small>
               </button>
               <button class="node ghost" data-node="more" style="grid-area: more">
                 <i aria-hidden="true">🖥️</i><b>Machine 2</b><small>its own daemon, tunnel</small>
@@ -147,53 +147,64 @@
 
       <section class="wrap" id="access">
         <div class="head">
-          <span class="label">Circles and Access</span>
-          <h2>How circles become Access policies</h2>
+          <span class="label">Rooms, Wires and Access</span>
+          <h2>How Wires become Access policies</h2>
           <p class="lede">
-            kitshn does not check visitors itself. It writes your circles into Cloudflare Access, and Access checks each visit at the edge.
+            kitshn does not check visitors itself. It compiles the Wires of each card into Cloudflare Access, and Access checks each visit at the edge.
           </p>
         </div>
 
         <figure class="card compile reveal">
           <div class="compile-map" aria-hidden="true">
             <span class="compile-title">On your map</span>
-            <div class="mini-circle friends">
+            <div class="mini-room friends">
               <span class="mini-name">Friends</span>
-              <span class="mini-who">👤 person@example.com</span>
-              <span class="mini-who">📱 My phone</span>
+              <span class="mini-wires">
+                <span class="mini-wire">👤 person@example.com · <b>use</b></span>
+                <span class="mini-wire">📱 My phone token · <b>view</b></span>
+              </span>
               <span class="mini-card"><i></i>Trip planner</span>
             </div>
-            <div class="mini-circle everyone">
-              <span class="mini-name">Everyone</span>
-              <span class="mini-card"><i></i>My site</span>
+            <div class="mini-room private">
+              <span class="mini-name">Private</span>
+              <span class="mini-none">No Wires</span>
+              <span class="mini-card"><i></i>My site <span class="sticker ok">public</span></span>
             </div>
           </div>
           <div class="compile-arrow" aria-hidden="true"><span>kitshn writes</span></div>
           <ol class="compile-out">
             <li class="obj policy">
               <span class="sticker">policy</span>
-              <code>kitshn circle Friends</code>
+              <code>kitshn trip people</code>
               <small>allow person@example.com</small>
             </li>
             <li class="obj policy">
               <span class="sticker">policy</span>
-              <code>kitshn circle Friends (devices and networks)</code>
-              <small>allow the token of My phone</small>
+              <code>kitshn trip tokens</code>
+              <small>Service Auth: the My phone token</small>
             </li>
             <li class="obj app">
               <span class="sticker blue">application</span>
-              <code>kitshn Trip planner</code>
-              <small>trip.you.dev · both Friends policies</small>
+              <code>kitshn trip.you.dev</code>
+              <small>both trip policies</small>
+            </li>
+            <li class="obj policy">
+              <span class="sticker ok">policy</span>
+              <code>kitshn site bypass</code>
+              <small>Bypass: anyone opens it, no login</small>
             </li>
             <li class="obj app">
-              <span class="sticker ok">application</span>
-              <code>kitshn My site</code>
-              <small>you.dev · Bypass: anyone opens it, no login</small>
+              <span class="sticker blue">application</span>
+              <code>kitshn you.dev</code>
+              <small>the site bypass policy</small>
             </li>
           </ol>
           <figcaption>
-            Each circle is one reusable policy for its people and one for its devices and networks. Each card with
-            an address is one Access application, with the policies of the circles that hold it.
+            A card gets its own Wires plus the Wires of its Folder and Room. One function, <code>effectiveAudience</code>,
+            turns them into one set of policies per card: <code>people</code>, <code>people-passkey</code>,
+            <code>tokens</code>, or <code>bypass</code> for a <code>public</code> card. Each address of the card is one
+            Access application. Wires scoped to some operations or that ask an approver first stay out of Access:
+            kitshn checks them on each <code>/op</code> call.
           </figcaption>
         </figure>
 
@@ -202,13 +213,13 @@
             <span class="fact-icon" aria-hidden="true">🪞</span>
             <h3>kitshn is the source of truth</h3>
             <p>
-              A daily check finds differences in Access and repairs them. kitshn names everything it creates <code>kitshn …</code> and does not touch other Access objects.
+              One reconciler writes every Cloudflare object after each change, retries failed calls, and makes a missing object again. kitshn names everything it creates <code>kitshn …</code> and does not touch other Access objects.
             </p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">✂️</span>
             <h3>Revoking access ends sessions</h3>
-            <p>When you remove someone from a circle or lower a level, kitshn ends their open sessions.</p>
+            <p>When you remove a Wire, move a card to Private, or a timed Wire ends, kitshn ends the open sessions of that card.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🔁</span>
@@ -245,7 +256,7 @@
           <span class="label">Data</span>
           <h2>Where data is stored</h2>
           <p class="lede">
-            Only the recipe is in Git. Access rules are stored in kitshn. Compose app data stays on your machines, apart from encrypted backups in R2.
+            Only the recipe is in Git. Rooms, Wires and Members are stored in kitshn. Compose app data stays on your machines, apart from encrypted backups in R2.
           </p>
         </div>
         <div class="homes">
@@ -253,12 +264,14 @@
             <h3><span aria-hidden="true">☁️</span> On Cloudflare</h3>
             <dl>
               <dt>Durable Object SQLite</dt>
-              <dd>Circles, members, shares, card places and 90 days of history</dd>
-              <dd>App values, and secrets, encrypted</dd>
+              <dd>Relational tables: <code>rooms</code>, <code>cards</code>, <code>wires</code>, <code>members</code>, <code>asks</code> and <code>jobs</code></dd>
+              <dd><code>changes</code>: 90 days of history, for Undo</dd>
+              <dd><code>values</code>: app values, and secrets, encrypted</dd>
+              <dd><code>cf_objects</code>: what the reconciler wants and what Cloudflare holds</dd>
               <dt>R2</dt>
-              <dd>Pages and files, backups of Compose apps, a daily copy of kitshn's state</dd>
+              <dd>Pages and files, backups of Compose apps, a daily copy of kitshn's state without the values</dd>
               <dt>Access, DNS, routes, tunnels</dt>
-              <dd>Generated from the map. kitshn can rebuild them at any time.</dd>
+              <dd>Compiled from the map by one reconciler. kitshn can rebuild them at any time.</dd>
             </dl>
           </div>
           <div class="card home-col reveal">
@@ -275,10 +288,12 @@
             <h3><span aria-hidden="true">🐙</span> In your repo</h3>
             <dl>
               <dt><code>kitshn.config.ts</code></dt>
-              <dd>The recipe: what to build, where it runs, and the circle it starts in. The only state in Git.</dd>
+              <dd>The recipe: what to build and where it runs. The only state in Git.</dd>
+              <dt><code>room</code> and <code>public</code></dt>
+              <dd>Read only on the first deploy, when kitshn creates the card. After that, the map decides.</dd>
             </dl>
             <p class="note">
-              Circles and shares are never in Git, so a pull request cannot share your app with someone.
+              Wires and Members are never in Git, so a pull request cannot share your app with someone.
             </p>
           </div>
         </div>
@@ -287,9 +302,10 @@
       <section class="wrap card pad">
         <h2>Further reading</h2>
         <p>
-          The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/README.md">docs</a> hold every numbered
-          requirement. The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/internals/overview.md">overview</a>
-          has the request paths and the full budget.
+          The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/v3/architecture.md">architecture</a>
+          is the full v3 specification: the four nouns, the plugin contract, the SQLite schema and the Approval page.
+          The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/v3/pillars.md">pillars</a> list the values
+          that every part keeps.
         </p>
       </section>
     </main>

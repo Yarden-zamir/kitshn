@@ -343,88 +343,13 @@
   margin-top: 1.8rem;
 }
 
-/* AI agents: the rights of one machine beside an ask that waits in the Inbox. */
+/* AI agents: what an agent types, beside an Ask that waits on its /ask page. */
 .agents {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 1.4rem;
   align-items: start;
 }
-.rights {
-  margin: 0;
-  padding: 1.2rem 1.3rem 1rem;
-}
-.rights-head {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  margin-bottom: 0.8rem;
-}
-.rights-chip {
-  padding: 0.15rem 0.75rem;
-  font-weight: 800;
-  background: var(--raised);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--pill);
-}
-.rights ul {
-  margin: 0 0 0.9rem;
-  padding: 0;
-  list-style: none;
-}
-.rights li {
-  display: grid;
-  grid-template-columns: 9rem auto 1fr;
-  align-items: center;
-  gap: 0.2rem 0.7rem;
-  padding: 0.5rem 0;
-  border-bottom: var(--bw) dashed var(--hairline);
-}
-.rights li > span {
-  font-weight: 700;
-}
-.rights small {
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-.mode {
-  justify-self: start;
-  padding: 0 0.6rem;
-  font-size: 0.72rem;
-  font-style: normal;
-  font-weight: 800;
-  white-space: nowrap;
-  border: var(--bw) solid var(--border);
-  border-radius: var(--pill);
-}
-.mode-auto {
-  background: var(--green);
-  color: #000000;
-}
-.mode-ask {
-  background: var(--yellow);
-  color: #000000;
-}
-.mode-ask::before {
-  content: "✋ ";
-}
-.mode-off {
-  background: var(--raised);
-  color: var(--muted);
-}
-.rights figcaption {
-  font-size: 0.88rem;
-  color: var(--muted);
-}
-@media (max-width: 480px) {
-  .rights li {
-    grid-template-columns: 1fr auto;
-  }
-  .rights small {
-    grid-column: 1 / -1;
-  }
-}
-
 .ask {
   --delay: 120ms;
   margin: 0;
@@ -491,6 +416,43 @@
 }
 .ask.done .ask-actions {
   display: none;
+}
+/* The duration strip of the /ask page: Once, or a timed Wire. */
+.ask-span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0 1rem;
+}
+.ask-span-label {
+  margin-right: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--muted);
+}
+.ask-span button {
+  padding: 0.1rem 0.75rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--pill);
+}
+.ask-span button[aria-checked="true"] {
+  background: var(--accent);
+  box-shadow: 2px 2px 0 0 var(--ink);
+}
+.ask-span button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.ask.done .ask-span button {
+  cursor: default;
+  opacity: 0.6;
 }
 @media (max-width: 860px) {
   .agents {
@@ -742,7 +704,7 @@
   }
 }
 
-/* The evaluation trace: the request on top, then its way through the rules of each circle to one decision. */
+/* The evaluation trace: the request, then its way through each Wire to one decision: Allow, Ask or Deny. */
 .trace {
   overflow: hidden;
 }
@@ -856,6 +818,19 @@
   background: var(--pink);
   color: #000000;
 }
+.gate-verdict.ask {
+  background: var(--yellow);
+  color: #000000;
+}
+.gate-why {
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--muted);
+}
+.trace-start b.gate-request {
+  overflow-wrap: anywhere;
+}
 .trace-lanes {
   display: grid;
   gap: 0.8rem;
@@ -875,6 +850,19 @@
 .lane.passes {
   background: color-mix(in srgb, var(--green) 28%, var(--surface));
   box-shadow: 4px 4px 0 0 var(--ink);
+}
+.lane.asks {
+  background: color-mix(in srgb, var(--yellow) 32%, var(--surface));
+  box-shadow: 4px 4px 0 0 var(--ink);
+}
+/* An approver does not block a Wire: it turns the answer into an Ask. */
+.lane li.asks {
+  background: var(--yellow);
+  color: #000000;
+  border-style: dashed;
+}
+.lane li.asks::before {
+  content: "✋ ";
 }
 .lane-name {
   display: grid;
@@ -1042,6 +1030,9 @@
 }
 .ent-code .sticker {
   font-family: var(--sans);
+}
+.ent-code + .ent-code {
+  margin-top: 1.2rem;
 }
 .ent-code pre {
   margin: 0;

@@ -1,5 +1,5 @@
-/* The try-it map on the home page (try.js), in the look of this site: ink edges and short hard shadows. Only the home
-   page loads this file; it builds on the tokens of /style.css, and the circles match the Sharing section. */
+/* The try-it map on the home page and on /enterprise/ (try.js), in the look of this site: ink edges and short hard
+   shadows. It builds on the tokens of /style.css; its Rooms and cards follow the Rooms map of kitshn v3. */
 /* The first screen of the home page: the words and the map, centred in the window, and the setup strip under them, with
    all of it in view on a computer. A short window shrinks the headline; a very tall one stops growing the hero. */
 .landing.first {
@@ -84,94 +84,125 @@
   clip-path: inset(50%);
 }
 
-.try-circle {
+/* A Room: a box with an ink edge, a tint of its colour, and its title and Wires on the top edge. The look follows the
+   Rooms map of kitshn v3 (packages/ui/src/rooms/rooms.css). Rooms do not move; cards move between them. */
+.try {
+  --r-room: 12px;
+  --r-card: 8px;
+  --r-ctl: 5px;
+  --r-tag: 4px;
+  --shadow-sm: 2px 2px 0 0 var(--shadow-ink);
+}
+.try-room {
   position: absolute;
   pointer-events: none;
-  border: var(--bw) solid var(--ink);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--c) 22%, transparent);
-  box-shadow: inset 0 0 0 5px var(--c);
+  background: color-mix(in srgb, var(--c, var(--info)) 14%, var(--surface));
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  box-shadow:
+    inset 0 0 0 3px color-mix(in srgb, var(--c, var(--info)) 40%, transparent),
+    var(--shadow);
   transition: box-shadow 160ms ease;
 }
-.try-circle.over {
+.try-room.over {
   box-shadow:
-    inset 0 0 0 5px var(--c),
-    0 0 0 5px var(--accent);
+    inset 0 0 0 4px var(--c, var(--accent)),
+    0 0 0 4px var(--accent),
+    var(--shadow-up);
 }
-.try-name {
+/* Private: calm paper and a dashed muted edge, with no shadow and no ring. */
+.try-room.private {
+  background: color-mix(in srgb, var(--canvas) 78%, var(--raised));
+  border: var(--bw) dashed var(--muted);
+  box-shadow: none;
+}
+.try-room.private.over {
+  border-style: solid;
+  border-color: var(--border);
+  box-shadow: 0 0 0 4px var(--accent);
+}
+/* The title tab sits on the top edge; Wire tags follow it and wrap inside the Room when it is narrow. */
+.try-room-head {
   position: absolute;
-  left: 50%;
-  top: -0.85rem;
-  transform: translateX(-50%);
-  padding: 0.05rem 0.7rem;
-  cursor: grab;
-  pointer-events: auto;
-  touch-action: none;
-  font: inherit;
-  font-size: 0.8rem;
+  left: 12px;
+  right: 12px;
+  top: -13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 4px;
+}
+.try-room-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  margin-right: 2px;
+  padding: 0 10px;
+  font-size: 0.85rem;
   font-weight: 800;
+  letter-spacing: -0.01em;
   white-space: nowrap;
-  color: var(--ink);
   background: var(--surface);
-  border: var(--bw) solid var(--ink);
-  border-radius: var(--pill);
-  box-shadow: 2px 2px 0 0 var(--ink);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
 }
-.try-name.held {
-  cursor: grabbing;
-}
-/* The dot sits on the edge at 45 degrees. Its hit area is larger than its picture, for a finger. */
-.try-grip {
-  position: absolute;
-  left: 85.36%;
-  top: 85.36%;
-  width: 18px;
+.try-who,
+.try-tag {
+  display: inline-flex;
+  align-items: center;
   height: 18px;
-  margin: -9px 0 0 -9px;
-  padding: 0;
-  cursor: nwse-resize;
-  pointer-events: auto;
-  touch-action: none;
+  padding: 0 5px;
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: #19191b;
   background: var(--surface);
-  border: var(--bw) solid var(--ink);
-  border-radius: 50%;
-  box-shadow: 2px 2px 0 0 var(--ink);
-  transition:
-    transform 160ms var(--spring),
-    background 120ms;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
 }
-.try-grip::after {
+.try-who::before {
   content: "";
-  position: absolute;
-  inset: -11px;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  background: var(--c, var(--info));
+  border: var(--bw) solid var(--border);
   border-radius: 50%;
 }
-.try-grip:hover,
-.try-grip.held {
-  transform: scale(1.2);
-  background: var(--accent);
+.try-tag.view {
+  background: var(--info);
+}
+.try-tag.use {
+  background: var(--warning);
+}
+.try-tag.control {
+  background: var(--pink);
+}
+.try-room.private .try-tag {
+  color: var(--muted);
+  border-color: var(--muted);
+  background: var(--canvas);
 }
 
-/* A site: a browser's top bar, a picture of the site, and its name. Grey until someone else can open it. */
+/* A site: a browser's top bar, a picture of the site, and its name. Grey until a Wire or Public reaches it. Its left and
+   top are its centre. */
 .try-card {
   position: absolute;
   z-index: 2;
   width: 132px;
-  margin: -50px 0 0 -66px;
+  translate: -50% -50%;
   overflow: hidden;
   cursor: grab;
   touch-action: none;
   background: var(--surface);
   border: var(--bw) solid var(--ink);
-  border-radius: 10px;
+  border-radius: var(--r-card);
   box-shadow: 3px 3px 0 0 var(--ink);
   transition:
     transform 160ms var(--spring),
     box-shadow 160ms var(--spring);
-}
-/* A server is a short rack; the margin keeps its place at its centre. */
-.try-card.machine {
-  margin-top: -31px;
 }
 .try-card:hover {
   transform: translate(-1px, -1px);
@@ -185,11 +216,16 @@
 }
 .try-bar {
   display: flex;
+  align-items: center;
   gap: 3px;
-  height: 13px;
-  padding: 4px 6px;
+  height: 19px;
+  padding: 0 6px;
   background: var(--raised);
   border-bottom: var(--bw) solid var(--ink);
+  transition: background 240ms ease;
+}
+.try-card.public .try-bar {
+  background: color-mix(in srgb, var(--green) 45%, var(--surface));
 }
 .try-bar i {
   width: 5px;
@@ -214,15 +250,56 @@
   font-weight: 800;
   line-height: 1.3;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-top: var(--bw) solid var(--ink);
 }
-.glide .try-card,
-.glide .try-circle {
+/* Public is its own switch on each card, apart from the Room: grey when off, green when on. */
+.try-pub {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 15px;
+  padding: 0 4px;
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 0.5rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surface);
+  border: var(--bw) solid var(--muted);
+  border-radius: var(--r-tag);
+  transition:
+    background 160ms ease,
+    transform 160ms var(--spring);
+}
+/* A larger hit area than the picture, for a finger. */
+.try-pub::after {
+  content: "";
+  position: absolute;
+  inset: -5px -4px;
+}
+.try-pub:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+  background: var(--accent);
+}
+.try-pub[aria-pressed="true"] {
+  color: #19191b;
+  border-color: var(--ink);
+  background: var(--green);
+}
+.try-pub[aria-pressed="true"]:hover {
+  transform: translate(-1px, -1px);
+}
+.glide .try-card {
   transition:
     left 300ms var(--spring),
-    top 300ms var(--spring),
-    width 300ms var(--spring),
-    height 300ms var(--spring);
+    top 300ms var(--spring);
 }
 
 .try-cursor {
@@ -238,12 +315,10 @@
   opacity: 1;
 }
 
-/* Add site: the button in the corner, and the small form under it. */
+/* Add site: the button on the title line of Private, and the small form under it. try.js places both. */
 .try-new {
   position: absolute;
   z-index: 3;
-  top: 0.6rem;
-  right: 0.6rem;
   padding: 3px 12px;
   font-size: 0.8rem;
 }
@@ -259,8 +334,6 @@
 .try-form {
   position: absolute;
   z-index: 4;
-  top: 3rem;
-  right: 0.6rem;
   display: flex;
   align-items: end;
   gap: 0.5rem;
@@ -371,13 +444,13 @@
 
 @media (prefers-reduced-motion: reduce) {
   .try-card,
-  .try-grip,
+  .try-pub,
+  .try-bar,
   .try-pic,
-  .try-circle,
+  .try-room,
   .try-toast,
   .try-toast.on,
-  .glide .try-card,
-  .glide .try-circle {
+  .glide .try-card {
     transition: none;
   }
   .try-card.held {

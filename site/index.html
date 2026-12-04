@@ -16,10 +16,10 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=2026-11-23" />
-    <link rel="stylesheet" href="/try.css?v=2026-11-23" />
-    <script src="/try.js?v=2026-11-23" defer></script>
-    <script src="/projects.js?v=2026-11-23" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261204" />
+    <link rel="stylesheet" href="/try.css?v=20261204" />
+    <script src="/try.js?v=20261204" defer></script>
+    <script src="/projects.js?v=20261204" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -37,8 +37,10 @@
         <div>
           <h1>Manage online access to your projects with <span class="mark">a drag and drop.</span></h1>
           <p class="lede">
-            See all your websites, apps and home servers on one map. Each circle is a group of people. Drag any project
-            into a circle to share it with a friend, your family or the whole internet, or out to stop. It runs on the free plan of your own Cloudflare account.
+            See all your websites, apps, files and home servers on one map. Each project is a card in a room, and
+            wires on a room say who gets in. Drag a card into a room to share it with a friend or your family, flip
+            Public to open it to the whole internet, or drag it back to Private to stop. It runs on the free plan of
+            your own Cloudflare account.
           </p>
           <div class="actions">
             <a class="btn primary big" href="/install/">Get started free</a>
@@ -47,7 +49,7 @@
         </div>
         <div class="picture">
           <span class="sticker wait one">Try it: share a project</span>
-          <figure class="card try" id="try" aria-label="A small map to try: drag a site into a circle to share it"></figure>
+          <figure class="card try" id="try" aria-label="A small map to try: drag a site into a room to share it, or flip Public"></figure>
         </div>
       </section>
 
@@ -90,14 +92,14 @@
           </li>
           <li class="flow-step">
             <div class="flow-pic map" aria-hidden="true">
-              <div class="map-circle"><span>Everyone</span></div>
+              <div class="map-room"><div class="map-room-head"><b>Sites</b><span class="map-public">PUBLIC</span></div></div>
               <div class="map-paste">index.html dropped</div>
               <div class="map-card"><svg viewBox="0 0 132 64"><rect width="132" height="64" fill="#fff7d1"/><circle cx="23" cy="22" r="12" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/><rect x="44" y="13" width="76" height="6" fill="#19191b"/><rect x="44" y="24" width="52" height="4" fill="#19191b66"/><rect x="11" y="44" width="110" height="12" rx="3" fill="#ff9fb2"/></svg><b>Portfolio</b></div>
-              <div class="map-toast">Portfolio is now shared with Everyone</div>
+              <div class="map-toast">Portfolio is now public</div>
             </div>
             <span class="flow-n">2</span>
             <h3>Drop it on the map</h3>
-            <p>Drop the file on your map, and it becomes a page. Then drag it into Everyone.</p>
+            <p>Drop the file on your map, and it becomes a card. Then drag it into a public room.</p>
           </li>
           <li class="flow-step">
             <div class="flow-pic stage" aria-hidden="true">
@@ -138,26 +140,26 @@
 <span class="c-kw">export default</span> defineApps({</code></pre>
               <ul>
                 <li data-part="website"><pre><code>  <span class="c-key">website</span>: {
-    <span class="c-kind k-static">static</span>: { output: <span class="c-str">"dist"</span> },
-    deploy: [{ on: <span class="c-str">"push"</span>, branch: <span class="c-str">"main"</span>, name: <span class="c-str">"prod"</span> }],
+    <span class="c-kind k-cf-app">"cf-app"</span>: { assets: { folder: <span class="c-str">"dist"</span> }, hostname: <span class="c-str">"trips.you.dev"</span> },
+    public: <span class="c-kw">true</span>,
+    previews: { hostname: <span class="c-str">"trips-pr-{pr}.you.dev"</span> },
   },</code></pre></li>
                 <li data-part="plans"><pre><code>  <span class="c-key">plans</span>: {
-    <span class="c-kind k-worker">worker</span>: { main: <span class="c-str">"plans.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span> },
-    deploy: [{ on: <span class="c-str">"push"</span>, branch: <span class="c-str">"main"</span>, name: <span class="c-str">"prod"</span> }],
+    <span class="c-kind k-cf-app">"cf-app"</span>: { main: <span class="c-str">"plans.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
+                hostname: <span class="c-str">"plans.you.dev"</span> },
   },</code></pre></li>
                 <li data-part="reminders"><pre><code>  <span class="c-key">reminders</span>: {
-    <span class="c-kind k-worker">worker</span>: { main: <span class="c-str">"remind.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
-              crons: [<span class="c-str">"0 7 * * *"</span>] },
-    deploy: [{ on: <span class="c-str">"push"</span>, branch: <span class="c-str">"main"</span>, name: <span class="c-str">"prod"</span> }],
+    <span class="c-kind k-cf-app">"cf-app"</span>: { main: <span class="c-str">"remind.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
+                crons: [<span class="c-str">"0 7 * * *"</span>] },
   },</code></pre></li>
                 <li data-part="storage" class="home"><pre><code>  <span class="c-key">storage</span>: {
-    <span class="c-kind k-compose">compose</span>: { runsOn: [<span class="c-str">"home"</span>], file: <span class="c-str">"storage.yaml"</span> },
-    deploy: [{ on: <span class="c-str">"push"</span>, branch: <span class="c-str">"main"</span>, name: <span class="c-str">"prod"</span> }],
+    <span class="c-kind k-compose">compose</span>: { file: <span class="c-str">"storage.yaml"</span>, hostname: <span class="c-str">"storage.you.dev"</span>,
+               runsOn: [<span class="c-str">"home"</span>] },
   },</code></pre></li>
                 <li data-part="photos" class="home"><pre><code>  <span class="c-key">photos</span>: {
-    <span class="c-kind k-compose">compose</span>: { runsOn: [<span class="c-str">"home"</span>], file: <span class="c-str">"photos.yaml"</span> },
+    <span class="c-kind k-compose">compose</span>: { file: <span class="c-str">"photos.yaml"</span>, hostname: <span class="c-str">"photos.you.dev"</span>,
+               runsOn: [<span class="c-str">"home"</span>] },
     needs: { apps: [<span class="c-str">"storage"</span>] },
-    deploy: [{ on: <span class="c-str">"push"</span>, branch: <span class="c-str">"main"</span>, name: <span class="c-str">"prod"</span> }],
   },</code></pre></li>
               </ul>
               <pre class="fm-close"><code>});</code></pre>
@@ -253,7 +255,7 @@
               <li>No port forwarding, and no public IP needed</li>
               <li>Docker Compose apps run in rootless Docker</li>
               <li>Volumes get encrypted backups every night</li>
-              <li>Share a dev server with <code>kitshn expose 5173</code></li>
+              <li>Share a dev server with <code>kitshn share localhost:5173</code></li>
               <li>Linux and macOS run containers; Windows shares dev servers</li>
               <li>When a machine is off, visitors get a friendly page</li>
             </ul>
@@ -287,7 +289,7 @@
               </li>
               <li>
                 <i></i>
-                <div><b>You allowed this project</b><span>A new project waits on your map until you click Allow.</span></div>
+                <div><b>You allowed this project</b><span>A new project asks you once. Approve it on your map or your phone, and later pushes deploy on their own.</span></div>
               </li>
               <li>
                 <i></i>
@@ -308,7 +310,7 @@
               </li>
               <li>
                 <i></i>
-                <div><b>They're in the right circle</b><span>The cloud checks this before they reach your project.</span></div>
+                <div><b>They have a wire to that room</b><span>The cloud checks this before they reach your project.</span></div>
               </li>
               <li>
                 <i></i>
@@ -316,7 +318,7 @@
               </li>
               <li>
                 <i></i>
-                <div><b>Their access is still on</b><span>Take them out of the circle, and their access ends at once.</span></div>
+                <div><b>Their access is still on</b><span>Remove their wire, and their access ends at once.</span></div>
               </li>
             </ol>
             <div class="safe-live">✓ They're in</div>
@@ -339,7 +341,7 @@
             <p class="lede">The same map, for the apps your company runs.</p>
           </div>
           <ul>
-            <li>Team access by company domain, group or office network</li>
+            <li>Team access by person, group, machine or service token, with timed wires and passkeys</li>
             <li>One deployment pipeline for sites, apps and containers</li>
             <li>Full audit history, with an emergency stop</li>
           </ul>
