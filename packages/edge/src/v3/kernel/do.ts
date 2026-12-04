@@ -28,9 +28,17 @@ import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
+import { REPO_KIND } from "../../core/kinds.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import {
+  evaluatePreviewTrust,
+  repoPolicyFromBody,
+  type PreviewTrustMode,
+  type RepoPreviewPolicy,
+} from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
+import { sqlAllowedRuns } from "../plugins/sql.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
 import { ASK_REASON_MAX_CHARS, answerableAsks, argsHash, askUrl, askView, type AskSpec } from "./asks.ts";
 import {
@@ -357,6 +365,61 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * Worker-level preview trust settings (`DEPLOY_OWNER_IDS`, `DEPLOY_PREVIEW_TRUST`, `DEPLOY_TRUSTED_ACTORS`).
+   * When non-null, the Durable Object enforces the PR preview actor gate with per-repo `repo` card overrides and
+   * `allowed_runs` (`github.rerun_on_allow`), returning 403 with an actionable reason instead of 401.
+   */
+  protected previewGateConfig(): {
+    readonly ownerIds: readonly string[];
+    readonly defaultTrust: PreviewTrustMode;
+    readonly trustedActors: (repo: string) => readonly string[];
+  } | null {
+    return null;
+  }
+
+  /** Enforces the PR preview actor gate for verified GitHub Actions OIDC preview callers. Returns refusal text or null. */
+  private checkPreviewGate(sql: SqlStorage, caller: typeof ForwardedCaller.Type): string | null {
+    if (caller.verifier !== "repo" || !caller.preview) return null;
+    if (!caller.oidcActor || !caller.oidcEvent || !caller.oidcOwner || !caller.oidcRunId) return null;
+    const gate = this.previewGateConfig();
+    if (gate === null) return null;
+    let repoPolicy: RepoPreviewPolicy | null = null;
+    for (const row of sql.exec<{ body: string }>("SELECT body FROM cards WHERE kind = ?", REPO_KIND)) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.body);
+      } catch {
+        continue;
+      }
+      const found = repoPolicyFromBody(parsed, caller.externalId);
+      if (found !== null) {
+        repoPolicy = found;
+        break;
+      }
+    }
+    const runAllowed = sqlAllowedRuns(sql).has(caller.externalId, caller.oidcRunId);
+    const check = evaluatePreviewTrust(
+      {
+        repo: caller.externalId,
+        owner: caller.oidcOwner,
+        actor: caller.oidcActor,
+        actorId: caller.oidcActorId ?? "",
+        eventName: caller.oidcEvent,
+        runId: caller.oidcRunId,
+        preview: caller.preview,
+      },
+      {
+        ownerIds: gate.ownerIds,
+        defaultTrust: gate.defaultTrust,
+        trustedActors: gate.trustedActors(caller.externalId),
+        repoPolicy,
+        runAllowed,
+      },
+    );
+    return check.allowed ? null : check.reason;
+  }
+
+  /**
    * The Cloudflare account API: Worker logs of the v2 `/agent/logs` bridge, and the service token and tunnel of a
    * joining machine (K-602). null: no Worker logs, and no machine joins.
    */
@@ -650,6 +713,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         readonly message: string;
       } {
     const sql = this.ctx.storage.sql;
+    const previewBlocked = this.checkPreviewGate(sql, identity);
+    if (previewBlocked !== null) return { ok: false, status: 403, code: "refused", message: previewBlocked };
     if (pauseModeOf(sql) !== "off")
       return { ok: false, status: 423, code: "paused", message: PAUSED_MESSAGE };
     const graph = loadGraph(sql);
@@ -730,6 +795,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
+    const previewBlocked = this.checkPreviewGate(sql, forwarded.value);
+    if (previewBlocked !== null) return error(403, "refused", previewBlocked);
     const graph = loadGraph(sql);
     const url = new URL(request.url);
     if (url.pathname === CONNECT_PATH) {

@@ -29,9 +29,9 @@ export interface V3VerifierConfig {
 }
 
 /**
- * The default verifier chain: `cf-access` (person and token), then `github` (repo, with the preview actor gate).
- * Known limit: the Worker has no `isAllowedRun` of its own, because allowed runs live in the Durable Object. Pass one
- * in `github` until the Worker reads them. Revisit when `github.rerun_on_allow` runs end to end.
+ * The default verifier chain: `cf-access` (person and token), then `github` (repo). When `github.deferPreviewGate` is
+ * true (as in `worker.ts`), the Worker verifies the OIDC JWT signature and `ownerIds`, and the Durable Object enforces
+ * the PR preview actor gate against the `repo` card policy and `allowed_runs` table.
  */
 export function createV3Verifier(config: V3VerifierConfig): Verify {
   const access = cfAccessPlugin(config.access).verifier;
@@ -62,7 +62,32 @@ export const ForwardedCaller = Schema.Struct({
   oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
   oidcRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Verified GitHub actor login from OIDC, when present. */
+  oidcActor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Verified numeric GitHub actor ID from OIDC, when present. */
+  oidcActorId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Verified GitHub Actions event name from OIDC, when present. */
+  oidcEvent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Verified GitHub repository owner login from OIDC, when present. */
+  oidcOwner: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
+
+/** Packs a verified Worker identity into the `ForwardedCaller` header/RPC shape for the Durable Object. */
+export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean): typeof ForwardedCaller.Type {
+  return {
+    verifier: identity.verifier,
+    externalId: identity.externalId,
+    passkey,
+    preview: identity.preview,
+    ...(identity.oidcPr === undefined ? {} : { oidcPr: identity.oidcPr }),
+    ...(identity.oidcRepoId === undefined ? {} : { oidcRepoId: identity.oidcRepoId }),
+    ...(identity.oidcRunId === undefined ? {} : { oidcRunId: identity.oidcRunId }),
+    ...(identity.oidcActor === undefined ? {} : { oidcActor: identity.oidcActor }),
+    ...(identity.oidcActorId === undefined ? {} : { oidcActorId: identity.oidcActorId }),
+    ...(identity.oidcEvent === undefined ? {} : { oidcEvent: identity.oidcEvent }),
+    ...(identity.oidcOwner === undefined ? {} : { oidcOwner: identity.oidcOwner }),
+  };
+}
 
 export const STATE_PATH = "/api/state";
 export const LAYOUT_PATH = "/api/layout";
@@ -142,15 +167,7 @@ export async function routeKernel(
   // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
   if (passkeyRoute && !identity.passkeyApp)
     return refuse(403, "passkey", "This route needs a session of the passkey Access app.");
-  return forwardCaller(request, stub, {
-    verifier: identity.verifier,
-    externalId: identity.externalId,
-    passkey: passkeyRoute,
-    preview: identity.preview,
-    ...(identity.oidcPr === undefined ? {} : { oidcPr: identity.oidcPr }),
-    ...(identity.oidcRepoId === undefined ? {} : { oidcRepoId: identity.oidcRepoId }),
-    ...(identity.oidcRunId === undefined ? {} : { oidcRunId: identity.oidcRunId }),
-  });
+  return forwardCaller(request, stub, toForwardedCaller(identity, passkeyRoute));
 }
 
 /** Forwards a verified request to `stub` with the caller header, which the Worker alone sets (it replaces any copy). */

@@ -149,7 +149,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
 
 ### 2.4 Preview gating & secrets
 - One `repo` card/Member per repository (no per-branch chips).
-- The `github` edge plugin gates PR previews by OIDC `actor` (default: repo owner / trusted authors), letting trusted PR previews use the full secret set safely while blocking untrusted PRs.
+- The `github` edge plugin gates PR previews by OIDC event and `actor`. By default (`previewTrust: "same-repo"`), same-repo `pull_request` OIDC runs pass (GitHub never mints OIDC tokens for fork PRs on `pull_request`), while `pull_request_target` requires an explicitly trusted actor or `github.rerun_on_allow`. Each `repo` card can override `previewTrust` (`"same-repo"` | `"strict"`), `trustedActors`, and `blockedActors`, and Worker env vars (`DEPLOY_PREVIEW_TRUST`, `DEPLOY_TRUSTED_ACTORS`) set global defaults. Blocked runs receive `403` with the actor and run id.
 - High-sensitivity `secret-store` cards (or keys) also have an optional **`allow in previews`** toggle and optional preview override values.
 
 ---

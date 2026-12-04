@@ -19,7 +19,7 @@ import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import type { ContentAnswer } from "./kernel/content.ts";
-import { createV3Verifier, routeKernel, type Verify } from "./kernel/router.ts";
+import { createV3Verifier, routeKernel, toForwardedCaller, type Verify } from "./kernel/router.ts";
 import {
   accessKeys,
   cfAccessPlugin,
@@ -32,7 +32,13 @@ import {
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { filesPlugin, r2Bucket } from "./plugins/files.ts";
-import { githubAppClient, githubPlugin, type GithubVerifyConfig } from "./plugins/github.ts";
+import {
+  githubAppClient,
+  githubPlugin,
+  parsePreviewTrustEnv,
+  parseTrustedActorsEnv,
+  type GithubVerifyConfig,
+} from "./plugins/github.ts";
 import { rerunWorkflowRun } from "./plugins/github-app.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "./plugins/sql.ts";
 import { storesPlugin } from "./plugins/stores.ts";
@@ -83,6 +89,10 @@ export interface V3Env {
   readonly GITHUB_APP_KEY?: string;
   /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Empty: no repo signs in. */
   readonly DEPLOY_OWNER_IDS?: string;
+  /** Default PR preview trust mode: `"same-repo"` (default) or `"strict"`. Per-repo `repo` cards can override it. */
+  readonly DEPLOY_PREVIEW_TRUST?: string;
+  /** Comma-separated GitHub logins (or `owner/repo:login`) trusted for PR previews even in strict / `pull_request_target` mode. */
+  readonly DEPLOY_TRUSTED_ACTORS?: string;
   /** Comma-separated emails. A fresh, empty store seeds them as the owners of `admin` (K-105). */
   readonly OWNER_EMAILS?: string;
   /** Local development only: the email to act as. Honoured only on localhost. */
@@ -133,15 +143,23 @@ const ownerIds = (env: V3Env) =>
     .map((id) => id.trim())
     .filter((id) => id !== "");
 
-function githubVerifyConfig(env: V3Env): GithubVerifyConfig | null {
+function githubVerifyConfig(env: V3Env, deferPreviewGate = false): GithubVerifyConfig | null {
   const owners = ownerIds(env);
-  return owners.length === 0 ? null : { audience: `https://${env.KITSHN_HOST}`, ownerIds: owners };
+  return owners.length === 0
+    ? null
+    : {
+        audience: `https://${env.KITSHN_HOST}`,
+        ownerIds: owners,
+        previewTrust: parsePreviewTrustEnv(env.DEPLOY_PREVIEW_TRUST),
+        trustedActors: parseTrustedActorsEnv(env.DEPLOY_TRUSTED_ACTORS),
+        deferPreviewGate,
+      };
 }
 
 /** The verifier chain, then the dev identity on localhost when no verifier proves the request. */
 export function v3Verifier(env: V3Env): Verify {
   const access = accessConfig(env);
-  const chain = access === null ? null : createV3Verifier({ access, github: githubVerifyConfig(env) });
+  const chain = access === null ? null : createV3Verifier({ access, github: githubVerifyConfig(env, true) });
   return async (request) => {
     const identity = chain === null ? null : await chain(request);
     if (identity !== null) return identity;
@@ -275,6 +293,16 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override backupBucket(): BucketLister | null {
     return this.env.BUCKET ?? null;
+  }
+
+  protected override previewGateConfig() {
+    const owners = ownerIds(this.env);
+    if (owners.length === 0) return null;
+    return {
+      ownerIds: owners,
+      defaultTrust: parsePreviewTrustEnv(this.env.DEPLOY_PREVIEW_TRUST),
+      trustedActors: parseTrustedActorsEnv(this.env.DEPLOY_TRUSTED_ACTORS),
+    };
   }
 
   protected override createConnect(): ConnectConfig {
@@ -540,16 +568,7 @@ async function handleBundleUpload(
       { ok: false, error: { code: "invalid", message: "The source bundle is larger than 95 MB." } },
       { status: 413 },
     );
-  const auth = await stub.authorizeBundle(
-    {
-      verifier: identity.verifier,
-      externalId: identity.externalId,
-      passkey: false,
-      preview: identity.preview,
-      ...(identity.oidcPr === undefined ? {} : { oidcPr: identity.oidcPr }),
-    },
-    cardId,
-  );
+  const auth = await stub.authorizeBundle(toForwardedCaller(identity, false), cardId);
   if (!auth.ok)
     return Response.json(
       { ok: false, error: { code: auth.code, message: auth.message } },
