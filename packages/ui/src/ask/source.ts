@@ -35,7 +35,10 @@ const SOMEONE = "an approver";
  * Limits: the kernel does not tell the viewer who they are, so `byYou` is false, and it keeps no Wire id or scopes
  * of an approval, so the Wire is `unknown` and the scopes show the defaults. Revisit when `askView` carries them.
  */
-function stateOf(ask: KernelAsk, view: Pick<AskView, "card" | "requested">): AskState {
+function stateOf(
+  ask: KernelAsk,
+  view: Pick<AskView, "card" | "requested" | "choices" | "chosenPlaceId">,
+): AskState {
   const by = ask.answeredByName ?? SOMEONE;
   switch (ask.state) {
     case "pending":
@@ -62,7 +65,9 @@ export function toAskView(ask: KernelAsk): AskView {
   if (shown.length === 0) throw new Error(`Ask ${ask.id} has no requirement`);
   const card = ask.cardId === null ? null : { id: ask.cardId as CardId, name: ask.cardName ?? ask.cardId };
   const room = ask.roomId === null ? null : { id: ask.roomId as RoomId, name: ask.roomName ?? ask.roomId };
-  const view = { card, requested: ask.requestedDuration };
+  const choices = ask.choices?.map((each) => ({ ...each })) ?? null;
+  const chosenPlaceId = ask.chosenPlaceId;
+  const view = { card, requested: ask.requestedDuration, choices, chosenPlaceId };
   return {
     id: ask.id,
     caller: { id: ask.caller, name: ask.callerName, verifier: ask.callerVerifier },
@@ -77,6 +82,9 @@ export function toAskView(ask: KernelAsk): AskView {
     needsPasskey: ask.pending.some((entry) => entry.needsPasskey),
     expiresAt: ask.expiresAt,
     state: stateOf(ask, view),
+    placeRunsOn: ask.placeRunsOn,
+    choices,
+    chosenPlaceId,
   };
 }
 

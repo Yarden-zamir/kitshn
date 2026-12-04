@@ -58,6 +58,10 @@ export const ForwardedCaller = Schema.Struct({
   preview: Schema.Boolean,
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   oidcPr: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** Verified numeric GitHub repository ID from OIDC, when present. */
+  oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Verified GitHub Actions workflow run ID from OIDC, when present. */
+  oidcRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 export const STATE_PATH = "/api/state";
@@ -144,6 +148,8 @@ export async function routeKernel(
     passkey: passkeyRoute,
     preview: identity.preview,
     ...(identity.oidcPr === undefined ? {} : { oidcPr: identity.oidcPr }),
+    ...(identity.oidcRepoId === undefined ? {} : { oidcRepoId: identity.oidcRepoId }),
+    ...(identity.oidcRunId === undefined ? {} : { oidcRunId: identity.oidcRunId }),
   });
 }
 

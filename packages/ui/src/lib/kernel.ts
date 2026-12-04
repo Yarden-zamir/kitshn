@@ -7,6 +7,7 @@ import {
   type AskDuration,
   type AskId,
   type Card,
+  type CardId,
   type GraphInput,
   type Member,
   type MemberId,
@@ -39,6 +40,19 @@ export interface KernelState {
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
 
+/** One machine that a deploy Ask can run on, resolved live from the graph and machine status. */
+export interface KernelPlaceChoice {
+  readonly id: CardId;
+  readonly label: string;
+  readonly detail: string;
+  readonly labels: readonly string[];
+  /** Derived from the machine, such as `os:linux` and `arch:arm64`. */
+  readonly factLabels: readonly string[];
+  readonly online: boolean;
+  /** The viewer has control of this machine for the op. */
+  readonly canApprove: boolean;
+}
+
 /** One Ask as `askView` (kernel/asks.ts) sends it: with the names, so `/ask/<askId>` needs no `/api/state`. */
 export interface KernelAsk {
   readonly id: AskId;
@@ -62,6 +76,12 @@ export interface KernelAsk {
   readonly roomName: string | null;
   readonly reason: string | null;
   readonly requestedDuration: AskDuration;
+  /** The labels that a deploy machine needs besides `deploy`; null: the Ask does not pick a machine. */
+  readonly placeRunsOn: readonly string[] | null;
+  /** The machines that match `placeRunsOn`; null: the Ask does not pick a machine. */
+  readonly choices: readonly KernelPlaceChoice[] | null;
+  /** The machine that the approver picked; null while pending or with no choices. */
+  readonly chosenPlaceId: CardId | null;
   /** Who answered; null while pending. */
   readonly answeredBy: string | null;
   readonly answeredByName: string | null;
@@ -144,7 +164,21 @@ const isRequirement = (value: unknown): value is Requirement =>
 const stringOrNull = (value: unknown) => value === null || typeof value === "string";
 const isDuration = (value: unknown): value is AskDuration => DURATION_ORDER.some((each) => each === value);
 
-/** Checks one Ask of `GET /api/asks/pending` or `GET /api/asks/<askId>`. */
+const isStrings = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((each) => typeof each === "string");
+
+const isPlaceChoice = (value: unknown): value is KernelPlaceChoice =>
+  isRecord(value) &&
+  ["id", "label", "detail"].every((key) => typeof value[key] === "string") &&
+  isStrings(value.labels) &&
+  isStrings(value.factLabels) &&
+  typeof value.online === "boolean" &&
+  typeof value.canApprove === "boolean";
+
+/**
+ * Checks one Ask of `GET /api/asks/pending` or `GET /api/asks/<askId>`. The machine fields are optional on the
+ * wire (an older Worker omits them) and decode to null when absent.
+ */
 export function decodeAsk(value: unknown): KernelAsk {
   const ok =
     isRecord(value) &&
@@ -168,5 +202,10 @@ export function decodeAsk(value: unknown): KernelAsk {
         isRecord(entry) && isRequirement(entry.requirement) && typeof entry.needsPasskey === "boolean",
     );
   if (!ok) throw new Error("The answer is not a kernel Ask");
-  return value as unknown as KernelAsk;
+  const { placeRunsOn = null, choices = null, chosenPlaceId = null } = value;
+  if (placeRunsOn !== null && !isStrings(placeRunsOn)) throw new Error("The Ask placeRunsOn is not a list");
+  if (choices !== null && !(Array.isArray(choices) && choices.every(isPlaceChoice)))
+    throw new Error("The Ask choices are not machine choices");
+  if (!stringOrNull(chosenPlaceId)) throw new Error("The Ask chosenPlaceId is not a string");
+  return { ...value, placeRunsOn, choices, chosenPlaceId } as unknown as KernelAsk;
 }

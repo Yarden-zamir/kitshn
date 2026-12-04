@@ -50,6 +50,19 @@ export type AskState =
 
 export type AskStatus = AskState["status"];
 
+/** A machine that a deploy Ask can run on. */
+export interface PlaceChoice {
+  readonly id: CardId;
+  readonly label: string;
+  /** OS and architecture, or the online state when the machine does not report its OS. */
+  readonly detail: string;
+  readonly labels: readonly string[];
+  readonly factLabels: readonly string[];
+  readonly online: boolean;
+  /** The viewer may approve a deploy to this machine. */
+  readonly canApprove: boolean;
+}
+
 export interface AskView {
   readonly id: AskId;
   /** `verifier` is null when this viewer does not see the caller Member. */
@@ -73,20 +86,57 @@ export interface AskView {
   readonly needsPasskey: boolean;
   readonly expiresAt: number;
   readonly state: AskState;
+  /** The labels that a deploy machine needs besides `deploy`; null: the Ask does not pick a machine. */
+  readonly placeRunsOn: readonly string[] | null;
+  /** The matching machines; null: the Ask does not pick a machine. An empty list: no machine matches yet. */
+  readonly choices: readonly PlaceChoice[] | null;
+  /** The machine that the approver picked. */
+  readonly chosenPlaceId: CardId | null;
 }
 
 export interface Choice {
   readonly duration: Duration;
   readonly targetScope: TargetScope;
   readonly opScope: OpScope;
+  /** The machine to deploy to, on an Ask with `choices`. */
+  readonly selectedPlaceId?: CardId;
 }
 
+/** The machine that the picker starts at: the first one that the viewer may approve, else the first one. */
+export const defaultPlaceId = (choices: readonly PlaceChoice[] | null): CardId | null =>
+  (choices?.find((each) => each.canApprove) ?? choices?.[0])?.id ?? null;
+
 /** The choice that the strips start at. An Ask on a Room has no card scope. */
-export const defaultChoice = (ask: Pick<AskView, "card" | "requested">): Choice => ({
-  duration: ask.requested,
-  targetScope: ask.card === null ? "room" : "card",
-  opScope: "op",
-});
+export function defaultChoice(
+  ask: Pick<AskView, "card" | "requested" | "choices" | "chosenPlaceId">,
+): Choice {
+  const placeId = ask.chosenPlaceId ?? defaultPlaceId(ask.choices);
+  return {
+    duration: ask.requested,
+    targetScope: ask.card === null ? "room" : "card",
+    opScope: "op",
+    ...(placeId !== null && { selectedPlaceId: placeId }),
+  };
+}
+
+/** The picked machine of `choice`, or null when the Ask picks no machine or none is picked. */
+export const selectedPlace = (ask: AskView, choice: Choice): PlaceChoice | null =>
+  ask.choices?.find((each) => each.id === choice.selectedPlaceId) ?? null;
+
+/**
+ * `choice` with a machine pick that is in the live `ask.choices`. The choices change while the card is open (a
+ * machine gains or loses a label), so a pick that is gone or was never made falls back to the default pick.
+ */
+export function effectiveChoice(ask: AskView, choice: Choice): Choice {
+  if (ask.choices === null || selectedPlace(ask, choice) !== null) return choice;
+  const { selectedPlaceId: _gone, ...scopes } = choice;
+  const placeId = defaultPlaceId(ask.choices);
+  return placeId === null ? scopes : { ...scopes, selectedPlaceId: placeId };
+}
+
+/** Approve needs a picked machine that the viewer may approve, on an Ask with `choices`. */
+export const canApproveChoice = (ask: AskView, choice: Choice): boolean =>
+  ask.choices === null || selectedPlace(ask, choice)?.canApprove === true;
 
 export const initialChoice = (ask: AskView): Choice =>
   ask.state.status === "approved" ? ask.state.choice : defaultChoice(ask);
@@ -109,15 +159,20 @@ export function wirePreview(ask: AskView, choice: Choice): string {
       : ask.room === null
         ? `the Room of ${targetName(ask)}`
         : `Room ${ask.room.name}`;
+  const place = selectedPlace(ask, choice);
   const span = choice.duration === "forever" ? "forever" : `for ${DURATIONS[choice.duration].label}`;
-  return `${ask.caller.name} gets ${what} on ${where} ${span}`;
+  return `${ask.caller.name} gets ${what} on ${where}${place === null ? "" : ` and ${place.label}`} ${span}`;
 }
 
-export const approveInput = (ask: AskView, choice: Choice): AskAnswer => ({
-  askId: ask.id,
-  answer: "approve",
-  ...choice,
-});
+export function approveInput(ask: AskView, choice: Choice): AskAnswer {
+  const { selectedPlaceId, ...scopes } = choice;
+  return {
+    askId: ask.id,
+    answer: "approve",
+    ...scopes,
+    ...(ask.choices !== null && selectedPlaceId !== undefined && { choice: selectedPlaceId }),
+  };
+}
 
 /** `mm:ss`, or `h:mm:ss` from one hour. */
 export function countdown(ms: number): string {

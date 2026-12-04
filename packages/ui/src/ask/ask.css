@@ -115,6 +115,79 @@ body {
   border: var(--bw) dashed var(--border);
   border-radius: var(--r-ctl);
 }
+.ask-places {
+  display: grid;
+  gap: 6px;
+}
+.ask-place {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring);
+}
+.ask-place:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow-sm);
+}
+.ask-place:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.ask-place[aria-checked="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+.ask-place[aria-checked="true"] .muted {
+  color: var(--accent-fg);
+}
+.ask-place:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.ask-place:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.ask-place-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ask-place-detail {
+  margin-left: auto;
+  font-size: 0.75rem;
+}
+.ask-place-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+/* Labels are exact lowercase ids: show them as typed. */
+.ask-place-tags .tag:not(.warning),
+.ask-empty .tag {
+  font-family: var(--mono);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ask-empty {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.7;
+  background: var(--tint);
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-ctl);
+}
 .ask-answered {
   display: flex;
   align-items: center;

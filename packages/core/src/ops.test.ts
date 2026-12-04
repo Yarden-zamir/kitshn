@@ -35,6 +35,7 @@ const samples = {
     externalId: "a@example.com",
   },
   "ask.answer": { askId: "a1", answer: "approve", duration: "1h", targetScope: "card", opScope: "op" },
+  "place.set_labels": { placeId: "m1", labels: ["deploy", "docker", "arch:arm64"] },
   "ask.cancel": { askId: "a1" },
   "change.undo": { changeId: "ch1" },
   "pause.set": { paused: true },
@@ -109,9 +110,24 @@ describe("OpRegistry", () => {
       ["card.set_data", { cardId: "c1", data: {} }],
       ["room.rename", { roomId: "r1", name: "" }],
       ["ask.answer", { askId: "a1", answer: "approve" }],
+      ["ask.answer", { ...samples["ask.answer"], choice: "has space" }],
+      ["place.set_labels", { placeId: "m1", labels: ["Docker"] }],
+      ["place.set_labels", { placeId: "m1", labels: ["-docker"] }],
+      ["place.set_labels", { placeId: "m1", labels: ["docker", "docker"] }],
+      ["place.set_labels", { placeId: "m1", labels: Array.from({ length: 21 }, (_, i) => `l${i}`) }],
+      ["place.set_labels", { placeId: "m1", labels: ["x".repeat(41)] }],
     ];
     for (const [name, input] of bad)
       expect(() => decodeOpInput(name, input), JSON.stringify(input)).toThrow();
+  });
+
+  it("takes an optional machine choice on an approval", () => {
+    const withChoice = { ...samples["ask.answer"], choice: "m1" };
+    expect(decodeOpInput("ask.answer", withChoice)).toEqual(withChoice);
+    expect(decodeOpInput("place.set_labels", { placeId: "m1", labels: [] })).toEqual({
+      placeId: "m1",
+      labels: [],
+    });
   });
 
   it("knows its op names", () => {

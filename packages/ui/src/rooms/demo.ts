@@ -57,7 +57,7 @@ const card = (
   id: string,
   kind: string,
   roomId: string,
-  body: Record<string, string>,
+  body: Record<string, string | readonly string[]>,
   extra: Partial<Pick<Card, "public" | "placeId">> = {},
 ): Card => ({
   id: id as CardId,
@@ -130,6 +130,7 @@ export function demoGraph(now: number): GraphInput {
         title: "studio",
         status: "online",
         address: "studio.example.com",
+        labels: ["deploy", "docker"],
       }),
       card("pi", "place", "machines", { title: "pi", status: "offline" }),
       card(
@@ -292,6 +293,14 @@ type DemoChange = Omit<Change, "undoneBy"> & { readonly cards: readonly string[]
 
 /** A kernel-like summary of a call, such as `card.move riffle games`, and the cards that it names. */
 function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "cards"> {
+  if (call.name === "place.set_labels") {
+    const { placeId, labels } = call.input;
+    return {
+      summary: `place.set_labels ${placeId} ${labels.join(",")}`,
+      memberName: "you",
+      cards: [placeId],
+    };
+  }
   const input = call.input as Readonly<Record<string, unknown>>;
   const words = Object.values(input).filter((value): value is string => typeof value === "string");
   const cards = [input.cardId, input.targetKind === "card" ? input.targetId : null].filter(
@@ -526,6 +535,7 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
     asks: demoSource(),
     panels: demoPanelsSource({
       wait,
+      run,
       graph: () => snapshot.graph,
       changes: (cardId) =>
         log

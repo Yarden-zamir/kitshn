@@ -207,6 +207,120 @@ describe("over the Worker", () => {
     expect(http.sent.at(-1)).toEqual({ route: "POST /api/machines/join-token", body: { name: "pi" } });
   });
 
+  it("Machines shows labels and OS facts, and edits labels with place.set_labels", async () => {
+    const studio = {
+      id: "studio",
+      name: "studio",
+      roomId: "machines",
+      online: true,
+      version: "3.0.0",
+      os: "linux/arm64",
+      labels: ["deploy"],
+      factLabels: ["os:linux", "arch:arm64"],
+    };
+    const http = worker({
+      "GET /api/machines": { machines: [studio] },
+      "POST /op/place.set_labels": { ok: true, data: { changeId: "c1" } },
+    });
+    render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
+    const item = await screen.findByRole("listitem", { name: "studio" });
+    const labels = within(item).getByRole("list", { name: "Labels of studio" });
+    expect(within(labels).getByText("arch:arm64")).toBeTruthy();
+    // A fact label is read-only: only manual labels have a remove button.
+    expect(
+      within(labels)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Remove label deploy"]);
+
+    const input = within(item).getByLabelText("New label for studio");
+    await userEvent.type(input, "Bad Label");
+    expect(within(item).getByRole("button", { name: "+ Add label" })).toHaveProperty("disabled", true);
+    await userEvent.clear(input);
+    await userEvent.type(input, "Docker{Enter}");
+    await waitFor(() =>
+      expect(http.sent.find((each) => each.route === "POST /op/place.set_labels")?.body).toEqual({
+        placeId: "studio",
+        labels: ["deploy", "docker"],
+      }),
+    );
+    await waitFor(() => expect(http.routes().filter((r) => r === "GET /api/machines")).toHaveLength(2));
+
+    await userEvent.click(within(item).getByRole("button", { name: "Remove label deploy" }));
+    await waitFor(() =>
+      expect(http.sent.at(-2)).toEqual({
+        route: "POST /op/place.set_labels",
+        body: { placeId: "studio", labels: [] },
+      }),
+    );
+  });
+
+  it("Machines sends a label edit again through the passkey app when the admin Wire needs a passkey", async () => {
+    const http = worker({
+      "GET /api/machines": {
+        machines: [{ id: "studio", name: "studio", roomId: "machines", online: true, version: null }],
+      },
+      "POST /op/place.set_labels": { ok: false, error: { code: "passkey", message: "Needs a passkey." } },
+      "POST /op/passkey/place.set_labels": { ok: true, data: { changeId: "c1" } },
+    });
+    render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
+    const item = await screen.findByRole("listitem", { name: "studio" });
+    await userEvent.type(within(item).getByLabelText("New label for studio"), "gpu{Enter}");
+    await waitFor(() => expect(http.routes()).toContain("POST /op/passkey/place.set_labels"));
+    expect(http.sent.find((each) => each.route === "POST /op/passkey/place.set_labels")?.body).toEqual({
+      placeId: "studio",
+      labels: ["gpu"],
+    });
+    await waitFor(() =>
+      expect(within(item).getByLabelText("New label for studio")).toHaveProperty("value", ""),
+    );
+    expect(within(item).queryByText(/Could not save/)).toBeNull();
+  });
+
+  it("Machines keeps a half-typed label when another label is removed", async () => {
+    worker({
+      "GET /api/machines": {
+        machines: [
+          {
+            id: "studio",
+            name: "studio",
+            roomId: "machines",
+            online: true,
+            version: null,
+            labels: ["deploy"],
+          },
+        ],
+      },
+      "POST /op/place.set_labels": { ok: true, data: { changeId: "c1" } },
+    });
+    render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
+    const item = await screen.findByRole("listitem", { name: "studio" });
+    const input = within(item).getByLabelText("New label for studio");
+    await userEvent.type(input, "doc");
+    await userEvent.click(within(item).getByRole("button", { name: "Remove label deploy" }));
+    await waitFor(() => expect(input).toHaveProperty("disabled", false));
+    expect(within(item).getByLabelText("New label for studio")).toHaveProperty("value", "doc");
+  });
+
+  it("Machines reads an older /api/machines with no labels, and shows a refused label edit", async () => {
+    worker({
+      "GET /api/machines": {
+        machines: [{ id: "studio", name: "studio", roomId: "machines", online: false, version: null }],
+      },
+      "POST /op/place.set_labels": {
+        ok: false,
+        error: { code: "forbidden", message: "Needs control on studio." },
+      },
+    });
+    render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
+    const item = await screen.findByRole("listitem", { name: "studio" });
+    expect(within(item).getByText("No labels yet.")).toBeTruthy();
+    await userEvent.type(within(item).getByLabelText("New label for studio"), "gpu{Enter}");
+    expect(await within(item).findByText("Could not save the labels: Needs control on studio.")).toBeTruthy();
+    // A failed add keeps the typed label, so the admin can retry.
+    expect(within(item).getByLabelText("New label for studio")).toHaveProperty("value", "gpu");
+  });
+
   it("Machines shows the Worker's refusal of a join token, such as a pause", async () => {
     worker({
       "GET /api/machines": { machines: [] },

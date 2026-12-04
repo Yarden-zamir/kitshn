@@ -31,7 +31,7 @@ import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
-import { answerableAsks, argsHash, askView } from "./asks.ts";
+import { answerableAsks, argsHash, askView, type AskSpec } from "./asks.ts";
 import {
   accessAudiences,
   resolveContent,
@@ -57,6 +57,7 @@ import {
 import type { Broadcast, LiveEvent } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
+import type { PlaceRuntimeInfo } from "./placement.ts";
 import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
@@ -377,6 +378,38 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Reruns a GitHub Actions workflow run after an approved Ask that the run made. null: no GitHub App is configured,
+   * so the run stays failed and its owner reruns it by hand.
+   */
+  protected rerunWorkflow(_repoId: string, _runId: string): Promise<void> | null {
+    return null;
+  }
+
+  /** The live status of a machine's daemon, for place matching. Offline when this kitshn takes no daemons. */
+  private machineStatus(placeId: CardId): PlaceRuntimeInfo {
+    return this.bridge()?.status(placeId) ?? { online: false, version: null, os: null };
+  }
+
+  /** Starts the rerun of the workflow run that an approved Ask waits on. It logs a failure and never throws. */
+  private approvedAsk(spec: AskSpec): void {
+    const run = spec.repoRun;
+    if (run === undefined) return;
+    let rerun: Promise<void> | null;
+    try {
+      rerun = this.rerunWorkflow(run.repoId, run.runId);
+    } catch (rerunError) {
+      console.error(`v3 rerun of ${run.repo} run ${run.runId} failed`, rerunError);
+      return;
+    }
+    if (rerun === null) return;
+    this.ctx.waitUntil(
+      rerun.catch((rerunError: unknown) => {
+        console.error(`v3 rerun of ${run.repo} run ${run.runId} failed`, rerunError);
+      }),
+    );
+  }
+
   /** Called when an R2 compose deploy bundle is no longer needed; ProductionKitshnV3 deletes it from R2. */
   protected onBundleDone(_bundleId: string): void {}
 
@@ -429,6 +462,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deploy = deployPlugin({
       sql,
+      storage: this.ctx.storage,
+      machineStatus: (placeId) => this.machineStatus(placeId),
       bridge,
       publish,
       scheduleReconcile: async () => {
@@ -620,7 +655,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             ? (findLeaf(graph, verifier, externalId) ?? machineMember(graph, externalId))
             : null,
         now: Date.now(),
-        machineStatus: (placeId) => this.bridge()?.status(placeId) ?? { online: false, version: null },
+        machineStatus: (placeId) => this.machineStatus(placeId),
         opNames: () => [...opNames, ...this.registry().ops.keys()],
         logs: this.accountApi(),
         composeLogs: (placeId, project, search) =>
@@ -639,7 +674,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     // Only a call that can run an op makes the leaf of a new attested subject.
-    const makesLeaf = path.startsWith("/op/") || (path === "/mcp" && isToolCall(mcpBody));
+    const makesLeaf =
+      (request.method === "POST" && path.startsWith("/op/")) || (path === "/mcp" && isToolCall(mcpBody));
     const resolved = await this.callerOf(request, graph, forwarded.value, { opPath, askRead, makesLeaf });
     if (resolved instanceof Response) return resolved;
     const { labels, plugin } = resolved;
@@ -660,6 +696,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passkey: forwarded.value.passkey,
       preview: forwarded.value.preview,
       ...(forwarded.value.oidcPr === undefined ? {} : { oidcPr: forwarded.value.oidcPr }),
+      ...(forwarded.value.oidcRepoId === undefined ? {} : { oidcRepoId: forwarded.value.oidcRepoId }),
+      ...(forwarded.value.oidcRunId === undefined ? {} : { oidcRunId: forwarded.value.oidcRunId }),
       ask: { ...hint, labels },
       plugin,
     };
@@ -721,7 +759,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
-      return Response.json({ asks: asks.map((ask) => askView(ask, graph, now)) });
+      const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
+      return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
     if (path.startsWith(ASKS_PREFIX) && request.method === "GET") {
       const ask = store.getAsk(sql, path.slice(ASKS_PREFIX.length));
@@ -731,7 +770,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (ask.caller !== memberId && !leavesOf(graph, ask.approver as MemberId).has(memberId))
       )
         return error(404, "not-found", "No such Ask.");
-      return Response.json(askView(ask, graph, now));
+      return Response.json(
+        askView(ask, graph, now, { viewer: memberId, machineStatus: (id) => this.machineStatus(id) }),
+      );
     }
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
@@ -747,7 +788,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         graph,
         viewer: memberId,
         now,
-        machineStatus: (placeId) => this.bridge()?.status(placeId) ?? { online: false, version: null },
+        machineStatus: (placeId) => this.machineStatus(placeId),
         cloudflare: this.cloudflare()?.client ?? null,
       });
     return error(404, "not-found", "No such kernel route.");
@@ -850,6 +891,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", `The plugin name ${check.payload.plugin} belongs to kitshn itself.`);
       pluginName = check.payload.plugin;
     }
+    if (identity.verifier === "repo" && own === null && path.makesLeaf) {
+      const leaf = this.repoLeaf(identity.externalId);
+      if (leaf === "paused") return error(423, "paused", "kitshn is paused, so it makes no new repo Member.");
+      if (leaf === "invalid")
+        return error(403, "refused", `The repo ${identity.externalId} is not owner/name.`);
+      return { memberId: leaf, labels: null, plugin: null };
+    }
     const memberId =
       own ?? (machinePath && machine !== null ? findLeaf(graph, "place", machine.placeId) : null);
     if (memberId === null) return error(403, "refused", "No member holds this identity.");
@@ -858,6 +906,48 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       labels: null,
       plugin: pluginName === null || machine === null ? null : { name: pluginName, placeId: machine.placeId },
     };
+  }
+
+  /**
+   * The leaf of a GitHub repo (`owner/name`) that the verifier trusts but that no owner added yet. Its first op call
+   * makes the leaf `repo:<owner/name>` and puts it in the Member set `github:<owner>`, which the first repo of that
+   * owner makes. A Wire on the set reaches every repo of the owner. A pause makes no leaf (K-1504).
+   */
+  private repoLeaf(rawExternalId: string): MemberId | "paused" | "invalid" {
+    const sql = this.ctx.storage.sql;
+    // GitHub names ignore case, and the verifier and the v2 importer store repo leaves in lower case.
+    const externalId = rawExternalId.toLowerCase();
+    const parts = externalId.split("/");
+    const [owner, name] = parts;
+    if (parts.length !== 2 || !owner || !name) return "invalid";
+    const leafId = `repo:${externalId}` as MemberId;
+    const setId = `github:${owner}` as MemberId;
+    const created = this.ctx.storage.transactionSync(() => {
+      // Read again: another request may have made the leaf meanwhile.
+      const found = findLeaf(loadGraph(sql), "repo", externalId);
+      if (found !== null) return { memberId: found, changeId: null };
+      if (pauseModeOf(sql) !== "off") return { memberId: "paused" as const, changeId: null };
+      if (store.getMember(sql, leafId) !== null)
+        throw new Error(`member ${leafId} exists with another identity`);
+      const set = store.getMember(sql, setId);
+      if (set !== null && set.kind !== "set") throw new Error(`member ${setId} of a GitHub owner is no set`);
+      const writer = new Writer(sql);
+      writer.member(leafId, {
+        member: { id: leafId, kind: "leaf", verifier: "repo", externalId, body: { name: externalId } },
+        memberIds: [],
+      });
+      writer.member(setId, {
+        member: { id: setId, kind: "set", body: set?.body ?? { name: `GitHub ${owner}` } },
+        memberIds: [...store.membersOf(sql, setId), leafId],
+      });
+      return {
+        memberId: leafId,
+        changeId: commit(sql, writer, leafId, `member.repo ${externalId}`, Date.now(), null),
+      };
+    });
+    if (created.changeId !== null)
+      this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
+    return created.memberId;
   }
 
   /**
@@ -993,6 +1083,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       registry: this.registryFor(name, input),
       body,
       publish: (events) => this.publish(events),
+      machineStatus: (placeId) => this.machineStatus(placeId),
+      onApprovedAsk: (spec) => this.approvedAsk(spec),
     });
     this.publish(outcome.events);
     if (outcome.result.ok) {

@@ -107,6 +107,34 @@ describe("Machines", () => {
     expect(screen.queryByLabelText("Join command")).toBeNull();
   });
 
+  it("adds and removes a machine label, and History names the change", async () => {
+    renderApp();
+    const panel = await openPanel("Machines");
+    const studio = await within(panel).findByRole("listitem", { name: "studio" });
+    const labels = () =>
+      within(within(studio).getByRole("list", { name: "Labels of studio" }))
+        .queryAllByRole("button")
+        .map((button) => button.getAttribute("aria-label"));
+    expect(labels()).toEqual(["Remove label deploy", "Remove label docker"]);
+
+    await userEvent.type(within(studio).getByLabelText("New label for studio"), "gpu{Enter}");
+    await waitFor(() =>
+      expect(labels()).toEqual(["Remove label deploy", "Remove label docker", "Remove label gpu"]),
+    );
+    // A label that is already there adds nothing.
+    await userEvent.type(within(studio).getByLabelText("New label for studio"), "docker{Enter}");
+    expect(labels()).toHaveLength(3);
+
+    await userEvent.click(within(studio).getByRole("button", { name: "Remove label docker" }));
+    await waitFor(() => expect(labels()).toEqual(["Remove label deploy", "Remove label gpu"]));
+
+    const history = await openPanel("History");
+    const list = await within(history).findByRole("list", { name: "Changes" });
+    expect(within(list).getAllByRole("listitem")[0]?.getAttribute("aria-label")).toBe(
+      "Set labels on studio: deploy, gpu",
+    );
+  });
+
   it("resets the key of a machine only after a confirm, and shows the rekey command once", async () => {
     renderApp();
     const panel = await openPanel("Machines");

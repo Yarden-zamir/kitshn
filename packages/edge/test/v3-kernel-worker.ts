@@ -27,6 +27,8 @@ const TestIdentity = Schema.fromJsonString(
     passkeyApp: Schema.Boolean,
     preview: Schema.optionalKey(Schema.Boolean),
     oidcPr: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    oidcRepoId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    oidcRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
 
@@ -102,6 +104,13 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly bucket = new MemoryBucket();
   readonly account = new FakeAccount();
   readonly sites = new FakeSites();
+  /** `<repoId> <runId>` of each workflow rerun that an approved Ask started. */
+  readonly reruns: string[] = [];
+
+  protected override rerunWorkflow(repoId: string, runId: string): Promise<void> {
+    this.reruns.push(`${repoId} ${runId}`);
+    return Promise.resolve();
+  }
 
   protected override siteFetch(): Fetcher {
     return this.sites.fetch;

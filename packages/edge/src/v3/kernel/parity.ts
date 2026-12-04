@@ -10,6 +10,7 @@ import { answerableAsks } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
+import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { isAdmin, visibleGraph } from "./state.ts";
 
@@ -17,6 +18,7 @@ import { isAdmin, visibleGraph } from "./state.ts";
 export interface MachineStatus {
   readonly online: boolean;
   readonly version: string | null;
+  readonly os?: string | null;
 }
 
 export interface ParityContext {
@@ -470,12 +472,20 @@ async function signOutAll(context: ParityContext): Promise<Response> {
 function machines(context: ParityContext): Response {
   const places = [...context.graph.cards.values()].filter((card) => card.kind === PLACE_KIND);
   return Response.json({
-    machines: places.map((card) => ({
-      id: card.id,
-      name: cardTitle(card),
-      roomId: card.roomId,
-      ...context.machineStatus(card.id),
-    })),
+    machines: places.map((card) => {
+      const status = context.machineStatus(card.id);
+      const described = describePlace(card, status);
+      return {
+        id: card.id,
+        name: cardTitle(card),
+        roomId: card.roomId,
+        online: status.online,
+        version: status.version,
+        os: described.os,
+        labels: described.labels,
+        factLabels: described.factLabels,
+      };
+    }),
   });
 }
 

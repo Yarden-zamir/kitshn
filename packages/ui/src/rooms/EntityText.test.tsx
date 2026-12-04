@@ -57,6 +57,10 @@ describe("EntityText and ChangeSummary", () => {
       "Approved a request (1h)",
     );
     expect(formatChangeText("change.undo change-seed-2", g)).toBe("Undid a change");
+    expect(formatChangeText("place.set_labels riffle deploy,docker", g)).toBe(
+      "Set labels on riffle: deploy, docker",
+    );
+    expect(formatChangeText("place.set_labels riffle ", g)).toBe("Cleared labels on riffle");
 
     render(<ChangeSummary summary="card.move riffle to games" graph={g} nav={{ onOpenCard, onFocusRoom }} />);
     await userEvent.click(screen.getByRole("button", { name: "riffle" }));

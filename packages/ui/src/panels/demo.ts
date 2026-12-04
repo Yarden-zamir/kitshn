@@ -1,6 +1,8 @@
 // The `?demo=1` fake of the panel routes. Machines and the Library come from the demo graph; jobs, push devices,
 // notifications and waiting runs are local fixtures that the actions change.
-import type { CardId, GraphInput } from "@kitshn/core/client";
+import type { CardId, GraphInput, OpName, OpResult } from "@kitshn/core/client";
+import { isRecord } from "../lib/kernel.ts";
+import type { Call } from "../rooms/source.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -26,6 +28,18 @@ export interface DemoPanelsOptions {
   readonly wait: () => Promise<unknown>;
   readonly graph: () => GraphInput;
   readonly changes: (cardId: CardId | null) => readonly Change[];
+  /** Runs a kernel op on the demo map, so an edit shows in History like on the Worker. */
+  readonly run: (call: Call) => OpResult<OpName>;
+}
+
+const isStrings = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((each) => typeof each === "string");
+
+/** The manual labels of a place card body: in `body.machine` when it has one, else in `body` (as the kernel). */
+function labelsOf(body: unknown): readonly string[] {
+  if (!isRecord(body)) return [];
+  const labels = isRecord(body["machine"]) ? body["machine"]["labels"] : body["labels"];
+  return isStrings(labels) ? labels : [];
 }
 
 const backupJob = (id: string, cardId: string, at: number, extra: Partial<Job> = {}): Job => ({
@@ -67,7 +81,7 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
     : []),
 ];
 
-export function demoPanelsSource({ wait, graph, changes }: DemoPanelsOptions): PanelsSource {
+export function demoPanelsSource({ wait, graph, changes, run }: DemoPanelsOptions): PanelsSource {
   const now = Date.now();
   let jobs: Job[] = [
     backupJob("b-riffle-2", "riffle", now - 9 * HOUR, { summary: "snapshot 214 MB" }),
@@ -121,8 +135,19 @@ export function demoPanelsSource({ wait, graph, changes }: DemoPanelsOptions): P
             roomId: card.roomId,
             online,
             version: online ? "3.0.0" : null,
+            os: online ? "linux/arm64" : null,
+            labels: labelsOf(card.body),
+            factLabels: online ? ["os:linux", "arch:arm64"] : [],
           };
         });
+    },
+    async setMachineLabels(placeId, labels) {
+      await wait();
+      const result = run({ name: "place.set_labels", input: { placeId, labels: [...labels] } });
+      if (!result.ok)
+        throw new PluginOpRefused(
+          "askId" in result ? "This change waits for an approval." : result.error.message,
+        );
     },
     async joinToken() {
       await wait();

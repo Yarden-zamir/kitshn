@@ -32,6 +32,7 @@ import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { filesPlugin, r2Bucket } from "./plugins/files.ts";
 import { githubAppClient, githubPlugin, type GithubVerifyConfig } from "./plugins/github.ts";
+import { rerunWorkflowRun } from "./plugins/github-app.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "./plugins/sql.ts";
 import { storesPlugin } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
@@ -249,6 +250,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         [...adminHosts(env), ...libraryHosts(env.KITSHN_ZONE)].map((host) => host.toLowerCase()),
       ),
     };
+  }
+
+  protected override rerunWorkflow(repoId: string, runId: string): Promise<void> | null {
+    const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
+    if (!id || !key) return null;
+    return rerunWorkflowRun({ id, key }, repoId, runId).then(() => undefined);
   }
 
   protected override onBundleDone(bundleId: string): void {

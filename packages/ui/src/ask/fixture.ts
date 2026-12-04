@@ -20,6 +20,9 @@ export const makeAsk = (overrides: Partial<AskView> = {}): AskView => ({
   needsPasskey: false,
   expiresAt: NOW + 30 * 60_000,
   state: { status: "pending" },
+  placeRunsOn: null,
+  choices: null,
+  chosenPlaceId: null,
   ...overrides,
 });
 

@@ -1,5 +1,6 @@
 // Machines (admin): the `place` cards with their daemon LED and version, `+ Add machine`, which mints a join token that
 // shows once, and `Reset key` (K-1706), which forgets a machine's key and shows the `kitshn rekey` command once.
+// Each machine shows its labels: manual ones that an admin edits (`place.set_labels`) and read-only OS facts.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -11,7 +12,14 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
-import { joinCommand, type JoinToken, type Machine, type PanelsSource, type RekeyCode } from "./source.ts";
+import {
+  MACHINE_LABEL,
+  joinCommand,
+  type JoinToken,
+  type Machine,
+  type PanelsSource,
+  type RekeyCode,
+} from "./source.ts";
 
 export interface MachinesPanelProps {
   readonly source: PanelsSource;
@@ -41,7 +49,14 @@ export function MachinesPanel({ source, origin, graph, nav, onClose }: MachinesP
             ) : (
               <ul className="ops-list" aria-label="Machines">
                 {machines.map((machine) => (
-                  <MachineItem key={machine.id} source={source} machine={machine} graph={graph} nav={nav} />
+                  <MachineItem
+                    key={machine.id}
+                    source={source}
+                    machine={machine}
+                    graph={graph}
+                    nav={nav}
+                    onChanged={reload}
+                  />
                 ))}
               </ul>
             )
@@ -63,11 +78,13 @@ function MachineItem({
   machine,
   graph,
   nav,
+  onChanged,
 }: {
   readonly source: PanelsSource;
   readonly machine: Machine;
   readonly graph: Graph | undefined;
   readonly nav: EntityNav | undefined;
+  readonly onChanged: () => void;
 }) {
   const [reset, setReset] = useState<Reset>({ status: "idle" });
   const card = graph?.cards.get(machine.id as CardId);
@@ -103,6 +120,7 @@ function MachineItem({
           </Button>
         )}
       </div>
+      <MachineLabels source={source} machine={machine} onChanged={onChanged} />
       {reset.status === "confirm" && (
         <div className="ops-row">
           <span>Forget the key of {machine.name} and close its connection now?</span>
@@ -137,6 +155,106 @@ function MachineItem({
         </p>
       )}
     </li>
+  );
+}
+
+type LabelEdit =
+  { readonly status: "idle" | "sending" } | { readonly status: "failed"; readonly message: string };
+
+/** The manual labels of a machine as removable tags, its OS facts as read-only tags, and an input to add one. */
+function MachineLabels({
+  source,
+  machine,
+  onChanged,
+}: {
+  readonly source: PanelsSource;
+  readonly machine: Machine;
+  readonly onChanged: () => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const [edit, setEdit] = useState<LabelEdit>({ status: "idle" });
+  const label = draft.trim().toLowerCase();
+  const invalid = label !== "" && !MACHINE_LABEL.test(label);
+  const sending = edit.status === "sending";
+  /** Answers whether the save went through. */
+  const save = async (labels: readonly string[]): Promise<boolean> => {
+    setEdit({ status: "sending" });
+    try {
+      await source.setMachineLabels(machine.id, labels);
+      setEdit({ status: "idle" });
+      onChanged();
+      return true;
+    } catch (error) {
+      setEdit({ status: "failed", message: messageOf(error) });
+      return false;
+    }
+  };
+  const add = () => {
+    if (label === "" || invalid) return;
+    if (machine.labels.includes(label)) {
+      setDraft("");
+      return;
+    }
+    // Only an add clears the input: a remove keeps a label that is half typed, and a failed add keeps it to retry.
+    void save([...machine.labels, label]).then((saved) => saved && setDraft(""));
+  };
+  return (
+    <div className="ops-panel machine-labels">
+      <div className="ops-row" role="list" aria-label={`Labels of ${machine.name}`}>
+        {machine.labels.map((each) => (
+          <span key={each} role="listitem" className="tag plain machine-label">
+            {each}
+            <button
+              type="button"
+              aria-label={`Remove label ${each}`}
+              disabled={sending}
+              onClick={() => void save(machine.labels.filter((other) => other !== each))}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        {machine.factLabels.map((each) => (
+          <span key={each} role="listitem" className="machine-fact">
+            <Tag tone="stone">{each}</Tag>
+          </span>
+        ))}
+        {machine.labels.length === 0 && machine.factLabels.length === 0 && (
+          <span className="muted ops-meta">No labels yet.</span>
+        )}
+      </div>
+      <form
+        className="ops-row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          add();
+        }}
+      >
+        <input
+          className="field grow mono"
+          aria-label={`New label for ${machine.name}`}
+          placeholder="deploy"
+          maxLength={40}
+          value={draft}
+          aria-invalid={invalid ? true : undefined}
+          disabled={sending}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <Button size="sm" type="submit" disabled={sending || label === "" || invalid}>
+          + Add label
+        </Button>
+      </form>
+      {invalid && (
+        <p className="panel-note" role="alert">
+          Use lowercase letters, digits and . _ : - only, starting with a letter or digit.
+        </p>
+      )}
+      {edit.status === "failed" && (
+        <p className="panel-note" role="alert">
+          Could not save the labels: {edit.message}
+        </p>
+      )}
+    </div>
   );
 }
 

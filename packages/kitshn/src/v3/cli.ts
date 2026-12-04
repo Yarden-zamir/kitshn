@@ -23,9 +23,12 @@ import {
   type OpClient,
 } from "./client.ts";
 import {
+  ENSURED_FIELDS,
   FIELD_TARGETS,
   PLUGIN_KIND,
   cardOf,
+  isEnsuredField,
+  type EnsuredField,
   hostnamesOf,
   pluginFieldOf,
   pluginKindOf,
@@ -351,7 +354,39 @@ async function deployComposeBundle(
   return hostnames.map((h) => `https://${h}`);
 }
 
-/** Deploys one app with its plugin's deploy op. Returns the lines to print, or null when skipped. */
+/**
+ * The production card of a `compose` or `cf-app` app without `card`. `deploy.ensure_card` finds the card of this repo
+ * and key, or asks the Owner to create it (an Ask whose `/ask` page offers the machines that match `runsOn`).
+ */
+async function ensureCard(
+  client: OpClient,
+  key: string,
+  field: EnsuredField,
+  app: App,
+  inActions: boolean,
+): Promise<string> {
+  const hostname = field === "compose" ? app.compose!.hostname : app["cf-app"]!.hostname;
+  const answer = await client.call("deploy.ensure_card", {
+    key,
+    kind: ENSURED_FIELDS[field],
+    hostnames: hostname === undefined ? [] : [...hostnamesOf(hostname)],
+    cardId: null,
+    ...(field === "compose" ? { runsOn: [...(app.compose!.runsOn ?? ["docker"])] } : {}),
+    room: app.room ?? null,
+    ...(app.public === undefined ? {} : { public: app.public }),
+  });
+  // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.
+  if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid")
+    return fail(
+      `deploy.ensure_card: ${answer.error.message} (invalid). kitshn finds the card of an app without card only in a GitHub Actions run; set card in kitshn.config.ts for a deploy from elsewhere.`,
+    );
+  const data = dataOf(client, "deploy.ensure_card", answer);
+  if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
+    return fail("deploy.ensure_card returned no cardId.");
+  return data["cardId"];
+}
+
+/** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
 async function deployApp(
   client: OpClient,
   dir: string,
@@ -362,8 +397,7 @@ async function deployApp(
   deployParams: Readonly<Record<string, string>>,
   artifact: Artifact | null,
   io: CliIo,
-): Promise<string[] | null> {
-  const prodCardId = cardOf(key, app);
+): Promise<{ readonly cardId: string; readonly lines: string[] } | null> {
   const field = pluginFieldOf(app);
   const backup = app.backup ?? null;
   const preview = gh.eventName === "pull_request";
@@ -377,21 +411,31 @@ async function deployApp(
     }
   }
 
-  let targetCardId = prodCardId;
-  let environment = "prod";
-  let previewHostname: string | null = null;
-
+  const pr = preview ? gh.pr : null;
+  const previewPattern = app.previews?.hostname;
   if (preview) {
-    const pr = gh.pr;
     if (pr === null)
       return fail(
         "pull_request run has no pull request number in GITHUB_EVENT_PATH; refusing to deploy to production.",
       );
-    const previewPattern = app.previews?.hostname;
     if (previewPattern === undefined) {
       io.out(`kitshn: ${label}skipped (no previews.hostname configured for pull requests).`);
       return null;
     }
+  }
+
+  const ownCardId = cardOf(key, app);
+  const prodCardId =
+    ownCardId ??
+    (isEnsuredField(field)
+      ? await ensureCard(client, key, field, app, io.env["GITHUB_ACTIONS"] === "true")
+      : fail(`unreachable: ${key} has no card.`));
+  const done = (lines: string[]) => ({ cardId: prodCardId, lines });
+  let targetCardId = prodCardId;
+  let environment = "prod";
+  let previewHostname: string | null = null;
+
+  if (pr !== null && previewPattern !== undefined) {
     previewHostname = previewPattern.replaceAll("{pr}", String(pr));
     environment = `pr-${pr}`;
     if (gh.action === "closed") {
@@ -405,7 +449,7 @@ async function deployApp(
           dataOf(client, "cf-app.teardown", td);
       }
       await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr });
-      return [`removed preview pr-${pr} (${previewId})`];
+      return done([`removed preview pr-${pr} (${previewId})`]);
     }
     const ensured = (await callData(client, "deploy.preview_ensure", {
       cardId: prodCardId,
@@ -426,17 +470,19 @@ async function deployApp(
       const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
       const text = readRepoFile(dir, compose.file);
       if (composeNeedsBuild(compose, text)) {
-        return deployComposeBundle(
-          client,
-          dir,
-          targetCardId,
-          key,
-          environment,
-          compose,
-          hostnames,
-          env,
-          dump,
-          io,
+        return done(
+          await deployComposeBundle(
+            client,
+            dir,
+            targetCardId,
+            key,
+            environment,
+            compose,
+            hostnames,
+            env,
+            dump,
+            io,
+          ),
         );
       }
       await callData(client, FIELD_TARGETS.compose.deploy, {
@@ -448,7 +494,7 @@ async function deployApp(
         port: compose.port ?? null,
         dump,
       });
-      return hostnames.map((h) => `https://${h}`);
+      return done(hostnames.map((h) => `https://${h}`));
     }
     case "cf-app": {
       const cfApp = app["cf-app"]!;
@@ -547,7 +593,7 @@ async function deployApp(
       const data = await callData(client, FIELD_TARGETS["cf-app"].deploy, payload);
       const script = isRecord(data) ? String(data["script"]) : "?";
       const urls = (hostnames ?? []).map((h) => `https://${h}`);
-      return [`Worker ${script}`, ...urls];
+      return done([`Worker ${script}`, ...urls]);
     }
     case "site": {
       const folder = join(dir, app.site!.output);
@@ -560,7 +606,7 @@ async function deployApp(
           { cardId: targetCardId, path, contentType: contentType(path) },
           { body: await openAsBlob(join(folder, path)) },
         );
-      return [`${paths.length} file(s)`];
+      return done([`${paths.length} file(s)`]);
     }
     case "file": {
       const path = app.file!.path;
@@ -570,7 +616,7 @@ async function deployApp(
         { cardId: targetCardId, path: null, contentType: contentType(path) },
         { body: await openAsBlob(join(dir, path)) },
       );
-      return [path];
+      return done([path]);
     }
     case "ports": {
       const ports = app.ports!;
@@ -592,7 +638,7 @@ async function deployApp(
                 start: backup.start ?? null,
               },
       });
-      return [`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)];
+      return done([`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)]);
     }
     case "plugin": {
       const plugin = app.plugin!;
@@ -604,7 +650,7 @@ async function deployApp(
         env,
         backup,
       });
-      return [JSON.stringify(data)];
+      return done([JSON.stringify(data)]);
     }
   }
 }
@@ -640,7 +686,7 @@ async function deploy(client: OpClient, io: CliIo, dir: string, only: string | n
       continue;
     }
     try {
-      const lines = await deployApp(
+      const deployed = await deployApp(
         client,
         dir,
         key,
@@ -651,7 +697,8 @@ async function deploy(client: OpClient, io: CliIo, dir: string, only: string | n
         artifacts.get(key) ?? null,
         io,
       );
-      if (lines !== null) io.out(`kitshn: ${label}deployed ${cardOf(key, app)}: ${lines.join(" ")}`);
+      if (deployed !== null)
+        io.out(`kitshn: ${label}deployed ${deployed.cardId}: ${deployed.lines.join(" ")}`);
       results.set(key, "done");
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
@@ -827,7 +874,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
     if (command === "check") {
       const apps = loadApps(dir);
       for (const [key, app] of Object.entries(apps))
-        io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app)}`);
+        io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app) ?? "(found or created on deploy)"}`);
       return EXIT.ok;
     }
     if (command === "try") {
