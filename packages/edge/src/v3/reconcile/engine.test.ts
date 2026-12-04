@@ -503,14 +503,18 @@ describe("reconcile placed plugin cards that no daemon reports (#348)", () => {
     expect([...store.rows.values()]).toEqual(before);
   });
 
-  it("adopts a kitshn Access app that Cloudflare holds with no row, and checks its real AUD", async () => {
+  it("adopts a kitshn Access app that Cloudflare holds with no row, also under a legacy v2 kitshn name", async () => {
     const store = new MemoryStore();
     const cf = new FakeCloudflare();
-    const listed = [{ id: "app-live", aud: "aud-live", name: `${ACCESS_NAME_PREFIX}${T3}`, domain: T3 }];
+    const listed = [{ id: "app-live", aud: "aud-live", name: `${ACCESS_NAME_PREFIX}legacy-t3`, domain: T3 }];
     await run(store, cf, withCards, reported, placed, listed);
     const puts = cf.calls.flatMap((call) => (call.op === "put" ? [call] : []));
     expect(puts.find((call) => call.key === `t3:${T3}`)?.id).toBe("app-live");
-    expect(applied(store, "access_app", `t3:${T3}`)).toMatchObject({ id: "app-live", aud: "aud-live" });
+    expect(applied(store, "access_app", `t3:${T3}`)).toMatchObject({
+      id: "app-live",
+      aud: "aud-live",
+      body: { name: `${ACCESS_NAME_PREFIX}${T3}` },
+    });
     const ingress = puts.find((call) => call.kind === "tunnel_ingress")?.body as {
       ingress: CloudflaredRule[];
     };

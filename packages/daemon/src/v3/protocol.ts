@@ -274,7 +274,15 @@ export const DaemonV3Message = Schema.Union([
     os: Text,
     plugins: Schema.Array(PluginReport),
   }),
-  Schema.Struct({ type: Schema.Literal("exposures"), exposures: Schema.Array(Exposure) }),
+  Schema.Struct({
+    type: Schema.Literal("exposures"),
+    /**
+     * The plugin that owns these exposures (`"legacy"` for v2 `sites.json`). Present on every report from this daemon
+     * so the Worker replaces only that plugin's bucket; omitted only by older daemons sending a flat list.
+     */
+    plugin: Schema.optionalKey(PluginName),
+    exposures: Schema.Array(Exposure),
+  }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
   Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),

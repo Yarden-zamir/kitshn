@@ -99,6 +99,7 @@ export class Connection {
   /** The ops that run now; each stops when the WebSocket closes, as nobody waits for its answer. */
   readonly #calls = new Set<AbortController>();
   readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+  readonly #sentExposures = new Map<string, string>();
   readonly #unsubscribe: () => void;
   #jobs: Promise<void> = Promise.resolve();
   #nextRequest = 1;
@@ -110,7 +111,7 @@ export class Connection {
     this.#unsubscribe = deps.host.onChange((change) => {
       if (this.#phase !== "accepted") return;
       if (change === "plugins") this.#sendStatus();
-      else this.#send({ type: "exposures", exposures: deps.host.exposures() });
+      else this.#sendExposures(false);
     });
   }
 
@@ -132,6 +133,15 @@ export class Connection {
     });
   }
 
+  #sendExposures(all: boolean) {
+    for (const { plugin, exposures } of this.deps.host.exposureBuckets()) {
+      const encoded = JSON.stringify(exposures);
+      if (!all && this.#sentExposures.get(plugin) === encoded) continue;
+      this.#sentExposures.set(plugin, encoded);
+      this.#send({ type: "exposures", plugin, exposures: [...exposures] });
+    }
+  }
+
   /** Handles one WebSocket message. Never throws: a broken message closes the connection. */
   async receive(data: string | Uint8Array): Promise<void> {
     if (this.#phase === "closed") return;
@@ -151,7 +161,7 @@ export class Connection {
       // First, so the first exposures know the zone of the hostnames of v2 sites (legacy-sites.ts).
       this.deps.onAccepted?.({ machineName: message.machineName ?? null, zone: message.zone ?? null });
       this.#sendStatus();
-      this.#send({ type: "exposures", exposures: this.deps.host.exposures() });
+      this.#sendExposures(true);
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);

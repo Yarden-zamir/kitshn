@@ -296,7 +296,7 @@ describe("/connect after accepted", () => {
     expect(accepted).toEqual([{ machineName: "Kitchen Mac", zone: "example.com" }]);
   });
 
-  it("sends the v2 sites in the first exposures, with the zone of the accept (#348)", async () => {
+  it("sends the v2 sites in their own legacy bucket, with the zone of the accept (#348)", async () => {
     let zone: string | null = null;
     const legacy = () =>
       zone === null
@@ -316,14 +316,109 @@ describe("/connect after accepted", () => {
     worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
     await worker.next("answer");
     worker.send({ type: "accepted", fingerprint: "fp", protocol: V3_PROTOCOL, zone: "example.com" });
-    // The demo plugin's own exposure comes first.
-    expect((await worker.next("exposures")).exposures.slice(1)).toEqual([
+    await until(
+      () => worker.texts.filter((message) => message.type === "exposures").length >= 2,
+      "both exposure buckets",
+    );
+    const buckets = worker.texts.filter((message) => message.type === "exposures");
+    expect(buckets).toEqual([
       {
-        kind: "tunnel",
-        cardId: "live-m1-web",
-        hostname: "web.example.com",
-        service: { kind: "port", port: 80 },
+        type: "exposures",
+        plugin: "demo",
+        exposures: [
+          {
+            kind: "tunnel",
+            cardId: "app",
+            hostname: "app.example.com",
+            service: { kind: "port", port: 3000 },
+          },
+        ],
       },
+      {
+        type: "exposures",
+        plugin: "legacy",
+        exposures: [
+          {
+            kind: "tunnel",
+            cardId: "live-m1-web",
+            hostname: "web.example.com",
+            service: { kind: "port", port: 80 },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps external plugin buckets on disconnect and clears only on explicit expose([])", async () => {
+    const host = new PluginHost([demo]);
+    const { worker } = await setup({ host });
+    await handshake(worker);
+    const external = {
+      name: "t3",
+      version: "1.0.0",
+      ops: [],
+      call: async () => null,
+      stream: async () => {},
+    };
+    host.registerExternal(external);
+    // Registering without calling expose sends no empty bucket that would wipe stored Worker routes.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toEqual([]);
+    const route = {
+      kind: "tunnel" as const,
+      cardId: C("t3-card"),
+      hostname: "t3-mac.example.com",
+      service: { kind: "port" as const, port: 3773 },
+    };
+    host.setExternalExposures("t3", [route]);
+    await until(() => worker.texts.some((m) => m.type === "exposures" && m.plugin === "t3"));
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toEqual([
+      { type: "exposures", plugin: "t3", exposures: [route] },
+    ]);
+    // Disconnecting the plugin does not clear its bucket on the Worker.
+    host.unregisterExternal("t3");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toHaveLength(1);
+    // Explicitly calling expose([]) clears the bucket cleanly.
+    host.registerExternal(external);
+    host.setExternalExposures("t3", []);
+    await until(() => worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3").length === 2);
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3").at(-1)).toEqual({
+      type: "exposures",
+      plugin: "t3",
+      exposures: [],
+    });
+  });
+
+  it("re-emits an external plugin's exposures if it disconnected while offline and reconnected after accepted", async () => {
+    const host = new PluginHost([demo]);
+    const external = {
+      name: "t3",
+      version: "1.0.0",
+      ops: [],
+      call: async () => null,
+      stream: async () => {},
+    };
+    const route = {
+      kind: "tunnel" as const,
+      cardId: C("t3-card"),
+      hostname: "t3-mac.example.com",
+      service: { kind: "port" as const, port: 3773 },
+    };
+    // 1. Plugin exposes while daemon is offline, then disconnects before daemon connects.
+    host.registerExternal(external);
+    host.setExternalExposures("t3", [route]);
+    host.unregisterExternal("t3");
+    // 2. Daemon connects and completes handshake without t3.
+    const { worker } = await setup({ host });
+    await handshake(worker);
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toEqual([]);
+    // 3. Plugin reconnects and re-exposes the exact same route: daemon must emit it to the Worker.
+    host.registerExternal(external);
+    host.setExternalExposures("t3", [route]);
+    await until(() => worker.texts.some((m) => m.type === "exposures" && m.plugin === "t3"));
+    expect(worker.texts.filter((m) => m.type === "exposures" && m.plugin === "t3")).toEqual([
+      { type: "exposures", plugin: "t3", exposures: [route] },
     ]);
   });
 
