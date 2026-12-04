@@ -142,7 +142,7 @@ describe("site meta store", () => {
     const listener = vi.fn();
     store.subscribeKey?.("trek", "trek.example.com", listener);
 
-    store.seed?.([
+    store.seed([
       { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Warm", checkedAt: 10 }) },
     ]);
     expect(store.get("trek", "trek.example.com")).toEqual({
@@ -157,17 +157,17 @@ describe("site meta store", () => {
     expect(fetchMeta).toHaveBeenCalledTimes(0);
 
     // Equal or older checkedAt is a silent no-op.
-    store.seed?.([
+    store.seed([
       { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Old", checkedAt: 10 }) },
     ]);
-    store.seed?.([
+    store.seed([
       { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Older", checkedAt: 5 }) },
     ]);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(store.get("trek", "trek.example.com")).toMatchObject({ meta: { title: "Warm" } });
 
     // Newer checkedAt updates and notifies.
-    store.seed?.([
+    store.seed([
       { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Fresher", checkedAt: 20 }) },
     ]);
     expect(listener).toHaveBeenCalledTimes(2);
@@ -175,7 +175,7 @@ describe("site meta store", () => {
 
     // An in-flight refresh is not overwritten by a concurrent seed.
     const refreshed = store.refresh("trek", "trek.example.com");
-    store.seed?.([
+    store.seed([
       { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Seeded", checkedAt: 30 }) },
     ]);
     expect(store.get("trek", "trek.example.com")).toMatchObject({

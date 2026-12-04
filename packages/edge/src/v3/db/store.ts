@@ -712,17 +712,6 @@ export const getPluginKv = (sql: SqlStorage, pluginKind: string, scopeKey: strin
       .toArray(),
   )?.blob ?? null;
 
-export const listPluginKv = (sql: SqlStorage, pluginKind: string): ReadonlyMap<string, ArrayBuffer> =>
-  new Map(
-    sql
-      .exec<{ scope_key: string; blob: ArrayBuffer }>(
-        "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-        pluginKind,
-      )
-      .toArray()
-      .map((row) => [row.scope_key, row.blob] as const),
-  );
-
 export const putPluginKv = (
   sql: SqlStorage,
   pluginKind: string,

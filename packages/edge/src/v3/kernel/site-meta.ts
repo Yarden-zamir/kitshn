@@ -118,25 +118,17 @@ export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now:
 
 /**
  * Warm cached metadata for the given visible cards, skipping missing, expired or address-mismatched rows.
- * Reads `plugin_kv` once so `GET /api/state` can seed the map without triggering an N+1 `/meta` burst.
+ * Uses primary-key point lookups per visible card so deleted or hidden rows are never scanned.
  */
 export function cachedMetas(sql: SqlStorage, cards: readonly Card[], now: number): Record<string, SiteMeta> {
-  if (cards.length === 0) return {};
-  const rows = store.listPluginKv(sql, SITE_META_KIND);
-  if (rows.size === 0) return {};
-  const decoder = new TextDecoder();
-  const result: Record<string, SiteMeta> = {};
+  const entries: [string, SiteMeta][] = [];
   for (const card of cards) {
-    const blob = rows.get(card.id);
-    if (blob === undefined) continue;
     const address = cardAddress(card);
     if (typeof address === "string") continue;
-    const cached = decodeCached(decoder.decode(blob));
-    if (Option.isNone(cached) || cached.value.source !== address.url.href || cached.value.expiresAt <= now)
-      continue;
-    result[card.id] = cached.value.meta;
+    const meta = cachedMeta(sql, card.id, address.url.href, now);
+    if (meta !== null) entries.push([card.id, meta]);
   }
-  return result;
+  return Object.fromEntries(entries);
 }
 
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;

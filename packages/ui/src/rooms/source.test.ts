@@ -83,5 +83,9 @@ describe("httpRoomsSource", () => {
     // Loading the seeded card triggers zero /api/cards/riffle/meta fetches.
     httpRoomsSource.siteMeta.load("riffle", "riffle.example.com");
     expect(fetch).toHaveBeenCalledTimes(1);
+
+    // A non-object siteMeta field (e.g. null) is tolerated as absent rather than failing the map load.
+    vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": { ...base, siteMeta: null } })));
+    await expect(httpRoomsSource.load()).resolves.toMatchObject({ admin: false });
   });
 });

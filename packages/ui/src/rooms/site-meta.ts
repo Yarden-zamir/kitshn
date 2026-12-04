@@ -29,7 +29,7 @@ export interface SiteMetaStore {
    * Populates warm cached entries (for example from `GET /api/state`) without clobbering an active fetch or a
    * fresher ready entry.
    */
-  readonly seed?: (entries: readonly SiteMetaSeed[]) => void;
+  readonly seed: (entries: readonly SiteMetaSeed[]) => void;
   /**
    * Reads `(cardId, address)` again with `?refresh=1`, and keeps the old answer on screen until the new one comes. It
    * rejects when the read fails (the Worker refuses a viewer who does not control the card).

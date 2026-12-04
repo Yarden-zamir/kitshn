@@ -139,8 +139,6 @@ export function decodeState(body: unknown): KernelState {
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.pendingAsksCount !== "number")
     throw new Error(`${where}: pendingAsksCount is not a number`);
-  if (body.siteMeta !== undefined && !isRecord(body.siteMeta))
-    throw new Error(`${where}: siteMeta is not an object`);
   return body as unknown as KernelState;
 }
 

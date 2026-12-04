@@ -224,6 +224,68 @@ describe("useRooms", () => {
     });
     await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
   });
+
+  it("retries reloading if a post-op load fails after consuming that batch's graph.changed echo", async () => {
+    const base = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {
+      throw new Error("not subscribed");
+    };
+    const source: RoomsSource = {
+      ...base,
+      subscribe(onEvent, onStatus) {
+        push = onEvent;
+        return base.subscribe(onEvent, onStatus);
+      },
+    };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+
+    const origLoad = source.load;
+    let failLoad: (error: Error) => void = () => {};
+    let loadStarted = () => {};
+    const started = new Promise<void>((resolve) => (loadStarted = resolve));
+    const load = vi
+      .spyOn(source, "load")
+      .mockImplementationOnce(
+        () =>
+          new Promise<RoomsSnapshot>((_, reject) => {
+            failLoad = reject;
+            loadStarted();
+          }),
+      )
+      .mockImplementationOnce(() => origLoad());
+
+    const origCall = source.call;
+    let changeId = "";
+    vi.spyOn(source, "call").mockImplementationOnce(async (name, input, options) => {
+      const result = await origCall(name, input, options);
+      if (result.ok && "changeId" in result.data) changeId = result.data.changeId;
+      return result;
+    });
+
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = hook.result.current.run("room.create", {
+        name: "Recovered",
+        parentRoomId: null,
+        public: false,
+      });
+    });
+    await started;
+    // The batch's own echo lands while loadLatest() is still in flight, then loadLatest() fails.
+    act(() => {
+      push({ type: "graph.changed", changeId });
+    });
+    await act(async () => {
+      failLoad(new Error("transient blip"));
+      await done;
+    });
+    // finish() must retry via reload() so the committed room appears instead of reverting stale.
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(hook.result.current.snapshot?.graph.rooms.some((room) => room.name === "Recovered")).toBe(true),
+    );
+  });
 });
 
 describe("moveCards", () => {

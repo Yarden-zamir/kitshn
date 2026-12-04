@@ -105,12 +105,8 @@ export function snapshotOf(body: unknown): RoomsSnapshot {
   return snapshotOfState(decodeState(body));
 }
 
-function seedFromState(
-  store: SiteMetaStore,
-  cards: readonly Card[],
-  raw: Readonly<Record<string, unknown>> | undefined,
-): void {
-  if (raw === undefined || !store.seed) return;
+function seedFromState(store: SiteMetaStore, cards: readonly Card[], raw: unknown): void {
+  if (!isRecord(raw)) return;
   const entries: SiteMetaSeed[] = [];
   for (const card of cards) {
     if (!Object.hasOwn(raw, card.id)) continue;
