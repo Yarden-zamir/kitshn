@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, posix, resolve, sep } from "node:path";
+import { dirname, join, posix, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { BackupHook, BackupPath } from "../backup.ts";
 import type { JobOutcome, MachineIdentity } from "../connect.ts";
@@ -23,6 +23,7 @@ import type { AccessTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
 import type { ComposeDeployCommand, Exposure, Service } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
+import { withAppEnv } from "../../appEnv.ts";
 import { parseSiteFile } from "../../sites.ts";
 import { Command, Hostname, Port, Text, cardOf, decode, readJson, writeJson } from "./common.ts";
 
@@ -34,8 +35,14 @@ const MAX_OUTPUT_CHARS = 64 * 1024;
 
 const DeployInput = Schema.Struct({
   compose: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_COMPOSE_BYTES)),
-  /** Values for `${VAR}` in the Compose file. They go to `docker compose` in its environment, never to disk. */
+  /**
+   * The app's own values (store values and params). They go to `docker compose` in its environment, never to disk;
+   * each service gets them (K-822), and `${VAR}` in the Compose file reads them too.
+   */
   env: Schema.Record(Schema.String, Schema.String),
+  /** `KITSHN_RECIPE` and `KITSHN_ENVIRONMENT`. Optional, so a CLI from before them still deploys. */
+  recipeKey: Schema.optionalKey(Text),
+  environment: Schema.optionalKey(Text),
   hostname: Hostname,
   /** Optional full hostname list (first is primary); overrides `[hostname]` when set. */
   hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5))),
@@ -86,6 +93,68 @@ function prepareAppFolders(data: string, cardId: CardId) {
     chmodSync(sockets, 0o777);
   }
   return { folder, dataDir, logDir, paramsFile, sockets };
+}
+
+type AppFolders = ReturnType<typeof prepareAppFolders>;
+
+/**
+ * K-822: the variables of a Compose app: its Access values, its own `env`, then the kitshn values, which win over
+ * `env`. The Access values come from the table that the Worker pushes, so each deploy reads the current ones.
+ */
+function appEnv(
+  access: AccessTable | undefined,
+  cardId: CardId,
+  folders: AppFolders,
+  recipe: { readonly recipeKey?: string | undefined; readonly environment?: string | undefined },
+  env: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const teamDomain = access?.teamDomain ?? null;
+  const audiences = access?.audiences(cardId) ?? [];
+  return {
+    ...(teamDomain !== null && teamDomain !== "" && audiences.length > 0
+      ? {
+          KITSHN_ACCESS_TEAM_DOMAIN: teamDomain,
+          KITSHN_ACCESS_AUDIENCES: audiences.map((each) => each.aud).join(","),
+        }
+      : {}),
+    ...env,
+    ...(recipe.recipeKey === undefined ? {} : { KITSHN_RECIPE: recipe.recipeKey }),
+    ...(recipe.environment === undefined ? {} : { KITSHN_ENVIRONMENT: recipe.environment }),
+    KITSHN_DEPLOYMENT: cardId,
+    KITSHN_SOCKET_DIR: folders.sockets,
+    KITSHN_DEFAULT_SOCKET: join(folders.sockets, APP_SOCKET),
+    KITSHN_DATA_DIR: folders.dataDir,
+    KITSHN_LOG_DIR: folders.logDir,
+    KITSHN_PARAMS_FILE: folders.paramsFile,
+  };
+}
+
+/**
+ * K-822: the Compose settings for `up`, in which every service gets each variable of `env`, so the Compose file needs
+ * no `${VAR}` line; a value that the app sets itself wins. Each one goes in with no value, and Compose fills it in
+ * from its own environment at `up`. The result holds the values that `${VAR}` lines interpolated, so it goes to
+ * `up` on stdin and never to disk or a log.
+ */
+async function composeConfig(
+  runner: Runner,
+  cardId: CardId,
+  file: string,
+  cwd: string,
+  env: Readonly<Record<string, string>>,
+): Promise<string> {
+  const text = await must(
+    runner,
+    "docker compose config",
+    ["docker", "compose", "-p", projectOf(cardId), "-f", file, "config", "--format", "json"],
+    { cwd, env },
+  );
+  let config: unknown;
+  try {
+    config = JSON.parse(text);
+  } catch {
+    throw new Error("docker compose config gave no JSON settings.");
+  }
+  return JSON.stringify(withAppEnv(config, { fromEnv: Object.keys(env) }));
 }
 
 function recordHostnames(app: AppRecord): readonly string[] {
@@ -256,7 +325,8 @@ export async function deployComposeBundle(
 ): Promise<JobOutcome> {
   const { cardId } = command;
   projectOf(cardId);
-  const { folder, dataDir, logDir, paramsFile, sockets } = prepareAppFolders(deps.data, cardId);
+  const folders = prepareAppFolders(deps.data, cardId);
+  const { folder, sockets } = folders;
   const stage = mkdtempSync(join(folder, "src-"));
   const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
   let output = "";
@@ -297,27 +367,8 @@ export async function deployComposeBundle(
     const defaultSocket = join(sockets, APP_SOCKET);
     const service: Service =
       command.port === null ? { kind: "unix", path: defaultSocket } : { kind: "port", port: command.port };
-    const teamDomain = deps.access?.teamDomain ?? null;
-    const audiences = deps.access?.audiences(cardId) ?? [];
-    const accessEnv: Record<string, string> =
-      teamDomain !== null && teamDomain !== "" && audiences.length > 0
-        ? {
-            KITSHN_ACCESS_TEAM_DOMAIN: teamDomain,
-            KITSHN_ACCESS_AUDIENCES: audiences.map((each) => each.aud).join(","),
-          }
-        : {};
-    const runtimeEnv: Record<string, string> = {
-      ...accessEnv,
-      ...command.env,
-      KITSHN_RECIPE: command.recipeKey,
-      KITSHN_ENVIRONMENT: command.environment,
-      KITSHN_DEPLOYMENT: cardId,
-      KITSHN_SOCKET_DIR: sockets,
-      KITSHN_DEFAULT_SOCKET: defaultSocket,
-      KITSHN_DATA_DIR: dataDir,
-      KITSHN_LOG_DIR: logDir,
-      KITSHN_PARAMS_FILE: paramsFile,
-    };
+    const runtimeEnv = appEnv(deps.access, cardId, folders, command, command.env);
+    const config = await composeConfig(deps.runner, cardId, realCompose, stage, runtimeEnv);
 
     emit(`kitshn: building and starting ${cardId} (${command.file})...\n`);
     const decoder = new TextDecoder();
@@ -327,8 +378,10 @@ export async function deployComposeBundle(
         "compose",
         "-p",
         projectOf(cardId),
+        "--project-directory",
+        dirname(realCompose),
         "-f",
-        realCompose,
+        "-",
         "up",
         "-d",
         "--build",
@@ -336,7 +389,7 @@ export async function deployComposeBundle(
       ],
       (chunk) => emit(decoder.decode(chunk, { stream: true })),
       new AbortController().signal,
-      { cwd: stage, env: runtimeEnv },
+      { cwd: stage, env: runtimeEnv, stdin: config },
     );
     const tail = decoder.decode();
     if (tail) emit(tail);
@@ -371,9 +424,11 @@ export async function deployComposeBundle(
 export interface ComposeOptions {
   readonly data: string;
   readonly runner: Runner;
+  /** K-822: the Access values that each app gets. */
+  readonly access?: AccessTable;
 }
 
-export function composePlugin({ data, runner }: ComposeOptions): MachinePlugin {
+export function composePlugin({ data, runner, access }: ComposeOptions): MachinePlugin {
   const appsFolder = join(data, "apps");
   const appFolder = (cardId: CardId) => join(appsFolder, cardId);
   const recordFile = (cardId: CardId) => join(appFolder(cardId), "kitshn.json");
@@ -408,27 +463,19 @@ export function composePlugin({ data, runner }: ComposeOptions): MachinePlugin {
           const cardId = cardOf(context, "compose.deploy");
           const input = decode(DeployInput, context.input);
           projectOf(cardId);
-          const { folder, dataDir, logDir, paramsFile, sockets } = prepareAppFolders(data, cardId);
+          const folders = prepareAppFolders(data, cardId);
+          const { folder } = folders;
           writeFileSync(join(folder, "compose.yaml"), input.compose);
-          const defaultSocket = join(sockets, APP_SOCKET);
+          const env = appEnv(access, cardId, folders, input, input.env);
+          const defaultSocket = join(folders.sockets, APP_SOCKET);
           const service: Service =
             input.port === null ? { kind: "unix", path: defaultSocket } : { kind: "port", port: input.port };
+          const config = await composeConfig(runner, cardId, "compose.yaml", folder, env);
           await must(
             runner,
             "docker compose up",
-            [...compose(cardId, "-f", "compose.yaml", "up", "-d", "--remove-orphans")],
-            {
-              cwd: folder,
-              env: {
-                ...input.env,
-                KITSHN_DEPLOYMENT: cardId,
-                KITSHN_SOCKET_DIR: sockets,
-                KITSHN_DEFAULT_SOCKET: defaultSocket,
-                KITSHN_DATA_DIR: dataDir,
-                KITSHN_LOG_DIR: logDir,
-                KITSHN_PARAMS_FILE: paramsFile,
-              },
-            },
+            [...compose(cardId, "--project-directory", folder, "-f", "-", "up", "-d", "--remove-orphans")],
+            { cwd: folder, env, stdin: config },
           );
           const hostnames = input.hostnames ?? [input.hostname];
           pruneLegacySite(data, cardId);

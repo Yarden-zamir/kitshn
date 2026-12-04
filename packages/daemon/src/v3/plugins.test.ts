@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { GrantTable } from "./grants.ts";
+import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
 import { composePlugin, deployComposeBundle, validateTarGz } from "./plugins/compose.ts";
@@ -9,7 +9,9 @@ import { CALL_OUTPUT_MAX_BYTES, execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
 import type { Caller } from "./protocol.ts";
+import type { Call } from "./testkit.ts";
 import { C, fakeRunner, owner, tempFolder } from "./testkit.ts";
+import type { Ran } from "./run.ts";
 
 const at = (cardId: string | null, input: unknown, caller: Caller = owner) => ({
   cardId: cardId === null ? null : C(cardId),
@@ -27,39 +29,127 @@ function collect() {
   return { chunks, sink, controller };
 }
 
+/** What `docker compose config --format json` gives: one service sets values of its own, one sets none. */
+const CONFIG = {
+  name: "shop",
+  services: {
+    web: { image: "nginx", environment: { OWN: "x", KITSHN_RECIPE: "own-recipe", TOKEN: "own-token" } },
+    worker: { image: "worker" },
+  },
+};
+
+/** A fake runner that answers `docker compose config` with `CONFIG`. */
+function composeRunner(answer: (command: string, call: Call) => Partial<Ran> | void = () => {}) {
+  return fakeRunner((command, call) =>
+    command.includes(" config --format json") ? { stdout: JSON.stringify(CONFIG) } : answer(command, call),
+  );
+}
+
+/** The Access table of a machine where the Worker pushed the audiences of `cardId`. */
+function accessFor(cardId: string) {
+  const access = new AccessTable();
+  access.replace("team.cloudflareaccess.com", [
+    {
+      cardId: C(cardId),
+      audiences: [
+        { aud: "aud-1", passkey: false },
+        { aud: "aud-2", passkey: false },
+      ],
+    },
+  ]);
+  return access;
+}
+
+/** The variables that each service gets from the environment of `docker compose up` (K-822). */
+const KITSHN_NAMES = [
+  "KITSHN_ACCESS_TEAM_DOMAIN",
+  "KITSHN_ACCESS_AUDIENCES",
+  "KITSHN_RECIPE",
+  "KITSHN_ENVIRONMENT",
+  "KITSHN_DEPLOYMENT",
+  "KITSHN_SOCKET_DIR",
+  "KITSHN_DEFAULT_SOCKET",
+  "KITSHN_DATA_DIR",
+  "KITSHN_LOG_DIR",
+  "KITSHN_PARAMS_FILE",
+];
+
+/**
+ * Checks the settings that `up` read on stdin: every service takes each variable of `env` from the environment of
+ * `up`, so no value is in them, and a value that the service sets itself stays.
+ */
+function expectInjected(up: Call | undefined, names: readonly string[], secret: string) {
+  const env = up?.options?.env ?? {};
+  for (const name of names) expect(env[name], name).toBeTruthy();
+  const config = JSON.parse(up?.options?.stdin ?? "") as {
+    services: Record<string, { environment: Record<string, string | null> }>;
+  };
+  const fromEnv = Object.fromEntries(Object.keys(env).map((name) => [name, null]));
+  expect(config.services["worker"]?.environment).toEqual(fromEnv);
+  expect(config.services["web"]?.environment).toEqual({
+    ...fromEnv,
+    OWN: "x",
+    KITSHN_RECIPE: "own-recipe",
+    TOKEN: "own-token",
+  });
+  expect(Object.values(env)).toContain(secret);
+  expect(up?.options?.stdin).not.toContain(secret);
+}
+
 describe("compose plugin", () => {
   const deployInput = {
     compose: "services:\n  web:\n    image: nginx\n",
     env: { TOKEN: "s3cret" },
+    recipeKey: "shop",
+    environment: "prod",
     hostname: "app.example.com",
     port: null,
     dump: { service: "db", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
   };
 
-  it("deploys on a Unix socket by default, with values only in the environment, and exposes it", async () => {
+  it("deploys on a Unix socket by default, gives every service the app's variables, and exposes it", async () => {
     const data = tempFolder();
-    const { runner, calls } = fakeRunner();
-    const host = new PluginHost([composePlugin({ data, runner })]);
+    const { runner, calls } = composeRunner();
+    const host = new PluginHost([composePlugin({ data, runner, access: accessFor("shop") })]);
     const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
       service: { kind: string; path: string };
     };
     expect(result.service.kind).toBe("unix");
     expect(result.service.path.endsWith("/default.sock")).toBe(true);
-    expect(calls[0]?.argv).toEqual([
-      "docker",
-      "compose",
-      "-p",
-      "shop",
-      "-f",
-      "compose.yaml",
-      "up",
-      "-d",
-      "--remove-orphans",
+    const folder = join(data, "apps", "shop");
+    expect(calls.map((call) => [call.argv, call.options?.cwd])).toEqual([
+      [["docker", "compose", "-p", "shop", "-f", "compose.yaml", "config", "--format", "json"], folder],
+      [
+        [
+          "docker",
+          "compose",
+          "-p",
+          "shop",
+          "--project-directory",
+          folder,
+          "-f",
+          "-",
+          "up",
+          "-d",
+          "--remove-orphans",
+        ],
+        folder,
+      ],
     ]);
-    expect(calls[0]?.options?.env).toMatchObject({
+    // `config` interpolates `${VAR}` lines with the same values that `up` gets.
+    expect(calls[0]?.options?.env).toEqual(calls[1]?.options?.env);
+    expect(calls[1]?.options?.env).toMatchObject({
       TOKEN: "s3cret",
+      KITSHN_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+      KITSHN_ACCESS_AUDIENCES: "aud-1,aud-2",
+      KITSHN_RECIPE: "shop",
+      KITSHN_ENVIRONMENT: "prod",
+      KITSHN_DEPLOYMENT: "shop",
       KITSHN_SOCKET_DIR: join(result.service.path, ".."),
+      KITSHN_PARAMS_FILE: join(folder, "params.env"),
     });
+    expectInjected(calls[1], KITSHN_NAMES, "s3cret");
+    expect(statSync(join(folder, "params.env")).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(data, "apps", "shop", "compose.yaml"), "utf8")).toBe(deployInput.compose);
     expect(readFileSync(join(data, "apps", "shop", "kitshn.json"), "utf8")).not.toContain("s3cret");
     expect(host.exposures()).toEqual([
@@ -67,9 +157,39 @@ describe("compose plugin", () => {
     ]);
   });
 
+  it("leaves out the values that it does not have: no Access audiences, and a CLI that sends no recipe", async () => {
+    const data = tempFolder();
+    const { runner, calls } = composeRunner();
+    const host = new PluginHost([composePlugin({ data, runner, access: accessFor("other") })]);
+    const { recipeKey: _recipeKey, environment: _environment, ...old } = deployInput;
+    await host.call("compose.deploy", at("shop", old));
+    const env = calls[1]?.options?.env ?? {};
+    for (const name of [
+      "KITSHN_ACCESS_TEAM_DOMAIN",
+      "KITSHN_ACCESS_AUDIENCES",
+      "KITSHN_RECIPE",
+      "KITSHN_ENVIRONMENT",
+    ])
+      expect(env, name).not.toHaveProperty(name);
+    expectInjected(calls[1], ["KITSHN_DEPLOYMENT", "KITSHN_DATA_DIR", "TOKEN"], "s3cret");
+  });
+
+  it("refuses settings whose service environment is not a map, before `up`", async () => {
+    const data = tempFolder();
+    const { runner, commands } = fakeRunner((command) =>
+      command.includes(" config ")
+        ? { stdout: JSON.stringify({ services: { web: { environment: ["A=1"] } } }) }
+        : undefined,
+    );
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow("is not a map");
+    expect(commands().some((command) => command.includes(" up "))).toBe(false);
+    expect(host.exposures()).toEqual([]);
+  });
+
   it("exposes nothing when `up` fails, and refuses a card id that Docker cannot name", async () => {
     const data = tempFolder();
-    const { runner } = fakeRunner((command) =>
+    const { runner } = composeRunner((command) =>
       command.includes(" up ") ? { code: 1, stderr: "pull failed" } : undefined,
     );
     const host = new PluginHost([composePlugin({ data, runner })]);
@@ -85,7 +205,7 @@ describe("compose plugin", () => {
 
   it("reads logs, streams live logs and removes the app", async () => {
     const data = tempFolder();
-    const { runner, commands } = fakeRunner((command) =>
+    const { runner, commands } = composeRunner((command) =>
       command.includes(" logs ") ? { stdout: "web | ready\n" } : undefined,
     );
     const host = new PluginHost([composePlugin({ data, runner })]);
@@ -102,7 +222,7 @@ describe("compose plugin", () => {
 
   it("exposes all hostnames of a multi-hostname compose app and passes KITSHN_DEFAULT_SOCKET", async () => {
     const data = tempFolder();
-    const { runner, calls } = fakeRunner();
+    const { runner, calls } = composeRunner();
     const host = new PluginHost([composePlugin({ data, runner })]);
     await host.call(
       "compose.deploy",
@@ -122,7 +242,7 @@ describe("compose plugin", () => {
 
   it("downloads and builds a compose source bundle via /connect/bundle and streams output", async () => {
     const data = tempFolder();
-    const { runner, calls } = fakeRunner((command, call) => {
+    const { runner, calls } = composeRunner((command, call) => {
       if (command.startsWith("tar ")) {
         const stageDir = call.argv[call.argv.indexOf("-C") + 1]!;
         writeFileSync(join(stageDir, "compose.yml"), "services: { app: { build: . } }\n");
@@ -138,6 +258,7 @@ describe("compose plugin", () => {
         data,
         runner,
         identity: { server: "https://kit.example.com", clientId: "cid", clientSecret: "csec" },
+        access: accessFor("app-tick3d-1404333575-prod"),
         fetcher: (async (input: URL | string) => {
           downloadedUrl = String(input);
           return new Response(makeTarGz([{ name: "compose.yml", body: "services: {}\n" }]), { status: 200 });
@@ -165,7 +286,39 @@ describe("compose plugin", () => {
     expect(downloadedUrl).toBe("https://kit.example.com/connect/bundle/bundle-12345678");
     expect(deployed).toBe(true);
     expect(chunks.join("")).toContain("Building app...");
-    expect(calls.some((c) => c.argv.includes("--build"))).toBe(true);
+    const up = calls.find((c) => c.argv.includes("up"));
+    const stage = up?.options?.cwd ?? "";
+    expect(up?.argv).toEqual([
+      "docker",
+      "compose",
+      "-p",
+      "app-tick3d-1404333575-prod",
+      "--project-directory",
+      realpathSync(stage),
+      "-f",
+      "-",
+      "up",
+      "-d",
+      "--build",
+      "--remove-orphans",
+    ]);
+    const config = calls.find((c) => c.argv.includes("config"));
+    expect(config?.argv.slice(-4)).toEqual([
+      join(realpathSync(stage), "compose.yml"),
+      "config",
+      "--format",
+      "json",
+    ]);
+    expect(config?.options?.env).toEqual(up?.options?.env);
+    expect(up?.options?.env).toMatchObject({
+      AUTH_SECRET: "top-secret",
+      KITSHN_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+      KITSHN_ACCESS_AUDIENCES: "aud-1,aud-2",
+      KITSHN_RECIPE: "app",
+      KITSHN_ENVIRONMENT: "prod",
+      KITSHN_DEPLOYMENT: "app-tick3d-1404333575-prod",
+    });
+    expectInjected(up, KITSHN_NAMES, "top-secret");
     expect(host.exposures()).toEqual([
       expect.objectContaining({
         kind: "tunnel",
@@ -178,7 +331,7 @@ describe("compose plugin", () => {
   it("backs up volumes and the data folder, with a dump, and pauses only a running app", async () => {
     const data = tempFolder();
     let running = "abc\n";
-    const { runner } = fakeRunner((command) => {
+    const { runner } = composeRunner((command) => {
       if (command.startsWith("docker volume ls")) return { stdout: "shop_db\n" };
       if (command.includes(" ps ")) return { stdout: running };
     });

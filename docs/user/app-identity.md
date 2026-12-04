@@ -13,8 +13,8 @@ An app that needs the user identity verifies the `Cf-Access-Jwt-Assertion` heade
 Where kitshn sets the two variables (K-822):
 
 - A Worker app (`"cf-app"` with `main`) gets both as plain vars at each deploy. A var or secret of the app with the same name wins.
-- A Compose app that kitshn builds from source (`build:` in the Compose file, or `build: true` in the recipe) gets both in the environment of `docker compose`. A container sees them only when the Compose file passes them on, for example `KITSHN_ACCESS_AUDIENCES: ${KITSHN_ACCESS_AUDIENCES}`.
-- A Compose app with images only does not get them in v3. This is an open gap. Until it closes, set both values in the Compose file by hand.
+- A Compose app gets both in every service, with no line in the Compose file. This is true for an app with images only and for an app that kitshn builds from source. A value that a service sets itself wins.
+- kitshn reads the values when the deploy starts. When the Access application of the card does not exist yet, that deploy gets neither value. Deploy again to get them.
 
 A tag changes when kitshn makes the Access application again. A running app gets the new tag only with its next deploy.
 

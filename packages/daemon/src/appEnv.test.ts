@@ -84,6 +84,21 @@ describe("withAppEnv (K-1908, K-822)", () => {
     });
   });
 
+  it("gives every service each name of fromEnv with no value, and keeps a value that the app sets itself", () => {
+    const config = {
+      services: {
+        web: { image: "web", environment: { DB: "own", OTHER: "x" } },
+        worker: { image: "worker" },
+      },
+    };
+    expect(withAppEnv(config, { fromEnv: ["DB", "KITSHN_DATA_DIR"] })).toEqual({
+      services: {
+        web: { image: "web", environment: { DB: "own", KITSHN_DATA_DIR: null, OTHER: "x" } },
+        worker: { image: "worker", environment: { DB: null, KITSHN_DATA_DIR: null } },
+      },
+    });
+  });
+
   it("changes nothing without a notify token, and refuses an environment that is not a map", () => {
     const config = { services: { web: { image: "web" } } };
     expect(withAppEnv(config, {})).toBe(config);

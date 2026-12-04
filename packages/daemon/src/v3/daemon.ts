@@ -414,7 +414,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   let zone: string | null = null;
   const host = new PluginHost(
     [
-      composePlugin({ data, runner }),
+      composePlugin({ data, runner, access }),
       localhost,
       portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
       execPlugin({ runner, machineId: identity.machineId }),
