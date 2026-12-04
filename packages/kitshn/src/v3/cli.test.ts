@@ -219,6 +219,7 @@ describe("kitshn deploy", () => {
       cardId: "web-pr-7",
       hostname: "web-pr-7.example.com",
     });
+    expect(out).toContain("kitshn: [web] deployed web-pr-7: https://web-pr-7.example.com");
 
     // Missing PR number fails closed instead of deploying to prod.
     server.calls.length = 0;

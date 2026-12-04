@@ -430,8 +430,8 @@ async function deployApp(
     (isEnsuredField(field)
       ? await ensureCard(client, key, field, app, io.env["GITHUB_ACTIONS"] === "true")
       : fail(`unreachable: ${key} has no card.`));
-  const done = (lines: string[]) => ({ cardId: prodCardId, lines });
   let targetCardId = prodCardId;
+  const done = (lines: string[]) => ({ cardId: targetCardId, lines });
   let environment = "prod";
   let previewHostname: string | null = null;
 

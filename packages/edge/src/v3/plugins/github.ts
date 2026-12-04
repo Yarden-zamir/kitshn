@@ -30,6 +30,7 @@ export interface RunClaims {
   readonly owner: string;
   readonly ownerId: string;
   readonly actor: string;
+  readonly actorId: string;
   readonly eventName: string;
   readonly ref: string;
   readonly pr: number | null;
@@ -95,6 +96,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       owner: text("repository_owner"),
       ownerId: text("repository_owner_id"),
       actor: text("actor"),
+      actorId: text("actor_id"),
       eventName: text("event_name"),
       ref: text("ref"),
       pr: pullNumber(text("ref")),
@@ -116,6 +118,10 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       oidcRunId: run.runId,
     };
     if (!run.preview) return { verdict: "trusted", run, identity };
+    // A PR actor whose numeric GitHub user id is itself in `ownerIds` (for example a kitshn owner opening a PR in a
+    // trusted organization repo, where `repository_owner` is the org login and never matches a human actor) is trusted.
+    if (run.actorId !== "" && config.ownerIds.includes(run.actorId))
+      return { verdict: "trusted", run, identity };
     // GitHub logins ignore case.
     const trusted = [run.owner, ...(config.trustedActors?.(run.repo) ?? [])].map((login) =>
       login.toLowerCase(),
