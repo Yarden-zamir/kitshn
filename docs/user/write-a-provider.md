@@ -1,5 +1,7 @@
 # Write a provider
 
+> kitshn 2 only. Daemon v3 does not serve this protocol: `kitshn provider` finds no daemon, and `kitshn-contract` tests the kitshn 2 daemon. A v3 external plugin speaks the plugin socket contract of [architecture.md section 1.4](../v3/architecture.md#14-the-local-plugin-socket). A v3 version of this guide is open work.
+
 A provider is a program on a machine that adds its own cards to kitshn through the local daemon, as T3 Code does. The rules are K-701 to K-723 in [providers.md](../internals/providers.md). Every schema and limit is in `@kitshn/local`: import it, do not copy it.
 
 ## Get the packages
