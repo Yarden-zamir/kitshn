@@ -50,4 +50,38 @@ describe("httpRoomsSource", () => {
     );
     await expect(httpRoomsSource.saveLayout(EMPTY_LAYOUT)).rejects.toThrow(/HTTP 400/);
   });
+
+  it("seeds httpRoomsSource.siteMeta from inline GET /api/state siteMeta and skips malformed entries", async () => {
+    const base = stateBody();
+    const withHost = {
+      ...base,
+      cards: [{ ...base.cards[0]!, body: { title: "Riffle", hostname: "riffle.example.com" } }],
+      siteMeta: {
+        riffle: {
+          cardId: "riffle",
+          url: "https://riffle.example.com/",
+          title: "Riffle",
+          description: "Feeds",
+          ogImage: null,
+          faviconUrl: "/api/cards/riffle/favicon",
+          frameable: true,
+          frameReason: null,
+          checkedAt: 123,
+        },
+        broken: { not: "a-site-meta" },
+      },
+    };
+    const fetch = vi.fn(routeFetch({ "/api/state": withHost }));
+    vi.stubGlobal("fetch", fetch);
+
+    await httpRoomsSource.load();
+    expect(httpRoomsSource.siteMeta.get("riffle", "riffle.example.com")).toEqual({
+      status: "ready",
+      meta: withHost.siteMeta.riffle,
+      refreshing: false,
+    });
+    // Loading the seeded card triggers zero /api/cards/riffle/meta fetches.
+    httpRoomsSource.siteMeta.load("riffle", "riffle.example.com");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });

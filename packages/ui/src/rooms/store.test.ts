@@ -2,7 +2,7 @@ import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/cl
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "./demo.ts";
-import type { RoomsSnapshot } from "./source.ts";
+import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 import { moveCards, useRooms } from "./store.ts";
 
 const MOVED = ["docs", "pr-412", "pr-415"];
@@ -174,6 +174,55 @@ describe("useRooms", () => {
     });
     expect(result).toMatchObject({ ok: false, error: { code: "passkey" } });
     expect(alwaysPasskey).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips a duplicate snapshot reload when this tab's own graph.changed echo arrives, while reloading for other changes", async () => {
+    const base = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {
+      throw new Error("not subscribed");
+    };
+    const source: RoomsSource = {
+      ...base,
+      subscribe(onEvent, onStatus) {
+        push = onEvent;
+        return base.subscribe(onEvent, onStatus);
+      },
+    };
+    const onEvent = vi.fn();
+    const load = vi.spyOn(source, "load");
+    const hook = renderHook(() => useRooms(source, onEvent));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    load.mockClear();
+
+    let changeId = "";
+    await act(async () => {
+      const result = await hook.result.current.run("room.create", {
+        name: "Solo",
+        parentRoomId: null,
+        public: false,
+      });
+      if (!result.ok) throw new Error("expected ok");
+      changeId = result.data.changeId;
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // Self-emitted socket echo for the same changeId still notifies onEvent, without firing a second load.
+    await act(async () => {
+      push({ type: "graph.changed", changeId });
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(onEvent).toHaveBeenCalledWith({ type: "graph.changed", changeId });
+
+    // An event from another tab (unknown changeId or null) reloads normally.
+    await act(async () => {
+      push({ type: "graph.changed", changeId: "other-tab-change" });
+    });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      push({ type: "graph.changed", changeId: null });
+    });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
   });
 });
 

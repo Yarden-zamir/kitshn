@@ -116,6 +116,29 @@ export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now:
   return cached.value.meta;
 }
 
+/**
+ * Warm cached metadata for the given visible cards, skipping missing, expired or address-mismatched rows.
+ * Reads `plugin_kv` once so `GET /api/state` can seed the map without triggering an N+1 `/meta` burst.
+ */
+export function cachedMetas(sql: SqlStorage, cards: readonly Card[], now: number): Record<string, SiteMeta> {
+  if (cards.length === 0) return {};
+  const rows = store.listPluginKv(sql, SITE_META_KIND);
+  if (rows.size === 0) return {};
+  const decoder = new TextDecoder();
+  const result: Record<string, SiteMeta> = {};
+  for (const card of cards) {
+    const blob = rows.get(card.id);
+    if (blob === undefined) continue;
+    const address = cardAddress(card);
+    if (typeof address === "string") continue;
+    const cached = decodeCached(decoder.decode(blob));
+    if (Option.isNone(cached) || cached.value.source !== address.url.href || cached.value.expiresAt <= now)
+      continue;
+    result[card.id] = cached.value.meta;
+  }
+  return result;
+}
+
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
 
 const ACCESS_LOGIN_SUFFIX = ".cloudflareaccess.com";

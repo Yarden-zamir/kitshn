@@ -37,6 +37,8 @@ export interface KernelState {
   /** The viewer is an owner of admin. Only an admin writes the layout. */
   readonly admin: boolean;
   readonly pendingAsksCount: number;
+  /** Optional warm cached site metadata per visible card id (omitted by older Workers). */
+  readonly siteMeta?: Readonly<Record<string, unknown>>;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
@@ -137,6 +139,8 @@ export function decodeState(body: unknown): KernelState {
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.pendingAsksCount !== "number")
     throw new Error(`${where}: pendingAsksCount is not a number`);
+  if (body.siteMeta !== undefined && !isRecord(body.siteMeta))
+    throw new Error(`${where}: siteMeta is not an object`);
   return body as unknown as KernelState;
 }
 

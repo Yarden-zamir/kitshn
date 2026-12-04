@@ -135,6 +135,62 @@ describe("site meta store", () => {
     expect(calls.slice(7).map((call) => call.cardId)).toEqual(["c6", "c7", "c8"]);
     expect(store.get("c0", "c0.example.com")).toMatchObject({ status: "failed", message: "HTTP 502" });
   });
+
+  it("seeds warm entries without fetching, ignores stale seeds, and does not clobber an active refresh", async () => {
+    const { fetchMeta, calls } = deferredFetch();
+    const store = createSiteMetaStore(fetchMeta);
+    const listener = vi.fn();
+    store.subscribeKey?.("trek", "trek.example.com", listener);
+
+    store.seed?.([
+      { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Warm", checkedAt: 10 }) },
+    ]);
+    expect(store.get("trek", "trek.example.com")).toEqual({
+      status: "ready",
+      meta: meta({ title: "Warm", checkedAt: 10 }),
+      refreshing: false,
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Loading a seeded key fires zero network fetches.
+    store.load("trek", "trek.example.com");
+    expect(fetchMeta).toHaveBeenCalledTimes(0);
+
+    // Equal or older checkedAt is a silent no-op.
+    store.seed?.([
+      { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Old", checkedAt: 10 }) },
+    ]);
+    store.seed?.([
+      { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Older", checkedAt: 5 }) },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.get("trek", "trek.example.com")).toMatchObject({ meta: { title: "Warm" } });
+
+    // Newer checkedAt updates and notifies.
+    store.seed?.([
+      { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Fresher", checkedAt: 20 }) },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(store.get("trek", "trek.example.com")).toMatchObject({ meta: { title: "Fresher" } });
+
+    // An in-flight refresh is not overwritten by a concurrent seed.
+    const refreshed = store.refresh("trek", "trek.example.com");
+    store.seed?.([
+      { cardId: "trek", address: "trek.example.com", meta: meta({ title: "Seeded", checkedAt: 30 }) },
+    ]);
+    expect(store.get("trek", "trek.example.com")).toMatchObject({
+      status: "ready",
+      refreshing: true,
+      meta: { title: "Fresher" },
+    });
+    calls[0]!.resolve(meta({ title: "Refreshed", checkedAt: 40 }));
+    await refreshed;
+    expect(store.get("trek", "trek.example.com")).toMatchObject({
+      status: "ready",
+      refreshing: false,
+      meta: { title: "Refreshed" },
+    });
+  });
 });
 
 describe("meta route", () => {
