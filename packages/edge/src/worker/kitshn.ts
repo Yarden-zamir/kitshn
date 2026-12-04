@@ -436,7 +436,7 @@ import {
   approvesOnPush,
   pushMessage,
 } from "../core/push.ts";
-import { type VapidKey, generateVapidJwk, pushTopic, sendPush, vapidKey } from "./push.ts";
+import { type VapidKey, generateVapidJwk, pushTopic, sendPush, vapidKey } from "../v3/kernel/push.ts";
 import {
   type Mute,
   NOTIFICATIONS_KEEP_MS,

@@ -25,10 +25,10 @@ import { buildGraph, checkK105, opNames, validateGraph } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "../src/core/machine.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
-import { generateVapidJwk } from "../src/worker/push.ts";
+import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
-import { VAPID_META_KEY } from "../src/v3/kernel/parity.ts";
+import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { Diagnostics, PluginsList, StateSummary } from "../src/core/reads.ts";
 import worker, {
@@ -2097,6 +2097,94 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
       created: false,
       placeId: null,
     });
+  });
+
+  /** `seedDeploy()` plus the secret store `shop-vault` in Deployments, which the repo controls once approved. */
+  async function seedShopVault() {
+    const object = await seedDeploy();
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "shop-vault",
+        kind: "secret-store",
+        placeId: null,
+        roomId: "deployments",
+        public: false,
+        body: {},
+      }),
+    );
+    return object;
+  }
+  const storeSet = { cardId: "shop-vault", key: "TOKEN", value: "abc", preview: false };
+
+  it("pushes a new Ask to the unmuted devices of its approvers, and drops a device that is gone", async () => {
+    const object = await seedShopVault();
+    const device = (id: string): PushDevice => ({
+      id,
+      endpoint: `https://push.example.com/${id}`,
+      keys: { p256dh: "p-key", auth: "a-key" },
+      label: null,
+      createdAt: 1,
+    });
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => {
+      putMeta(sql, VAPID_META_KEY, jwk);
+      writeDevices(sql, "ana", [device("ana-phone"), device("ana-gone")]);
+      writeDevices(sql, "agent", [device("agent-phone")]);
+      writeDevices(sql, "bob", [device("bob-phone")]);
+    });
+    // The agent answers Asks of acme too, but muted them; bob answers none.
+    const muted = await request(object, "agent", "/api/notifications/mute", {
+      method: "POST",
+      body: JSON.stringify({ kind: "ask", until: "forever" }),
+    });
+    expect(muted.status).toBe(200);
+
+    const asked = await op(object, shop, "stores.set", storeSet);
+    expect(asked.status).toBe(202);
+    const askId = String(asked.body.askId);
+    const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
+    await until(async () => (await pushes()).length === 2);
+    const message = {
+      id: `ask:${askId}`,
+      tag: `ask:${askId}`,
+      title: expect.stringContaining("asks to run stores.set"),
+      body: "stores.set control on card:shop-vault",
+      path: `/ask/${askId}`,
+    };
+    expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([
+      { endpoint: "https://push.example.com/ana-gone", message },
+      { endpoint: "https://push.example.com/ana-phone", message },
+    ]);
+    // The 410 device goes; the others stay.
+    const devicesOf = (who: string) =>
+      inDb(object, (sql) => {
+        const blob = getPluginKv(sql, "push", who);
+        const list = blob === null ? [] : (JSON.parse(new TextDecoder().decode(blob)) as PushDevice[]);
+        return list.map((each) => each.id);
+      });
+    await until(async () => (await devicesOf("ana")).length === 1);
+    expect(await devicesOf("ana")).toEqual(["ana-phone"]);
+    expect(await devicesOf("agent")).toEqual(["agent-phone"]);
+
+    // The re-send of the same call joins the pending Ask, so it pushes nothing new.
+    expect((await op(object, shop, "stores.set", storeSet)).body.askId).toBe(askId);
+    expect(await pushes()).toHaveLength(2);
+  });
+
+  it("reruns the waiting workflow run after any approved Ask of a GitHub Actions run", async () => {
+    const object = await seedShopVault();
+    const asked = await op(object, shop, "stores.set", storeSet);
+    expect(asked.status).toBe(202);
+    const reruns = () => runInDurableObject(stub(object), (instance) => [...instance.reruns]);
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
+    await until(async () => (await reruns()).includes("777 9001"));
+    // The rerun runs the approved call once.
+    expect((await op(object, shop, "stores.set", storeSet)).body.ok).toBe(true);
+    // A run with no verified run id has nothing to rerun.
+    const manual = { verifier: "repo", externalId: "acme/shop" };
+    const again = await op(object, manual, "stores.set", { ...storeSet, value: "def" });
+    expect((await op(object, "ana", "ask.answer", approve(again.body.askId))).body.ok).toBe(true);
+    expect(await reruns()).toEqual(["777 9001"]);
   });
 
   it("lists matching machines live in the Ask, so a machine labelled later can be chosen", async () => {

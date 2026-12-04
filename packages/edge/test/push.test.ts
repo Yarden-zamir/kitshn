@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { generateVapidJwk, sendPush, vapidKey } from "../src/worker/push.ts";
+import { generateVapidJwk, sendPush, vapidKey } from "../src/v3/kernel/push.ts";
 
 afterEach(() => vi.restoreAllMocks());
 

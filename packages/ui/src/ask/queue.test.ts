@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { AskId, WireId } from "@kitshn/core/client";
+import type { AskId, CardId, WireId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { NOW, makeAsk } from "./fixture.ts";
 import { queueReducer } from "./queue.ts";
@@ -43,5 +43,20 @@ describe("queueReducer live", () => {
       "ask-1",
       "ask-2",
     ]);
+  });
+
+  it("takes the live machine choices of a pending Ask", () => {
+    const queue = { asks: [makeAsk({ placeRunsOn: ["docker"], choices: [] })], index: 0 };
+    const studio = {
+      id: "studio" as CardId,
+      label: "studio",
+      detail: "linux",
+      labels: ["deploy", "docker"],
+      factLabels: [],
+      online: true,
+      canApprove: true,
+    };
+    const live = makeAsk({ placeRunsOn: ["docker"], choices: [studio] });
+    expect(queueReducer(queue, { type: "live", ask: live }).asks[0]?.choices).toEqual([studio]);
   });
 });

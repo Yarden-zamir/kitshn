@@ -7,6 +7,7 @@ import {
   isOpName,
   leavesOf,
   opNames,
+  type AskId,
   type CardId,
   type Graph,
   type MemberId,
@@ -82,7 +83,16 @@ import {
   type JoinContext,
 } from "./join.ts";
 import { CF_APP_KIND, isReservedPluginName } from "../../core/kinds.ts";
-import { parityRoute } from "./parity.ts";
+import { VAPID_META_KEY, askPushMessage, askPushTargets, parityRoute, removePushDevice } from "./parity.ts";
+import {
+  pushTopic,
+  sendPush,
+  vapidKey,
+  type PushOptions,
+  type PushResult,
+  type PushTarget,
+  type VapidKey,
+} from "./push.ts";
 import {
   ASKS_ALIAS_PREFIX,
   ASKS_PREFIX,
@@ -386,6 +396,50 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected rerunWorkflow(_repoId: string, _runId: string): Promise<void> | null {
     return null;
+  }
+
+  /** Sends one Web Push message (K-1907). Tests override it, so they never reach a push service. */
+  protected sendPush(
+    target: PushTarget,
+    message: object,
+    key: VapidKey,
+    subject: string,
+    options: PushOptions,
+  ): Promise<PushResult> {
+    return sendPush(target, message, key, subject, options);
+  }
+
+  /**
+   * Pushes a new Ask to the devices of its approvers (`askPushTargets`), so a tap opens `/ask/<askId>` on a phone. It
+   * runs in `waitUntil`, after the op answered. A device that the push service no longer takes goes; any other failure
+   * is logged, and the Ask still waits in the queue and the bell. No VAPID key or no admin host: no push.
+   */
+  private async pushAsk(askId: AskId): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const jwk = store.getMeta(sql, VAPID_META_KEY);
+    const host = this.deployment()?.host;
+    const ask = store.getAsk(sql, askId);
+    if (jwk === null || host === undefined || ask === null) return;
+    const graph = loadGraph(sql);
+    const targets = askPushTargets(sql, graph, ask, Date.now());
+    if (targets.length === 0) return;
+    const message = askPushMessage(graph, ask);
+    const key = await vapidKey(jwk);
+    if (key === null) return;
+    const options: PushOptions = { urgency: "high", topic: await pushTopic(`ask:${askId}`) };
+    await Promise.all(
+      targets.map(async ({ viewer, device }) => {
+        const target = { endpoint: device.endpoint, p256dh: device.keys.p256dh, auth: device.keys.auth };
+        try {
+          const result = await this.sendPush(target, message, key, `https://${host}`, options);
+          if (result === "gone") removePushDevice(sql, viewer, device.id);
+          else if (result === "refused")
+            console.warn(`The push service refused the VAPID key for device ${device.id} (401 or 403).`);
+        } catch (pushError) {
+          console.warn(`v3 push to device ${device.id} failed`, pushError);
+        }
+      }),
+    );
   }
 
   /** The live status of a machine's daemon, for place matching. Offline when this kitshn takes no daemons. */
@@ -1102,6 +1156,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       onApprovedAsk: (spec) => this.approvedAsk(spec),
     });
     this.publish(outcome.events);
+    for (const { event } of outcome.events)
+      if (event.type === "ask.created")
+        this.ctx.waitUntil(
+          this.pushAsk(event.askId).catch((pushError: unknown) => {
+            console.error(`v3 push of Ask ${event.askId} failed`, pushError);
+          }),
+        );
     if (outcome.result.ok) {
       const reconcile =
         this.cloudflare() !== null && outcome.events.some(({ event }) => event.type === "graph.changed");

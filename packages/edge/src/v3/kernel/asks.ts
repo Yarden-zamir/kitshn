@@ -74,6 +74,27 @@ const AskSpec = Schema.Struct({
 });
 export type AskSpec = typeof AskSpec.Type;
 
+/** The `owner/name` of the repo leaf that calls, or null for any other caller. */
+export function callerRepo(graph: Graph, memberId: MemberId): string | null {
+  const member = graph.members.get(memberId);
+  return member?.kind === "leaf" && member.verifier === "repo" ? member.externalId : null;
+}
+
+/** The GitHub Actions run of a repo caller with a verified OIDC run, which an approval of its Ask reruns. */
+export function repoRunOf(
+  graph: Graph,
+  caller: {
+    readonly memberId: MemberId;
+    readonly oidcRepoId?: string | null;
+    readonly oidcRunId?: string | null;
+  },
+): AskSpec["repoRun"] {
+  const repo = callerRepo(graph, caller.memberId);
+  return repo !== null && caller.oidcRepoId && caller.oidcRunId
+    ? { repo, repoId: caller.oidcRepoId, runId: caller.oidcRunId }
+    : undefined;
+}
+
 export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec);
 export const decodeSpec = (json: store.Json): AskSpec => Schema.decodeUnknownSync(AskSpec)(json);
 

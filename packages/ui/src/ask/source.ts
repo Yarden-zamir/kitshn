@@ -24,7 +24,10 @@ export interface AskSource {
   readonly load: (askId: AskId) => Promise<readonly AskView[]>;
   readonly answer: (input: AskAnswer, options: AnswerOptions) => Promise<OpResult<"ask.answer">>;
   readonly revoke: (wireId: WireId) => Promise<OpResult<"wire.delete">>;
-  /** Calls `onAsk` when another tab or approver changes an Ask. Returns the unsubscribe. */
+  /**
+   * Calls `onAsk` when another tab or approver changes an Ask, and with each pending Ask after a graph change, so its
+   * machine choices stay live. Returns the unsubscribe.
+   */
   readonly subscribe: (onAsk: (ask: AskView) => void) => () => void;
 }
 
@@ -123,9 +126,33 @@ export const httpSource: AskSource = {
       const ask = answerable ? (await readPending()).find((each) => each.id === askId) : await readAsk(askId);
       if (ask) onAsk(toAskView(ask));
     };
+    // One re-read at a time; events during it start one more, so the last read starts after the last change.
+    let reading = false;
+    let again = false;
+    const reread = () => {
+      if (reading) {
+        again = true;
+        return;
+      }
+      reading = true;
+      readPending()
+        .then((asks) => asks.forEach((ask) => onAsk(toAskView(ask))))
+        .catch((error: unknown) => console.warn("Could not re-read the Asks", error))
+        .finally(() => {
+          reading = false;
+          if (again) {
+            again = false;
+            reread();
+          }
+        });
+    };
     const connection = connectLive({
       url: liveUrl(window.location),
       onMessage(message) {
+        if (isRecord(message) && message.type === "graph.changed") {
+          reread();
+          return;
+        }
         if (!isRecord(message) || typeof message.askId !== "string") return;
         const askId = message.askId as AskId;
         const read =

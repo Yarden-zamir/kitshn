@@ -140,3 +140,50 @@ describe("httpSource", () => {
     expect((await httpSource.load("gone" as AskId)).map((ask) => ask.id)).toEqual(["ask-2"]);
   });
 });
+
+describe("httpSource.subscribe", () => {
+  /** The socket that `connectLive` opens, so a test can send it a live event. */
+  class FakeSocket {
+    static last: FakeSocket | null = null;
+    onopen: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    readonly url: string;
+    constructor(url: string) {
+      this.url = url;
+      FakeSocket.last = this;
+    }
+    close() {}
+    send(event: unknown) {
+      this.onmessage?.({ data: JSON.stringify(event) });
+    }
+  }
+
+  it("re-reads the pending Asks on graph.changed, so a machine labelled meanwhile shows as a choice", async () => {
+    const studio = {
+      id: "studio",
+      label: "studio",
+      detail: "linux/arm64",
+      labels: ["deploy", "docker"],
+      factLabels: [],
+      online: true,
+      canApprove: true,
+    };
+    const routes: Record<string, unknown> = {
+      "/api/asks/pending": { asks: [askBody({ placeRunsOn: ["docker"], choices: [] })] },
+    };
+    const paths = stubFetch(routes);
+    vi.stubGlobal("window", { location: { protocol: "https:", host: "kit.example.com" } });
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const onAsk = vi.fn();
+    const unsubscribe = httpSource.subscribe(onAsk);
+    expect(FakeSocket.last?.url).toBe("wss://kit.example.com/ws");
+
+    routes["/api/asks/pending"] = { asks: [askBody({ placeRunsOn: ["docker"], choices: [studio] })] };
+    FakeSocket.last?.send({ type: "graph.changed", changeId: "change-1" });
+    await vi.waitFor(() => expect(onAsk).toHaveBeenCalled());
+    expect(onAsk.mock.calls.map(([ask]) => [ask.id, ask.choices])).toEqual([["ask-1", [studio]]]);
+    expect(paths()).toEqual(["/api/asks/pending"]);
+    unsubscribe();
+  });
+});

@@ -12,6 +12,7 @@ import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
 import { sqlCards, sqlValues } from "../src/v3/plugins/sql.ts";
 import { storesPlugin } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
+import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
 
 /** The v3 kernel behind a stand-in verifier, with the edge plugins on fakes and a recording Cloudflare client. */
 
@@ -106,6 +107,15 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly sites = new FakeSites();
   /** `<repoId> <runId>` of each workflow rerun that an approved Ask started. */
   readonly reruns: string[] = [];
+
+  /** Each Web Push that a new Ask sent: the device endpoint and the message. */
+  readonly pushes: { endpoint: string; message: object }[] = [];
+
+  /** An endpoint that holds `gone` answers 410, as a push service does for a subscription that ended. */
+  protected override sendPush(target: PushTarget, message: object): Promise<PushResult> {
+    this.pushes.push({ endpoint: target.endpoint, message });
+    return Promise.resolve(target.endpoint.includes("gone") ? "gone" : "delivered");
+  }
 
   protected override rerunWorkflow(repoId: string, runId: string): Promise<void> {
     this.reruns.push(`${repoId} ${runId}`);
