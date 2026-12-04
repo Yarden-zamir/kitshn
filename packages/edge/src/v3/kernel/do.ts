@@ -291,6 +291,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private connectOnce: ConnectBridge | null | undefined;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
+  /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
+  private readonly retryWorkerRoutes = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -413,6 +415,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** Called when an R2 compose deploy bundle is no longer needed; ProductionKitshnV3 deletes it from R2. */
   protected onBundleDone(_bundleId: string): void {}
 
+  /** Clears backoff on `worker_route` rows whose Worker script was just uploaded (avoids 1-hour 522 on new apps/previews). */
+  private clearWorkerRouteBackoff(hostnames: Iterable<string>): void {
+    const sql = this.ctx.storage.sql;
+    for (const hostname of hostnames) {
+      const row = store.getCfObject(sql, "worker_route", hostname.toLowerCase());
+      if (row !== null && (row.error !== null || row.retryAt !== null)) {
+        store.putCfObject(sql, { ...row, error: null, retryAt: null });
+      }
+    }
+  }
+
   /** Updates a `cf-app` or legacy `site.static` card after a deploy and schedules Cloudflare reconciliation. */
   protected deployCardUpdated(
     cardId: CardId,
@@ -433,6 +446,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       status: "online",
     };
     store.putCard(sql, { ...card, kind: CF_APP_KIND, body: nextBody });
+    this.clearWorkerRouteBackoff(deployed.hostnames);
+    for (const hostname of deployed.hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     if (this.cloudflare() !== null) {
       this.reconcileAgain = true;
@@ -1160,6 +1175,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const config = this.cloudflare();
     if (config === null) return null;
     const sql = this.ctx.storage.sql;
+    if (this.retryWorkerRoutes.size > 0) {
+      const pending = [...this.retryWorkerRoutes];
+      this.retryWorkerRoutes.clear();
+      this.clearWorkerRouteBackoff(pending);
+    }
     const result = await reconcileCloudflare({
       sql,
       graph: loadGraph(sql),

@@ -129,7 +129,12 @@ export class TestKitshnV3 extends KitshnV3 {
     return [
       storesPlugin({ masterKey: TEST_MASTER_KEY, cards, rows: sqlValues(sql) }),
       filesPlugin({ bucket: this.bucket, cards }),
-      cfAppPlugin({ accountId: "acct", api: workersApi, cards }),
+      cfAppPlugin({
+        accountId: "acct",
+        api: workersApi,
+        cards,
+        onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
+      }),
     ];
   }
 
