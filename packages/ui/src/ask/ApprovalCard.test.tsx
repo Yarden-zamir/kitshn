@@ -171,6 +171,31 @@ describe("ApprovalCard", () => {
       expect(approveButton()).toHaveProperty("disabled", true);
     });
 
+    it("picks a machine again when the live choices change under the card", () => {
+      const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
+      const onAnswer = vi.fn();
+      const ask = makeAsk({ placeRunsOn: ["docker"], choices: [] });
+      const { rerender } = render(<ApprovalCard ask={ask} onAnswer={onAnswer} {...props} />);
+      expect(approveButton()).toHaveProperty("disabled", true);
+
+      // A machine gains the labels: the card picks it with no click.
+      rerender(<ApprovalCard ask={{ ...ask, choices: [place("studio")] }} onAnswer={onAnswer} {...props} />);
+      expect(screen.getByRole("radio", { name: /studio/ }).getAttribute("aria-checked")).toBe("true");
+
+      // The picked machine loses a label: the pick moves to one that is still there.
+      fireEvent.click(screen.getByRole("radio", { name: /studio/ }));
+      rerender(<ApprovalCard ask={{ ...ask, choices: [place("nas")] }} onAnswer={onAnswer} {...props} />);
+      fireEvent.click(approveButton());
+      expect(onAnswer.mock.calls[0]?.[0]).toMatchObject({ choice: "nas" });
+    });
+
+    it("names the picked machine in the Wire preview", () => {
+      renderCard(makeAsk({ requested: "1h", placeRunsOn: [], choices: [place("oracle-vps")] }));
+      expect(preview()).toBe("claude-laptop gets compose.deploy on riffle and oracle-vps for 1h");
+      press("Once");
+      expect(preview()).toBe("Runs this call only. No Wire.");
+    });
+
     it("sends no choice on an Ask that picks no machine", () => {
       const onAnswer = renderCard(makeAsk());
       expect(screen.queryByRole("radiogroup")).toBeNull();

@@ -10,6 +10,7 @@ import {
   approveInput,
   canApproveChoice,
   countdown,
+  effectiveChoice,
   initialChoice,
   statusAt,
   targetName,
@@ -147,7 +148,9 @@ export function ApprovalCard({
   onRevoke,
   onGo,
 }: ApprovalCardProps) {
-  const [choice, setChoice] = useState(() => initialChoice(ask));
+  const [picked, setChoice] = useState(() => initialChoice(ask));
+  // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
+  const choice = effectiveChoice(ask, picked);
   const status = statusAt(ask, now);
   const open = status === "pending" && !busy;
   const once = choice.duration === "once";

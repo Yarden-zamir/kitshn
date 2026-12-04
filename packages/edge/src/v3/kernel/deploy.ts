@@ -67,6 +67,8 @@ const Hostname = Schema.String.check(
 );
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 const PrNumber = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(9_999_999));
+/** The key of one app of a repo, as `AppKey` of the kitshn recipe (packages/kitshn/src/v3/recipe.ts). */
+const AppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/));
 const RoomIdSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/));
 
 const newJobNumber = () => Number(crypto.getRandomValues(new BigUint64Array(1))[0]! >> 11n);
@@ -262,7 +264,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     ops: {
       ensure_card: callOp({
         input: Schema.Struct({
-          key: Text,
+          key: AppKey,
           kind: Schema.Literals([COMPOSE_APP_KIND, CF_APP_KIND]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
@@ -308,7 +310,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               if (runs(graph, caller.memberId, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else {
-              await gateDeployEnsure(storage, graph, caller.memberId, {
+              await gateDeployEnsure(storage, caller.memberId, {
                 op: ENSURE_OP,
                 text: `${ENSURE_OP} ${cardId}`,
                 requirements: [need],
@@ -325,21 +327,39 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "refused",
               "Deploy the main branch first to create the app card before opening previews.",
             );
+          // Before the gate, so a retry during a pause never uses up a one-time approval.
+          const refusePaused = () => {
+            if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
+          };
+          refusePaused();
           config.validateHostnames?.(cardId, input.hostnames);
-          const roomId = targetRoom(graph, input.room, input.public === true);
+          const isPublic = input.public === true;
+          const roomId = targetRoom(graph, input.room, isPublic);
           const roomNeed = roomRequirement(graph, roomId);
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
+          // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
+          const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
+          const runsOn = [
+            ...new Set((input.runsOn ?? ["docker"]).map((label) => label.toLowerCase())),
+          ].sort();
+          // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
+          // exactly this card and a call with other hostnames, visibility or Room makes a new Ask.
+          const what = input.kind === CF_APP_KIND ? "Worker app" : "Compose app";
+          const where =
+            input.kind === CF_APP_KIND ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
+          const text =
+            `${ENSURE_OP} ${cardId}: create ${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
+            `${isPublic ? "public" : "not public"}, hostnames: ${hostnames.toSorted().join(", ") || "none"}`;
           let placeId: CardId | null = null;
           if (input.kind === CF_APP_KIND) {
-            await gateDeployEnsure(storage, graph, caller.memberId, {
+            await gateDeployEnsure(storage, caller.memberId, {
               op: ENSURE_OP,
-              text: `${ENSURE_OP} ${cardId}: create Worker app "${input.key}" in Room ${roomName}`,
+              text,
               requirements: [roomNeed],
               ...(repoRun === undefined ? {} : { repoRun }),
               now,
             });
           } else {
-            const runsOn = input.runsOn ?? ["docker"];
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
             const verdictOn = (place: PlaceCandidate) =>
               runs(graph, caller.memberId, control(cardTarget(place.id)), now).verdict;
@@ -358,28 +378,36 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 );
               requirements.push(control(cardTarget(askedPlace.id)));
             }
-            const gated =
-              roomRuns && direct !== null
-                ? { chosenPlaceId: null }
-                : await gateDeployEnsure(storage, graph, caller.memberId, {
-                    op: ENSURE_OP,
-                    text: `${ENSURE_OP} ${cardId}: create Compose app "${input.key}" in Room ${roomName} on a machine with ${runsOn.join(", ")}`,
-                    requirements,
-                    placeCriteria: { runsOn },
-                    ...(repoRun === undefined ? {} : { repoRun }),
-                    now,
-                  });
+            // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
+            const gated = await gateDeployEnsure(storage, caller.memberId, {
+              op: ENSURE_OP,
+              text,
+              requirements,
+              placeCriteria: { runsOn },
+              ...(repoRun === undefined ? {} : { repoRun }),
+              now,
+            });
             placeId = gated.chosenPlaceId ?? direct?.id ?? askedPlace?.id ?? null;
             if (placeId === null)
               throw new PluginError(
                 "refused",
                 `Refused: needs control on a machine with the labels ${["deploy", ...runsOn].join(", ")}.`,
               );
-            if (graph.cards.get(placeId)?.kind !== PLACE_KIND)
-              throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
           }
 
-          if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
+          // The gate awaited, so check the current graph again before the write; nothing below awaits until it.
+          refusePaused();
+          const current = loadGraph(sql);
+          if (current.cards.has(cardId))
+            throw new PluginError("invalid", `Card ${cardId} was made meanwhile. Run the deploy again.`);
+          if (targetRoom(current, input.room, isPublic) !== roomId)
+            throw new PluginError(
+              "invalid",
+              `The Room of ${cardId} changed meanwhile. Run the deploy again.`,
+            );
+          if (placeId !== null && current.cards.get(placeId)?.kind !== PLACE_KIND)
+            throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
+          config.validateHostnames?.(cardId, hostnames);
           const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
           const title =
             repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
@@ -388,8 +416,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             title,
             status: "online",
             appKey: input.key,
-            hostnames: [...input.hostnames],
-            ...(input.hostnames[0] === undefined ? {} : { address: input.hostnames[0] }),
+            hostnames,
+            ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
             ...(input.kind === CF_APP_KIND ? { script: defaultScriptName(cardId) } : { project: cardId }),
           } as store.Json;
@@ -399,7 +427,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               kind: input.kind,
               placeId,
               roomId,
-              public: input.public === true,
+              public: isPublic,
               body,
             });
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.

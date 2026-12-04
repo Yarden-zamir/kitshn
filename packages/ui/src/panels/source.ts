@@ -360,7 +360,11 @@ export const httpPanelsSource: PanelsSource = {
       factLabels: machine.factLabels ?? [],
     })),
   async setMachineLabels(placeId, labels) {
-    pluginData(await callOp("place.set_labels", { placeId, labels: [...labels] }));
+    const input = { placeId, labels: [...labels] };
+    const result = await callOp("place.set_labels", input);
+    // When the admin Wire needs a passkey, send the op again through the passkey Access app (K-1723).
+    const passkey = !result.ok && "error" in result && result.error.code === "passkey";
+    pluginData(passkey ? await callOp("place.set_labels", input, { passkey: true }) : result);
   },
   async joinToken(name) {
     const data = await machineAct("join-token", name === null ? {} : { name });

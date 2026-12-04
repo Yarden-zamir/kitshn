@@ -176,15 +176,17 @@ function MachineLabels({
   const label = draft.trim().toLowerCase();
   const invalid = label !== "" && !MACHINE_LABEL.test(label);
   const sending = edit.status === "sending";
-  const save = async (labels: readonly string[]) => {
+  /** Answers whether the save went through. */
+  const save = async (labels: readonly string[]): Promise<boolean> => {
     setEdit({ status: "sending" });
     try {
       await source.setMachineLabels(machine.id, labels);
-      setDraft("");
       setEdit({ status: "idle" });
       onChanged();
+      return true;
     } catch (error) {
       setEdit({ status: "failed", message: messageOf(error) });
+      return false;
     }
   };
   const add = () => {
@@ -193,7 +195,8 @@ function MachineLabels({
       setDraft("");
       return;
     }
-    void save([...machine.labels, label]);
+    // Only an add clears the input: a remove keeps a label that is half typed, and a failed add keeps it to retry.
+    void save([...machine.labels, label]).then((saved) => saved && setDraft(""));
   };
   return (
     <div className="ops-panel machine-labels">

@@ -2113,4 +2113,148 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
       placeId: "m-a",
     });
   });
+
+  /** The Wires that approvals granted to the repo `acme/shop`, as `<target kind>:<target id>`. */
+  const shopWires = (object: string) =>
+    inDb(object, (sql) =>
+      sql
+        .exec<{ target: string }>(
+          "SELECT target_kind || ':' || target_id AS target FROM wires WHERE who = 'repo:acme/shop' AND id NOT LIKE 'w:%' ORDER BY target",
+        )
+        .toArray()
+        .map((row) => row.target),
+    );
+
+  it("binds hostnames, visibility and Room to the approval, so a changed call makes a new Ask", async () => {
+    const object = await seedDeploy();
+    const input = { key: "app", kind: "cf-app", hostnames: ["shop.example.com"] };
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    const view = await askOf(object, "ana", asked.body.askId);
+    expect(view.text).toContain("shop.example.com");
+    expect(view.text).toContain("(deployments)");
+    expect(view.text).toContain("not public");
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
+    for (const tampered of [
+      { ...input, hostnames: ["evil.example.com"] },
+      { ...input, public: true },
+      { ...input, room: "team" },
+    ]) {
+      const replay = await op(object, shop, "deploy.ensure_card", tampered);
+      // A new Ask, or a refusal where the repo cannot ask (team): never the approved one.
+      expect(replay.body.ok, JSON.stringify(tampered)).toBe(false);
+      expect(replay.body.askId, JSON.stringify(tampered)).not.toBe(asked.body.askId);
+    }
+    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
+    // The call that was approved still runs once.
+    expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({ created: true });
+  });
+
+  it("puts the approver's machine in place of the machine that the Ask named, and grants only that one", async () => {
+    const object = await seedDeploy();
+    await inDb(object, (sql) => {
+      // The repo holds the Room, so the Ask goes to the approver of Alpha (bob), who controls only Bravo.
+      putWire(sql, wire("w-acme", { targetId: "deployments", who: "github:acme" }));
+      putMember(sql, { id: "machine-approvers", kind: "set", body: { name: "machine approvers" } });
+      addMemberEdge(sql, "machine-approvers", "bob");
+      putWire(
+        sql,
+        wire("w-acme-m-a", {
+          targetKind: "card",
+          targetId: "m-a",
+          who: "github:acme",
+          asks: "machine-approvers",
+        }),
+      );
+      putWire(sql, wire("w-bob-m-b", { targetKind: "card", targetId: "m-b", who: "bob" }));
+      putWire(sql, wire("w-bob-deployments", { targetId: "deployments", who: "bob" }));
+    });
+    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect(asked.status).toBe(202);
+    const timed = { ...approve(asked.body.askId, "m-b"), duration: "1h" };
+    expect((await op(object, "bob", "ask.answer", timed)).body).toEqual({
+      ok: true,
+      data: { wireId: expect.any(String) },
+    });
+    expect(await shopWires(object)).toEqual(["card:m-b"]);
+    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toEqual({
+      cardId: shopCard,
+      created: true,
+      placeId: "m-b",
+    });
+  });
+
+  it("keeps a timed grant on a chosen machine in Private on the machine card", async () => {
+    const object = await seedDeploy();
+    await inDb(object, (sql) => {
+      const machine = getCard(sql, "m-a");
+      if (machine === null) throw new Error("no m-a");
+      putCard(sql, { ...machine, roomId: "private" });
+    });
+    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
+    const timed = { ...approve(asked.body.askId, "m-a"), duration: "1h", targetScope: "room" };
+    expect((await op(object, "ana", "ask.answer", timed)).body.ok).toBe(true);
+    // The Room of the app widens to a Room Wire; the machine stays a card Wire.
+    expect(await shopWires(object)).toEqual(["card:m-a", "room:deployments"]);
+  });
+
+  it("places the card on the approver's choice even when the repo also controls another machine", async () => {
+    const object = await seedDeploy();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-acme-m-a-direct", { targetKind: "card", targetId: "m-a", who: "github:acme" })),
+    );
+    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect(asked.status).toBe(202);
+    // A timed approval gives the Room, so the next call alone would run on Alpha, which the repo controls.
+    const timed = { ...approve(asked.body.askId, "m-b"), duration: "1h" };
+    expect((await op(object, "ana", "ask.answer", timed)).body.ok).toBe(true);
+    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toEqual({
+      cardId: shopCard,
+      created: true,
+      placeId: "m-b",
+    });
+  });
+
+  it("keeps a one-time approval when a retry comes during a pause", async () => {
+    const object = await seedDeploy();
+    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "pause"));
+    const paused = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect([paused.status, paused.body.error?.code]).toEqual([423, "paused"]);
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "off"));
+    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toEqual({
+      cardId: shopCard,
+      created: true,
+      placeId: "m-a",
+    });
+  });
+
+  it("makes no repo leaf on a GET to /op, and refuses a repo name that is not owner/name", async () => {
+    const object = await seedDeploy();
+    const get = await request(object, { verifier: "repo", externalId: "newco/thing" }, "/op/card.set_public");
+    // No leaf, so no Member holds the identity: the GET is refused before it reaches the op route.
+    expect(get.status).toBe(403);
+    expect(await inDb(object, (sql) => getMember(sql, "repo:newco/thing"))).toBeNull();
+    const bad = await op(object, { verifier: "repo", externalId: "no-slash" }, "card.set_public", {
+      cardId: "app",
+      public: true,
+    });
+    expect(bad.status).toBe(403);
+    expect(await inDb(object, (sql) => getMember(sql, "github:no-slash"))).toBeNull();
+    // An upper-case repo name gets the same lower-case leaf.
+    await op(object, { ...shop, externalId: "Acme/Shop" }, "card.set_public", {
+      cardId: "app",
+      public: true,
+    });
+    expect(await inDb(object, (sql) => membersOf(sql, "github:acme"))).toEqual(["repo:acme/shop"]);
+  });
+
+  it("takes only a recipe app key", async () => {
+    const object = await seedDeploy();
+    for (const key of ["App", "-x", "a/b", "x".repeat(33)])
+      expect(
+        (await op(object, shop, "deploy.ensure_card", { ...composeInput, key })).body.error?.code,
+        key,
+      ).toBe("invalid");
+  });
 });

@@ -674,7 +674,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     // Only a call that can run an op makes the leaf of a new attested subject.
-    const makesLeaf = path.startsWith("/op/") || (path === "/mcp" && isToolCall(mcpBody));
+    const makesLeaf =
+      (request.method === "POST" && path.startsWith("/op/")) || (path === "/mcp" && isToolCall(mcpBody));
     const resolved = await this.callerOf(request, graph, forwarded.value, { opPath, askRead, makesLeaf });
     if (resolved instanceof Response) return resolved;
     const { labels, plugin } = resolved;
@@ -893,6 +894,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identity.verifier === "repo" && own === null && path.makesLeaf) {
       const leaf = this.repoLeaf(identity.externalId);
       if (leaf === "paused") return error(423, "paused", "kitshn is paused, so it makes no new repo Member.");
+      if (leaf === "invalid")
+        return error(403, "refused", `The repo ${identity.externalId} is not owner/name.`);
       return { memberId: leaf, labels: null, plugin: null };
     }
     const memberId =
@@ -910,10 +913,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * makes the leaf `repo:<owner/name>` and puts it in the Member set `github:<owner>`, which the first repo of that
    * owner makes. A Wire on the set reaches every repo of the owner. A pause makes no leaf (K-1504).
    */
-  private repoLeaf(externalId: string): MemberId | "paused" {
+  private repoLeaf(rawExternalId: string): MemberId | "paused" | "invalid" {
     const sql = this.ctx.storage.sql;
-    const owner = externalId.split("/")[0] ?? "";
-    if (owner === "") throw new Error(`the repo ${externalId} has no owner`);
+    // GitHub names ignore case, and the verifier and the v2 importer store repo leaves in lower case.
+    const externalId = rawExternalId.toLowerCase();
+    const parts = externalId.split("/");
+    const [owner, name] = parts;
+    if (parts.length !== 2 || !owner || !name) return "invalid";
     const leafId = `repo:${externalId}` as MemberId;
     const setId = `github:${owner}` as MemberId;
     const created = this.ctx.storage.transactionSync(() => {

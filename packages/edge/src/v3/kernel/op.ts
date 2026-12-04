@@ -619,11 +619,12 @@ function grantShape(
 /**
  * Shared One-Rule gate for `deploy.ensure_card`: evaluates `requirements`, reuses a matching approved Ask (returning
  * any approver-selected `choice` placeId), or throws `AskPendingSignal` to emit a pending Ask with optional live
- * `placeCriteria` and GitHub Actions `repoRun` auto-rerun metadata.
+ * `placeCriteria` and GitHub Actions `repoRun` auto-rerun metadata. An unused approval wins over a Run verdict, so the
+ * machine that the approver chose stays the choice even when the caller also controls another machine. It reads the
+ * graph after its only await, so the rule sees the current graph.
  */
 export async function gateDeployEnsure(
   storage: Storage,
-  graph: Graph,
   memberId: MemberId,
   options: {
     readonly op: string;
@@ -636,6 +637,7 @@ export async function gateDeployEnsure(
 ): Promise<{ readonly chosenPlaceId: CardId | null }> {
   const hash = await argsHash(options.text);
   const sql = storage.sql;
+  const graph = loadGraph(sql);
   const paused = isPaused(sql);
   const caller: Caller = {
     memberId,
@@ -650,7 +652,6 @@ export async function gateDeployEnsure(
     options.now,
   );
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
-  if (verdict.verdict === "run") return { chosenPlaceId: null };
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (approval !== null) {
     const spec = decodeSpec(approval.spec);
@@ -658,6 +659,7 @@ export async function gateDeployEnsure(
     const choice = spec.answer?.choice ?? null;
     return { chosenPlaceId: choice === null ? null : (choice as CardId) };
   }
+  if (verdict.verdict === "run") return { chosenPlaceId: null };
   if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
   const outcome = createAsk(
     storage,
@@ -710,7 +712,7 @@ function answer(
 
   const spec = decodeSpec(ask.spec);
   let chosenPlaceId: CardId | null = null;
-  const extraRequirements: Requirement[] = [];
+  let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
     const statusOf = plugins?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
     const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
@@ -737,27 +739,37 @@ function answer(
         `Multiple machines match (${matches.map((m) => m.name).join(", ")}); pass choice to select one.`,
       );
     }
-    extraRequirements.push({ ...cardTarget(chosenPlaceId), level: "control", op: spec.op });
+    chosenRequirement = { ...cardTarget(chosenPlaceId), level: "control", op: spec.op };
   }
-  const allRequirements: readonly Requirement[] = [...spec.requirements, ...extraRequirements];
+  // The machine that the approver chooses replaces any machine that the Ask named when it was made.
+  const isPlace = (requirement: Requirement) =>
+    requirement.targetKind === "card" && graph.cards.get(requirement.targetId)?.kind === PLACE_KIND;
+  const allRequirements: readonly Requirement[] =
+    chosenRequirement === null
+      ? spec.requirements
+      : [...spec.requirements.filter((requirement) => !isPlace(requirement)), chosenRequirement];
   const endsAt = input.duration === "once" ? null : DURATIONS[input.duration];
   const pendingWithChoice =
-    chosenPlaceId === null
+    chosenRequirement === null
       ? spec.pending
       : [
-          ...spec.pending,
-          ...extraRequirements
-            .filter((req) => !spec.pending.some((entry) => targetKey(entry.requirement) === targetKey(req)))
-            .map((requirement) => ({
-              requirement,
-              needsPasskey: spec.pending.some((entry) => entry.needsPasskey),
-            })),
+          ...spec.pending.filter((entry) => !isPlace(entry.requirement)),
+          {
+            requirement: chosenRequirement,
+            needsPasskey: spec.pending.some((entry) => entry.needsPasskey),
+          },
         ];
   const grants =
     input.duration === "once"
       ? []
       : pendingWithChoice.map((entry) => ({
-          shape: grantShape(graph, spec, entry.requirement, input),
+          // A grant on the chosen machine stays on that card: its Room is not the Room of the app.
+          shape: grantShape(
+            graph,
+            spec,
+            entry.requirement,
+            entry.requirement === chosenRequirement ? { ...input, targetScope: "card" } : input,
+          ),
           entry,
         }));
   const check = (passkey: boolean): Run | Refuse => {
