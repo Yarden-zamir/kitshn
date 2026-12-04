@@ -461,8 +461,11 @@ describe("selection", () => {
       ),
     );
 
-    // Multi-card GroupPanel shows Hoist Wires to parent Room with exact What changes preview.
+    // Multi-card GroupPanel shows Hoist Wires to parent; widening Wires start unchecked so user opts in explicitly.
     const hoistGroup = within(group).getByRole("group", { name: "Hoist Wires to Sites" });
+    const samCheck = within(hoistGroup).getByRole("checkbox");
+    expect((samCheck as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(samCheck);
     const plan = within(hoistGroup).getByRole("list", { name: "What changes" });
     expect(plan.textContent).toContain("Grants on Sites");
     expect(plan.textContent).toContain("and removes 2 card copies.");
@@ -499,7 +502,9 @@ describe("selection", () => {
     const { call } = renderApp();
     const machines = await room("Machines");
     // No * initially on Machines.
-    expect(within(machines).queryByRole("button", { name: "Hoist recommended for Machines" })).toBeNull();
+    expect(
+      within(machines).queryByRole("button", { name: "Open Access for Machines, hoist recommended" }),
+    ).toBeNull();
     // Machines holds 2 cards (`studio` and `pi`); give both the same direct Wire for sam.
     const group = await selectTwo(/^studio/, /^pi/);
     await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
@@ -513,7 +518,7 @@ describe("selection", () => {
     click(map());
 
     const star = await within(await room("Machines")).findByRole("button", {
-      name: "Hoist recommended for Machines",
+      name: "Open Access for Machines, hoist recommended",
     });
     expect(star.textContent).toBe("*");
     await userEvent.click(star);
@@ -524,7 +529,9 @@ describe("selection", () => {
     await waitFor(() => expect(names(call)).toEqual(["wire.set", "wire.delete", "wire.delete"]));
     await waitFor(async () =>
       expect(
-        within(await room("Machines")).queryByRole("button", { name: "Hoist recommended for Machines" }),
+        within(await room("Machines")).queryByRole("button", {
+          name: "Open Access for Machines, hoist recommended",
+        }),
       ).toBeNull(),
     );
   });

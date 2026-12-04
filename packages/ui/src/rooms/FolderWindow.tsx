@@ -75,7 +75,7 @@ export function FolderWindow(props: FolderWindowProps) {
             <button
               type="button"
               className="room-hoist-star"
-              aria-label={`Hoist shared Wire to ${folder.name}`}
+              aria-label={`Open Access for ${folder.name}, hoist recommended`}
               onClick={props.onAccess}
             >
               *

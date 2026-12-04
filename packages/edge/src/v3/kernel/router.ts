@@ -10,6 +10,7 @@ export const CALLER_HEADER = "x-kitshn-v3-caller";
 export const PASSKEY_PREFIX = "/op/passkey/";
 export const PASSKEY_START_PATH = `${PASSKEY_PREFIX}start`;
 export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
+export const PASSKEY_CHANNEL = "kitshn-passkey";
 /** GitHub Actions OIDC bypass path (Access has a public policy on `/deploy`, verified here by `githubVerifier`). */
 export const DEPLOY_OP_PREFIX = "/deploy/op/";
 
@@ -153,16 +154,19 @@ export const error = (status: number, code: OpError["code"], message: string) =>
 const refuse = (status: number, code: "refused" | "passkey", message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });
 
-const safeNextPath = (raw: string | null): string =>
-  raw !== null && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\") ? raw : "/";
-
 /** HTML returned by `GET /op/passkey/start?popup=1` once Cloudflare Access has minted the passkey cookie. */
 const PASSKEY_POPUP_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Passkey confirmed</title></head>
 <body><p>Passkey confirmed. You can close this window.</p><script>
+var msg = { type: ${JSON.stringify(PASSKEY_READY_MESSAGE)} };
 if (window.opener && !window.opener.closed) {
-  window.opener.postMessage({ type: ${JSON.stringify(PASSKEY_READY_MESSAGE)} }, window.location.origin);
+  window.opener.postMessage(msg, window.location.origin);
 }
+try {
+  var ch = new BroadcastChannel(${JSON.stringify(PASSKEY_CHANNEL)});
+  ch.postMessage(msg);
+  ch.close();
+} catch (e) {}
 window.close();
 </script></body></html>`;
 
@@ -197,11 +201,10 @@ export async function routeKernel(
         },
       });
     }
-    const next = safeNextPath(url.searchParams.get("next"));
     return new Response(null, {
       status: 302,
       headers: {
-        location: new URL(next, url.origin).toString(),
+        location: new URL("/", url.origin).toString(),
         "cache-control": "no-store",
       },
     });

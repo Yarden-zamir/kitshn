@@ -114,8 +114,6 @@ export type HoistToParentPlan =
   | {
       readonly kind: "ready";
       readonly room: Room;
-      readonly roomKind: "Folder" | "Room";
-      readonly roomCardCount: number;
       readonly selectedCardCount: number;
       readonly items: readonly HoistOption[];
     };
@@ -127,8 +125,10 @@ export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now:
   const roomIds = new Set(cards.map((card) => card.roomId));
   if (roomIds.size > 1) return { kind: "mixed" };
   const [roomId] = roomIds;
-  const room = roomId === undefined ? undefined : graph.rooms.get(roomId);
-  if (roomId === undefined || roomId === PRIVATE_ROOM_ID || room === undefined) return { kind: "private" };
+  if (roomId === undefined) return { kind: "none" };
+  if (roomId === PRIVATE_ROOM_ID) return { kind: "private" };
+  const room = graph.rooms.get(roomId);
+  if (room === undefined) return { kind: "none" };
 
   const selectedGroups = groupWires(
     graph,
@@ -143,10 +143,24 @@ export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now:
       now,
     ).map((group) => [JSON.stringify(group.fields), group]),
   );
-  const roomDirectKeys = new Set(
-    directWires(graph, roomTarget(room.id))
+  // Check effective (direct + inherited) active Wires on the parent so hoisting to a Folder whose parent Room already
+  // holds the exact Wire cleans up card copies without adding a redundant Wire on the Folder.
+  const roomEffectiveKeys = new Set(
+    effectiveWires(graph, roomTarget(room.id))
       .filter((wire) => isActive(wire, now))
       .map((wire) => JSON.stringify(fieldsOf(wire))),
+  );
+  // Check each card's active effective Wires so cards inside a child Folder that already holds the Wire are not counted
+  // as newly reached.
+  const cardEffectiveKeys = new Map(
+    allInRoom.map((card) => [
+      card.id,
+      new Set(
+        effectiveWires(graph, cardTarget(card.id))
+          .filter((wire) => isActive(wire, now))
+          .map((wire) => JSON.stringify(fieldsOf(wire))),
+      ),
+    ]),
   );
 
   const items: HoistOption[] = selectedGroups
@@ -154,9 +168,10 @@ export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now:
       const key = JSON.stringify(group.fields);
       const selectedCount = new Set(group.wires.map((wire) => wire.targetId)).size;
       const roomCopies = roomGroups.get(key)?.wires ?? group.wires;
-      const alreadyOnRoom = roomDirectKeys.has(key);
-      const holders = new Set(roomCopies.map((wire) => wire.targetId));
-      const newlyReached = alreadyOnRoom ? 0 : allInRoom.filter((card) => !holders.has(card.id)).length;
+      const alreadyOnRoom = roomEffectiveKeys.has(key);
+      const newlyReached = alreadyOnRoom
+        ? 0
+        : allInRoom.filter((card) => !(cardEffectiveKeys.get(card.id)?.has(key) ?? false)).length;
       return {
         key,
         fields: group.fields,
@@ -172,8 +187,6 @@ export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now:
   return {
     kind: "ready",
     room,
-    roomKind: room.parentRoomId === null ? "Room" : "Folder",
-    roomCardCount: allInRoom.length,
     selectedCardCount: cards.length,
     items,
   };
@@ -348,8 +361,8 @@ export function hoistOptionsCalls(
   options: readonly HoistOption[],
   now: number,
 ): Call[] {
-  const roomDirectKeys = new Set(
-    directWires(graph, roomTarget(roomId))
+  const roomEffectiveKeys = new Set(
+    effectiveWires(graph, roomTarget(roomId))
       .filter((wire) => isActive(wire, now))
       .map((wire) => JSON.stringify(fieldsOf(wire))),
   );
@@ -358,7 +371,7 @@ export function hoistOptionsCalls(
   const seenWireIds = new Set<string>();
   const deletes: Call[] = [];
   for (const option of options) {
-    if (!roomDirectKeys.has(option.key) && !seenKeys.has(option.key)) {
+    if (!roomEffectiveKeys.has(option.key) && !seenKeys.has(option.key)) {
       seenKeys.add(option.key);
       sets.push({ name: "wire.set", input: wireSetInput(roomTarget(roomId), null, option.fields) });
     }

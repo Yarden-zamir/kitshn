@@ -1808,6 +1808,16 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // --- render ----------------------------------------------------------------------------------------------
 
+  /** Rooms and Folders whose cards all share an active direct Wire, memoized per `(graph, now)` so drags do no scans. */
+  const recommendedHoistCounts = useMemo(() => {
+    const counts = new Map<RoomId, number>();
+    for (const room of graph.rooms.values()) {
+      const count = fullRoomHoists(graph, room.id, now).length;
+      if (count > 0) counts.set(room.id, count);
+    }
+    return counts;
+  }, [graph, now]);
+
   const previewIn = (roomId: RoomId): RoomPreview | null =>
     activePreview?.roomId === roomId ? activePreview.preview : null;
   const folderPreview = folder ? previewIn(folder.id) : null;
@@ -2287,7 +2297,7 @@ export function RoomsMap(props: RoomsMapProps) {
           const rows = Math.max(box.rows, preview?.rows ?? 0);
           const lit = highlight !== null && roomInHighlight(highlight, box);
           const direct = directWires(graph, roomTarget(box.room.id));
-          const recommendedHoists = box.isPrivate ? [] : fullRoomHoists(graph, box.room.id, now);
+          const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
           const isRenaming = renaming?.roomId === box.room.id;
           const items: MenuItem[] = [
             ...(box.isPrivate
@@ -2401,21 +2411,21 @@ export function RoomsMap(props: RoomsMapProps) {
                       <span className="count">{box.cardCount}</span>
                       {box.isPrivate && <span className="room-note">· 0 Wires</span>}
                     </button>
-                    {recommendedHoists.length > 0 && (
+                    {recommendedHoistCount > 0 && (
                       <Tooltip
                         content={
-                          recommendedHoists.length === 1
+                          recommendedHoistCount === 1
                             ? `Every card in ${box.room.name} shares a direct Wire. Open Access to hoist it to the Room.`
-                            : `Every card in ${box.room.name} shares ${recommendedHoists.length} direct Wires. Open Access to hoist them to the Room.`
+                            : `Every card in ${box.room.name} shares ${recommendedHoistCount} direct Wires. Open Access to hoist them to the Room.`
                         }
                       >
                         <button
                           type="button"
                           className="room-hoist-star"
-                          aria-label={`Hoist recommended for ${box.room.name}`}
+                          aria-label={`Open Access for ${box.room.name}, hoist recommended`}
                           onClick={(event) => {
                             event.stopPropagation();
-                            toggleMatrix(box.room.id);
+                            setMatrix(roomTarget(box.room.id));
                           }}
                         >
                           *
@@ -2478,7 +2488,7 @@ export function RoomsMap(props: RoomsMapProps) {
             rows={Math.max(folderPack.rows, folderPreview?.rows ?? 0)}
             cardCount={folderPack.cardCount}
             directWires={directWires(graph, roomTarget(folder.id)).length}
-            hoistRecommended={fullRoomHoists(graph, folder.id, now).length > 0}
+            hoistRecommended={(recommendedHoistCounts.get(folder.id) ?? 0) > 0}
             over={overRoom(folder.id) || fileOver === folder.id}
             moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
             landed={landedRooms.has(folder.id)}

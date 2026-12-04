@@ -23,6 +23,7 @@ export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey
 
 export const PASSKEY_START_PATH = "/op/passkey/start";
 export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
+export const PASSKEY_CHANNEL = "kitshn-passkey";
 const PASSKEY_TIMEOUT_MS = 5 * 60_000;
 
 export const isRedirectResponse = (response: Response): boolean =>
@@ -62,8 +63,18 @@ function promptPasskeyLogin(): Promise<void> {
     }
     let settled = false;
     let closeGrace: ReturnType<typeof setTimeout> | null = null;
+    // Also listen over same-origin BroadcastChannel so the handshake still completes if an IdP sets COOP and severs window.opener.
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel === "function") {
+      try {
+        channel = new BroadcastChannel(PASSKEY_CHANNEL);
+      } catch {
+        channel = null;
+      }
+    }
     const cleanup = () => {
       window.removeEventListener("message", onMessage);
+      channel?.close();
       clearInterval(poll);
       clearTimeout(timeout);
       if (closeGrace !== null) clearTimeout(closeGrace);
@@ -79,6 +90,11 @@ function promptPasskeyLogin(): Promise<void> {
       if (event.origin !== window.location.origin) return;
       if (isRecord(event.data) && event.data["type"] === PASSKEY_READY_MESSAGE) finish();
     };
+    if (channel !== null) {
+      channel.onmessage = (event: MessageEvent) => {
+        if (isRecord(event.data) && event.data["type"] === PASSKEY_READY_MESSAGE) finish();
+      };
+    }
     window.addEventListener("message", onMessage);
     const poll = setInterval(() => {
       if (popup.closed && closeGrace === null) {

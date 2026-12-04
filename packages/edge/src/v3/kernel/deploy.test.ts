@@ -103,7 +103,7 @@ describe("/op/passkey/start handshake", () => {
     expect(await response?.text()).toContain("kitshn:passkey-ready");
   });
 
-  it("redirects safely for non-popup GET and rejects non-GET methods", async () => {
+  it("redirects strictly to origin root for non-popup GET (ignoring next) and rejects non-GET methods", async () => {
     const okVerify = async () => ({
       verifier: "person" as const,
       externalId: "ana@example.com",
@@ -111,20 +111,20 @@ describe("/op/passkey/start handshake", () => {
       preview: false,
     });
     const safe = await routeKernel(
-      new Request("https://kit.example.com/op/passkey/start?next=/rooms", { method: "GET" }),
+      new Request("https://kit.example.com/op/passkey/start", { method: "GET" }),
       noForward,
       okVerify,
     );
     expect(safe?.status).toBe(302);
-    expect(safe?.headers.get("location")).toBe("https://kit.example.com/rooms");
+    expect(safe?.headers.get("location")).toBe("https://kit.example.com/");
 
-    const openRedirect = await routeKernel(
-      new Request("https://kit.example.com/op/passkey/start?next=//evil.example/steal", { method: "GET" }),
+    const tabRedirect = await routeKernel(
+      new Request("https://kit.example.com/op/passkey/start?next=%2F%09%2Fevil.com", { method: "GET" }),
       noForward,
       okVerify,
     );
-    expect(openRedirect?.status).toBe(302);
-    expect(openRedirect?.headers.get("location")).toBe("https://kit.example.com/");
+    expect(tabRedirect?.status).toBe(302);
+    expect(tabRedirect?.headers.get("location")).toBe("https://kit.example.com/");
 
     const post = await routeKernel(
       new Request("https://kit.example.com/op/passkey/start", { method: "POST" }),

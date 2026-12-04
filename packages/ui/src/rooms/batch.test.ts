@@ -159,6 +159,35 @@ describe("selection plans", () => {
     // Mixed Rooms or Private report their kind cleanly.
     expect(hoistToParentPlan(g, [card("docs"), card("minecraft")], NOW)).toEqual({ kind: "mixed" });
     expect(hoistToParentPlan(g, [card("trip-video")], NOW)).toEqual({ kind: "private" });
+
+    // Folder inheritance: card in Folder `previews` whose parent Room `sites` already holds `sam VIEW` -> alreadyOnRoom, 0 newlyReached, no redundant Folder wire.set.
+    const inheritedFolder = graph([
+      { ...cardWire("w-sites-sam", "x", "sam", "view"), targetKind: "room", targetId: "sites" as RoomId },
+      cardWire("w-pr412-sam", "pr-412", "sam", "view"),
+    ]);
+    const folderPlan = hoistToParentPlan(inheritedFolder, [card("pr-412")], NOW);
+    expect(folderPlan.kind).toBe("ready");
+    if (folderPlan.kind !== "ready") throw new Error("expected ready");
+    expect(folderPlan.items[0]?.alreadyOnRoom).toBe(true);
+    expect(folderPlan.items[0]?.newlyReached).toBe(0);
+    expect(
+      hoistOptionsCalls(inheritedFolder, folderPlan.room.id, folderPlan.items, NOW).map((call) => call.name),
+    ).toEqual(["wire.delete"]);
+
+    // Child Folder already holds `sam VIEW`: hoisting `sam VIEW` on `sites` does not count `pr-412` and `pr-415` as newly reached.
+    const childFolderHolds = graph([
+      {
+        ...cardWire("w-previews-sam", "x", "sam", "view"),
+        targetKind: "room",
+        targetId: "previews" as RoomId,
+      },
+    ]);
+    const roomPlanWithFolder = hoistToParentPlan(childFolderHolds, [card("docs"), card("config")], NOW);
+    expect(roomPlanWithFolder.kind).toBe("ready");
+    if (roomPlanWithFolder.kind !== "ready") throw new Error("expected ready");
+    const samWithFolder = roomPlanWithFolder.items.find((each) => each.fields.who === "sam")!;
+    // 6 cards in Sites: docs + config hold direct, pr-412 + pr-415 inherit via Previews -> only 2 other cards newly reached.
+    expect(samWithFolder.newlyReached).toBe(2);
   });
 
   it("selects the card tiles that a marquee touches, on the logical grid", () => {

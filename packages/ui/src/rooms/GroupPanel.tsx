@@ -192,7 +192,8 @@ export function HoistToParent(props: HoistToParentProps) {
   }
 
   const label = roomLabel(graph, plan.room);
-  const isChecked = (item: HoistOption) => overrides[item.key] ?? item.allSelected;
+  // Pre-check only Wires that keep access identical; widening Wires require an explicit opt-in tick.
+  const isChecked = (item: HoistOption) => overrides[item.key] ?? item.newlyReached === 0;
   const picked = plan.items.filter(isChecked);
   const totalWidened = picked.reduce((sum, item) => sum + item.newlyReached, 0);
 
@@ -229,6 +230,9 @@ export function HoistToParent(props: HoistToParentProps) {
                         ? `on all ${plan.selectedCardCount} selected`
                         : `on ${item.selectedCount} of ${plan.selectedCardCount} selected`}
                     </span>
+                  )}
+                  {item.newlyReached > 0 && (
+                    <span className="muted">{`· +${plural(item.newlyReached, "other card")}`}</span>
                   )}
                 </span>
               }
@@ -294,6 +298,7 @@ export function HoistCardWires(props: HoistCardWiresProps) {
       </Button>
       {open && (
         <HoistToParent
+          key={card.id}
           graph={graph}
           snapshot={snapshot}
           now={now}
@@ -391,8 +396,15 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
           />
         )}
 
-        <div className="label">Hoist Wires to parent Room</div>
-        <HoistToParent graph={graph} snapshot={snapshot} now={now} store={store} cardIds={ids} />
+        <div className="label">Hoist Wires to parent</div>
+        <HoistToParent
+          key={ids.join(",")}
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          store={store}
+          cardIds={ids}
+        />
 
         <div className="label">Move to</div>
         <MoveTo
