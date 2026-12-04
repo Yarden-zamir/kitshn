@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cloudflareClient, type Api } from "./client.ts";
+import { CfApiError } from "./engine.ts";
 
 function recorder() {
   const calls: Array<[string, string, unknown]> = [];
@@ -53,5 +54,42 @@ describe("cloudflareClient", () => {
     const { calls, client } = recorder();
     await client.revokeSessions("app-1");
     expect(calls).toEqual([["POST", "/accounts/acct/access/apps/app-1/revoke_tokens", undefined]]);
+  });
+
+  it("adopts an existing kitshn-commented DNS record on Cloudflare 81053 and refuses non-kitshn records", async () => {
+    const calls: Array<[string, string, unknown]> = [];
+    let existing: Array<{ id: string; type: string; comment?: string | null }> = [
+      { id: "mx-1", type: "MX", comment: null },
+      { id: "dns-v2", type: "CNAME", comment: "kitshn live site (K-1104)" },
+    ];
+    const api: Api = async <T>(method: string, path: string, body?: unknown) => {
+      calls.push([method, path, body]);
+      if (method === "POST")
+        throw new CfApiError(400, "POST /zones/z1/dns_records failed (400): 81053: record already exists.");
+      if (method === "GET") return existing as T;
+      return { id: "dns-v2" } as T;
+    };
+    const client = cloudflareClient(api, "acct");
+    const body = {
+      zoneId: "z1",
+      type: "CNAME",
+      name: "onion-climbers.com",
+      content: "t.cfargotunnel.com",
+      proxied: true,
+      comment: "kitshn",
+    } as const;
+    expect(await client.put({ kind: "dns", key: "onion-climbers.com", body }, null)).toEqual({
+      id: "dns-v2",
+      aud: "",
+    });
+    const { zoneId: _, ...record } = body;
+    expect(calls).toEqual([
+      ["POST", "/zones/z1/dns_records", record],
+      ["GET", "/zones/z1/dns_records?name=onion-climbers.com", undefined],
+      ["PUT", "/zones/z1/dns_records/dns-v2", record],
+    ]);
+
+    existing = [{ id: "manual-1", type: "CNAME", comment: "hand-made" }];
+    await expect(client.put({ kind: "dns", key: "onion-climbers.com", body }, null)).rejects.toThrow("81053");
   });
 });

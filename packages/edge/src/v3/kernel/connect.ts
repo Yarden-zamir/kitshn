@@ -49,7 +49,14 @@ import { argsHash } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, findLeaf } from "./graph.ts";
-import { DAEMON_EXPOSURES_KIND, claimedHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
+import {
+  DAEMON_EXPOSURES_KIND,
+  claimedHostnames,
+  daemonTunnels,
+  decodeTunnels,
+  exposureScopeKey,
+  type DaemonTunnel,
+} from "./hosts.ts";
 import { MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../../core/kinds.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
@@ -85,6 +92,8 @@ export interface ConnectConfig {
   readonly teamDomain?: string;
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
+  /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
+  readonly extraZones?: readonly string[];
   /** Hostnames that the Worker serves itself besides `hosts`, so no daemon exposure can claim them. */
   readonly reservedHosts?: readonly string[];
 }
@@ -101,8 +110,10 @@ export const PLUGIN_STATE_MAX_BYTES = 256 * 1024;
 
 /** What a tunnel exposure of a daemon may claim. */
 export interface ExposureRules {
-  /** The DNS zone of every tunnel hostname; null takes none. */
+  /** The primary DNS zone of tunnel hostnames (`*.<zone>`); null takes none. */
   readonly zone: string | null;
+  /** K-1111, K-817: further DNS zones (`<extra>` or `*.<extra>`). */
+  readonly extraZones?: readonly string[];
   /** The hosts of kitshn itself. */
   readonly reserved: ReadonlySet<string>;
   /** The hostnames that other cards hold already, and their card. */
@@ -110,25 +121,28 @@ export interface ExposureRules {
 }
 
 /**
- * Why a card may not hold `hostname` on a tunnel, or null when it may: a DNS name inside the zone that is no host of
- * kitshn. `zone` null takes no hostname. `reserved` holds lowercase hosts.
+ * Why a card may not hold `hostname` on a tunnel, or null when it may: a DNS name inside the primary zone
+ * (`*.<zone>`) or a further zone of `KITSHN_ZONES` (`<extra>` or `*.<extra>`, K-817) that is no host of kitshn.
+ * `zone` null takes no hostname. `reserved` holds lowercase hosts.
  */
 export function tunnelHostProblem(
   hostname: string,
   zone: string | null,
   reserved: ReadonlySet<string>,
+  extraZones: readonly string[] = [],
 ): string | null {
   const host = hostname.toLowerCase();
   const inZone = zone?.toLowerCase() ?? null;
-  return inZone === null
-    ? "this kitshn names no zone, so it takes no tunnel exposure"
-    : !HOSTNAME.test(host)
-      ? `${host} is no DNS name`
-      : !host.endsWith(`.${inZone}`)
-        ? `${host} is not inside ${inZone}`
-        : reserved.has(host)
-          ? `${host} is a host of kitshn itself`
-          : null;
+  if (inZone === null) return "this kitshn names no zone, so it takes no tunnel exposure";
+  if (!HOSTNAME.test(host)) return `${host} is no DNS name`;
+  const inPrimary = host.endsWith(`.${inZone}`);
+  const inExtra = extraZones.some((extra) => {
+    const z = extra.toLowerCase();
+    return host === z || host.endsWith(`.${z}`);
+  });
+  if (!inPrimary && !inExtra) return `${host} is not inside ${inZone}`;
+  if (reserved.has(host)) return `${host} is a host of kitshn itself`;
+  return null;
 }
 
 /**
@@ -156,7 +170,7 @@ export function acceptExposures(
     const problem =
       graph.cards.get(cardId)?.placeId !== placeId
         ? `the card ${cardId} does not run on ${placeId}`
-        : (tunnelHostProblem(hostname, rules.zone, reserved) ??
+        : (tunnelHostProblem(hostname, rules.zone, reserved, rules.extraZones) ??
           (owner !== undefined && owner !== cardId
             ? `${hostname} belongs to the card ${owner}`
             : taken.has(hostname)
@@ -580,7 +594,7 @@ export class ConnectBridge {
       case "jobResult":
         return this.jobResult(attachment, message);
       case "exposures":
-        return this.exposures(attachment.placeId, message.exposures, graph());
+        return this.exposures(attachment.placeId, message.exposures, graph(), message.plugin);
       case "card-status":
       case "link-audit":
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
@@ -589,28 +603,59 @@ export class ConnectBridge {
   }
 
   /**
-   * Capability 3: keeps the tunnel exposures that the Worker takes from the daemon's whole list, and runs the
-   * reconciler when they changed. Each dropped exposure goes to the log; the others still apply.
+   * Capability 3: keeps the tunnel exposures that the Worker takes from one plugin's bucket (or from a legacy flat
+   * report when `plugin` is omitted), and runs the reconciler when stored exposures changed. When a per-plugin bucket
+   * writes, any matching or dead entries in a pre-bucket flat row for `placeId` are pruned cleanly.
    */
-  private exposures(placeId: CardId, reported: readonly ReportedExposure[], graph: Graph) {
+  private exposures(placeId: CardId, reported: readonly ReportedExposure[], graph: Graph, plugin?: string) {
     const sql = this.ctx.storage.sql;
     const { accepted, dropped } = acceptExposures(graph, placeId, reported, {
       zone: this.config.zone || null,
+      extraZones: this.config.extraZones ?? [],
       reserved: this.reservedHosts(),
-      claimed: claimedHostnames(sql, graph, placeId),
+      claimed: claimedHostnames(sql, graph, placeId, plugin),
     });
     for (const reason of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
-    const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
+    const key = exposureScopeKey(placeId, plugin);
+    const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, key);
     const next = JSON.stringify(accepted);
-    if ((stored === null ? "[]" : new TextDecoder().decode(stored)) === next) return;
-    if (accepted.length === 0) store.deletePluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
-    else
-      store.putPluginKv(
-        sql,
-        DAEMON_EXPOSURES_KIND,
-        placeId,
-        new TextEncoder().encode(next).buffer as ArrayBuffer,
-      );
+    let changed = (stored === null ? "[]" : new TextDecoder().decode(stored)) !== next;
+    if (changed) {
+      if (accepted.length === 0) store.deletePluginKv(sql, DAEMON_EXPOSURES_KIND, key);
+      else
+        store.putPluginKv(
+          sql,
+          DAEMON_EXPOSURES_KIND,
+          key,
+          new TextEncoder().encode(next).buffer as ArrayBuffer,
+        );
+    }
+    if (plugin !== undefined) {
+      const legacy = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
+      if (legacy !== null) {
+        const coveredCards = new Set(accepted.map((each) => each.cardId));
+        const coveredHosts = new Set(accepted.map((each) => each.hostname));
+        const oldList = decodeTunnels(JSON.parse(new TextDecoder().decode(legacy)));
+        const kept = oldList.filter(
+          (each) =>
+            graph.cards.get(each.cardId)?.placeId === placeId &&
+            !coveredCards.has(each.cardId) &&
+            !coveredHosts.has(each.hostname.toLowerCase()),
+        );
+        if (kept.length !== oldList.length) {
+          changed = true;
+          if (kept.length === 0) store.deletePluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
+          else
+            store.putPluginKv(
+              sql,
+              DAEMON_EXPOSURES_KIND,
+              placeId,
+              new TextEncoder().encode(JSON.stringify(kept)).buffer as ArrayBuffer,
+            );
+        }
+      }
+    }
+    if (!changed) return;
     this.exposuresChanged();
   }
 

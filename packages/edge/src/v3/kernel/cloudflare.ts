@@ -24,14 +24,16 @@ import {
   type PlacedTunnel,
 } from "../reconcile/plan.ts";
 import { placeMachines, tunnelHostProblem } from "./connect.ts";
-import { cardHostnames, daemonTunnels, type DaemonTunnel } from "./hosts.ts";
+import { cardHostnames, daemonTunnels, zoneIdForHost, type DaemonTunnel, type Zone } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 
 export interface CloudflareConfig {
   readonly client: CfApiClient;
-  /** Known limit: one zone holds every hostname. Revisit when cards expose hostnames in more than one zone. */
+  /** The primary Cloudflare zone id (`CLOUDFLARE_ZONE_ID`). */
   readonly zoneId: string;
+  /** K-1111, K-817: further zones from `KITSHN_ZONES` whose hostnames use their own zone id. */
+  readonly extraZones?: readonly Zone[];
   /** The script of the kitshn Worker, which serves R2 files and the offline page. */
   readonly edgeScript: string;
   /** The tunnel of a place card. null keeps the tunnel exposures of that place out of Cloudflare (fails closed). */
@@ -69,13 +71,15 @@ export function exposuresOf(
     console.warn(`v3 exposure ${hostname} of ${cardId} is claimed already; it stays out`);
     return false;
   });
-  const reported = daemon.flatMap(({ placeId, cardId, hostname, service, httpHostHeader }): Exposure[] => {
+  const reported: Exposure[] = [];
+  const cardTarget = new Map<CardId, Exposure["target"]>();
+  for (const { placeId, cardId, hostname, service, httpHostHeader } of daemon) {
     if (claimed.has(hostname.toLowerCase())) {
       console.warn(`v3 daemon exposure ${hostname} of ${cardId} is claimed already; it stays out`);
-      return [];
+      continue;
     }
     const tunnelId = config.tunnelOf(placeId);
-    if (tunnelId === null) return [];
+    if (tunnelId === null) continue;
     claimed.add(hostname.toLowerCase());
     const target = {
       kind: "tunnel",
@@ -84,8 +88,30 @@ export function exposuresOf(
       offline: false,
       ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
     } as const;
-    return [{ cardId, hostname, zoneId: config.zoneId, target }];
-  });
+    if (!cardTarget.has(cardId)) cardTarget.set(cardId, target);
+    reported.push({
+      cardId,
+      hostname,
+      zoneId: zoneIdForHost(hostname, config.zoneId, config.extraZones),
+      target,
+    });
+  }
+  // K-817: after explicit daemon exposures keep their exact service, any extra valid hostnames on a card's body
+  // (such as a custom domain in `KITSHN_ZONES`) share that card's tunnel service.
+  for (const [cardId, target] of cardTarget) {
+    const card = graph.cards.get(cardId);
+    if (card === undefined) continue;
+    for (const extra of placedHostnames(card, config)) {
+      if (claimed.has(extra)) continue;
+      claimed.add(extra);
+      reported.push({
+        cardId,
+        hostname: extra,
+        zoneId: zoneIdForHost(extra, config.zoneId, config.extraZones),
+        target,
+      });
+    }
+  }
   return [...declared, ...reported];
 }
 
@@ -99,8 +125,9 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
       return [];
     }
     return desired.flatMap(({ hostname, target }): Exposure[] => {
+      const zoneId = zoneIdForHost(hostname, config.zoneId, config.extraZones);
       const exposure = (planTarget: Exposure["target"]): Exposure[] => [
-        { cardId: card.id, hostname, zoneId: config.zoneId, target: planTarget },
+        { cardId: card.id, hostname, zoneId, target: planTarget },
       ];
       switch (target.kind) {
         case "tunnel": {
@@ -140,9 +167,11 @@ function placedHostnames(card: Card, config: CloudflareConfig): string[] {
   const elsewhere = new Set(
     instances.filter((each) => each.machine !== card.placeId).map((each) => each.address.toLowerCase()),
   );
+  const extraZoneNames = (config.extraZones ?? []).map((zone) => zone.name);
   return cardHostnames(card.body).filter(
     (hostname) =>
-      !elsewhere.has(hostname) && tunnelHostProblem(hostname, config.zone, config.reservedHosts) === null,
+      !elsewhere.has(hostname) &&
+      tunnelHostProblem(hostname, config.zone, config.reservedHosts, extraZoneNames) === null,
   );
 }
 

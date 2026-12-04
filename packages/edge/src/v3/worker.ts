@@ -9,6 +9,7 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { AGENT_PREFIX, routeAgent } from "./kernel/agent-compat.ts";
 import { routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
+import { parseExtraZones } from "./kernel/hosts.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
@@ -42,6 +43,8 @@ export interface V3Env {
   /** K-1209: the old admin host, only during a host move. */
   readonly KITSHN_OLD_HOST?: string;
   readonly KITSHN_ZONE: string;
+  /** K-1111, K-817: further Cloudflare zones as JSON `{"example.org":"zone-id"}`. */
+  readonly KITSHN_ZONES?: string;
   /** K-617: the release of this Worker. A daemon of another protocol updates to it (K-627). */
   readonly KITSHN_VERSION: string;
   readonly ACCESS_TEAM_DOMAIN: string;
@@ -212,6 +215,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return {
       client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
       zoneId: env.CLOUDFLARE_ZONE_ID,
+      extraZones: parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES),
       edgeScript: EDGE_SCRIPT,
       tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
       teamName: env.ACCESS_TEAM_DOMAIN.split(".")[0] || null,
@@ -233,6 +237,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
       zone: this.env.KITSHN_ZONE,
+      extraZones: parseExtraZones(this.env.KITSHN_ZONE, this.env.KITSHN_ZONES).map((zone) => zone.name),
       reservedHosts: libraryHosts(this.env.KITSHN_ZONE),
     };
   }

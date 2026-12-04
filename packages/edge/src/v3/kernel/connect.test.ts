@@ -47,4 +47,23 @@ describe("acceptExposures", () => {
       "kit.example.com is a host of kitshn itself",
     ]);
   });
+
+  it("allows apex and subdomains of extra zones from KITSHN_ZONES while rejecting bare primary zone", () => {
+    const { accepted, dropped } = acceptExposures(
+      graph,
+      id("vps"),
+      [
+        tunnel("app", "onion-climbers.com"),
+        tunnel("web", "sub.onion-climbers.com"),
+        tunnel("app", "example.com"),
+        tunnel("app", "evil.org"),
+      ],
+      { ...rules, extraZones: ["onion-climbers.com"] },
+    );
+    expect(accepted.map((each) => `${each.cardId} ${each.hostname}`)).toEqual([
+      "app onion-climbers.com",
+      "web sub.onion-climbers.com",
+    ]);
+    expect(dropped).toEqual(["example.com is not inside example.com", "evil.org is not inside example.com"]);
+  });
 });

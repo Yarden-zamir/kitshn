@@ -601,8 +601,9 @@ function adopt(store: CfObjectStore, row: Row) {
 }
 
 /**
- * #348: a desired app with no row takes the Cloudflare app of its name and domain, when no other row owns it, so it
- * changes in place and keeps its AUD (as `adopt` does). Its policies are replaced by the plan's on the next write.
+ * #348: a desired app with no row takes any `kitshn ` Cloudflare app of the same domain when no other row owns it
+ * (including legacy v2 names such as `kitshn climbing`), so it changes in place and keeps its AUD (as `adopt` does).
+ * Its name and policies are updated to the plan's on the next write.
  */
 function adoptListed(
   row: Row,
@@ -615,7 +616,7 @@ function adoptListed(
   );
   const app = listed.find(
     (each) =>
-      each.name === body.name &&
+      each.name.startsWith(ACCESS_NAME_PREFIX) &&
       each.domain.toLowerCase() === body.domain.toLowerCase() &&
       !owned.has(each.id),
   );

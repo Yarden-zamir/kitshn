@@ -2263,6 +2263,74 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     }
   });
 
+  it("isolates per-plugin exposure buckets and migrates pre-bucket flat rows without dropping other plugins", async () => {
+    const key = await seedWithMachine();
+    await inDurable((sql) => {
+      putCard(sql, {
+        id: "t3-app",
+        kind: "t3-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+    });
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    await daemon.next("grants");
+    const tunnel = (cardId: string, hostname: string) => ({
+      kind: "tunnel",
+      cardId,
+      hostname,
+      service: { kind: "port", port: 3773 },
+    });
+    const readKey = (scope: string) =>
+      inDurable((sql) => {
+        const blob = getPluginKv(sql, DAEMON_EXPOSURES_KIND, scope);
+        return blob === null ? null : (JSON.parse(new TextDecoder().decode(blob)) as unknown[]);
+      });
+    const waitFor = async (check: () => Promise<boolean>, what: string) => {
+      for (let i = 0; i < 100; i++) {
+        if (await check()) return;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error(`Timed out waiting for ${what}`);
+    };
+    // Start with a pre-bucket flat row holding both groceries and t3-app.
+    daemon.send({
+      type: "exposures",
+      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("t3-app", "t3.example.com")],
+    });
+    await waitFor(async () => ((await readKey("vps-1"))?.length ?? 0) === 2, "flat row stored");
+    // An upgraded daemon reports only the "legacy" bucket at boot before "t3" connects:
+    // groceries moves to vps-1/legacy while t3 stays preserved in the flat row until "t3" reports.
+    daemon.send({
+      type: "exposures",
+      plugin: "legacy",
+      exposures: [tunnel("groceries", "groceries.example.com")],
+    });
+    await waitFor(async () => ((await readKey("vps-1/legacy"))?.length ?? 0) === 1, "legacy bucket stored");
+    expect(await readKey("vps-1")).toEqual([
+      { cardId: "t3-app", hostname: "t3.example.com", service: { kind: "port", port: 3773 } },
+    ]);
+    // Once "t3" reports its bucket, the old flat row becomes empty and deletes itself.
+    daemon.send({
+      type: "exposures",
+      plugin: "t3",
+      exposures: [tunnel("t3-app", "t3.example.com")],
+    });
+    await waitFor(async () => (await readKey("vps-1")) === null, "flat row pruned");
+    expect(await readKey("vps-1/t3")).toHaveLength(1);
+    // Reporting an empty "legacy" bucket leaves "t3" untouched.
+    daemon.send({ type: "exposures", plugin: "legacy", exposures: [] });
+    await waitFor(async () => (await readKey("vps-1/legacy")) === null, "legacy bucket cleared");
+    expect(await readKey("vps-1/t3")).toHaveLength(1);
+    // Explicitly reporting an empty "t3" bucket clears "t3".
+    daemon.send({ type: "exposures", plugin: "t3", exposures: [] });
+    await waitFor(async () => (await readKey("vps-1/t3")) === null, "t3 bucket cleared");
+    daemon.socket.close();
+  });
+
   it("records an exec.call job like exec.run", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
@@ -2484,5 +2552,93 @@ describe("tunnel rules of placed cards (#348)", () => {
     });
     expect(cf.calls.filter((call) => call.op === "put" && call.kind === "tunnel_ingress")).toEqual([]);
     expect(result).toMatchObject({ settled: false, nextRetryAt: T + BACKOFF_BASE_MS });
+  });
+
+  it("keeps per-plugin exposure buckets independent and exposes extra KITSHN_ZONES hostnames on the card's tunnel", async () => {
+    const cf = new FakeCloudflare();
+    const T = 1_000_000_000_000;
+    const stub = v3Env.KITSHN.getByName("kitshn-buckets-zones");
+    await runInDurableObject(stub, async (_, durable) => {
+      const sql = durable.storage.sql;
+      putCard(sql, {
+        id: "vps-1",
+        kind: "place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+      putCard(sql, {
+        id: "climbing",
+        kind: "compose-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: true,
+        body: {
+          address: "climbing.example.com",
+          v2: { addresses: ["climbing.example.com", "onion-climbers.com"] },
+        },
+      });
+      // A plugin card with no body.address: per-plugin bucket keeps it alive when other plugins report.
+      putCard(sql, {
+        id: "t3-bare",
+        kind: "t3-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: { title: "T3" },
+      });
+      const writeBucket = (scope: string, list: unknown[]) =>
+        putPluginKv(
+          sql,
+          DAEMON_EXPOSURES_KIND,
+          scope,
+          new TextEncoder().encode(JSON.stringify(list)).buffer as ArrayBuffer,
+        );
+      writeBucket("vps-1/legacy", [
+        {
+          cardId: "climbing",
+          hostname: "climbing.example.com",
+          service: { kind: "unix", path: "/run/climbing.sock" },
+        },
+      ]);
+      writeBucket("vps-1/t3", [
+        {
+          cardId: "t3-bare",
+          hostname: "t3-vps.example.com",
+          service: { kind: "port", port: 3773 },
+        },
+      ]);
+      await reconcileCloudflare({
+        sql,
+        graph: loadGraph(sql),
+        registry: createRegistry([]),
+        config: {
+          ...config,
+          client: cf,
+          extraZones: [{ name: "onion-climbers.com", id: "zone-oc" }],
+        },
+        now: T,
+        expired: [],
+      });
+    });
+    const ingress = cf.calls.find((call) => call.op === "put" && call.kind === "tunnel_ingress");
+    expect(ingress?.op === "put" ? ingress.body : null).toMatchObject({
+      tunnelId: "tun-1",
+      ingress: [
+        { hostname: "climbing.example.com", service: "unix:/run/climbing.sock" },
+        { hostname: "onion-climbers.com", service: "unix:/run/climbing.sock" },
+        { hostname: "t3-vps.example.com", service: "http://localhost:3773" },
+      ],
+    });
+    const dnsPuts = cf.calls
+      .filter((call) => call.op === "put" && call.kind === "dns")
+      .map((call) => ({
+        key: call.op === "put" ? call.key : "",
+        zoneId: call.op === "put" ? (call.body as { zoneId: string }).zoneId : "",
+      }));
+    expect(dnsPuts).toContainEqual({ key: "climbing.example.com", zoneId: "zone-1" });
+    expect(dnsPuts).toContainEqual({ key: "onion-climbers.com", zoneId: "zone-oc" });
+    expect(dnsPuts).toContainEqual({ key: "t3-vps.example.com", zoneId: "zone-1" });
   });
 });
