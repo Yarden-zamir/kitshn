@@ -19,6 +19,7 @@ import {
 } from "@kitshn/core/client";
 // `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
 import { DURATION_ORDER } from "../ask/model.ts";
+import { isRedirectResponse } from "./op.ts";
 
 /** The `ui_layout` scope of the Rooms map. It matches `LAYOUT_SCOPE` of packages/edge/src/v3/migrate/import.ts. */
 export const LAYOUT_SCOPE = "map";
@@ -105,7 +106,10 @@ export class KernelReadError extends Error {
 }
 
 export async function getJson(path: string): Promise<unknown> {
-  const response = await fetch(path, { credentials: "same-origin" });
+  const response = await fetch(path, { credentials: "same-origin", redirect: "manual" });
+  if (isRedirectResponse(response)) {
+    throw new KernelReadError(path, 401);
+  }
   if (!response.ok) throw new KernelReadError(path, response.status);
   return response.json();
 }

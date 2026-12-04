@@ -63,3 +63,74 @@ describe("/deploy/op routing", () => {
     expect(response?.status).toBe(403);
   });
 });
+
+describe("/op/passkey/start handshake", () => {
+  const noForward = {
+    async fetch() {
+      throw new Error("should not forward /op/passkey/start to DO");
+    },
+  };
+
+  it("refuses callers without a passkey Access app session", async () => {
+    const response = await routeKernel(
+      new Request("https://kit.example.com/op/passkey/start?popup=1", { method: "GET" }),
+      noForward,
+      async () => ({
+        verifier: "person",
+        externalId: "ana@example.com",
+        passkeyApp: false,
+        preview: false,
+      }),
+    );
+    expect(response?.status).toBe(403);
+  });
+
+  it("returns popup HTML posting kitshn:passkey-ready when passkeyApp is verified", async () => {
+    const response = await routeKernel(
+      new Request("https://kit.example.com/op/passkey/start?popup=1", { method: "GET" }),
+      noForward,
+      async () => ({
+        verifier: "person",
+        externalId: "ana@example.com",
+        passkeyApp: true,
+        preview: false,
+      }),
+    );
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toContain("text/html");
+    expect(response?.headers.get("cache-control")).toBe("no-store");
+    expect(response?.headers.get("x-frame-options")).toBe("DENY");
+    expect(await response?.text()).toContain("kitshn:passkey-ready");
+  });
+
+  it("redirects strictly to origin root for non-popup GET (ignoring next) and rejects non-GET methods", async () => {
+    const okVerify = async () => ({
+      verifier: "person" as const,
+      externalId: "ana@example.com",
+      passkeyApp: true,
+      preview: false,
+    });
+    const safe = await routeKernel(
+      new Request("https://kit.example.com/op/passkey/start", { method: "GET" }),
+      noForward,
+      okVerify,
+    );
+    expect(safe?.status).toBe(302);
+    expect(safe?.headers.get("location")).toBe("https://kit.example.com/");
+
+    const tabRedirect = await routeKernel(
+      new Request("https://kit.example.com/op/passkey/start?next=%2F%09%2Fevil.com", { method: "GET" }),
+      noForward,
+      okVerify,
+    );
+    expect(tabRedirect?.status).toBe(302);
+    expect(tabRedirect?.headers.get("location")).toBe("https://kit.example.com/");
+
+    const post = await routeKernel(
+      new Request("https://kit.example.com/op/passkey/start", { method: "POST" }),
+      noForward,
+      okVerify,
+    );
+    expect(post?.status).toBe(405);
+  });
+});

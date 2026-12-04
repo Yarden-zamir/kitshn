@@ -3,7 +3,7 @@
 import type { CardId } from "@kitshn/core/client";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
-import { callOp, callPluginOp, pluginData } from "../lib/op.ts";
+import { callOp, callPluginOp, fetchWithAuthRedirect, OpTransportError, pluginData } from "../lib/op.ts";
 
 export interface Change {
   readonly id: string;
@@ -292,13 +292,22 @@ class ActRefused extends Error {
 
 /** Sends an action route. Answers its `data`; a refusal throws `ActRefused` with the Worker's message. */
 async function act(method: "POST" | "DELETE", path: string, body?: unknown): Promise<unknown> {
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    ...(body === undefined
-      ? {}
-      : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-  });
+  let response: Response;
+  try {
+    response = await fetchWithAuthRedirect(
+      path,
+      {
+        method,
+        ...(body === undefined
+          ? {}
+          : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      },
+      path.startsWith("/op/passkey/"),
+    );
+  } catch (error) {
+    if (error instanceof OpTransportError) throw new ActRefused(error.message, null);
+    throw error;
+  }
   const answer: unknown = await response.json().catch(() => null);
   if (isRecord(answer) && answer.ok === true) return answer.data;
   const error = isRecord(answer) && isRecord(answer.error) ? answer.error : null;

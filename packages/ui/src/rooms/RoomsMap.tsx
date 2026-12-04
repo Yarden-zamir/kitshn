@@ -37,13 +37,14 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Icon, retiltIcons, scheduleRetilt } from "../primitives/Icons.tsx";
 import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
+import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall, publicCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import { useArrivals } from "./arrivals.ts";
-import { cardsInRect, roomsInRect, type PlacedGrid } from "./batch.ts";
+import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
   commitGroupSlots,
   commitSlots,
@@ -1807,6 +1808,16 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // --- render ----------------------------------------------------------------------------------------------
 
+  /** Rooms and Folders whose cards all share an active direct Wire, memoized per `(graph, now)` so drags do no scans. */
+  const recommendedHoistCounts = useMemo(() => {
+    const counts = new Map<RoomId, number>();
+    for (const room of graph.rooms.values()) {
+      const count = fullRoomHoists(graph, room.id, now).length;
+      if (count > 0) counts.set(room.id, count);
+    }
+    return counts;
+  }, [graph, now]);
+
   const previewIn = (roomId: RoomId): RoomPreview | null =>
     activePreview?.roomId === roomId ? activePreview.preview : null;
   const folderPreview = folder ? previewIn(folder.id) : null;
@@ -2286,6 +2297,7 @@ export function RoomsMap(props: RoomsMapProps) {
           const rows = Math.max(box.rows, preview?.rows ?? 0);
           const lit = highlight !== null && roomInHighlight(highlight, box);
           const direct = directWires(graph, roomTarget(box.room.id));
+          const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
           const isRenaming = renaming?.roomId === box.room.id;
           const items: MenuItem[] = [
             ...(box.isPrivate
@@ -2366,38 +2378,61 @@ export function RoomsMap(props: RoomsMapProps) {
                     }}
                   />
                 ) : (
-                  <button
-                    type="button"
-                    className="room-tab"
-                    aria-expanded={box.isPrivate ? undefined : matrixRoomId === box.room.id}
-                    onPointerDown={(event) =>
-                      press(event, {
-                        kind: "room",
-                        roomId: box.room.id,
-                        origin: { x: box.x, y: box.y },
-                        tilt: 0,
-                        nest: false,
-                        over: null,
-                        toggle: event.shiftKey || event.metaKey || event.ctrlKey,
-                        group: roomGroupOf(box.room.id),
-                      })
-                    }
-                    onClick={() => {
-                      if (justDragged.current) {
-                        justDragged.current = false;
-                        return;
+                  <span className="room-tab-wrap">
+                    <button
+                      type="button"
+                      className="room-tab"
+                      aria-expanded={box.isPrivate ? undefined : matrixRoomId === box.room.id}
+                      onPointerDown={(event) =>
+                        press(event, {
+                          kind: "room",
+                          roomId: box.room.id,
+                          origin: { x: box.x, y: box.y },
+                          tilt: 0,
+                          nest: false,
+                          over: null,
+                          toggle: event.shiftKey || event.metaKey || event.ctrlKey,
+                          group: roomGroupOf(box.room.id),
+                        })
                       }
-                      if (!box.isPrivate) toggleMatrix(box.room.id);
-                    }}
-                    onDoubleClick={(event) => {
-                      event.stopPropagation();
-                      if (!box.isPrivate) startRename(box.room.id);
-                    }}
-                  >
-                    <span className="clip">{box.room.name}</span>
-                    <span className="count">{box.cardCount}</span>
-                    {box.isPrivate && <span className="room-note">· 0 Wires</span>}
-                  </button>
+                      onClick={() => {
+                        if (justDragged.current) {
+                          justDragged.current = false;
+                          return;
+                        }
+                        if (!box.isPrivate) toggleMatrix(box.room.id);
+                      }}
+                      onDoubleClick={(event) => {
+                        event.stopPropagation();
+                        if (!box.isPrivate) startRename(box.room.id);
+                      }}
+                    >
+                      <span className="clip">{box.room.name}</span>
+                      <span className="count">{box.cardCount}</span>
+                      {box.isPrivate && <span className="room-note">· 0 Wires</span>}
+                    </button>
+                    {recommendedHoistCount > 0 && (
+                      <Tooltip
+                        content={
+                          recommendedHoistCount === 1
+                            ? `Every card in ${box.room.name} shares a direct Wire. Open Access to hoist it to the Room.`
+                            : `Every card in ${box.room.name} shares ${recommendedHoistCount} direct Wires. Open Access to hoist them to the Room.`
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="room-hoist-star"
+                          aria-label={`Open Access for ${box.room.name}, hoist recommended`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setMatrix(roomTarget(box.room.id));
+                          }}
+                        >
+                          *
+                        </button>
+                      </Tooltip>
+                    )}
+                  </span>
                 )}
                 <div className="room-actions">
                   {!box.isPrivate && (
@@ -2453,6 +2488,7 @@ export function RoomsMap(props: RoomsMapProps) {
             rows={Math.max(folderPack.rows, folderPreview?.rows ?? 0)}
             cardCount={folderPack.cardCount}
             directWires={directWires(graph, roomTarget(folder.id)).length}
+            hoistRecommended={(recommendedHoistCounts.get(folder.id) ?? 0) > 0}
             over={overRoom(folder.id) || fileOver === folder.id}
             moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
             landed={landedRooms.has(folder.id)}
@@ -2500,6 +2536,7 @@ export function RoomsMap(props: RoomsMapProps) {
           target={matrix}
           now={now}
           runCall={store.runCall}
+          runBatch={store.runBatch}
           dropTier={dropTier(matrix)}
           highlight={who}
           dragEveryone={drag?.kind === "who" && drag.moved && drag.who.kind === "everyone"}
