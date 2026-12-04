@@ -1,6 +1,6 @@
 ---
 name: kitshn
-description: Deploy an app repo with kitshn v3, write or fix its kitshn.config.ts, run an app locally with kitshn try, call kitshn ops, or handle a kitshn approval (/ask link, exit code 3). Use when a repo has or needs kitshn.config.ts, when a task names kitshn, a kitshn card, room, wire or deploy, or when a task asks how to host, deploy or share something with kitshn.
+description: Deploy an app repo with kitshn v3, write or fix its kitshn.config.ts, run an app locally with kitshn try, call kitshn ops through the CLI, /op or /mcp, or handle a kitshn approval (/ask link, exit code 3). Use when a repo has or needs kitshn.config.ts, when a task names kitshn, a kitshn card, room, wire or deploy, or when a task asks how to host, deploy or share something with kitshn.
 license: MIT
 ---
 
@@ -62,24 +62,28 @@ export default defineApps({
 ```
 
 - One app: `export default defineApp({ ... })`; its key is `app`. Several: `defineApps`, up to 10 apps.
-- Write no card ids. In GitHub Actions, a `compose` or `"cf-app"` app without `card` finds its card by repo and app key (`deploy.ensure_card`). The first deploy of a new app asks the Owner to create the card: see [Approvals](#approvals-askaskid-and-exit-code-3).
+- Write no card ids for the apps. In GitHub Actions, a `compose` or `"cf-app"` app without `card` finds its card by repo and app key (`deploy.ensure_card`). The first deploy of a new app asks the Owner to create the card: see [Approvals](#approvals-askaskid-and-exit-code-3).
 - `card` (optional escape hatch): the card id that the app deploys to. Set it to deploy onto a named card, or to deploy a `compose` or `"cf-app"` app from outside GitHub Actions. Other apps (`site`, `file`, `ports`, `plugin`) deploy to the card with the app key as id when `card` is missing.
 - `room` and `public` (`compose` and `"cf-app"` without `card` only): the Room (name or id) and the visibility of the card that a first deploy creates. kitshn reads them only then; after that, the map decides.
 - `branch`: optional push branch filter in GitHub Actions (defaults to the repository's default branch).
 - `compose: { file, hostname, port?, build?, runsOn? }`:
   - `runsOn`: the labels that a machine needs to run a new card, such as `["docker", "os:linux", "arch:arm64"]`. Default `["docker"]`. Labels are lowercase letters, digits, `.`, `_`, `:` and `-`.
   - `hostname` accepts one hostname or up to 5 hostnames (`string | string[]`, extra zones via `KITSHN_ZONES`).
-  - Without `port`, the app serves HTTP on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`). kitshn also injects `KITSHN_DATA_DIR`, `KITSHN_LOG_DIR`, `KITSHN_PARAMS_FILE`, `KITSHN_RECIPE`, `KITSHN_ENVIRONMENT`, and `KITSHN_DEPLOYMENT`.
+  - Without `port`, the app serves HTTP on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`).
+  - kitshn gives `docker compose` these values in its environment: `KITSHN_DEFAULT_SOCKET`, `KITSHN_SOCKET_DIR`, `KITSHN_DATA_DIR`, `KITSHN_LOG_DIR`, `KITSHN_PARAMS_FILE`, `KITSHN_DEPLOYMENT`, and the secrets and variables below. A build app also gets `KITSHN_RECIPE`, `KITSHN_ENVIRONMENT`, `KITSHN_ACCESS_TEAM_DOMAIN` and `KITSHN_ACCESS_AUDIENCES`. A container sees a value only when the Compose file passes it on, such as `environment: { DATABASE_URL: ${DATABASE_URL} }` or a volume `${KITSHN_SOCKET_DIR}:/run/app`.
   - When `file` uses `build:` (or `build: true`), kitshn uploads a source tar.gz (including `.git`, excluding `./node_modules`) to R2 and runs `docker compose -p <cardId> up -d --build` asynchronously on the target machine.
 - `"cf-app": { main?, compatibilityDate?, compatibilityFlags?, build?, assets?, kv?, durableObjects?, crons?, vars?, hostname? }`:
-  - Set `main` (Worker), `assets` (static site), or both. TypeScript `main` modules are bundled with esbuild automatically.
+  - Set `main` (Worker), `assets` (static site), or both. A Worker with `main` needs `compatibilityDate`. TypeScript `main` modules are bundled with esbuild automatically.
   - Supports `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` from an earlier build job.
 - `previews`:
-  - `hostname`: pattern containing `{pr}` (e.g. `app-pr-{pr}.example.com`). Pull requests create an ephemeral preview card (`<base>-pr-<pr>`) on the same machine as the prod card, and closing the PR tears it down (including Compose volumes).
-  - `public`: `true` opens the preview card to everyone (`view`); default `false` keeps it in `room` (or `Owner`).
-  - `stores`: swap a store card for previews or set `null` to omit it.
+  - `hostname`: pattern containing `{pr}` (e.g. `app-pr-{pr}.example.com`). Pull requests create an ephemeral preview card (`<base>-pr-<pr>`) on the same machine as the prod card, and closing the PR tears it down (including Compose volumes). The prod card must exist first: deploy the default branch once.
+  - `public`: `true` opens the preview card to everyone (`view`). It works only when the prod card or its Room is public.
+  - `room`: the Room **id** (not a name, see `kitshn state`) of a preview that is not public. Without it, the preview goes to the Owner room. The repo needs `control` on that Room, unless it is the Room of the prod card, Private or Owner. kitshn reads `public` and `room` only when it creates the preview card.
+  - `stores`: swap a store card for previews, or set `null` to leave it out.
 - Secrets and variables:
-  - Both `KITSHN_<NAME>` GitHub secrets/variables (from `$KITSHN_PARAMS_JSON`) and `stores` (`secret-store` / `value-store` cards) are forwarded to `compose`, `cf-app` (with `main`), and `plugin` apps (`stores` overrides `KITSHN_<NAME>` on duplicate keys).
+  - `KITSHN_<NAME>` GitHub secrets and variables reach the app as `<NAME>`.
+  - `stores` keys are the ids of existing `secret-store` or `value-store` cards. kitshn does not create a store card: make it on the map first. `kind` names the store type. `keys` limits the values; without `keys`, the app takes every value of the store.
+  - Both go to `compose`, `"cf-app"` with `main`, and `plugin` apps. A store value wins over a `KITSHN_<NAME>` value with the same name.
 - `needs.apps`: deploy after those apps of the same file.
 - `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths.
 
@@ -102,9 +106,12 @@ jobs:
   kitshn:
     uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
     secrets: inherit
+    # with:
+    #   server: https://kit.<zone>   # the default is https://kit.yarden-zamir.com
 ```
 
-The repo's `repo:<owner/name>` Member needs a `control` Wire on its production card(s) on the kitshn map, or an approved `/ask` for the op. GitHub Actions OIDC calls reach `/deploy/op/*` and `/deploy/bundle` through the public `/deploy` Access rule and are verified by the `github` plugin against `DEPLOY_OWNER_IDS` and the preview actor gate.
+- The workflow signs in with the repo's GitHub Actions OIDC token, through `/deploy/op/*`. A pull request from a fork gets no token, so it does not deploy.
+- The `repo:<owner/name>` Member needs a `control` Wire on each card that it deploys to. The approval of a first deploy adds that Wire. For a card that you name with `card`, add the Wire on the map yourself.
 
 ## The CLI
 
@@ -112,18 +119,56 @@ The repo's `repo:<owner/name>` Member needs a `control` Wire on its production c
 | --- | --- |
 | `kitshn check [--dir <app>]` | Checks `kitshn.config.ts` and prints each app as `<key>: <plugin> → <card>`. Calls no server. |
 | `kitshn deploy [--dir <app>] [--app <key>]` | Deploys each app (or tears down closed PR previews) in `needs` order. |
-| `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or streams `<plugin>.logs_live`. |
+| `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or streams `<plugin>.logs_live`. `--tail` is 1 to 5000, default 200. |
 | `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
-| `kitshn try [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `cf-app` or `site` app on `127.0.0.1`. |
+| `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Store values come from `.env.local` and `--env`. `--check` stops after the route check. |
 | `kitshn op <name> [<json input>] [--passkey] [--body <file>]` | Calls any kernel or plugin op. |
 
-Exit codes: `0` ok, `1` refusal or failure, `2` bad arguments, `3` waiting for approval (`/ask/<askId>`).
+- Every command but `check` and `try` needs `--server <url>` or `KITSHN_SERVER`.
+- Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), or the OIDC token of a GitHub Actions run with `id-token: write`.
+- Exit codes: `0` ok, `1` refusal or failure, `2` bad arguments, `3` waiting for approval (`/ask/<askId>`).
 
 ### Approvals: `/ask/<askId>` and exit code 3
 
 When a wire requires approval, the CLI prints `<server>/ask/<askId>` on stderr and exits `3`. After approval, run the same command again. The apps that `needs` the waiting app do not deploy in that run.
 
 The first deploy of a `compose` or `"cf-app"` app without `card` is such an approval (`deploy.ensure_card`). For a `compose` app, the `/ask` page lists the live machines that carry every `runsOn` label (updating live if labels are added after the Ask was created), and the approver picks one. On approval, kitshn automatically reruns the GitHub Actions workflow, creates the card, grants a `control` Wire to the repo, and later deploys find it without an Ask.
+
+## Call kitshn as an agent
+
+Every owner ability is an op. Three routes run the same ops under the same rule:
+
+- `POST <server>/op/<name>` with the JSON input as the body.
+- `POST <server>/mcp`: an MCP server (JSON-RPC 2.0 over HTTP POST) with `initialize`, `tools/list` and `tools/call`. Its tools are the kernel ops and the plugin ops that take and give JSON.
+- `kitshn op <name> '<json>'`.
+
+Rules for all three:
+
+- Send the Access service token as the `cf-access-client-id` and `cf-access-client-secret` headers. The CLI reads them from `KITSHN_TOKEN`.
+- The answer is `{ ok: true, data }`, `{ ok: false, error }`, or `{ ok: false, askId }`. With `askId`, give the approver `<server>/ask/<askId>`, then call again. A `tools/call` result carries the same object.
+- An op with a raw body (`files.publish`) or a byte stream (`*.logs_live`, `exec.run`) is not an MCP tool. Use `/op/<name>`, `kitshn share` or `kitshn logs --live`.
+- A Wire with a passkey step needs `/op/passkey/<name>` (`--passkey`) from a passkey session.
+- `/api/state` and the map are for people only. Read the map with the `state.read` op.
+
+### On a joined machine
+
+The `kitshn` binary of the daemon also runs the CLI above. It takes the server from `machine.json` when `KITSHN_SERVER` is not set. These commands read kitshn:
+
+| Command | What it reads |
+| --- | --- |
+| `kitshn state [--json]` | The Rooms, cards, places, Wires and Asks that this identity reaches (`state.read`). |
+| `kitshn inspect [<cardId>] [--json]` | The diagnostics of one card, or of the whole kitshn (`diagnostics.read`). |
+| `kitshn plugins [--json]` | The edge and machine plugins, their ops and the runtime flags (`plugins.list`). |
+| `kitshn ops [--json]` | The ops that kitshn offers as MCP tools (`/mcp` `tools/list`). |
+| `kitshn status [--json]` | This machine, its key and its daemon. |
+
+Each command that calls kitshn needs one identity:
+
+- `KITSHN_ATTEST=<token>` or `KITSHN_ATTEST_FILE=<file>`: the attested agent that a plugin (such as T3 Code) gave you. kitshn acts as that agent alone, and the machine token only gets it through Access.
+- `KITSHN_TOKEN=<id>:<secret>`: that service token.
+- `--as-machine`: the whole machine (read commands only). Use it only when the task asks for it.
+
+When you cannot read `machine.json`, a command with `KITSHN_ATTEST` goes through the daemon socket (`KITSHN_PLUGINS_SOCKET`, else `/run/kitshn-plugins/plugins.sock`).
 
 ## Debug a failed deploy
 
@@ -133,4 +178,6 @@ The first deploy of a `compose` or `"cf-app"` app without `card` is such an appr
 | `Refused: needs control on ...` | Add a `control` Wire for `repo:<owner/name>` on the card in kitshn. |
 | `waits for approval` and exit 3 | Give the `/ask` link to the approver, then run the same command again. |
 | `kitshn finds the card of an app without card only in a GitHub Actions run` | Deploy from GitHub Actions, or set `card` in `kitshn.config.ts`. |
-| A Compose app gives no answer | Listen on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), or set `port` in the recipe. |
+| `skipped (no previews.hostname configured for pull requests)` | Add `previews.hostname` to preview that app. |
+| A Compose app gives no answer | Mount `${KITSHN_SOCKET_DIR}` into the container and serve HTTP on `default.sock` in it, or set `port` in the recipe. |
+| A Compose container misses a value | Pass it on in the Compose file: `environment: { NAME: ${NAME} }`. |

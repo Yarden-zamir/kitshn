@@ -1,5 +1,7 @@
 # kitshn passes
 
+> kitshn 2 only. kitshn v3 has no pass issuer and no `/.well-known` routes. This page stays as the record of the kitshn 2 contract (K-1770 to K-1775) until v3 adds passes again or the rules go.
+
 A pass proves to an outside service that a request comes from an agent on a joined machine of one kitshn (K-1770 to K-1775). kitshn's own actions do not use passes.
 
 ## Trust kitshn
