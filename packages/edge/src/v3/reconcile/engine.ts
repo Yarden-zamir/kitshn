@@ -264,6 +264,19 @@ export async function reconcile({
       throw new Error(`The plan holds ${object.kind} ${object.key} and wants it too`);
     row.desired = object;
   }
+  // Self-heal any access_app row whose stored AUD drifted from the live Access app of the same id (for example after
+  // a 404 recreation prior to the AUD fix), so the tunnel_ingress phase updates audTag in the same run.
+  if (kitshnApps.length > 0) {
+    const audById = new Map(kitshnApps.map((app) => [app.id, app.aud]));
+    for (const row of rows.values()) {
+      if (row.kind !== "access_app" || row.applied === null) continue;
+      const liveAud = audById.get(row.applied.id);
+      if (liveAud !== undefined && liveAud !== "" && liveAud !== row.applied.aud) {
+        row.applied = { ...row.applied, aud: liveAud };
+        row.dirty = true;
+      }
+    }
+  }
   // #348: a record that no plan wants and that points at a held tunnel stays too, also when the plan knows no
   // hostname of that tunnel (the plugins of its cards name none in their bodies).
   const heldTargets = new Set(heldTunnels.map((tunnelId) => `${tunnelId}.cfargotunnel.com`));
@@ -485,8 +498,8 @@ export async function reconcile({
       );
       row.applied = {
         id: result.id,
-        // Cloudflare never changes the AUD of an app; keeping the known one guards against an answer without it.
-        aud: before?.aud || result.aud,
+        // Keep the previous AUD only when updating the same app id in place; a 404 recreate returns a new id and AUD.
+        aud: result.id === before?.id ? before.aud || result.aud : result.aud,
         body: asJson(body),
         revoke: (before?.revoke ?? false) || dropped,
       };

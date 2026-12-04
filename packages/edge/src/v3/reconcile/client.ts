@@ -80,7 +80,29 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
         }
         case "worker_route": {
           const { zoneId, ...route } = request.body;
-          return upsert(`/zones/${zoneId}/workers/routes`, id, route);
+          const path = `/zones/${zoneId}/workers/routes`;
+          try {
+            return await upsert(path, id, route);
+          } catch (error) {
+            // Adopt an existing kitshn Worker route on Cloudflare 10020 (route with same pattern already exists).
+            const exists =
+              error instanceof CfApiError &&
+              (error.status === 400 || error.status === 409) &&
+              (error.message.includes("10020") || error.message.toLowerCase().includes("already exists"));
+            if (id !== null || !exists) throw error;
+            const existing = await api<readonly { id: string; pattern: string; script?: string }[]>(
+              "GET",
+              path,
+            );
+            const match = existing.find(
+              (item) =>
+                item.pattern === route.pattern &&
+                (item.script === route.script ||
+                  (typeof item.script === "string" && item.script.startsWith("kitshn-"))),
+            );
+            if (match === undefined) throw error;
+            return upsert(path, match.id, route);
+          }
         }
         case "tunnel_ingress":
           // A remotely managed tunnel has one configuration; its id is the tunnel id.

@@ -8,6 +8,8 @@ import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
 
 export const CALLER_HEADER = "x-kitshn-v3-caller";
 export const PASSKEY_PREFIX = "/op/passkey/";
+/** GitHub Actions OIDC bypass path (Access has a public policy on `/deploy`, verified here by `githubVerifier`). */
+export const DEPLOY_OP_PREFIX = "/deploy/op/";
 
 /** What an identity verifier proved (plugin capability 8). */
 export interface Identity {
@@ -54,6 +56,8 @@ export const ForwardedCaller = Schema.Struct({
   passkey: Schema.Boolean,
   /** A pull request run (section 2.4): plugin ops get it in their caller and apply their preview rules. */
   preview: Schema.Boolean,
+  /** Verified pull request number from a GitHub Actions OIDC token, when present. */
+  oidcPr: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 });
 
 export const STATE_PATH = "/api/state";
@@ -99,6 +103,7 @@ export const isParityPath = (path: string) =>
 
 export const isKernelPath = (path: string) =>
   path.startsWith("/op/") ||
+  path.startsWith(DEPLOY_OP_PREFIX) ||
   path === "/mcp" ||
   path === "/ws" ||
   path === CONNECT_PATH ||
@@ -127,6 +132,8 @@ export async function routeKernel(
   if (!isKernelPath(path)) return null;
   const identity = await verify(request);
   if (identity === null) return refuse(401, "refused", "Sign in first.");
+  if (path.startsWith(`${DEPLOY_OP_PREFIX}passkey/`))
+    return refuse(403, "passkey", "Passkey ops cannot run through /deploy/op.");
   const passkeyRoute = path.startsWith(PASSKEY_PREFIX);
   // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
   if (passkeyRoute && !identity.passkeyApp)
@@ -136,6 +143,7 @@ export async function routeKernel(
     externalId: identity.externalId,
     passkey: passkeyRoute,
     preview: identity.preview,
+    ...(identity.oidcPr === undefined ? {} : { oidcPr: identity.oidcPr }),
   });
 }
 

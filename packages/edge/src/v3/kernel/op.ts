@@ -90,6 +90,8 @@ export interface Caller {
   readonly passkey: boolean;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
   readonly preview: boolean;
+  /** Verified pull request number from a GitHub Actions OIDC token, when present. */
+  readonly oidcPr?: number | null;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -351,7 +353,11 @@ async function runPlugin(
   // Used before the first await, so a second re-send cannot run on the same approval.
   if (used !== null) storage.transactionSync(() => markUsed(sql, used.id as AskId, now));
   const context: OpContext = {
-    caller: { memberId: caller.memberId, preview: caller.preview },
+    caller: {
+      memberId: caller.memberId,
+      preview: caller.preview,
+      ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
+    },
     now,
     body: plugins.body,
   };

@@ -3,10 +3,11 @@
 // without running it, as in kitshn 2 (K-802), so a recipe holds values only.
 import { kernelOps, opNames } from "@kitshn/core";
 import { Schema } from "effect";
-import { AppKey, deployOrder } from "../recipe.ts";
+import { AppKey, deployOrder, workerBindingNames } from "../recipe.ts";
 
 /** The card ids of the kernel, so a recipe and the Worker never disagree on what an id is. */
 const CardId = kernelOps["card.move"].input.fields.cardId;
+const RoomId = kernelOps["card.move"].input.fields.toRoomId;
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
@@ -14,6 +15,19 @@ const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 /** Lowercase labels, as Cloudflare DNS takes them. The same rule as the daemon plugins. */
 const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
+);
+/** One hostname or up to 5 hostnames (first is primary; extras may use KITSHN_ZONES). */
+const Hostnames = Schema.Union([
+  Hostname,
+  Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5), Schema.isUnique()),
+]);
+/** A preview hostname pattern containing `{pr}`, e.g. `tick3d-pr-{pr}.yarden-zamir.com`. */
+const PreviewHostname = Schema.String.check(
+  Schema.makeFilter((value) => {
+    if (!value.includes("{pr}")) return "a preview hostname must contain {pr}";
+    const sample = value.replaceAll("{pr}", "1");
+    return Schema.is(Hostname)(sample) ? undefined : `${value} does not form a valid DNS hostname`;
+  }),
 );
 /** A relative path that stays inside the repo. */
 const RepoPath = Text.check(
@@ -23,6 +37,7 @@ const RepoPath = Text.check(
 );
 /** A store key is an environment variable name, because `stores.inject` hands keys to workloads as variables. */
 const StoreKey = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/));
+const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
 /** A plugin kind: the same rule as the plugin registry of the Worker. */
 export const PLUGIN_KIND = /^[a-z][a-z0-9-]{0,63}$/;
 const PluginKind = Schema.String.check(Schema.isPattern(PLUGIN_KIND));
@@ -42,14 +57,51 @@ const Backup = Schema.Struct({
 });
 export type Backup = typeof Backup.Type;
 
+const CfAppAssets = Schema.Struct({
+  folder: RepoPath,
+  runWorkerFirst: Schema.optionalKey(
+    Schema.Union([
+      Schema.Boolean,
+      Schema.Array(Schema.String.check(Schema.isPattern(/^!?\/\S{0,200}$/))).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(20),
+      ),
+    ]),
+  ),
+});
+
 /** The plugin fields of an app. Exactly one of them is set; `validateRecipe` checks it. */
 const pluginFields = {
-  /** A Docker Compose app on a machine. Without `port`, it serves `$KITSHN_SOCKET_DIR/app.sock` (K-607). */
-  compose: Schema.Struct({ file: RepoPath, hostname: Hostname, port: Schema.optionalKey(Port) }),
-  /** A Worker on the Cloudflare edge: `main` is the built module. */
+  /** A Docker Compose app on a machine. Without `port`, it serves `$KITSHN_DEFAULT_SOCKET` (K-607). */
+  compose: Schema.Struct({
+    file: RepoPath,
+    hostname: Hostnames,
+    port: Schema.optionalKey(Port),
+    /** True to upload the repo source bundle and run `docker compose up --build`; inferred when compose has `build:`. */
+    build: Schema.optionalKey(Schema.Boolean),
+  }),
+  /** A Worker or Workers Static Assets site on the Cloudflare edge. Set `main`, `assets`, or both. */
   "cf-app": Schema.Struct({
-    main: RepoPath,
-    compatibilityDate: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+    main: Schema.optionalKey(RepoPath),
+    compatibilityDate: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))),
+    compatibilityFlags: Schema.optionalKey(
+      Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9_]{1,80}$/))).check(Schema.isMaxLength(20)),
+    ),
+    build: Schema.optionalKey(Text),
+    assets: Schema.optionalKey(CfAppAssets),
+    kv: Schema.optionalKey(Schema.Array(Identifier).check(Schema.isMaxLength(10))),
+    durableObjects: Schema.optionalKey(
+      Schema.Record(Identifier, Identifier).check(Schema.isMaxProperties(10)),
+    ),
+    crons: Schema.optionalKey(
+      Schema.Array(Schema.String.check(Schema.isPattern(/^\S+( \S+){4,5}$/))).check(Schema.isMaxLength(3)),
+    ),
+    vars: Schema.optionalKey(
+      Schema.Record(Identifier, Schema.String.check(Schema.isMaxLength(5000))).check(
+        Schema.isMaxProperties(50),
+      ),
+    ),
+    hostname: Schema.optionalKey(Hostnames),
   }),
   /** Every file under `output`, except dot files (K-805), to a `site` card of the `files` plugin. */
   site: Schema.Struct({ output: RepoPath }),
@@ -75,8 +127,7 @@ export const FIELD_TARGETS: Record<
   { readonly kind: string; readonly deploy: string; readonly env: boolean; readonly backup: boolean }
 > = {
   compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true },
-  // Known limit: `cf-app.deploy` takes no bindings yet, so a Worker gets no store values. Revisit with its bindings.
-  "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: false, backup: false },
+  "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: true, backup: false },
   site: { kind: "files", deploy: "files.publish", env: false, backup: false },
   file: { kind: "files", deploy: "files.publish", env: false, backup: false },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true },
@@ -96,6 +147,8 @@ const App = Schema.Struct({
   ...optionalPluginFields,
   /** The card that the app deploys to. Without it, the card id is the app key. */
   card: Schema.optionalKey(CardId),
+  /** Branch that `push` deploys from (defaults to the repo's default branch in GitHub Actions). */
+  branch: Schema.optionalKey(Text),
   /** K-820: the apps that deploy first. */
   needs: Schema.optionalKey(
     Schema.Struct({ apps: Schema.optionalKey(Schema.Array(AppKey).check(Schema.isMaxLength(9))) }),
@@ -103,11 +156,19 @@ const App = Schema.Struct({
   /** The stores that the app takes values from, by store card id. */
   stores: Schema.optionalKey(Schema.Record(CardId, StoreRef)),
   /**
-   * A pull request run: `stores` swaps a store for another store card, or `null` leaves it out. A store with no entry
-   * still gives its preview values (the `stores` plugin decides per key).
+   * Pull request previews:
+   * - `hostname`: preview address pattern with `{pr}` (e.g. `app-pr-{pr}.example.com`). Enables ephemeral PR cards.
+   * - `public`: true to open previews to everyone (view); default false (private / `room` or Owner).
+   * - `room`: optional Room id for non-public previews.
+   * - `stores`: swap a store for another store card, or `null` to leave it out.
    */
   previews: Schema.optionalKey(
-    Schema.Struct({ stores: Schema.optionalKey(Schema.Record(CardId, Schema.NullOr(CardId))) }),
+    Schema.Struct({
+      hostname: Schema.optionalKey(PreviewHostname),
+      public: Schema.optionalKey(Schema.Boolean),
+      room: Schema.optionalKey(RoomId),
+      stores: Schema.optionalKey(Schema.Record(CardId, Schema.NullOr(CardId))),
+    }),
   ),
   backup: Schema.optionalKey(Backup),
 });
@@ -135,6 +196,10 @@ const standard = Schema.toStandardSchemaV1(AppsSchema, {
 const pathText = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined) =>
   (path ?? []).map((part) => String(typeof part === "object" ? part.key : part)).join(".");
 
+/** Normalizes a `hostname` string or array into a non-empty readonly list. */
+export const hostnamesOf = (value: string | readonly string[]): readonly string[] =>
+  typeof value === "string" ? [value] : value;
+
 /** The plugin field of an app. It throws on an app that `validateRecipe` did not accept. */
 export function pluginFieldOf(app: App): PluginField {
   const [field, ...rest] = PLUGIN_FIELDS.filter((name) => app[name] !== undefined);
@@ -160,6 +225,7 @@ const TAKEN_KINDS: ReadonlySet<string> = new Set([
   ...opNames.map((name) => name.split(".")[0]!),
   ...Object.values(FIELD_TARGETS).map((target) => target.kind),
   "stores",
+  "deploy",
 ]);
 
 function backupIssues(field: PluginField, backup: Backup, issue: (path: string, message: string) => void) {
@@ -200,11 +266,22 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   // Docker takes only lowercase project names, and the daemon names the project after the card.
   if (field === "compose" && !COMPOSE_PROJECT.test(cardOf(key, app)))
     issue("card", `A Compose card id is lowercase letters, digits, - and _; ${cardOf(key, app)} is not.`);
+  if (field === "cf-app") {
+    const cf = app["cf-app"]!;
+    if (cf.main === undefined && cf.assets === undefined) issue("cf-app", "Set main, assets, or both.");
+    if (cf.main !== undefined && cf.compatibilityDate === undefined)
+      issue("cf-app.compatibilityDate", "A Worker with main needs compatibilityDate.");
+    const names = workerBindingNames(cf);
+    const twice = names.find((name, index) => names.indexOf(name) !== index);
+    if (twice !== undefined) issue("cf-app", `The binding name ${twice} is used twice.`);
+  }
   if (app.plugin !== undefined && TAKEN_KINDS.has(app.plugin.kind))
     issue("plugin.kind", `"${app.plugin.kind}" is a built-in kind: use its typed field.`);
 
   const stores = app.stores ?? {};
   if (Object.keys(stores).length > 0 && !target.env) issue("stores", `A ${field} app takes no store values.`);
+  if (field === "cf-app" && app["cf-app"]?.main === undefined && Object.keys(stores).length > 0)
+    issue("stores", "A static cf-app without main takes no store values.");
   for (const [store, replacement] of Object.entries(app.previews?.stores ?? {})) {
     if (!Object.hasOwn(stores, store))
       issue(`previews.stores.${store}`, `${store} is not one of the stores of this app.`);

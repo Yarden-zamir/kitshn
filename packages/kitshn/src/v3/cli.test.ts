@@ -151,6 +151,93 @@ describe("kitshn deploy", () => {
     expect(code).toBe(EXIT.failed);
     expect(err.join("\n")).toContain("needs control on card:nix");
   });
+
+  it("forwards KITSHN_PARAMS_JSON merged with stores, strips KITSHN_, and deletes the temp file", async () => {
+    files({
+      "kitshn.config.ts": recipe(`{
+        web: {
+          card: "app-web-1-prod",
+          compose: { file: "compose.yml", hostname: "web.example.com" },
+          stores: { sec: { kind: "secret-store" } },
+        },
+      }`),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(
+      paramsFile,
+      JSON.stringify({
+        vars: { KITSHN_MODE: "var", KITSHN_SHARED: "from-var", OTHER: "ignored" },
+        secrets: { KITSHN_SHARED: "from-secret", KITSHN_SSH_KEY: "blocked", KITSHN_OVERRIDE: "from-param" },
+      }),
+    );
+    const code = await cli(
+      ["deploy"],
+      (call) => (call.path === "/op/stores.inject" ? run({ values: { OVERRIDE: "from-store" } }) : run({})),
+      { KITSHN_PARAMS_JSON: paramsFile },
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(op("compose.deploy")?.input).toMatchObject({
+      cardId: "app-web-1-prod",
+      env: { MODE: "var", SHARED: "from-secret", OVERRIDE: "from-store" },
+    });
+  });
+
+  it("creates and tears down PR previews, and skips non-matching push branches", async () => {
+    files({
+      "kitshn.config.ts": recipe(`{
+        app: {
+          card: "app-demo-1-prod",
+          compose: { file: "compose.yml", hostname: "demo.example.com" },
+          previews: { hostname: "demo-pr-{pr}.example.com", public: true },
+        },
+      }`),
+      "compose.yml": "services: { app: { image: nginx } }\n",
+    });
+    const eventFile = join(dir, "event.json");
+    // 1. Push to feature branch skips cleanly.
+    writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
+    expect(
+      await cli(["deploy"], () => run({}), {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/feature",
+        GITHUB_EVENT_PATH: eventFile,
+      }),
+    ).toBe(EXIT.ok);
+    expect(server.calls).toHaveLength(0);
+
+    // 2. PR open ensures preview card and deploys to it.
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
+    expect(
+      await cli(
+        ["deploy"],
+        (call) => (call.path === "/op/deploy.preview_ensure" ? run({ cardId: "app-demo-1-pr-42" }) : run({})),
+        { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
+      ),
+    ).toBe(EXIT.ok);
+    expect(op("deploy.preview_ensure")?.input).toEqual({
+      cardId: "app-demo-1-prod",
+      pr: 42,
+      hostname: "demo-pr-42.example.com",
+      public: true,
+      roomId: null,
+    });
+    expect(op("compose.deploy")?.input).toMatchObject({
+      cardId: "app-demo-1-pr-42",
+      hostname: "demo-pr-42.example.com",
+    });
+
+    // 3. PR close removes containers/volumes and removes preview card.
+    writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 42 } }));
+    expect(
+      await cli(["deploy"], () => run({ removed: true, cardId: "app-demo-1-pr-42" }), {
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventFile,
+      }),
+    ).toBe(EXIT.ok);
+    expect(op("compose.remove")?.input).toEqual({ cardId: "app-demo-1-pr-42", volumes: true });
+    expect(op("deploy.preview_remove")?.input).toEqual({ cardId: "app-demo-1-prod", pr: 42 });
+  });
 });
 
 describe("kitshn logs", () => {

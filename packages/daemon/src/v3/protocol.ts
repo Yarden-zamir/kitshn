@@ -174,7 +174,23 @@ const RestoreCommand = Schema.Struct({
 });
 /** Legacy subset: the one job that a daemon of any protocol still gets (K-724), so it can update itself. */
 const UpdateCommand = Schema.Struct({ kind: Schema.Literal("update"), version: Text });
-export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand]);
+/** A Compose app deploy from a source bundle in R2, run asynchronously so long builds never hit proxy timeouts. */
+const ComposeDeployCommand = Schema.Struct({
+  kind: Schema.Literal("compose-deploy"),
+  cardId: CardId,
+  bundleId: Text,
+  file: Text,
+  hostnames: Schema.Array(Text).check(Schema.isMinLength(1)),
+  port: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+  environment: Text,
+  recipeKey: Text,
+  env: Schema.Record(Schema.String, Schema.String),
+  dump: Schema.NullOr(
+    Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
+  ),
+});
+export type ComposeDeployCommand = typeof ComposeDeployCommand.Type;
+export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand, ComposeDeployCommand]);
 export type JobCommand = typeof JobCommand.Type;
 
 const Unknown = Schema.Unknown;
@@ -286,6 +302,11 @@ export const DaemonV3Message = Schema.Union([
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
   Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),
+  Schema.Struct({
+    type: Schema.Literal("jobProgress"),
+    id: Schema.Int,
+    chunk: Schema.String,
+  }),
   Schema.Struct({
     type: Schema.Literal("jobResult"),
     id: Schema.Int,

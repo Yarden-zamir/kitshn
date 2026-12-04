@@ -28,7 +28,11 @@ export class PluginError extends Error {
 // ── 8. Identity verifier ─────────────────────────────────────────────────────
 
 /** What a verifier proved. `preview`: the call comes from a pull request run, so stores apply their preview rules. */
-export type VerifiedIdentity = Identity & { readonly preview: boolean };
+export type VerifiedIdentity = Identity & {
+  readonly preview: boolean;
+  /** Verified pull request number from a GitHub Actions OIDC token, when present. */
+  readonly oidcPr?: number | null;
+};
 
 /** Capability 8 (edge plugins only). Returns null for a request that carries no valid credential of this verifier. */
 export interface IdentityVerifier {
@@ -84,6 +88,8 @@ export function readCard<T>(
 export interface PluginCaller {
   readonly memberId: MemberId;
   readonly preview: boolean;
+  /** Verified pull request number from a GitHub Actions OIDC token, when present. */
+  readonly oidcPr?: number | null;
 }
 
 export interface OpContext {

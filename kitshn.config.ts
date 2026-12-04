@@ -1,18 +1,13 @@
 import { defineApps } from "kitshn";
 
-// The kitshn site (site/), a static site with no build. kitshn-site.<zone> is the main address (K-817).
+// The kitshn site (site/), deployed as a Workers Static Assets cf-app on both kitshn-site.<zone> and kitshn.com.
 export default defineApps({
   site: {
-    static: { output: "site" },
-    deploy: [
-      {
-        on: "push",
-        branch: "main",
-        name: "prod",
-        address: ["kitshn-site.yarden-zamir.com", "kitshn.com"],
-        startsIn: "Everyone",
-      },
-      { on: "pull_request", name: "pr-{pr}", ephemeral: true },
-    ],
+    card: "app-kitshn-1252467602-site-prod",
+    "cf-app": {
+      assets: { folder: "site" },
+      hostname: ["kitshn-site.yarden-zamir.com", "kitshn.com"],
+    },
+    previews: { hostname: "kitshn-site-pr-{pr}.yarden-zamir.com" },
   },
 });

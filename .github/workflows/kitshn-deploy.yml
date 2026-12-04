@@ -1,0 +1,113 @@
+name: kitshn deploy
+
+# The reusable deploy workflow of kitshn v3. An app repo calls it with:
+#
+#   on:
+#     push:
+#     pull_request:
+#       types: [opened, synchronize, reopened, closed]
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#     id-token: write
+#   jobs:
+#     kitshn:
+#       uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
+#       secrets: inherit
+#
+# A static cf-app with its own build job passes `artifact` and `artifact-path` (or `artifacts` JSON for multi-app
+# recipes). The closing of a pull request builds nothing and tears down its ephemeral preview card.
+#
+# KITSHN_<NAME> GitHub secrets and variables are forwarded to Compose and Worker apps as <NAME>, merged with any
+# `stores` values in `kitshn.config.ts`.
+on:
+  workflow_call:
+    inputs:
+      server:
+        description: The kitshn address.
+        type: string
+        default: https://kit.yarden-zamir.com
+      artifact:
+        description: >-
+          An assets folder that an earlier job of the same run built: the name of its artifact. kitshn puts it
+          at artifact-path, the assets folder of the recipe, and the recipe names no build.
+        type: string
+        default: ""
+      artifact-path:
+        description: Where the artifact goes, the assets folder of the recipe. Needed with artifact.
+        type: string
+        default: ""
+      artifacts:
+        description: >-
+          Several apps: the artifact of each app by key, as JSON {"<app>": {"name": "<artifact>", "path":
+          "<assets folder>"}}. `artifact` and `artifact-path` stay for the app `app`.
+        type: string
+        default: ""
+
+jobs:
+  deploy:
+    # A pull request from a fork gets no OIDC token, so kitshn cannot deploy it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: >-
+      ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'prod' || '' }}
+    concurrency:
+      group: kitshn-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+    steps:
+      # The source of a Compose app goes to the machine with .git, so the checkout keeps no token in it.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: inputs.artifact != '' && github.event.action != 'closed'
+        env:
+          ARTIFACT_PATH: ${{ inputs.artifact-path }}
+        run: |
+          case "$ARTIFACT_PATH" in
+            "" | . | ./ | /* | ..*)
+              echo "kitshn: artifact-path must be the assets folder of the recipe inside the repo, not '$ARTIFACT_PATH'."
+              exit 1
+              ;;
+          esac
+      - if: inputs.artifact != '' && github.event.action != 'closed'
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ inputs.artifact-path }}
+      - if: inputs.artifacts != '' && github.event.action != 'closed'
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/kitshn-artifacts
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Only KITSHN_* names leave this step, in a file; build commands see no secrets.
+      - name: kitshn params
+        env:
+          SECRETS: ${{ toJSON(secrets) }}
+          VARS: ${{ toJSON(vars) }}
+        run: |
+          umask 077
+          node -e '
+            const pick = (text) => Object.fromEntries(Object.entries(JSON.parse(text || "{}")).filter(([key]) => key.startsWith("KITSHN_")));
+            require("fs").writeFileSync(process.argv[1], JSON.stringify({ secrets: pick(process.env.SECRETS), vars: pick(process.env.VARS) }));
+          ' "$RUNNER_TEMP/kitshn-params.json"
+      - name: kitshn CLI
+        env:
+          SERVER: ${{ inputs.server }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(curl -fsSL "$SERVER/deploy/version")
+          [[ "$version" =~ ^[0-9a-f]{12}$ ]] || { echo "kitshn: $SERVER names no release ($version)."; exit 1; }
+          cd "$RUNNER_TEMP"
+          gh release download "edge-$version" -R Yarden-zamir/kitshn -p kitshn.mjs -p SHA256SUMS --clobber
+          grep ' kitshn.mjs$' SHA256SUMS | sha256sum -c -
+      - name: kitshn deploy
+        env:
+          SERVER: ${{ inputs.server }}
+          KITSHN_PARAMS_JSON: ${{ runner.temp }}/kitshn-params.json
+          KITSHN_ARTIFACT_PATH: ${{ inputs.artifact != '' && inputs.artifact-path || '' }}
+          KITSHN_ARTIFACTS: ${{ github.event.action != 'closed' && inputs.artifacts || '' }}
+          KITSHN_ARTIFACT_DIR: ${{ runner.temp }}/kitshn-artifacts
+        run: node "$RUNNER_TEMP/kitshn.mjs" deploy --server "$SERVER"

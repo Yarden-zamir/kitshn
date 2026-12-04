@@ -27,6 +27,8 @@ export interface OpClient {
   readonly server: string;
   call<K extends OpName>(name: K, input: unknown, options?: CallOptions): Promise<OpAnswer<OpOutput<K>>>;
   call(name: string, input: unknown, options?: CallOptions): Promise<OpAnswer>;
+  /** Uploads a Compose source archive to R2 for `cardId` and returns `{ bundleId }`. */
+  uploadBundle(cardId: string, body: Blob): Promise<OpAnswer<{ readonly bundleId: string }>>;
 }
 
 /** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */
@@ -44,7 +46,8 @@ function asciiJson(json: string): string {
   return ascii;
 }
 
-export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
+export const opPath = (name: string, passkey = false, oidc = false) =>
+  oidc ? `/deploy/op/${name}` : passkey ? `/op/passkey/${name}` : `/op/${name}`;
 
 /** The mobile Approval page of an Ask (`/ask/<askId>`). */
 export const askLink = (server: string, askId: string) =>
@@ -71,13 +74,18 @@ export function opClient(
   headers: () => Promise<Readonly<Record<string, string>>>,
   fetcher: Fetch = fetch,
 ): OpClient {
+  const isOidc = (hdrs: Readonly<Record<string, string>>) =>
+    Object.entries(hdrs).some(([k, v]) => k.toLowerCase() === "authorization" && v.startsWith("Bearer "));
+
   async function call(name: string, input: unknown, options: CallOptions = {}): Promise<OpAnswer> {
-    const url = new URL(opPath(name, options.passkey), server);
+    const authHeaders = await headers();
+    const oidc = isOidc(authHeaders);
+    const url = new URL(opPath(name, options.passkey, oidc), server);
     const json = JSON.stringify(input);
     const response = await fetcher(url, {
       method: "POST",
       headers: {
-        ...(await headers()),
+        ...authHeaders,
         ...(options.body === undefined
           ? { "content-type": "application/json" }
           : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
@@ -98,7 +106,25 @@ export function opClient(
     if (answer === null) return fail(`${name}: the answer is not an op result (HTTP ${response.status}).`);
     return answer;
   }
-  return { server, call } as OpClient;
+
+  async function uploadBundle(cardId: string, body: Blob): Promise<OpAnswer<{ readonly bundleId: string }>> {
+    const authHeaders = await headers();
+    const path = isOidc(authHeaders) ? "/deploy/bundle" : "/op/bundle";
+    const response = await fetcher(new URL(path, server), {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "content-type": "application/gzip",
+        [INPUT_HEADER]: asciiJson(JSON.stringify({ cardId })),
+      },
+      body,
+    });
+    const answer = toAnswer(await response.json().catch(() => null));
+    if (answer === null) return fail(`bundle upload: unexpected answer (HTTP ${response.status}).`);
+    return answer as OpAnswer<{ readonly bundleId: string }>;
+  }
+
+  return { server, call, uploadBundle } as OpClient;
 }
 
 /** The service token of `KITSHN_TOKEN=<client id>:<secret>` or of the two Access variables (K-1778). */

@@ -1,6 +1,6 @@
 name: kitshn site
 
-# Deploys the kitshn site (site/, kitshn.config.ts) with kitshn 2 itself (K-805). Only changes to the site deploy it,
+# Deploys the kitshn site (site/, kitshn.config.ts) with kitshn v3 itself. Only changes to the site deploy it,
 # so a pull request on the Worker gets no site preview.
 on:
   push:
@@ -17,5 +17,5 @@ permissions:
 
 jobs:
   deploy:
-    uses: ./.github/workflows/kitshn2-deploy.yml
+    uses: ./.github/workflows/kitshn-deploy.yml
     secrets: inherit

@@ -40,7 +40,7 @@ export type JobOutcome = { readonly ok: boolean; readonly output: string; readon
 
 /** The jobs of the kernel `jobs` table that run on this machine. */
 export interface JobRunner {
-  run(command: JobCommand): Promise<JobOutcome>;
+  run(command: JobCommand, onProgress?: (chunk: string) => void): Promise<JobOutcome>;
 }
 
 /** Capability 5: the last desired state of each plugin in each scope that the Worker pushed. */
@@ -281,8 +281,13 @@ export class Connection {
 
   async #job(message: Extract<WorkerMessage, { type: "job" }>) {
     let result: JobOutcome;
+    const progress = (chunk: string) => {
+      if (chunk === "" || this.#phase !== "accepted") return;
+      for (let start = 0; start < chunk.length; start += 16_384)
+        this.#send({ type: "jobProgress", id: message.id, chunk: chunk.slice(start, start + 16_384) });
+    };
     try {
-      result = await this.deps.jobs.run(message.command);
+      result = await this.deps.jobs.run(message.command, progress);
     } catch (error) {
       result = { ok: false, output: errorText(error) };
     }

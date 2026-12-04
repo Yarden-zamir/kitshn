@@ -45,6 +45,7 @@ import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
 import { legacyAsk } from "./agent-compat.ts";
+import { appendJobOutput, deleteBundleRecord } from "./deploy.ts";
 import { argsHash } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
 import type { Broadcast } from "./events.ts";
@@ -371,6 +372,8 @@ export class ConnectBridge {
     private readonly publish: (events: readonly Broadcast[]) => void,
     /** The stored daemon exposures changed: the reconciler runs, then daemons get their new `access` push. */
     private readonly exposuresChanged: () => void = () => {},
+    /** Called when a job referencing an R2 deploy bundle finishes so the temporary archive is deleted. */
+    private readonly bundleDone: (bundleId: string) => void = () => {},
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no Path A address may name one. */
@@ -591,6 +594,8 @@ export class ConnectBridge {
       }
       case "state-set":
         return this.setState(socket, attachment.placeId, message);
+      case "jobProgress":
+        return this.jobProgress(attachment, message);
       case "jobResult":
         return this.jobResult(attachment, message);
       case "exposures":
@@ -661,6 +666,13 @@ export class ConnectBridge {
     this.exposuresChanged();
   }
 
+  private jobProgress(attachment: Attachment, message: Extract<DaemonV3Message, { type: "jobProgress" }>) {
+    const sql = this.ctx.storage.sql;
+    const job = store.getJob(sql, String(message.id));
+    if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
+    appendJobOutput(sql, job.id, message.chunk);
+  }
+
   /**
    * The end of a job that `sendJob` sent: the `jobs` row of the same id and place gets its state, the daemon output
    * as its summary, and the backup report in its progress.
@@ -670,15 +682,24 @@ export class ConnectBridge {
     const job = store.getJob(sql, String(message.id));
     if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
     const { ok, output, backup } = message.result;
+    const bundleId =
+      isObject(job.progress) && typeof job.progress["bundleId"] === "string"
+        ? job.progress["bundleId"]
+        : null;
     const progress =
       backup === undefined ? job.progress : { ...(isObject(job.progress) ? job.progress : {}), ...backup };
     const next: store.Job = {
       ...job,
       state: ok ? "succeeded" : "failed",
-      summary: output.slice(0, JOB_SUMMARY_MAX_CHARS),
+      summary: output.slice(-JOB_SUMMARY_MAX_CHARS),
       progress,
     };
     store.putJob(sql, next);
+    if (output !== "") appendJobOutput(sql, job.id, ok ? "" : `\n${output.slice(-JOB_SUMMARY_MAX_CHARS)}`);
+    if (bundleId !== null) {
+      deleteBundleRecord(sql, bundleId);
+      this.bundleDone(bundleId);
+    }
     const { id: jobId, state, cardId, kind } = next;
     this.publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" }]);
   }

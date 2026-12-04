@@ -1,9 +1,9 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GrantTable } from "./grants.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
-import { composePlugin } from "./plugins/compose.ts";
+import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
 import { CALL_OUTPUT_MAX_BYTES, execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
@@ -43,7 +43,7 @@ describe("compose plugin", () => {
       service: { kind: string; path: string };
     };
     expect(result.service.kind).toBe("unix");
-    expect(result.service.path.endsWith("/app.sock")).toBe(true);
+    expect(result.service.path.endsWith("/default.sock")).toBe(true);
     expect(calls[0]?.argv).toEqual([
       "docker",
       "compose",
@@ -99,6 +99,81 @@ describe("compose plugin", () => {
     expect(host.exposures()).toEqual([]);
   });
 
+  it("exposes all hostnames of a multi-hostname compose app and passes KITSHN_DEFAULT_SOCKET", async () => {
+    const data = tempFolder();
+    const { runner, calls } = fakeRunner();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await host.call(
+      "compose.deploy",
+      at("climbing", {
+        ...deployInput,
+        hostname: "climbing.example.com",
+        hostnames: ["climbing.example.com", "onion-climbers.com"],
+      }),
+    );
+    expect(calls[0]?.options?.env?.["KITSHN_DEFAULT_SOCKET"]?.endsWith("/default.sock")).toBe(true);
+    expect(calls[0]?.options?.env?.["KITSHN_DATA_DIR"]).toBe(join(data, "apps", "climbing", "data"));
+    expect(host.exposures().map((e) => (e.kind === "tunnel" ? e.hostname : ""))).toEqual([
+      "climbing.example.com",
+      "onion-climbers.com",
+    ]);
+  });
+
+  it("downloads and builds a compose source bundle via /connect/bundle and streams output", async () => {
+    const data = tempFolder();
+    const { runner, calls } = fakeRunner((command, call) => {
+      if (command.startsWith("tar ")) {
+        const stageDir = call.argv[call.argv.indexOf("-C") + 1]!;
+        writeFileSync(join(stageDir, "compose.yml"), "services: { app: { build: . } }\n");
+      }
+      if (command.includes(" up ")) return { stdout: "Building app...\nStarted\n" };
+    });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    let downloadedUrl = "";
+    let deployed = false;
+    const chunks: string[] = [];
+    const outcome = await deployComposeBundle(
+      {
+        data,
+        runner,
+        identity: { server: "https://kit.example.com", clientId: "cid", clientSecret: "csec" },
+        fetcher: (async (input: URL | string) => {
+          downloadedUrl = String(input);
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+        }) as unknown as typeof fetch,
+        onDeployed: () => {
+          deployed = true;
+          host.refreshExposures();
+        },
+      },
+      {
+        kind: "compose-deploy",
+        cardId: C("app-tick3d-1404333575-prod"),
+        bundleId: "bundle-12345678",
+        file: "compose.yml",
+        hostnames: ["tick3d.example.com"],
+        port: null,
+        environment: "prod",
+        recipeKey: "app",
+        env: { AUTH_SECRET: "top-secret" },
+        dump: null,
+      },
+      (chunk) => chunks.push(chunk),
+    );
+    expect(outcome.ok).toBe(true);
+    expect(downloadedUrl).toBe("https://kit.example.com/connect/bundle/bundle-12345678");
+    expect(deployed).toBe(true);
+    expect(chunks.join("")).toContain("Building app...");
+    expect(calls.some((c) => c.argv.includes("--build"))).toBe(true);
+    expect(host.exposures()).toEqual([
+      expect.objectContaining({
+        kind: "tunnel",
+        cardId: "app-tick3d-1404333575-prod",
+        hostname: "tick3d.example.com",
+      }),
+    ]);
+  });
+
   it("backs up volumes and the data folder, with a dump, and pauses only a running app", async () => {
     const data = tempFolder();
     let running = "abc\n";
@@ -109,7 +184,7 @@ describe("compose plugin", () => {
     const plugin = composePlugin({ data, runner });
     const host = new PluginHost([plugin]);
     await host.call("compose.deploy", at("shop", deployInput));
-    mkdirSync(join(data, "apps", "shop", "data"));
+    mkdirSync(join(data, "apps", "shop", "data"), { recursive: true });
     const hook = await host.backupHook(C("shop"));
     expect(hook.paths).toEqual([
       { name: "volume-shop_db", volume: "shop_db" },

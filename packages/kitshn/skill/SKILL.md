@@ -8,7 +8,18 @@ license: MIT
 
 kitshn deploys apps from a repo to the Cloudflare edge and to the owner's machines. Each app is a **card** in a **room**. **Wires** on a room or a card give a member `view`, `use` or `control`. A card or room with `public: true` is open to everyone for `view`.
 
-The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/v3/architecture.md). `kitshn` with no command prints the usage of the CLI that you have. Until the cutover, the v3 CLI is `dist/kitshn-v3.mjs` of `packages/kitshn` (`node scripts/build.ts --v3`).
+The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/v3/architecture.md). Run `kitshn` with no arguments to print CLI usage.
+
+## Choose how to ship
+
+| Need | Field in `kitshn.config.ts` | Target |
+| --- | --- | --- |
+| Docker Compose app (with or without `build:`) | `compose` | A placed `compose-app` card on a machine. |
+| Static website on Cloudflare (supports `_headers`, `_redirects`, multi-hostnames) | `"cf-app"` with `assets` | A `cf-app` card (Workers Static Assets). |
+| Cloudflare Worker (optional `assets`, `kv`, `durableObjects`, `crons`, `vars`) | `"cf-app"` with `main` | A `cf-app` card on the edge. |
+| Small folder or single file in R2 | `site` or `file` | A `site` or `file` card (`files.publish`). |
+| TCP or UDP game server port | `ports` | A `ports` card on a machine. |
+| Custom external plugin | `plugin` | `<kind>.deploy`. |
 
 ## The recipe: `kitshn.config.ts`
 
@@ -19,99 +30,103 @@ import { defineApps } from "kitshn";
 
 export default defineApps({
   web: {
-    compose: { file: "compose.yaml", hostname: "web.example.com" },
+    card: "app-myrepo-123456789-prod",
+    compose: { file: "compose.yml", hostname: "web.example.com" },
+    previews: {
+      hostname: "web-pr-{pr}.example.com",
+      public: true,
+      stores: { "web-secrets": "web-preview-secrets", flags: null },
+    },
     stores: {
       "web-secrets": { kind: "secret-store", keys: ["DATABASE_URL"] },
       flags: { kind: "value-store" },
     },
-    previews: { stores: { "web-secrets": "web-preview-secrets", flags: null } },
     backup: { paths: [], service: "db", dump: ["sh", "-c", "pg_dump -U app app > /data/dump.sql"] },
   },
-  docs: { site: { output: "dist" }, needs: { apps: ["web"] } },
-  mc: {
-    ports: { hostname: "mc.example.com", port: 25565, protocol: "tcp", srv: "minecraft" },
-    backup: { paths: ["world"], stop: ["rcon", "stop"], start: ["rcon", "start"] },
+  docs: {
+    card: "app-myrepo-123456789-docs-prod",
+    "cf-app": { assets: { folder: "dist" }, hostname: ["docs.example.com", "example.org"] },
+    previews: { hostname: "docs-pr-{pr}.example.com" },
+    needs: { apps: ["web"] },
   },
-  nix: { plugin: { kind: "nix", config: { flake: ".#app" } } },
+  api: {
+    card: "app-myrepo-123456789-api-prod",
+    "cf-app": {
+      main: "server/worker.ts",
+      compatibilityDate: "2026-10-01",
+      build: "npm ci && npm run build",
+      assets: { folder: "web/dist", runWorkerFirst: true },
+      durableObjects: { STORE: "AppStore" },
+      hostname: "api.example.com",
+    },
+  },
 });
 ```
 
 - One app: `export default defineApp({ ... })`; its key is `app`. Several: `defineApps`, up to 10 apps.
-- Each app sets **exactly one** plugin field:
+- `card`: the card id that the app deploys to (defaults to the app key). Set `card` to deploy onto an existing card and preserve its Compose project (`-p <cardId>`), volumes, Worker script, and Wires.
+- `branch`: optional push branch filter in GitHub Actions (defaults to the repository's default branch).
+- `compose: { file, hostname, port?, build? }`:
+  - `hostname` accepts one hostname or up to 5 hostnames (`string | string[]`, extra zones via `KITSHN_ZONES`).
+  - Without `port`, the app serves HTTP on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`). kitshn also injects `KITSHN_DATA_DIR`, `KITSHN_LOG_DIR`, `KITSHN_PARAMS_FILE`, `KITSHN_RECIPE`, `KITSHN_ENVIRONMENT`, and `KITSHN_DEPLOYMENT`.
+  - When `file` uses `build:` (or `build: true`), kitshn uploads a source tar.gz (including `.git`, excluding `./node_modules`) to R2 and runs `docker compose -p <cardId> up -d --build` asynchronously on the target machine.
+- `"cf-app": { main?, compatibilityDate?, compatibilityFlags?, build?, assets?, kv?, durableObjects?, crons?, vars?, hostname? }`:
+  - Set `main` (Worker), `assets` (static site), or both. TypeScript `main` modules are bundled with esbuild automatically.
+  - Supports `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` from an earlier build job.
+- `previews`:
+  - `hostname`: pattern containing `{pr}` (e.g. `app-pr-{pr}.example.com`). Pull requests create an ephemeral preview card (`<base>-pr-<pr>`) on the same machine as the prod card, and closing the PR tears it down (including Compose volumes).
+  - `public`: `true` opens the preview card to everyone (`view`); default `false` keeps it in `room` (or `Owner`).
+  - `stores`: swap a store card for previews or set `null` to omit it.
+- Secrets and variables:
+  - Both `KITSHN_<NAME>` GitHub secrets/variables (from `$KITSHN_PARAMS_JSON`) and `stores` (`secret-store` / `value-store` cards) are forwarded to `compose`, `cf-app` (with `main`), and `plugin` apps (`stores` overrides `KITSHN_<NAME>` on duplicate keys).
+- `needs.apps`: deploy after those apps of the same file.
+- `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths.
 
-  | Field | Plugin and deploy op | What it deploys |
-  | --- | --- | --- |
-  | `compose: { file, hostname, port? }` | `compose.deploy` on a machine | A Docker Compose app. Without `port`, it serves HTTP on the Unix socket `$KITSHN_SOCKET_DIR/app.sock`. With `port`, it listens on that loopback port. |
-  | `"cf-app": { main, compatibilityDate }` | `cf-app.deploy` on the edge | A Worker. `main` is the **built** module; build it before the deploy. |
-  | `site: { output }` | `files.publish` | Every file under `output`, except dot files. Build it before the deploy. |
-  | `file: { path }` | `files.publish` | One file. |
-  | `ports: { hostname, port, protocol, srv? }` | `ports.set` on a machine | A TCP or UDP game port: DNS records, doors and a relay. |
-  | `plugin: { kind, config }` | `<kind>.deploy` | A custom plugin. kitshn passes `config` as is and never reads it. `kind` cannot be a built-in kind. |
+## GitHub Actions workflow
 
-- `card`: the card id that the app deploys to. Without it, the card id is the app key. Two apps cannot share a card. A Compose card id uses lowercase letters, digits, `-` and `_`.
-- `needs.apps`: deploy after those apps of the same file. An app whose need failed or waits for approval does not deploy.
-- `stores`: the `secret-store` and `value-store` cards that the app takes values from, by card id. `keys` limits the keys; without it, the app takes every key. Only `compose` and `plugin` apps take store values. A Compose app gets them as environment variables of `docker compose`, so `${NAME}` in the Compose file works. Two stores cannot give the same key.
-- `previews.stores`: in a pull request run, swap a store for another store card, or `null` to leave it out. A store with no entry still gives its preview values.
-- `backup` (machine apps only):
-  - `compose`: only `dump` with `service`, the Compose service that runs it, and `paths: []`. kitshn backs up every named volume and the data folder.
-  - `ports`: exactly one path, the world folder.
-  - `plugin`: at least one path.
-  - Optional `dump`, or `quiesce` with `resume`, or `stop` with `start`. Without them, kitshn pauses the app for a two-pass backup.
+Use the shared v3 deploy workflow:
+
+```yaml
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  kitshn:
+    uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
+    secrets: inherit
+```
+
+The repo's `repo:<owner/name>` Member needs a `control` Wire on its production card(s) on the kitshn map. GitHub Actions OIDC calls reach `/deploy/op/*` and `/deploy/bundle` through the public `/deploy` Access rule and are verified by the `github` plugin against `DEPLOY_OWNER_IDS` and the preview actor gate.
 
 ## The CLI
 
 | Command | What it does |
 | --- | --- |
-| `kitshn check [--dir <app>]` | Checks `kitshn.config.ts` and prints each app as `<key>: <plugin> → <card>`. It calls no server. |
-| `kitshn deploy [--dir <app>] [--app <key>]` | Deploys each app with the deploy op of its plugin, in `needs` order. |
-| `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>]` | Calls `<plugin>.logs`, or streams `<plugin>.logs_live`. Without `--plugin`, the recipe gives the plugin of the card. |
-| `kitshn share <file> --card <id> --hostname <name>` | Publishes a file and prints its address. |
-| `kitshn share localhost:<port> --card <id> --hostname <name>` | Shares a local port at the address. |
-| `kitshn try [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one app on this machine. See below. |
-| `kitshn op <name> [<json input>] [--passkey] [--body <file>]` | Calls any kernel or plugin op, such as `kitshn op card.move '{"cardId":"web","toRoomId":"team"}'`. |
+| `kitshn check [--dir <app>]` | Checks `kitshn.config.ts` and prints each app as `<key>: <plugin> → <card>`. Calls no server. |
+| `kitshn deploy [--dir <app>] [--app <key>]` | Deploys each app (or tears down closed PR previews) in `needs` order. |
+| `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or streams `<plugin>.logs_live`. |
+| `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
+| `kitshn try [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `cf-app` or `site` app on `127.0.0.1`. |
+| `kitshn op <name> [<json input>] [--passkey] [--body <file>]` | Calls any kernel or plugin op. |
 
-Every command but `check` and `try` calls `/op/<plugin>.<op>` of the server: the same endpoint as the UI and `/mcp`. Set the server with `--server` or `KITSHN_SERVER`. Give credentials with `KITSHN_TOKEN=<client id>:<secret>` of a service token. In GitHub Actions, give the job `permissions: id-token: write` instead; the CLI then uses the OIDC token of the repo.
-
-Exit codes:
-
-| Code | Meaning |
-| --- | --- |
-| 0 | Done. |
-| 1 | A refusal or a failed step. The error line names the reason, such as the level that the caller lacks. |
-| 2 | Bad arguments. |
-| 3 | The op waits for an approval. |
+Exit codes: `0` ok, `1` refusal or failure, `2` bad arguments, `3` waiting for approval (`/ask/<askId>`).
 
 ### Approvals: `/ask/<askId>` and exit code 3
 
-When a wire says that a member must approve, the op does not run. The CLI prints `<op> waits for approval. Approve it here: <server>/ask/<askId>` on stderr and exits 3. In a deploy, the other apps still deploy, but the apps that need the waiting app do not.
-
-1. Give the `/ask` link to the approver. You cannot approve your own ask.
-2. After the approval, run the **same** command again. A one-time approval covers the exact op, target and input once. A different input asks again.
-3. The approver can also grant a time window (`15m`, `1h`, `24h` or `∞`). Calls inside that window run at once.
-
-An op that needs a passkey fails with the code `passkey`. Run it again with `--passkey` from a session that logged in with a passkey.
-
-### `kitshn try`
-
-`kitshn try` runs one app of `kitshn.config.ts` on `127.0.0.1` and calls no kitshn server and no Cloudflare. It builds nothing: build a `site` or `cf-app` first.
-
-- `compose`: `docker compose up --build` in the repo, with `KITSHN_SOCKET_DIR` and the store values. A socat container forwards the port of `try` to `app.sock`. An app with a recipe `port` answers on that port.
-- `site`: the `output` folder in `wrangler dev`.
-- `cf-app`: the `main` module in `wrangler dev`, with local storage.
-- `file`, `ports` and `plugin` apps do not run here.
-
-Store values come from `.env.local` in the app folder, then from each `--env KEY=VALUE`. When every store of the app lists its `keys`, the app gets only those keys, and a missing key fails. `previews.stores` has no effect here.
-
-`--check` stops after the route check and exits 1 when the address gives no answer or a 5xx. Without `--check`, it prints the address and runs until Ctrl-C or until the app stops. The first Ctrl-C stops the app; a second one kills it at once. Every exit removes the containers, volumes, local images and temporary files that `try` made. `--app <key>` picks one app of `defineApps`, and `--port <n>` fixes the port.
+When a wire requires approval, the CLI prints `<server>/ask/<askId>` on stderr and exits `3`. After approval, run the same command again.
 
 ## Debug a failed deploy
 
 | Message or sign | Cause and fix |
 | --- | --- |
 | `kitshn.config.ts has N issue(s)` | Run `kitshn check` and fix each named path. |
+| `Refused: needs control on ...` | Add a `control` Wire for `repo:<owner/name>` on the card in kitshn. |
 | `waits for approval` and exit 3 | Give the `/ask` link to the approver, then run the same command again. |
-| A refusal, exit 1 | The caller has no wire with the level that the op needs. Ask the owner for a wire, or for a wire with `asks`. |
-| `The stores A and B both give KEY` | Limit `keys`, so that one store gives each key. |
-| `The site folder ... does not exist` | The build did not run before the deploy, or `output` is wrong. |
-| The app does not come up | Run `kitshn try --check`: it runs the app on your machine with its logs. |
-| A Compose app gives no answer | It must listen on `$KITSHN_SOCKET_DIR/app.sock`, or on the loopback port of the recipe. |
+| A Compose app gives no answer | Listen on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), or set `port` in the recipe. |

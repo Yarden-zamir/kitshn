@@ -111,6 +111,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       externalId: run.repo,
       passkeyApp: false,
       preview: run.preview,
+      oidcPr: run.pr,
     };
     if (!run.preview) return { verdict: "trusted", run, identity };
     // GitHub logins ignore case.

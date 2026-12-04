@@ -31,7 +31,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
 import { legacySites } from "./legacy-sites.ts";
-import { composePlugin } from "./plugins/compose.ts";
+import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
 import { execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
@@ -47,14 +47,19 @@ import { PLUGIN_NAME, V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
-/** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, and the self-update. */
+/** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, compose builds, and the self-update. */
 export function jobRunner(
   host: PluginHost,
   env: BackupEnv,
   update: (version: string) => Promise<{ ok: boolean; output: string }>,
+  compose?: {
+    readonly identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">;
+    readonly access?: AccessTable;
+    readonly fetcher?: typeof fetch;
+  },
 ): JobRunner {
   return {
-    async run(command) {
+    async run(command, onProgress) {
       switch (command.kind) {
         case "update":
           return update(command.version);
@@ -68,6 +73,20 @@ export function jobRunner(
         }
         case "restore":
           return restore(env, command, await host.backupHook(command.cardId));
+        case "compose-deploy":
+          if (compose === undefined) throw new Error("this daemon has no compose deploy handler configured.");
+          return deployComposeBundle(
+            {
+              data: env.data,
+              runner: env.runner,
+              identity: compose.identity,
+              ...(compose.access === undefined ? {} : { access: compose.access }),
+              ...(compose.fetcher === undefined ? {} : { fetcher: compose.fetcher }),
+              onDeployed: () => host.refreshExposures(),
+            },
+            command,
+            onProgress,
+          );
       }
     },
   };
@@ -483,7 +502,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       access,
       reach,
       states,
-      jobs: jobRunner(host, env, options.update),
+      jobs: jobRunner(host, env, options.update, { identity, access }),
       log,
       onAccepted: (handshake) => {
         accepted = true;
