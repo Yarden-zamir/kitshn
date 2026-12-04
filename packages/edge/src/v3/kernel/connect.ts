@@ -976,6 +976,8 @@ export class ConnectBridge {
       requires: () => [{ ...cardTarget(cardId), level: spec.level }],
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
       ...(job === undefined ? {} : { job }),
+      // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
+      ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
     };
     const op =
       spec.mode === "call"

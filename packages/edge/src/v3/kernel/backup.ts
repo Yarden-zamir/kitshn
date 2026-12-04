@@ -1,22 +1,38 @@
-// "Back up now" and "Restore" (docs/v3/architecture.md section 4): `backup.run` and `backup.restore` record a `jobs`
-// row and send the job to the daemon of the card's place over `/connect`. The daemon runs the backup hook of the
-// card's plugin (capability 7) and answers with `jobResult`, which ends the row (connect.ts).
+// "Back up now", "Restore" and the restore points (docs/v3/architecture.md section 4): `backup.run` and
+// `backup.restore` record a `jobs` row and send the job to the daemon of the card's place over `/connect`. The daemon
+// runs the backup hook of the card's plugin (capability 7) and answers with `jobResult`, which ends the row
+// (connect.ts). `backup.list` reads those rows back. The alarm of the Durable Object starts the daily run (K-1817).
 import type { CardId } from "@kitshn/core";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
+import { COMPOSE_APP_KIND } from "../../core/kinds.ts";
+import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import {
-  CardIdSchema,
-  PluginError,
-  callOp,
-  onCard,
-  type OpContext,
-  type Plugin,
-} from "../plugins/contract.ts";
+import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
+import { pauseModeOf } from "./op.ts";
 
 export const BACKUP_PLUGIN = "backup";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** K-1817: the daily run starts at 03:00 UTC. */
+export const DAILY_BACKUP_HOUR_UTC = 3;
+/** The `meta` key of the UTC day (`YYYY-MM-DD`) of the last daily run, so the run happens at most once a day. */
+export const DAILY_BACKUP_DAY_KEY = "backup_last_daily_date";
+/** K-1818: the `meta` key of the bytes of the whole R2 bucket, as the last daily run measured them. */
+export const BUCKET_BYTES_KEY = "backup_bucket_bytes";
+/** The caller of the jobs of the daily run; History and diagnostics show it as is. */
+export const DAILY_BACKUP_CALLER = "kitshn";
+
+/** The part of an R2 bucket that the size guard reads. */
+export interface BucketLister {
+  list(options?: { readonly cursor?: string }): Promise<{
+    readonly objects: readonly { readonly size: number }[];
+    readonly truncated: boolean;
+    readonly cursor?: string;
+  }>;
+}
 
 export interface BackupConfig {
   /** K-1815: the Worker secret `KITSHN_BACKUP_KEY`, from which each card's repository password comes. */
@@ -48,15 +64,118 @@ const RunId = CardIdSchema;
 const Path = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Started = Schema.Struct({ jobId: Schema.String, runId: RunId });
 
-export function backupPlugin(config: BackupConfig): Plugin {
+/** One run that a restore can use, or a backup that failed or still runs. */
+const RestorePoint = Schema.Struct({
+  runId: RunId,
+  /** `before-restore`: the state from before a restore, which undoes that restore (K-1820). */
+  kind: Schema.Literals(["backup", "before-restore"]),
+  at: Schema.Number,
+  /** The bytes that the run read; null until the daemon reports the run. */
+  sizeBytes: Schema.NullOr(Schema.Number),
+  state: Schema.Literals(JOB_STATES),
+  summary: Schema.NullOr(Schema.String),
+});
+type RestorePoint = typeof RestorePoint.Type;
+
+/** The `progress` of a backup or restore job: its run ids, and the backup report of the daemon once it ended. */
+const JobProgress = Schema.Struct({
+  runId: Schema.String,
+  beforeRunId: Schema.optionalKey(Schema.String),
+  snapshotId: Schema.optionalKey(Schema.String),
+  sizeBytes: Schema.optionalKey(Schema.Number),
+  kept: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+const decodeProgress = Schema.decodeUnknownOption(JobProgress);
+
+/**
+ * The restore points of a card, newest first. A succeeded run that the newest report no longer keeps is gone from
+ * the repository (K-1817 retention), so it is left out. Known limit: jobs stay 30 days (`JOBS_KEPT_DAYS`), so older
+ * monthly runs do not show; revisit when backup runs outlive the jobs table.
+ */
+export function restorePoints(sql: SqlStorage, cardId: CardId): RestorePoint[] {
+  const runs = store
+    .jobsOfCard(sql, cardId, ["backup", "restore"])
+    .flatMap((job): { point: RestorePoint; kept: readonly string[] | undefined }[] => {
+      const progress = decodeProgress(job.progress);
+      if (Option.isNone(progress)) return [];
+      const { runId, beforeRunId, snapshotId, sizeBytes = null, kept } = progress.value;
+      const base = { at: job.createdAt, sizeBytes, summary: job.summary };
+      if (job.kind === "backup")
+        return [{ point: { ...base, runId: runId as CardId, kind: "backup", state: job.state }, kept }];
+      // The run from before a restore exists once the daemon reported it, also when the restore itself failed.
+      if (beforeRunId === undefined || snapshotId === undefined) return [];
+      const point = {
+        ...base,
+        runId: beforeRunId as CardId,
+        kind: "before-restore",
+        state: "succeeded",
+      } as const;
+      return [{ point, kept }];
+    });
+  const newestKept = runs.find((run) => run.point.state === "succeeded" && run.kept !== undefined)?.kept;
+  const keptRuns = newestKept === undefined ? null : new Set<string>(newestKept);
+  return runs
+    .map((run) => run.point)
+    .filter((point) => point.state !== "succeeded" || keptRuns === null || keptRuns.has(point.runId));
+}
+
+/** K-1818: the bytes of every object of the bucket, as v2 measured them. */
+export async function bucketBytes(bucket: BucketLister): Promise<number> {
+  let bytes = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list(cursor === undefined ? {} : { cursor });
+    for (const object of page.objects) bytes += object.size;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  return bytes;
+}
+
+const utcDay = (time: number) => new Date(time).toISOString().slice(0, 10);
+
+/**
+ * K-1817: the cards of the daily run: Compose apps on a machine, without PR previews. Known limit: other plugins with
+ * a backup hook (such as `ports` with a world folder) back up only on "Back up now"; revisit when `PluginReport`
+ * names which card kinds have a backup hook.
+ */
+export const dailyBackupCards = (sql: SqlStorage): CardId[] =>
+  sql
+    .exec<{ id: string }>(
+      `SELECT id FROM cards WHERE kind = ? AND place_id IS NOT NULL
+         AND json_type(body, '$.previewOf') IS NULL ORDER BY id`,
+      COMPOSE_APP_KIND,
+    )
+    .toArray()
+    .map((row) => row.id as CardId);
+
+/** The next due time of the daily run: 03:00 UTC today, or tomorrow when today's run already happened. */
+export function nextDailyBackupAt(sql: SqlStorage, now: number): number {
+  const today = new Date(now);
+  today.setUTCHours(DAILY_BACKUP_HOUR_UTC, 0, 0, 0);
+  const ranToday = store.getMeta(sql, DAILY_BACKUP_DAY_KEY) === utcDay(now);
+  return ranToday ? today.getTime() + DAY_MS : today.getTime();
+}
+
+export interface Backups {
+  readonly plugin: Plugin;
+  /**
+   * K-1817, K-1818: the daily run when it is due at `now`: measures the bucket, then starts one backup for each card of
+   * `dailyBackupCards`. Returns the cards whose job started, or null when the run is not due. A pause skips the run of
+   * that day. A card whose machine is offline logs and waits for the next day.
+   */
+  daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[] | null>;
+}
+
+export function backups(config: BackupConfig): Backups {
   const { sql, bridge, publish } = config;
 
   /**
    * Sends one job to the place of `cardId` and records its row, with the run ids in `progress` so a later restore
-   * finds them. Nothing is written when the machine is offline.
+   * finds them. Nothing is written when the machine is offline or kitshn is paused.
    */
   async function dispatch(
-    context: OpContext,
+    caller: string,
+    now: number,
     cardId: CardId,
     kind: "backup" | "restore",
     runs: { readonly [key: string]: string },
@@ -64,6 +183,8 @@ export function backupPlugin(config: BackupConfig): Plugin {
   ): Promise<string> {
     const password = await backupPassword(config.key, cardId);
     // From here on synchronous: the row exists before any `jobResult` of the daemon can arrive.
+    // K-1504: checked again after the await, so a pause that came meanwhile still stops the job.
+    if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
     const card = store.getCard(sql, cardId);
     if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
     if (card.placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
@@ -78,11 +199,11 @@ export function backupPlugin(config: BackupConfig): Plugin {
       placeId: card.placeId,
       cardId,
       kind,
-      caller: context.caller.memberId,
+      caller,
       state: "running",
       progress: runs,
       summary: null,
-      createdAt: context.now,
+      createdAt: now,
     };
     store.putJob(sql, job);
     publish([
@@ -94,7 +215,50 @@ export function backupPlugin(config: BackupConfig): Plugin {
     return job.id;
   }
 
-  return {
+  async function backup(caller: string, now: number, cardId: CardId) {
+    const runId = crypto.randomUUID() as CardId;
+    const jobId = await dispatch(caller, now, cardId, "backup", { runId }, (password) => ({
+      kind: "backup",
+      cardId,
+      runId,
+      password,
+      // K-1818: the daemon refuses at 8 GB, from the size that the last daily run measured.
+      bucketBytes: Number(store.getMeta(sql, BUCKET_BYTES_KEY) ?? 0),
+      // K-1817: prune once a week, on Sundays (UTC).
+      prune: new Date(now).getUTCDay() === 0,
+    }));
+    return { jobId, runId };
+  }
+
+  async function daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[] | null> {
+    if (now < nextDailyBackupAt(sql, now)) return null;
+    // Written first, so a failure below never runs the day again.
+    store.putMeta(sql, DAILY_BACKUP_DAY_KEY, utcDay(now));
+    if (pauseModeOf(sql) !== "off") {
+      console.warn("v3 daily backups: kitshn is paused, so the run of today is skipped (K-1504).");
+      return [];
+    }
+    if (bucket !== null) {
+      try {
+        store.putMeta(sql, BUCKET_BYTES_KEY, String(await bucketBytes(bucket)));
+      } catch (error) {
+        // The last measure stays, so the guard still has a size.
+        console.error("v3 daily backups: the bucket size (K-1818) failed", error);
+      }
+    }
+    const started: CardId[] = [];
+    for (const cardId of dailyBackupCards(sql)) {
+      try {
+        await backup(DAILY_BACKUP_CALLER, now, cardId);
+        started.push(cardId);
+      } catch (error) {
+        console.warn(`v3 daily backups: ${cardId} did not start`, error);
+      }
+    }
+    return started;
+  }
+
+  const plugin: Plugin = {
     kind: BACKUP_PLUGIN,
     ops: {
       run: callOp({
@@ -103,21 +267,7 @@ export function backupPlugin(config: BackupConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Started,
         ...onCard("control"),
-        async run(context, input) {
-          const runId = crypto.randomUUID() as CardId;
-          const jobId = await dispatch(context, input.cardId, "backup", { runId }, (password) => ({
-            kind: "backup",
-            cardId: input.cardId,
-            runId,
-            password,
-            // Known limit: no daily run measures the bucket yet, so the 8 GB guard of K-1818 sees 0. Revisit with
-            // the v3 03:00 UTC schedule.
-            bucketBytes: 0,
-            // K-1817: prune once a week, on Sundays (UTC).
-            prune: new Date(context.now).getUTCDay() === 0,
-          }));
-          return { jobId, runId };
-        },
+        run: (context, input) => backup(context.caller.memberId, context.now, input.cardId),
       }),
       restore: callOp({
         description:
@@ -133,17 +283,38 @@ export function backupPlugin(config: BackupConfig): Plugin {
           // K-1820: the daemon first keeps the current state as this run, so the restore can be undone.
           const beforeRunId = crypto.randomUUID() as CardId;
           const runs = { runId: input.runId, beforeRunId };
-          const jobId = await dispatch(context, input.cardId, "restore", runs, (password) => ({
-            kind: "restore",
-            cardId: input.cardId,
-            runId: input.runId,
-            beforeRunId,
-            password,
-            paths: input.paths,
-          }));
+          const jobId = await dispatch(
+            context.caller.memberId,
+            context.now,
+            input.cardId,
+            "restore",
+            runs,
+            (password) => ({
+              kind: "restore",
+              cardId: input.cardId,
+              runId: input.runId,
+              beforeRunId,
+              password,
+              paths: input.paths,
+            }),
+          );
           return { jobId, runId: beforeRunId };
+        },
+      }),
+      // `use`, not `control`: the list shows when runs happened and how big they are, never their contents.
+      list: callOp({
+        description: "List the backup restore points of a card, newest first.",
+        input: Schema.Struct({ cardId: CardIdSchema }),
+        output: Schema.Struct({ points: Schema.Array(RestorePoint) }),
+        ...onCard("use"),
+        read: "rule",
+        async run(_context, input) {
+          if (store.getCard(sql, input.cardId) === null)
+            throw new PluginError("not-found", `No card ${input.cardId}.`);
+          return { points: restorePoints(sql, input.cardId) };
         },
       }),
     },
   };
+  return { plugin, daily };
 }

@@ -231,13 +231,18 @@ const RESUME_HINT =
 export const PAUSED_MESSAGE = `kitshn is paused. ${RESUME_HINT}`;
 const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_HINT}`;
 
-/** K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads run. */
+/**
+ * K-1504: a pause lowers access only. Ops that raise access, and new Asks, wait for Resume. Reads and ops that only
+ * take access away still run, so an operator can close a card that leaks during the pause.
+ */
 const allowedWhilePaused = (call: AnyCall) =>
   kernelOps[call.op].read !== undefined ||
   call.op === "pause.set" ||
   call.op === "wire.delete" ||
   call.op === "ask.cancel" ||
-  (call.op === "ask.answer" && call.input.answer === "deny");
+  (call.op === "ask.answer" && call.input.answer === "deny") ||
+  (call.op === "card.set_public" && !call.input.public) ||
+  (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 function toOpError(error: unknown): OpError {
   if (error instanceof OpFailure || error instanceof PluginError)
@@ -415,9 +420,9 @@ async function runPlugin(
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
-  // K-1504: the kernel cannot tell which plugin ops lower access, so only a read op runs during a pause. An op that
-  // gates itself checks the Pause itself.
-  if (paused && call.op.read === undefined && call.op.gate !== "handler")
+  // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
+  // `lowersAccess` run; the rule below still applies.
+  if (paused && call.op.read === undefined && call.op.gate !== "handler" && call.op.lowersAccess !== true)
     throw new OpFailure("paused", PAUSED_MESSAGE);
   // A `caller` read and a self-gated op name no requirement: the handler checks the caller itself.
   const gated = checksCallerItself(call.op)

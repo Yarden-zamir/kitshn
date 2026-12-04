@@ -145,6 +145,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema, path: Schema.NullOr(Schema.String) }),
         output: Schema.Struct({}),
         ...onCard("control"),
+        lowersAccess: true,
         async run(_context, input) {
           if (input.path === null) {
             readCard(config.cards, input.cardId, FILES_KINDS, FilesData);

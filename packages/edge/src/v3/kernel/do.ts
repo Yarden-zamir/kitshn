@@ -40,7 +40,7 @@ import {
   type ContentAnswer,
   type ContentRequest,
 } from "./content.ts";
-import { backupPlugin } from "./backup.ts";
+import { backups, dailyBackupCards, nextDailyBackupAt, type Backups, type BucketLister } from "./backup.ts";
 import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
@@ -303,6 +303,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private offOnce: readonly PluginOff[] = [];
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
+  private backupsOnce: Backups | null | undefined;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
@@ -345,8 +346,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** K-1815: the key of the backup passwords. null turns `backup.run` and `backup.restore` off. */
+  /** K-1815: the key of the backup passwords. null turns the `backup.*` ops and the daily run off. */
   protected backupKey(): string | null {
+    return null;
+  }
+
+  /** K-1818: the R2 bucket that the daily run measures for the 8 GB guard. null keeps the last measure (0 at first). */
+  protected backupBucket(): BucketLister | null {
     return null;
   }
 
@@ -552,9 +558,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
       onBundleDone: (bundleId) => this.onBundleDone(bundleId),
     });
-    const key = this.backupKey();
-    if (bridge === null || key === null) return [...introspection, deploy];
-    return [...introspection, deploy, backupPlugin({ key, sql, bridge, publish })];
+    const backupJobs = this.backups();
+    return backupJobs === null ? [...introspection, deploy] : [...introspection, deploy, backupJobs.plugin];
+  }
+
+  /** K-1815: the backup ops and the daily run; null without the key or without `/connect`. */
+  private backups(): Backups | null {
+    if (this.backupsOnce === undefined) {
+      const key = this.backupKey();
+      const bridge = this.bridge();
+      this.backupsOnce =
+        key === null || bridge === null
+          ? null
+          : backups({ key, sql: this.ctx.storage.sql, bridge, publish: (events) => this.publish(events) });
+    }
+    return this.backupsOnce;
+  }
+
+  /** K-1817: the daily run when it is due at `now`. The alarm calls it; tests call it with a chosen time. */
+  async dailyBackups(now: number): Promise<readonly CardId[] | null> {
+    return (await this.backups()?.daily(this.backupBucket(), now)) ?? null;
   }
 
   private cloudflare(): CloudflareConfig | null {
@@ -1232,14 +1255,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), else the next timed Wire. It never
-   * moves a pending alarm later, so frequent writes cannot push an earlier expiry away. A Wire expiry that is already
-   * past waits for `due`, so an expiry that keeps failing cannot spin the alarm.
+   * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), the next timed Wire, or the next
+   * daily backup run. It never moves a pending alarm later, so frequent writes cannot push an earlier expiry away. A
+   * Wire expiry that is already past waits for `due`, so an expiry that keeps failing cannot spin the alarm. The daily
+   * run counts only with backups on and a card to back up, so an object without backups never wakes for it.
    */
   private async scheduleAlarm(due: number | null): Promise<void> {
     const now = Date.now();
-    const expiry = store.nextWireExpiry(this.ctx.storage.sql);
-    const times = [due, expiry !== null && (due === null || expiry > now) ? expiry : null].filter(
+    const sql = this.ctx.storage.sql;
+    const expiry = store.nextWireExpiry(sql);
+    // The run records its day before any step, so a past time here runs it once and then moves to tomorrow.
+    const daily =
+      this.backups() !== null && dailyBackupCards(sql).length > 0 ? nextDailyBackupAt(sql, now) : null;
+    const times = [due, expiry !== null && (due === null || expiry > now) ? expiry : null, daily].filter(
       (time): time is number => time !== null,
     );
     if (times.length === 0) return;
@@ -1295,7 +1323,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return retryAt;
   }
 
-  /** The single alarm: expires timed Wires, runs the reconciler, and sets the next due time. It never throws. */
+  /**
+   * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, and sets
+   * the next due time. It never throws.
+   */
   override async alarm(): Promise<void> {
     try {
       const now = Date.now();
@@ -1310,6 +1341,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (stepError) {
         console.error("v3 alarm step failed; it runs again", stepError);
         due = now + ALARM_RETRY_MS;
+      }
+      try {
+        await this.dailyBackups(now);
+      } catch (backupError) {
+        console.error("v3 daily backups failed", backupError);
       }
       if (this.reconcileAgain) due = Date.now();
       await this.scheduleAlarm(due);

@@ -21,7 +21,7 @@ import {
   type Job,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { buildGraph, checkK105, opNames, validateGraph } from "@kitshn/core";
+import { PRIVATE_ROOM_ID, buildGraph, checkK105, opNames, validateGraph } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "../src/core/machine.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
@@ -296,6 +296,56 @@ describe("/op: Run, Ask, Refuse", () => {
     expect((await op(object, "ana", "pause.set", { paused: false })).body.ok).toBe(true);
     expect((await op(object, "ana", "card.set_public", { cardId: "app", public: true })).body.ok).toBe(true);
   });
+
+  for (const lockdown of [false, true])
+    it(`lets a caller close a leaking card during a ${lockdown ? "lockdown" : "pause"}, and nothing more (K-1504)`, async () => {
+      const object = await seed();
+      expect((await op(object, "ana", "card.set_public", { cardId: "app", public: true })).body.ok).toBe(
+        true,
+      );
+      await runInDurableObject(stub(object), (instance) =>
+        instance.bucket.objects.set("files/app/app.txt", { text: "leak", contentType: "text/plain" }),
+      );
+      expect((await op(object, "ana", "pause.set", { paused: true, lockdown })).body.ok).toBe(true);
+
+      // Ops that raise access or change a workload wait for Resume.
+      const paused = async (who: Who, name: string, input: unknown) => {
+        const answer = await op(object, who, name, input);
+        expect([answer.status, answer.body.error?.code], name).toEqual([423, "paused"]);
+      };
+      await paused("ana", "card.set_public", { cardId: "vault", public: true });
+      await paused("ana", "card.move", { cardId: "app", toRoomId: "lab" });
+      await paused("ana", "cf-app.deploy", {
+        cardId: "worker",
+        module: "export default {}",
+        compatibilityDate: "2026-10-20",
+      });
+      // The rule still applies: bob has no Wire on `team`, and the agent would need a new Ask.
+      const refused = await op(object, "bob", "files.delete", { cardId: "app", path: null });
+      expect([refused.status, refused.body.error?.code]).toEqual([403, "refused"]);
+      await paused("agent", "cf-app.teardown", { cardId: "worker" });
+      await paused("agent", "card.set_public", { cardId: "app", public: false });
+
+      // Ops that only take access away run.
+      expect((await op(object, "ana", "card.set_public", { cardId: "app", public: false })).body.ok).toBe(
+        true,
+      );
+      expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body.ok).toBe(true);
+      expect((await op(object, "ana", "cf-app.teardown", { cardId: "worker" })).body.ok).toBe(true);
+      expect(
+        (await op(object, "ana", "card.move", { cardId: "vault", toRoomId: PRIVATE_ROOM_ID })).body.ok,
+      ).toBe(true);
+      expect(await inDb(object, (sql) => getCard(sql, "app")?.public)).toBe(false);
+      expect(await inDb(object, (sql) => getCard(sql, "vault")?.roomId)).toBe(PRIVATE_ROOM_ID);
+      expect(
+        await runInDurableObject(stub(object), (instance) =>
+          instance.bucket.objects.has("files/app/app.txt"),
+        ),
+      ).toBe(false);
+      expect(await inDb(object, (sql) => sql.exec("SELECT kind, state FROM jobs").toArray())).toEqual([
+        { kind: "teardown", state: "succeeded" },
+      ]);
+    });
 });
 
 describe("Asks", () => {
