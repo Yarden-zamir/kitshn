@@ -3,6 +3,7 @@ import type { CSSProperties, PointerEvent, ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
+import { Tooltip } from "../primitives/Tooltip.tsx";
 import { roomDrop } from "./drop.ts";
 import { wirePill } from "./RoomCard.tsx";
 import { PAD, gridHeight, gridWidth, type WindowPlace } from "./grid.ts";
@@ -20,6 +21,7 @@ export interface FolderWindowProps {
   readonly rows: number;
   readonly cardCount: number;
   readonly directWires: number;
+  readonly hoistRecommended?: boolean;
   readonly over: boolean;
   readonly dim: boolean;
   /** Lifted while its head or knob drags; a one-shot settle on release. */
@@ -68,6 +70,18 @@ export function FolderWindow(props: FolderWindowProps) {
           <span className="muted clip">in {props.parentName}</span>
         </span>
         <span className="count">{props.cardCount}</span>
+        {props.hoistRecommended === true && (
+          <Tooltip content="Every card in this Folder shares a direct Wire. Open Access to hoist it to the Folder.">
+            <button
+              type="button"
+              className="room-hoist-star"
+              aria-label={`Hoist shared Wire to ${folder.name}`}
+              onClick={props.onAccess}
+            >
+              *
+            </button>
+          </Tooltip>
+        )}
         {wirePill(props.directWires, "Folder")}
         <Button size="sm" onClick={props.onAccess}>
           Access

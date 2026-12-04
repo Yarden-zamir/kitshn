@@ -40,7 +40,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
-import { GroupPanel, PromoteWires } from "../rooms/GroupPanel.tsx";
+import { GroupPanel, HoistCardWires, PromoteWires } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
 import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
@@ -568,6 +568,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           {selected.length >= 2 && (
             <GroupPanel
               graph={ready}
+              snapshot={snapshot}
               now={now}
               store={store}
               cards={selected}
@@ -714,13 +715,17 @@ function CardPanel({
           onLayout={onLayout}
           saves={snapshot.admin}
         />
-        <PromoteWires graph={graph} now={now} store={store} card={card} />
+        <div className="card-wire-actions">
+          <HoistCardWires graph={graph} snapshot={snapshot} now={now} store={store} card={card} />
+          <PromoteWires graph={graph} now={now} store={store} card={card} />
+        </div>
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}
           target={cardTarget(card.id)}
           now={now}
           runCall={store.runCall}
+          runBatch={store.runBatch}
           dropTier={null}
           highlight={null}
           nav={nav}

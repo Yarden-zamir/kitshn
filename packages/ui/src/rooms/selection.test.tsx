@@ -444,4 +444,88 @@ describe("selection", () => {
     expect(call.mock.calls[3]?.[1]).toEqual({ wireId: "w-video-dana" });
     expect(await within(await room("trip.mp4")).findByRole("button", { name: /^trip\.mp4,/ })).toBeTruthy();
   });
+
+  it("hoists direct Wires from a single card or multi-card selection to their parent Room with a What changes preview", async () => {
+    const { call } = renderApp();
+    await room("Sites");
+    const group = await selectTwo(/^docs/, /^config/);
+    await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.click(
+      within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /sam/ }),
+    );
+    await userEvent.click(within(group).getByRole("button", { name: "Add Wire" }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        "wire.set",
+        expect.objectContaining({ targetId: "config", who: "sam" }),
+      ),
+    );
+
+    // Multi-card GroupPanel shows Hoist Wires to parent Room with exact What changes preview.
+    const hoistGroup = within(group).getByRole("group", { name: "Hoist Wires to Sites" });
+    const plan = within(hoistGroup).getByRole("list", { name: "What changes" });
+    expect(plan.textContent).toContain("Grants on Sites");
+    expect(plan.textContent).toContain("and removes 2 card copies.");
+    expect(plan.textContent).toContain("4 other cards in Sites also get");
+
+    call.mockClear();
+    await userEvent.click(within(hoistGroup).getByRole("button", { name: "Hoist Wire → Sites" }));
+    await waitFor(() => expect(names(call)).toEqual(["wire.set", "wire.delete", "wire.delete"]));
+    expect(call.mock.calls[0]?.[1]).toMatchObject({ targetKind: "room", targetId: "sites", who: "sam" });
+
+    // Single-card panel: add a direct Wire on `docs`, open Hoist Wires → Sites, preview, and hoist.
+    click(map());
+    fireEvent.keyDown(tile(/^docs/), { key: "Enter" });
+    const panel = screen.getByRole("dialog", { name: "docs" });
+    await userEvent.click(within(panel).getByRole("button", { name: "Add a Member at VIEW" }));
+    await userEvent.click(
+      within(within(panel).getByRole("group", { name: "Who" })).getByRole("button", { name: /dana/ }),
+    );
+    await userEvent.click(within(panel).getByRole("button", { name: "Add Wire" }));
+    const hoistToggle = await within(panel).findByRole("button", { name: "Hoist Wires → Sites" });
+    await userEvent.click(hoistToggle);
+    const cardHoist = within(panel).getByRole("group", { name: "Hoist Wires to Sites" });
+    // Sites does not hold `dana` directly (it holds `family` + `riffle-repo`), so hoisting grants `dana` on Sites and reaches 5 other cards.
+    // If `dana` is already on Sites, it cleans up the redundant copy without widening.
+    expect(within(cardHoist).getByRole("list", { name: "What changes" }).textContent).toContain(
+      "removes 1 redundant card copy",
+    );
+    call.mockClear();
+    await userEvent.click(within(cardHoist).getByRole("button", { name: "Hoist Wire → Sites" }));
+    await waitFor(() => expect(names(call)).toEqual(["wire.delete"]));
+  });
+
+  it("shows a * badge on a Room when every card inside shares a direct Wire, and opens Access to hoist it", async () => {
+    const { call } = renderApp();
+    const machines = await room("Machines");
+    // No * initially on Machines.
+    expect(within(machines).queryByRole("button", { name: "Hoist recommended for Machines" })).toBeNull();
+    // Machines holds 2 cards (`studio` and `pi`); give both the same direct Wire for sam.
+    const group = await selectTwo(/^studio/, /^pi/);
+    await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.click(
+      within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /sam/ }),
+    );
+    await userEvent.click(within(group).getByRole("button", { name: "Add Wire" }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("wire.set", expect.objectContaining({ targetId: "pi", who: "sam" })),
+    );
+    click(map());
+
+    const star = await within(await room("Machines")).findByRole("button", {
+      name: "Hoist recommended for Machines",
+    });
+    expect(star.textContent).toBe("*");
+    await userEvent.click(star);
+    const matrix = await screen.findByRole("dialog", { name: "Access for Machines" });
+    expect(matrix.textContent).toContain("* Recommended");
+    call.mockClear();
+    await userEvent.click(within(matrix).getByRole("button", { name: "Hoist to Room" }));
+    await waitFor(() => expect(names(call)).toEqual(["wire.set", "wire.delete", "wire.delete"]));
+    await waitFor(async () =>
+      expect(
+        within(await room("Machines")).queryByRole("button", { name: "Hoist recommended for Machines" }),
+      ).toBeNull(),
+    );
+  });
 });

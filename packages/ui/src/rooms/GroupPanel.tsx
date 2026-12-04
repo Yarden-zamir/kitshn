@@ -7,23 +7,27 @@ import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
-import { Switch } from "../primitives/Toggle.tsx";
+import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { memberIcon, timeLeft } from "./AccessMatrix.tsx";
 import {
   commonRoom,
   extractToRoom,
   grantAll,
   groupIntoFolder,
+  hoistToParent,
+  hoistToParentPlan,
   revokeAll,
   roomPlan,
   setPublicAll,
   sharedWires,
+  type HoistOption,
   type WireFields,
 } from "./batch.ts";
 import { cardFace } from "./face.ts";
 import { directWires } from "./model.ts";
 import { MoveTo, roomLabel } from "./MoveTo.tsx";
 import { glyph, LEVEL_MARK, PUBLIC_TIP } from "./RoomCard.tsx";
+import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
 import { WireEditor } from "./WireEditor.tsx";
 
@@ -155,8 +159,156 @@ export function PromoteWires({ graph, now, store, card }: PromoteWiresProps) {
   );
 }
 
+export interface HoistToParentProps {
+  readonly graph: Graph;
+  readonly snapshot: RoomsSnapshot;
+  readonly now: number;
+  readonly store: RoomsStore;
+  readonly cardIds: readonly CardId[];
+  readonly onDone?: () => void;
+}
+
+/** Form to hoist direct Wires of 1 or more selected cards up to their parent Room or Folder, showing what changes. */
+export function HoistToParent(props: HoistToParentProps) {
+  const { graph, snapshot, now, store, cardIds, onDone } = props;
+  const plan = hoistToParentPlan(graph, cardIds, now);
+  // Track explicit user toggles per Wire key so newly added or shared Wires default cleanly without stale state.
+  const [overrides, setOverrides] = useState<Readonly<Record<string, boolean>>>({});
+  const [sending, setSending] = useState(false);
+
+  if (plan.kind === "none") return null;
+  if (plan.kind === "mixed") {
+    return (
+      <p className="matrix-note">
+        Selected cards are in different Rooms. Select cards in one Room to hoist Wires.
+      </p>
+    );
+  }
+  if (plan.kind === "private") {
+    return <p className="matrix-note">The Private room holds no Wires. Move cards into a Room first.</p>;
+  }
+  if (plan.items.length === 0) {
+    return <p className="matrix-note">No active direct Wires on the selected cards.</p>;
+  }
+
+  const label = roomLabel(graph, plan.room);
+  const isChecked = (item: HoistOption) => overrides[item.key] ?? item.allSelected;
+  const picked = plan.items.filter(isChecked);
+  const totalWidened = picked.reduce((sum, item) => sum + item.newlyReached, 0);
+
+  const toggle = (key: string, next: boolean) => setOverrides((current) => ({ ...current, [key]: next }));
+
+  const run = async () => {
+    if (picked.length === 0) return;
+    setSending(true);
+    let ok = false;
+    try {
+      ok = await hoistToParent(store, snapshot, graph, plan.room, picked, Date.now());
+    } catch (error) {
+      setSending(false);
+      throw error;
+    }
+    setSending(false);
+    if (ok && onDone) onDone();
+  };
+
+  return (
+    <div className="room-from" role="group" aria-label={`Hoist Wires to ${label}`}>
+      <ul className="hoist-list" aria-label="Wires to hoist">
+        {plan.items.map((item) => (
+          <li key={item.key}>
+            <Checkbox
+              checked={isChecked(item)}
+              onChange={(event) => toggle(item.key, event.target.checked)}
+              label={
+                <span className="plan-wire">
+                  <WireChip graph={graph} fields={item.fields} now={now} />
+                  {plan.selectedCardCount > 1 && (
+                    <span className="muted">
+                      {item.allSelected
+                        ? `on all ${plan.selectedCardCount} selected`
+                        : `on ${item.selectedCount} of ${plan.selectedCardCount} selected`}
+                    </span>
+                  )}
+                </span>
+              }
+            />
+          </li>
+        ))}
+      </ul>
+      {picked.length > 0 && (
+        <ul className="plan" aria-label="What changes">
+          {picked.map((item) => (
+            <li key={item.key} className="plan-wire">
+              <span>{item.alreadyOnRoom ? `Already on ${label}:` : `Grants on ${label}`}</span>
+              <WireChip graph={graph} fields={item.fields} now={now} />
+              <span>
+                {item.alreadyOnRoom
+                  ? `removes ${plural(item.wires.length, "redundant card copy", "redundant card copies")}.`
+                  : `and removes ${plural(item.wires.length, "card copy", "card copies")}.`}
+              </span>
+            </li>
+          ))}
+          {picked
+            .filter((item) => item.newlyReached > 0)
+            .map((item) => (
+              <li key={`warn-${item.key}`} className="plan-warn">
+                {`${plural(item.newlyReached, "other card")} in ${label} also ${
+                  item.newlyReached === 1 ? "gets" : "get"
+                } ${graph.members.get(item.fields.who)?.name ?? item.fields.who} (${LEVEL_MARK[item.fields.level]}).`}
+              </li>
+            ))}
+          {totalWidened === 0 && (
+            <li className="plan-ok">No card gains or loses access: every card in {label} already has it.</li>
+          )}
+        </ul>
+      )}
+      <Button variant="primary" disabled={picked.length === 0 || sending} onClick={() => void run()}>
+        {picked.length === 0
+          ? `Hoist to ${label}`
+          : `Hoist ${picked.length === 1 ? "Wire" : `${picked.length} Wires`} → ${label}`}
+      </Button>
+    </div>
+  );
+}
+
+export interface HoistCardWiresProps {
+  readonly graph: Graph;
+  readonly snapshot: RoomsSnapshot;
+  readonly now: number;
+  readonly store: RoomsStore;
+  readonly card: Card;
+}
+
+/** Hoist Wires → parent Room/Folder on one card: shown only when the card sits in a non-Private Room and holds active direct Wires. */
+export function HoistCardWires(props: HoistCardWiresProps) {
+  const { graph, snapshot, now, store, card } = props;
+  const [open, setOpen] = useState(false);
+  const plan = hoistToParentPlan(graph, [card.id], now);
+  if (plan.kind !== "ready" || plan.items.length === 0) return null;
+  const label = roomLabel(graph, plan.room);
+  return (
+    <div className="promote">
+      <Button size="sm" pressed={open} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {`Hoist Wires → ${label}`}
+      </Button>
+      {open && (
+        <HoistToParent
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          store={store}
+          cardIds={[card.id]}
+          onDone={() => setOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
 export interface GroupPanelProps {
   readonly graph: Graph;
+  readonly snapshot: RoomsSnapshot;
   readonly now: number;
   readonly store: RoomsStore;
   readonly cards: readonly Card[];
@@ -164,7 +316,7 @@ export interface GroupPanelProps {
   readonly onClose: () => void;
 }
 
-export function GroupPanel({ graph, now, store, cards, onDeselect, onClose }: GroupPanelProps) {
+export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onClose }: GroupPanelProps) {
   const [adding, setAdding] = useState(false);
   const [folderName, setFolderName] = useState("New folder");
   const ids = cards.map((card) => card.id);
@@ -238,6 +390,9 @@ export function GroupPanel({ graph, now, store, cards, onDeselect, onClose }: Gr
             onClose={() => setAdding(false)}
           />
         )}
+
+        <div className="label">Hoist Wires to parent Room</div>
+        <HoistToParent graph={graph} snapshot={snapshot} now={now} store={store} cardIds={ids} />
 
         <div className="label">Move to</div>
         <MoveTo

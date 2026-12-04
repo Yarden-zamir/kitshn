@@ -8,6 +8,8 @@ import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
 
 export const CALLER_HEADER = "x-kitshn-v3-caller";
 export const PASSKEY_PREFIX = "/op/passkey/";
+export const PASSKEY_START_PATH = `${PASSKEY_PREFIX}start`;
+export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
 /** GitHub Actions OIDC bypass path (Access has a public policy on `/deploy`, verified here by `githubVerifier`). */
 export const DEPLOY_OP_PREFIX = "/deploy/op/";
 
@@ -151,13 +153,27 @@ export const error = (status: number, code: OpError["code"], message: string) =>
 const refuse = (status: number, code: "refused" | "passkey", message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });
 
+const safeNextPath = (raw: string | null): string =>
+  raw !== null && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\") ? raw : "/";
+
+/** HTML returned by `GET /op/passkey/start?popup=1` once Cloudflare Access has minted the passkey cookie. */
+const PASSKEY_POPUP_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Passkey confirmed</title></head>
+<body><p>Passkey confirmed. You can close this window.</p><script>
+if (window.opener && !window.opener.closed) {
+  window.opener.postMessage({ type: ${JSON.stringify(PASSKEY_READY_MESSAGE)} }, window.location.origin);
+}
+window.close();
+</script></body></html>`;
+
 /** Forwards a kernel request to `stub`, or returns null for a path the kernel does not own. */
 export async function routeKernel(
   request: Request,
   stub: { fetch(request: Request): Promise<Response> },
   verify: Verify,
 ): Promise<Response | null> {
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
   if (!isKernelPath(path)) return null;
   const identity = await verify(request);
   if (identity === null) return refuse(401, "refused", "Sign in first.");
@@ -167,6 +183,29 @@ export async function routeKernel(
   // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
   if (passkeyRoute && !identity.passkeyApp)
     return refuse(403, "passkey", "This route needs a session of the passkey Access app.");
+  // Browser handshake for the passkey Access app: a top-level GET lets Cloudflare Access finish MFA and set the
+  // `/op/passkey` cookie, avoiding CORS failures on redirected fetch() calls.
+  if (path === PASSKEY_START_PATH) {
+    if (request.method !== "GET") return error(405, "invalid", "Open /op/passkey/start with GET.");
+    if (url.searchParams.get("popup") === "1") {
+      return new Response(PASSKEY_POPUP_HTML, {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-frame-options": "DENY",
+        },
+      });
+    }
+    const next = safeNextPath(url.searchParams.get("next"));
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: new URL(next, url.origin).toString(),
+        "cache-control": "no-store",
+      },
+    });
+  }
   return forwardCaller(request, stub, toForwardedCaller(identity, passkeyRoute));
 }
 

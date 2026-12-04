@@ -14,10 +14,10 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
-import { wireSetInput } from "./apply.ts";
+import { localRefusal, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
 import { PRIVATE_ROOM_ID, cardsInside, directWires, type GridItem, type RoomBox } from "./model.ts";
-import type { Call } from "./source.ts";
+import type { Call, RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
 
 export type WireFields = Omit<Wire, "id" | "targetKind" | "targetId">;
@@ -79,6 +79,104 @@ export function hoistable(graph: Graph, roomId: RoomId, now: number): Hoist[] {
   )
     .filter((group) => new Set(group.wires.map((wire) => wire.targetId)).size >= 2)
     .map((group) => ({ ...group, reach: cards.length }));
+}
+
+/**
+ * Active direct Wires that every card inside `roomId` holds (at least 2 cards). Hoisting one of these moves the Wire
+ * to the Room without changing which cards have access.
+ */
+export function fullRoomHoists(graph: Graph, roomId: RoomId, now: number): Hoist[] {
+  return hoistable(graph, roomId, now).filter(
+    (each) => each.reach >= 2 && new Set(each.wires.map((wire) => wire.targetId)).size === each.reach,
+  );
+}
+
+/** One active direct Wire on selected card(s) that can be hoisted onto their parent Room or Folder. */
+export interface HoistOption {
+  readonly key: string;
+  readonly fields: WireFields;
+  /** How many of the selected cards directly hold this Wire. */
+  readonly selectedCount: number;
+  /** True when every selected card directly holds this Wire. */
+  readonly allSelected: boolean;
+  /** True when the parent Room or Folder already holds an active direct Wire with equal fields. */
+  readonly alreadyOnRoom: boolean;
+  /** Every active direct copy of this Wire on cards inside the parent Room (all removed on hoist). */
+  readonly wires: readonly Wire[];
+  /** Cards in the parent Room that do not hold this Wire directly yet (0 if the Room already holds it). */
+  readonly newlyReached: number;
+}
+
+export type HoistToParentPlan =
+  | { readonly kind: "none" }
+  | { readonly kind: "mixed" }
+  | { readonly kind: "private" }
+  | {
+      readonly kind: "ready";
+      readonly room: Room;
+      readonly roomKind: "Folder" | "Room";
+      readonly roomCardCount: number;
+      readonly selectedCardCount: number;
+      readonly items: readonly HoistOption[];
+    };
+
+/** Plans hoisting active direct Wires of `cardIds` up onto their common parent Room or Folder. */
+export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now: number): HoistToParentPlan {
+  const cards = cardIds.flatMap((id) => graph.cards.get(id) ?? []);
+  if (cards.length === 0) return { kind: "none" };
+  const roomIds = new Set(cards.map((card) => card.roomId));
+  if (roomIds.size > 1) return { kind: "mixed" };
+  const [roomId] = roomIds;
+  const room = roomId === undefined ? undefined : graph.rooms.get(roomId);
+  if (roomId === undefined || roomId === PRIVATE_ROOM_ID || room === undefined) return { kind: "private" };
+
+  const selectedGroups = groupWires(
+    graph,
+    cards.map((card) => cardTarget(card.id)),
+    now,
+  );
+  const allInRoom = cardsInside(graph, room.id);
+  const roomGroups = new Map(
+    groupWires(
+      graph,
+      allInRoom.map((card) => cardTarget(card.id)),
+      now,
+    ).map((group) => [JSON.stringify(group.fields), group]),
+  );
+  const roomDirectKeys = new Set(
+    directWires(graph, roomTarget(room.id))
+      .filter((wire) => isActive(wire, now))
+      .map((wire) => JSON.stringify(fieldsOf(wire))),
+  );
+
+  const items: HoistOption[] = selectedGroups
+    .map((group) => {
+      const key = JSON.stringify(group.fields);
+      const selectedCount = new Set(group.wires.map((wire) => wire.targetId)).size;
+      const roomCopies = roomGroups.get(key)?.wires ?? group.wires;
+      const alreadyOnRoom = roomDirectKeys.has(key);
+      const holders = new Set(roomCopies.map((wire) => wire.targetId));
+      const newlyReached = alreadyOnRoom ? 0 : allInRoom.filter((card) => !holders.has(card.id)).length;
+      return {
+        key,
+        fields: group.fields,
+        selectedCount,
+        allSelected: selectedCount === cards.length,
+        alreadyOnRoom,
+        wires: roomCopies,
+        newlyReached,
+      };
+    })
+    .sort((a, b) => Number(b.allSelected) - Number(a.allSelected) || b.selectedCount - a.selectedCount);
+
+  return {
+    kind: "ready",
+    room,
+    roomKind: room.parentRoomId === null ? "Room" : "Folder",
+    roomCardCount: allInRoom.length,
+    selectedCardCount: cards.length,
+    items,
+  };
 }
 
 /** What a new Room made from `cardIds` changes, for the preview before it runs. */
@@ -238,6 +336,65 @@ export function hoistCalls(graph: Graph, roomId: RoomId, hoist: SharedWire): Cal
       : [{ name: "wire.set", input: wireSetInput(roomTarget(roomId), null, hoist.fields) } as const]),
     ...hoist.wires.map((wire) => ({ name: "wire.delete", input: { wireId: wire.id } }) as const),
   ];
+}
+
+/**
+ * Builds one ordered batch for hoisting several selected Wires onto `roomId`: all Room grants first, then every
+ * redundant card copy removed so no card loses access mid-batch.
+ */
+export function hoistOptionsCalls(
+  graph: Graph,
+  roomId: RoomId,
+  options: readonly HoistOption[],
+  now: number,
+): Call[] {
+  const roomDirectKeys = new Set(
+    directWires(graph, roomTarget(roomId))
+      .filter((wire) => isActive(wire, now))
+      .map((wire) => JSON.stringify(fieldsOf(wire))),
+  );
+  const sets: Call[] = [];
+  const seenKeys = new Set<string>();
+  const seenWireIds = new Set<string>();
+  const deletes: Call[] = [];
+  for (const option of options) {
+    if (!roomDirectKeys.has(option.key) && !seenKeys.has(option.key)) {
+      seenKeys.add(option.key);
+      sets.push({ name: "wire.set", input: wireSetInput(roomTarget(roomId), null, option.fields) });
+    }
+    for (const wire of option.wires) {
+      if (seenWireIds.has(wire.id)) continue;
+      seenWireIds.add(wire.id);
+      deletes.push({ name: "wire.delete", input: { wireId: wire.id } });
+    }
+  }
+  return [...sets, ...deletes];
+}
+
+/** Hoists the chosen Wires onto `room` in one batch after checking local refusals. */
+export async function hoistToParent(
+  store: RoomsStore,
+  snapshot: RoomsSnapshot,
+  graph: Graph,
+  room: Room,
+  options: readonly HoistOption[],
+  now: number,
+): Promise<boolean> {
+  const calls = hoistOptionsCalls(graph, room.id, options, now);
+  if (calls.length === 0) return false;
+  for (const call of calls) {
+    const refusal = localRefusal(snapshot, call, now);
+    if (refusal !== null) {
+      store.setNotice(refusal);
+      return false;
+    }
+  }
+  const results = await store.runBatch(calls);
+  if (results.length === calls.length && results.every((result) => result.ok)) {
+    store.setNotice(`Hoisted ${plural(options.length, "Wire")} onto ${room.name}.`);
+    return true;
+  }
+  return false;
 }
 
 /** Group into Folder: a new Folder in the Room that holds every card, then the cards move in. */

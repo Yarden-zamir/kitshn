@@ -81,6 +81,7 @@ export interface AccessMatrixProps {
   readonly target: Target;
   readonly now: number;
   readonly runCall: ReturnType<typeof useRooms>["runCall"];
+  readonly runBatch?: ReturnType<typeof useRooms>["runBatch"];
   /** The tier under a dragged Who chip. */
   readonly dropTier: Level | null;
   /** The dragged Who chip is Everyone, so a tier above VIEW refuses it. */
@@ -99,6 +100,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   target,
   now,
   runCall,
+  runBatch,
   dropTier,
   dragEveryone,
   highlight,
@@ -123,7 +125,13 @@ export const AccessMatrix = memo(function AccessMatrix({
   const inheritedPublic = !ownPublic && isPublic(graph, target);
   const via = inheritedPublic ? publicVia(graph, target) : null;
   const inside = room ? rollup(graph, room.id) : null;
-  const hoists = room ? hoistable(graph, room.id, now) : [];
+  const hoists = room
+    ? hoistable(graph, room.id, now).sort((a, b) => {
+        const aFull = new Set(a.wires.map((w) => w.targetId)).size === a.reach;
+        const bFull = new Set(b.wires.map((w) => w.targetId)).size === b.reach;
+        return Number(bFull) - Number(aFull);
+      })
+    : [];
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
 
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
@@ -138,10 +146,26 @@ export const AccessMatrix = memo(function AccessMatrix({
     setAlert(resultNotice(result));
     return result.ok;
   };
-  /** Hoist to Room: the calls run in order and stop at the first refusal. */
+  /** Hoist to Room: the calls run as one batch (or in order when `runBatch` is omitted) and stop at the first refusal. */
   const hoist = async (shared: Hoist) => {
     if (!room) return;
-    for (const call of hoistCalls(graph, room.id, shared)) if (!(await send(call))) return;
+    const calls = hoistCalls(graph, room.id, shared);
+    if (runBatch) {
+      const at = Date.now();
+      for (const call of calls) {
+        const refusal = localRefusal(snapshot, call, at);
+        if (refusal !== null) {
+          setAlert(refusal);
+          return;
+        }
+      }
+      setAlert(null);
+      const results = await runBatch(calls);
+      const last = results.at(-1);
+      setAlert(last === undefined ? null : resultNotice(last));
+      return;
+    }
+    for (const call of calls) if (!(await send(call))) return;
   };
 
   const closeEditor = () => {
@@ -189,6 +213,7 @@ export const AccessMatrix = memo(function AccessMatrix({
           {hoists.map((shared) => {
             const { who, level } = shared.fields;
             const cards = new Set(shared.wires.map((wire) => wire.targetId)).size;
+            const full = cards === shared.reach;
             return (
               <li key={JSON.stringify(shared.fields)}>
                 <span className="chip inherited">
@@ -196,11 +221,13 @@ export const AccessMatrix = memo(function AccessMatrix({
                   <span className="clip">{memberName(who)}</span>
                   <span className="chip-tag">{LEVEL_MARK[level]}</span>
                 </span>
+                {full && <span className="tag accent">* Recommended</span>}
                 <span className="muted">
-                  on {cards} of {shared.reach} cards
-                  {cards < shared.reach && ` · all ${shared.reach} get it on the ${kind}`}
+                  {full
+                    ? `all ${shared.reach} cards · hoisting keeps access identical`
+                    : `on ${cards} of ${shared.reach} cards · all ${shared.reach} get it on the ${kind}`}
                 </span>
-                <Button size="sm" onClick={() => void hoist(shared)}>
+                <Button size="sm" variant={full ? "primary" : "default"} onClick={() => void hoist(shared)}>
                   Hoist to {kind}
                 </Button>
               </li>

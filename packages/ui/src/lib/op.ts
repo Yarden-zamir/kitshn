@@ -21,6 +21,114 @@ export class OpTransportError extends Error {
 
 export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
 
+export const PASSKEY_START_PATH = "/op/passkey/start";
+export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
+const PASSKEY_TIMEOUT_MS = 5 * 60_000;
+
+export const isRedirectResponse = (response: Response): boolean =>
+  response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400);
+
+let passkeyLoginPending: Promise<void> | null = null;
+
+/**
+ * Opens the passkey Access login handshake in a popup so Cloudflare Access can mint the `/op/passkey` cookie without a
+ * cross-origin fetch redirect. Concurrent callers share one popup.
+ */
+function promptPasskeyLogin(): Promise<void> {
+  if (passkeyLoginPending !== null) return passkeyLoginPending;
+  const run = new Promise<void>((resolve, reject) => {
+    if (typeof window === "undefined" || typeof window.open !== "function") {
+      reject(
+        new OpTransportError(
+          401,
+          `Confirm your passkey first: open ${PASSKEY_START_PATH} in a new tab, then retry.`,
+        ),
+      );
+      return;
+    }
+    const popup = window.open(
+      `${PASSKEY_START_PATH}?popup=1`,
+      "kitshn-passkey",
+      "popup,width=520,height=680",
+    );
+    if (popup === null) {
+      reject(
+        new OpTransportError(
+          401,
+          `Confirm your passkey first: allow popups or open ${PASSKEY_START_PATH} in a new tab, then retry.`,
+        ),
+      );
+      return;
+    }
+    let settled = false;
+    let closeGrace: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      window.removeEventListener("message", onMessage);
+      clearInterval(poll);
+      clearTimeout(timeout);
+      if (closeGrace !== null) clearTimeout(closeGrace);
+    };
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve();
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (isRecord(event.data) && event.data["type"] === PASSKEY_READY_MESSAGE) finish();
+    };
+    window.addEventListener("message", onMessage);
+    const poll = setInterval(() => {
+      if (popup.closed && closeGrace === null) {
+        // Give a final postMessage one short tick to arrive before retrying the op.
+        closeGrace = setTimeout(() => finish(), 150);
+      }
+    }, 250);
+    const timeout = setTimeout(() => {
+      try {
+        popup.close();
+      } catch {
+        // Ignore cross-origin window close errors while Cloudflare Access owns the popup.
+      }
+      finish(new OpTransportError(401, "Passkey confirmation timed out. Try again."));
+    }, PASSKEY_TIMEOUT_MS);
+  });
+  const pending = run.finally(() => {
+    if (passkeyLoginPending === pending) passkeyLoginPending = null;
+  });
+  passkeyLoginPending = pending;
+  return pending;
+}
+
+/**
+ * Runs a same-origin `fetch` with `redirect: "manual"` so an expired Cloudflare Access cookie never follows a
+ * cross-origin 302 into a CORS `TypeError: Failed to fetch`. For passkey routes, opens the passkey handshake popup and
+ * retries once.
+ */
+export async function fetchWithAuthRedirect(
+  url: string,
+  init: RequestInit,
+  passkey = false,
+): Promise<Response> {
+  const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
+  const first = await fetch(url, requestInit);
+  if (!isRedirectResponse(first)) return first;
+  if (!passkey) {
+    throw new OpTransportError(401, "Your login session expired. Reload the page to sign in again.");
+  }
+  await promptPasskeyLogin();
+  const second = await fetch(url, requestInit);
+  if (isRedirectResponse(second)) {
+    throw new OpTransportError(
+      401,
+      "Passkey confirmation did not finish. Try again to confirm with your passkey.",
+    );
+  }
+  return second;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -45,13 +153,16 @@ export type PluginOpResult =
 export const INPUT_HEADER = "x-kitshn-input";
 
 const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
-  fetch(opPath(name, opts.passkey), {
-    ...init,
-    method: "POST",
-    credentials: "same-origin",
-    keepalive: opts.keepalive ?? false,
-    signal: opts.signal ?? null,
-  });
+  fetchWithAuthRedirect(
+    opPath(name, opts.passkey),
+    {
+      ...init,
+      method: "POST",
+      keepalive: opts.keepalive ?? false,
+      signal: opts.signal ?? null,
+    },
+    opts.passkey === true,
+  );
 
 async function post(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
   return resultOf(name, await send(name, init, opts));

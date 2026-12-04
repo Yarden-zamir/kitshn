@@ -3,7 +3,7 @@
 import type { Card, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
-import { resultNotice } from "../lib/op.ts";
+import { OpTransportError, resultNotice } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall } from "./apply.ts";
 import { emptiedFolders } from "./model.ts";
@@ -37,10 +37,13 @@ interface Pending {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** A call that never reached the Worker answers as a failed op, so every caller handles it like a refusal. */
-const unreached = (error: unknown): OpResult<OpName> => ({
-  ok: false,
-  error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
-});
+const unreached = (error: unknown): OpResult<OpName> =>
+  error instanceof OpTransportError && error.status === 401
+    ? { ok: false, error: { code: "refused", message: error.message } }
+    : {
+        ok: false,
+        error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
+      };
 
 /** Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. */
 async function sendCalls(source: RoomsSource, calls: readonly Call[]): Promise<OpResult<OpName>[]> {

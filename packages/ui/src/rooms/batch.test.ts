@@ -11,7 +11,10 @@ import { describe, expect, it } from "vitest";
 import {
   cardsInRect,
   commonRoom,
+  fullRoomHoists,
   hoistCalls,
+  hoistOptionsCalls,
+  hoistToParentPlan,
   hoistable,
   roomPlan,
   roomsInRect,
@@ -96,6 +99,66 @@ describe("selection plans", () => {
       "wire.delete",
       "wire.delete",
     ]);
+  });
+
+  it("detects full-room hoists only when every card in a non-Private Room (2+ cards) shares a direct Wire", () => {
+    // In demo graph, `sites` has 6 cards total, only 2 hold sam -> not full.
+    expect(fullRoomHoists(graph(), "sites" as RoomId, NOW)).toEqual([]);
+    // Folder `previews` has 2 cards: `pr-412` and `pr-415`. Give both the same direct Wire.
+    const fullFolder = graph([
+      cardWire("w-pr412-sam", "pr-412", "sam", "view"),
+      cardWire("w-pr415-sam", "pr-415", "sam", "view"),
+    ]);
+    const rec = fullRoomHoists(fullFolder, "previews" as RoomId, NOW);
+    expect(rec).toHaveLength(1);
+    expect(rec[0]?.reach).toBe(2);
+    expect(rec[0]?.fields.who).toBe("sam");
+    // Private room never recommends hoists.
+    const priv = graph([
+      cardWire("w-p1", "trip-video", "sam", "view"),
+      cardWire("w-p2", "notes", "sam", "view"),
+    ]);
+    expect(fullRoomHoists(priv, "private" as RoomId, NOW)).toEqual([]);
+  });
+
+  it("plans hoisting Wires from 1 or multiple selected cards to their parent Room and reports widening", () => {
+    const g = graph();
+    // Single card `config` in `sites` (6 cards inside): holds sam (also on `docs`) and dana (only on `config`).
+    const one = hoistToParentPlan(g, [card("config")], NOW);
+    expect(one.kind).toBe("ready");
+    if (one.kind !== "ready") throw new Error("expected ready");
+    expect(one.room.id).toBe("sites");
+    expect(one.items).toHaveLength(2);
+    const samOpt = one.items.find((each) => each.fields.who === "sam")!;
+    const danaOpt = one.items.find((each) => each.fields.who === "dana")!;
+    // `sam` is on 2 of 6 cards (`docs` + `config`), so hoisting removes 2 copies and reaches 4 other cards.
+    expect(samOpt.wires.map((wire) => wire.id)).toEqual(["w-docs-sam", "w-config-sam"]);
+    expect(samOpt.newlyReached).toBe(4);
+    expect(danaOpt.wires.map((wire) => wire.id)).toEqual(["w-config-dana"]);
+    expect(danaOpt.newlyReached).toBe(5);
+
+    // Multi-card in same Room sorts shared Wire (`sam`, allSelected=true) before partial Wire (`dana`).
+    const multi = hoistToParentPlan(g, [card("docs"), card("config")], NOW);
+    expect(multi.kind).toBe("ready");
+    if (multi.kind !== "ready") throw new Error("expected ready");
+    expect(multi.items.map((each) => [each.fields.who, each.allSelected])).toEqual([
+      ["sam", true],
+      ["dana", false],
+    ]);
+
+    // Ordered batch sets Room Wire(s) first, then deletes every card copy once.
+    const calls = hoistOptionsCalls(g, multi.room.id, multi.items, NOW);
+    expect(calls.map((call) => call.name)).toEqual([
+      "wire.set",
+      "wire.set",
+      "wire.delete",
+      "wire.delete",
+      "wire.delete",
+    ]);
+
+    // Mixed Rooms or Private report their kind cleanly.
+    expect(hoistToParentPlan(g, [card("docs"), card("minecraft")], NOW)).toEqual({ kind: "mixed" });
+    expect(hoistToParentPlan(g, [card("trip-video")], NOW)).toEqual({ kind: "private" });
   });
 
   it("selects the card tiles that a marquee touches, on the logical grid", () => {

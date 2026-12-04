@@ -177,11 +177,19 @@
 .room-head > * {
   pointer-events: auto;
 }
+.room-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 64%;
+  min-width: 0;
+}
 .room-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 62%;
+  max-width: 100%;
+  min-width: 0;
   height: 30px;
   padding: 2px 10px;
   font-size: 0.85rem;
@@ -197,6 +205,36 @@
   transition:
     transform 140ms var(--spring),
     box-shadow 140ms var(--spring);
+}
+.room-hoist-star {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-family: var(--sans);
+  font-size: 1rem;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  box-shadow: var(--shadow-sm);
+  transform: rotate(-4deg);
+  cursor: pointer;
+  transition:
+    transform 140ms var(--spring),
+    box-shadow 140ms var(--spring);
+}
+.room-hoist-star:hover {
+  transform: translate(-1px, -1px) rotate(-1deg);
+  box-shadow: var(--shadow);
+}
+.room-hoist-star:active {
+  transform: translate(1px, 1px) rotate(-4deg);
+  box-shadow: none;
 }
 .room-tab:hover {
   transform: translate(-1px, -1px);
@@ -1659,6 +1697,25 @@ button.chip:hover .chip-tag {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
+.card-wire-actions {
+  display: grid;
+  gap: 8px;
+}
+.card-wire-actions:empty {
+  display: none;
+}
+.hoist-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  width: 100%;
+}
+.hoist-list li {
+  display: flex;
+  align-items: center;
+}
 .room-from,
 .promote {
   display: grid;
@@ -1681,9 +1738,13 @@ button.chip:hover .chip-tag {
   padding-left: 8px;
   border-left: 3px solid var(--hairline);
 }
-/* A change that takes access away: a coral edge, the text stays ink for contrast. */
+/* A change that widens or takes access away: a coral edge, the text stays ink for contrast. */
 .plan .plan-warn {
   border-left-color: var(--coral);
+}
+/* A hoist that keeps access identical across the Room. */
+.plan .plan-ok {
+  border-left-color: var(--green);
 }
 
 /* --- site previews: a live frame under a click shield, or the social preview --------------------------- */
