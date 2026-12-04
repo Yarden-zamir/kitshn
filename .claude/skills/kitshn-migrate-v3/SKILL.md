@@ -1,0 +1,52 @@
+---
+name: kitshn-migrate-v3
+description: Migrate a live kitshn 2 installation and its app repos to kitshn v3. Use when upgrading a v2 Worker, v2 daemons, v2 external plugin cards, or v2 kitshn.config.ts recipes and workflows to v3.
+license: MIT
+---
+
+# Migrate kitshn 2 → v3
+
+## 1. Cutover order (live Worker & daemons)
+
+1. Set `KITSHN_V3_RECONCILE=0` and `KITSHN_V3_DAEMON_UPGRADE=0` as Worker `secret_text` bindings before uploading v3 so the reconciler does not fight un-upgraded daemons.
+2. If you use `secret-store` cards, set `KITSHN_STORES_KEY` (32+ chars, `secret_text`). `ACCESS_PASSKEY_AUD` falls back to `ACCESS_FRESH_AUD`.
+3. Upload the v3 Worker via `packages/edge/public/install` (or push to `main`).
+   - **Local bundle trap:** Build with `pnpm --filter @kitshn/ui build && pnpm --filter @kitshn/edge run build:v3` and pass `KITSHN_BUNDLE=packages/edge/dist/kitshn-v3-edge.tar.gz`. `kitshn-edge.tar.gz` is v2 and fails on a migrated v3 Durable Object (`no such column: machine_id`).
+   - First boot runs `importV2` atomically (`jobs` → `v2_jobs`, Circles → Rooms, `Everyone` → `public: true`, preserves Access app IDs/AUDs, VAPID keys, and `tunnel_objects`).
+4. Upgrade every online daemon to the matching v3 release (`kitshn-<os>-<cpu>.gz`):
+   - Check the running binary path (`ps -ef | grep "[k]itshn run"`); daemons often run from `~/.local/bin/kitshn`, not `/usr/local/bin/kitshn`. Update every user copy on split-user hosts.
+   - **macOS `launchd`:** Run `launchctl bootout gui/$(id -u)/com.kitshn.daemon && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kitshn.daemon.plist`. Plain `kickstart -k` can fail with exit `78: EX_CONFIG` after a binary swap.
+   - **Split-user Linux sockets:** Put daemon and external plugin users in one group (e.g. `kitshn-plugins`) with `0660` sockets in `/run/kitshn-plugins/`.
+5. Migrate external plugin cards from v2 `p-*` to native v3 cards (e.g. `t3-app`):
+   - Copy Wires from the old `p-*` card to the new v3 card.
+   - For cross-machine agent calls, add `<machine>/<plugin>:agents` to `circle:agents`.
+   - Delete the old `p-*` card and its shadowing `/*` v2 Access app (`kitshn T3 on <machine>`). A `/*` Access app shadows the v3 bare-host app and causes `401` AUD mismatches.
+   - If a non-kitshn Bypass app sits on a path like `/mcp`, expose a second hostname for bypass paths and pin `body.address` to the primary hostname.
+6. After all online daemons reconnect on protocol `v3`, set `KITSHN_V3_RECONCILE=1` (`secret_text`), verify tunnel ingress counts, then remove `KITSHN_V3_DAEMON_UPGRADE=0` so offline machines self-update on next connect (K-627).
+
+## 2. Fail-closed behavior changes
+
+- Per-effect `chip-rights`, `All must match` circles, domain/IP rules, and label-conditioned actors do not carry over. Re-add scoped `ops`/`asks` Wires or Member Sets as needed.
+- First reconciler run drops legacy v2 circle policies on adopted Access apps; visitors sign in once.
+- `site.static` cards upgrade in place to `cf-app` on their first v3 deploy and adopt existing `kitshn-*` Worker routes (Cloudflare `10020`).
+
+## 3. App repo migration (`kitshn.config.ts` & workflow)
+
+| v2 field | v3 field | Notes |
+| --- | --- | --- |
+| `compose: { path, address, runsOn }` | `compose: { file, hostname, runsOn?, port?, build? }` | Omit `card`. `hostname` accepts `string \| string[]` (max 5). |
+| `site: { folder, address, build? }` | `"cf-app": { assets: { folder }, hostname, build? }` | Workers Static Assets. |
+| `worker: { main, compatibilityDate, ... }` | `"cf-app": { main, compatibilityDate, ..., hostname? }` | Keeps `kv`, `durableObjects`, `crons`, `vars`, `assets`, `compatibilityFlags`. |
+| `deploy: [{ on: "push", branch, startsIn: "Everyone" }]` | Top-level `branch?`, `public: true` | `public` applies only when first deploy creates the card. |
+| `deploy: [{ on: "pull_request", name: "pr-{pr}" }]` | `previews: { hostname: "<name>-pr-{pr}.<zone>", public?, room?, stores? }` | Requires prod card to exist first (deploy default branch once). |
+
+- Workflow: switch `kitshn2-deploy.yml@main` → `kitshn-deploy.yml@main`. Keep `permissions: { contents: read, id-token: write }`, `secrets: inherit`, and `artifact`/`artifact-path`/`artifacts` inputs.
+- Wire each existing `repo:<owner/name>` leaf (`control`) to its `app-*-prod` card(s).
+- For brand-new repos via `/ask/<askId>`, add `asks: circle:owner` Wires for `github:<owner>` (`ops: ["deploy.ensure_card"]`) on `room:Machines` and a target Room.
+- For GitHub organization PRs, list both the org ID and trusted actor user IDs in `DEPLOY_OWNER_IDS`.
+
+## 4. Rollback & post-migration cleanup
+
+- **Rollback:** Restore the Durable Object via 30-day PITR first (`importV2` renames `jobs` → `v2_jobs`, so a v2 bundle alone fails), then re-bootstrap the pre-cutover `edge-<version>`.
+- **Emergency reconciler stop:** Set `KITSHN_V3_RECONCILE=0` (`secret_text`).
+- **After all daemons and app repos move to v3:** Delete `.github/workflows/kitshn2-deploy.yml`, `agent-compat.ts`, `logs-bridge.ts`, `legacy-sites.ts`, and any remaining `p-*` cards.
