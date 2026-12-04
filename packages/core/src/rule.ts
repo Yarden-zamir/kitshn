@@ -200,6 +200,8 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "card.set_data":
     case "card.delete":
       return [control(cardTarget(call.input.cardId))];
+    case "place.set_labels":
+      return [control(cardTarget(call.input.placeId))];
     case "room.rename":
     case "room.set_public":
     case "room.delete":

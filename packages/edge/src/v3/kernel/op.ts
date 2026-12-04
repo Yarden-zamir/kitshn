@@ -68,6 +68,7 @@ import {
 } from "./asks.ts";
 import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
+import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, loadGraph, serviceTokenIdOf } from "./graph.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../../core/kinds.ts";
@@ -92,6 +93,10 @@ export interface Caller {
   readonly preview: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
+  /** Verified numeric GitHub repository ID from OIDC, when present. */
+  readonly oidcRepoId?: string | null;
+  /** Verified GitHub Actions workflow run ID from OIDC, when present. */
+  readonly oidcRunId?: string | null;
   /** What a new Ask of this request tells the approver. */
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
@@ -178,13 +183,22 @@ export interface OpOutcome {
   readonly stream?: ReadableStream<Uint8Array>;
 }
 
-/** What plugin ops need. Without it, `runOp` knows the kernel ops only. */
+/** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
   readonly registry: Registry;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
   readonly publish: (events: readonly Broadcast[]) => void;
+  /** Live daemon online/os status for place matching in `ask.answer` and `deploy.ensure_card`. */
+  readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
+  /** Called after an Ask is approved so the Durable Object can auto-rerun a waiting GitHub Actions run. */
+  readonly onApprovedAsk?: (spec: AskSpec) => void;
+}
+
+/** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
+export class AskPendingSignal {
+  constructor(readonly outcome: OpOutcome) {}
 }
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -237,8 +251,9 @@ export async function runOp(
       );
     if (!isOpName(name) && plugins !== null && plugins.registry.ops.has(name))
       return await runPlugin(storage, caller, name, rawInput, now, plugins);
-    return await run(storage, caller, name, rawInput, now);
+    return await run(storage, caller, name, rawInput, now, plugins);
   } catch (error) {
+    if (error instanceof AskPendingSignal) return error.outcome;
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
 }
@@ -253,7 +268,14 @@ function decode(name: string, rawInput: unknown): AnyCall {
   }
 }
 
-async function run(storage: Storage, caller: Caller, name: string, rawInput: unknown, now: number) {
+async function run(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun | null = null,
+) {
   const call = decode(name, rawInput);
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write.
@@ -269,7 +291,7 @@ async function run(storage: Storage, caller: Caller, name: string, rawInput: unk
     const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput, claimedHostnames(sql, graph));
     if (refused !== null) throw refused;
   }
-  if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now);
+  if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now, plugins);
   if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
 
   const requirements =
@@ -385,6 +407,8 @@ async function runPlugin(
       memberId: caller.memberId,
       preview: caller.preview,
       ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
+      ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
+      ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
     },
     now,
     body: plugins.body,
@@ -513,6 +537,8 @@ function createAsk(
     hash: string;
     requirements: readonly Requirement[];
     pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
+    placeCriteria?: { readonly runsOn: readonly string[] };
+    repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
   },
   now: number,
 ): OpOutcome {
@@ -530,6 +556,8 @@ function createAsk(
     reason: caller.ask.reason,
     ...(caller.ask.labels === null ? {} : { labels: caller.ask.labels }),
     requestedDuration: caller.ask.requestedDuration,
+    ...(ask.placeCriteria === undefined ? {} : { placeCriteria: { runsOn: [...ask.placeCriteria.runsOn] } }),
+    ...(ask.repoRun === undefined ? {} : { repoRun: ask.repoRun }),
     answer: null,
   };
   const [firstPending] = spec.pending;
@@ -588,12 +616,74 @@ function grantShape(
   return { ...target, level: requirement.level, ops: scope.opScope === "op" ? [op] : null };
 }
 
+/**
+ * Shared One-Rule gate for `deploy.ensure_card`: evaluates `requirements`, reuses a matching approved Ask (returning
+ * any approver-selected `choice` placeId), or throws `AskPendingSignal` to emit a pending Ask with optional live
+ * `placeCriteria` and GitHub Actions `repoRun` auto-rerun metadata.
+ */
+export async function gateDeployEnsure(
+  storage: Storage,
+  graph: Graph,
+  memberId: MemberId,
+  options: {
+    readonly op: string;
+    readonly text: string;
+    readonly requirements: readonly Requirement[];
+    readonly placeCriteria?: { readonly runsOn: readonly string[] };
+    readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
+    readonly now: number;
+  },
+): Promise<{ readonly chosenPlaceId: CardId | null }> {
+  const hash = await argsHash(options.text);
+  const sql = storage.sql;
+  const paused = isPaused(sql);
+  const caller: Caller = {
+    memberId,
+    passkey: false,
+    preview: false,
+    ask: NO_ASK_HINT,
+    plugin: null,
+  };
+  const verdict = evaluateRule(
+    graph,
+    { caller: memberId, passkey: false, requirements: options.requirements },
+    options.now,
+  );
+  if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
+  if (verdict.verdict === "run") return { chosenPlaceId: null };
+  const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
+  if (approval !== null) {
+    const spec = decodeSpec(approval.spec);
+    storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
+    const choice = spec.answer?.choice ?? null;
+    return { chosenPlaceId: choice === null ? null : (choice as CardId) };
+  }
+  if (paused) throw new OpFailure("paused", "kitshn is paused, so it takes no new Asks.");
+  const outcome = createAsk(
+    storage,
+    graph,
+    caller,
+    {
+      op: options.op,
+      text: options.text,
+      hash,
+      requirements: options.requirements,
+      pending: verdict.pending,
+      ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
+      ...(options.repoRun === undefined ? {} : { repoRun: options.repoRun }),
+    },
+    options.now,
+  );
+  throw new AskPendingSignal(outcome);
+}
+
 function answer(
   storage: Storage,
   graph: Graph,
   caller: Caller,
   input: OpInput<"ask.answer">,
   now: number,
+  plugins: PluginRun | null = null,
 ): OpOutcome {
   const sql = storage.sql;
   const ask = pendingAsk(sql, input.askId, now);
@@ -619,16 +709,62 @@ function answer(
   }
 
   const spec = decodeSpec(ask.spec);
+  let chosenPlaceId: CardId | null = null;
+  const extraRequirements: Requirement[] = [];
+  if (spec.placeCriteria !== undefined) {
+    const statusOf = plugins?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
+    const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+    if (input.choice !== undefined) {
+      if (!matches.some((place) => place.id === input.choice)) {
+        const needed = ["deploy", ...spec.placeCriteria.runsOn].join(", ");
+        throw new OpFailure(
+          "invalid",
+          `Machine ${input.choice} does not currently match required labels (${needed}).`,
+        );
+      }
+      chosenPlaceId = input.choice;
+    } else if (matches.length === 1) {
+      chosenPlaceId = matches[0]!.id;
+    } else if (matches.length === 0) {
+      const needed = ["deploy", ...spec.placeCriteria.runsOn].join(", ");
+      throw new OpFailure(
+        "invalid",
+        `No machine currently matches required labels (${needed}). Add those labels in Machines first.`,
+      );
+    } else {
+      throw new OpFailure(
+        "invalid",
+        `Multiple machines match (${matches.map((m) => m.name).join(", ")}); pass choice to select one.`,
+      );
+    }
+    extraRequirements.push({ ...cardTarget(chosenPlaceId), level: "control", op: spec.op });
+  }
+  const allRequirements: readonly Requirement[] = [...spec.requirements, ...extraRequirements];
   const endsAt = input.duration === "once" ? null : DURATIONS[input.duration];
+  const pendingWithChoice =
+    chosenPlaceId === null
+      ? spec.pending
+      : [
+          ...spec.pending,
+          ...extraRequirements
+            .filter((req) => !spec.pending.some((entry) => targetKey(entry.requirement) === targetKey(req)))
+            .map((requirement) => ({
+              requirement,
+              needsPasskey: spec.pending.some((entry) => entry.needsPasskey),
+            })),
+        ];
   const grants =
     input.duration === "once"
       ? []
-      : spec.pending.map((entry) => ({ shape: grantShape(graph, spec, entry.requirement, input), entry }));
+      : pendingWithChoice.map((entry) => ({
+          shape: grantShape(graph, spec, entry.requirement, input),
+          entry,
+        }));
   const check = (passkey: boolean): Run | Refuse => {
     const request = (grant: GrantShape | null): AnswerRequest => ({
       approver: caller.memberId,
       passkey,
-      ask: { caller: askCaller, approverId, requirements: spec.requirements },
+      ask: { caller: askCaller, approverId, requirements: allRequirements },
       grant,
     });
     const verdicts =
@@ -648,7 +784,11 @@ function answer(
   const wireIds = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null)
       throw new OpFailure("invalid", "The Ask is no longer pending.");
-    recordAnswer(sql, askId, { by: caller.memberId, duration: input.duration });
+    recordAnswer(sql, askId, {
+      by: caller.memberId,
+      duration: input.duration,
+      ...(chosenPlaceId === null ? {} : { choice: chosenPlaceId }),
+    });
     if (grants.length === 0) return [];
     const writer = new Writer(sql);
     const ids = grants.map(({ shape, entry }) => {
@@ -669,6 +809,7 @@ function answer(
     commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
     return ids;
   });
+  plugins?.onApprovedAsk?.(spec);
   const events: Broadcast[] = [notify("approved")];
   if (wireIds.length > 0) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
   // Known limit: the output names one Wire. A call with many pending requirements grants one Wire for each.
@@ -899,6 +1040,19 @@ function execute(
         throw invalid(`A card body holds at most ${CARD_BODY_MAX_CHARS} characters of JSON.`);
       writer.card(cardId, { ...card, body: next });
       return { changeId: done(`card.set_data ${cardId} ${Object.keys(data).sort().join(",")}`) };
+    }
+    case "place.set_labels": {
+      const { placeId, labels } = call.input;
+      const card = found(store.getCard(sql, placeId), "card", placeId);
+      if (card.kind !== PLACE_KIND) throw invalid(`Card ${placeId} is a ${card.kind}, not a place.`);
+      const before = isRecord(card.body) ? card.body : {};
+      const machine = isRecord(before["machine"]) ? before["machine"] : null;
+      const next =
+        machine !== null
+          ? { ...before, machine: { ...machine, labels: [...labels] } }
+          : { ...before, labels: [...labels] };
+      writer.card(placeId, { ...card, body: next as store.Json });
+      return { changeId: done(`place.set_labels ${placeId} ${labels.join(",")}`) };
     }
     case "room.rename": {
       const { roomId, name } = call.input;

@@ -28,7 +28,8 @@ type Load =
 
 const answerState = (input: AskAnswer, result: OpResult<"ask.answer"> | null, now: number): AskState => {
   if (input.answer === "deny") return { status: "denied", by: "you", byYou: true };
-  const { askId: _askId, answer: _answer, ...choice } = input;
+  const { askId: _askId, answer: _answer, choice: placeId, ...scopes } = input;
+  const choice = { ...scopes, ...(placeId !== undefined && { selectedPlaceId: placeId }) };
   const approved = { status: "approved", by: "you", byYou: true, choice } as const;
   if (result === null) return { ...approved, wire: { kind: input.duration === "once" ? "none" : "sending" } };
   const wireId = result.ok ? result.data.wireId : null;

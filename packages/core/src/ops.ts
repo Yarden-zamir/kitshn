@@ -23,6 +23,7 @@ const AskId = Id.pipe(Schema.brand("AskId"));
 const ChangeId = Id.pipe(Schema.brand("ChangeId"));
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
+const MachineLabel = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._:-]{0,39}$/));
 const Level = Schema.Literals(LEVELS);
 const Time = Schema.Int.check(Schema.isGreaterThan(0));
 /** A namespaced op name: `<plugin>.<op>`. */
@@ -133,6 +134,13 @@ export const kernelOps = {
     ]),
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
   }),
+  "place.set_labels": defineOp({
+    input: Schema.Struct({
+      placeId: CardId,
+      labels: Schema.Array(MachineLabel).check(Schema.isMaxLength(20), Schema.isUnique()),
+    }),
+    output: Changed,
+  }),
   "ask.answer": defineOp({
     input: Schema.Union([
       Schema.Struct({ askId: AskId, answer: Schema.Literal("deny") }),
@@ -142,6 +150,7 @@ export const kernelOps = {
         duration: Schema.Literals(ASK_DURATIONS),
         targetScope: Schema.Literals(["card", "room"]),
         opScope: Schema.Literals(["op", "level"]),
+        choice: Schema.optionalKey(CardId),
       }),
     ]),
     /** The Wire that a timed or permanent approval creates; null for `once` and `deny`. */

@@ -271,6 +271,7 @@ interface Attachment {
    */
   readonly phase: "challenged" | "keyless" | "v3" | "legacy";
   readonly version: string | null;
+  readonly os?: string | null;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
   /** The hashes of the last `access` and `reach` pushes. Missing on a socket that hibernated before they came. */
@@ -384,13 +385,17 @@ export class ConnectBridge {
   }
 
   /** Whether a daemon of the place is connected now (past the challenge), and the version that it reported. */
-  status(placeId: CardId): { readonly online: boolean; readonly version: string | null } {
+  status(placeId: CardId): {
+    readonly online: boolean;
+    readonly version: string | null;
+    readonly os: string | null;
+  } {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const attachment = attachmentOf(socket);
       if (attachment !== null && attachment.phase !== "challenged")
-        return { online: true, version: attachment.version };
+        return { online: true, version: attachment.version, os: attachment.os ?? null };
     }
-    return { online: false, version: null };
+    return { online: false, version: null, os: null };
   }
 
   /**
@@ -573,7 +578,12 @@ export class ConnectBridge {
       case "answer":
         return refuse(socket, "A second answer.");
       case "status":
-        socket.serializeAttachment({ ...attachment, version: message.version, plugins: message.plugins });
+        socket.serializeAttachment({
+          ...attachment,
+          version: message.version,
+          os: message.os,
+          plugins: message.plugins,
+        });
         return;
       case "result": {
         const pending = this.calls.get(message.id);

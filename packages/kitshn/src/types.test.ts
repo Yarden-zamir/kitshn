@@ -15,4 +15,15 @@ describe("recipe types (K-804, K-820)", () => {
     // @ts-expect-error: one app has no other app to need.
     defineApp({ ...site, needs: { apps: ["api"] } });
   });
+
+  it("takes a recipe with no card id, with runsOn, room and public", () => {
+    const app = defineApp({
+      compose: { file: "compose.yml", hostname: "demo.example.com", runsOn: ["docker", "arch:arm64"] },
+      room: "Games",
+      public: true,
+    });
+    expect(app.compose.runsOn).toEqual(["docker", "arch:arm64"]);
+    // @ts-expect-error: public is a boolean.
+    defineApp({ ...app, public: "yes" });
+  });
 });

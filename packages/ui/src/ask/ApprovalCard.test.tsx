@@ -2,7 +2,19 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { makeAsk, NOW } from "./fixture.ts";
-import type { AskView } from "./model.ts";
+import type { AskView, PlaceChoice } from "./model.ts";
+
+const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice => ({
+  id: id as PlaceChoice["id"],
+  label: id,
+  detail: "linux/arm64",
+  labels: ["deploy", "docker"],
+  factLabels: ["os:linux", "arch:arm64"],
+  online: true,
+  canApprove: true,
+  ...overrides,
+});
+const approveButton = () => screen.getByRole("button", { name: /^Approve/ });
 
 function renderCard(ask: AskView, props: Partial<ApprovalCardProps> = {}) {
   const onAnswer = vi.fn();
@@ -107,5 +119,63 @@ describe("ApprovalCard", () => {
     expect(screen.getByText("Answered by dana@example.com")).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Approve/ })).toHaveProperty("disabled", true);
     expect(screen.queryByRole("button", { name: "Revoke now" })).toBeNull();
+  });
+
+  describe("machine picker", () => {
+    it("pre-selects the first machine that the viewer may approve and sends the picked one", () => {
+      const onAnswer = renderCard(
+        makeAsk({
+          placeRunsOn: ["docker"],
+          choices: [place("office", { canApprove: false }), place("studio"), place("nas", { online: false })],
+        }),
+      );
+      const radios = screen.getAllByRole("radio");
+      expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
+      expect(screen.getByText("needs higher access")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("radio", { name: /nas/ }));
+      fireEvent.click(approveButton());
+      expect(onAnswer).toHaveBeenCalledWith({
+        askId: "ask-1",
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+        choice: "nas",
+      });
+    });
+
+    it("moves the pick with the arrow keys", () => {
+      renderCard(makeAsk({ placeRunsOn: [], choices: [place("studio"), place("nas")] }));
+      fireEvent.keyDown(screen.getByRole("radiogroup", { name: "Machine" }), { key: "ArrowDown" });
+      expect(screen.getByRole("radio", { name: /nas/ }).getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("blocks Approve on a machine that the viewer may not approve", () => {
+      const onAnswer = renderCard(
+        makeAsk({ placeRunsOn: [], choices: [place("office", { canApprove: false })] }),
+      );
+      expect(screen.getByRole("radio", { name: /office/ }).getAttribute("aria-checked")).toBe("true");
+      expect(approveButton()).toHaveProperty("disabled", true);
+      fireEvent.click(approveButton());
+      expect(onAnswer).not.toHaveBeenCalled();
+    });
+
+    it("names the labels to add and blocks Approve when no machine matches", () => {
+      renderCard(makeAsk({ placeRunsOn: ["docker", "arch:arm64"], choices: [] }));
+      const note = screen.getByRole("note");
+      expect(note.textContent).toContain("deploy");
+      expect(note.textContent).toContain("docker");
+      expect(note.textContent).toContain("arch:arm64");
+      expect(screen.queryByRole("radiogroup")).toBeNull();
+      expect(approveButton()).toHaveProperty("disabled", true);
+    });
+
+    it("sends no choice on an Ask that picks no machine", () => {
+      const onAnswer = renderCard(makeAsk());
+      expect(screen.queryByRole("radiogroup")).toBeNull();
+      fireEvent.click(approveButton());
+      expect(onAnswer.mock.calls[0]?.[0]).not.toHaveProperty("choice");
+    });
   });
 });

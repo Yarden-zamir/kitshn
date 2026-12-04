@@ -52,6 +52,16 @@ describe("kitshn check", () => {
     expect(out).toEqual(["web: files → web"]);
   });
 
+  it("marks the card of a compose or cf-app app without card as found on deploy", async () => {
+    files({
+      "kitshn.config.ts": recipe(
+        `{ web: { compose: { file: "c.yml", hostname: "w.example.com" } }, api: { card: "api-1", "cf-app": { assets: { folder: "s" } } } }`,
+      ),
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+    expect(out).toEqual(["web: compose → (found or created on deploy)", "api: cf-app → api-1"]);
+  });
+
   it("takes an absolute --dir as is", async () => {
     files({ "kitshn.config.ts": recipe(`{ web: { site: { output: "dist" } } }`) });
     const code = await runCli(["check", "--dir", dir], {
@@ -97,14 +107,25 @@ describe("kitshn deploy", () => {
         values: (call.input as { cardId: string }).cardId === "flags" ? { BETA: "1" } : { DB: "pw" },
       });
     if (call.path === "/op/files.publish") return run({ key: "files/docs/x" });
+    if (call.path === "/op/deploy.ensure_card")
+      return run({ cardId: "app-web-1-prod", created: false, placeId: null });
     return run({});
   };
 
   it("dispatches each app to its plugin's deploy op", async () => {
     files(repo);
     expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
+    expect(op("deploy.ensure_card")?.input).toEqual({
+      key: "web",
+      kind: "compose-app",
+      hostnames: ["web.example.com"],
+      cardId: null,
+      runsOn: ["docker"],
+      room: null,
+    });
+    expect(server.calls.filter((call) => call.path === "/op/deploy.ensure_card")).toHaveLength(1);
     expect(op("compose.deploy")?.input).toEqual({
-      cardId: "web",
+      cardId: "app-web-1-prod",
       compose: "services: {}\n",
       env: { DB: "pw", BETA: "1" },
       hostname: "web.example.com",
@@ -124,6 +145,62 @@ describe("kitshn deploy", () => {
       env: {},
       backup: null,
     });
+    expect(out).toContain("kitshn: [web] deployed app-web-1-prod: https://web.example.com");
+  });
+
+  it("asks for the first deploy of an app without card, and skips the apps that need it", async () => {
+    files(repo);
+    const code = await cli(["deploy"], (call) =>
+      call.path === "/op/deploy.ensure_card" ? ask("ask-first") : answer(call),
+    );
+    expect(code).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain(
+      `deploy.ensure_card waits for approval. Approve it here: ${server.url}/ask/ask-first`,
+    );
+    expect(err.join("\n")).toContain("[docs] not deployed, because it needs web");
+    expect(op("compose.deploy")).toBeUndefined();
+    expect(op("nix.deploy")).toBeDefined();
+  });
+
+  it("sends runsOn, room and public, and names card as the way out of a deploy outside GitHub Actions", async () => {
+    files({
+      "kitshn.config.ts": recipe(`{
+        app: {
+          compose: { file: "compose.yml", hostname: "demo.example.com", runsOn: ["docker", "arch:arm64"] },
+          room: "Games",
+          public: true,
+        },
+        site: { "cf-app": { assets: { folder: "site" } } },
+      }`),
+      "compose.yml": "services: { app: { image: nginx } }\n",
+      "site/index.html": "<h1>hi</h1>",
+    });
+    const code = await cli(["deploy", "--app", "app"], (call) =>
+      call.path === "/op/deploy.ensure_card"
+        ? refuse("No GitHub repository in the token.", "invalid")
+        : run({}),
+    );
+    expect(code).toBe(EXIT.failed);
+    expect(op("deploy.ensure_card")?.input).toEqual({
+      key: "app",
+      kind: "compose-app",
+      hostnames: ["demo.example.com"],
+      cardId: null,
+      runsOn: ["docker", "arch:arm64"],
+      room: "Games",
+      public: true,
+    });
+    expect(err.join("\n")).toContain("set card in kitshn.config.ts");
+    expect(op("compose.deploy")).toBeUndefined();
+
+    // In GitHub Actions, an invalid answer (such as an unknown Room) prints the Worker's message only.
+    err.length = 0;
+    const inActions = await cli(["deploy", "--app", "app"], () => refuse("No Room Games.", "invalid"), {
+      GITHUB_ACTIONS: "true",
+    });
+    expect(inActions).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("No Room Games.");
+    expect(err.join("\n")).not.toContain("set card");
   });
 
   it("swaps and drops stores in a pull request run, and refuses PR runs missing PR metadata", async () => {
@@ -200,11 +277,14 @@ describe("kitshn deploy", () => {
     });
   });
 
-  it("creates and tears down PR previews, and skips non-matching push branches", async () => {
+  it("creates and tears down PR previews on the card that deploy.ensure_card finds, and skips non-matching runs", async () => {
+    const prod = (call: Recorded, other: Reply = run({})): Reply =>
+      call.path === "/op/deploy.ensure_card"
+        ? run({ cardId: "app-demo-1-prod", created: false, placeId: null })
+        : other;
     files({
       "kitshn.config.ts": recipe(`{
         app: {
-          card: "app-demo-1-prod",
           compose: { file: "compose.yml", hostname: "demo.example.com" },
           previews: { hostname: "demo-pr-{pr}.example.com", public: true },
         },
@@ -228,7 +308,8 @@ describe("kitshn deploy", () => {
     expect(
       await cli(
         ["deploy"],
-        (call) => (call.path === "/op/deploy.preview_ensure" ? run({ cardId: "app-demo-1-pr-42" }) : run({})),
+        (call) =>
+          call.path === "/op/deploy.preview_ensure" ? run({ cardId: "app-demo-1-pr-42" }) : prod(call),
         { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
       ),
     ).toBe(EXIT.ok);
@@ -247,20 +328,34 @@ describe("kitshn deploy", () => {
     // 3. PR close removes containers/volumes and removes preview card.
     writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 42 } }));
     expect(
-      await cli(["deploy"], () => run({ removed: true, cardId: "app-demo-1-pr-42" }), {
+      await cli(["deploy"], (call) => prod(call, run({ removed: true, cardId: "app-demo-1-pr-42" })), {
         GITHUB_EVENT_NAME: "pull_request",
         GITHUB_EVENT_PATH: eventFile,
       }),
     ).toBe(EXIT.ok);
     expect(op("compose.remove")?.input).toEqual({ cardId: "app-demo-1-pr-42", volumes: true });
     expect(op("deploy.preview_remove")?.input).toEqual({ cardId: "app-demo-1-prod", pr: 42 });
+
+    // 4. A pull request skips an app without previews.hostname before it looks up the card.
+    files({
+      "kitshn.config.ts": recipe(
+        `{ app: { compose: { file: "compose.yml", hostname: "demo.example.com" } } }`,
+      ),
+    });
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 43 } }));
+    expect(
+      await cli(["deploy"], prod, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile }),
+    ).toBe(EXIT.ok);
+    expect(server.calls).toHaveLength(0);
   });
 });
 
 describe("kitshn logs", () => {
   it("calls <plugin>.logs with the plugin of the card's app", async () => {
     files({
-      "kitshn.config.ts": recipe(`{ web: { compose: { file: "c.yaml", hostname: "w.example.com" } } }`),
+      "kitshn.config.ts": recipe(
+        `{ web: { card: "web", compose: { file: "c.yaml", hostname: "w.example.com" } } }`,
+      ),
     });
     expect(await cli(["logs", "web", "--tail", "50"], () => run({ text: "a\nb\n" }))).toBe(EXIT.ok);
     expect(op("compose.logs")?.input).toEqual({ cardId: "web", tail: 50 });

@@ -32,6 +32,10 @@ export type VerifiedIdentity = Identity & {
   readonly preview: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
+  /** Verified numeric GitHub repository ID from OIDC, when present. */
+  readonly oidcRepoId?: string | null;
+  /** Verified GitHub Actions workflow run ID from OIDC, when present. */
+  readonly oidcRunId?: string | null;
 };
 
 /** Capability 8 (edge plugins only). Returns null for a request that carries no valid credential of this verifier. */
@@ -90,6 +94,10 @@ export interface PluginCaller {
   readonly preview: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
+  /** Verified numeric GitHub repository ID from OIDC, when present. */
+  readonly oidcRepoId?: string | null;
+  /** Verified GitHub Actions workflow run ID from OIDC, when present. */
+  readonly oidcRunId?: string | null;
 }
 
 export interface OpContext {

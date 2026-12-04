@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { defineApps, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
+import { cardOf, defineApps, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
 
 const valid = defineApps({
   web: {
-    compose: { file: "compose.yaml", hostname: "web.example.com" },
+    compose: {
+      file: "compose.yaml",
+      hostname: "web.example.com",
+      runsOn: ["docker", "os:linux", "arch:arm64"],
+    },
+    room: "Games",
+    public: false,
     stores: {
       "web-secrets": { kind: "secret-store", keys: ["DB_PASSWORD"] },
       flags: { kind: "value-store" },
@@ -89,7 +95,7 @@ describe("validateRecipe", () => {
   });
 
   it("refuses an uppercase Compose card, a shared card and a needs cycle", () => {
-    expect(issuesOf(withApp({ ...valid.web, card: "Web" }))).toEqual(["app.card"]);
+    expect(issuesOf(withApp({ compose: valid.web.compose, card: "Web" }))).toEqual(["app.card"]);
     const apps: Apps = { a: valid.docs, b: { ...valid.report, card: "a" } };
     expect(issuesOf(apps)).toEqual(["b"]);
     expect(
@@ -98,5 +104,30 @@ describe("validateRecipe", () => {
         b: { ...valid.report, needs: { apps: ["a"] } },
       }),
     ).toEqual([""]);
+  });
+
+  it("leaves the card of a compose or cf-app app without card to deploy.ensure_card", () => {
+    expect(cardOf("web", valid.web)).toBeNull();
+    expect(cardOf("edge", valid.edge)).toBeNull();
+    expect(cardOf("docs", valid.docs)).toBe("docs");
+    expect(cardOf("shell", valid.shell)).toBe("nix-box");
+    expect(cardOf("web", { ...valid.web, card: "app-web-1-prod" })).toBe("app-web-1-prod");
+    // Two apps without card each get their own card, so they never share one.
+    expect(issuesOf({ a: valid.web, b: valid.web })).toEqual([]);
+  });
+
+  it("checks runsOn labels, and takes room and public only where a first deploy creates the card", () => {
+    const compose = { file: "compose.yaml", hostname: "web.example.com" };
+    expect(issuesOf(withApp({ compose: { ...compose, runsOn: [] } }))).toEqual(["app.compose.runsOn"]);
+    expect(issuesOf(withApp({ compose: { ...compose, runsOn: ["Docker"] } }))).toEqual([
+      "app.compose.runsOn.0",
+    ]);
+    expect(issuesOf(withApp({ compose: { ...compose, runsOn: ["docker", "docker"] } }))).toEqual([
+      "app.compose.runsOn",
+    ]);
+    expect(issuesOf(withApp({ compose, public: "yes" }))).toEqual(["app.public"]);
+    expect(issuesOf(withApp({ compose, room: "" }))).toEqual(["app.room"]);
+    expect(issuesOf(withApp({ ...valid.docs, room: "Games" }))).toEqual(["app"]);
+    expect(issuesOf(withApp({ compose, card: "web", public: true }))).toEqual(["app"]);
   });
 });

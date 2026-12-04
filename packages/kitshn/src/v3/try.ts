@@ -8,7 +8,7 @@ import { parseEnv } from "node:util";
 import { childEnv, insideRepo } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
-import { cardOf, pluginFieldOf, type App, type Apps } from "./recipe.ts";
+import { pluginFieldOf, type App, type Apps } from "./recipe.ts";
 
 /** The socket of a Compose app in `$KITSHN_SOCKET_DIR`, as the `compose` machine plugin names it (K-607). */
 export const APP_SOCKET = "default.sock";
@@ -223,7 +223,7 @@ async function startCompose(run: Run, key: string, app: App, port: number, value
   const logDir = join(run.root, "logs");
   mkdirSync(dataDir);
   mkdirSync(logDir);
-  const project = `kitshn-try-${cardOf(key, app)}-${process.pid}`;
+  const project = `kitshn-try-${app.card ?? key}-${process.pid}`;
   const base = ["docker", "compose", "-p", project, "--project-directory", run.dir, "-f", file] as const;
   const env = {
     ...childEnv(),

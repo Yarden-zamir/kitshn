@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
+import type { CardId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
+import { Dot } from "../primitives/Dot.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
 import {
   DURATION_ORDER,
   DURATIONS,
   approveInput,
+  canApproveChoice,
   countdown,
   initialChoice,
   statusAt,
@@ -16,6 +19,7 @@ import {
   type AskView,
   type Duration,
   type OpScope,
+  type PlaceChoice,
   type TargetScope,
   type WireState,
 } from "./model.ts";
@@ -56,6 +60,69 @@ function wireText(duration: Duration, wire: WireState, now: number): string {
   }
 }
 
+/** The radio group of machines that a deploy Ask can run on. Arrow keys move the pick, as in a native group. */
+function PlacePicker({
+  choices,
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly choices: readonly PlaceChoice[];
+  readonly value: CardId | undefined;
+  readonly disabled: boolean;
+  readonly onChange: (id: CardId) => void;
+}) {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+    if (step === undefined || disabled) return;
+    event.preventDefault();
+    const at = choices.findIndex((each) => each.id === value);
+    const next = choices[(at + step + choices.length) % choices.length]!;
+    onChange(next.id);
+    event.currentTarget.querySelector<HTMLElement>(`[data-id="${CSS.escape(next.id)}"]`)?.focus();
+  };
+  return (
+    <div className="ask-places" role="radiogroup" aria-label="Machine" onKeyDown={onKeyDown}>
+      {choices.map((option) => {
+        const checked = option.id === value;
+        return (
+          <button
+            key={option.id}
+            type="button"
+            role="radio"
+            className="ask-place"
+            data-id={option.id}
+            aria-checked={checked}
+            tabIndex={checked || (value === undefined && option === choices[0]) ? 0 : -1}
+            disabled={disabled}
+            onClick={() => onChange(option.id)}
+          >
+            <span className="ask-place-head">
+              <Dot
+                state={option.online ? "online" : "offline"}
+                label={option.online ? "Online" : "Offline"}
+              />
+              <strong className="clip">{option.label}</strong>
+              <span className="muted mono ask-place-detail">{option.detail}</span>
+            </span>
+            <span className="ask-place-tags">
+              {option.labels.map((label) => (
+                <Tag key={label}>{label}</Tag>
+              ))}
+              {option.factLabels.map((label) => (
+                <Tag key={label} tone="stone">
+                  {label}
+                </Tag>
+              ))}
+              {!option.canApprove && <Tag tone="warning">needs higher access</Tag>}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export interface ApprovalCardProps {
   readonly ask: AskView;
   /** 0-based place in the queue. */
@@ -85,6 +152,7 @@ export function ApprovalCard({
   const open = status === "pending" && !busy;
   const once = choice.duration === "once";
   const state = ask.state;
+  const approvable = open && canApproveChoice(ask, choice);
 
   return (
     <main className="ask">
@@ -145,6 +213,28 @@ export function ApprovalCard({
           <pre className="ask-cmd mono">{ask.command}</pre>
           {ask.reason !== null && <p className="ask-reason">“{ask.reason}”</p>}
         </section>
+
+        {ask.choices !== null && (
+          <section className="ask-strips" aria-label="Machine">
+            <div className="label">Deploy to</div>
+            {ask.choices.length === 0 ? (
+              <p className="ask-empty" role="note">
+                No machine matches yet. In Machines, add the labels{" "}
+                {["deploy", ...(ask.placeRunsOn ?? [])].map((label) => (
+                  <Tag key={label}>{label}</Tag>
+                ))}{" "}
+                to a machine, then refresh this page.
+              </p>
+            ) : (
+              <PlacePicker
+                choices={ask.choices}
+                value={choice.selectedPlaceId}
+                disabled={!open}
+                onChange={(selectedPlaceId) => setChoice({ ...choice, selectedPlaceId })}
+              />
+            )}
+          </section>
+        )}
 
         <section className="ask-strips" aria-label="Approval">
           <div className="label">Duration</div>
@@ -227,7 +317,7 @@ export function ApprovalCard({
             <Button
               variant="primary"
               className="ask-approve"
-              disabled={!open}
+              disabled={!approvable}
               onClick={() => onAnswer(approveInput(ask, choice))}
             >
               {busy ? "Approving…" : `Approve · ${DURATIONS[choice.duration].label}`}

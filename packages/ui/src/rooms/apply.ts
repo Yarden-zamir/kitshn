@@ -137,6 +137,24 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
           : [...graph.members, member],
       });
     }
+    case "place.set_labels": {
+      // Same body shape as the kernel: labels live in `body.machine` when the place has a machine, else in `body`.
+      const { placeId, labels } = call.input;
+      return withGraph({
+        cards: graph.cards.map((card) => {
+          if (card.id !== placeId) return card;
+          const body = isRecord(card.body) ? card.body : {};
+          const machine = isRecord(body["machine"]) ? body["machine"] : null;
+          return {
+            ...card,
+            body:
+              machine !== null
+                ? { ...body, machine: { ...machine, labels: [...labels] } }
+                : { ...body, labels: [...labels] },
+          };
+        }),
+      });
+    }
     // Ask answers and Undo: the reload shows them.
     case "ask.answer":
     case "ask.cancel":

@@ -30,8 +30,8 @@ import { defineApps } from "kitshn";
 
 export default defineApps({
   web: {
-    card: "app-myrepo-123456789-prod",
-    compose: { file: "compose.yml", hostname: "web.example.com" },
+    compose: { file: "compose.yml", hostname: "web.example.com", runsOn: ["docker", "arch:arm64"] },
+    room: "Games",
     previews: {
       hostname: "web-pr-{pr}.example.com",
       public: true,
@@ -44,13 +44,11 @@ export default defineApps({
     backup: { paths: [], service: "db", dump: ["sh", "-c", "pg_dump -U app app > /data/dump.sql"] },
   },
   docs: {
-    card: "app-myrepo-123456789-docs-prod",
     "cf-app": { assets: { folder: "dist" }, hostname: ["docs.example.com", "example.org"] },
     previews: { hostname: "docs-pr-{pr}.example.com" },
     needs: { apps: ["web"] },
   },
   api: {
-    card: "app-myrepo-123456789-api-prod",
     "cf-app": {
       main: "server/worker.ts",
       compatibilityDate: "2026-10-01",
@@ -64,9 +62,12 @@ export default defineApps({
 ```
 
 - One app: `export default defineApp({ ... })`; its key is `app`. Several: `defineApps`, up to 10 apps.
-- `card`: the card id that the app deploys to (defaults to the app key). Set `card` to deploy onto an existing card and preserve its Compose project (`-p <cardId>`), volumes, Worker script, and Wires.
+- Write no card ids. In GitHub Actions, a `compose` or `"cf-app"` app without `card` finds its card by repo and app key (`deploy.ensure_card`). The first deploy of a new app asks the Owner to create the card: see [Approvals](#approvals-askaskid-and-exit-code-3).
+- `card` (optional escape hatch): the card id that the app deploys to. Set it to deploy onto a named card, or to deploy a `compose` or `"cf-app"` app from outside GitHub Actions. Other apps (`site`, `file`, `ports`, `plugin`) deploy to the card with the app key as id when `card` is missing.
+- `room` and `public` (`compose` and `"cf-app"` without `card` only): the Room (name or id) and the visibility of the card that a first deploy creates. kitshn reads them only then; after that, the map decides.
 - `branch`: optional push branch filter in GitHub Actions (defaults to the repository's default branch).
-- `compose: { file, hostname, port?, build? }`:
+- `compose: { file, hostname, port?, build?, runsOn? }`:
+  - `runsOn`: the labels that a machine needs to run a new card, such as `["docker", "os:linux", "arch:arm64"]`. Default `["docker"]`. Labels are lowercase letters, digits, `.`, `_`, `:` and `-`.
   - `hostname` accepts one hostname or up to 5 hostnames (`string | string[]`, extra zones via `KITSHN_ZONES`).
   - Without `port`, the app serves HTTP on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`). kitshn also injects `KITSHN_DATA_DIR`, `KITSHN_LOG_DIR`, `KITSHN_PARAMS_FILE`, `KITSHN_RECIPE`, `KITSHN_ENVIRONMENT`, and `KITSHN_DEPLOYMENT`.
   - When `file` uses `build:` (or `build: true`), kitshn uploads a source tar.gz (including `.git`, excluding `./node_modules`) to R2 and runs `docker compose -p <cardId> up -d --build` asynchronously on the target machine.
@@ -103,7 +104,7 @@ jobs:
     secrets: inherit
 ```
 
-The repo's `repo:<owner/name>` Member needs a `control` Wire on its production card(s) on the kitshn map. GitHub Actions OIDC calls reach `/deploy/op/*` and `/deploy/bundle` through the public `/deploy` Access rule and are verified by the `github` plugin against `DEPLOY_OWNER_IDS` and the preview actor gate.
+The repo's `repo:<owner/name>` Member needs a `control` Wire on its production card(s) on the kitshn map, or an approved `/ask` for the op. GitHub Actions OIDC calls reach `/deploy/op/*` and `/deploy/bundle` through the public `/deploy` Access rule and are verified by the `github` plugin against `DEPLOY_OWNER_IDS` and the preview actor gate.
 
 ## The CLI
 
@@ -120,7 +121,9 @@ Exit codes: `0` ok, `1` refusal or failure, `2` bad arguments, `3` waiting for a
 
 ### Approvals: `/ask/<askId>` and exit code 3
 
-When a wire requires approval, the CLI prints `<server>/ask/<askId>` on stderr and exits `3`. After approval, run the same command again.
+When a wire requires approval, the CLI prints `<server>/ask/<askId>` on stderr and exits `3`. After approval, run the same command again. The apps that `needs` the waiting app do not deploy in that run.
+
+The first deploy of a `compose` or `"cf-app"` app without `card` is such an approval (`deploy.ensure_card`). For a `compose` app, the `/ask` page lists the live machines that carry every `runsOn` label (updating live if labels are added after the Ask was created), and the approver picks one. On approval, kitshn automatically reruns the GitHub Actions workflow, creates the card, grants a `control` Wire to the repo, and later deploys find it without an Ask.
 
 ## Debug a failed deploy
 
@@ -129,4 +132,5 @@ When a wire requires approval, the CLI prints `<server>/ask/<askId>` on stderr a
 | `kitshn.config.ts has N issue(s)` | Run `kitshn check` and fix each named path. |
 | `Refused: needs control on ...` | Add a `control` Wire for `repo:<owner/name>` on the card in kitshn. |
 | `waits for approval` and exit 3 | Give the `/ask` link to the approver, then run the same command again. |
+| `kitshn finds the card of an app without card only in a GitHub Actions run` | Deploy from GitHub Actions, or set `card` in `kitshn.config.ts`. |
 | A Compose app gives no answer | Listen on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), or set `port` in the recipe. |

@@ -143,6 +143,8 @@ export interface V3ComposeApp {
   readonly hostname: string | ReadonlyArray<string>;
   readonly port?: number;
   readonly build?: boolean;
+  /** The labels that a machine needs to run a new card, such as `["docker", "arch:arm64"]`. Default `["docker"]`. */
+  readonly runsOn?: ReadonlyArray<string>;
 }
 
 /** v3 Cloudflare Worker or Workers Static Assets site. Set `main`, `assets`, or both. */
@@ -163,8 +165,15 @@ export interface V3CfApp {
 }
 
 interface V3AppCommon<Key extends string> {
-  /** Target card id (defaults to the app key). Set to deploy onto an existing card. */
+  /**
+   * The card id. Leave it out: a `compose` or `cf-app` app then finds its card on deploy, and its first deploy asks
+   * the Owner to create the card. Other apps deploy to the card with the app key as id.
+   */
   readonly card?: string;
+  /** The Room (name or id) of a new card. Only a first deploy reads it; the map decides after that. */
+  readonly room?: string;
+  /** True to open a new card to everyone. Only a first deploy reads it; the map decides after that. */
+  readonly public?: boolean;
   /** Branch filter for `push` deploys (defaults to the repository default branch). */
   readonly branch?: string;
   readonly needs?: Needs<Key>;

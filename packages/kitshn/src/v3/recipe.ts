@@ -8,6 +8,8 @@ import { AppKey, deployOrder, workerBindingNames } from "../recipe.ts";
 /** The card ids of the kernel, so a recipe and the Worker never disagree on what an id is. */
 const CardId = kernelOps["card.move"].input.fields.cardId;
 const RoomId = kernelOps["card.move"].input.fields.toRoomId;
+/** The machine labels of the kernel (`place.set_labels`), so `runsOn` names only labels that a machine can carry. */
+const MachineLabels = kernelOps["place.set_labels"].input.fields.labels.check(Schema.isMinLength(1));
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
@@ -79,6 +81,8 @@ const pluginFields = {
     port: Schema.optionalKey(Port),
     /** True to upload the repo source bundle and run `docker compose up --build`; inferred when compose has `build:`. */
     build: Schema.optionalKey(Schema.Boolean),
+    /** The labels that a machine needs to run a new card, such as `["docker", "arch:arm64"]`. Default `["docker"]`. */
+    runsOn: Schema.optionalKey(MachineLabels),
   }),
   /** A Worker or Workers Static Assets site on the Cloudflare edge. Set `main`, `assets`, or both. */
   "cf-app": Schema.Struct({
@@ -145,8 +149,15 @@ const optionalPluginFields = Object.fromEntries(
 
 const App = Schema.Struct({
   ...optionalPluginFields,
-  /** The card that the app deploys to. Without it, the card id is the app key. */
+  /**
+   * The card that the app deploys to. Without it, a `compose` or `cf-app` app asks kitshn for its card on deploy
+   * (`deploy.ensure_card`), and every other app deploys to the card with the app key as id.
+   */
   card: Schema.optionalKey(CardId),
+  /** The Room (name or id) of a new card. kitshn reads it only when a first deploy creates the card. */
+  room: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+  /** True to open a new card to everyone. kitshn reads it only when a first deploy creates the card. */
+  public: Schema.optionalKey(Schema.Boolean),
   /** Branch that `push` deploys from (defaults to the repo's default branch in GitHub Actions). */
   branch: Schema.optionalKey(Text),
   /** K-820: the apps that deploy first. */
@@ -207,8 +218,18 @@ export function pluginFieldOf(app: App): PluginField {
   return field;
 }
 
-/** The card that an app deploys to. */
-export const cardOf = (key: string, app: App): string => app.card ?? key;
+/** The fields whose card kitshn resolves on deploy with `deploy.ensure_card` when the recipe names no card. */
+export const ENSURED_FIELDS = { compose: "compose-app", "cf-app": "cf-app" } as const;
+export type EnsuredField = keyof typeof ENSURED_FIELDS;
+export const isEnsuredField = (field: PluginField): field is EnsuredField =>
+  Object.hasOwn(ENSURED_FIELDS, field);
+
+/** The card that an app deploys to, or null when kitshn resolves it on deploy (`deploy.ensure_card`). */
+export function cardOf(key: string, app: App): string | null {
+  if (app.card !== undefined) return app.card;
+  // No `pluginFieldOf`: `validateRecipe` calls this on apps with a wrong number of plugin fields too.
+  return PLUGIN_FIELDS.some((field) => isEnsuredField(field) && app[field] !== undefined) ? null : key;
+}
 
 /** The plugin kind of an app, for its ops such as `<kind>.logs`. */
 export function pluginKindOf(app: App): string {
@@ -264,8 +285,13 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   }
   const target = field === "plugin" ? { env: true, backup: true } : FIELD_TARGETS[field];
   // Docker takes only lowercase project names, and the daemon names the project after the card.
-  if (field === "compose" && !COMPOSE_PROJECT.test(cardOf(key, app)))
-    issue("card", `A Compose card id is lowercase letters, digits, - and _; ${cardOf(key, app)} is not.`);
+  if (field === "compose" && app.card !== undefined && !COMPOSE_PROJECT.test(app.card))
+    issue("card", `A Compose card id is lowercase letters, digits, - and _; ${app.card} is not.`);
+  if ((app.room !== undefined || app.public !== undefined) && cardOf(key, app) !== null)
+    issue(
+      "",
+      "Set room and public only on a compose or cf-app app without card: they set up the card that a first deploy creates.",
+    );
   if (field === "cf-app") {
     const cf = app["cf-app"]!;
     if (cf.main === undefined && cf.assets === undefined) issue("cf-app", "Set main, assets, or both.");
@@ -306,6 +332,7 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
   const owners = new Map<string, string>();
   for (const [key, app] of Object.entries(apps)) {
     const card = cardOf(key, app);
+    if (card === null) continue;
     const other = owners.get(card);
     if (other !== undefined)
       issues.push({ path: key, message: `The apps ${other} and ${key} deploy to the card ${card}.` });

@@ -70,7 +70,14 @@ const LIST: PluginsList = {
 };
 
 function sourceWith(plugins: PanelsSource["plugins"]): PanelsSource {
-  const base = demoPanelsSource({ wait: async () => {}, graph: () => demoGraph(0), changes: () => [] });
+  const base = demoPanelsSource({
+    wait: async () => {},
+    graph: () => demoGraph(0),
+    changes: () => [],
+    run: () => {
+      throw new Error("no op in this test");
+    },
+  });
   return { ...base, plugins };
 }
 

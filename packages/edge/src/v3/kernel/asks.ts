@@ -3,6 +3,8 @@
 import {
   ASK_DURATIONS,
   LEVELS,
+  cardTarget,
+  evaluateRule,
   leavesOf,
   targetKey,
   type AskId,
@@ -16,6 +18,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { cardTitle, nameOf } from "./graph.ts";
+import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -54,9 +57,19 @@ const AskSpec = Schema.Struct({
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The window that the caller asks for. The approver's duration strip starts there. */
   requestedDuration: Schema.Literals(ASK_DURATIONS),
+  /** Live machine-selection criteria for Asks that place a new card (`deploy.ensure_card`). */
+  placeCriteria: Schema.optionalKey(Schema.Struct({ runsOn: Schema.Array(Schema.String) })),
+  /** Optional GitHub Actions workflow run to automatically rerun when the Ask is approved. */
+  repoRun: Schema.optionalKey(
+    Schema.Struct({ repo: Schema.String, repoId: Schema.String, runId: Schema.String }),
+  ),
   /** Who answered, and the window of an approval (null for a denial). null while pending. */
   answer: Schema.NullOr(
-    Schema.Struct({ by: Schema.String, duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)) }),
+    Schema.Struct({
+      by: Schema.String,
+      duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)),
+      choice: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
   ),
 });
 export type AskSpec = typeof AskSpec.Type;
@@ -141,11 +154,28 @@ export function pendingAsks(sql: SqlStorage, now: number): store.Ask[] {
 export const askState = (ask: store.Ask, now: number): store.Ask["state"] =>
   ask.state === "pending" && ask.expiresAt <= now ? "expired" : ask.state;
 
+export interface AskViewOptions {
+  readonly viewer?: MemberId;
+  readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
+}
+
+export interface AskPlaceChoice {
+  readonly id: CardId;
+  readonly label: string;
+  readonly detail: string;
+  readonly labels: readonly string[];
+  readonly factLabels: readonly string[];
+  readonly online: boolean;
+  readonly canApprove: boolean;
+}
+
 /**
  * The Ask as the Approval UI reads it, with the names it shows, so `/ask/<askId>` renders without `/api/state`. Only
- * the caller and the approvers read it. A Member, card or Room that is gone shows its id.
+ * the caller and the approvers read it. A Member, card or Room that is gone shows its id. When the Ask carries
+ * `placeCriteria`, matching machines are resolved LIVE from the current graph and machine status so newly added
+ * labels appear immediately on existing pending Asks.
  */
-export function askView(ask: store.Ask, graph: Graph, now: number) {
+export function askView(ask: store.Ask, graph: Graph, now: number, options?: AskViewOptions) {
   const spec = decodeSpec(ask.spec);
   const caller = graph.members.get(ask.caller as MemberId);
   const [main] = spec.pending.length > 0 ? spec.pending.map((entry) => entry.requirement) : spec.requirements;
@@ -153,6 +183,34 @@ export function askView(ask: store.Ask, graph: Graph, now: number) {
   const card = main.targetKind === "card" ? (graph.cards.get(main.targetId as CardId) ?? null) : null;
   const roomId = main.targetKind === "room" ? main.targetId : (card?.roomId ?? null);
   const room = roomId === null ? null : (graph.rooms.get(roomId as RoomId) ?? null);
+  let choices: AskPlaceChoice[] | null = null;
+  if (spec.placeCriteria !== undefined) {
+    const statusOf = options?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
+    const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+    choices = matches.map((place) => {
+      const canApprove =
+        options?.viewer === undefined
+          ? true
+          : evaluateRule(
+              graph,
+              {
+                caller: options.viewer,
+                passkey: true,
+                requirements: [{ ...cardTarget(place.id), level: "control", op: spec.op }],
+              },
+              now,
+            ).verdict === "run";
+      return {
+        id: place.id,
+        label: place.name,
+        detail: place.os ?? (place.online ? "online" : "offline"),
+        labels: [...place.labels],
+        factLabels: [...place.factLabels],
+        online: place.online,
+        canApprove,
+      };
+    });
+  }
   return {
     id: ask.id,
     caller: ask.caller,
@@ -171,6 +229,9 @@ export function askView(ask: store.Ask, graph: Graph, now: number) {
     reason: spec.reason,
     labels: spec.labels ?? null,
     requestedDuration: spec.requestedDuration,
+    placeRunsOn: spec.placeCriteria ? [...spec.placeCriteria.runsOn] : null,
+    choices,
+    chosenPlaceId: spec.answer?.choice ?? null,
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,

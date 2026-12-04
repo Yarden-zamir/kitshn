@@ -32,7 +32,38 @@ describe("toAskView", () => {
       needsPasskey: true,
       expiresAt: EXPIRES_AT,
       state: { status: "pending" },
+      placeRunsOn: null,
+      choices: null,
+      chosenPlaceId: null,
     });
+  });
+
+  it("takes the live machine choices of a deploy Ask, and the picked one of an approved Ask", () => {
+    const studio = {
+      id: "studio",
+      label: "studio",
+      detail: "linux/arm64",
+      labels: ["deploy", "docker"],
+      factLabels: ["os:linux", "arch:arm64"],
+      online: true,
+      canApprove: true,
+    };
+    const pending = view(askBody({ placeRunsOn: ["docker"], choices: [studio], chosenPlaceId: null }));
+    expect(pending.placeRunsOn).toEqual(["docker"]);
+    expect(pending.choices).toEqual([studio]);
+    const approved = view(
+      askBody({
+        state: "approved",
+        answeredBy: "ana",
+        answeredByName: "Ana",
+        chosenDuration: "once",
+        placeRunsOn: ["docker"],
+        choices: [studio],
+        chosenPlaceId: "studio",
+      }),
+    );
+    expect(approved.state.status === "approved" && approved.state.choice.selectedPlaceId).toBe("studio");
+    expect(() => view(askBody({ choices: [{ ...studio, canApprove: "yes" }] }))).toThrow(/machine choices/);
   });
 
   it("an Ask on a Room has no card, and a set caller has no verifier", () => {

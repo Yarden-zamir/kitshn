@@ -3,7 +3,7 @@
 import type { CardId } from "@kitshn/core/client";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
-import { callPluginOp, pluginData } from "../lib/op.ts";
+import { callOp, callPluginOp, pluginData } from "../lib/op.ts";
 
 export interface Change {
   readonly id: string;
@@ -37,7 +37,16 @@ export interface Machine {
   readonly roomId: string;
   readonly online: boolean;
   readonly version: string | null;
+  /** The OS and architecture that the daemon reports, such as `linux/arm64`; null while it never connected. */
+  readonly os: string | null;
+  /** The labels that an admin sets (`place.set_labels`). A deploy picks a machine by them. */
+  readonly labels: readonly string[];
+  /** Read-only labels from the reported OS, such as `os:linux` and `arch:arm64`. */
+  readonly factLabels: readonly string[];
 }
+
+/** The rule of one machine label, as `MachineLabel` of the core ops checks it. */
+export const MACHINE_LABEL = /^[a-z0-9][a-z0-9._:-]{0,39}$/;
 
 export type { PluginsList };
 export type EdgePluginInfo = PluginsList["edgePlugins"][number];
@@ -151,6 +160,8 @@ export interface PanelsSource {
   readonly joinToken: (name: string | null) => Promise<JoinToken>;
   /** Forgets the key of a machine and closes its connection; the machine waits for `kitshn rekey <code>`. */
   readonly resetKey: (placeId: CardId) => Promise<RekeyCode>;
+  /** Replaces the manual labels of a machine (`place.set_labels`). A refusal throws with its text. */
+  readonly setMachineLabels: (placeId: CardId, labels: readonly string[]) => Promise<void>;
   /** `plugins.list`: the edge plugins, the plugins of each machine and the runtime flags. Admin only. */
   readonly plugins: () => Promise<PluginsList>;
   readonly library: () => Promise<readonly LibraryItem[]>;
@@ -178,6 +189,7 @@ type Check = (value: unknown) => boolean;
 const str: Check = (value) => typeof value === "string";
 const num: Check = (value) => typeof value === "number";
 const bool: Check = (value) => typeof value === "boolean";
+const isStrings: Check = (value) => Array.isArray(value) && value.every((each) => typeof each === "string");
 const orNull =
   (check: Check): Check =>
   (value) =>
@@ -331,13 +343,25 @@ export const httpPanelsSource: PanelsSource = {
       progress: orNull(isRecord),
     }),
   machines: async () =>
+    // An older Worker sends no `os`, `labels` or `factLabels`: they default to null and empty lists.
     listOf<Machine>(await getJson("/api/machines"), "machines", "/api/machines", {
       id: str,
       name: str,
       roomId: str,
       online: bool,
       version: orNull(str),
-    }),
+      os: (value) => value === undefined || orNull(str)(value),
+      labels: (value) => value === undefined || isStrings(value),
+      factLabels: (value) => value === undefined || isStrings(value),
+    }).map((machine) => ({
+      ...machine,
+      os: machine.os ?? null,
+      labels: machine.labels ?? [],
+      factLabels: machine.factLabels ?? [],
+    })),
+  async setMachineLabels(placeId, labels) {
+    pluginData(await callOp("place.set_labels", { placeId, labels: [...labels] }));
+  },
   async joinToken(name) {
     const data = await machineAct("join-token", name === null ? {} : { name });
     if (!isRecord(data) || typeof data.token !== "string" || typeof data.expiresAt !== "number")
