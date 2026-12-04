@@ -1113,6 +1113,7 @@ describe("demo seed and /api/state", () => {
         "pauseMode",
         "pendingAsksCount",
         "rooms",
+        "siteMeta",
         "uiLayout",
         "wires",
       ].sort(),
@@ -1866,6 +1867,56 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       ),
     );
     expect((await meta(object, "ana")).body).toMatchObject({ title: "Big", frameable: true });
+  });
+
+  it("inlines warm cached siteMeta in GET /api/state only for visible cards matching the current address", async () => {
+    const object = await seed();
+    await web(object, (sites) =>
+      sites.routes.set(
+        "https://app.example.com/",
+        html(`<title>Warm app</title><meta name="description" content="Inline meta">`),
+      ),
+    );
+    const readStateBody = async (who: Who) =>
+      (await (await request(object, who, "/api/state")).json()) as {
+        readonly siteMeta: Readonly<Record<string, Record<string, unknown>>>;
+      };
+
+    // Cold cache: GET /api/state stays local and returns an empty siteMeta map.
+    expect((await readStateBody("ana")).siteMeta).toEqual({});
+    expect(await web(object, (sites) => sites.calls)).toEqual([]);
+
+    // Warm the cache via /meta: admin sees it inline, bob (who cannot see `app`) does not.
+    const warmed = (await meta(object, "ana")).body;
+    expect((await readStateBody("ana")).siteMeta["app"]).toEqual(warmed);
+    expect((await readStateBody("bob")).siteMeta["app"]).toBeUndefined();
+
+    // Grant bob view on `app`: bob now receives the warm siteMeta inline too.
+    await op(object, "ana", "wire.set", {
+      wireId: null,
+      targetKind: "card",
+      targetId: "app",
+      who: "bob",
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+    expect((await readStateBody("bob")).siteMeta["app"]).toEqual(warmed);
+
+    // Changing the card's address invalidates the inline entry instead of serving stale metadata.
+    await inDb(object, (sql) =>
+      putCard(sql, {
+        id: "app",
+        kind: "site.static",
+        placeId: null,
+        roomId: "team",
+        public: false,
+        body: { hostname: "moved.example.com" },
+      }),
+    );
+    expect((await readStateBody("ana")).siteMeta["app"]).toBeUndefined();
   });
 });
 

@@ -116,6 +116,21 @@ export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now:
   return cached.value.meta;
 }
 
+/**
+ * Warm cached metadata for the given visible cards, skipping missing, expired or address-mismatched rows.
+ * Uses primary-key point lookups per visible card so deleted or hidden rows are never scanned.
+ */
+export function cachedMetas(sql: SqlStorage, cards: readonly Card[], now: number): Record<string, SiteMeta> {
+  const entries: [string, SiteMeta][] = [];
+  for (const card of cards) {
+    const address = cardAddress(card);
+    if (typeof address === "string") continue;
+    const meta = cachedMeta(sql, card.id, address.url.href, now);
+    if (meta !== null) entries.push([card.id, meta]);
+  }
+  return Object.fromEntries(entries);
+}
+
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
 
 const ACCESS_LOGIN_SUFFIX = ".cloudflareaccess.com";

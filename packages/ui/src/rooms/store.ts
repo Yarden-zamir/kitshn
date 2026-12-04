@@ -103,6 +103,20 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const batchSeq = useRef(0);
   /** The number of the last snapshot load that started. A load that ends after a newer one started is stale. */
   const loadSeq = useRef(0);
+  /**
+   * Change ids from this tab's `runBatch`, keyed by lifecycle so a matching `graph.changed` socket echo skips a
+   * second load when the post-batch load succeeds, while still triggering a retry if a consumed echo's load fails.
+   */
+  const seenChanges = useRef(new Map<string, "loading" | "swallowed" | "loaded">());
+
+  const rememberChange = (changeId: string, state: "loading" | "loaded") => {
+    const seen = seenChanges.current;
+    seen.set(changeId, state);
+    if (seen.size > 64) {
+      const oldest = seen.keys().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+  };
 
   /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
   const loadLatest = async (): Promise<
@@ -134,6 +148,19 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     });
   };
   const handle = useEffectEvent((event: LiveEvent) => {
+    if (event.type === "graph.changed" && event.changeId !== null) {
+      const state = seenChanges.current.get(event.changeId);
+      if (state === "loaded") {
+        seenChanges.current.delete(event.changeId);
+        onEvent(event);
+        return;
+      }
+      if (state === "loading") {
+        seenChanges.current.set(event.changeId, "swallowed");
+        onEvent(event);
+        return;
+      }
+    }
     if (event.type === "graph.changed" || (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)) {
       // A reload in the middle of a run would draw a half-done state between two optimistic ones.
       if (running.current > 0) missed.current = true;
@@ -143,6 +170,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   });
 
   useEffect(() => {
+    seenChanges.current.clear();
     void reload();
     return source.subscribe(handle, setLive);
     // `reload` reads only `source`, so the effect depends on `source` alone.
@@ -173,12 +201,30 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         const execute = async () => {
           calls.forEach((call, index) => addOptimistic({ call, batch, index }));
           const results = await sendCalls(source, calls);
+          const batchChangeIds: string[] = [];
+          for (const result of results) {
+            if (!result.ok) continue;
+            const id = changeIdOf(result.data);
+            if (id !== null) batchChangeIds.push(id);
+          }
+          for (const id of batchChangeIds) rememberChange(id, "loading");
           // The live events that this run missed are in this load too. Another run under way leaves them to the
           // last run, which loads after its own ops.
           const last = running.current === 1;
           const stale = results.some((result) => result.ok) || (last && missed.current);
           if (last) missed.current = false;
           const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
+          if (loaded.status === "error") {
+            for (const id of batchChangeIds) {
+              if (seenChanges.current.get(id) === "swallowed") missed.current = true;
+              seenChanges.current.delete(id);
+            }
+          } else {
+            for (const id of batchChangeIds) {
+              if (seenChanges.current.get(id) === "swallowed") seenChanges.current.delete(id);
+              else rememberChange(id, "loaded");
+            }
+          }
           const reloaded =
             loaded.status === "ok"
               ? { next: loaded.snapshot, failure: null }

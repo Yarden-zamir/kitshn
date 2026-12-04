@@ -2,16 +2,23 @@
 import type { Card, CardId, GraphInput, OpInput, OpName, OpResult, PauseMode } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
-import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord } from "../lib/kernel.ts";
+import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord, type KernelState } from "../lib/kernel.ts";
 import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
+import { cardFace } from "./face.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
 import { cardLogs } from "./logs.ts";
-import { createSiteMetaStore, httpFetchMeta, type SiteMetaStore } from "./site-meta.ts";
+import {
+  createSiteMetaStore,
+  decodeSiteMeta,
+  httpFetchMeta,
+  type SiteMetaSeed,
+  type SiteMetaStore,
+} from "./site-meta.ts";
 
 /** One op call. The union keeps `name` and `input` in step. */
 export type Call = { readonly [K in OpName]: { readonly name: K; readonly input: OpInput<K> } }[OpName];
@@ -86,19 +93,43 @@ const EVENT_TYPES = [
 export const isLiveEvent = (value: unknown): value is LiveEvent =>
   isRecord(value) && EVENT_TYPES.some((type) => type === value.type);
 
+const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
+  graph: graphOf(state),
+  pauseMode: state.pauseMode,
+  admin: state.admin,
+  layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
+});
+
 /** The Rooms snapshot of a `GET /api/state` body. */
 export function snapshotOf(body: unknown): RoomsSnapshot {
-  const state = decodeState(body);
-  return {
-    graph: graphOf(state),
-    pauseMode: state.pauseMode,
-    admin: state.admin,
-    layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
-  };
+  return snapshotOfState(decodeState(body));
 }
 
+function seedFromState(store: SiteMetaStore, cards: readonly Card[], raw: unknown): void {
+  if (!isRecord(raw)) return;
+  const entries: SiteMetaSeed[] = [];
+  for (const card of cards) {
+    if (!Object.hasOwn(raw, card.id)) continue;
+    const address = cardFace(card).address;
+    if (address === null) continue;
+    try {
+      entries.push({ cardId: card.id, address, meta: decodeSiteMeta(raw[card.id]) });
+    } catch {
+      // Ignore a malformed inline entry so the tile falls back to `/api/cards/<id>/meta`.
+    }
+  }
+  if (entries.length > 0) store.seed(entries);
+}
+
+const httpSiteMeta = createSiteMetaStore(httpFetchMeta);
+
 export const httpRoomsSource: RoomsSource = {
-  load: async () => snapshotOf(await getJson("/api/state")),
+  load: async () => {
+    const state = decodeState(await getJson("/api/state"));
+    const snapshot = snapshotOfState(state);
+    seedFromState(httpSiteMeta, snapshot.graph.cards, state.siteMeta);
+    return snapshot;
+  },
   async saveLayout(layout) {
     const response = await fetch("/api/layout", {
       method: "PUT",
@@ -125,7 +156,7 @@ export const httpRoomsSource: RoomsSource = {
   logs: (card) => cardLogs(card),
   apps: httpAppOps,
   stores: httpStores,
-  siteMeta: createSiteMetaStore(httpFetchMeta),
+  siteMeta: httpSiteMeta,
   async upload(cardId, file) {
     const input = {
       cardId,

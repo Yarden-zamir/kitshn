@@ -14,11 +14,22 @@ export type MetaState =
 /** Reads the metadata of one card. `refresh` asks the Worker to fetch the site again instead of its cache. */
 export type FetchMeta = (cardId: string, refresh: boolean) => Promise<SiteMeta>;
 
+export interface SiteMetaSeed {
+  readonly cardId: string;
+  readonly address: string;
+  readonly meta: SiteMeta;
+}
+
 export interface SiteMetaStore {
   /** The state of `(cardId, address)`, or undefined before the first `load`. */
   readonly get: (cardId: string, address: string) => MetaState | undefined;
   /** Starts the first read of `(cardId, address)`. A second call while one runs or after it ends does nothing. */
   readonly load: (cardId: string, address: string) => void;
+  /**
+   * Populates warm cached entries (for example from `GET /api/state`) without clobbering an active fetch or a
+   * fresher ready entry.
+   */
+  readonly seed: (entries: readonly SiteMetaSeed[]) => void;
   /**
    * Reads `(cardId, address)` again with `?refresh=1`, and keeps the old answer on screen until the new one comes. It
    * rejects when the read fails (the Worker refuses a viewer who does not control the card).
@@ -138,6 +149,16 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
       } else {
         queued.set(key, { cardId, address });
         put(key, { status: "loading" });
+      }
+    },
+    seed(entries) {
+      for (const { cardId, address, meta } of entries) {
+        const key = keyOf(cardId, address);
+        if (running.has(key)) continue;
+        const current = states.get(key);
+        if (current?.status === "ready" && current.meta.checkedAt >= meta.checkedAt) continue;
+        queued.delete(key);
+        put(key, { status: "ready", meta, refreshing: false });
       }
     },
     refresh: (cardId, address) => read(cardId, address, true),

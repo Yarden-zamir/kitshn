@@ -2,7 +2,7 @@ import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/cl
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "./demo.ts";
-import type { RoomsSnapshot } from "./source.ts";
+import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 import { moveCards, useRooms } from "./store.ts";
 
 const MOVED = ["docs", "pr-412", "pr-415"];
@@ -174,6 +174,117 @@ describe("useRooms", () => {
     });
     expect(result).toMatchObject({ ok: false, error: { code: "passkey" } });
     expect(alwaysPasskey).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips a duplicate snapshot reload when this tab's own graph.changed echo arrives, while reloading for other changes", async () => {
+    const base = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {
+      throw new Error("not subscribed");
+    };
+    const source: RoomsSource = {
+      ...base,
+      subscribe(onEvent, onStatus) {
+        push = onEvent;
+        return base.subscribe(onEvent, onStatus);
+      },
+    };
+    const onEvent = vi.fn();
+    const load = vi.spyOn(source, "load");
+    const hook = renderHook(() => useRooms(source, onEvent));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    load.mockClear();
+
+    let changeId = "";
+    await act(async () => {
+      const result = await hook.result.current.run("room.create", {
+        name: "Solo",
+        parentRoomId: null,
+        public: false,
+      });
+      if (!result.ok) throw new Error("expected ok");
+      changeId = result.data.changeId;
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // Self-emitted socket echo for the same changeId still notifies onEvent, without firing a second load.
+    await act(async () => {
+      push({ type: "graph.changed", changeId });
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(onEvent).toHaveBeenCalledWith({ type: "graph.changed", changeId });
+
+    // An event from another tab (unknown changeId or null) reloads normally.
+    await act(async () => {
+      push({ type: "graph.changed", changeId: "other-tab-change" });
+    });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      push({ type: "graph.changed", changeId: null });
+    });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
+  });
+
+  it("retries reloading if a post-op load fails after consuming that batch's graph.changed echo", async () => {
+    const base = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {
+      throw new Error("not subscribed");
+    };
+    const source: RoomsSource = {
+      ...base,
+      subscribe(onEvent, onStatus) {
+        push = onEvent;
+        return base.subscribe(onEvent, onStatus);
+      },
+    };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+
+    const origLoad = source.load;
+    let failLoad: (error: Error) => void = () => {};
+    let loadStarted = () => {};
+    const started = new Promise<void>((resolve) => (loadStarted = resolve));
+    const load = vi
+      .spyOn(source, "load")
+      .mockImplementationOnce(
+        () =>
+          new Promise<RoomsSnapshot>((_, reject) => {
+            failLoad = reject;
+            loadStarted();
+          }),
+      )
+      .mockImplementationOnce(() => origLoad());
+
+    const origCall = source.call;
+    let changeId = "";
+    vi.spyOn(source, "call").mockImplementationOnce(async (name, input, options) => {
+      const result = await origCall(name, input, options);
+      if (result.ok && "changeId" in result.data) changeId = result.data.changeId;
+      return result;
+    });
+
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = hook.result.current.run("room.create", {
+        name: "Recovered",
+        parentRoomId: null,
+        public: false,
+      });
+    });
+    await started;
+    // The batch's own echo lands while loadLatest() is still in flight, then loadLatest() fails.
+    act(() => {
+      push({ type: "graph.changed", changeId });
+    });
+    await act(async () => {
+      failLoad(new Error("transient blip"));
+      await done;
+    });
+    // finish() must retry via reload() so the committed room appears instead of reverting stale.
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(hook.result.current.snapshot?.graph.rooms.some((room) => room.name === "Recovered")).toBe(true),
+    );
   });
 });
 

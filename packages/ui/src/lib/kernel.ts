@@ -37,6 +37,8 @@ export interface KernelState {
   /** The viewer is an owner of admin. Only an admin writes the layout. */
   readonly admin: boolean;
   readonly pendingAsksCount: number;
+  /** Optional warm cached site metadata per visible card id (omitted by older Workers). */
+  readonly siteMeta?: Readonly<Record<string, unknown>>;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;

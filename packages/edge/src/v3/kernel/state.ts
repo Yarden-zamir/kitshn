@@ -16,9 +16,11 @@ import {
   type Wire,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import type { SiteMeta } from "../../core/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
+import { cachedMetas } from "./site-meta.ts";
 
 /**
  * What the map draws for one viewer: the whole graph for an admin, else the part that the viewer reaches. It never
@@ -39,6 +41,8 @@ export interface V3State {
   readonly admin: boolean;
   /** The pending Asks that this viewer can answer. */
   readonly pendingAsksCount: number;
+  /** Warm cached site metadata for cards in `cards`, keyed by card id. Cold cards still load through `/meta`. */
+  readonly siteMeta: Readonly<Record<string, SiteMeta>>;
 }
 
 /** The map is for people. Tokens, repos and places call ops through `/op` and `/mcp`. */
@@ -146,6 +150,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     pauseMode,
     admin,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
+    siteMeta: cachedMetas(sql, cards, now),
   };
 }
 
