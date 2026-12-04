@@ -76,7 +76,7 @@ export default defineApps({
   - Set `main` (Worker), `assets` (static site), or both. A Worker with `main` needs `compatibilityDate`. TypeScript `main` modules are bundled with esbuild automatically.
   - Supports `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` from an earlier build job.
 - `previews`:
-  - `hostname`: pattern containing `{pr}` (e.g. `app-pr-{pr}.example.com`). Pull requests create an ephemeral preview card (`<base>-pr-<pr>`) on the same machine as the prod card, and closing the PR tears it down (including Compose volumes). The prod card must exist first: deploy the default branch once.
+  - `hostname`: pattern containing `{pr}` (e.g. `app-pr-{pr}.example.com`). Pull requests create an ephemeral preview card (`<base>-pr-<pr>`) on the same machine as the prod card, and closing the PR tears it down (including Compose volumes). The prod card must exist first: deploy the default branch once. Same-repo PR previews are trusted by default (`DEPLOY_PREVIEW_TRUST=same-repo`), and per-repo `repo` cards can override trust mode or allow/block actors in Ports & repos.
   - `public`: `true` opens the preview card to everyone (`view`). It works only when the prod card or its Room is public.
   - `room`: the Room **id** (not a name, see `kitshn state`) of a preview that is not public. Without it, the preview goes to the Owner room. The repo needs `control` on that Room, unless it is the Room of the prod card, Private or Owner. kitshn reads `public` and `room` only when it creates the preview card.
   - `stores`: swap a store card for previews, or set `null` to leave it out.
@@ -85,7 +85,7 @@ export default defineApps({
   - `stores` keys are the ids of existing `secret-store` or `value-store` cards. kitshn does not create a store card: make it on the map first. `kind` names the store type. `keys` limits the values; without `keys`, the app takes every value of the store.
   - Both go to `compose`, `"cf-app"` with `main`, and `plugin` apps. A store value wins over a `KITSHN_<NAME>` value with the same name.
 - `needs.apps`: deploy after those apps of the same file.
-- `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths.
+- `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths. Backups run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
 
 ## GitHub Actions workflow
 

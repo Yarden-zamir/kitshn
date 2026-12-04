@@ -11,13 +11,13 @@ Each section has two parts:
 ## Overview
 
 ```text
-coordinator thread ── briefs ──► one Opus agent per area (own worktree, own branch)
+coordinator thread ── briefs ──► one agent per area (own worktree, own branch)
                                    │ local tests (pnpm run check, workerd, bun, playwright)
                                    ▼
-                                 PR targeting v3 (or main post-cutover)
-                                   │ scripts/queue-pr.sh <n>  (or coordinator merge on v3)
+                                 PR targeting main
+                                   │ review + scripts/queue-pr.sh <n>
                                    ▼
-                                 v3 integration branch ── staging smoke test ── cutover to main
+                                 main ── edge release + Worker deploy
 ```
 
 ---
@@ -32,7 +32,7 @@ coordinator thread ── briefs ──► one Opus agent per area (own worktree
 - Knowledge lives in three places only: `AGENTS.md`, `.claude/skills/`, and `docs/`. No private coordinator scratch notes.
 
 **kitshn v3:**
-- Target branch during the rewrite is **`v3`** (branched from `origin/main`). Old kitshn 2 code stays on `main` as reference and receives bug fixes only.
+- kitshn v3 is live on **`main`**. All PRs target `main` (`--base main`).
 - Clean area boundaries keep parallel Opus subagents out of each other's files:
   - `packages/core/` (pure 4-noun graph, `effectiveAudience`, Access compiler, K-105, `OpRegistry`)
   - `packages/edge/src/v3/db/` (SQLite DO schema, migrations, store)
@@ -48,13 +48,13 @@ coordinator thread ── briefs ──► one Opus agent per area (own worktree
 
 **Generic:**
 - The clone uses a bare + worktree layout (`.bare/`, `_shared/`, and one folder per branch).
-- Each agent works only in its own isolated worktree (`delegate_task` with `isolation: "worktree"` or `git --git-dir ../.bare worktree add ../<name> -b <type>/<name> origin/v3`).
+- Each agent works only in its own isolated worktree (`delegate_task` with `isolation: "worktree"` or `git --git-dir ../.bare worktree add ../<name> -b <type>/<name> origin/main`).
 - Branch names and commits use conventional commits (`feat/`, `fix/`, `docs/`, `ci/`, `test/`, `refactor/`). Never credit an AI, model, or tool in commits.
 - After a batch of merges, remove merged worktrees with `scripts/prune-worktrees.sh` (`--dry-run` first).
 
 **kitshn v3:**
-- During the rewrite, feature PRs target `v3` (`--base v3`). After cutover, they target `main`.
-- `site/` and `ad/` stay untouched on `v3` unless a PR explicitly updates them.
+- All feature and fix PRs target `main` (`--base main`).
+- `site/` and `ad/` stay untouched unless a PR explicitly updates them.
 
 ---
 
@@ -63,7 +63,7 @@ coordinator thread ── briefs ──► one Opus agent per area (own worktree
 **Generic:**
 - Every change goes through a PR with `pnpm run check` passing locally before push.
 - PR text starts with `🤖`, stays short, includes `### Decisions` (every choice the brief did not make, one line + reason, or `none`), and attaches screenshots for visible UI changes (`gh-pr-images` skill).
-- When `v3` (or `main`) moves, a PR does not have to be up to date unless there is a conflict or semantic change to adapt to. Merge `origin/v3` (merge, not rebase) when adapting.
+- When `main` moves, a PR does not have to be up to date unless there is a conflict or semantic change to adapt to. Merge `origin/main` (merge, not rebase) when adapting.
 - Steps, failures, and queue traps: `.claude/skills/kitshn-pr-flow/SKILL.md`.
 
 **kitshn v3:**
@@ -82,7 +82,7 @@ coordinator thread ── briefs ──► one Opus agent per area (own worktree
 **kitshn v3:**
 - **Tier 1 (fast unit + property tests):** `packages/core/src/*.test.ts` — includes the property test proving `effectiveAudience`, Access compiler, daemon grant tables, doors, and K-105 never disagree.
 - **Tier 2 (`workerd` DO & Worker route tests + Bun daemon tests):** `packages/edge/test/*.test.ts` and `packages/daemon/src/*.test.ts`. Every test sets up its own inputs cleanly (no hidden shared state).
-- **Tier 3 (Playwright UI captures + staging smoke test):** Desktop + mobile, light + dark against `pnpm dev --demo`, plus one real-Worker end-to-end deploy & request test before declaring cutover ready.
+- **Tier 3 (Playwright UI captures + staging smoke test):** Desktop + mobile, light + dark against `pnpm --filter @kitshn/ui dev` with `?demo=1`, plus one real-Worker end-to-end deploy & request test when touching edge deploys.
 
 ---
 

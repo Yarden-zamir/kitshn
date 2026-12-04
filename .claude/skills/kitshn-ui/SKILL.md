@@ -128,4 +128,4 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 - [ ] Light and dark modes both pass WCAG AA (4.5:1) contrast on every text/fill pair.
 - [ ] Keyboard navigation and `:focus-visible` ring work on every interactive element.
 - [ ] Zero continuous animations; progress renders as text or status color.
-- [ ] Verified in Playwright (desktop + mobile, light + dark) against `pnpm dev --demo`.
+- [ ] Verified in Playwright (desktop + mobile, light + dark) against `pnpm --filter @kitshn/ui dev` with `?demo=1`.
