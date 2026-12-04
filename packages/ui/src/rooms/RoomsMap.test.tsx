@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -461,5 +462,72 @@ describe("Folders", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Folder Previews" })).toBeNull());
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
     expect(await screen.findByText(/Folder Previews was empty, so it is gone/)).toBeTruthy();
+  });
+
+  it("pans and zooms via wheel and pointer drag without re-rendering the map tree", async () => {
+    const onRender = vi.fn();
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    render(
+      <Profiler id="app" onRender={onRender}>
+        <App demo source={source} />
+      </Profiler>,
+    );
+    await room("Games");
+    const mapEl = screen.getByRole("application", { name: "Rooms map" });
+    Object.defineProperty(mapEl, "clientWidth", { configurable: true, value: 1200 });
+    Object.defineProperty(mapEl, "clientHeight", { configurable: true, value: 800 });
+    const worldEl = document.querySelector(".world") as HTMLElement;
+    const zoomEl = document.querySelector(".zoom") as HTMLElement;
+
+    // Open Access Matrix to confirm it tracks camera motion imperatively too.
+    await userEvent.click(screen.getByRole("button", { name: "Home lab 4" }));
+    const matrixEl = screen.getByRole("dialog", { name: "Access for Home lab" });
+    const startTransform = worldEl.style.transform;
+    const startZoom = zoomEl.textContent;
+    const startMatrixLeft = matrixEl.style.left;
+
+    onRender.mockClear();
+
+    // Wheel pan right + pinch-zoom: zero React renders.
+    for (let i = 0; i < 5; i += 1) {
+      fireEvent.wheel(mapEl, { deltaX: -60, deltaY: -20 });
+    }
+    expect(worldEl.style.transform).not.toBe(startTransform);
+    expect(mapEl.classList.contains("wheeling")).toBe(true);
+    expect(matrixEl.style.left).not.toBe(startMatrixLeft);
+
+    // Wheel inside an open Access Matrix scrolls the matrix instead of panning the map.
+    const beforeMatrixWheel = worldEl.style.transform;
+    fireEvent.wheel(matrixEl, { deltaY: 40 });
+    expect(worldEl.style.transform).toBe(beforeMatrixWheel);
+
+    // happy-dom's WheelEvent constructor drops modifier/pointer fields from MouseEventInit.
+    const zoomWheel = new WheelEvent("wheel", { deltaY: -40, bubbles: true, cancelable: true });
+    Object.defineProperties(zoomWheel, {
+      ctrlKey: { value: true },
+      clientX: { value: 200 },
+      clientY: { value: 150 },
+    });
+    fireEvent(mapEl, zoomWheel);
+    expect(zoomEl.textContent).not.toBe(startZoom);
+    expect(onRender).toHaveBeenCalledTimes(0);
+
+    // Wait for wheel settle to clear `.wheeling`.
+    await waitFor(() => expect(mapEl.classList.contains("wheeling")).toBe(false));
+    expect(onRender).toHaveBeenCalledTimes(0);
+
+    // Middle-button pan drag: one render on pointerDown, zero renders on pointerMove, one on pointerUp.
+    fireEvent.pointerDown(mapEl, { button: 1, clientX: 100, clientY: 100 });
+    onRender.mockClear();
+    const beforePan = worldEl.style.transform;
+    for (let i = 1; i <= 6; i += 1) {
+      fireEvent.pointerMove(window, { clientX: 100 + i * 15, clientY: 100 + i * 10 });
+    }
+    expect(worldEl.style.transform).not.toBe(beforePan);
+    expect(mapEl.classList.contains("pan-active")).toBe(true);
+    expect(onRender).toHaveBeenCalledTimes(0);
+
+    fireEvent.pointerUp(window, { button: 1, clientX: 190, clientY: 160 });
+    expect(mapEl.classList.contains("pan-active")).toBe(false);
   });
 });

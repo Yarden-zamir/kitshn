@@ -1,5 +1,5 @@
-import type { Card, Level, Room } from "@kitshn/core/client";
-import { useState, type PointerEvent, type ReactElement, type ReactNode } from "react";
+import type { Card, CardId, Level, Room, RoomId } from "@kitshn/core/client";
+import { memo, useState, type PointerEvent, type ReactElement, type ReactNode } from "react";
 import { useUiPrefs } from "../lib/prefs.ts";
 import { cx } from "../primitives/cx.ts";
 import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
@@ -19,7 +19,8 @@ import {
   type GridRect,
   type Span,
 } from "./grid.ts";
-import { cardFace, kindLabel, type CardIcon } from "./face.ts";
+import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
+import type { GridItem } from "./model.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
@@ -52,7 +53,14 @@ function TileGlyph({ icon, favicon }: { readonly icon: CardIcon; readonly favico
   const [broken, setBroken] = useState<string | null>(null);
   if (favicon === null || broken === favicon) return glyph(icon);
   return (
-    <img className="favicon" src={favicon} alt="" draggable={false} onError={() => setBroken(favicon)} />
+    <img
+      className="favicon"
+      src={favicon}
+      alt=""
+      draggable={false}
+      decoding="async"
+      onError={() => setBroken(favicon)}
+    />
   );
 }
 
@@ -100,6 +108,8 @@ const jobTag = (activity: Activity, withText: boolean) => (
 
 export interface TileFaceProps {
   readonly card: Card;
+  /** Precomputed `cardFace(card)`, when the caller already derived it. */
+  readonly face?: CardFace;
   readonly w: number;
   readonly h: number;
   readonly activity: Activity | undefined;
@@ -121,8 +131,17 @@ export interface TileSite {
 const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
 
 /** The inside of a card tile by footprint: `1×1`, one row high (`2×1`, `3×1`), or larger. The drag ghost shows the same face. */
-export function TileFace({ card, w, h, activity, marks, tips, site = PLAIN_SITE }: TileFaceProps) {
-  const face = cardFace(card);
+export function TileFace({
+  card,
+  face: givenFace,
+  w,
+  h,
+  activity,
+  marks,
+  tips,
+  site = PLAIN_SITE,
+}: TileFaceProps) {
+  const face = givenFace ?? cardFace(card);
   const kind = kindLabel(card.kind);
   const { look, meta } = site;
   const icon = tip(
@@ -224,6 +243,7 @@ export function TileFace({ card, w, h, activity, marks, tips, site = PLAIN_SITE 
 
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
+  readonly roomId: RoomId;
   /** Bloom: false renders the artwork grayscale (no Wire, not public). */
   readonly lit: boolean;
   /** The card turned lit just now: a one-shot bloom. */
@@ -233,12 +253,17 @@ export interface RoomCardProps extends TileProps {
   readonly landed: boolean;
   /** The job or upload that runs on this card now. */
   readonly activity: Activity | undefined;
-  readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
-  readonly onResizeStart: (event: PointerEvent<HTMLElement>) => void;
+  readonly onPointerDown: (card: Card, rect: GridRect, event: PointerEvent<HTMLElement>) => void;
+  readonly onResizeStart: (
+    card: Card,
+    roomId: RoomId,
+    rect: GridRect,
+    event: PointerEvent<HTMLElement>,
+  ) => void;
   /** Enter on the focused tile. A click opens it through `onPointerDown` (RoomsMap tells a click from a drag). */
-  readonly onOpen: () => void;
+  readonly onOpen: (cardId: CardId) => void;
   /** Opens the card menu at a viewport point: right-click, the context menu key, or `⋯`. */
-  readonly onMenu: (anchor: MenuAnchor) => void;
+  readonly onMenu: (cardId: CardId, anchor: MenuAnchor) => void;
   /** The per-card display settings from `ui_layout`. */
   readonly display: CardDisplay | undefined;
   readonly siteMeta: SiteMetaStore;
@@ -246,14 +271,14 @@ export interface RoomCardProps extends TileProps {
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
 function useTileSite(
-  card: Card,
+  cardId: CardId,
+  address: string | null,
   span: Span,
   display: CardDisplay | undefined,
   siteMeta: SiteMetaStore,
 ): TileSite {
-  const address = cardFace(card).address;
   const prefs = useUiPrefs();
-  const meta = readyMeta(useSiteMeta(siteMeta, card.id, address).state);
+  const meta = readyMeta(useSiteMeta(siteMeta, cardId, address).state);
   return {
     look: tileLook(address, span, display, prefs, meta),
     meta,
@@ -277,7 +302,8 @@ export interface GhostTileProps {
  * already filled. No live frame: a frame would load again and flash blank in the hand.
  */
 export function GhostTile({ card, span, display, siteMeta, className, children }: GhostTileProps) {
-  const site = useTileSite(card, span, display, siteMeta);
+  const face = cardFace(card);
+  const site = useTileSite(card.id, face.address, span, display, siteMeta);
   return (
     <div
       className={cx("tile ghost-card", `s${span.w}x${span.h}`, className)}
@@ -285,6 +311,7 @@ export function GhostTile({ card, span, display, siteMeta, className, children }
     >
       <TileFace
         card={card}
+        face={face}
         w={span.w}
         h={span.h}
         activity={undefined}
@@ -296,17 +323,18 @@ export function GhostTile({ card, span, display, siteMeta, className, children }
   );
 }
 
-export function RoomCard(props: RoomCardProps) {
-  const { card, rect, activity } = props;
+const below = (element: Element) => {
+  const box = element.getBoundingClientRect();
+  return { x: box.left, y: box.bottom + 4 };
+};
+
+export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
+  const { card, roomId, rect, activity, onPointerDown, onResizeStart, onOpen, onMenu } = props;
   const face = cardFace(card);
-  const site = useTileSite(card, toSpan(rect.w, rect.h), props.display, props.siteMeta);
+  const site = useTileSite(card.id, face.address, toSpan(rect.w, rect.h), props.display, props.siteMeta);
   /** Settings → "Show card part tooltips". */
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
-  const below = (element: Element) => {
-    const box = element.getBoundingClientRect();
-    return { x: box.left, y: box.bottom + 4 };
-  };
   return (
     <>
       <div
@@ -335,21 +363,22 @@ export function RoomCard(props: RoomCardProps) {
           props.bloomed ? "bloomed" : props.landed && "landed",
         )}
         style={style}
-        onPointerDown={props.onPointerDown}
+        onPointerDown={(event) => onPointerDown(card, rect, event)}
         onContextMenu={(event) => {
           event.preventDefault();
-          props.onMenu({ x: event.clientX, y: event.clientY });
+          onMenu(card.id, { x: event.clientX, y: event.clientY });
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter") props.onOpen();
+          if (event.key === "Enter") onOpen(card.id);
           if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
             event.preventDefault();
-            props.onMenu(below(event.currentTarget));
+            onMenu(card.id, below(event.currentTarget));
           }
         }}
       >
         <TileFace
           card={card}
+          face={face}
           w={rect.w}
           h={rect.h}
           activity={activity}
@@ -366,7 +395,11 @@ export function RoomCard(props: RoomCardProps) {
         {tip(
           tips,
           RESIZE_TIP,
-          <span className="knob" aria-hidden="true" onPointerDown={props.onResizeStart} />,
+          <span
+            className="knob"
+            aria-hidden="true"
+            onPointerDown={(event) => onResizeStart(card, roomId, rect, event)}
+          />,
         )}
       </div>
       {/* A sibling, not a child: a button inside the tile button would be a nested control. */}
@@ -378,13 +411,13 @@ export function RoomCard(props: RoomCardProps) {
         aria-label={`Actions for ${face.title}`}
         aria-haspopup="menu"
         onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => props.onMenu(below(event.currentTarget))}
+        onClick={(event) => onMenu(card.id, below(event.currentTarget))}
       >
         ⋯
       </button>
     </>
   );
-}
+});
 
 export interface FolderFaceProps {
   readonly room: Room;
@@ -434,19 +467,22 @@ export function FolderFace({ room, cards, w, marks }: FolderFaceProps) {
   );
 }
 
+type FolderItem = Extract<GridItem, { kind: "folder" }>;
+
 export interface FolderTileProps extends TileProps {
+  readonly item: FolderItem;
   readonly room: Room;
   readonly cards: readonly Card[];
   readonly open: boolean;
   readonly lifted: boolean;
   readonly landed: boolean;
-  readonly onPointerDown: (event: PointerEvent<HTMLElement>) => void;
-  readonly onOpen: () => void;
+  readonly onPointerDown: (item: FolderItem, event: PointerEvent<HTMLElement>) => void;
+  readonly onOpen: (roomId: RoomId) => void;
 }
 
 /** A Folder (a child Room) in its parent's grid: a 2×2 preview of its cards, a count and its direct-Wire pill. */
-export function FolderTile(props: FolderTileProps) {
-  const { room, cards, rect } = props;
+export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
+  const { item, room, cards, rect, onPointerDown, onOpen } = props;
   return (
     <div
       role="button"
@@ -465,9 +501,9 @@ export function FolderTile(props: FolderTileProps) {
         props.landed && "landed",
       )}
       style={place(rect, props.pushedTo)}
-      onPointerDown={props.onPointerDown}
+      onPointerDown={(event) => onPointerDown(item, event)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") props.onOpen();
+        if (event.key === "Enter") onOpen(room.id);
       }}
     >
       <FolderFace
@@ -483,4 +519,4 @@ export function FolderTile(props: FolderTileProps) {
       />
     </div>
   );
-}
+});

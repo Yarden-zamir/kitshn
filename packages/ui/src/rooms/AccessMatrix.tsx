@@ -13,7 +13,7 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
-import { useState, type CSSProperties } from "react";
+import { useState, type CSSProperties, type Ref } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
@@ -88,6 +88,7 @@ export interface AccessMatrixProps {
   /** Absent when a panel around the matrix has its own Close. */
   readonly onClose?: () => void;
   readonly style?: CSSProperties;
+  readonly ref?: Ref<HTMLDivElement>;
 }
 
 export function AccessMatrix(props: AccessMatrixProps) {
@@ -136,6 +137,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
 
   return (
     <div
+      ref={props.ref}
       className="matrix"
       role="dialog"
       aria-label={`Access for ${name}`}

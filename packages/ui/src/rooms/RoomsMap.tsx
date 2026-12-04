@@ -15,10 +15,12 @@ import {
   type Target,
 } from "@kitshn/core/client";
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -32,7 +34,7 @@ import { readUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
-import { Icon, retiltIcons } from "../primitives/Icons.tsx";
+import { Icon, retiltIcons, scheduleRetilt } from "../primitives/Icons.tsx";
 import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import type { Activity } from "./activity.ts";
@@ -92,8 +94,8 @@ import {
   publicReach,
   sameWho,
   directWires,
-  isLit,
   layoutRooms,
+  litCardIds,
   memberReach,
   packRoom,
   roomInHighlight,
@@ -362,7 +364,14 @@ const hasFiles = (event: ReactDragEvent) => event.dataTransfer.types.includes("F
 export function RoomsMap(props: RoomsMapProps) {
   const { graph, layout, now, store } = props;
   const viewport = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState<View>({ x: 40, y: 40, s: 1 });
+  const worldRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef<HTMLSpanElement>(null);
+  const matrixElRef = useRef<HTMLDivElement>(null);
+  /** Camera state lives in a ref so pan, wheel, pinch and coast update the world transform with zero React renders. */
+  const viewRef = useRef<View>({ x: 40, y: 40, s: 1 });
+  const wheelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const matrixAnchorRef = useRef<Point | null>(null);
+  const phoneRef = useRef(false);
   const [drag, setDragState] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const justDragged = useRef(false);
@@ -413,70 +422,141 @@ export function RoomsMap(props: RoomsMapProps) {
     setDragState(next);
   };
 
-  const boxes = layoutRooms(graph, layout);
+  const boxes = useMemo(() => layoutRooms(graph, layout), [graph, layout]);
   /** The accent of each top-level room in turn. Private takes none: its lit cards bloom in the app accent. */
-  const accents = new Map(
-    boxes
-      .filter((box) => !box.isPrivate)
-      .map((box, index) => [box.room.id, `var(${ROOM_COLORS[index % ROOM_COLORS.length]})`]),
+  const accents = useMemo(
+    () =>
+      new Map(
+        boxes
+          .filter((box) => !box.isPrivate)
+          .map((box, index) => [box.room.id, `var(${ROOM_COLORS[index % ROOM_COLORS.length]})`]),
+      ),
+    [boxes],
   );
   /** The `--rc` style of a room, a Folder (its parent's accent) or a card's room. */
   const accentStyle = (roomId: RoomId): CSSProperties =>
     ({ "--rc": accents.get(graph.rooms.get(roomId)?.parentRoomId ?? roomId) }) as CSSProperties;
-  const bornRooms = useArrivals(
-    boxes.map((box) => box.room.id),
-    LAND_MS,
+  const boxRoomIds = useMemo(() => boxes.map((box) => box.room.id), [boxes]);
+  const bornRooms = useArrivals(boxRoomIds, LAND_MS);
+  const litCards = useMemo(() => litCardIds(graph, now), [graph, now]);
+  const litIds = useMemo(() => [...litCards], [litCards]);
+  const bloomed = useArrivals(litIds, BLOOM_MS);
+  const highlight = useMemo<Highlight | null>(
+    () =>
+      who?.kind === "everyone"
+        ? publicReach(graph)
+        : who?.kind === "member" && graph.members.has(who.memberId)
+          ? memberReach(graph, who.memberId, now)
+          : props.spotlight != null && graph.cards.has(props.spotlight)
+            ? { label: props.spotlight, cards: new Map([[props.spotlight, null]]), rooms: new Set<RoomId>() }
+            : props.search.trim() !== ""
+              ? searchReach(graph, props.search)
+              : null,
+    [who, graph, now, props.spotlight, props.search],
   );
-  const bloomed = useArrivals(
-    [...graph.cards.keys()].filter((id) => isLit(graph, id, now)),
-    BLOOM_MS,
-  );
-  const highlight: Highlight | null =
-    who?.kind === "everyone"
-      ? publicReach(graph)
-      : who?.kind === "member" && graph.members.has(who.memberId)
-        ? memberReach(graph, who.memberId, now)
-        : props.spotlight != null && graph.cards.has(props.spotlight)
-          ? { label: props.spotlight, cards: new Map([[props.spotlight, null]]), rooms: new Set<RoomId>() }
-          : props.search.trim() !== ""
-            ? searchReach(graph, props.search)
-            : null;
 
   const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
   const folderParent = folder ? boxes.find((box) => box.room.id === folder.parentRoomId) : undefined;
-  const windowPlace: WindowPlace | null =
-    folder && folderParent
-      ? (layout.windows[folder.id] ?? {
-          // A new window floats over its parent room, a little below the room head.
-          x: folderParent.x + PAD * 3,
-          y: folderParent.y + HEAD + PAD * 4,
-          ...DEFAULT_WINDOW,
-        })
-      : null;
-  const folderPack = folder && windowPlace ? packRoom(graph, folder, layout, windowPlace.cols) : null;
+  const windowPlace = useMemo<WindowPlace | null>(
+    () =>
+      folder && folderParent
+        ? (layout.windows[folder.id] ?? {
+            // A new window floats over its parent room, a little below the room head.
+            x: folderParent.x + PAD * 3,
+            y: folderParent.y + HEAD + PAD * 4,
+            ...DEFAULT_WINDOW,
+          })
+        : null,
+    [folder, folderParent, layout.windows],
+  );
+  const folderPack = useMemo(
+    () => (folder && windowPlace ? packRoom(graph, folder, layout, windowPlace.cols) : null),
+    [graph, folder, layout, windowPlace],
+  );
 
-  const grids = new Map<RoomId, DropGrid>(boxes.map((box) => [box.room.id, box]));
-  if (folder && folderPack)
-    grids.set(folder.id, { room: folder, cols: folderPack.cols, items: folderPack.items });
+  const grids = useMemo(() => {
+    const map = new Map<RoomId, DropGrid>(boxes.map((box) => [box.room.id, box]));
+    if (folder && folderPack)
+      map.set(folder.id, { room: folder, cols: folderPack.cols, items: folderPack.items });
+    return map;
+  }, [boxes, folder, folderPack]);
+
+  /** The Room box (or Folder window) that holds the matrix target, for its place on the canvas. */
+  const matrixHome: RoomId | undefined =
+    matrix === null
+      ? undefined
+      : matrix.targetKind === "room"
+        ? matrix.targetId
+        : graph.cards.get(matrix.targetId)?.roomId;
+  const matrixAnchor = useMemo<Point | null>(() => {
+    if (matrixHome === undefined) return null;
+    const box = boxes.find((each) => each.room.id === matrixHome);
+    if (box) return { x: box.x + box.width, y: box.y - HEAD };
+    // A Folder: its open window, else its parent Room.
+    if (windowPlace && folder?.id === matrixHome)
+      return { x: windowPlace.x + PAD * 2 + gridWidth(windowPlace.cols), y: windowPlace.y };
+    const parent = boxes.find((each) => each.room.id === graph.rooms.get(matrixHome)?.parentRoomId);
+    return parent ? { x: parent.x + parent.width, y: parent.y - HEAD } : { x: 0, y: 0 };
+  }, [matrixHome, boxes, graph, windowPlace, folder]);
 
   // --- view ------------------------------------------------------------------------------------------------
 
-  const stopMotion = () => {
+  const syncMatrixDom = useCallback((next: View) => {
+    const el = matrixElRef.current;
+    if (!el) return;
+    const element = viewport.current;
+    const anchor = matrixAnchorRef.current;
+    if (phoneRef.current || anchor === null || !element) {
+      el.style.left = "";
+      el.style.top = "";
+      return;
+    }
+    const left = Math.max(8, Math.min(element.clientWidth - MATRIX_W - 8, next.x + anchor.x * next.s + 10));
+    const top = Math.max(8, Math.min(element.clientHeight - 120, next.y + anchor.y * next.s));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }, []);
+
+  const syncViewDom = useCallback(
+    (next: View) => {
+      if (worldRef.current)
+        worldRef.current.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.s})`;
+      if (zoomRef.current) zoomRef.current.textContent = `${Math.round(next.s * 100)}%`;
+      syncMatrixDom(next);
+    },
+    [syncMatrixDom],
+  );
+
+  const applyView = useCallback(
+    (next: View) => {
+      viewRef.current = next;
+      syncViewDom(next);
+    },
+    [syncViewDom],
+  );
+
+  const stopMotion = useCallback(() => {
     if (coastFrame.current !== null) cancelAnimationFrame(coastFrame.current);
     coastFrame.current = null;
     if (glideTimer.current !== null) clearTimeout(glideTimer.current);
     glideTimer.current = null;
+    if (wheelTimer.current !== null) clearTimeout(wheelTimer.current);
+    wheelTimer.current = null;
+    worldRef.current?.classList.remove("glide");
+    viewport.current?.classList.remove("pan-active", "wheeling");
     setGlide(false);
-  };
-  useEffect(() => stopMotion, []);
+  }, []);
+  useEffect(() => stopMotion, [stopMotion]);
   /** A jump: the world moves to `next` in one transition. */
   const glideTo = (next: View) => {
     stopMotion();
+    worldRef.current?.classList.add("glide");
     setGlide(true);
-    setView(next);
+    applyView(next);
     glideTimer.current = setTimeout(() => {
       glideTimer.current = null;
       setGlide(false);
+      retiltIcons();
     }, GLIDE_MS);
   };
   /** A pan keeps part of the rooms on screen. */
@@ -503,21 +583,30 @@ export function RoomsMap(props: RoomsMapProps) {
   };
   const zoomBy = (factor: number) => {
     const element = viewport.current;
-    if (element) glideTo(zoomAt(view, factor, element.clientWidth / 2, element.clientHeight / 2));
+    if (element) glideTo(zoomAt(viewRef.current, factor, element.clientWidth / 2, element.clientHeight / 2));
   };
+
+  useLayoutEffect(() => {
+    phoneRef.current = phone;
+    matrixAnchorRef.current = matrixAnchor;
+    syncMatrixDom(viewRef.current);
+  }, [phone, matrixAnchor, syncMatrixDom]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
     const first = boxes[0];
-    if (fitted.current || !first || !element) return;
-    fitted.current = true;
-    // A phone opens on the first room at a readable size; a desktop opens on every room.
-    setView(
-      phone
-        ? mobileSnapView(first, element.clientWidth, PHONE_TOP)
-        : fitView(boxes, element.clientWidth, element.clientHeight),
-    );
-  });
+    if (!fitted.current && first && element) {
+      fitted.current = true;
+      // A phone opens on the first room at a readable size; a desktop opens on every room.
+      applyView(
+        phone
+          ? mobileSnapView(first, element.clientWidth, PHONE_TOP)
+          : fitView(boxes, element.clientWidth, element.clientHeight),
+      );
+      return;
+    }
+    syncViewDom(viewRef.current);
+  }, [boxes, phone, applyView, syncViewDom]);
 
   const jumpBox = boxes[Math.min(jump, boxes.length - 1)];
   const step = (delta: number) => {
@@ -528,22 +617,33 @@ export function RoomsMap(props: RoomsMapProps) {
   /** Touch momentum: after a flick the pan coasts on and slows to a stop. A finite run, never a loop. */
   const coast = () => {
     let { x: vx, y: vy } = velocity.current;
-    if (Math.hypot(vx, vy) < COAST_START || window.matchMedia(REDUCED_MOTION).matches) return;
+    if (Math.hypot(vx, vy) < COAST_START || window.matchMedia(REDUCED_MOTION).matches) {
+      scheduleRetilt();
+      return;
+    }
+    viewport.current?.classList.add("pan-active");
     let last = performance.now();
     const frame = (time: number) => {
       const dt = Math.min(48, time - last);
       last = time;
-      setView((current) => bounded({ ...current, x: current.x + vx * dt, y: current.y + vy * dt }));
+      const current = viewRef.current;
+      applyView(bounded({ ...current, x: current.x + vx * dt, y: current.y + vy * dt }));
       const decay = COAST_DECAY ** (dt / 16);
       vx *= decay;
       vy *= decay;
-      coastFrame.current = Math.hypot(vx, vy) < COAST_STOP ? null : requestAnimationFrame(frame);
+      if (Math.hypot(vx, vy) < COAST_STOP) {
+        coastFrame.current = null;
+        viewport.current?.classList.remove("pan-active");
+        scheduleRetilt();
+      } else {
+        coastFrame.current = requestAnimationFrame(frame);
+      }
     };
     coastFrame.current = requestAnimationFrame(frame);
   };
 
-  // Icons tilt away from the page center: a pan, a zoom, a drag or a drop moves them, so they tilt again.
-  useEffect(() => retiltIcons());
+  // Icons tilt away from the page center when the layout settles; pan, wheel, pinch and glide retilt on end.
+  useEffect(() => retiltIcons(), [boxes, openFolder, windowPlace]);
 
   /** The matrix room toggle: a Room tab or tier count opens the matrix of that Room, or closes it. */
   const matrixRoomId = matrix?.targetKind === "room" ? matrix.targetId : null;
@@ -566,15 +666,41 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // Two fingers on a trackpad pan; a pinch on it (a wheel with ctrlKey) zooms toward the pointer.
   const onWheel = useEffectEvent((event: WheelEvent) => {
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.target instanceof Element &&
+      event.target.closest(".who, .matrix") !== null
+    )
+      return;
     event.preventDefault();
-    stopMotion();
-    const rect = viewport.current?.getBoundingClientRect();
-    if (!rect) return;
-    if (event.ctrlKey || event.metaKey)
-      setView((current) =>
-        zoomAt(current, Math.exp(-event.deltaY * 0.01), event.clientX - rect.left, event.clientY - rect.top),
-      );
-    else setView((current) => ({ ...current, x: current.x - event.deltaX, y: current.y - event.deltaY }));
+    if (coastFrame.current !== null) {
+      cancelAnimationFrame(coastFrame.current);
+      coastFrame.current = null;
+      viewport.current?.classList.remove("pan-active");
+    }
+    if (glideTimer.current !== null) {
+      clearTimeout(glideTimer.current);
+      glideTimer.current = null;
+      worldRef.current?.classList.remove("glide");
+      setGlide(false);
+    }
+    const element = viewport.current;
+    const rect = element?.getBoundingClientRect();
+    if (!element || !rect) return;
+    const current = viewRef.current;
+    applyView(
+      event.ctrlKey || event.metaKey
+        ? zoomAt(current, Math.exp(-event.deltaY * 0.01), event.clientX - rect.left, event.clientY - rect.top)
+        : { ...current, x: current.x - event.deltaX, y: current.y - event.deltaY },
+    );
+    element.classList.add("wheeling");
+    if (wheelTimer.current !== null) clearTimeout(wheelTimer.current);
+    wheelTimer.current = setTimeout(() => {
+      wheelTimer.current = null;
+      viewport.current?.classList.remove("wheeling");
+      retiltIcons();
+    }, 140);
   });
   useEffect(() => {
     const element = viewport.current;
@@ -839,22 +965,30 @@ export function RoomsMap(props: RoomsMapProps) {
   };
 
   /** The card grids on the canvas, for the marquee hit test. */
-  const placed: PlacedGrid[] = [
-    ...boxes.map((box) => ({ x: box.x + PAD, y: box.y + HEAD + PAD, items: box.items, roomId: box.room.id })),
-    ...(windowPlace && folderPack && folderParent
-      ? [
-          {
-            x: windowPlace.x + PAD,
-            y: windowPlace.y + WIN_HEAD + PAD,
-            items: folderPack.items,
-            roomId: folderParent.room.id,
-          },
-        ]
-      : []),
-  ];
+  const placed = useMemo<PlacedGrid[]>(
+    () => [
+      ...boxes.map((box) => ({
+        x: box.x + PAD,
+        y: box.y + HEAD + PAD,
+        items: box.items,
+        roomId: box.room.id,
+      })),
+      ...(windowPlace && folderPack && folderParent
+        ? [
+            {
+              x: windowPlace.x + PAD,
+              y: windowPlace.y + WIN_HEAD + PAD,
+              items: folderPack.items,
+              roomId: folderParent.room.id,
+            },
+          ]
+        : []),
+    ],
+    [boxes, windowPlace, folderPack, folderParent],
+  );
   const toWorld = (point: Point, rect: DOMRect) => ({
-    x: (point.x - rect.left - view.x) / view.s,
-    y: (point.y - rect.top - view.y) / view.s,
+    x: (point.x - rect.left - viewRef.current.x) / viewRef.current.s,
+    y: (point.y - rect.top - viewRef.current.y) / viewRef.current.s,
   });
   /** The Rooms and cards that a marquee selects. A card in a selected Room stays out: the Room moves it whole. */
   const marqueeHits = (current: Extract<Drag, { kind: "marquee" }>, pointer: Point) => {
@@ -891,7 +1025,17 @@ export function RoomsMap(props: RoomsMapProps) {
     stopMotion();
     const mid = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
     const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
-    setDrag({ kind: "pinch", origin: view, dist, mid, start: a, pointer: a, moved: true, slop: TOUCH_SLOP });
+    viewport.current?.classList.add("pan-active");
+    setDrag({
+      kind: "pinch",
+      origin: viewRef.current,
+      dist,
+      mid,
+      start: a,
+      pointer: a,
+      moved: true,
+      slop: TOUCH_SLOP,
+    });
   };
   const pinchTo = (current: Extract<Drag, { kind: "pinch" }>) => {
     const [a, b] = [...touches.current.values()];
@@ -902,7 +1046,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const s = clampZoom((origin.s * Math.hypot(a.x - b.x, a.y - b.y)) / current.dist);
     const wx = (current.mid.x - origin.x) / origin.s;
     const wy = (current.mid.y - origin.y) / origin.s;
-    setView({ s, x: mid.x - wx * s, y: mid.y - wy * s });
+    applyView({ s, x: mid.x - wx * s, y: mid.y - wy * s });
   };
 
   /** The top-level Room under the pointer, also below an open Folder window: a Folder lands only there. */
@@ -934,7 +1078,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const element = viewport.current?.querySelector(`[data-grid="${CSS.escape(roomId)}"]`);
     if (!element) return null;
     const rect = element.getBoundingClientRect();
-    return { lx: (point.x - rect.left) / view.s, ly: (point.y - rect.top) / view.s };
+    return { lx: (point.x - rect.left) / viewRef.current.s, ly: (point.y - rect.top) / viewRef.current.s };
   };
 
   const onMove = useEffectEvent((event: PointerEvent) => {
@@ -950,8 +1094,8 @@ export function RoomsMap(props: RoomsMapProps) {
     const sy = pointer.y - current.start.y;
     if (!current.moved && Math.hypot(sx, sy) < current.slop) return;
     cancelLongPress();
-    const dx = sx / view.s;
-    const dy = sy / view.s;
+    const dx = sx / viewRef.current.s;
+    const dy = sy / viewRef.current.s;
     const moved = { pointer, moved: true } as const;
     // The first move of a room freezes every room in place, so the automatic flow cannot reshuffle them.
     if (!current.moved && (current.kind === "room" || current.kind === "room-size"))
@@ -968,8 +1112,9 @@ export function RoomsMap(props: RoomsMapProps) {
             at: event.timeStamp,
           };
         }
-        setView(bounded({ ...current.origin, x: current.origin.x + sx, y: current.origin.y + sy }));
-        setDrag({ ...current, ...moved });
+        viewport.current?.classList.add("pan-active");
+        applyView(bounded({ ...current.origin, x: current.origin.x + sx, y: current.origin.y + sy }));
+        dragRef.current = { ...current, ...moved };
         return;
       }
       case "marquee":
@@ -1063,6 +1208,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const onUp = useEffectEvent((event: PointerEvent) => {
     cancelLongPress();
+    viewport.current?.classList.remove("pan-active");
     const current = dragRef.current;
     setDrag(null);
     if (!current) return;
@@ -1090,6 +1236,10 @@ export function RoomsMap(props: RoomsMapProps) {
     switch (current.kind) {
       case "pan":
         if (current.touch && event.timeStamp - velocity.current.at < COAST_RECENT_MS) coast();
+        else scheduleRetilt();
+        return;
+      case "pinch":
+        scheduleRetilt();
         return;
       case "marquee":
         setSelectedRooms(current.rooms);
@@ -1223,6 +1373,64 @@ export function RoomsMap(props: RoomsMapProps) {
     return null;
   };
 
+  /** Stable callbacks for memoized tile and drawer children; latest render closures stay in `tileActionsRef`. */
+  const tileActionsRef = useRef({
+    cardDown: (_card: Card, _rect: GridRect, _event: ReactPointerEvent<HTMLElement>) => {},
+    cardResize: (_card: Card, _roomId: RoomId, _rect: GridRect, _event: ReactPointerEvent<HTMLElement>) => {},
+    folderDown: (_item: FolderItem, _event: ReactPointerEvent<HTMLElement>) => {},
+    whoDown: (_pick: WhoPick, _event: ReactPointerEvent<HTMLElement>) => {},
+  });
+  useLayoutEffect(() => {
+    tileActionsRef.current = {
+      cardDown(card, rect, event) {
+        press(event, {
+          kind: "card",
+          card,
+          span: toSpan(rect.w, rect.h),
+          tilt: -2,
+          sum: false,
+          intent: null,
+          toggle: event.shiftKey || event.metaKey || event.ctrlKey,
+          group: groupOf(card),
+        });
+      },
+      cardResize(card, roomId, rect, event) {
+        press(event, { kind: "card-size", card, roomId, rect, preview: null });
+      },
+      folderDown(item, event) {
+        press(event, { kind: "folder", folder: item, tilt: -2, intent: null });
+      },
+      whoDown(pick, event) {
+        press(event, { kind: "who", who: pick, over: null });
+      },
+    };
+  });
+  const onCardPointerDown = useCallback(
+    (card: Card, rect: GridRect, event: ReactPointerEvent<HTMLElement>) =>
+      tileActionsRef.current.cardDown(card, rect, event),
+    [],
+  );
+  const onCardResizeStart = useCallback(
+    (card: Card, roomId: RoomId, rect: GridRect, event: ReactPointerEvent<HTMLElement>) =>
+      tileActionsRef.current.cardResize(card, roomId, rect, event),
+    [],
+  );
+  const onCardMenu = useCallback((cardId: CardId, anchor: MenuAnchor) => setCardMenu({ cardId, anchor }), []);
+  const onFolderPointerDown = useCallback(
+    (item: FolderItem, event: ReactPointerEvent<HTMLElement>) =>
+      tileActionsRef.current.folderDown(item, event),
+    [],
+  );
+  const onFolderOpen = useCallback(
+    (roomId: RoomId) => setOpenFolder((current) => (current === roomId ? null : roomId)),
+    [],
+  );
+  const toggleWho = useCallback(() => setWhoOpen((open) => !open), []);
+  const pressWho = useCallback(
+    (pick: WhoPick, event: ReactPointerEvent<HTMLElement>) => tileActionsRef.current.whoDown(pick, event),
+    [],
+  );
+
   const renderItem = (item: GridItem, roomId: RoomId, preview: SizePreview | null) => {
     const pushedTo = preview?.pushed.get(item.rect.id);
     if (item.kind === "folder") {
@@ -1230,6 +1438,7 @@ export function RoomsMap(props: RoomsMapProps) {
       return (
         <FolderTile
           key={item.rect.id}
+          item={item}
           room={item.room}
           cards={item.cards}
           rect={item.rect}
@@ -1249,8 +1458,8 @@ export function RoomsMap(props: RoomsMapProps) {
           open={openFolder === item.room.id}
           lifted={drag?.kind === "folder" && drag.moved && drag.folder.room.id === item.room.id}
           landed={landed === item.rect.id}
-          onPointerDown={(event) => press(event, { kind: "folder", folder: item, tilt: -2, intent: null })}
-          onOpen={() => setOpenFolder(openFolder === item.room.id ? null : item.room.id)}
+          onPointerDown={onFolderPointerDown}
+          onOpen={onFolderOpen}
         />
       );
     }
@@ -1261,6 +1470,7 @@ export function RoomsMap(props: RoomsMapProps) {
       <RoomCard
         key={item.rect.id}
         card={card}
+        roomId={roomId}
         rect={sized ?? item.rect}
         pushedTo={sized ? undefined : pushedTo}
         dim={highlight !== null && !highlight.cards.has(card.id)}
@@ -1269,7 +1479,7 @@ export function RoomsMap(props: RoomsMapProps) {
           drag?.kind === "card" && drag.intent?.kind === "folder-new" && drag.intent.target.id === card.id
         }
         directWires={directWires(graph, cardTarget(card.id)).length}
-        lit={isLit(graph, card.id, now)}
+        lit={litCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
         selected={chosen.has(card.id)}
         lifted={
@@ -1279,25 +1489,12 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         landed={landed === item.rect.id}
         activity={props.activity.get(card.id)}
-        onMenu={(anchor) => setCardMenu({ cardId: card.id, anchor })}
+        onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}
-        onPointerDown={(event) =>
-          press(event, {
-            kind: "card",
-            card,
-            span: toSpan(item.rect.w, item.rect.h),
-            tilt: -2,
-            sum: false,
-            intent: null,
-            toggle: event.shiftKey || event.metaKey || event.ctrlKey,
-            group: groupOf(card),
-          })
-        }
-        onResizeStart={(event) =>
-          press(event, { kind: "card-size", card, roomId, rect: item.rect, preview: null })
-        }
-        onOpen={() => props.onOpenCard(card.id)}
+        onPointerDown={onCardPointerDown}
+        onResizeStart={onCardResizeStart}
+        onOpen={props.onOpenCard}
       />
     );
   };
@@ -1356,30 +1553,9 @@ export function RoomsMap(props: RoomsMapProps) {
       void store.run("room.rename", { roomId: renaming.roomId, name });
   };
 
-  /** The Room box (or Folder window) that holds the matrix target, for its place on the canvas. */
-  const matrixRoomOf = (target: Target): RoomId | undefined =>
-    target.targetKind === "room" ? target.targetId : graph.cards.get(target.targetId)?.roomId;
-  const matrixHome = matrix === null ? undefined : matrixRoomOf(matrix);
   const matrixValid =
     matrix !== null &&
     (matrix.targetKind === "room" ? graph.rooms.has(matrix.targetId) : graph.cards.has(matrix.targetId));
-  const matrixStyle = (): CSSProperties => {
-    const element = viewport.current;
-    if (matrixHome === undefined || !element) return {};
-    const box = boxes.find((each) => each.room.id === matrixHome);
-    // A Folder: its open window, else its parent Room.
-    const parent = boxes.find((each) => each.room.id === graph.rooms.get(matrixHome)?.parentRoomId);
-    const anchor = box
-      ? { x: box.x + box.width, y: box.y - HEAD }
-      : windowPlace && folder?.id === matrixHome
-        ? { x: windowPlace.x + PAD * 2 + gridWidth(windowPlace.cols), y: windowPlace.y }
-        : parent
-          ? { x: parent.x + parent.width, y: parent.y - HEAD }
-          : { x: 0, y: 0 };
-    const left = Math.max(8, Math.min(element.clientWidth - MATRIX_W - 8, view.x + anchor.x * view.s + 10));
-    const top = Math.max(8, Math.min(element.clientHeight - 120, view.y + anchor.y * view.s));
-    return phone ? {} : { left, top };
-  };
   const dropTier = (target: Target): Level | null => {
     if (drag?.kind !== "who" || drag.over === null) return null;
     const spot = parseDrop(drag.over);
@@ -1573,7 +1749,7 @@ export function RoomsMap(props: RoomsMapProps) {
           velocity.current = { x: 0, y: 0, at: event.timeStamp };
           setDrag({
             kind: "pan",
-            origin: view,
+            origin: viewRef.current,
             touch: false,
             start,
             pointer: start,
@@ -1594,7 +1770,7 @@ export function RoomsMap(props: RoomsMapProps) {
         // A finger pans; so does a mouse in Hand mode. In Select mode a mouse drag draws a marquee.
         if (touch || mode === "hand") {
           velocity.current = { x: 0, y: 0, at: event.timeStamp };
-          setDrag({ kind: "pan", origin: view, touch, ...held });
+          setDrag({ kind: "pan", origin: viewRef.current, touch, ...held });
           return;
         }
         const additive = event.shiftKey || event.metaKey || event.ctrlKey;
@@ -1634,10 +1810,7 @@ export function RoomsMap(props: RoomsMapProps) {
         else fit();
       }}
     >
-      <div
-        className={cx("world", glide && "glide")}
-        style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` }}
-      >
+      <div ref={worldRef} className={cx("world", glide && "glide")}>
         {boxes.map((box) => {
           const preview = previewIn(box.room.id);
           const lit = highlight !== null && roomInHighlight(highlight, box);
@@ -1832,20 +2005,19 @@ export function RoomsMap(props: RoomsMapProps) {
       <div className="who-dock">
         <WhoDrawer
           graph={graph}
+          now={now}
           open={whoOpen}
           active={who}
-          reach={(pick) =>
-            pick.kind === "everyone" ? publicReach(graph) : memberReach(graph, pick.memberId, now)
-          }
-          onToggle={() => setWhoOpen(!whoOpen)}
+          onToggle={toggleWho}
           onHighlight={setWho}
           onEdit={props.onEditMember}
-          onPress={(pick, event) => press(event, { kind: "who", who: pick, over: null })}
+          onPress={pressWho}
         />
       </div>
 
       {matrix !== null && matrixValid && (
         <AccessMatrix
+          ref={matrixElRef}
           key={targetKey(matrix)}
           graph={graph}
           snapshot={props.snapshot}
@@ -1856,14 +2028,13 @@ export function RoomsMap(props: RoomsMapProps) {
           highlight={who}
           dragEveryone={drag?.kind === "who" && drag.moved && drag.who.kind === "everyone"}
           onClose={() => setMatrix(null)}
-          style={matrixStyle()}
         />
       )}
 
       <div className="map-tools" role="group" aria-label="Zoom">
         {/* A finger always pans, so the mode is for a mouse or a trackpad only. */}
         {!phone && <Segmented label="Canvas mode" options={MODES} value={mode} onChange={setMode} />}
-        <span className="zoom mono">{Math.round(view.s * 100)}%</span>
+        <span ref={zoomRef} className="zoom mono" />
         <Button size="sm" icon aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
           −
         </Button>

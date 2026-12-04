@@ -1,7 +1,7 @@
 // The metadata of each card's web address (`GET /api/cards/<cardId>/meta`): title, description, social image, favicon
 // and whether the site loads in a frame. One in-memory cache per source, read lazily by the tiles and the card panel.
 import type { SiteMeta } from "@kitshn/edge/reads";
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { getJson, isRecord } from "../lib/kernel.ts";
 
 export type { SiteMeta };
@@ -25,6 +25,8 @@ export interface SiteMetaStore {
    */
   readonly refresh: (cardId: string, address: string) => Promise<void>;
   readonly subscribe: (onChange: () => void) => () => void;
+  /** Subscribes to changes of one `(cardId, address)` entry so unrelated cards do not re-render. */
+  readonly subscribeKey?: (cardId: string, address: string, onChange: () => void) => () => void;
 }
 
 const nullableText = (value: unknown, field: string): string | null => {
@@ -62,26 +64,49 @@ export const httpFetchMeta: FetchMeta = async (cardId, refresh) =>
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** Maximum concurrent background `load` fetches so a large map does not saturate connections on first paint. */
+const MAX_CONCURRENT_LOADS = 6;
+
 /**
- * A cache keyed by `(cardId, address)`, so a new address reads again. Limit: entries stay for the life of the page and
- * a failed read is not retried until `refresh`. Revisit if a long-open map shows stale previews.
+ * A cache keyed by `(cardId, address)`, so a new address reads again. Uses per-key subscriptions so a metadata
+ * update wakes only the card that owns it, and caps concurrent background loads (explicit `refresh` runs at once).
+ * Limit: entries stay for the life of the page and a failed read is not retried until `refresh`. Revisit if a
+ * long-open map shows stale previews.
  */
 export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
   const states = new Map<string, MetaState>();
   const running = new Map<string, Promise<void>>();
-  const listeners = new Set<() => void>();
+  const allListeners = new Set<() => void>();
+  const keyListeners = new Map<string, Set<() => void>>();
+  const queued = new Map<string, { readonly cardId: string; readonly address: string }>();
+  let activeLoads = 0;
+
   const keyOf = (cardId: string, address: string) => `${cardId}\n${address}`;
   const put = (key: string, state: MetaState) => {
     states.set(key, state);
-    for (const listener of listeners) listener();
+    const scoped = keyListeners.get(key);
+    if (scoped) for (const listener of scoped) listener();
+    for (const listener of allListeners) listener();
+  };
+  const drain = () => {
+    while (activeLoads < MAX_CONCURRENT_LOADS && queued.size > 0) {
+      const next = queued.entries().next().value;
+      if (!next) break;
+      const [key, item] = next;
+      queued.delete(key);
+      if (running.has(key)) continue;
+      read(item.cardId, item.address, false).catch(() => {});
+    }
   };
   const read = (cardId: string, address: string, refresh: boolean) => {
     const key = keyOf(cardId, address);
+    queued.delete(key);
     const pending = running.get(key);
     if (pending) return pending;
     const before = states.get(key);
     if (before === undefined || before.status === "loading") put(key, { status: "loading" });
     else put(key, { ...before, refreshing: true });
+    if (!refresh) activeLoads += 1;
     const done = fetchMeta(cardId, refresh)
       .then(
         (meta) => put(key, { status: "ready", meta, refreshing: false }),
@@ -92,20 +117,46 @@ export function createSiteMetaStore(fetchMeta: FetchMeta): SiteMetaStore {
           throw error;
         },
       )
-      .finally(() => running.delete(key));
+      .finally(() => {
+        running.delete(key);
+        if (!refresh) {
+          activeLoads -= 1;
+          drain();
+        }
+      });
     running.set(key, done);
     return done;
   };
   return {
     get: (cardId, address) => states.get(keyOf(cardId, address)),
     load(cardId, address) {
-      // The state holds a failure, so the first read swallows it.
-      if (!states.has(keyOf(cardId, address))) read(cardId, address, false).catch(() => {});
+      const key = keyOf(cardId, address);
+      if (states.has(key) || running.has(key) || queued.has(key)) return;
+      if (activeLoads < MAX_CONCURRENT_LOADS) {
+        // The state holds a failure, so the first read swallows it.
+        read(cardId, address, false).catch(() => {});
+      } else {
+        states.set(key, { status: "loading" });
+        queued.set(key, { cardId, address });
+      }
     },
     refresh: (cardId, address) => read(cardId, address, true),
     subscribe(onChange) {
-      listeners.add(onChange);
-      return () => listeners.delete(onChange);
+      allListeners.add(onChange);
+      return () => allListeners.delete(onChange);
+    },
+    subscribeKey(cardId, address, onChange) {
+      const key = keyOf(cardId, address);
+      let set = keyListeners.get(key);
+      if (set === undefined) {
+        set = new Set<() => void>();
+        keyListeners.set(key, set);
+      }
+      set.add(onChange);
+      return () => {
+        set.delete(onChange);
+        if (set.size === 0) keyListeners.delete(key);
+      };
     },
   };
 }
@@ -116,18 +167,27 @@ export function useSiteMeta(
   cardId: string,
   address: string | null,
 ): { readonly state: MetaState | null; readonly refresh: () => Promise<void> } {
-  const state = useSyncExternalStore(store.subscribe, () =>
-    address === null ? null : (store.get(cardId, address) ?? null),
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      address === null
+        ? () => {}
+        : store.subscribeKey
+          ? store.subscribeKey(cardId, address, onChange)
+          : store.subscribe(onChange),
+    [store, cardId, address],
   );
+  const getSnapshot = useCallback(
+    () => (address === null ? null : (store.get(cardId, address) ?? null)),
+    [store, cardId, address],
+  );
+  const state = useSyncExternalStore(subscribe, getSnapshot);
   useEffect(() => {
     if (address !== null) store.load(cardId, address);
   }, [store, cardId, address]);
-  return {
-    state,
-    refresh: async () => {
-      if (address !== null) await store.refresh(cardId, address);
-    },
-  };
+  const refresh = useCallback(async () => {
+    if (address !== null) await store.refresh(cardId, address);
+  }, [store, cardId, address]);
+  return { state, refresh };
 }
 
 /** The metadata when it is ready, else null: a loading or failed read shows the plain card. */
