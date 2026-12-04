@@ -265,19 +265,19 @@ describe("Rooms map", () => {
     await waitFor(() => expect(mapEl.classList.contains("wheeling")).toBe(false));
     expect(onRender).toHaveBeenCalledTimes(0);
 
-    // Middle-button pan drag: one render on pointerDown, zero renders on pointerMove, one on pointerUp.
-    fireEvent.pointerDown(mapEl, { button: 1, clientX: 100, clientY: 100 });
+    // Middle-button pan drag: zero renders on pointerDown, pointerMove, and pointerUp.
     onRender.mockClear();
+    fireEvent.pointerDown(mapEl, { button: 1, clientX: 100, clientY: 100 });
     const beforePan = worldEl.style.transform;
     for (let i = 1; i <= 6; i += 1) {
       fireEvent.pointerMove(window, { clientX: 100 + i * 15, clientY: 100 + i * 10 });
     }
     expect(worldEl.style.transform).not.toBe(beforePan);
     expect(mapEl.classList.contains("pan-active")).toBe(true);
-    expect(onRender).toHaveBeenCalledTimes(0);
 
     fireEvent.pointerUp(window, { button: 1, clientX: 190, clientY: 160 });
     expect(mapEl.classList.contains("pan-active")).toBe(false);
+    expect(onRender).toHaveBeenCalledTimes(0);
 
     // Switching Access Matrix from a Room to a Card in the same Room positions the newly mounted matrix.
     const expectedLeft = matrixEl.style.left;

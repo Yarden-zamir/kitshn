@@ -13,7 +13,7 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
-import { useState, type CSSProperties, type Ref } from "react";
+import { memo, useState, type CSSProperties, type Ref } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
@@ -93,8 +93,20 @@ export interface AccessMatrixProps {
   readonly ref?: Ref<HTMLDivElement>;
 }
 
-export function AccessMatrix(props: AccessMatrixProps) {
-  const { graph, target, now } = props;
+export const AccessMatrix = memo(function AccessMatrix({
+  graph,
+  snapshot,
+  target,
+  now,
+  runCall,
+  dropTier,
+  dragEveryone,
+  highlight,
+  onClose,
+  nav,
+  style,
+  ref,
+}: AccessMatrixProps) {
   const [selected, setSelected] = useState<Wire["id"] | null>(null);
   const [adding, setAdding] = useState<Level | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
@@ -116,13 +128,13 @@ export function AccessMatrix(props: AccessMatrixProps) {
 
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
   const send = async (call: Call) => {
-    const refusal = localRefusal(props.snapshot, call, Date.now());
+    const refusal = localRefusal(snapshot, call, Date.now());
     if (refusal !== null) {
       setAlert(refusal);
       return false;
     }
     setAlert(null);
-    const result = await props.runCall(call);
+    const result = await runCall(call);
     setAlert(resultNotice(result));
     return result.ok;
   };
@@ -139,11 +151,11 @@ export function AccessMatrix(props: AccessMatrixProps) {
 
   return (
     <div
-      ref={props.ref}
+      ref={ref}
       className="matrix"
       role="dialog"
       aria-label={`Access for ${name}`}
-      style={props.style}
+      style={style}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <header className="matrix-head">
@@ -156,8 +168,8 @@ export function AccessMatrix(props: AccessMatrixProps) {
               : `Public · ${direct.length} ${direct.length === 1 ? "grant" : "grants"}`
             : `${direct.length} ${direct.length === 1 ? "grant" : "grants"}`}
         </span>
-        {props.onClose && (
-          <Button size="sm" icon aria-label="Close access" onClick={props.onClose}>
+        {onClose && (
+          <Button size="sm" icon aria-label="Close access" onClick={onClose}>
             ✕
           </Button>
         )}
@@ -204,13 +216,13 @@ export function AccessMatrix(props: AccessMatrixProps) {
           const own = direct.filter((wire) => wire.level === level);
           const passed = inherited.filter((wire) => wire.level === level);
           const everyone = level === EVERYONE_LEVEL && (ownPublic || inheritedPublic);
-          const pick = props.highlight;
+          const pick = highlight;
           const hit =
             pick?.kind === "everyone"
               ? everyone
               : pick !== null && [...own, ...passed].some((wire) => wire.who === pick.memberId);
-          const over = props.dropTier === level;
-          const blocked = over && props.dragEveryone === true ? everyoneRefusal(target, level) : null;
+          const over = dropTier === level;
+          const blocked = over && dragEveryone === true ? everyoneRefusal(target, level) : null;
           return (
             <div
               key={level}
@@ -332,7 +344,7 @@ export function AccessMatrix(props: AccessMatrixProps) {
 
       {alert !== null && (
         <p className="matrix-alert" role="alert">
-          <EntityText text={alert} graph={graph} nav={props.nav} />
+          <EntityText text={alert} graph={graph} nav={nav} />
         </p>
       )}
       {!isPrivate && (
@@ -340,4 +352,4 @@ export function AccessMatrix(props: AccessMatrixProps) {
       )}
     </div>
   );
-}
+});

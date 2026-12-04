@@ -258,6 +258,6 @@ body {
   padding: 24px 16px;
   font-weight: 700;
 }
-body:has(.ask-bar) .toasts {
+body.ask-page .toasts {
   bottom: calc(76px + env(safe-area-inset-bottom));
 }

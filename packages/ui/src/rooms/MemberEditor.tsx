@@ -118,9 +118,8 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
       else setAlert(notice);
     } catch (error) {
       setAlert(String(error));
-    } finally {
-      setSending(false);
     }
+    setSending(false);
   };
 
   return (

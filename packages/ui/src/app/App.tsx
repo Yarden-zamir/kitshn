@@ -11,7 +11,7 @@ import {
   type MemberId,
   type RoomId,
 } from "@kitshn/core/client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -124,6 +124,7 @@ function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
 export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [asks, setAsks] = useState<readonly AskView[]>([]);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [askToast, setAskToast] = useState<AskView | null>(null);
@@ -167,21 +168,27 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       );
   };
 
+  const onEventRef = useRef<(event: LiveEvent) => void>(() => {});
+  const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
+  const store = useRooms(source, dispatchEvent);
   const loadInbox = async (announce: string | null) => {
+    let list: readonly AskView[];
     try {
-      const list = await source.inbox();
-      setAsks(list);
-      if (announce !== null) setAskToast(list.find((ask) => ask.id === announce) ?? null);
+      list = await source.inbox();
     } catch (error) {
       store.setNotice(`Could not load the Inbox: ${String(error)}`);
+      return;
     }
+    setAsks(list);
+    if (announce !== null) setAskToast(list.find((ask) => ask.id === announce) ?? null);
   };
-  const onEvent = (event: LiveEvent) => {
-    if (event.type === "ask.created") void loadInbox(event.askId);
-    if (event.type === "ask.answered") void loadInbox(null);
-    if (event.type === "job.updated") putActivity(activityOf(event));
-  };
-  const store = useRooms(source, onEvent);
+  useLayoutEffect(() => {
+    onEventRef.current = (event: LiveEvent) => {
+      if (event.type === "ask.created") void loadInbox(event.askId);
+      if (event.type === "ask.answered") void loadInbox(null);
+      if (event.type === "job.updated") putActivity(activityOf(event));
+    };
+  });
   const [layout, setLayout] = useSyncedLayout(
     store.snapshot?.layout ?? null,
     // Only an admin writes the shared layout; a non-admin arranges the map in this tab only.
@@ -349,22 +356,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     })),
   ];
 
-  const entityNav = useMemo<EntityNav>(
-    () => ({
-      onOpenCard(cardId) {
-        const target = ready?.cards.get(cardId);
-        if (target) map.current?.focusRoom(target.roomId);
-        openCardPanel(cardId);
-      },
-      onFocusRoom(roomId) {
-        map.current?.focusRoom(roomId);
-      },
-      onHighlightMember(memberId) {
-        map.current?.highlight(memberId);
-      },
-    }),
-    [ready, openCardPanel],
-  );
+  const entityNav: EntityNav = {
+    onOpenCard(cardId) {
+      const target = ready?.cards.get(cardId);
+      if (target) map.current?.focusRoom(target.roomId);
+      openCardPanel(cardId);
+    },
+    onFocusRoom(roomId) {
+      map.current?.focusRoom(roomId);
+    },
+    onHighlightMember(memberId) {
+      map.current?.highlight(memberId);
+    },
+  };
 
   return (
     <div className="shell">
@@ -470,7 +474,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             snapshot={snapshot}
             layout={layout}
             onLayout={setLayout}
-            search={search}
+            search={deferredSearch}
             spotlight={spotlight}
             now={now}
             store={store}
@@ -660,7 +664,16 @@ function CardPanel({
 }: CardPanelProps) {
   const face = cardFace(card);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
-  const logs = useMemo(() => source.logs(card), [source, card.id, card.kind]);
+  const [logsEntry, setLogsEntry] = useState(() => ({
+    source,
+    id: card.id,
+    kind: card.kind,
+    stream: source.logs(card),
+  }));
+  if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.kind !== card.kind) {
+    setLogsEntry({ source, id: card.id, kind: card.kind, stream: source.logs(card) });
+  }
+  const logs = logsEntry.stream;
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   return (
     <OverlayPanel heading={face.title} onClose={onClose}>

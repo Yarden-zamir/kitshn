@@ -4,35 +4,32 @@
   touch-action: none;
   cursor: default;
 }
-.map.dragging {
-  cursor: grabbing;
-  user-select: none;
-}
 /* Hand mode or Space held: a drag pans from anywhere. */
 .map.hand,
 .map.space,
 .map.space .tile {
   cursor: grab;
 }
-.map.panning,
-.map.panning .tile {
+/* Single overlay shield above `.world` (below `.marquee`, `.map-tools`, `.who-dock`, `.matrix`): blocks hover hit-tests
+   and sets the grabbing cursor during active pan, wheel or drag without toggling inherited properties on `.map`/`.world`. */
+.map-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+  display: none;
+}
+.map.wheeling > .map-shield {
+  display: block;
+}
+.map.pan-active > .map-shield,
+.map.drag-active > .map-shield {
+  display: block;
   cursor: grabbing;
 }
-/* RoomsMap.tsx finds the drop by Room and grid point, never by tile, so the tiles can stay out of the hit test. */
-.map.carrying .tile,
-.map.carrying .tile-more {
-  pointer-events: none;
-}
-/* Active pan, wheel or touch coast: skip hover hit-tests across tiles and keep the world on its own compositor layer. */
-.map.panning .world,
-.map.pan-active .world,
-.map.wheeling .world,
+/* Active motion: keep `.world` on its own compositor layer; pan holds it ~1s across pauses, zoom drops after settle for crisp text. */
+.world.promoted,
 .world.glide {
   will-change: transform;
-}
-.map.pan-active .world,
-.map.wheeling .world {
-  pointer-events: none;
 }
 .world {
   position: absolute;
@@ -47,6 +44,8 @@
 /* The marquee of a box selection: an ink edge over a light accent tint. */
 .marquee {
   position: absolute;
+  left: 0;
+  top: 0;
   z-index: 20;
   pointer-events: none;
   background: color-mix(in srgb, var(--accent) 18%, transparent);
@@ -867,6 +866,8 @@
 /* --- drag ghost: the lifted cards in a rough stack, tilted by its speed, with a pill that says what the drop does */
 .ghost {
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 80;
   display: flex;
   flex-direction: column;

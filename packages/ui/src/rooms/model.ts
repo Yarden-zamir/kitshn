@@ -111,8 +111,40 @@ function defaultCols(itemCount: number) {
   return itemCount >= 10 ? 6 : DEFAULT_COLS;
 }
 
-/** Packs the cards and Folder tiles of one room. */
-export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number | null) {
+interface PackedRoom {
+  readonly cols: number;
+  readonly rows: number;
+  readonly items: readonly GridItem[];
+  readonly cardCount: number;
+}
+
+/**
+ * Memoizes `packRoom` by `(graph, layout.slots, room.id, cols)` so room moves, window drags and display edits
+ * keep every `items` and `rect` reference intact and `memo(RoomCard)` skips re-rendering untouched tiles.
+ */
+const packCache = new WeakMap<Graph, WeakMap<Layout["slots"], Map<string, PackedRoom>>>();
+
+/** Packs the cards and Folder tiles of one room from `slots` alone, cached by `(graph, slots, room.id, cols)`. */
+export function packRoomSlots(
+  graph: Graph,
+  room: Room,
+  slots: Layout["slots"],
+  cols: number | null,
+): PackedRoom {
+  let bySlots = packCache.get(graph);
+  if (!bySlots) {
+    bySlots = new WeakMap();
+    packCache.set(graph, bySlots);
+  }
+  let byRoom = bySlots.get(slots);
+  if (!byRoom) {
+    byRoom = new Map();
+    bySlots.set(slots, byRoom);
+  }
+  const cacheKey = `${room.id}\0${cols ?? ""}`;
+  const cached = byRoom.get(cacheKey);
+  if (cached) return cached;
+
   const cards = cardsIn(graph, room.id).sort(byTitle);
   const folders = room.parentRoomId === null ? foldersOf(graph, room.id).sort(byName) : [];
   const width = Math.max(MIN_COLS, Math.min(MAX_COLS, cols ?? defaultCols(cards.length + folders.length)));
@@ -120,11 +152,11 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
     [
       ...folders.map((folder) => {
         const id = targetKey(roomTarget(folder.id));
-        return { id, saved: layout.slots[id], span: { w: 1, h: 1 } as const };
+        return { id, saved: slots[id], span: { w: 1, h: 1 } as const };
       }),
       ...cards.map((card) => {
         const id = targetKey(cardTarget(card.id));
-        return { id, saved: layout.slots[id], span: defaultSpan(card) };
+        return { id, saved: slots[id], span: defaultSpan(card) };
       }),
     ],
     width,
@@ -145,20 +177,32 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
     ...cards.map((card): GridItem => ({ kind: "card", rect: at(targetKey(cardTarget(card.id))), card })),
   ];
   const nested = folders.reduce((sum, folder) => sum + cardsIn(graph, folder.id).length, 0);
-  return { cols: width, rows: packed.rows, items, cardCount: cards.length + nested };
+  const result: PackedRoom = { cols: width, rows: packed.rows, items, cardCount: cards.length + nested };
+  byRoom.set(cacheKey, result);
+  if (cols === null) byRoom.set(`${room.id}\0${width}`, result);
+  return result;
+}
+
+/** Packs the cards and Folder tiles of one room. */
+export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number | null): PackedRoom {
+  return packRoomSlots(graph, room, layout.slots, cols);
 }
 
 /** Shelf width of the automatic room flow, in world units. */
 const SHELF = 1400;
 
-/** Every top-level room on the canvas. Private comes first; rooms with no saved place flow in shelves. */
-export function layoutRooms(graph: Graph, layout: Layout): RoomBox[] {
+/** Every top-level room on the canvas from `roomsLayout` and `slots` alone, ignoring window and display edits. */
+export function layoutRoomsFrom(
+  graph: Graph,
+  roomsLayout: Layout["rooms"],
+  slots: Layout["slots"],
+): RoomBox[] {
   const rooms = [...graph.rooms.values()]
     .filter((room) => room.parentRoomId === null)
     .sort((a, b) => Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b));
   const sized = rooms.map((room) => {
-    const saved = layout.rooms[room.id];
-    const packed = packRoom(graph, room, layout, saved?.cols ?? null);
+    const saved = roomsLayout[room.id];
+    const packed = packRoomSlots(graph, room, slots, saved?.cols ?? null);
     return { room, saved, ...packed, width: roomWidth(packed.cols), height: roomHeight(packed.rows) };
   });
   const savedBottom = sized.reduce(
@@ -183,6 +227,11 @@ export function layoutRooms(graph: Graph, layout: Layout): RoomBox[] {
     return { room, isPrivate: room.id === PRIVATE_ROOM_ID, ...box, x: place.x, y: place.y };
   });
   return settle(placed);
+}
+
+/** Every top-level room on the canvas. Private comes first; rooms with no saved place flow in shelves. */
+export function layoutRooms(graph: Graph, layout: Layout): RoomBox[] {
+  return layoutRoomsFrom(graph, layout.rooms, layout.slots);
 }
 
 const collide = (a: Box, b: Box) =>

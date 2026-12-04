@@ -158,17 +158,17 @@ function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
   const run = async () => {
     setConfirm(false);
     setBusy(true);
+    const request =
+      app === "compose" ? () => source.remove(card.id, volumes) : () => source.teardown(card.id);
     try {
-      const result =
-        app === "compose" ? await source.remove(card.id, volumes) : await source.teardown(card.id);
+      const result = await request();
       setOutcome(outcomeOf(result, what.done));
       if (result.ok) onDone();
     } catch (error) {
       setOutcome({ text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });
-    } finally {
-      setBusy(false);
-      setVolumes(false);
     }
+    setBusy(false);
+    setVolumes(false);
   };
 
   return (

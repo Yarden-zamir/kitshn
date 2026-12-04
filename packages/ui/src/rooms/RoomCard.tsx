@@ -131,16 +131,9 @@ export interface TileSite {
 const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
 
 /** The inside of a card tile by footprint: `1×1`, one row high (`2×1`, `3×1`), or larger. The drag ghost shows the same face. */
-export function TileFace({
-  card,
-  face: givenFace,
-  w,
-  h,
-  activity,
-  marks,
-  tips,
-  site = PLAIN_SITE,
-}: TileFaceProps) {
+export function TileFace(props: TileFaceProps) {
+  const { card, face: givenFace, w, h, activity, marks, tips } = props;
+  const site = props.site ?? PLAIN_SITE;
   const face = givenFace ?? cardFace(card);
   const kind = kindLabel(card.kind);
   const { look, meta } = site;

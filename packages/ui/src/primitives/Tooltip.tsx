@@ -59,25 +59,26 @@ export function Tooltip({ content, children }: TooltipProps) {
       >
         {cloneElement(children, { "aria-describedby": id })}
       </span>
-      {createPortal(
-        <div
-          id={id}
-          role="tooltip"
-          className="tip"
-          hidden={place === null}
-          style={
-            place === null
-              ? undefined
-              : {
-                  left: place.x,
-                  top: place.y,
-                  transform: `translate(-50%, ${place.below ? "0" : "-100%"})`,
-                }
-          }
-        >
+      {place === null ? (
+        <span id={id} role="tooltip" hidden>
           {content}
-        </div>,
-        document.body,
+        </span>
+      ) : (
+        createPortal(
+          <div
+            id={id}
+            role="tooltip"
+            className="tip"
+            style={{
+              left: place.x,
+              top: place.y,
+              transform: `translate(-50%, ${place.below ? "0" : "-100%"})`,
+            }}
+          >
+            {content}
+          </div>,
+          document.body,
+        )
       )}
     </>
   );

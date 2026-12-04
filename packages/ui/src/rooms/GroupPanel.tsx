@@ -75,9 +75,11 @@ export function RoomFromCards({ graph, now, store, cardIds, promote, defaultName
     setSending(true);
     try {
       await extractToRoom(store, graph, plan, trimmed, moving);
-    } finally {
+    } catch (error) {
       setSending(false);
+      throw error;
     }
+    setSending(false);
   };
   return (
     <div className="room-from" role="group" aria-label={promote ? "Promote Wires to a Room" : "New Room"}>

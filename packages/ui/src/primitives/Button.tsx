@@ -9,23 +9,16 @@ export type ButtonProps = Omit<ComponentProps<"button">, "title"> & {
   readonly pressed?: boolean;
 } & ({ readonly icon?: false } | { readonly icon: true; readonly "aria-label": string });
 
-export function Button({
-  variant = "default",
-  size = "md",
-  icon = false,
-  pressed,
-  className,
-  type = "button",
-  ...rest
-}: ButtonProps) {
+export function Button(props: ButtonProps) {
+  const { variant, size, icon, pressed, className, type, ...rest } = props;
   return (
     <button
-      type={type}
+      type={type ?? "button"}
       className={cx(
         "btn",
-        variant !== "default" && variant,
+        variant !== undefined && variant !== "default" && variant,
         size === "sm" && "sm",
-        icon && "icon",
+        icon === true && "icon",
         className,
       )}
       aria-pressed={pressed}

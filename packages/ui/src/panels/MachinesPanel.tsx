@@ -288,8 +288,10 @@ function JoinDialog({ source, origin, onClose }: MachinesPanelProps) {
   const [os, setOs] = useState<JoinOs>(() => (navigator.userAgent.includes("Windows") ? "windows" : "unix"));
   const mint = async () => {
     setJoin({ status: "sending" });
+    const label = name.trim() === "" ? null : name.trim();
     try {
-      setJoin({ status: "shown", token: await source.joinToken(name.trim() === "" ? null : name.trim()) });
+      const token = await source.joinToken(label);
+      setJoin({ status: "shown", token });
     } catch (error) {
       setJoin({ status: "form", error: messageOf(error) });
     }
