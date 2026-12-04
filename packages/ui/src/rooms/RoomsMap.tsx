@@ -2029,6 +2029,18 @@ export function RoomsMap(props: RoomsMapProps) {
           dropTier={dropTier(matrix)}
           highlight={who}
           dragEveryone={drag?.kind === "who" && drag.moved && drag.who.kind === "everyone"}
+          nav={{
+            onOpenCard: props.onOpenCard,
+            onFocusRoom(roomId) {
+              const room = graph.rooms.get(roomId);
+              if (!room) return;
+              const top = room.parentRoomId ?? room.id;
+              const box = boxes.find((each) => each.room.id === top);
+              if (box) focusRoom(box);
+              if (room.parentRoomId !== null) setOpenFolder(room.id);
+            },
+            onHighlightMember: (memberId) => setWho({ kind: "member", memberId }),
+          }}
           onClose={() => setMatrix(null)}
         />
       )}

@@ -7,6 +7,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
+import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
 import type { PanelsSource, WaitingRun } from "./source.ts";
@@ -23,10 +24,11 @@ export interface PortsReposPanelProps {
   readonly source: PanelsSource;
   readonly graph: Graph;
   readonly setPublic: (cardId: CardId, open: boolean) => Promise<OpResult<"card.set_public">>;
+  readonly nav?: EntityNav;
   readonly onClose: () => void;
 }
 
-export function PortsReposPanel({ source, graph, setPublic, onClose }: PortsReposPanelProps) {
+export function PortsReposPanel({ source, graph, setPublic, nav, onClose }: PortsReposPanelProps) {
   const cards = [...graph.cards.values()];
   const ports = cards.filter((card) => card.kind === PORT_KIND);
   const repos = cards.filter((card) => card.kind === REPO_KIND);
@@ -45,7 +47,7 @@ export function PortsReposPanel({ source, graph, setPublic, onClose }: PortsRepo
       <div className="ops-panel">
         {notice !== null && (
           <p className="panel-note" role="alert">
-            {notice}
+            <EntityText text={notice} graph={graph} nav={nav} />
           </p>
         )}
         <section className="ops-group" aria-label="Ports">
@@ -58,7 +60,7 @@ export function PortsReposPanel({ source, graph, setPublic, onClose }: PortsRepo
                 <li key={card.id} className="ops-item" aria-label={face.title}>
                   <Dot state={face.status} label={face.status} />
                   <div className="ops-item-main">
-                    <strong className="clip">{face.title}</strong>
+                    <CardChip card={card} nav={nav} />
                     <span className="muted mono ops-meta">{face.address ?? "no address"}</span>
                   </div>
                   <Switch
@@ -75,7 +77,7 @@ export function PortsReposPanel({ source, graph, setPublic, onClose }: PortsRepo
           <h3>Repos</h3>
           {repos.length === 0 && <p className="muted">No repo card.</p>}
           {repos.map((card) => (
-            <RepoRuns key={card.id} card={card} source={source} />
+            <RepoRuns key={card.id} card={card} graph={graph} nav={nav} source={source} />
           ))}
         </section>
       </div>
@@ -83,7 +85,17 @@ export function PortsReposPanel({ source, graph, setPublic, onClose }: PortsRepo
   );
 }
 
-function RepoRuns({ card, source }: { readonly card: Card; readonly source: PanelsSource }) {
+function RepoRuns({
+  card,
+  graph,
+  nav,
+  source,
+}: {
+  readonly card: Card;
+  readonly graph: Graph;
+  readonly nav: EntityNav | undefined;
+  readonly source: PanelsSource;
+}) {
   const title = cardFace(card).title;
   const { state, reload } = useLoad(source.waitingRuns);
   /** Runs that the owner left blocked in this tab. A blocked run needs no call: it stays blocked. */
@@ -104,7 +116,7 @@ function RepoRuns({ card, source }: { readonly card: Card; readonly source: Pane
 
   return (
     <div className="ops-item ops-item-wide" aria-label={`Repo ${title}`}>
-      <strong className="clip">{title}</strong>
+      <CardChip card={card} nav={nav} />
       <Loaded state={state} what="the waiting runs" onRetry={reload}>
         {(runs) => {
           const waiting = runs.filter((run) => run.cardId === card.id && !blocked.has(run.runId));
@@ -155,7 +167,7 @@ function RepoRuns({ card, source }: { readonly card: Card; readonly source: Pane
       </form>
       {notice !== null && (
         <p className="panel-note" role="status">
-          {notice}
+          <EntityText text={notice} graph={graph} nav={nav} />
         </p>
       )}
     </div>

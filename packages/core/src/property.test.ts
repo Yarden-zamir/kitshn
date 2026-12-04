@@ -86,12 +86,12 @@ function oracle(input: GraphInput) {
     /** The daemon grant tables also hold places (Path A). */
     isDaemonReach: (leaf: MemberId) => ["person", "token", "place"].includes(verifierOf(leaf) ?? ""),
     audienceVerdict,
-    /** The rule: the audience, and full `control` on admin for Private and its cards. */
+    /** The rule: the audience, plus full `control` on admin covering every op requirement. */
     verdict(leaf: MemberId, need: Requirement, passkey: boolean, now: number) {
       const plain = audienceVerdict(leaf, need, passkey, now);
       const full: Requirement = { ...cardTarget(admin.id), level: "control", op: null };
       const ownsAdmin = covering(leaf, full, passkey, now).some((w) => w.asks === null);
-      return plain !== "run" && inPrivate(need) && ownsAdmin ? "run" : plain;
+      return plain !== "run" && ownsAdmin ? "run" : plain;
     },
     inPrivate,
   };

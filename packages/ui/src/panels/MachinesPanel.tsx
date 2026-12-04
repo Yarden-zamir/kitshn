@@ -1,5 +1,6 @@
 // Machines (admin): the `place` cards with their daemon LED and version, `+ Add machine`, which mints a join token that
 // shows once, and `Reset key` (K-1706), which forgets a machine's key and shows the `kitshn rekey` command once.
+import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -8,6 +9,7 @@ import { Dot } from "../primitives/Dot.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
 import { joinCommand, type JoinToken, type Machine, type PanelsSource, type RekeyCode } from "./source.ts";
 
@@ -15,10 +17,12 @@ export interface MachinesPanelProps {
   readonly source: PanelsSource;
   /** The kitshn origin that the join command names. */
   readonly origin: string;
+  readonly graph?: Graph;
+  readonly nav?: EntityNav;
   readonly onClose: () => void;
 }
 
-export function MachinesPanel({ source, origin, onClose }: MachinesPanelProps) {
+export function MachinesPanel({ source, origin, graph, nav, onClose }: MachinesPanelProps) {
   const { state, reload } = useLoad(source.machines);
   const [adding, setAdding] = useState(false);
   return (
@@ -37,7 +41,7 @@ export function MachinesPanel({ source, origin, onClose }: MachinesPanelProps) {
             ) : (
               <ul className="ops-list" aria-label="Machines">
                 {machines.map((machine) => (
-                  <MachineItem key={machine.id} source={source} machine={machine} />
+                  <MachineItem key={machine.id} source={source} machine={machine} graph={graph} nav={nav} />
                 ))}
               </ul>
             )
@@ -54,8 +58,20 @@ type Reset =
   | { readonly status: "shown"; readonly rekey: RekeyCode }
   | { readonly status: "failed"; readonly message: string };
 
-function MachineItem({ source, machine }: { readonly source: PanelsSource; readonly machine: Machine }) {
+function MachineItem({
+  source,
+  machine,
+  graph,
+  nav,
+}: {
+  readonly source: PanelsSource;
+  readonly machine: Machine;
+  readonly graph: Graph | undefined;
+  readonly nav: EntityNav | undefined;
+}) {
   const [reset, setReset] = useState<Reset>({ status: "idle" });
+  const card = graph?.cards.get(machine.id as CardId);
+  const room = graph?.rooms.get(machine.roomId as RoomId);
   const run = async () => {
     setReset({ status: "sending" });
     try {
@@ -69,9 +85,10 @@ function MachineItem({ source, machine }: { readonly source: PanelsSource; reado
       <div className="ops-row">
         <Dot state={machine.online ? "online" : "offline"} label={machine.online ? "online" : "offline"} />
         <div className="ops-item-main">
-          <strong className="clip">{machine.name}</strong>
+          {card ? <CardChip card={card} nav={nav} /> : <strong className="clip">{machine.name}</strong>}
           <span className="muted ops-meta">
-            {machine.online ? "online" : "offline"} · Room {machine.roomId}
+            {machine.online ? "online" : "offline"} ·{" "}
+            {room ? <RoomChip room={room} nav={nav} /> : `Room ${machine.roomId}`}
           </span>
         </div>
         {machine.version !== null && <Tag>{machine.version}</Tag>}
@@ -116,7 +133,7 @@ function MachineItem({ source, machine }: { readonly source: PanelsSource; reado
       )}
       {reset.status === "failed" && (
         <p className="panel-note" role="alert">
-          Could not reset the key: {reset.message}
+          Could not reset the key: <EntityText text={reset.message} graph={graph ?? null} nav={nav} />
         </p>
       )}
     </li>

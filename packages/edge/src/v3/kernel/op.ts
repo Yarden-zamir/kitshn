@@ -68,7 +68,7 @@ import {
 } from "./asks.ts";
 import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
-import { loadGraph, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, loadGraph, serviceTokenIdOf } from "./graph.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../../core/kinds.ts";
 
@@ -306,7 +306,7 @@ function gate(
     { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
     now,
   );
-  if (verdict.verdict === "refuse") throw refusal(verdict, call.op);
+  if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
   // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
   const approval = unusedApproval(
@@ -411,11 +411,39 @@ async function withJob<T>(
   }
 }
 
-function refusal(verdict: Refuse, name: string): OpFailure {
+function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
+  const admin = adminCard(graph);
+  if (
+    admin !== null &&
+    effectiveAudience(graph, cardTarget(admin.id), now).grants.some(
+      (grant) =>
+        grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
+    )
+  )
+    return true;
+  const audience = effectiveAudience(graph, target, now);
+  return audience.publicView || audience.grants.some((grant) => grant.leafId === viewer);
+}
+
+function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
+  if (!canSeeTarget(graph, viewer, target, now)) return targetKey(target);
+  if (target.targetKind === "room") {
+    const room = graph.rooms.get(target.targetId);
+    return room ? `Room "${room.name}" (${targetKey(target)})` : targetKey(target);
+  }
+  const card = graph.cards.get(target.targetId);
+  if (!card) return targetKey(target);
+  const title = cardTitle(card);
+  return title === card.id ? targetKey(target) : `"${title}" (${targetKey(target)})`;
+}
+
+function refusal(graph: Graph, viewer: MemberId, verdict: Refuse, name: string, now: number): OpFailure {
   if (verdict.reason !== "missing") return new OpFailure("refused", `Refused: ${verdict.reason}.`);
   if (verdict.passkeyHelps)
     return new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${name}.`);
-  const needs = verdict.missing.map(({ requirement }) => `${requirement.level} on ${targetKey(requirement)}`);
+  const needs = verdict.missing.map(
+    ({ requirement }) => `${requirement.level} on ${targetLabel(graph, viewer, requirement, now)}`,
+  );
   return new OpFailure("refused", `Refused: needs ${needs.join(", ")}.`);
 }
 
@@ -579,7 +607,7 @@ function answer(
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
-    throw refusal(verdict, "ask.answer");
+    throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
   }
 
   // One transaction: the Wires and the approval land together, or neither does.

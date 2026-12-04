@@ -36,11 +36,11 @@ describe("History", () => {
       within(list)
         .getAllByRole("listitem")
         .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["card.set_public trek-site true"]);
-    await userEvent.click(within(panel).getByRole("button", { name: "Undo card.set_public trek-site true" }));
+    ).toEqual(["Made trek-site public"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Undo Made trek-site public" }));
     expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
     await userEvent.clear(within(panel).getByRole("searchbox", { name: "Search History" }));
-    expect(await within(panel).findByText("change.undo change-seed-2")).toBeTruthy();
+    expect(await within(panel).findByText("Undid a change")).toBeTruthy();
     expect(within(panel).getByText("UNDONE")).toBeTruthy();
 
     await userEvent.click(within(panel).getByRole("button", { name: "Card: all ▾" }));
@@ -50,10 +50,17 @@ describe("History", () => {
         within(panel)
           .getAllByRole("listitem")
           .map((item) => item.getAttribute("aria-label")),
-      ).toEqual(["wire.set w-mc-sam on card:minecraft"]),
+      ).toEqual(["Granted sam CONTROL on minecraft"]),
     );
     await userEvent.click(within(panel).getByRole("button", { name: "Show minecraft on map" }));
-    expect(screen.getByRole("button", { name: /^minecraft/ }).classList.contains("lit")).toBe(true);
+    expect(
+      within(screen.getByRole("region", { name: "Room Games" }))
+        .getByRole("button", { name: /^minecraft/ })
+        .classList.contains("lit"),
+    ).toBe(true);
+    // Clicking the card chip inside History opens the card panel directly.
+    await userEvent.click(within(panel).getByRole("button", { name: "minecraft" }));
+    expect(await screen.findByRole("dialog", { name: "minecraft" })).toBeTruthy();
   });
 });
 

@@ -362,12 +362,11 @@ describe("kernelRequirements", () => {
     ).toEqual(["room:sub:control:room.move", "card:admin:control:room.move"]);
   });
 
-  it("lets an owner move, edit and wire cards in Private through full control on admin", () => {
+  it("lets an owner move, edit and wire cards in Private and unwired Rooms through full control on admin", () => {
     const owned = buildGraph(
       world(
         [
           wire("own", onCard("admin"), "alice", { level: "control" }),
-          wire("work", onRoom("work"), "alice", { level: "control" }),
           wire("bobWork", onRoom("work"), "bob", { level: "control" }),
           wire("bobAdmin", onCard("admin"), "bob", { level: "control", ops: ["card.move"] }),
         ],
@@ -381,16 +380,20 @@ describe("kernelRequirements", () => {
         0,
       ).verdict;
     const out: KernelCall = { op: "card.move", input: { cardId: C("secret"), toRoomId: R("work") } };
+    // Even with no Wire for alice on `work`, full control on admin covers both Private and `work`.
     expect(run("alice", out)).toBe("run");
     expect(run("alice", { op: "card.set_data", input: { cardId: C("secret"), data: { title: "x" } } })).toBe(
       "run",
     );
     expect(run("alice", { op: "card.set_public", input: { cardId: C("secret"), public: true } })).toBe("run");
-    // An ops-scoped Wire on admin is not full control, so it does not reach Private.
+    expect(run("alice", { op: "room.rename", input: { roomId: R("work"), name: "Agents" } })).toBe("run");
+    // Access reads the audience alone, so alice still gets no visitor reach on `work` without a Wire.
+    expect(compileAccess(owned, C("app"), 0).allow.map((entry) => entry.leafId)).toEqual(["bob"]);
+    // An ops-scoped Wire on admin is not full control, so it does not cover Private or unwired Rooms.
     expect(run("bob", out)).toBe("refuse");
   });
 
-  it("keeps the passkey need of the admin Wire, and a direct Wire on a Private card still counts", () => {
+  it("keeps the passkey need of the admin Wire across Private and unwired Rooms", () => {
     const owned = buildGraph(
       world(
         [
@@ -400,8 +403,11 @@ describe("kernelRequirements", () => {
         { cards: [card("secret", "private")] },
       ),
     );
-    const edit = [need(onCard("secret"), "control", "card.set_data")];
-    const run = (caller: string, passkey: boolean, requirements = edit) =>
+    const move = kernelRequirements(owned, {
+      op: "card.move",
+      input: { cardId: C("secret"), toRoomId: R("work") },
+    });
+    const run = (caller: string, passkey: boolean, requirements = move) =>
       evaluateRule(owned, { caller: M(caller), passkey, requirements }, 0);
     expect(run("alice", false)).toMatchObject({ verdict: "refuse", passkeyHelps: true });
     expect(run("alice", true).verdict).toBe("run");
