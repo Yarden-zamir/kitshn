@@ -40,6 +40,8 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall, publicCall } from "./apply.ts";
+import { appKindOf } from "./app-ops.ts";
+import { AppDeleteDialog } from "./AppOps.tsx";
 import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
@@ -365,6 +367,8 @@ export interface RoomsMapProps {
   readonly onSelect: (cards: ReadonlySet<CardId>) => void;
   /** A click on a card (no drag, no modifier) or Enter: select it alone and open its panel. */
   readonly onOpenCard: (cardId: CardId) => void;
+  /** The app cards whose app this tab removed: their delete needs no warning. */
+  readonly removedApps: ReadonlySet<CardId>;
   /** Opens the Member editor: null for a new Member. */
   readonly onEditMember: (memberId: MemberId | null) => void;
   /** Files dropped on a Room or Folder window. */
@@ -405,6 +409,8 @@ export function RoomsMap(props: RoomsMapProps) {
     null,
   );
   const [moving, setMoving] = useState<CardId | null>(null);
+  /** The app card whose delete waits for the warning dialog. */
+  const [deleting, setDeleting] = useState<CardId | null>(null);
   const [fileOver, setFileOver] = useState<RoomId | null>(null);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [whoOpen, setWhoOpen] = useState(false);
@@ -1597,6 +1603,7 @@ export function RoomsMap(props: RoomsMapProps) {
     if (deleted.ok) store.setNotice(`Deleted ${room.name}. Undo brings it back.`);
   };
   const deleteCard = async (card: Card) => {
+    setDeleting(null);
     const deleted = await store.run("card.delete", { cardId: card.id });
     if (deleted.ok) store.setNotice(`Deleted ${cardFace(card).title}. Undo brings it back.`);
   };
@@ -1650,12 +1657,18 @@ export function RoomsMap(props: RoomsMapProps) {
         label: "Delete card",
         danger: true,
         ...cardDeleteBlock(graph, card),
-        onSelect: () => void deleteCard(card),
+        onSelect: () => {
+          // `card.delete` alone leaves an app running, so an app card asks first.
+          if (appKindOf(card.kind) !== null && !props.removedApps.has(card.id)) setDeleting(card.id);
+          else void deleteCard(card);
+        },
       },
     ];
   };
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
+  const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
+  const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard.kind);
 
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
   const groupGhostText = (cards: readonly Card[], intent: DropIntent | null) => {
@@ -2261,6 +2274,18 @@ export function RoomsMap(props: RoomsMapProps) {
             }}
           />
         </Dialog>
+      )}
+      {deletingCard && deletingApp !== null && (
+        <AppDeleteDialog
+          card={deletingCard}
+          app={deletingApp}
+          onOpenCard={() => {
+            setDeleting(null);
+            props.onOpenCard(deletingCard.id);
+          }}
+          onDelete={() => void deleteCard(deletingCard)}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </div>
   );

@@ -44,14 +44,20 @@ export type PluginOpResult =
 /** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
 export const INPUT_HEADER = "x-kitshn-input";
 
-async function post(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
-  const response = await fetch(opPath(name, opts.passkey), {
+const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
+  fetch(opPath(name, opts.passkey), {
     ...init,
     method: "POST",
     credentials: "same-origin",
     keepalive: opts.keepalive ?? false,
     signal: opts.signal ?? null,
   });
+
+async function post(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
+  return resultOf(name, await send(name, init, opts));
+}
+
+async function resultOf(name: string, response: Response): Promise<PluginOpResult> {
   let body: unknown;
   try {
     body = await response.json();
@@ -88,6 +94,26 @@ export function callPluginOp(
   const init: RequestInit =
     bytes === null ? json(input) : { headers: { [INPUT_HEADER]: JSON.stringify(input) }, body: bytes };
   return post(name, init, {});
+}
+
+/** The answer of a plugin op that did not run: its refusal, or the Ask that it waits on. */
+export type PluginOpRefusal = Exclude<PluginOpResult, { readonly ok: true }>;
+
+/**
+ * Calls a `stream` plugin op, such as `compose.logs_live`. The Worker answers its bytes, or the JSON result of a call
+ * that did not run (packages/edge/src/v3/kernel/do.ts `answer`).
+ */
+export async function callStreamOp(
+  name: PluginOpName,
+  input: unknown,
+  signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array> | PluginOpRefusal> {
+  const response = await send(name, json(input), { signal });
+  const type = response.headers.get("content-type") ?? "";
+  if (response.ok && response.body !== null && !type.includes("json")) return response.body;
+  const result = await resultOf(name, response);
+  if (result.ok) throw new OpTransportError(response.status, `${name}: the stream op sent no stream`);
+  return result;
 }
 
 /** A plugin op that did not run: its refusal, or the Ask that it waits on. */

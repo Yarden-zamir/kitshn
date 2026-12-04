@@ -64,6 +64,30 @@ describe("LiveStreamViewer", () => {
     unmount();
     expect(stream.stop).toHaveBeenCalledOnce();
   });
+
+  it("shows why a stream ended with its Ask link, and Restart starts the source again with no old lines", async () => {
+    const starts = vi.fn();
+    let push: (line: StreamLine) => void = () => {};
+    let end: Parameters<StreamSource>[1] = () => {};
+    const source: StreamSource = (onLine, onEnd) => {
+      starts();
+      push = onLine;
+      end = onEnd;
+      return () => {};
+    };
+    render(<LiveStreamViewer source={source} label="Logs" />);
+    act(() => push({ at: 0, text: "old line", tone: "plain" }));
+    act(() => end("asked", { text: "Live logs wait for an approval.", askId: "ask 1" }));
+    expect(screen.getByText("WAITS FOR ASK")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Live logs wait for an approval.");
+    expect(screen.getByRole("link", { name: "Open the Ask ↗" }).getAttribute("href")).toBe("/ask/ask%201");
+
+    await userEvent.click(screen.getByRole("button", { name: "Restart" }));
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("LIVE")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("log").textContent).not.toContain("old line");
+  });
 });
 
 describe("AddressPill", () => {

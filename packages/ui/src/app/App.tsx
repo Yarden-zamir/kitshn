@@ -33,6 +33,7 @@ import {
   type Activity,
 } from "../rooms/activity.ts";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
+import { CardOps } from "../rooms/AppOps.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import type { Layout } from "../rooms/grid.ts";
@@ -138,6 +139,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [pauseOpen, setPauseOpen] = useState(false);
   /** The card that a panel points at on the map. */
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
+  /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
+  const [removedApps, setRemovedApps] = useState<ReadonlySet<CardId>>(NO_CARDS);
   const panelButton = useRef<HTMLButtonElement>(null);
   /** Jobs and uploads by id, the last changed last. */
   const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
@@ -475,6 +478,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             selection={selection}
             onSelect={selectCards}
             onOpenCard={openCardPanel}
+            removedApps={removedApps}
             onEditMember={editMember}
             onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
             ref={map}
@@ -553,6 +557,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               layout={layout}
               onLayout={setLayout}
               nav={entityNav}
+              onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
               onClose={closeCardPanel}
             />
           )}
@@ -631,12 +636,13 @@ interface CardPanelProps {
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
   readonly nav?: EntityNav;
+  readonly onAppRemoved: (cardId: CardId) => void;
   readonly onClose: () => void;
 }
 
 /**
- * One card: its address and site preview, its job, its Room, its Display settings, its Access Matrix, its live logs
- * and, by kind, the store editor or the upload viewer.
+ * One card: its address and site preview, its job, its Room, its Display settings, its Access Matrix, its Problems and
+ * jobs, the Remove of its app, its live logs and, by kind, the store editor or the upload viewer.
  */
 function CardPanel({
   card,
@@ -649,10 +655,12 @@ function CardPanel({
   layout,
   onLayout,
   nav,
+  onAppRemoved,
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
-  const logs = source.logs(card.id);
+  // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
+  const logs = useMemo(() => source.logs(card), [source, card.id, card.kind]);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   return (
     <OverlayPanel heading={face.title} onClose={onClose}>
@@ -703,6 +711,12 @@ function CardPanel({
           dropTier={null}
           highlight={null}
           nav={nav}
+        />
+        <CardOps
+          card={card}
+          source={source.apps}
+          refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
+          onRemoved={onAppRemoved}
         />
         {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
         {logs && <LiveStreamViewer source={logs} label={`Logs of ${face.title}`} />}

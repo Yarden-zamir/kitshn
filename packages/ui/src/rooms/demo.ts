@@ -32,6 +32,7 @@ import {
   type StoresSource,
 } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
+import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
@@ -243,6 +244,71 @@ export const demoLogs: StreamSource = (onLine, onEnd) => {
   }, LOG_STEP_MS);
   return () => clearInterval(timer);
 };
+
+/**
+ * The `diagnostics.read` fake: a Cloudflare row in backoff on `docs`, and a few jobs. Only the fields that the card
+ * panel reads carry demo data; the rest stay empty.
+ */
+export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput): AppOpsSource {
+  const cardOf = (cardId: CardId) => graph().cards.find((each) => each.id === cardId);
+  return {
+    async diagnostics(cardId) {
+      await wait();
+      const card = cardOf(cardId);
+      if (!card) throw new PluginOpRefused(`No card ${cardId}.`);
+      const now = Date.now();
+      const job = (id: string, kind: string, state: string, ago: number, summary: string | null) => ({
+        id: `${cardId}-${id}`,
+        kind,
+        state,
+        cardId,
+        callerName: "you",
+        summary,
+        createdAt: now - ago,
+      });
+      const jobs =
+        appKindOf(card.kind) === null
+          ? []
+          : [
+              job(
+                "2",
+                "deploy",
+                cardId === "docs" ? "failed" : "succeeded",
+                2 * HOUR,
+                cardId === "docs" ? "Cloudflare refused the route: zone not found." : null,
+              ),
+              job("1", "deploy", "succeeded", 26 * HOUR, null),
+            ];
+      return {
+        scope: "card",
+        cloudflare:
+          cardId === "docs"
+            ? [
+                {
+                  kind: "worker-route",
+                  key: "docs:docs.example.com",
+                  state: "error",
+                  error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
+                  retryAt: now + 10 * 60_000,
+                },
+              ]
+            : [],
+        jobs,
+      } as unknown as CardDiagnostics;
+    },
+    async remove(cardId) {
+      await wait();
+      // `photos` runs on the offline `pi`, so the Worker finds no route for the op.
+      return cardOf(cardId)?.placeId === "pi"
+        ? refuse("not-found", "No op compose.remove.")
+        : { ok: true, data: null };
+    },
+    async teardown() {
+      await wait();
+      return { ok: true, data: {} };
+    },
+  };
+}
 
 type Failure = Extract<OpResult<OpName>, { error: unknown }>["error"];
 const refuse = (code: Failure["code"], message: string) => ({ ok: false, error: { code, message } }) as const;
@@ -547,7 +613,9 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
           .reverse(),
     }),
     inbox: async () => demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
-    logs: () => demoLogs,
+    // The demo plays one deploy log on each app card, as the Worker serves logs only there (K-1802).
+    logs: (card) => (appKindOf(card.kind) === null ? null : demoLogs),
+    apps: demoAppOps(wait, () => snapshot.graph),
     stores,
     siteMeta: createSiteMetaStore(
       demoFetchMeta((cardId) => {
