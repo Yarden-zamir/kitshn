@@ -16,11 +16,11 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=2026-11-23" />
-    <link rel="stylesheet" href="/try.css?v=2026-11-23" />
-    <link rel="stylesheet" href="/enterprise/ent.css?v=2026-11-23" />
-    <script src="/try.js?v=2026-11-23" defer></script>
-    <script src="/enterprise/ent.js?v=2026-11-23" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261204" />
+    <link rel="stylesheet" href="/try.css?v=20261204" />
+    <link rel="stylesheet" href="/enterprise/ent.css?v=20261204" />
+    <script src="/try.js?v=20261204" defer></script>
+    <script src="/enterprise/ent.js?v=20261204" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -39,9 +39,9 @@
           <div>
             <h1>One access policy for <span class="mark">every internal app.</span></h1>
             <p class="lede">
-              kitshn is a self-hosted control plane that deploys your sites, Workers and containers from GitHub, and
-              compiles one map of teams, contractors, devices and agents into Cloudflare Access. Every address is
-              identity-aware. No repo holds a deploy secret. No server opens an inbound port.
+              kitshn is a self-hosted control plane that deploys your sites, Workers and containers from GitHub. One map
+              of Rooms and Wires says who may view, use or control each app, for teams, contractors, machines and
+              agents, and kitshn compiles it into Cloudflare Access. Every address is identity-aware. No repo holds a deploy secret. No server opens an inbound port.
             </p>
             <div class="actions">
               <a class="btn primary big" href="/install/">Deploy on your account</a>
@@ -50,7 +50,7 @@
           </div>
           <div class="picture">
             <span class="sticker wait one">Try it: give a team access</span>
-            <figure class="card try" id="try" data-map="company" aria-label="A small map to try: drag an app into a team to give the team access"></figure>
+            <figure class="card try" id="try" data-map="company" aria-label="A small map to try: drag an app into a team's Room to give the team access, or make it Public"></figure>
           </div>
         </section>
         <section class="wrap setup">
@@ -92,7 +92,7 @@
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>VPNs and shared passwords in front of tools</h3></div>
             <p class="risk-exposure">Network location stands in for identity. A compromised laptop or a leaked password reaches everything behind it.</p>
-            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Each address is its own Access application, evaluated per request against identity, network and passkey.</p></div>
+            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Each address is its own Access application, checked on every request against the person, machine or service token, a passkey and the end time of its Wire.</p></div>
           </li>
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>Long-lived cloud tokens in repo secrets</h3></div>
@@ -107,7 +107,7 @@
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>Offboarding by checklist</h3></div>
             <p class="risk-exposure">Access outlives employment. Sessions stay valid until a dozen admin panels are all updated.</p>
-            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Remove a person from a circle, and their sessions end on every application the circle reaches.</p></div>
+            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Remove a person from a team, or let a timed Wire run out, and kitshn ends their sessions on every application that the Wire reached.</p></div>
           </li>
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>No record of who shared what</h3></div>
@@ -117,7 +117,7 @@
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>Coding agents running on personal credentials</h3></div>
             <p class="risk-exposure">Agents inherit the keys of whoever started them, so a prompt injection acts with that person's reach.</p>
-            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Agents act as their machine, with scoped rights and short-lived credentials. Sensitive actions wait for a person.</p></div>
+            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Each agent gets its own attested identity that never inherits the grants of its machine or its owner. A Wire can make it ask a person first, on a phone.</p></div>
           </li>
         </ul>
       </section>
@@ -136,7 +136,7 @@
           <figure class="ent-path" aria-label="The path of a request to a private app">
             <ol>
               <li class="card"><span class="path-icon" aria-hidden="true">🧑‍💻</span><b>Client</b><span>Person, device or service token</span></li>
-              <li class="card check"><span class="path-icon" aria-hidden="true">🚪</span><b>Access at the edge</b><span>Identity, network, passkey and circle. Denied here, a request never reaches your infrastructure.</span></li>
+              <li class="card check"><span class="path-icon" aria-hidden="true">🚪</span><b>Access at the edge</b><span>Identity, passkey, the Wires of the card and its Room, and their end time. Denied here, a request never reaches your infrastructure.</span></li>
               <li class="card check"><span class="path-icon" aria-hidden="true">🚇</span><b>Tunnel validation</b><span><code>cloudflared</code> drops any request without a valid Access token, so a wrong DNS record cannot skip the login.</span></li>
               <li class="card"><span class="path-icon" aria-hidden="true">🔌</span><b>Unix socket</b><span>The app listens on a socket on the machine, not on a port.</span></li>
             </ol>
@@ -151,17 +151,17 @@
             <div class="card lift tile">
               <span class="tile-icon" aria-hidden="true">⚡</span>
               <h3>Revocation does not wait</h3>
-              <p>A write that removes access retries on a backoff, and the card shows <em>Access not lowered yet</em> in red until it lands.</p>
+              <p>A failed Cloudflare write retries on a backoff from 1 minute to 1 hour. When a Wire goes or runs out, kitshn also ends the sessions it gave.</p>
             </div>
             <div class="card lift tile">
               <span class="tile-icon" aria-hidden="true">🪞</span>
               <h3>Drift repair</h3>
-              <p>kitshn is the source and Access the copy. A daily compare finds what someone changed by hand and writes it back.</p>
+              <p>kitshn is the source and Access the copy. The reconciler compares the two and writes back what drifted, including a stale AUD that tunnels check.</p>
             </div>
             <div class="card lift tile">
               <span class="tile-icon" aria-hidden="true">🛡️</span>
               <h3>Admin lockout guard</h3>
-              <p>Every change, including an undo or a pause, is refused if it leaves the admin without a person who passed a passkey.</p>
+              <p>kitshn refuses any change, undo or pause that leaves no person with permanent, full control of admin. Timed, op-scoped and asking Wires do not count.</p>
             </div>
             <div class="card lift tile">
               <span class="tile-icon" aria-hidden="true">🧯</span>
@@ -171,7 +171,7 @@
             <div class="card lift tile">
               <span class="tile-icon" aria-hidden="true">🔑</span>
               <h3>Machine identity</h3>
-              <p>A join code works once, for 10 minutes. Each connection starts with an Ed25519 challenge, and a key rotates in one click.</p>
+              <p>A join code works once, for 1 hour. Each connection starts with an Ed25519 challenge, and a key rotates in one click.</p>
             </div>
           </div>
         </section>
@@ -182,23 +182,24 @@
           <span class="label">Access</span>
           <h2>How a request is <span class="mark">evaluated</span></h2>
           <p class="lede">
-            A request passes when it meets every rule of at least one circle that holds the app. Change the request to
-            trace how <code>docs.acme.com</code> decides.
+            kitshn has one rule. A Wire on a card, or on its Room, gives a Member <code>view</code>, <code>use</code> or
+            <code>control</code>, maybe only for some ops, until an end time, or after a person approves. The answer is
+            Allow, Ask or Deny. Change the request to trace how the <code>docs</code> card decides.
           </p>
         </div>
 
         <div class="card trace" id="gate">
           <form onsubmit="return false">
             <fieldset>
-              <legend>Identity</legend>
+              <legend>Caller</legend>
               <label><input type="radio" name="who" value="dana" checked /> dana@acme.com</label>
               <label><input type="radio" name="who" value="lee" /> lee@studio.io</label>
-              <label><input type="radio" name="who" value="sam" /> sam@gmail.com</label>
+              <label><input type="radio" name="who" value="agent" /> agent on build-01</label>
             </fieldset>
             <fieldset>
-              <legend>Network</legend>
-              <label><input type="radio" name="net" value="office" checked /> 10.0.0.0/8</label>
-              <label><input type="radio" name="net" value="home" /> Outside</label>
+              <legend>Action</legend>
+              <label><input type="radio" name="act" value="open" checked /> Open the site</label>
+              <label><input type="radio" name="act" value="deploy" /> Deploy</label>
             </fieldset>
             <fieldset>
               <legend>Passkey</legend>
@@ -207,34 +208,49 @@
             </fieldset>
             <fieldset>
               <legend>Date</legend>
-              <label><input type="radio" name="day" value="now" checked /> Before Nov 30</label>
-              <label><input type="radio" name="day" value="later" /> After Nov 30</label>
+              <label><input type="radio" name="day" value="now" checked /> Before Jan 31</label>
+              <label><input type="radio" name="day" value="later" /> After Jan 31</label>
             </fieldset>
           </form>
 
           <div class="trace-flow" aria-live="polite">
-            <div class="trace-start"><span>Request</span><b>docs.acme.com</b></div>
+            <div class="trace-start"><span>Request</span><b class="gate-request">view · docs.acme.com</b></div>
             <div class="trace-lanes">
               <div class="lane" data-lane="eng">
-                <div class="lane-name"><b>Engineering</b><small>every rule must match</small></div>
+                <div class="lane-name"><b>Room: Engineering</b><small>Wire to the Engineering team</small></div>
                 <ol>
-                  <li data-rule="domain">@acme.com</li>
-                  <li data-rule="net">10.0.0.0/8</li>
-                  <li data-rule="key">Passkey</li>
+                  <li data-rule="eng-member">Engineering</li>
+                  <li data-rule="eng-level">control</li>
+                  <li data-rule="eng-key">Passkey</li>
                 </ol>
               </div>
-              <div class="lane" data-lane="con">
-                <div class="lane-name"><b>Contractors</b><small>ends Nov 30</small></div>
+              <div class="lane" data-lane="lee">
+                <div class="lane-name"><b>Card: docs</b><small>Wire to one contractor</small></div>
                 <ol>
-                  <li data-rule="member">lee@studio.io</li>
-                  <li data-rule="date">Before Nov 30</li>
+                  <li data-rule="lee-member">lee@studio.io</li>
+                  <li data-rule="lee-level">view</li>
+                  <li data-rule="lee-date">ends Jan 31</li>
+                </ol>
+              </div>
+              <div class="lane" data-lane="agent" data-asks="Engineering">
+                <div class="lane-name"><b>Room: Engineering</b><small>Wire to build-01 agents</small></div>
+                <ol>
+                  <li data-rule="agent-member">build-01/t3 agents</li>
+                  <li data-rule="agent-op">ops: cf-app.deploy</li>
+                  <li class="asks">asks Engineering</li>
                 </ol>
               </div>
             </div>
-            <div class="trace-end"><span>Decision</span><p class="gate-verdict yes">Allow</p></div>
+            <div class="trace-end">
+              <span>Decision</span>
+              <p class="gate-verdict yes">Allow</p>
+              <small class="gate-why">Engineering Wire</small>
+            </div>
           </div>
           <p class="trace-note">
-            Evaluated by Cloudflare Access at the edge, from policies kitshn wrote. The request never reaches kitshn.
+            A visit is checked by Cloudflare Access at the edge, from the policies that kitshn wrote, so it never reaches
+            kitshn. An op, from the map, the CLI or MCP, runs through the same rule in kitshn, which also enforces
+            <code>ops</code> lists and asks.
           </p>
         </div>
       </section>
@@ -263,13 +279,13 @@
                 </thead>
                 <tbody>
                   <tr>
-                    <th scope="row">Access lists, shares, history</th>
+                    <th scope="row">Rooms, cards, Wires, members, history</th>
                     <td>Durable Object SQLite, in your account</td>
                     <td>Exportable at any time. The export holds no secret.</td>
                   </tr>
                   <tr>
                     <th scope="row">App secrets</th>
-                    <td>Encrypted in kitshn or in GitHub</td>
+                    <td>Encrypted secret-store cards in kitshn, or <code>KITSHN_*</code> secrets in GitHub</td>
                     <td>The map shows "set" or "missing", never a value.</td>
                   </tr>
                   <tr>
@@ -310,28 +326,37 @@
           </p>
         </div>
         <ol class="pipe">
-          <li class="card"><span class="pipe-n">1</span><h3>Authenticate</h3><p>The run presents a GitHub OIDC token. Only allowlisted accounts pass.</p></li>
-          <li class="card"><span class="pipe-n">2</span><h3>Authorize</h3><p>A new repo waits for one approval. A block holds by repo id, also after a rename.</p></li>
-          <li class="card"><span class="pipe-n">3</span><h3>Parse</h3><p>The recipe is data. A lint refuses loops, conditions and calls.</p></li>
-          <li class="card"><span class="pipe-n">4</span><h3>Place</h3><p>Containers land only on machines with the <code>deploy</code> label and the labels they ask for.</p></li>
-          <li class="card"><span class="pipe-n">5</span><h3>Restrict</h3><p><code>privileged</code>, host ports and the Docker socket need an explicit allowance per repo and machine.</p></li>
-          <li class="card"><span class="pipe-n">6</span><h3>Release</h3><p>A route check and a GitHub deployment status, and the card starts in the circle the recipe names.</p></li>
+          <li class="card"><span class="pipe-n">1</span><h3>Authenticate</h3><p>The run presents a GitHub OIDC token. Only allowlisted owners pass. A pull request from an untrusted author waits until an owner approves its preview.</p></li>
+          <li class="card"><span class="pipe-n">2</span><h3>Authorize</h3><p>The repo needs a <code>control</code> Wire on its card. The first deploy of a new app opens an Ask, and its approval makes the card, wires the repo and reruns the workflow.</p></li>
+          <li class="card"><span class="pipe-n">3</span><h3>Parse</h3><p>The recipe is data with no card ids. kitshn refuses loops, conditions, calls and imports, and never runs it.</p></li>
+          <li class="card"><span class="pipe-n">4</span><h3>Place</h3><p>A container lands only on a machine with every <code>runsOn</code> label. The approver picks that machine on the Ask.</p></li>
+          <li class="card"><span class="pipe-n">5</span><h3>Preview</h3><p>Each pull request gets its own card on the same machine, in the same Room unless the recipe makes it public. Closing the pull request removes it.</p></li>
+          <li class="card"><span class="pipe-n">6</span><h3>Release</h3><p>The card starts in the Room that the recipe names, or in Private. After that, the map decides who reaches it.</p></li>
         </ol>
         <figure class="card ent-code">
           <figcaption><span>kitshn.config.ts</span><span class="sticker ok">check ✓</span></figcaption>
-          <pre><code><span class="c-kw">export default</span> defineApps({
+          <pre><code><span class="c-kw">import</span> { defineApps } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
+
+<span class="c-kw">export default</span> defineApps({
   <span class="c-key">docs</span>: {
-    static: { build: <span class="c-str">"npm run build"</span>, output: <span class="c-str">"dist"</span> },
-    deploy: [
-      { on: <span class="c-str">"push"</span>, branch: <span class="c-str">"main"</span>, name: <span class="c-str">"prod"</span>, startsIn: <span class="c-str">"Engineering"</span> },
-      { on: <span class="c-str">"pull_request"</span>, name: <span class="c-str">"pr-{pr}"</span>, ephemeral: <span class="c-kw">true</span> },
-    ],
+    <span class="c-str">"cf-app"</span>: { build: <span class="c-str">"npm run build"</span>, assets: { folder: <span class="c-str">"dist"</span> }, hostname: <span class="c-str">"docs.acme.com"</span> },
+    room: <span class="c-str">"Engineering"</span>,
+    previews: { hostname: <span class="c-str">"docs-pr-{pr}.acme.com"</span> },
   },
   <span class="c-key">billing</span>: {
-    compose: { runsOn: [<span class="c-str">"prod"</span>], file: <span class="c-str">"compose.yaml"</span> },
-    deploy: [{ on: <span class="c-str">"push"</span>, branch: <span class="c-str">"main"</span>, name: <span class="c-str">"prod"</span> }],
+    compose: { file: <span class="c-str">"compose.yaml"</span>, hostname: <span class="c-str">"billing.acme.com"</span>, runsOn: [<span class="c-str">"docker"</span>, <span class="c-str">"prod"</span>] },
+    room: <span class="c-str">"Finance"</span>,
+    stores: { <span class="c-str">"billing-secrets"</span>: { kind: <span class="c-str">"secret-store"</span>, keys: [<span class="c-str">"DATABASE_URL"</span>] } },
   },
 });</code></pre>
+        </figure>
+        <figure class="card ent-code">
+          <figcaption><span>.github/workflows/kitshn.yml</span><span class="sticker ok">no deploy key</span></figcaption>
+          <pre><code><span class="c-key">permissions</span>: { contents: read, id-token: write }
+<span class="c-key">jobs</span>:
+  <span class="c-key">kitshn</span>:
+    uses: <span class="c-str">Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main</span>
+    secrets: inherit</code></pre>
         </figure>
       </section>
 
@@ -341,40 +366,47 @@
             <span class="label">AI agents</span>
             <h2>Built <span class="mark">agent-first</span></h2>
             <p class="lede">
-              Your coding agents can ship on their own. Every machine that joins gets the <code>kitshn</code> command and
-              a skill that teaches it, so an agent can publish, set addresses and read logs without setup, and without
-              anyone handing it a key.
+              Your coding agents can ship on their own. The map, the <code>kitshn</code> command and the MCP server at
+              <code>/mcp</code> all call the same <code>/op</code> endpoint, so an agent can do what you let it do, and
+              nothing more. When a Wire asks first, you approve from your phone.
             </p>
           </div>
 
           <div class="agents">
             <figure class="term hs-term agent-term">
               <div class="term-bar"><i></i><i></i><i></i><span>your coding agent on build-01</span></div>
-              <pre><code><b>$</b> kitshn publish q3-report.html --circle Sales</code></pre>
-              <p><b>✓</b> Published and shared with Sales</p>
-              <pre><code><b>$</b> kitshn time q3-report 4h</code></pre>
-              <p><b>✓</b> The share ends by itself in 4 hours</p>
-              <pre><code><b>$</b> kitshn logs billing-api timeout --since 1h --json</code></pre>
-              <p><b>✓</b> One JSON object, ready for the agent to read</p>
+              <pre><code><b>$</b> kitshn share q3-report.html --card q3-report --hostname q3.acme.com</code></pre>
+              <p><b>✓</b> https://q3.acme.com, open to whoever holds a Wire on the card</p>
+              <pre><code><b>$</b> kitshn logs billing-api --tail 50</code></pre>
+              <p><b>✓</b> The last 50 lines, read on the machine that runs the app</p>
+              <pre><code><b>$</b> kitshn deploy</code></pre>
+              <p><b>…</b> compose.deploy waits for approval. Approve it here: https://kit.acme.com/ask/ask_9f2a (exit 3)</p>
+              <pre><code><b>mcp</b> tools/list → https://kit.acme.com/mcp</code></pre>
+              <p><b>✓</b> Every op is a tool: wire.set, compose.deploy, compose.logs, …</p>
             </figure>
 
             <figure class="card ask" id="ask">
               <div class="ask-top">
                 <span class="sticker wait">waiting</span>
-                <span class="muted">Inbox · expires in 24 h</span>
+                <span class="muted">/ask/ask_9f2a · expires in 24 h</span>
               </div>
-              <p class="ask-what"><b>build-01</b> asks to <b>deploy</b> <code>billing-api</code></p>
+              <p class="ask-what"><b>build-01/t3:invoice-fix</b> asks to run <code>compose.deploy</code> on <code>billing-api</code></p>
               <p class="ask-reason">“Fix the rounding of invoice totals. Tests pass.”</p>
               <dl class="ask-labels">
                 <dt>t3.thread.title</dt>
-                <dd>Invoice rounding <span class="sticker ok">verified by t3</span></dd>
+                <dd>Invoice rounding <span class="sticker ok">attested</span></dd>
                 <dt>t3.project.name</dt>
-                <dd>billing <span class="sticker ok">verified by t3</span></dd>
-                <dt>team</dt>
-                <dd>finance <span class="sticker">claimed</span></dd>
+                <dd>billing <span class="sticker ok">attested</span></dd>
               </dl>
+              <div class="ask-span" role="radiogroup" aria-label="How long the approval lasts">
+                <span class="ask-span-label">Approve for</span>
+                <button type="button" role="radio" aria-checked="true" data-span="once">Once</button>
+                <button type="button" role="radio" aria-checked="false" data-span="15m">15m</button>
+                <button type="button" role="radio" aria-checked="false" data-span="1h">1h</button>
+                <button type="button" role="radio" aria-checked="false" data-span="24h">24h</button>
+              </div>
               <div class="ask-actions">
-                <button class="btn primary" type="button" data-ask="approve">🔑 Approve with passkey</button>
+                <button class="btn primary" type="button" data-ask="approve">🔑 Approve · Once</button>
                 <button class="btn" type="button" data-ask="deny">Deny</button>
               </div>
               <p class="ask-result" aria-live="polite" hidden></p>
@@ -382,12 +414,12 @@
           </div>
 
           <div class="facts3">
-            <div class="card lift fact"><h3>A skill out of the box</h3><p>Joining a machine installs the kitshn skill, so agents know the commands and the rules from their first run.</p></div>
-            <div class="card lift fact"><h3>Output made for agents</h3><p>Commands take <code>--json</code> and print one object on stdout, so an agent never parses a screen.</p></div>
-            <div class="card lift fact"><h3>No keys to hand over</h3><p>Agents act as their machine. There is no token to paste into a prompt or leave in a repo.</p></div>
-            <div class="card lift fact"><h3>Rights you set per machine</h3><p>Each right is off, automatic, or asks a named circle first. A right you never set asks the owner.</p></div>
-            <div class="card lift fact"><h3>Short-lived credentials</h3><p>GitHub tokens last one hour for one repo, and cloud passes last 5 minutes, so nothing is worth stealing for long.</p></div>
-            <div class="card lift fact"><h3>Every action on the record</h3><p>History names the machine, thread, action, reason and approver, searchable by label.</p></div>
+            <div class="card lift fact"><h3>One endpoint, three doors</h3><p>The map, the CLI and the MCP server take their commands from one op registry, so an agent never meets a second, weaker API.</p></div>
+            <div class="card lift fact"><h3>Attested identities, not machine keys</h3><p>The machine signs a short attestation for each agent. kitshn acts as that agent, never as the machine, and the agent inherits none of the machine's grants.</p></div>
+            <div class="card lift fact"><h3>Same Wires, same rule</h3><p>An agent is a Member like a person. Give it a Wire with an op list, an end time or an approver, and the one rule answers Allow, Ask or Deny.</p></div>
+            <div class="card lift fact"><h3>One-tap approvals on a phone</h3><p>The <code>/ask</code> link approves the call once, or makes a Wire for 15 minutes, 1 hour or 24 hours. The agent runs the same command again.</p></div>
+            <div class="card lift fact"><h3>Short-lived credentials</h3><p>GitHub tokens last one hour for one repo, and an agent attestation lasts 1 hour by default, so nothing is worth stealing for long.</p></div>
+            <div class="card lift fact"><h3>Every action on the record</h3><p>Each change is a revision with its actor and time, kept 90 days. An Ask keeps the agent, its reason, its labels and the approver.</p></div>
           </div>
         </section>
       </div>

@@ -410,7 +410,7 @@ section {
 }
 
 /* How it works on the home page: three frames that play on one loop of 12 s, a third per step: an
-   AI tool writes the site, the file is dropped on a map and dragged to Everyone, and the site opens. The frame that plays
+   AI tool writes the site, the file is dropped on a map and dragged into a public room, and the site opens. The frame that plays
    lifts. Every part below keys its moves to the same cycle. */
 .flow {
   --cycle: 12s;
@@ -665,35 +665,41 @@ section {
   }
 }
 
-/* 2: the code lands on the map as a private site, grey, and the drag into Everyone turns it to colour. */
+/* 2: the code lands on the map as a private card, grey, and the drag into a public room turns it to colour. A room
+   is a rounded rectangle (12px, as in the app), and PUBLIC reads green, as the app's PUBLIC tag does. */
 .map {
   container-type: inline-size;
 }
-.map-circle {
+.map-room {
   position: absolute;
   right: 1.2rem;
   top: 50%;
   width: 10.5rem;
-  height: 10.5rem;
-  margin-top: -4.8rem;
+  height: 9.6rem;
+  margin-top: -4.6rem;
+  overflow: hidden;
   border: var(--bw) solid var(--ink);
-  border-radius: 50%;
+  border-radius: 12px;
   background: color-mix(in srgb, var(--green) 22%, transparent);
-  box-shadow: inset 0 0 0 5px var(--green);
-  animation: map-ring var(--cycle) infinite;
+  box-shadow: 3px 3px 0 0 var(--ink);
+  animation: map-drop var(--cycle) infinite;
 }
-.map-circle span {
-  position: absolute;
-  left: 50%;
-  top: -0.85rem;
-  transform: translateX(-50%);
-  padding: 0.05rem 0.7rem;
+.map-room-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.25rem 0.55rem;
   font-size: 0.8rem;
-  font-weight: 800;
   background: var(--surface);
+  border-bottom: var(--bw) solid var(--ink);
+}
+.map-public {
+  padding: 0 4px;
+  font: 600 0.62rem/1.35 var(--mono);
+  background: var(--green);
   border: var(--bw) solid var(--ink);
-  border-radius: var(--pill);
-  box-shadow: 2px 2px 0 0 var(--ink);
+  border-radius: 4px;
 }
 .map-paste {
   position: absolute;
@@ -810,20 +816,21 @@ section {
     filter: none;
   }
 }
-@keyframes map-ring {
+/* The room lights up as a drop target while the card is over it. */
+@keyframes map-drop {
   0%,
   50% {
-    box-shadow: inset 0 0 0 5px var(--green);
+    box-shadow: 3px 3px 0 0 var(--ink);
   }
   53%,
   59% {
     box-shadow:
-      inset 0 0 0 5px var(--green),
+      3px 3px 0 0 var(--ink),
       0 0 0 5px var(--accent);
   }
   63%,
   100% {
-    box-shadow: inset 0 0 0 5px var(--green);
+    box-shadow: 3px 3px 0 0 var(--ink);
   }
 }
 @keyframes map-toast {
@@ -1000,7 +1007,7 @@ section {
   }
 }
 
-/* Without motion the frames show their end: the code copied, the site in Everyone, the site open. */
+/* Without motion the frames show their end: the code copied, the site in a public room, the site open. */
 @media (prefers-reduced-motion: reduce) {
   .flow *,
   .flow-pic {
@@ -1251,8 +1258,7 @@ figcaption {
   color: var(--ink);
   border-radius: 4px;
 }
-.k-static,
-.k-worker {
+.k-cf-app {
   background: var(--info);
   color: #000000;
 }
