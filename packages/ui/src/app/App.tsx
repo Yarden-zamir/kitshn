@@ -14,6 +14,7 @@ import {
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
+import { PASSKEY_START_PATH } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
@@ -441,9 +442,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             <Icon name={THEMES[theme].icon} />
           </Button>
         </Tooltip>
-        <a className="btn sm" href={demo ? "?" : "?demo=1"} aria-pressed={demo}>
-          Demo
-        </a>
       </header>
       {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
@@ -452,11 +450,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <p>Could not load the map: {store.load.message}</p>
           <div className="map-actions">
             <Button onClick={() => void store.reload()}>Retry</Button>
-            {!demo && (
-              <a className="btn" href="?demo=1">
-                Open Demo
-              </a>
-            )}
           </div>
         </main>
       ) : graph instanceof GraphError ? (
@@ -620,7 +613,24 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       )}
       {store.notice !== null && (
         <ToastRegion>
-          <Toast onDismiss={() => store.setNotice(null)}>
+          <Toast
+            action={
+              store.notice.includes(PASSKEY_START_PATH)
+                ? {
+                    label: "Confirm passkey",
+                    onClick: () => {
+                      window.open(
+                        `${PASSKEY_START_PATH}?popup=1`,
+                        "kitshn-passkey",
+                        "popup,width=520,height=680",
+                      );
+                      store.setNotice("Passkey opened — confirm there, then retry your change.");
+                    },
+                  }
+                : undefined
+            }
+            onDismiss={() => store.setNotice(null)}
+          >
             <EntityText text={store.notice} graph={ready} nav={entityNav} />
           </Toast>
         </ToastRegion>

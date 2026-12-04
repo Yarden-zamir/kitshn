@@ -30,7 +30,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { readUiPrefs } from "../lib/prefs.ts";
+import { readUiPrefs, useUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -59,6 +59,7 @@ import {
   type SlotIntent,
 } from "./drop.ts";
 import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
+import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
 import { MoveTo } from "./MoveTo.tsx";
 import {
   CELL_H,
@@ -513,6 +514,13 @@ export function RoomsMap(props: RoomsMapProps) {
   const [jump, setJump] = useState(0);
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
   const [mode, setMode] = useState<Mode>(() => readUiPrefs().defaultPanMode);
+  const uiPrefs = useUiPrefs();
+  const lodPrefsRef = useRef({
+    overviewBelow: uiPrefs.overviewBelow,
+    livePreviewsAbove: uiPrefs.livePreviewsAbove,
+  });
+  const lodRef = useRef<LodState>(INITIAL_LOD);
+  const [liveZoom, setLiveZoom] = useState(true);
   /** Space is held: a left drag pans from anywhere. */
   const [space, setSpace] = useState(false);
   /** Touch selection mode, entered by a long-press: each tap toggles a card in this draft until Done or Cancel. */
@@ -705,6 +713,14 @@ export function RoomsMap(props: RoomsMapProps) {
         lastZoomPctRef.current = pct;
         zoomRef.current.textContent = `${pct}%`;
       }
+      const nextLod = resolveMapLod(next.s, lodPrefsRef.current, lodRef.current);
+      if (viewport.current && viewport.current.dataset.lod !== nextLod.lod) {
+        viewport.current.dataset.lod = nextLod.lod;
+      }
+      if (nextLod.liveZoom !== lodRef.current.liveZoom) {
+        setLiveZoom(nextLod.liveZoom);
+      }
+      lodRef.current = nextLod;
       syncMatrixDom(next);
     },
     [syncMatrixDom],
@@ -766,6 +782,14 @@ export function RoomsMap(props: RoomsMapProps) {
   };
 
   useLayoutEffect(() => {
+    lodPrefsRef.current = {
+      overviewBelow: uiPrefs.overviewBelow,
+      livePreviewsAbove: uiPrefs.livePreviewsAbove,
+    };
+    syncViewDom(viewRef.current);
+  }, [uiPrefs.overviewBelow, uiPrefs.livePreviewsAbove, syncViewDom]);
+
+  useLayoutEffect(() => {
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
     syncMatrixDom(viewRef.current);
@@ -775,7 +799,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const first = boxes[0];
     if (!fitted.current && first) {
       const rect = measureViewport();
-      if (rect) {
+      if (rect && rect.width > 0 && rect.height > 0) {
         fitted.current = true;
         // A phone opens on the first room at a readable size; a desktop opens on every room.
         applyView(
@@ -1964,6 +1988,7 @@ export function RoomsMap(props: RoomsMapProps) {
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}
+        liveZoom={liveZoom}
         onPointerDown={onCardPointerDown}
         onResizeStart={onCardResizeStart}
         onOpen={onOpenCard}

@@ -260,6 +260,8 @@ export interface RoomCardProps extends TileProps {
   /** The per-card display settings from `ui_layout`. */
   readonly display: CardDisplay | undefined;
   readonly siteMeta: SiteMetaStore;
+  /** False when the map zoom is below the live-preview threshold, unmounting tile iframes cleanly. */
+  readonly liveZoom?: boolean;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -269,11 +271,13 @@ function useTileSite(
   span: Span,
   display: CardDisplay | undefined,
   siteMeta: SiteMetaStore,
+  liveZoom: boolean,
 ): TileSite {
   const prefs = useUiPrefs();
   const meta = readyMeta(useSiteMeta(siteMeta, cardId, address).state);
+  const effectivePrefs = liveZoom ? prefs : { ...prefs, livePreviews: false };
   return {
-    look: tileLook(address, span, display, prefs, meta),
+    look: tileLook(address, span, display, effectivePrefs, meta),
     meta,
     src: address === null ? null : frameSrc(address, meta),
   };
@@ -296,7 +300,7 @@ export interface GhostTileProps {
  */
 export function GhostTile({ card, span, display, siteMeta, className, children }: GhostTileProps) {
   const face = cardFace(card);
-  const site = useTileSite(card.id, face.address, span, display, siteMeta);
+  const site = useTileSite(card.id, face.address, span, display, siteMeta, false);
   return (
     <div
       className={cx("tile ghost-card", `s${span.w}x${span.h}`, className)}
@@ -323,8 +327,16 @@ const below = (element: Element) => {
 
 export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const { card, roomId, rect, activity, onPointerDown, onResizeStart, onOpen, onMenu } = props;
+  const liveZoom = props.liveZoom ?? true;
   const face = cardFace(card);
-  const site = useTileSite(card.id, face.address, toSpan(rect.w, rect.h), props.display, props.siteMeta);
+  const site = useTileSite(
+    card.id,
+    face.address,
+    toSpan(rect.w, rect.h),
+    props.display,
+    props.siteMeta,
+    liveZoom,
+  );
   /** Settings → "Show card part tooltips". */
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);

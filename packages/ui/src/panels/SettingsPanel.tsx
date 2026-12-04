@@ -3,7 +3,14 @@
 import type { PauseMode } from "@kitshn/core/client";
 import { useState } from "react";
 import type { Theme } from "../app/theme.ts";
-import { useUiPrefs, writeUiPrefs, type UiPrefs } from "../lib/prefs.ts";
+import {
+  DEFAULT_UI_PREFS,
+  useUiPrefs,
+  writeUiPrefs,
+  type LivePreviewZoom,
+  type OverviewZoom,
+  type UiPrefs,
+} from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -127,9 +134,30 @@ export function SettingsPanel(props: SettingsPanelProps) {
   );
 }
 
+const OVERVIEW_OPTIONS = [
+  { value: "0", label: "Off" },
+  { value: "0.45", label: "45%" },
+  { value: "0.55", label: "55%" },
+  { value: "0.65", label: "65%" },
+] as const;
+
+const LIVE_ZOOM_OPTIONS = [
+  { value: "0", label: "Always" },
+  { value: "0.65", label: "65%" },
+  { value: "0.85", label: "85%" },
+  { value: "1", label: "100%" },
+] as const;
+
 function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "onTheme">) {
   const prefs = useUiPrefs();
   const change = (patch: Partial<UiPrefs>) => writeUiPrefs(patch);
+  const hasCustom =
+    prefs.favicons !== DEFAULT_UI_PREFS.favicons ||
+    prefs.livePreviews !== DEFAULT_UI_PREFS.livePreviews ||
+    prefs.tooltips !== DEFAULT_UI_PREFS.tooltips ||
+    prefs.defaultPanMode !== DEFAULT_UI_PREFS.defaultPanMode ||
+    prefs.overviewBelow !== DEFAULT_UI_PREFS.overviewBelow ||
+    prefs.livePreviewsAbove !== DEFAULT_UI_PREFS.livePreviewsAbove;
   return (
     <section className="ops-group" aria-label="Map and display">
       <h3>Map & display</h3>
@@ -150,6 +178,26 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
         onChange={(event) => change({ tooltips: event.target.checked })}
       />
       <div className="settings-row">
+        <span>Overview mode below</span>
+        <Segmented
+          label="Overview mode below"
+          options={OVERVIEW_OPTIONS}
+          value={String(prefs.overviewBelow) as (typeof OVERVIEW_OPTIONS)[number]["value"]}
+          onChange={(raw) => change({ overviewBelow: Number(raw) as OverviewZoom })}
+        />
+      </div>
+      {prefs.livePreviews && (
+        <div className="settings-row">
+          <span>Live previews above</span>
+          <Segmented
+            label="Live previews above"
+            options={LIVE_ZOOM_OPTIONS}
+            value={String(prefs.livePreviewsAbove) as (typeof LIVE_ZOOM_OPTIONS)[number]["value"]}
+            onChange={(raw) => change({ livePreviewsAbove: Number(raw) as LivePreviewZoom })}
+          />
+        </div>
+      )}
+      <div className="settings-row">
         <span>Canvas drag on desktop</span>
         <Segmented
           label="Canvas drag on desktop"
@@ -165,6 +213,14 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
         <span>Theme</span>
         <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={onTheme} />
       </div>
+      {hasCustom && (
+        <div className="settings-row">
+          <span className="muted">Restore default map & zoom settings</span>
+          <Button size="sm" onClick={() => writeUiPrefs(DEFAULT_UI_PREFS)}>
+            Reset defaults
+          </Button>
+        </div>
+      )}
     </section>
   );
 }
