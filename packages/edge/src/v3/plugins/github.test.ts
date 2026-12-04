@@ -62,9 +62,36 @@ describe("github OIDC verifier", () => {
     ).toBeNull();
   });
 
-  it("trusts listed authors and runs that an owner allowed", async () => {
+  it("trusts listed authors, actors in ownerIds on org repos, and runs that an owner allowed", async () => {
     const trusted = await setup({ trustedActors: (repo) => (repo === "ann/site" ? ["Bob"] : []) });
     expect(await trusted.run(pullRequest("bob"))).toMatchObject({ verdict: "trusted" });
+    const org = await setup({ ownerIds: ["7", "99"] });
+    expect(
+      await org.run(
+        claims({
+          repository: "Acme/Site",
+          repository_owner: "Acme",
+          repository_owner_id: "99",
+          actor: "ann",
+          actor_id: "7",
+          event_name: "pull_request",
+          ref: "refs/pull/5/merge",
+        }),
+      ),
+    ).toMatchObject({ verdict: "trusted", run: { actorId: "7", pr: 5, preview: true } });
+    expect(
+      await org.run(
+        claims({
+          repository: "Acme/Site",
+          repository_owner: "Acme",
+          repository_owner_id: "99",
+          actor: "mallory",
+          actor_id: "666",
+          event_name: "pull_request",
+          ref: "refs/pull/5/merge",
+        }),
+      ),
+    ).toMatchObject({ verdict: "blocked", run: { actor: "mallory", actorId: "666" } });
     const allowed = await setup({
       isAllowedRun: async (repo, runId) => repo === "ann/site" && runId === "1001",
     });
