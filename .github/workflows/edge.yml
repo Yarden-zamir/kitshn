@@ -1,7 +1,8 @@
 name: kitshn v3
 
-# Checks the TypeScript code of kitshn. On main, it also publishes the v3 Worker bundle, daemons and CLI as the rolling
-# release "edge", which the bootstrap script downloads (K-1203).
+# Checks the TypeScript code of kitshn. On main, it publishes the v3 Worker bundle, daemons and CLI as edge-<sha12> and
+# the rolling release "edge" (K-1203), then deploys the Worker through packages/edge/public/install using the
+# `kitshn-edge` GitHub Environment.
 on:
   pull_request:
     paths: [packages/**, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tsconfig.base.json, .bun-version, .github/workflows/edge.yml]
@@ -197,3 +198,40 @@ jobs:
           for daemon in kitshn-linux-arm64 kitshn-linux-x64 kitshn-darwin-arm64 kitshn-darwin-x64 kitshn-windows-x64.exe; do
             gh release delete-asset edge "$daemon" --yes 2>/dev/null || true
           done
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: kitshn-edge
+      url: ${{ vars.KITSHN_HOST && format('https://{0}', vars.KITSHN_HOST) || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: kitshn-edge
+      - name: Deploy v3 Worker via bootstrap
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          KITSHN_OWNER_EMAILS: ${{ secrets.KITSHN_OWNER_EMAILS }}
+          KITSHN_HOST: ${{ vars.KITSHN_HOST }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$KITSHN_HOST" ] || [ -z "$KITSHN_OWNER_EMAILS" ]; then
+            echo "kitshn-edge environment secrets/vars are not set; skipping deploy."
+            exit 0
+          fi
+          expected="${GITHUB_SHA:0:12}"
+          for try in 1 2; do
+            if KITSHN_BUNDLE="$PWD/kitshn-v3-edge.tar.gz" sh packages/edge/public/install; then
+              break
+            fi
+            if [ "$try" = 2 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
+          live="$(curl -fsS "https://$KITSHN_HOST/deploy/version")"
+          echo "live: $live (expected: $expected)"
+          test "$live" = "$expected"
