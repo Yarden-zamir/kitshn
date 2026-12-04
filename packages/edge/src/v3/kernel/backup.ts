@@ -152,7 +152,9 @@ export const dailyBackupCards = (sql: SqlStorage): CardId[] =>
 export function nextDailyBackupAt(sql: SqlStorage, now: number): number {
   const today = new Date(now);
   today.setUTCHours(DAILY_BACKUP_HOUR_UTC, 0, 0, 0);
-  const ranToday = store.getMeta(sql, DAILY_BACKUP_DAY_KEY) === utcDay(now);
+  const lastDay = store.getMeta(sql, DAILY_BACKUP_DAY_KEY);
+  // Lexicographic `>=` on YYYY-MM-DD also guards against minor backward clock steps and future-date tests.
+  const ranToday = lastDay !== null && lastDay >= utcDay(now);
   return ranToday ? today.getTime() + DAY_MS : today.getTime();
 }
 
