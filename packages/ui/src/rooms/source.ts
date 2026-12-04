@@ -1,5 +1,5 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
-import type { CardId, GraphInput, OpInput, OpName, OpResult, PauseMode } from "@kitshn/core/client";
+import type { Card, CardId, GraphInput, OpInput, OpName, OpResult, PauseMode } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord } from "../lib/kernel.ts";
@@ -8,7 +8,9 @@ import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
+import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
+import { cardLogs } from "./logs.ts";
 import { createSiteMetaStore, httpFetchMeta, type SiteMetaStore } from "./site-meta.ts";
 
 /** One op call. The union keeps `name` and `input` in step. */
@@ -61,8 +63,10 @@ export interface RoomsSource {
   readonly panels: PanelsSource;
   /** The pending Asks that this viewer can answer. */
   readonly inbox: () => Promise<readonly AskView[]>;
-  /** The live log stream of a card, or null when the source has none. */
-  readonly logs: (cardId: CardId) => StreamSource | null;
+  /** The live log stream of a card, or null when its kind has no logs. Each call starts a new stream source. */
+  readonly logs: (card: Card) => StreamSource | null;
+  /** The Problems and jobs of a card, and the Remove and Tear down of app cards. */
+  readonly apps: AppOpsSource;
   /** The `stores` plugin ops of secret and value store cards. */
   readonly stores: StoresSource;
   /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
@@ -118,7 +122,8 @@ export const httpRoomsSource: RoomsSource = {
   asks: httpSource,
   panels: httpPanelsSource,
   inbox: pendingAskViews,
-  logs: () => null,
+  logs: (card) => cardLogs(card),
+  apps: httpAppOps,
   stores: httpStores,
   siteMeta: createSiteMetaStore(httpFetchMeta),
   async upload(cardId, file) {

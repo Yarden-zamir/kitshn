@@ -220,3 +220,20 @@
     grid-template-columns: 1fr;
   }
 }
+.stream-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.stream-note a {
+  color: var(--ink);
+  font-weight: 800;
+}

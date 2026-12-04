@@ -1,0 +1,53 @@
+// The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
+// that stop the app but keep the card (`compose.remove` on its machine, `cf-app.teardown` on Cloudflare).
+import type { CardId } from "@kitshn/core/client";
+import type { Diagnostics } from "@kitshn/edge/reads";
+import { isRecord } from "../lib/kernel.ts";
+import { callPluginOp, pluginData, type PluginOpResult } from "../lib/op.ts";
+
+export type CardDiagnostics = Extract<Diagnostics, { readonly scope: "card" }>;
+export type CfObject = CardDiagnostics["cloudflare"][number];
+export type JobRow = CardDiagnostics["jobs"][number];
+
+export interface AppOpsSource {
+  /** `diagnostics.read` of one card. A refusal throws `PluginOpRefused` with its text. */
+  readonly diagnostics: (cardId: CardId) => Promise<CardDiagnostics>;
+  /** `compose.remove`: `docker compose down` on the machine; `volumes` also deletes the volumes and data folder. */
+  readonly remove: (cardId: CardId, volumes: boolean) => Promise<PluginOpResult>;
+  /** `cf-app.teardown`: deletes the Worker script and its KV namespaces. */
+  readonly teardown: (cardId: CardId) => Promise<PluginOpResult>;
+}
+
+export type AppKind = "compose" | "worker";
+/**
+ * The app card kinds: `COMPOSE_APP_KIND` and `CF_APP_KIND` of packages/edge/src/core/kinds.ts. That file imports the
+ * machine code, so the map keeps its own copy, as face.ts does.
+ */
+const APP_KINDS: Readonly<Record<string, AppKind>> = { "compose-app": "compose", "cf-app": "worker" };
+
+/** The app of a card kind, or null for a kind that runs no app. */
+export const appKindOf = (kind: string): AppKind | null =>
+  Object.hasOwn(APP_KINDS, kind) ? APP_KINDS[kind]! : null;
+
+/** The rows that failed or wait for a retry: the Problems of a card. */
+export const problemsOf = (rows: readonly CfObject[]) =>
+  rows.filter((row) => row.state === "error" || row.retryAt !== null);
+
+/** Checks the outer shape only. The Worker owns the output schema (`Diagnostics` of core/reads.ts). */
+export function cardDiagnostics(data: unknown): CardDiagnostics {
+  if (
+    !isRecord(data) ||
+    data.scope !== "card" ||
+    !Array.isArray(data.cloudflare) ||
+    !Array.isArray(data.jobs)
+  )
+    throw new Error("diagnostics.read sent an answer that the map cannot read.");
+  return data as unknown as CardDiagnostics;
+}
+
+export const httpAppOps: AppOpsSource = {
+  diagnostics: async (cardId) =>
+    cardDiagnostics(pluginData(await callPluginOp("diagnostics.read", { cardId }))),
+  remove: (cardId, volumes) => callPluginOp("compose.remove", { cardId, volumes }),
+  teardown: (cardId) => callPluginOp("cf-app.teardown", { cardId }),
+};

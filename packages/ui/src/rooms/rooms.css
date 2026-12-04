@@ -1799,3 +1799,29 @@ button.chip:hover .chip-tag {
     transition: none;
   }
 }
+
+/* --- Card panel operations: Problems, Deploys / Jobs, App lifecycle ------------------------------------------- */
+.card-ops {
+  display: grid;
+  gap: 6px;
+}
+.card-ops-hint {
+  margin: 0;
+  font-size: 0.82rem;
+}
+.card-ops-jobs {
+  max-height: 16rem;
+  overflow: auto;
+}
+.card-ops-confirm {
+  display: grid;
+  gap: 10px;
+}
+.card-ops-confirm p {
+  margin: 0;
+}
+/* A failure reason is the point of the row: it wraps, never clips. */
+.card-ops-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

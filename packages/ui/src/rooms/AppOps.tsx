@@ -1,0 +1,262 @@
+// The operations section of a card panel: its Cloudflare Problems and its Deploys / Jobs (`diagnostics.read`), and for
+// an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down). The delete dialog of
+// an app card warns that `card.delete` alone leaves the app running.
+import type { Card, CardId } from "@kitshn/core/client";
+import { useState } from "react";
+import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import { messageOf, useLoad, when } from "../panels/load.tsx";
+import { Button } from "../primitives/Button.tsx";
+import { Dialog } from "../primitives/Dialog.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import { Checkbox } from "../primitives/Toggle.tsx";
+import { activityTone } from "./activity.ts";
+import {
+  appKindOf,
+  problemsOf,
+  type AppKind,
+  type AppOpsSource,
+  type CfObject,
+  type JobRow,
+} from "./app-ops.ts";
+import { cardFace } from "./face.ts";
+
+/** What a result says to people, with the Ask link when the op waits on one. */
+interface Outcome {
+  readonly text: string;
+  readonly askId: string | null;
+}
+
+const outcomeOf = (result: PluginOpResult, done: string): Outcome => ({
+  text: resultNotice(result) ?? done,
+  askId: !result.ok && "askId" in result ? result.askId : null,
+});
+
+function AskLink({ askId }: { readonly askId: string }) {
+  return (
+    <a href={`/ask/${encodeURIComponent(askId)}`} target="_blank" rel="noreferrer">
+      Open the Ask ↗
+    </a>
+  );
+}
+
+const WHAT: Record<AppKind, { readonly action: string; readonly done: string; readonly stays: string }> = {
+  compose: {
+    action: "Remove app",
+    done: "Removed the app. The card stays, so a new deploy brings it back.",
+    stays: "its containers keep running on its machine",
+  },
+  worker: {
+    action: "Tear down Worker",
+    done: "Tore down the Worker. The card stays, so a new deploy brings it back.",
+    stays: "its Worker script keeps running on Cloudflare",
+  },
+};
+
+export interface CardOpsProps {
+  readonly card: Card;
+  readonly source: AppOpsSource;
+  /** Changes when a job of the card moves, so the jobs load again. */
+  readonly refreshKey: string;
+  readonly onRemoved: (cardId: CardId) => void;
+}
+
+/** Problems, Deploys / Jobs, and the lifecycle action of an app card. */
+export function CardOps({ card, source, refreshKey, onRemoved }: CardOpsProps) {
+  const { state, reload } = useLoad(() => source.diagnostics(card.id), `${card.id} ${refreshKey}`);
+  const app = appKindOf(card.kind);
+  return (
+    <>
+      {state.status === "failed" && (
+        <p className="muted card-ops-hint">Problems and jobs are hidden: {state.message}</p>
+      )}
+      {state.status === "ready" && <Problems rows={problemsOf(state.data.cloudflare)} />}
+      {state.status === "ready" && <Jobs jobs={state.data.jobs} />}
+      {app !== null && (
+        <AppLifecycle
+          card={card}
+          app={app}
+          source={source}
+          onDone={() => {
+            onRemoved(card.id);
+            reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function Problems({ rows }: { readonly rows: readonly CfObject[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <section className="card-ops" aria-label="Problems">
+      <div className="label">Problems</div>
+      <ul className="ops-list">
+        {rows.map((row) => (
+          <li key={`${row.kind} ${row.key}`} className="ops-item">
+            <div className="ops-item-main">
+              <span className="card-panel-row">
+                <Tag tone={row.state === "error" ? "coral" : "warning"}>
+                  {row.state === "error" ? "ERROR" : "RETRY"}
+                </Tag>
+                <span className="mono clip">
+                  {row.kind} {row.key}
+                </span>
+              </span>
+              {row.error !== null && <span className="ops-meta mono card-ops-wrap">{row.error}</span>}
+              {row.retryAt !== null && <span className="muted ops-meta">Retries at {when(row.retryAt)}</span>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Jobs({ jobs }: { readonly jobs: readonly JobRow[] }) {
+  return (
+    <section className="card-ops" aria-label="Deploys / Jobs">
+      <div className="label">Deploys / Jobs</div>
+      {jobs.length === 0 ? (
+        <p className="muted">No job ran on this card yet.</p>
+      ) : (
+        <ul className="ops-list card-ops-jobs">
+          {jobs.map((job) => (
+            <li key={job.id} className="ops-item" aria-label={`${job.kind} ${job.state}`}>
+              <div className="ops-item-main">
+                <span>
+                  <Tag tone={activityTone(job)}>{`${job.kind} · ${job.state}`}</Tag>
+                </span>
+                <span className="muted ops-meta">
+                  {when(job.createdAt)} · {job.callerName}
+                </span>
+                {job.summary !== null && <span className="ops-meta mono card-ops-wrap">{job.summary}</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+interface AppLifecycleProps {
+  readonly card: Card;
+  readonly app: AppKind;
+  readonly source: AppOpsSource;
+  readonly onDone: () => void;
+}
+
+function AppLifecycle({ card, app, source, onDone }: AppLifecycleProps) {
+  const [confirm, setConfirm] = useState(false);
+  const [volumes, setVolumes] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const title = cardFace(card).title;
+  const what = WHAT[app];
+
+  const run = async () => {
+    setConfirm(false);
+    setBusy(true);
+    try {
+      const result =
+        app === "compose" ? await source.remove(card.id, volumes) : await source.teardown(card.id);
+      setOutcome(outcomeOf(result, what.done));
+      if (result.ok) onDone();
+    } catch (error) {
+      setOutcome({ text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });
+    } finally {
+      setBusy(false);
+      setVolumes(false);
+    }
+  };
+
+  return (
+    <section className="card-ops" aria-label="App">
+      <div className="label">App</div>
+      <div className="card-panel-row">
+        <Button size="sm" variant="danger" disabled={busy} onClick={() => setConfirm(true)}>
+          {busy ? "Working…" : `${what.action}…`}
+        </Button>
+        <span className="muted card-ops-hint">Stops the app. The card stays on the map.</span>
+      </div>
+      {outcome !== null && (
+        <p className="panel-note" role="status">
+          <span>{outcome.text}</span>
+          {outcome.askId !== null && <AskLink askId={outcome.askId} />}
+        </p>
+      )}
+      <Dialog
+        open={confirm}
+        onClose={() => setConfirm(false)}
+        heading={app === "compose" ? `Remove ${title}?` : `Tear down ${title}?`}
+        footer={
+          <>
+            <Button onClick={() => setConfirm(false)}>Cancel</Button>
+            <Button variant="danger" onClick={() => void run()}>
+              {app === "compose" ? (volumes ? "Remove app and data" : "Remove app") : "Tear down"}
+            </Button>
+          </>
+        }
+      >
+        {app === "compose" ? (
+          <div className="card-ops-confirm">
+            <p>
+              kitshn runs <code>docker compose down</code> for {title} on its machine. The card stays, so a
+              new deploy brings the app back.
+            </p>
+            <Checkbox
+              label="Also delete its volumes and data folder. This cannot be undone."
+              checked={volumes}
+              onChange={(event) => setVolumes(event.target.checked)}
+            />
+          </div>
+        ) : (
+          <p>
+            kitshn deletes the Worker script of {title} and its KV namespaces on Cloudflare. The card stays,
+            so a new deploy brings the Worker back.
+          </p>
+        )}
+      </Dialog>
+    </section>
+  );
+}
+
+export interface AppDeleteDialogProps {
+  readonly card: Card;
+  readonly app: AppKind;
+  readonly onOpenCard: () => void;
+  readonly onDelete: () => void;
+  readonly onClose: () => void;
+}
+
+/**
+ * The confirm of `card.delete` on an app card whose app may still run. Known limit: the Worker records no job for
+ * `compose.remove` and keeps the `cf-app` body after a teardown, so only a removal from this tab skips this dialog.
+ * Revisit when the card body says whether its app runs.
+ */
+export function AppDeleteDialog({ card, app, onOpenCard, onDelete, onClose }: AppDeleteDialogProps) {
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      heading={`Delete ${cardFace(card).title}?`}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onOpenCard}>Open card</Button>
+          <Button variant="danger" onClick={onDelete}>
+            Delete card anyway
+          </Button>
+        </>
+      }
+    >
+      <div className="panel-note" role="alert">
+        <p>
+          Deleting the card does not stop the app: {WHAT[app].stays}. Use {WHAT[app].action} in the card
+          first, unless you already did.
+        </p>
+      </div>
+    </Dialog>
+  );
+}

@@ -1,6 +1,7 @@
 // A reusable monospace stream viewer for logs, deploys and `exec.run`. The output streams live and is never
 // stored (docs/v3/architecture.md section 4). Status shows as text and color: no spinner, no pulse.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
@@ -11,11 +12,16 @@ export interface StreamLine {
   readonly text: string;
   readonly tone: "plain" | "warn" | "error";
 }
-export type StreamEnd = "done" | "failed";
+export type StreamEnd = "done" | "failed" | "asked";
+/** Why a stream ended, for people. `askId`: the Ask that the stream waits on, which `/ask/<askId>` answers. */
+export interface StreamNote {
+  readonly text: string;
+  readonly askId: string | null;
+}
 /** Starts a stream: `onLine` per line, then `onEnd` once. Returns the stop. */
 export type StreamSource = (
   onLine: (line: StreamLine) => void,
-  onEnd: (end: StreamEnd) => void,
+  onEnd: (end: StreamEnd, note?: StreamNote) => void,
 ) => () => void;
 
 type StreamState = "live" | StreamEnd;
@@ -23,6 +29,7 @@ const STATE: Record<StreamState, { readonly text: string; readonly tone: TagTone
   live: { text: "LIVE", tone: "green" },
   done: { text: "DONE", tone: "stone" },
   failed: { text: "FAILED", tone: "coral" },
+  asked: { text: "WAITS FOR ASK", tone: "warning" },
 };
 
 /** Lines kept in memory. Limit: older lines drop out; revisit if a stream needs a full scrollback. */
@@ -46,7 +53,7 @@ function marked(text: string, needle: string): ReactNode {
 }
 
 export interface LiveStreamViewerProps {
-  /** Give the viewer a new `key` with a new source, so the old lines clear. */
+  /** A new source clears the old lines and starts again. Keep it stable across renders (`useMemo`). */
   readonly source: StreamSource;
   readonly label: string;
 }
@@ -54,19 +61,26 @@ export interface LiveStreamViewerProps {
 export function LiveStreamViewer({ source, label }: LiveStreamViewerProps) {
   const [lines, setLines] = useState<readonly StreamLine[]>([]);
   const [state, setState] = useState<StreamState>("live");
+  const [note, setNote] = useState<StreamNote | null>(null);
+  /** Bumped by Restart, which starts the source again. */
+  const [run, setRun] = useState(0);
   const [query, setQuery] = useState("");
   const [follow, setFollow] = useState(true);
   const box = useRef<HTMLDivElement>(null);
   const searchId = useId();
 
-  useEffect(
-    () =>
-      source(
-        (line) => setLines((prev) => (prev.length >= MAX_LINES ? [...prev.slice(1), line] : [...prev, line])),
-        setState,
-      ),
-    [source],
-  );
+  useEffect(() => {
+    setLines([]);
+    setState("live");
+    setNote(null);
+    return source(
+      (line) => setLines((prev) => (prev.length >= MAX_LINES ? [...prev.slice(1), line] : [...prev, line])),
+      (end, endNote) => {
+        setState(end);
+        setNote(endNote ?? null);
+      },
+    );
+  }, [source, run]);
 
   useLayoutEffect(() => {
     const element = box.current;
@@ -95,7 +109,22 @@ export function LiveStreamViewer({ source, label }: LiveStreamViewerProps) {
         <span className="stream-count mono">
           {needle === "" ? lines.length : `${shown.length} of ${lines.length}`} lines
         </span>
+        {state !== "live" && (
+          <Button size="sm" onClick={() => setRun((each) => each + 1)}>
+            Restart
+          </Button>
+        )}
       </div>
+      {note !== null && (
+        <p className="stream-note" role="status">
+          <span>{note.text}</span>
+          {note.askId !== null && (
+            <a href={`/ask/${encodeURIComponent(note.askId)}`} target="_blank" rel="noreferrer">
+              Open the Ask ↗
+            </a>
+          )}
+        </p>
+      )}
       <div
         ref={box}
         className="stream-lines mono"
