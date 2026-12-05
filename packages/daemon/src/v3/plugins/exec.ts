@@ -18,13 +18,26 @@ export const CALL_TIMEOUT_MS = 60_000;
 export const CALL_MAX_TIMEOUT_MS = 9 * 60_000;
 /** `exec.call` keeps at most this many bytes of stdout and stderr together, so its answer fits in one message. */
 export const CALL_OUTPUT_MAX_BYTES = 256 * 1024;
+/**
+ * The largest `stdin` of an exec op, in UTF-8 bytes. An op input travels as one JSON message: over the Worker
+ * WebSocket (32 MiB a message on Cloudflare) and, from a plugin, as one `call-op` line (`MAX_LINE_BYTES`, 1 MiB).
+ * JSON escapes plain text to at most twice its size, so a full `stdin` of text still fits in that line. A larger
+ * input gets a clear refusal here and never a closed link.
+ */
+export const STDIN_MAX_BYTES = 256 * 1024;
+
+const Stdin = Schema.String.check(
+  Schema.makeFilter((text: string) => Buffer.byteLength(text) <= STDIN_MAX_BYTES, {
+    expected: `a stdin of at most ${STDIN_MAX_BYTES} bytes of UTF-8`,
+  }),
+);
 
 const RunInput = Schema.Struct({
   argv: Command,
   cwd: Schema.NullOr(Text),
   env: Schema.Record(Schema.String, Schema.String),
-  /** UTF-8 text for the program's stdin, which closes after it. Without it, the program gets no stdin. */
-  stdin: Schema.optionalKey(Schema.String),
+  /** UTF-8 text for the program's stdin, which closes after it. Without it, the program gets no stdin. At most `STDIN_MAX_BYTES`. */
+  stdin: Schema.optionalKey(Stdin),
 });
 
 const CallInput = Schema.Struct({

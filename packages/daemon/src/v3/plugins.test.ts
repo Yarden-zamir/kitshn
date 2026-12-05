@@ -5,7 +5,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost, type StreamSink } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
 import { composePlugin, deployComposeBundle, validateTarGz } from "./plugins/compose.ts";
-import { CALL_OUTPUT_MAX_BYTES, execPlugin } from "./plugins/exec.ts";
+import { CALL_OUTPUT_MAX_BYTES, STDIN_MAX_BYTES, execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
 import type { Caller } from "./protocol.ts";
@@ -494,6 +494,22 @@ describe("exec plugin (Path B)", () => {
     const { sink } = collect();
     await host.stream("exec.run", at("mac", { argv: ["cat"], cwd: null, env: {}, stdin: "hello" }), sink);
     expect(calls[0]?.options).toEqual({ env: {}, stdin: "hello" });
+  });
+
+  it("refuses a stdin above STDIN_MAX_BYTES of UTF-8 in both exec ops, and runs nothing", async () => {
+    const { runner, calls } = fakeRunner(() => ({ code: 0, stdout: "" }));
+    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
+    const input = (stdin: string) => at("mac", { argv: ["cat"], cwd: null, env: {}, stdin });
+    // "é" is 2 bytes: the limit counts bytes, not characters.
+    for (const stdin of ["a".repeat(STDIN_MAX_BYTES + 1), "é".repeat(STDIN_MAX_BYTES / 2 + 1)]) {
+      await expect(host.call("exec.call", input(stdin))).rejects.toThrow(`${STDIN_MAX_BYTES} bytes`);
+      await expect(host.stream("exec.run", input(stdin), collect().sink)).rejects.toThrow(
+        `${STDIN_MAX_BYTES} bytes`,
+      );
+    }
+    expect(calls).toHaveLength(0);
+    await host.call("exec.call", input("é".repeat(STDIN_MAX_BYTES / 2)));
+    expect(calls).toHaveLength(1);
   });
 
   it("answers exec.call with the exit code, stdout and stderr, and keeps at most 256 KiB", async () => {

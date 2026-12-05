@@ -122,7 +122,7 @@ jobs:
 | `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or streams `<plugin>.logs_live`. `--tail` is 1 to 5000, default 200. |
 | `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
 | `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Store values come from `.env.local` and `--env`. `--check` stops after the route check. |
-| `kitshn op <name> [<json input>] [--passkey] [--body <file>] [--reason <text>]` | Calls any kernel or plugin op. `--reason` tells the approver why, if the call waits for approval. |
+| `kitshn op <name> [<json input> \| --input <file\|->] [--passkey] [--body <file>] [--reason <text>]` | Calls any kernel or plugin op. `--input` reads the JSON input from a file, or from stdin with `-`: use it for an input that is too large for an argument. `--reason` tells the approver why, if the call waits for approval. |
 
 - Every command but `check` and `try` needs `--server <url>` or `KITSHN_SERVER`.
 - Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), or the OIDC token of a GitHub Actions run with `id-token: write`.

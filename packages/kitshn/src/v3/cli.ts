@@ -51,6 +51,8 @@ export interface CliIo {
   readonly err: (line: string) => void;
   /** The bytes of a stream op. */
   readonly write: (bytes: Uint8Array) => void;
+  /** All of stdin as UTF-8 text, for `op --input -`. */
+  readonly stdin?: () => Promise<string>;
   readonly fetch?: Fetch;
   /** The credentials of each call; by default `credentials` of `env`. A `fetch` that adds its own gives none here. */
   readonly credentials?: () => Promise<Readonly<Record<string, string>>>;
@@ -75,9 +77,10 @@ kitshn share <file|localhost:<port>> --card <id> --hostname <name>
 kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]
                                                run one compose, cf-app or site app on 127.0.0.1, with store
                                                values from .env.local and --env; --check stops after the route check
-kitshn op <name> [<json input>] [--passkey] [--body <file>] [--reason <text>]
-                                               call any kernel or plugin op; --reason tells the approver
-                                               why, if the call waits for approval
+kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [--reason <text>]
+                                               call any kernel or plugin op; --input reads the JSON input
+                                               from a file, or from stdin with -; --reason tells the
+                                               approver why, if the call waits for approval
 Every command but check and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret> or a GitHub
 Actions OIDC token. An op that waits for approval prints its /ask link and exits 3: run it again once approved.`;
 
@@ -826,13 +829,28 @@ async function share(client: OpClient, io: CliIo, target: string, cardId: string
 
 // ── op ───────────────────────────────────────────────────────────────────────
 
+/** How much of an input that is not JSON a usage error shows: an `--input` file can be large. */
+const SHOWN_INPUT_CHARS = 200;
+
+/** The JSON text of `--input`: a file, or stdin for `-`. */
+async function inputText(io: CliIo, from: string): Promise<string> {
+  if (from !== "-") {
+    const file = resolve(io.cwd, from);
+    if (!existsSync(file)) return usage(`The --input file ${file} does not exist.`);
+    return readFileSync(file, "utf8");
+  }
+  if (io.stdin === undefined) return usage("--input - needs stdin, and this command has none.");
+  return io.stdin();
+}
+
 async function op(client: OpClient, io: CliIo, name: string, json: string | undefined, options: CallOptions) {
   let input: unknown = {};
   if (json !== undefined) {
     try {
       input = JSON.parse(json);
     } catch {
-      return usage(`The input of ${name} is not JSON: ${json}`);
+      const shown = json.length > SHOWN_INPUT_CHARS ? `${json.slice(0, SHOWN_INPUT_CHARS)}…` : json;
+      return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
   const answer = await client.call(name, input, options);
@@ -857,6 +875,7 @@ const OPTIONS = {
   hostname: { type: "string" },
   passkey: { type: "boolean" },
   body: { type: "string" },
+  input: { type: "string" },
   reason: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
@@ -929,8 +948,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
         );
       default: {
         const name = rest[0] ?? usage("op needs an op name, such as card.move.");
+        if (values.input !== undefined && rest[1] !== undefined)
+          return usage("op takes its input as an argument or with --input, not both.");
+        // `--body` takes a file path only, so the two flags never share stdin.
+        if (values.input === "-" && values.body === "-")
+          return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
+        const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
         const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
-        return await op(client, io, name, rest[1], {
+        return await op(client, io, name, json, {
           passkey: values.passkey ?? false,
           ...(body === undefined ? {} : { body }),
           ...(values.reason === undefined ? {} : { reason: values.reason }),

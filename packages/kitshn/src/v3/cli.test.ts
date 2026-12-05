@@ -32,7 +32,12 @@ function files(entries: Record<string, string>) {
 const recipe = (apps: string) =>
   `import { defineApps } from "kitshn";\nexport default defineApps(${apps});\n`;
 
-async function cli(argv: string[], answer: (call: Recorded) => Reply, env: Record<string, string> = {}) {
+async function cli(
+  argv: string[],
+  answer: (call: Recorded) => Reply,
+  env: Record<string, string> = {},
+  stdin?: string,
+) {
   server = await fakeKitshn(answer);
   return runCli(argv, {
     env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
@@ -40,6 +45,7 @@ async function cli(argv: string[], answer: (call: Recorded) => Reply, env: Recor
     out: (line) => out.push(line),
     err: (line) => err.push(line),
     write: (chunk) => (bytes += new TextDecoder().decode(chunk)),
+    ...(stdin === undefined ? {} : { stdin: async () => stdin }),
   });
 }
 
@@ -438,6 +444,36 @@ describe("kitshn op", () => {
       EXIT.ok,
     );
     expect(bytes).toBe("a b\n");
+  });
+
+  it("reads the input from stdin with --input -, also when it is too large for an argument", async () => {
+    const input = { cardId: "box", argv: ["cat"], stdin: "é".repeat(300_000) };
+    expect(await cli(["op", "exec.call", "--input", "-"], () => run(null), {}, JSON.stringify(input))).toBe(
+      EXIT.ok,
+    );
+    expect(server.calls[0]?.input).toEqual(input);
+  });
+
+  it("reads the input from a file with --input <file>, relative to the working folder", async () => {
+    files({ "in/move.json": `{"cardId":"a","toRoomId":"r"}` });
+    expect(await cli(["op", "card.move", "--input", "in/move.json"], () => run(null))).toBe(EXIT.ok);
+    expect(server.calls[0]?.input).toEqual({ cardId: "a", toRoomId: "r" });
+  });
+
+  it("refuses --input with a JSON argument, with --body - on stdin, with no stdin, and with a missing file", async () => {
+    const refused: Array<[string[], string]> = [
+      [["op", "card.move", "{}", "--input", "-"], "not both"],
+      [["op", "files.publish", "--input", "-", "--body", "-"], "--body - cannot"],
+      [["op", "card.move", "--input", "missing.json"], "does not exist"],
+    ];
+    for (const [argv, message] of refused) {
+      expect(await cli(argv, () => run(null), {}, "{}")).toBe(EXIT.usage);
+      expect(err.at(-1)).toContain(message);
+      expect(server.calls).toHaveLength(0);
+      await server.close();
+    }
+    expect(await cli(["op", "card.move", "--input", "-"], () => run(null))).toBe(EXIT.usage);
+    expect(err.at(-1)).toContain("needs stdin");
   });
 
   it("refuses input that is not JSON", async () => {
