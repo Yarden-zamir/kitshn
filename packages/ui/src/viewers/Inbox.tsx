@@ -1,25 +1,37 @@
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
 // window, auto-advance, revoke), and the bottom-right toast announces a new Ask on desktop.
+import type { Graph } from "@kitshn/core/client";
 import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
 import { targetName, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
+import { PendingMoveDiff } from "../rooms/PendingMoves.tsx";
+import { moveOfAsk } from "../rooms/pending-moves.ts";
 import { Toast } from "../primitives/Toast.tsx";
 
 export interface InboxPanelProps {
   readonly asks: readonly AskView[];
   readonly source: AskSource;
+  /** The map, for the matrix diff of an Ask that moves a card or Folder. */
+  readonly graph: Graph;
   readonly onClose: () => void;
 }
 
-export function InboxPanel({ asks, source, onClose }: InboxPanelProps) {
+export function InboxPanel({ asks, source, graph, onClose }: InboxPanelProps) {
   const first = asks[0];
   return (
     <OverlayPanel heading="Inbox" onClose={onClose}>
       {first ? (
         <div className="inbox">
-          <AskApp askId={first.id} source={source} />
+          <AskApp
+            askId={first.id}
+            source={source}
+            moveOf={(ask, now) => {
+              const move = moveOfAsk(graph, ask, false);
+              return move && <PendingMoveDiff graph={graph} move={move} now={now} />;
+            }}
+          />
         </div>
       ) : (
         <p className="muted">No asks wait for you.</p>

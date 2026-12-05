@@ -1,0 +1,40 @@
+// The matrix diff of an Ask that moves a card or Folder, for the standalone `/ask/<askId>` page. The page loads this
+// module and the map state only for such an Ask, so the route-own code stays inside its budget (bundle-guard.ts).
+import { buildGraph, type Graph, type GraphInput } from "@kitshn/core/client";
+import { useEffect, useState } from "react";
+import { RoomColors } from "../rooms/EntityText.tsx";
+import { roomColors } from "../rooms/model.ts";
+import { PendingMoveDiff } from "../rooms/PendingMoves.tsx";
+import { moveOfAsk } from "../rooms/pending-moves.ts";
+import type { AskView } from "./model.ts";
+
+export interface MoveDiffProps {
+  readonly ask: AskView;
+  readonly now: number;
+  /** Reads the map of the viewer (`GET /api/state`, or the demo map). The page passes one stable function. */
+  readonly load: () => Promise<GraphInput>;
+}
+
+/** Shows nothing while the map loads, when it fails, and when the move is not on the map of this viewer. */
+export default function MoveDiff({ ask, now, load }: MoveDiffProps) {
+  const [graph, setGraph] = useState<Graph | null>(null);
+  useEffect(() => {
+    let live = true;
+    load().then(
+      (input) => {
+        if (live) setGraph(buildGraph(input));
+      },
+      (error: unknown) => console.warn("Could not read the map for the move", error),
+    );
+    return () => {
+      live = false;
+    };
+  }, [load]);
+  const move = graph && moveOfAsk(graph, ask, false);
+  if (!graph || !move) return null;
+  return (
+    <RoomColors value={roomColors(graph)}>
+      <PendingMoveDiff graph={graph} move={move} now={now} />
+    </RoomColors>
+  );
+}

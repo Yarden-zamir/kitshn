@@ -215,6 +215,36 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
   return packRoomSlots(graph, room, layout.slots, cols);
 }
 
+/** The top-level Rooms in map order: Private first, then by name. */
+const topRooms = (graph: Graph): Room[] =>
+  mapRooms(graph)
+    .filter((room) => room.parentRoomId === null)
+    .sort((a, b) => Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b));
+
+/** The accent of each top-level Room, in turn. Private has none: it stays flush. */
+const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
+
+const colorCache = new WeakMap<Graph, ReadonlyMap<RoomId, string>>();
+
+/**
+ * The accent of every Room as a CSS value: a top-level Room takes the next color in map order, a Folder takes the
+ * color of its Room, Private takes none. The map and every Room chip read it, so a Room has one color everywhere.
+ */
+export function roomColors(graph: Graph): ReadonlyMap<RoomId, string> {
+  const cached = colorCache.get(graph);
+  if (cached) return cached;
+  const colors = new Map<RoomId, string>();
+  topRooms(graph)
+    .filter((room) => room.id !== PRIVATE_ROOM_ID)
+    .forEach((room, index) => colors.set(room.id, `var(${ROOM_COLORS[index % ROOM_COLORS.length]})`));
+  for (const room of mapRooms(graph)) {
+    const parent = room.parentRoomId === null ? undefined : colors.get(room.parentRoomId);
+    if (parent !== undefined) colors.set(room.id, parent);
+  }
+  colorCache.set(graph, colors);
+  return colors;
+}
+
 /** Shelf width of the automatic room flow, in world units. */
 const SHELF = 1400;
 
@@ -226,9 +256,7 @@ export function layoutRoomsFrom(
   /** The ghost cards that each top-level room shows below its grid (pending moves): its frame grows for them. */
   ghosts?: ReadonlyMap<RoomId, number>,
 ): RoomBox[] {
-  const rooms = mapRooms(graph)
-    .filter((room) => room.parentRoomId === null)
-    .sort((a, b) => Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b));
+  const rooms = topRooms(graph);
   const sized = rooms.map((room) => {
     const saved = roomsLayout[room.id];
     const packed = packRoomSlots(graph, room, slots, saved?.cols ?? null);
@@ -387,6 +415,9 @@ export function cardDeleteBlock(
     return { disabled: true, hint: "It runs cards. Move or delete them first." };
   return { disabled: false };
 }
+
+/** The short mark of each tier. */
+export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
 
 /** Who the Who drawer picks: a Member, or Everyone. Everyone is `public: true` on a Room or card, not a Member. */
 export type WhoPick =

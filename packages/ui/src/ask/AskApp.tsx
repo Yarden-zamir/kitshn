@@ -1,5 +1,6 @@
 import type { AskId, OpResult } from "@kitshn/core/client";
 import {
+  type ReactNode,
   startTransition,
   useEffect,
   useOptimistic,
@@ -56,7 +57,14 @@ export function useNow(stepMs: number) {
   return now;
 }
 
-export function AskApp({ askId, source }: { readonly askId: AskId; readonly source: AskSource }) {
+export interface AskAppProps {
+  readonly askId: AskId;
+  readonly source: AskSource;
+  /** What an Ask that moves a card or Folder does to access, as a matrix diff. null for any other Ask. */
+  readonly moveOf?: (ask: AskView, now: number) => ReactNode;
+}
+
+export function AskApp({ askId, source, moveOf }: AskAppProps) {
   const [queue, dispatch] = useReducer(queueReducer, EMPTY_QUEUE);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [toast, setToast] = useState<ToastState>(null);
@@ -195,6 +203,7 @@ export function AskApp({ askId, source }: { readonly askId: AskId; readonly sour
         onAnswer={(input) => onAnswer(input, ask)}
         onRevoke={() => onRevoke(ask)}
         onGo={(index) => dispatch({ type: "go", index })}
+        move={moveOf?.(ask, now)}
       />
       {toast && (
         <ToastRegion>

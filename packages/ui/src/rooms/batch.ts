@@ -2,6 +2,7 @@
 // Promote Wires → Room), a Folder, and the shared direct Wires of a Room that can move up onto it (Hoist). The plans
 // are pure; the runs send one op each and stop at the first refusal, which the store shows as the map notice.
 import {
+  buildGraph,
   cardTarget,
   effectiveWires,
   isActive,
@@ -13,9 +14,11 @@ import {
   type RoomId,
   type Target,
   type Wire,
+  type WireId,
 } from "@kitshn/core/client";
-import { localRefusal, wireSetInput } from "./apply.ts";
+import { applyCall, localRefusal, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
+import { tierDiff, type TierDiff } from "./impact.ts";
 import {
   PRIVATE_ROOM_ID,
   cardsInside,
@@ -37,6 +40,12 @@ const fieldsOf = ({ who, level, ops, needsPasskey, asks, endsAt }: Wire): WireFi
   asks,
   endsAt,
 });
+
+/**
+ * The key of the grant that a Wire gives, whatever target it sits on. Equal Wires share it, and it stays the same
+ * when the Worker gives an optimistic Wire its real id.
+ */
+export const grantKey = (wire: Wire) => JSON.stringify(fieldsOf(wire));
 
 /** One grant that several cards hold as equal direct Wires: same Member, level, ops, Asks, passkey and end. */
 export interface SharedWire {
@@ -110,8 +119,8 @@ export interface HoistOption {
   readonly alreadyOnRoom: boolean;
   /** Every active direct copy of this Wire on cards inside the parent Room (all removed on hoist). */
   readonly wires: readonly Wire[];
-  /** Cards in the parent Room that do not hold this Wire directly yet (0 if the Room already holds it). */
-  readonly newlyReached: number;
+  /** The cards in the parent Room that gain this Wire by the hoist (none if the Room already holds it). */
+  readonly reached: readonly Card[];
 }
 
 export type HoistToParentPlan =
@@ -176,9 +185,9 @@ export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now:
       const selectedCount = new Set(group.wires.map((wire) => wire.targetId)).size;
       const roomCopies = roomGroups.get(key)?.wires ?? group.wires;
       const alreadyOnRoom = roomEffectiveKeys.has(key);
-      const newlyReached = alreadyOnRoom
-        ? 0
-        : allInRoom.filter((card) => !(cardEffectiveKeys.get(card.id)?.has(key) ?? false)).length;
+      const reached = alreadyOnRoom
+        ? []
+        : allInRoom.filter((card) => !(cardEffectiveKeys.get(card.id)?.has(key) ?? false));
       return {
         key,
         fields: group.fields,
@@ -186,7 +195,7 @@ export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now:
         allSelected: selectedCount === cards.length,
         alreadyOnRoom,
         wires: roomCopies,
-        newlyReached,
+        reached,
       };
     })
     .sort((a, b) => Number(b.allSelected) - Number(a.allSelected) || b.selectedCount - a.selectedCount);
@@ -306,9 +315,18 @@ export async function revokeAll(store: RoomsStore, wires: readonly Wire[]) {
   return true;
 }
 
+/** The Wires that a new Room starts with: the shared direct Wires of its cards, then the taken ones, once each. */
+function newRoomWires(grants: readonly SharedWire[], taken: readonly WireFields[]): WireFields[] {
+  const byKey = new Map<string, WireFields>();
+  for (const fields of [...grants.map((group) => group.fields), ...taken])
+    byKey.set(JSON.stringify(fields), fields);
+  return [...byKey.values()];
+}
+
 /**
  * Extract: a new top-level Room, then every card moves in. With `withWires` (Promote Wires → Room) the shared direct
- * Wires go onto the Room first and their per-card copies go last, so no card loses a grant on the way.
+ * Wires go onto the Room first and their per-card copies go last, so no card loses a grant on the way. `taken`: more
+ * Wires for the new Room, such as copies of the Wires of the Room that the cards leave.
  */
 export async function extractToRoom(
   store: RoomsStore,
@@ -316,12 +334,13 @@ export async function extractToRoom(
   plan: RoomPlan,
   name: string,
   withWires: boolean,
+  taken: readonly WireFields[] = [],
 ): Promise<RoomId | null> {
   const created = await store.run("room.create", { name, parentRoomId: null, public: false });
   if (!created.ok) return null;
   const roomId = created.data.roomId;
   const grants = withWires ? plan.grants : [];
-  for (const { fields } of grants) {
+  for (const fields of newRoomWires(grants, taken)) {
     const set = await store.run("wire.set", wireSetInput(roomTarget(roomId), null, fields));
     if (!set.ok) return roomId;
   }
@@ -336,7 +355,9 @@ export async function extractToRoom(
     return roomId;
   store.setNotice(
     `Made ${name} with ${plural(plan.cards.length, "card")}` +
-      (grants.length > 0 ? ` and ${plural(grants.length, "Wire")} on the Room.` : "."),
+      (grants.length + taken.length > 0
+        ? ` and ${plural(newRoomWires(grants, taken).length, "Wire")} on the Room.`
+        : "."),
   );
   return roomId;
 }
@@ -442,4 +463,94 @@ export async function setPublicAll(store: RoomsStore, cards: readonly Card[], on
     if (!set.ok) return false;
   }
   return true;
+}
+
+// --- one card: what Hoist and New Room do, for the preview in its Access Matrix -----------------------------------
+
+/** `snapshot` after `calls`, as the optimistic UI applies them. `ids` names what each call creates. */
+function graphAfter(snapshot: RoomsSnapshot, calls: readonly Call[], idOf: (index: number) => string): Graph {
+  return buildGraph(calls.reduce((next, call, index) => applyCall(next, call, idOf(index)), snapshot).graph);
+}
+
+/** Hoisting direct Wires of one card onto its Room or Folder. */
+export interface CardHoist {
+  readonly room: Room;
+  readonly items: readonly HoistOption[];
+  readonly calls: readonly Call[];
+  /** The matrix of the card after the hoist. */
+  readonly diff: TierDiff;
+  /** The other cards in the Room that gain a hoisted Wire. Empty: the hoist keeps every access the same. */
+  readonly widened: readonly Card[];
+}
+
+/**
+ * What hoisting does for `card`: every active direct Wire, or only the grants of `keys` (`grantKey`). null: the card
+ * holds none that can go up (no active direct Wire, or it sits in Private).
+ */
+export function cardHoist(
+  snapshot: RoomsSnapshot,
+  graph: Graph,
+  card: Card,
+  keys: ReadonlySet<string> | null,
+  now: number,
+): CardHoist | null {
+  const plan = hoistToParentPlan(graph, [card.id], now);
+  if (plan.kind !== "ready") return null;
+  const items = plan.items.filter((item) => keys === null || keys.has(item.key));
+  if (items.length === 0) return null;
+  const calls = hoistOptionsCalls(graph, plan.room.id, items, now);
+  const after = graphAfter(snapshot, calls, (index) => `preview-wire-${index}`);
+  return {
+    room: plan.room,
+    items,
+    calls,
+    diff: tierDiff(graph, after, [card], now),
+    widened: [...new Set(items.flatMap((item) => item.reached))],
+  };
+}
+
+/** The id of the Room that a New Room preview makes. The Worker picks the real one. */
+const PREVIEW_ROOM = "preview:new-room" as RoomId;
+
+/** A new Room made from one card. */
+export interface CardRoom {
+  readonly plan: RoomPlan;
+  /** The active Wires that reach the card through its Room today: they stop unless the new Room takes a copy. */
+  readonly takeable: readonly Wire[];
+  /** The copies that the new Room takes. */
+  readonly taken: readonly WireFields[];
+  /** The new Room as the preview shows it. */
+  readonly room: Room;
+  /** The matrix of the card after the new Room. */
+  readonly diff: TierDiff;
+}
+
+/** What New Room does for `card`: its direct Wires go onto the Room, and so do copies of the Wires in `takenIds`. */
+export function cardRoom(
+  snapshot: RoomsSnapshot,
+  graph: Graph,
+  card: Card,
+  name: string,
+  takenIds: ReadonlySet<WireId>,
+  now: number,
+): CardRoom {
+  const plan = roomPlan(graph, [card.id], now);
+  const takeable = wiresBelowTop(graph, cardTarget(card.id)).filter(
+    (wire) => wire.targetKind === "room" && isActive(wire, now),
+  );
+  const taken = takeable.filter((wire) => takenIds.has(wire.id)).map(fieldsOf);
+  const room: Room = { id: PREVIEW_ROOM, parentRoomId: null, name, public: false };
+  const calls: Call[] = [
+    { name: "room.create", input: { name, parentRoomId: null, public: false } },
+    ...newRoomWires(plan.grants, taken).map((fields): Call => ({
+      name: "wire.set",
+      input: wireSetInput(roomTarget(room.id), null, fields),
+    })),
+    { name: "card.move", input: { cardId: card.id, toRoomId: room.id } },
+    ...plan.grants.flatMap((group) =>
+      group.wires.map((wire): Call => ({ name: "wire.delete", input: { wireId: wire.id } })),
+    ),
+  ];
+  const after = graphAfter(snapshot, calls, (index) => (index === 0 ? room.id : `preview-wire-${index}`));
+  return { plan, takeable, taken, room, diff: tierDiff(graph, after, [card], now) };
 }

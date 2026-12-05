@@ -18,8 +18,7 @@ import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { publicCall, wireSetInput } from "./apply.ts";
-import { EVERYONE, EVERYONE_LABEL, EVERYONE_LEVEL, type WhoPick } from "./model.ts";
-import { LEVEL_MARK } from "./RoomCard.tsx";
+import { EVERYONE, EVERYONE_LABEL, EVERYONE_LEVEL, LEVEL_MARK, type WhoPick } from "./model.ts";
 import type { Call } from "./source.ts";
 
 const MINUTE = 60_000;

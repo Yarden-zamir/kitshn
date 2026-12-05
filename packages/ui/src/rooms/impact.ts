@@ -1,16 +1,17 @@
-// What an action does before it runs: the gate of the one rule for the viewer, and the access that a move or a
-// `public` change gains or loses. Pure and synchronous: it runs `evaluateRule` and `effectiveAudience` of the core,
+// What an action does before it runs: the gate of the one rule for the viewer, and the matrix diff of the access
+// that a move, a hoist or a new Room gains or loses. Pure and synchronous: it runs `evaluateRule` and `effectiveAudience` of the core,
 // so the preview and the kernel cannot disagree (docs/v3/architecture.md section 2.2).
 import {
+  KITSHN_ROOM_ID,
   LEVELS,
   PRIVATE_ROOM_ID,
   asTarget,
-  atLeast,
   cardTarget,
   covers,
   effectiveAudience,
   effectiveWires,
   evaluateRule,
+  inheritanceChain,
   isActive,
   isPublic,
   kernelRequirements,
@@ -30,7 +31,6 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
-import { directWires } from "./model.ts";
 
 export type GateKind = "allow" | "passkey" | "ask" | "deny";
 
@@ -47,6 +47,8 @@ export interface Gate {
   readonly approverName?: string;
   /** One sentence: why this gate applies. */
   readonly reason: string;
+  /** The word on the gate tag when it is not the word of `kind`: `Paused`. */
+  readonly label?: string;
 }
 
 export const ALLOW: Gate = { kind: "allow", reason: "Allowed." };
@@ -181,7 +183,8 @@ export function kernelGate(
   now: number,
   options?: GateOptions,
 ): Gate {
-  if (isPaused(options) && blockedByPause(call)) return { kind: "deny", reason: "kitshn is paused." };
+  if (isPaused(options) && blockedByPause(call))
+    return { kind: "deny", label: "Paused", reason: "kitshn is paused." };
   const requirements = kernelRequirements(graph, call);
   const absent = requirements.find((need) => need.targetKind === "room" && !graph.rooms.has(need.targetId));
   if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
@@ -239,87 +242,120 @@ export const publicGate = (
       ),
   );
 
-/** One Member whose highest level changes on at least one card. null: no level. */
-export interface LevelChange {
-  readonly member: Member;
-  readonly before: Level | null;
-  readonly after: Level | null;
+/**
+ * How a chip of the matrix diff reads. `same`: the Member keeps the tier. `gain` and `lose`: the change gives or
+ * takes it. `rise`: the tier stays, and its Wire leaves the card for a Room (Hoist, New Room). `copy`: the tier stays
+ * through a copy of the Wire on a new Room.
+ */
+export type DiffTone = "same" | "gain" | "lose" | "rise" | "copy";
+
+/** One Member on one tier of the matrix diff. */
+export interface DiffChip {
+  readonly key: string;
+  readonly tone: DiffTone;
+  /** null: Everyone (`public`). */
+  readonly member: Member | null;
+  readonly level: Level;
+  /** The Wire that holds the tier after the change, or before it for `lose`. null for Everyone. */
+  readonly wire: Wire | null;
+  /** The Room that the Wire or `public` comes from. null: it sits on the card itself. */
+  readonly via: string | null;
+  /** The Wire sits on the top Room, which no move changes. */
+  readonly top: boolean;
+  /** How many of the cards the chip is true for. */
+  readonly count: number;
 }
 
-export interface AccessDiff {
-  /** Members that reach higher after the change. */
-  readonly gained: readonly LevelChange[];
-  /** Members that reach lower, or not at all, after the change. */
-  readonly lost: readonly LevelChange[];
-  /** Cards that turn public (Everyone, view). */
-  readonly gainsPublic: readonly Card[];
-  /** Cards that stop being public. */
-  readonly losesPublic: readonly Card[];
-  /** Cards that stay public because their own `public` is on. */
-  readonly ownPublic: readonly Card[];
-  /** The active Wires directly on the cards after the change: they move with them, so their access stays. */
-  readonly keptDirect: readonly Wire[];
+/** What a change does to the access of cards, as the tiers of one Access Matrix. */
+export interface TierDiff {
+  /** How many cards the diff covers. A chip with a lower `count` shows "N of M". */
+  readonly total: number;
+  readonly tiers: Readonly<Record<Level, readonly DiffChip[]>>;
 }
 
-export const changesAccess = (diff: AccessDiff) =>
-  diff.gained.length + diff.lost.length + diff.gainsPublic.length + diff.losesPublic.length > 0;
+export const changesAccess = (diff: TierDiff) =>
+  LEVELS.some((level) => diff.tiers[level].some((chip) => chip.tone === "gain" || chip.tone === "lose"));
 
-/** The highest level of each Wire Member on a target. */
-function levelsOn(graph: Graph, target: Target, now: number): Map<MemberId, Level> {
-  const levels = new Map<MemberId, Level>();
+const onTop = (wire: Wire) => wire.targetKind === "room" && wire.targetId === KITSHN_ROOM_ID;
+const onCard = (wire: Wire) => wire.targetKind === "card";
+
+/** The active Wire that gives each Member each tier on a card, nearest first, without the Wires of the top Room. */
+function tierWires(graph: Graph, target: Target, now: number): Map<string, Wire> {
+  const held = new Map<string, Wire>();
   for (const wire of effectiveWires(graph, target)) {
-    if (!isActive(wire, now)) continue;
-    const had = levels.get(wire.who);
-    if (had === undefined || !atLeast(had, wire.level)) levels.set(wire.who, wire.level);
+    if (onTop(wire) || !isActive(wire, now)) continue;
+    const key = `${wire.who} ${wire.level}`;
+    if (!held.has(key)) held.set(key, wire);
   }
-  return levels;
+  return held;
 }
 
-const rank = (level: Level | null) => (level === null ? -1 : LEVELS.indexOf(level));
+const viaOf = (graph: Graph, wire: Wire) => (onCard(wire) ? null : targetName(graph, asTarget(wire)));
+
+/** The Room above `target` that makes it public, or null when its own `public` does. */
+function publicVia(graph: Graph, target: Target): string | null {
+  const room = inheritanceChain(graph, target)
+    .slice(1)
+    .find((link) => link.targetKind === "room" && graph.rooms.get(link.targetId)?.public === true);
+  return room === undefined ? null : targetName(graph, room);
+}
 
 /**
- * The access diff of `cards` between `graph` and `after`, the same graph with the change applied. A Member that
- * gains on one card and loses on another shows in both lists.
+ * The matrix diff of `cards` between `graph` and `after`, the same graph with the change applied. Each Member shows
+ * once per tier, with the Wire that holds it. The Wires of the top Room come last and never change: no move, hoist
+ * or new Room touches them.
  */
-export function accessDiff(graph: Graph, after: Graph, cards: readonly Card[], now: number): AccessDiff {
-  const gained = new Map<MemberId, LevelChange>();
-  const lost = new Map<MemberId, LevelChange>();
-  const gainsPublic: Card[] = [];
-  const losesPublic: Card[] = [];
-  const ownPublic: Card[] = [];
-  const keptDirect: Wire[] = [];
+export function tierDiff(graph: Graph, after: Graph, cards: readonly Card[], now: number): TierDiff {
+  const chips = new Map<string, DiffChip>();
+  const add = (chip: Omit<DiffChip, "key" | "count">, id: string) => {
+    const key = `${chip.tone} ${chip.level} ${id}`;
+    const seen = chips.get(key);
+    chips.set(key, seen ? { ...seen, count: seen.count + 1 } : { ...chip, key, count: 1 });
+  };
   for (const card of cards) {
     const target = cardTarget(card.id);
-    const before = levelsOn(graph, target, now);
-    const next = levelsOn(after, target, now);
-    for (const id of new Set([...before.keys(), ...next.keys()])) {
-      const member = graph.members.get(id);
+    const before = tierWires(graph, target, now);
+    const next = tierWires(after, target, now);
+    for (const [key, was] of before) {
+      const is = next.get(key);
+      const member = graph.members.get(was.who);
       if (member === undefined) continue;
-      const change = { member, before: before.get(id) ?? null, after: next.get(id) ?? null };
-      const step = rank(change.after) - rank(change.before);
-      if (step === 0) continue;
-      const into = step > 0 ? gained : lost;
-      const seen = into.get(id);
-      // Across cards, keep the widest change of each Member.
-      if (seen === undefined || Math.abs(step) > Math.abs(rank(seen.after) - rank(seen.before)))
-        into.set(id, change);
+      if (is === undefined) {
+        add({ tone: "lose", member, level: was.level, wire: was, via: viaOf(graph, was), top: false }, key);
+        continue;
+      }
+      const tone: DiffTone =
+        onCard(was) && !onCard(is)
+          ? "rise"
+          : is.targetKind === "room" && !graph.rooms.has(is.targetId)
+            ? "copy"
+            : "same";
+      add({ tone, member, level: is.level, wire: is, via: viaOf(after, is), top: false }, key);
+    }
+    for (const [key, is] of next) {
+      const member = after.members.get(is.who);
+      if (before.has(key) || member === undefined) continue;
+      add({ tone: "gain", member, level: is.level, wire: is, via: viaOf(after, is), top: false }, key);
     }
     const was = isPublic(graph, target);
     const is = isPublic(after, target);
-    if (!was && is) gainsPublic.push(card);
-    if (was && !is) losesPublic.push(card);
-    if (was && is && (after.cards.get(card.id)?.public ?? false)) ownPublic.push(card);
-    keptDirect.push(...directWires(after, target).filter((wire) => isActive(wire, now)));
+    if (was || is) {
+      const tone: DiffTone = was && is ? "same" : is ? "gain" : "lose";
+      const via = is ? publicVia(after, target) : publicVia(graph, target);
+      add({ tone, member: null, level: "view", wire: null, via, top: false }, "everyone");
+    }
+    for (const wire of effectiveWires(after, target)) {
+      const member = after.members.get(wire.who);
+      if (!onTop(wire) || !isActive(wire, now) || member === undefined) continue;
+      add({ tone: "same", member, level: wire.level, wire, via: viaOf(after, wire), top: true }, wire.id);
+    }
   }
-  const byName = (a: LevelChange, b: LevelChange) => a.member.name.localeCompare(b.member.name);
-  return {
-    gained: [...gained.values()].toSorted(byName),
-    lost: [...lost.values()].toSorted(byName),
-    gainsPublic,
-    losesPublic,
-    ownPublic,
-    keptDirect,
-  };
+  const all = [...chips.values()];
+  const tier = (level: Level) => [
+    ...all.filter((chip) => chip.level === level && !chip.top),
+    ...all.filter((chip) => chip.level === level && chip.top),
+  ];
+  return { total: cards.length, tiers: { control: tier("control"), use: tier("use"), view: tier("view") } };
 }
 
 /** `graph` with the cards changed: indexes stay valid while no Wire, Member or Room changes. */
@@ -329,29 +365,24 @@ const withCards = (graph: Graph, change: (card: Card) => Card, cards: readonly C
   return { ...graph, cards: next };
 };
 
-/** The access diff of moving `cards` to `toRoomId`. A card that enters Private loses its direct Wires (apply.ts). */
-export function moveDiff(graph: Graph, cards: readonly Card[], toRoomId: RoomId, now: number): AccessDiff {
-  const moving = cards.filter((card) => graph.cards.has(card.id) && card.roomId !== toRoomId);
+/**
+ * The matrix diff of moving `cards` to `toRoomId`. A card that is there already counts with no change, so a diff of
+ * several cards covers all of them. A card that enters Private loses its direct Wires (apply.ts).
+ */
+export function moveDiff(graph: Graph, cards: readonly Card[], toRoomId: RoomId, now: number): TierDiff {
+  const known = cards.filter((card) => graph.cards.has(card.id));
+  const moving = known.filter((card) => card.roomId !== toRoomId);
   const moved = withCards(graph, (card) => ({ ...card, roomId: toRoomId }), moving);
-  if (toRoomId !== PRIVATE_ROOM_ID) return accessDiff(graph, moved, moving, now);
+  if (toRoomId !== PRIVATE_ROOM_ID) return tierDiff(graph, moved, known, now);
   const wiresOn = new Map(graph.wiresOn);
   for (const card of moving) wiresOn.delete(targetKey(cardTarget(card.id)));
-  return accessDiff(graph, { ...moved, wiresOn }, moving, now);
+  return tierDiff(graph, { ...moved, wiresOn }, known, now);
 }
 
-/** The access diff of turning `public` on or off for `cards`. */
-export const publicDiff = (graph: Graph, cards: readonly Card[], on: boolean, now: number) =>
-  accessDiff(
-    graph,
-    withCards(graph, (card) => ({ ...card, public: on }), cards),
-    cards,
-    now,
-  );
-
-/** The access diff of moving the Folder `folder` under `toParentRoomId`: its cards inherit the new parent. */
-export function folderMoveDiff(graph: Graph, folder: Room, toParentRoomId: RoomId, now: number): AccessDiff {
+/** The matrix diff of moving the Folder `folder` under `toParentRoomId`: its cards inherit the new parent. */
+export function folderMoveDiff(graph: Graph, folder: Room, toParentRoomId: RoomId, now: number): TierDiff {
   const rooms = new Map(graph.rooms);
   rooms.set(folder.id, { ...folder, parentRoomId: toParentRoomId });
   const cards = [...graph.cards.values()].filter((card) => card.roomId === folder.id);
-  return accessDiff(graph, { ...graph, rooms }, cards, now);
+  return tierDiff(graph, { ...graph, rooms }, cards, now);
 }

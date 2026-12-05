@@ -1,10 +1,16 @@
-// The Rooms and Folders that cards can move to (`card.move`), as one button each. The current one is pressed. Under
-// each other Room: its gate for the viewer and what the move does to access (impact.ts).
+// The Move picker: one pill per Room or Folder that cards can move to (`card.move`), with the gate glyph of the
+// move. A hover or keyboard focus previews the move, a click runs it. On touch the first tap previews and the second
+// tap moves. The preview is the gate line here and the matrix diff that the caller shows (MatrixDiff.tsx).
 import type { Card, Graph, MemberId, PauseMode, Room, RoomId } from "@kitshn/core/client";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
-import { GateTag } from "./ActionGate.tsx";
-import { AccessRow } from "./Impact.tsx";
-import { changesAccess, moveDiff, moveGate } from "./impact.ts";
+import { cx } from "../primitives/cx.ts";
+import { GATE_GLYPH, GATE_LABEL } from "./ActionGate.tsx";
+import { RoomChip, RoomSwatch, type EntityNav } from "./EntityText.tsx";
+import { RequiresRow } from "./Impact.tsx";
+import { cardFace } from "./face.ts";
+import { moveDiff, moveGate, tierDiff, type Gate, type TierDiff } from "./impact.ts";
+import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import { mapRooms } from "./model.ts";
 
 /** `Home lab / Media` for a Folder, the name for a top-level Room. */
@@ -13,7 +19,32 @@ export const roomLabel = (graph: Graph, room: Room) =>
     ? room.name
     : `${graph.rooms.get(room.parentRoomId)?.name ?? "?"} / ${room.name}`;
 
-export interface MoveToProps {
+/** The Rooms that hold `cards`, the Room of the first card first. */
+export const roomsOf = (graph: Graph, cards: readonly Card[]): Room[] =>
+  [...new Set(cards.map((card) => card.roomId))].flatMap((id) => graph.rooms.get(id) ?? []);
+
+/** Whether the focus came from the keyboard. A tap focuses a pill too, and must not count as its preview. */
+function keyboardFocus(element: Element): boolean {
+  try {
+    return element.matches(":focus-visible");
+  } catch {
+    // An engine without `:focus-visible` (the test DOM): every focus counts.
+    return true;
+  }
+}
+
+/** Whether a finger made the click. A click is a pointer event, and the keyboard gives it no pointer type. */
+export const byTouch = (event: MouseEvent<HTMLElement>) =>
+  (event.nativeEvent as Partial<PointerEvent>).pointerType === "touch";
+
+/** A move that the picker previews: where to, what it does to access, and the gate that it needs. */
+export interface MovePreview {
+  readonly to: Room;
+  readonly diff: TierDiff;
+  readonly gate: Gate;
+}
+
+export interface MoveContext {
   readonly graph: Graph;
   /** The cards to move. */
   readonly cards: readonly Card[];
@@ -23,36 +54,167 @@ export interface MoveToProps {
   /** Whether `graph` is the full admin graph (`snapshot.admin`). */
   readonly admin?: boolean;
   readonly pauseMode?: PauseMode;
+}
+
+/** The preview of moving the cards to `toRoomId`, or null when there is no such Room. */
+export function movePreview(context: MoveContext, toRoomId: RoomId | null): MovePreview | null {
+  const { graph, cards, viewer, now, admin = true, pauseMode = "off" } = context;
+  const to = toRoomId === null ? undefined : graph.rooms.get(toRoomId);
+  if (to === undefined) return null;
+  return {
+    to,
+    diff: moveDiff(graph, cards, to.id, now),
+    gate: moveGate(graph, viewer, cards, to.id, now, { complete: admin, pauseMode }),
+  };
+}
+
+export interface RoomPickerProps extends MoveContext {
+  /** The Room whose move shows as the preview. */
+  readonly preview: RoomId | null;
+  readonly onPreview: (roomId: RoomId | null) => void;
   readonly onMove: (toRoomId: RoomId) => void;
 }
 
-export function MoveTo({ graph, cards, viewer, now, admin = true, pauseMode = "off", onMove }: MoveToProps) {
-  const options = { complete: admin, pauseMode };
+/** The pills of the Move picker, and under them the headline and the gate of the previewed move. */
+export function RoomPicker(props: RoomPickerProps) {
+  const { graph, cards, viewer, now, admin = true, pauseMode = "off", preview, onPreview, onMove } = props;
+  const shown = movePreview(props, preview);
+  const froms = roomsOf(graph, cards);
   return (
-    <div className="move-to" role="group" aria-label="Move to">
-      {mapRooms(graph).map((room) => {
-        const current = cards.every((card) => card.roomId === room.id);
-        const gate = current ? null : moveGate(graph, viewer, cards, room.id, now, options);
-        const diff = current ? null : moveDiff(graph, cards, room.id, now);
-        return (
-          <div key={room.id} className="move-to-row">
-            <span className="move-to-pick">
-              <Button
-                size="sm"
-                pressed={current}
-                disabled={gate?.kind === "deny"}
-                onClick={() => {
-                  if (!current) onMove(room.id);
-                }}
-              >
-                {roomLabel(graph, room)}
-              </Button>
-              {gate && <GateTag gate={gate} compact />}
-            </span>
-            {diff && changesAccess(diff) && <AccessRow graph={graph} diff={diff} now={now} />}
+    <div className="room-picker">
+      {/* The preview ends when the pointer leaves the group, not a pill: a preview that changes the height of a
+          centered dialog moves the pills, and a pill that slides from under the pointer must not end it. */}
+      <div
+        className="room-pills"
+        role="group"
+        aria-label="Move to"
+        onPointerLeave={(event) => {
+          if (event.pointerType !== "touch") onPreview(null);
+        }}
+      >
+        {mapRooms(graph).map((room) => {
+          const current = cards.every((card) => card.roomId === room.id);
+          const gate = current
+            ? null
+            : moveGate(graph, viewer, cards, room.id, now, { complete: admin, pauseMode });
+          const blocked = gate?.kind === "deny";
+          return (
+            <button
+              key={room.id}
+              type="button"
+              className={cx("room-pill", preview === room.id && "previewing", blocked && "blocked")}
+              aria-pressed={current}
+              aria-disabled={blocked || undefined}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch") onPreview(current ? null : room.id);
+              }}
+              onFocus={(event) => {
+                if (!current && keyboardFocus(event.currentTarget)) onPreview(room.id);
+              }}
+              onBlur={() => onPreview(null)}
+              onClick={(event) => {
+                if (current) return;
+                if (byTouch(event) && preview !== room.id) {
+                  onPreview(room.id);
+                  return;
+                }
+                if (!blocked) onMove(room.id);
+              }}
+            >
+              <RoomSwatch room={room} />
+              <span className="clip">{roomLabel(graph, room)}</span>
+              {gate && gate.kind !== "allow" && (
+                <span
+                  className="room-pill-gate"
+                  role="img"
+                  aria-label={`${gate.label ?? GATE_LABEL[gate.kind]}: ${gate.reason}`}
+                >
+                  {GATE_GLYPH[gate.kind]}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      {shown && (
+        <div className={cx("move-summary", shown.gate.kind === "deny" && "gate-deny")} role="status">
+          <div className="move-summary-head">
+            <MoveHeadline from={froms[0] ?? null} to={shown.to} more={Math.max(0, froms.length - 1)} />
+            {shown.gate.kind === "allow" && <span className="muted move-no-gate">No gate</span>}
           </div>
-        );
-      })}
+          <RequiresRow graph={graph} gate={shown.gate} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** `ROOM [Home lab] +1 more … [Move ▾]`: where the cards are, and the button that unfolds the picker. */
+export function RoomLine({
+  graph,
+  cards,
+  open,
+  onToggle,
+  nav,
+  children,
+}: {
+  readonly graph: Graph;
+  readonly cards: readonly Card[];
+  readonly open: boolean;
+  readonly onToggle: () => void;
+  readonly nav?: EntityNav | undefined;
+  /** What follows the Room chip: the tags of a previewed hoist or new Room. */
+  readonly children?: ReactNode;
+}) {
+  const [first, ...rest] = roomsOf(graph, cards);
+  return (
+    <div className="room-line">
+      <span className="label">Room</span>
+      {children ?? (
+        <>
+          {first && <RoomChip room={first} nav={nav} />}
+          {rest.length > 0 && <span className="muted room-line-more">+{rest.length} more</span>}
+        </>
+      )}
+      <Button size="sm" className="room-line-move" pressed={open} aria-expanded={open} onClick={onToggle}>
+        Move {open ? "▴" : "▾"}
+      </Button>
+    </div>
+  );
+}
+
+export interface MoveToProps extends MoveContext {
+  readonly onMove: (toRoomId: RoomId) => void;
+  /** Shows the access of the cards as it is while no move is previewed. Else the matrix shows with a preview only. */
+  readonly always?: boolean;
+  /** The line under the matrix. */
+  readonly foot?: string;
+}
+
+/**
+ * The picker with its own read-only matrix: `Move to…` of the map and the group panel. The card panel shows the
+ * preview in its Access Matrix instead (AccessMatrix.tsx).
+ */
+export function MoveTo({ onMove, always = false, foot, ...context }: MoveToProps) {
+  const [preview, setPreview] = useState<RoomId | null>(null);
+  const shown = movePreview(context, preview);
+  const { graph, cards, now } = context;
+  const [only] = cards;
+  const diff = shown?.diff ?? (always ? tierDiff(graph, graph, cards, now) : null);
+  return (
+    <div className="move-picker">
+      <RoomPicker {...context} preview={preview} onPreview={setPreview} onMove={onMove} />
+      {diff && (
+        <div className={cx("matrix move-matrix", shown && "previewing")}>
+          <header className="matrix-head">
+            <span className="tag plain">{cards.length === 1 ? "Card" : `${cards.length} cards`}</span>
+            <strong className="clip">{cards.length === 1 && only ? cardFace(only).title : ""}</strong>
+            {shown && <span className="tag accent">Preview · in {shown.to.name}</span>}
+          </header>
+          <MatrixDiff graph={graph} diff={diff} now={now} />
+          {foot !== undefined && <p className="matrix-foot">{foot}</p>}
+        </div>
+      )}
     </div>
   );
 }

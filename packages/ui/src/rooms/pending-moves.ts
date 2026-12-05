@@ -45,8 +45,8 @@ export function moveInput(ask: Pick<AskView, "op" | "command">): MoveInput | nul
     : null;
 }
 
-function pendingMove(graph: Graph, ask: AskView, mine: boolean, now: number): PendingMove | null {
-  if (statusAt(ask, now) !== "pending") return null;
+/** The move that `ask` asks for, on the map as it is. null: no move, or its card, Folder or Room is not on this map. */
+export function moveOfAsk(graph: Graph, ask: AskView, mine: boolean): PendingMove | null {
   const input = moveInput(ask);
   if (input === null) return null;
   const to = graph.rooms.get(input.to);
@@ -82,7 +82,7 @@ export function pendingMoves(
     for (const ask of asks) {
       if (seen.has(ask.id)) continue;
       seen.add(ask.id);
-      const move = pendingMove(graph, ask, mine, now);
+      const move = statusAt(ask, now) === "pending" ? moveOfAsk(graph, ask, mine) : null;
       if (move !== null) moves.push(move);
     }
   return moves;

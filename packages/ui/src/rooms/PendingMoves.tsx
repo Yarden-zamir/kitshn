@@ -18,8 +18,9 @@ import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { CardChip, RoomChip } from "./EntityText.tsx";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box } from "./grid.ts";
-import { AccessRow, MoveHeadline, endsIn } from "./Impact.tsx";
+import { endsIn } from "./Impact.tsx";
 import { folderMoveDiff, moveDiff } from "./impact.ts";
+import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import type { RoomBox } from "./model.ts";
 import { subjectName, type PendingMove } from "./pending-moves.ts";
 
@@ -213,15 +214,43 @@ export interface PendingMoveDialogProps {
   readonly onClose: () => void;
 }
 
-/** The move of an Ask, with its access diff and the answer that the viewer can give. */
-export function PendingMoveDialog(props: PendingMoveDialogProps) {
-  const { move, graph, now, onClose } = props;
-  const [busy, setBusy] = useState(false);
-  const { ask, subject } = move;
+/**
+ * What a pending move does: `[docs] · [Home lab] → [Sites]` and the mini matrix that the mover saw. The map dialog,
+ * the Inbox and `/ask` show it, so the approver reads the same diff everywhere.
+ */
+export function PendingMoveDiff({
+  graph,
+  move,
+  now,
+}: {
+  readonly graph: Graph;
+  readonly move: PendingMove;
+  readonly now: number;
+}) {
+  const { subject } = move;
   const diff =
     subject.kind === "card"
       ? moveDiff(graph, [subject.card], move.to.id, now)
       : folderMoveDiff(graph, subject.room, move.to.id, now);
+  return (
+    <div className="pending-diff">
+      <MoveHeadline
+        subject={
+          subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
+        }
+        from={move.from}
+        to={move.to}
+      />
+      <MatrixDiff graph={graph} diff={diff} now={now} mini />
+    </div>
+  );
+}
+
+/** The move of an Ask, with its matrix diff and the answer that the viewer can give. */
+export function PendingMoveDialog(props: PendingMoveDialogProps) {
+  const { move, graph, now, onClose } = props;
+  const [busy, setBusy] = useState(false);
+  const { ask } = move;
   const act = (action: (move: PendingMove) => Promise<void>) => async () => {
     setBusy(true);
     try {
@@ -273,14 +302,7 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
       }
     >
       <div className="pending-detail">
-        <MoveHeadline
-          subject={
-            subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
-          }
-          from={move.from}
-          to={move.to}
-        />
-        <AccessRow graph={graph} diff={diff} now={now} />
+        <PendingMoveDiff graph={graph} move={move} now={now} />
         <p className="pending-status">
           <span className={cx("tag", move.mine ? "info" : "accent")}>
             {move.mine ? "Yours" : "To answer"}
@@ -288,7 +310,11 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
           <span>{whoLine(move)}</span>
           <span className="muted mono">expires {endsIn(ask.expiresAt, now)}</span>
         </p>
-        {ask.reason !== null && <blockquote className="pending-reason">{ask.reason}</blockquote>}
+        {ask.reason !== null && (
+          <blockquote className="pending-reason">
+            <span className="label">Reason</span> {ask.reason}
+          </blockquote>
+        )}
         {move.mine && (
           <p className="muted">
             When {ask.approver} approves, move the card again: the approved move runs once.

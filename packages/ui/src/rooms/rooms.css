@@ -793,15 +793,6 @@
   width: 9px;
   height: 9px;
 }
-.tier-control {
-  --sc: var(--pink);
-}
-.tier-use {
-  --sc: var(--warning);
-}
-.tier-view {
-  --sc: var(--info);
-}
 .tier-mark {
   background: var(--sc, var(--info));
 }
@@ -1240,8 +1231,18 @@
   position: static;
   width: auto;
   max-height: none;
+  /* A Wire chip leaves the matrix on its way to the Room chip above it. */
+  overflow: visible;
   box-shadow: none;
   animation: none;
+}
+.panel-body .matrix-head {
+  position: static;
+  border-radius: calc(var(--r-card) - var(--bw)) calc(var(--r-card) - var(--bw)) 0 0;
+}
+.panel-body .matrix > :last-child {
+  border-bottom-left-radius: calc(var(--r-card) - var(--bw));
+  border-bottom-right-radius: calc(var(--r-card) - var(--bw));
 }
 .matrix-head {
   position: sticky;
@@ -1290,16 +1291,6 @@
   background: var(--tint);
   border-bottom: var(--bw) solid var(--hairline);
 }
-.tier {
-  display: grid;
-  grid-template-columns: 68px 1fr auto;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-bottom: var(--bw) solid var(--hairline);
-  border-left: 4px solid var(--sc);
-  transition: background 140ms;
-}
 .tier.hit {
   background: color-mix(in srgb, var(--sc) 24%, var(--surface));
 }
@@ -1319,52 +1310,8 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-tag);
 }
-/* Everyone is `public`, which reads green wherever the map shows it (`.tier-mark.public`, the PUBLIC tag). */
-.chip.everyone {
-  background: color-mix(in srgb, var(--green) 35%, var(--surface));
-}
-.tier-key {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.68rem;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-  white-space: nowrap;
-  color: var(--muted);
-}
 .tier.over .tier-key {
   color: var(--accent-fg);
-}
-.tier-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  min-height: 26px;
-}
-.tier-none {
-  font-size: 0.72rem;
-}
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  height: 26px;
-  padding: 2px 7px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  white-space: nowrap;
-  color: var(--ink);
-  background: var(--raised);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-tag);
-  transition:
-    transform 140ms var(--spring),
-    background 120ms,
-    box-shadow 140ms var(--spring);
 }
 button.chip:hover,
 .chip[aria-pressed="true"] {
@@ -1372,30 +1319,6 @@ button.chip:hover,
   background: var(--accent);
   transform: translate(-1px, -1px);
   box-shadow: 1.5px 1.5px 0 0 var(--shadow-ink);
-}
-.chip.inherited {
-  border-style: dashed;
-  border-color: var(--muted);
-  background: transparent;
-}
-.chip.ended {
-  text-decoration: line-through;
-}
-.chip-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0 3px;
-  font-family: var(--mono);
-  font-size: 0.68rem;
-  font-weight: 600;
-  white-space: nowrap;
-  color: var(--ink);
-  background: var(--surface);
-  border-radius: var(--r-tag);
-}
-.chip-key {
-  display: inline-flex;
 }
 .chip[aria-pressed="true"] .chip-tag,
 button.chip:hover .chip-tag {
@@ -1811,13 +1734,6 @@ button.chip:hover .chip-tag {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
-.card-wire-actions {
-  display: grid;
-  gap: 8px;
-}
-.card-wire-actions:empty {
-  display: none;
-}
 .hoist-list {
   display: grid;
   gap: 6px;
@@ -1830,8 +1746,7 @@ button.chip:hover .chip-tag {
   display: flex;
   align-items: center;
 }
-.room-from,
-.promote {
+.room-from {
   display: grid;
   gap: 8px;
   justify-items: start;
@@ -2183,21 +2098,6 @@ button.chip:hover .chip-tag {
 .impact-bar.gate-deny {
   background: color-mix(in srgb, var(--coral) 12%, var(--surface));
 }
-.impact-head,
-.impact-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.impact-head {
-  font-weight: 800;
-}
-.impact-head .entity-chip {
-  max-width: 12rem;
-}
-.impact-chip,
 .gate-tag {
   display: inline-flex;
   align-items: center;
@@ -2211,21 +2111,9 @@ button.chip:hover .chip-tag {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
-.impact-chip:focus-visible,
 .gate-tag:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px var(--focus);
-}
-.impact-chip.impact-gain {
-  background: color-mix(in srgb, var(--green) 30%, var(--surface));
-}
-.impact-chip.impact-lose {
-  background: color-mix(in srgb, var(--coral) 22%, var(--surface));
-  text-decoration: line-through;
-  text-decoration-thickness: 1.5px;
-}
-.impact-chip.impact-keep {
-  background: var(--raised);
 }
 .gate-tag {
   border-radius: var(--r-tag);
@@ -2260,24 +2148,255 @@ button.chip:hover .chip-tag {
   pointer-events: none;
 }
 
-/* Move to: one button per Room, with its gate and access diff under it. */
-.move-to-row {
-  display: inline-grid;
-  gap: 4px;
-  justify-items: start;
+/* The Room line and the Move picker (MoveTo.tsx): one pill per Room with its map color and the gate glyph. */
+.card-access,
+.move-picker {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
 }
-.move-to-pick {
-  display: inline-flex;
+.room-line {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
 }
-.move-to-row .btn {
+.room-line .label {
+  margin-right: 2px;
+}
+.room-line-more {
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+.room-line-move {
+  margin-left: auto;
+}
+/* A tag that holds names: it keeps their case. */
+.tag.as-typed {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.entity-chip.struck {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  opacity: 0.6;
+}
+.hoist-drop {
+  display: inline-flex;
+  border-radius: var(--r-tag);
+}
+.hoist-drop.over {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+.room-picker {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.room-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  background: var(--raised);
+  border: var(--bw) dashed var(--hairline);
+  border-radius: var(--r-card);
+}
+.room-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  min-height: 1.68rem;
+  padding: 2px 9px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring),
+    background 120ms;
 }
-.move-to-row .impact-row {
-  padding-left: 4px;
+.room-pill:hover,
+.room-pill.previewing {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow);
+}
+.room-pill.previewing {
+  outline: 1.5px solid var(--ink);
+}
+.room-pill:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.room-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.room-pill[aria-pressed="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  cursor: default;
+}
+/* A move that the viewer cannot make: the pill still previews, so its reason shows. */
+.room-pill.blocked {
+  color: var(--muted);
+  background: var(--raised);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.room-pill-gate {
+  font-size: 0.8rem;
+  line-height: 1;
+}
+.move-summary {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.82rem;
+}
+.move-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.move-no-gate {
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.move-summary.gate-deny {
+  padding: 6px 8px;
+  background: color-mix(in srgb, var(--coral) 18%, var(--surface));
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.move-picker .matrix {
+  position: static;
+  width: auto;
+  max-height: none;
+  box-shadow: none;
+  animation: none;
+}
+
+/* A previewed move, hoist or new Room: the matrix turns dashed and read-only, with one strip that says what changes
+   and the actions under it. */
+.matrix.previewing {
+  border-style: dashed;
+}
+.tier-plus.inert {
+  color: var(--muted);
+  box-shadow: none;
+  opacity: 0.5;
+}
+.matrix-strip {
+  padding: 7px 10px;
+  line-height: 1.7;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  border-top: var(--bw) solid var(--border);
+}
+.matrix-strip strong {
+  font-weight: 800;
+  color: var(--ink);
+}
+.matrix-strip.strip-note {
+  background: var(--raised);
+  border-top-color: var(--hairline);
+}
+.matrix-strip.strip-same {
+  background: color-mix(in srgb, var(--green) 20%, var(--surface));
+}
+.matrix-strip.strip-widens {
+  background: color-mix(in srgb, var(--warning) 26%, var(--surface));
+}
+.matrix-strip.strip-leaves {
+  background: color-mix(in srgb, var(--coral) 18%, var(--surface));
+}
+.matrix-strip > * + * {
+  margin-left: 5px;
+}
+.strip-cancel {
+  float: right;
+}
+.move-summary .impact-why {
+  flex: 1 1 10rem;
+}
+.matrix-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  background: var(--raised);
+  border-top: var(--bw) solid var(--border);
+}
+.matrix-footer-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+/* A split button: the action, and `▾` for its options. */
+.split {
+  display: inline-flex;
+}
+.split > .tip-anchor > .btn,
+.split > .btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.split-more {
+  margin-left: calc(-1 * var(--bw));
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+/* An own Wire of a card with `↑`: the hoist button sits inside the right end of its chip. */
+.chip-slot {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+.chip-slot.hoists-up .chip {
+  padding-right: 27px;
+}
+.chip-slot > .tip-anchor {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  translate: 0 -50%;
+}
+.chip-up {
+  display: inline-grid;
+  place-content: center;
+  width: 18px;
+  height: 18px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  cursor: pointer;
+}
+.chip-up:hover,
+.chip-up:focus-visible {
+  color: var(--accent-fg);
+  background: var(--accent);
+  outline: none;
 }
 
 /* Pending moves (PendingMoves.tsx): a dimmed origin with a sticker in its marks, a dashed ghost in the destination,
@@ -2488,4 +2607,10 @@ button.chip:hover .chip-tag {
   font-size: 0.72rem;
   font-weight: 700;
   color: var(--accent-fg);
+}
+
+/* `Move to…`: the dialog hangs from a fixed top edge. A centered dialog moves its pills when a preview changes its
+   height, and a pill that slides from under the pointer ends the preview that moved it. */
+.dialog:has(.move-picker) {
+  margin-top: 10vh;
 }

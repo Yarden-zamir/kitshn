@@ -40,14 +40,14 @@ import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
-import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
+import { CardChip, EntityText, RoomColors, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { logsGate } from "../rooms/logs.ts";
-import { GroupPanel, HoistCardWires, PromoteWires } from "../rooms/GroupPanel.tsx";
+import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { DeviceInviteDialog } from "../rooms/DeviceInviteDialog.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
-import { PRIVATE_ROOM_ID, mapRooms } from "../rooms/model.ts";
-import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
+import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
+import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { pendingMoves } from "../rooms/pending-moves.ts";
 import { publicGate } from "../rooms/impact.ts";
@@ -89,6 +89,7 @@ const FILE_KINDS = new Set(["file", "site"]);
 /** The card kind that a file dropped on the map makes (the `files` plugin). */
 const FILE_KIND = "file";
 const CLOCK_MS = 30_000;
+const NO_COLORS: ReadonlyMap<RoomId, string> = new Map();
 const NO_CARDS: ReadonlySet<CardId> = new Set();
 
 /** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
@@ -388,308 +389,317 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   };
 
   return (
-    <div className="shell">
-      <header className="topbar">
-        <span className="brand">
-          <Logo />
-          kitshn
-        </span>
-        <span className="live">
-          <Dot state={status.dot} label={status.text} />
-          <span aria-hidden="true">{status.text}</span>
-        </span>
-        {looseJobs > 0 && (
-          <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
-        )}
-        <input
-          className="field top-search"
-          type="search"
-          aria-label="Search cards"
-          placeholder="Search cards…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-        <Tooltip content="Find a Room, card, Member or action (⌘K).">
-          <Button
-            size="sm"
-            icon
-            aria-label="Find"
-            aria-keyshortcuts="Meta+K Control+K"
-            onClick={() => setPaletteOpen(true)}
-          >
-            <Icon name="search" />
-          </Button>
-        </Tooltip>
-        <span className="grow" />
-        <Button size="sm" variant="primary" disabled={ready === null} onClick={() => setNewRoom(true)}>
-          + Room
-        </Button>
-        <Button
-          ref={panelButton}
-          size="sm"
-          aria-haspopup="menu"
-          aria-expanded={panelMenu !== null}
-          disabled={ready === null}
-          onClick={() => {
-            const rect = panelButton.current?.getBoundingClientRect();
-            setPanelMenu(panelMenu || !rect ? null : { x: rect.left, y: rect.bottom + 4 });
-          }}
-        >
-          Panels ▾
-        </Button>
-        <span className="btn-pair">
-          <Button
-            size="sm"
-            pressed={inboxOpen}
-            onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}
-          >
-            Inbox <span className="badge">{asks.length}</span>
-          </Button>
-          {hasPendingMoves && (
-            <Tooltip
-              content={pendingOnMap ? "Hide pending moves on the map." : "Show pending moves on the map."}
-            >
-              <Button
-                size="sm"
-                icon
-                aria-label="Pending moves on map"
-                pressed={pendingOnMap}
-                onClick={() => writeUiPrefs({ pendingOnMap: !pendingOnMap })}
-              >
-                <Icon name="eye" />
-              </Button>
-            </Tooltip>
+    <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
+      <div className="shell">
+        <header className="topbar">
+          <span className="brand">
+            <Logo />
+            kitshn
+          </span>
+          <span className="live">
+            <Dot state={status.dot} label={status.text} />
+            <span aria-hidden="true">{status.text}</span>
+          </span>
+          {looseJobs > 0 && (
+            <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
           )}
-        </span>
-        <Tooltip content="Undo your last change on the map.">
-          <Button size="sm" disabled={!store.canUndo} onClick={store.undo}>
-            Undo
-          </Button>
-        </Tooltip>
-        <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
-          <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
-        </Tooltip>
-        <Tooltip content={`Theme: ${THEMES[theme].label}. Click for ${THEMES[THEMES[theme].next].label}.`}>
-          <Button
-            size="sm"
-            icon
-            aria-label={`Theme: ${THEMES[theme].label}`}
-            onClick={() => changeTheme(THEMES[theme].next)}
-          >
-            <Icon name={THEMES[theme].icon} />
-          </Button>
-        </Tooltip>
-      </header>
-      {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
-
-      {store.load.status === "failed" ? (
-        <main className="map dots map-message">
-          <p>Could not load the map: {store.load.message}</p>
-          <div className="map-actions">
-            <Button onClick={() => void store.reload()}>Retry</Button>
-          </div>
-        </main>
-      ) : graph instanceof GraphError ? (
-        <main className="map dots map-message">
-          <p>The map data is broken: {graph.message}</p>
-        </main>
-      ) : snapshot === null || ready === null ? (
-        <main className="map dots map-message">
-          <p className="label">Loading the map…</p>
-        </main>
-      ) : (
-        <main className="stage">
-          <RoomsMap
-            graph={ready}
-            snapshot={snapshot}
-            layout={layout}
-            onLayout={setLayout}
-            search={deferredSearch}
-            spotlight={spotlight}
-            now={now}
-            store={store}
-            activity={cardActivity}
-            selection={selection}
-            onSelect={selectCards}
-            onOpenCard={openCardPanel}
-            removedApps={removedApps}
-            onEditMember={editMember}
-            onInviteDevice={inviteDevice}
-            onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
-            asksToAnswer={asks}
-            myAsks={myAsks}
-            askSource={source.asks}
-            onAsksChanged={() => void loadInbox(null)}
-            onOpenInbox={openInbox}
-            onNewRoom={() => setNewRoom(true)}
-            ref={map}
+          <input
+            className="field top-search"
+            type="search"
+            aria-label="Search cards"
+            placeholder="Search cards…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
           />
-          {panel === "history" && (
-            <HistoryPanel
-              source={source.panels}
-              graph={ready}
-              undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
-              onShowCard={(cardId) => {
-                const target = ready.cards.get(cardId);
-                if (target) map.current?.focusRoom(target.roomId);
-                setSpotlight(cardId);
-              }}
-              nav={entityNav}
-              onClose={closePanel}
-            />
-          )}
-          {panel === "backups" && (
-            <BackupsPanel source={source.panels} graph={ready} nav={entityNav} onClose={closePanel} />
-          )}
-          {panel === "machines" && (
-            <MachinesPanel
-              source={source.panels}
-              origin={window.location.origin}
-              graph={ready}
-              nav={entityNav}
-              onClose={closePanel}
-            />
-          )}
-          {panel === "library" && (
-            <LibraryPanel
-              source={source.panels}
-              graph={ready}
-              nav={entityNav}
-              onOpenCard={openCardPanel}
-              deleteCard={(cardId) => store.run("card.delete", { cardId })}
-              onClose={closePanel}
-            />
-          )}
-          {panel === "ports" && (
-            <PortsReposPanel
-              source={source.panels}
-              graph={ready}
-              nav={entityNav}
-              setPublic={(cardId, open) => store.run("card.set_public", { cardId, public: open })}
-              gateOf={(card, open) =>
-                publicGate(ready, snapshot.viewer, [card], open, now, {
-                  complete: snapshot.admin,
-                  pauseMode: snapshot.pauseMode,
-                })
-              }
-              onClose={closePanel}
-            />
-          )}
-          {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
-          {panel === "settings" && (
-            <SettingsPanel
-              source={source.panels}
-              admin={snapshot.admin}
-              now={now}
-              theme={theme}
-              onTheme={changeTheme}
-              pauseMode={pauseMode}
-              onPause={() => setPauseOpen(true)}
-              onInspectPlugins={() => openPanel("plugins")}
-              onClose={closePanel}
-            />
-          )}
-          {inboxOpen && <InboxPanel asks={asks} source={source.asks} onClose={() => setInboxOpen(false)} />}
-          {card && (
-            <CardPanel
-              // One panel per card: its matrix, editors and log stream start fresh for another card.
-              key={card.id}
-              card={card}
+          <Tooltip content="Find a Room, card, Member or action (⌘K).">
+            <Button
+              size="sm"
+              icon
+              aria-label="Find"
+              aria-keyshortcuts="Meta+K Control+K"
+              onClick={() => setPaletteOpen(true)}
+            >
+              <Icon name="search" />
+            </Button>
+          </Tooltip>
+          <span className="grow" />
+          <Button size="sm" variant="primary" disabled={ready === null} onClick={() => setNewRoom(true)}>
+            + Room
+          </Button>
+          <Button
+            ref={panelButton}
+            size="sm"
+            aria-haspopup="menu"
+            aria-expanded={panelMenu !== null}
+            disabled={ready === null}
+            onClick={() => {
+              const rect = panelButton.current?.getBoundingClientRect();
+              setPanelMenu(panelMenu || !rect ? null : { x: rect.left, y: rect.bottom + 4 });
+            }}
+          >
+            Panels ▾
+          </Button>
+          <span className="btn-pair">
+            <Button
+              size="sm"
+              pressed={inboxOpen}
+              onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}
+            >
+              Inbox <span className="badge">{asks.length}</span>
+            </Button>
+            {hasPendingMoves && (
+              <Tooltip
+                content={pendingOnMap ? "Hide pending moves on the map." : "Show pending moves on the map."}
+              >
+                <Button
+                  size="sm"
+                  icon
+                  aria-label="Pending moves on map"
+                  pressed={pendingOnMap}
+                  onClick={() => writeUiPrefs({ pendingOnMap: !pendingOnMap })}
+                >
+                  <Icon name="eye" />
+                </Button>
+              </Tooltip>
+            )}
+          </span>
+          <Tooltip content="Undo your last change on the map.">
+            <Button size="sm" disabled={!store.canUndo} onClick={store.undo}>
+              Undo
+            </Button>
+          </Tooltip>
+          <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
+            <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
+          </Tooltip>
+          <Tooltip content={`Theme: ${THEMES[theme].label}. Click for ${THEMES[THEMES[theme].next].label}.`}>
+            <Button
+              size="sm"
+              icon
+              aria-label={`Theme: ${THEMES[theme].label}`}
+              onClick={() => changeTheme(THEMES[theme].next)}
+            >
+              <Icon name={THEMES[theme].icon} />
+            </Button>
+          </Tooltip>
+        </header>
+        {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
+
+        {store.load.status === "failed" ? (
+          <main className="map dots map-message">
+            <p>Could not load the map: {store.load.message}</p>
+            <div className="map-actions">
+              <Button onClick={() => void store.reload()}>Retry</Button>
+            </div>
+          </main>
+        ) : graph instanceof GraphError ? (
+          <main className="map dots map-message">
+            <p>The map data is broken: {graph.message}</p>
+          </main>
+        ) : snapshot === null || ready === null ? (
+          <main className="map dots map-message">
+            <p className="label">Loading the map…</p>
+          </main>
+        ) : (
+          <main className="stage">
+            <RoomsMap
               graph={ready}
               snapshot={snapshot}
-              now={now}
-              store={store}
-              source={source}
-              activity={cardActivity.get(card.id)}
               layout={layout}
               onLayout={setLayout}
-              nav={entityNav}
-              onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
-              onClose={closeCardPanel}
-            />
-          )}
-          {selected.length >= 2 && (
-            <GroupPanel
-              graph={ready}
-              snapshot={snapshot}
+              search={deferredSearch}
+              spotlight={spotlight}
               now={now}
               store={store}
-              cards={selected}
-              onDeselect={(cardId) =>
-                selectCards(new Set(selected.map((each) => each.id).filter((id) => id !== cardId)))
-              }
-              onClose={() => selectCards(NO_CARDS)}
+              activity={cardActivity}
+              selection={selection}
+              onSelect={selectCards}
+              onOpenCard={openCardPanel}
+              removedApps={removedApps}
+              onEditMember={editMember}
+              onInviteDevice={inviteDevice}
+              onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
+              asksToAnswer={asks}
+              myAsks={myAsks}
+              askSource={source.asks}
+              onAsksChanged={() => void loadInbox(null)}
+              onOpenInbox={openInbox}
+              onNewRoom={() => setNewRoom(true)}
+              ref={map}
             />
-          )}
-        </main>
-      )}
+            {panel === "history" && (
+              <HistoryPanel
+                source={source.panels}
+                graph={ready}
+                undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
+                onShowCard={(cardId) => {
+                  const target = ready.cards.get(cardId);
+                  if (target) map.current?.focusRoom(target.roomId);
+                  setSpotlight(cardId);
+                }}
+                nav={entityNav}
+                onClose={closePanel}
+              />
+            )}
+            {panel === "backups" && (
+              <BackupsPanel source={source.panels} graph={ready} nav={entityNav} onClose={closePanel} />
+            )}
+            {panel === "machines" && (
+              <MachinesPanel
+                source={source.panels}
+                origin={window.location.origin}
+                graph={ready}
+                nav={entityNav}
+                onClose={closePanel}
+              />
+            )}
+            {panel === "library" && (
+              <LibraryPanel
+                source={source.panels}
+                graph={ready}
+                nav={entityNav}
+                onOpenCard={openCardPanel}
+                deleteCard={(cardId) => store.run("card.delete", { cardId })}
+                onClose={closePanel}
+              />
+            )}
+            {panel === "ports" && (
+              <PortsReposPanel
+                source={source.panels}
+                graph={ready}
+                nav={entityNav}
+                setPublic={(cardId, open) => store.run("card.set_public", { cardId, public: open })}
+                gateOf={(card, open) =>
+                  publicGate(ready, snapshot.viewer, [card], open, now, {
+                    complete: snapshot.admin,
+                    pauseMode: snapshot.pauseMode,
+                  })
+                }
+                onClose={closePanel}
+              />
+            )}
+            {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
+            {panel === "settings" && (
+              <SettingsPanel
+                source={source.panels}
+                admin={snapshot.admin}
+                now={now}
+                theme={theme}
+                onTheme={changeTheme}
+                pauseMode={pauseMode}
+                onPause={() => setPauseOpen(true)}
+                onInspectPlugins={() => openPanel("plugins")}
+                onClose={closePanel}
+              />
+            )}
+            {inboxOpen && (
+              <InboxPanel
+                asks={asks}
+                source={source.asks}
+                graph={ready}
+                onClose={() => setInboxOpen(false)}
+              />
+            )}
+            {card && (
+              <CardPanel
+                // One panel per card: its matrix, editors and log stream start fresh for another card.
+                key={card.id}
+                card={card}
+                graph={ready}
+                snapshot={snapshot}
+                now={now}
+                store={store}
+                source={source}
+                activity={cardActivity.get(card.id)}
+                layout={layout}
+                onLayout={setLayout}
+                nav={entityNav}
+                onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
+                onClose={closeCardPanel}
+              />
+            )}
+            {selected.length >= 2 && (
+              <GroupPanel
+                graph={ready}
+                snapshot={snapshot}
+                now={now}
+                store={store}
+                cards={selected}
+                onDeselect={(cardId) =>
+                  selectCards(new Set(selected.map((each) => each.id).filter((id) => id !== cardId)))
+                }
+                onClose={() => selectCards(NO_CARDS)}
+              />
+            )}
+          </main>
+        )}
 
-      {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
-      {ready && snapshot && memberEdit && (
-        <MemberEditor
-          key={memberEdit.member ?? "new"}
-          graph={ready}
-          snapshot={snapshot}
-          member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
-          runCall={store.runCall}
-          devices={source.devices}
-          onNotice={store.setNotice}
-          onClose={() => setMemberEdit(null)}
-        />
-      )}
-      {ready && deviceInvite && (
-        <DeviceInviteDialog graph={ready} devices={source.devices} onClose={() => setDeviceInvite(false)} />
-      )}
-      {snapshot && pauseOpen && (
-        <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />
-      )}
-      {panelMenu && (
-        <MenuPopover
-          label="Panels"
-          anchor={panelMenu}
-          opener={panelButton}
-          onClose={(refocus) => {
-            setPanelMenu(null);
-            if (refocus) panelButton.current?.focus();
-          }}
-          items={shownPanels.map((name) => ({
-            id: name,
-            label: PANELS[name].label,
-            onSelect: () => openPanel(name),
-          }))}
-        />
-      )}
-      {ready && paletteOpen && (
-        <Palette entries={paletteEntries(ready)} onClose={() => setPaletteOpen(false)} />
-      )}
+        {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
+        {ready && snapshot && memberEdit && (
+          <MemberEditor
+            key={memberEdit.member ?? "new"}
+            graph={ready}
+            snapshot={snapshot}
+            member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
+            runCall={store.runCall}
+            devices={source.devices}
+            onNotice={store.setNotice}
+            onClose={() => setMemberEdit(null)}
+          />
+        )}
+        {ready && deviceInvite && (
+          <DeviceInviteDialog graph={ready} devices={source.devices} onClose={() => setDeviceInvite(false)} />
+        )}
+        {snapshot && pauseOpen && (
+          <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />
+        )}
+        {panelMenu && (
+          <MenuPopover
+            label="Panels"
+            anchor={panelMenu}
+            opener={panelButton}
+            onClose={(refocus) => {
+              setPanelMenu(null);
+              if (refocus) panelButton.current?.focus();
+            }}
+            items={shownPanels.map((name) => ({
+              id: name,
+              label: PANELS[name].label,
+              onSelect: () => openPanel(name),
+            }))}
+          />
+        )}
+        {ready && paletteOpen && (
+          <Palette entries={paletteEntries(ready)} onClose={() => setPaletteOpen(false)} />
+        )}
 
-      {askToast && !inboxOpen && (
-        <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
-      )}
-      {store.notice !== null && (
-        <ToastRegion>
-          <Toast
-            action={
-              store.notice.includes(PASSKEY_START_PATH)
-                ? {
-                    label: "Confirm passkey",
-                    onClick: () => {
-                      void promptPasskeyLogin().then(
-                        () => store.setNotice("Passkey confirmed — retry your change."),
-                        (error: unknown) =>
-                          store.setNotice(error instanceof Error ? error.message : String(error)),
-                      );
-                    },
-                  }
-                : undefined
-            }
-            onDismiss={() => store.setNotice(null)}
-          >
-            <EntityText text={store.notice} graph={ready} nav={entityNav} />
-          </Toast>
-        </ToastRegion>
-      )}
-    </div>
+        {askToast && !inboxOpen && (
+          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
+        )}
+        {store.notice !== null && (
+          <ToastRegion>
+            <Toast
+              action={
+                store.notice.includes(PASSKEY_START_PATH)
+                  ? {
+                      label: "Confirm passkey",
+                      onClick: () => {
+                        void promptPasskeyLogin().then(
+                          () => store.setNotice("Passkey confirmed — retry your change."),
+                          (error: unknown) =>
+                            store.setNotice(error instanceof Error ? error.message : String(error)),
+                        );
+                      },
+                    }
+                  : undefined
+              }
+              onDismiss={() => store.setNotice(null)}
+            >
+              <EntityText text={store.notice} graph={ready} nav={entityNav} />
+            </Toast>
+          </ToastRegion>
+        )}
+      </div>
+    </RoomColors>
   );
 }
 
@@ -710,8 +720,8 @@ interface CardPanelProps {
 }
 
 /**
- * One card: its address and site preview, its job, its Room, its Display settings, its Access Matrix, its Problems and
- * jobs, the Remove of its app, its live logs and, by kind, the store editor or the upload viewer.
+ * One card: its address and site preview, its job, its Room line and Access Matrix, its Display settings, its Problems
+ * and jobs, the Remove of its app, its live logs and, by kind, the store editor or the upload viewer.
  */
 function CardPanel({
   card,
@@ -770,27 +780,6 @@ function CardPanel({
             {activity.text !== null && <span className="mono">{activity.text}</span>}
           </p>
         )}
-        <div className="label">Room</div>
-        <MoveTo
-          graph={graph}
-          cards={[card]}
-          viewer={snapshot.viewer}
-          now={now}
-          admin={snapshot.admin}
-          pauseMode={snapshot.pauseMode}
-          onMove={(toRoomId) => void moveCards(store, graph, [card], toRoomId)}
-        />
-        <CardDisplaySettings
-          graph={graph}
-          card={card}
-          layout={layout}
-          onLayout={onLayout}
-          saves={snapshot.admin}
-        />
-        <div className="card-wire-actions">
-          <HoistCardWires graph={graph} snapshot={snapshot} now={now} store={store} card={card} />
-          <PromoteWires graph={graph} now={now} store={store} card={card} />
-        </div>
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}
@@ -798,9 +787,18 @@ function CardPanel({
           now={now}
           runCall={store.runCall}
           runBatch={store.runBatch}
+          store={store}
+          onMove={(toRoomId) => void moveCards(store, graph, [card], toRoomId)}
           dropTier={null}
           highlight={null}
           nav={nav}
+        />
+        <CardDisplaySettings
+          graph={graph}
+          card={card}
+          layout={layout}
+          onLayout={onLayout}
+          saves={snapshot.admin}
         />
         <CardOps
           card={card}

@@ -42,7 +42,7 @@ import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
-import { AccessMatrix, memberIcon, tierCounts } from "./AccessMatrix.tsx";
+import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall, publicCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
@@ -65,7 +65,8 @@ import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
 import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
 import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
-import { ImpactBar, MoveHeadline, cardsSubject, type ImpactPreview } from "./Impact.tsx";
+import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
+import { MoveHeadline, cardsSubject, memberIcon } from "./MatrixDiff.tsx";
 import { folderMoveDiff, kernelGate, moveDiff, moveGate, publicGate } from "./impact.ts";
 import { GATE_GLYPH, gateSentence } from "./ActionGate.tsx";
 import {
@@ -111,6 +112,7 @@ import {
   directWires,
   layoutRoomsFrom,
   litCardIds,
+  roomColors,
   memberReach,
   packRoomSlots,
   roomInHighlight,
@@ -252,8 +254,6 @@ const MATRIX_W = 376;
 const GHOST_MAX_W = 220;
 /** The cards of a selection drag that show behind the lead card. The `.behind-<n>` offsets in rooms.css match. */
 const GHOST_BEHIND = 3;
-/** The accent of each top-level room, in turn. Private has none: it stays flush. */
-const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
@@ -627,19 +627,10 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskView["id"] | null>(null);
   const openMove = moves.find((move) => move.ask.id === openMoveId);
-  /** The accent of each top-level room in turn. Private takes none: its lit cards bloom in the app accent. */
-  const accents = useMemo(
-    () =>
-      new Map(
-        boxes
-          .filter((box) => !box.isPrivate)
-          .map((box, index) => [box.room.id, `var(${ROOM_COLORS[index % ROOM_COLORS.length]})`]),
-      ),
-    [boxes],
-  );
+  /** The accent of each Room (model.ts). Private takes none: its lit cards bloom in the app accent. */
+  const accents = roomColors(graph);
   /** The `--rc` style of a room, a Folder (its parent's accent) or a card's room. */
-  const accentStyle = (roomId: RoomId): CSSProperties =>
-    ({ "--rc": accents.get(graph.rooms.get(roomId)?.parentRoomId ?? roomId) }) as CSSProperties;
+  const accentStyle = (roomId: RoomId): CSSProperties => ({ "--rc": accents.get(roomId) }) as CSSProperties;
   const boxRoomIds = useMemo(() => boxes.map((box) => box.room.id), [boxes]);
   const bornRooms = useArrivals(boxRoomIds, LAND_MS);
   const litCards = useMemo(() => litCardIds(graph, now), [graph, now]);
@@ -2884,6 +2875,7 @@ export function RoomsMap(props: RoomsMapProps) {
           now={now}
           runCall={store.runCall}
           runBatch={store.runBatch}
+          store={store}
           dropTier={dropTier(matrix)}
           highlight={who}
           dragEveryone={drag?.kind === "who" && drag.moved && drag.who.kind === "everyone"}
@@ -3117,6 +3109,8 @@ export function RoomsMap(props: RoomsMapProps) {
             now={now}
             admin={snapshot.admin}
             pauseMode={snapshot.pauseMode}
+            always
+            foot="Read only here. Open the card to edit Wires."
             onMove={(toRoomId) => {
               setMoving(null);
               land(cardTarget(movingCard.id));

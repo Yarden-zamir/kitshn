@@ -2,7 +2,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { fakeSource, makeAsk } from "../ask/fixture.ts";
-import type { AskId } from "@kitshn/core/client";
+import { buildGraph, type AskId } from "@kitshn/core/client";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
 import { InboxPanel } from "./Inbox.tsx";
 import { LiveStreamViewer, type StreamLine, type StreamSource } from "./LiveStreamViewer.tsx";
@@ -199,18 +199,20 @@ describe("AddressPill with an address that is no web URL", () => {
   });
 });
 
+const EMPTY_GRAPH = buildGraph({ rooms: [], cards: [], wires: [], members: [] });
+
 describe("Inbox", () => {
   it("embeds the Approval card for the queue", async () => {
     const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId })];
     const { source } = fakeSource(asks);
-    render(<InboxPanel asks={asks} source={source} onClose={() => {}} />);
+    render(<InboxPanel asks={asks} source={source} graph={EMPTY_GRAPH} onClose={() => {}} />);
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
     expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
   });
 
   it("says when no Ask waits", () => {
-    render(<InboxPanel asks={[]} source={fakeSource([]).source} onClose={() => {}} />);
+    render(<InboxPanel asks={[]} source={fakeSource([]).source} graph={EMPTY_GRAPH} onClose={() => {}} />);
     expect(screen.getByText("No asks wait for you.")).toBeTruthy();
   });
 });

@@ -1,11 +1,12 @@
 import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ActionGate } from "./ActionGate.tsx";
 import { demoGraph } from "./demo.ts";
-import { AccessRow, RequiresRow } from "./Impact.tsx";
+import { RequiresRow } from "./Impact.tsx";
 import { moveDiff, moveGate } from "./impact.ts";
+import { MatrixDiff } from "./MatrixDiff.tsx";
 import { MoveTo } from "./MoveTo.tsx";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -16,43 +17,87 @@ const tipOf = (element: HTMLElement) =>
   document.getElementById(element.getAttribute("aria-describedby") ?? "")?.textContent;
 
 describe("MoveTo", () => {
-  it("tags each Room with its gate and lists the access diff under it", async () => {
+  it("shows one pill per Room with its gate, previews a move on hover and moves on click", async () => {
     const g = graph();
     const minecraft = g.cards.get("minecraft" as CardId)!;
     const onMove = vi.fn();
     render(<MoveTo graph={g} cards={[minecraft]} viewer={you} now={NOW} onMove={onMove} />);
     const group = screen.getByRole("group", { name: "Move to" });
-    const row = (name: string) =>
-      within(group).getByRole("button", { name }).closest(".move-to-row") as HTMLElement;
+    const pill = (name: RegExp) => within(group).getByRole("button", { name });
 
-    const machines = within(row("Machines")).getByLabelText(/^Passkey: /);
-    expect(tipOf(machines)).toBe("Requires passkey via you → control Wire on kitshn.");
+    within(pill(/^Machines/)).getByLabelText("Passkey: Requires passkey via you → control Wire on kitshn.");
     // Moving minecraft out needs control on it: an Ask of dana through the Games Wire.
-    expect(tipOf(within(row("Sites")).getByLabelText(/^Approval: /))).toBe(
-      "Asks dana via you → control Wire on Games.",
-    );
-    expect(within(row("Games")).queryByLabelText(/^(Passkey|Approval|Blocked): /)).toBeNull();
+    within(pill(/^Sites Approval/)).getByLabelText("Approval: Asks dana via you → control Wire on Games.");
     // The top Room holds no cards, so it is no place to move to.
-    expect(within(group).queryByRole("button", { name: "kitshn" })).toBeNull();
-    expect(within(group).getByRole("button", { name: "Games" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(group).queryByRole("button", { name: /^kitshn/ })).toBeNull();
+    expect(pill(/^Games$/).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("group", { name: "Access after the change" })).toBeNull();
 
-    const keeps = within(row("Machines")).getByText("Keeps 1 direct Wire");
-    expect(tipOf(keeps)).toContain("• sam → control Wire on minecraft · ends in 45m");
-    expect(tipOf(within(row("Machines")).getByText("- family use"))).toBe(
-      "family goes from use to no access after the move.",
-    );
+    await userEvent.hover(pill(/^Machines/));
+    const diff = screen.getByRole("group", { name: "Access after the change" });
+    expect(within(diff).getByText("family").closest(".chip")?.className).toContain("diff-lose");
+    expect(within(diff).getByText("t3 on studio").closest(".chip")?.className).toContain("diff-gain");
+    // The Wire on the card moves with it.
+    expect(within(diff).getByText("sam").closest(".chip")?.className).not.toContain("diff-");
+    expect(onMove).not.toHaveBeenCalled();
 
-    await userEvent.click(within(group).getByRole("button", { name: "Machines" }));
+    await userEvent.click(pill(/^Machines/));
     expect(onMove).toHaveBeenCalledWith("machines");
   });
 
-  it("disables a Room that the rule blocks for the viewer", () => {
+  it("previews on the first tap and moves on the second", () => {
+    const g = graph();
+    const riffle = g.cards.get("riffle" as CardId)!;
+    const onMove = vi.fn();
+    render(<MoveTo graph={g} cards={[riffle]} viewer={you} now={NOW} onMove={onMove} />);
+    const sites = screen.getByRole("button", { name: "Sites" });
+    const tap = () => fireEvent(sites, new PointerEvent("click", { pointerType: "touch", bubbles: true }));
+    tap();
+    expect(onMove).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toContain("No gate");
+    tap();
+    expect(onMove).toHaveBeenCalledWith("sites");
+  });
+
+  it("previews a Room that the rule blocks for the viewer, and does not move there", async () => {
     const g = graph();
     const jellyfin = g.cards.get("jellyfin" as CardId)!;
-    render(<MoveTo graph={g} cards={[jellyfin]} viewer={"dana" as MemberId} now={NOW} onMove={vi.fn()} />);
-    const sites = screen.getByRole("button", { name: "Sites" }) as HTMLButtonElement;
-    expect(sites.disabled).toBe(true);
-    expect(screen.getAllByLabelText("Blocked: Needs control on Sites.").length).toBeGreaterThan(0);
+    const onMove = vi.fn();
+    render(<MoveTo graph={g} cards={[jellyfin]} viewer={"dana" as MemberId} now={NOW} onMove={onMove} />);
+    const sites = screen.getByRole("button", { name: /^Sites (Blocked|Paused)/ });
+    expect(sites.getAttribute("aria-disabled")).toBe("true");
+    within(sites).getByLabelText("Blocked: Needs control on Sites.");
+    await userEvent.click(sites);
+    expect(onMove).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toContain("Needs control on Sites.");
+  });
+
+  it("marks a move that Pause refuses", () => {
+    const g = graph();
+    const riffle = g.cards.get("riffle" as CardId)!;
+    render(<MoveTo graph={g} cards={[riffle]} viewer={you} now={NOW} pauseMode="pause" onMove={vi.fn()} />);
+    within(screen.getByRole("button", { name: /^Sites (Blocked|Paused)/ })).getByLabelText(
+      "Paused: kitshn is paused.",
+    );
+    expect(screen.getByRole("button", { name: "Private" }).getAttribute("aria-disabled")).toBeNull();
+  });
+});
+
+describe("MatrixDiff", () => {
+  it("merges several cards with N of M counts, and hides empty tiers in the small form", () => {
+    const g = graph();
+    const cards = ["riffle", "secrets", "docs"].map((id) => g.cards.get(id as CardId)!);
+    const diff = moveDiff(g, cards, "machines" as RoomId, NOW);
+    const { container, rerender } = render(<MatrixDiff graph={g} diff={diff} now={NOW} mini />);
+    expect(screen.getByText("family").closest(".chip")?.textContent).toContain("2 of 3");
+    // The small form leaves out the Wires of the top Room: no move changes them.
+    expect(screen.queryByText("ops bot")).toBeNull();
+    const riffle = moveDiff(g, [cards[0]!], "machines" as RoomId, NOW);
+    rerender(<MatrixDiff graph={g} diff={riffle} now={NOW} mini />);
+    expect(container.querySelector(".tier-view")).toBeNull();
+    rerender(<MatrixDiff graph={g} diff={riffle} now={NOW} />);
+    expect(container.querySelector(".tier-view")?.textContent).toContain("None");
+    expect(screen.getByText("ops bot")).toBeTruthy();
   });
 });
 
@@ -78,16 +123,20 @@ describe("RequiresRow", () => {
     );
   });
 
-  it("shows nothing for an allowed action, and AccessRow nothing for no change", () => {
+  it("shows nothing for an allowed action, and the word of a Pause gate", () => {
     const g = graph();
     const riffle = g.cards.get("riffle" as CardId)!;
-    const { container } = render(
-      <>
-        <RequiresRow graph={g} gate={moveGate(g, you, [riffle], "sites" as RoomId, NOW)} />
-        <AccessRow graph={g} diff={moveDiff(g, [riffle], "home-lab" as RoomId, NOW)} now={NOW} />
-      </>,
+    const { container, rerender } = render(
+      <RequiresRow graph={g} gate={moveGate(g, you, [riffle], "sites" as RoomId, NOW)} />,
     );
     expect(container.textContent).toBe("");
+    rerender(
+      <RequiresRow
+        graph={g}
+        gate={moveGate(g, you, [riffle], "sites" as RoomId, NOW, { pauseMode: "pause" })}
+      />,
+    );
+    expect(container.querySelector(".gate-tag.gate-deny")?.textContent).toBe("⛔Paused");
   });
 });
 

@@ -24,6 +24,7 @@ import {
   packRoom,
   publicReach,
   rollup,
+  roomColors,
   sumWires,
 } from "./model.ts";
 import { reachedRooms } from "./WhoDrawer.tsx";
@@ -241,5 +242,19 @@ describe("applyCall and K-105", () => {
     const movedSites = moved.find((box) => box.room.id === ("sites" as RoomId))!;
     expect(movedSites.items).toBe(sites.items);
     expect(movedSites.items[0]?.rect).toBe(sites.items[0]?.rect);
+  });
+});
+
+describe("Room colors", () => {
+  it("gives each top-level Room the next color in map order, a Folder the color of its Room, Private none", () => {
+    const g = graph();
+    const colors = roomColors(g);
+    const order = layoutRooms(g, EMPTY_LAYOUT)
+      .filter((box) => !box.isPrivate)
+      .map((box) => colors.get(box.room.id));
+    expect(order.slice(0, 3)).toEqual(["var(--info)", "var(--green)", "var(--violet)"]);
+    expect(colors.has(PRIVATE_ROOM_ID)).toBe(false);
+    expect(colors.has(KITSHN_ROOM_ID)).toBe(false);
+    expect(colors.get("media" as RoomId)).toBe(colors.get("home-lab" as RoomId));
   });
 });
