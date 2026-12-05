@@ -7,7 +7,7 @@ import { memo, useMemo, type PointerEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
-import { memberIcon } from "./AccessMatrix.tsx";
+import { memberIcon } from "./MatrixDiff.tsx";
 import {
   EVERYONE,
   EVERYONE_LABEL,

@@ -176,7 +176,7 @@ describe("Wire editor", () => {
     await room("Games");
     fireEvent.keyDown(tile(/^minecraft/), { key: "Enter" });
     const matrix = screen.getByRole("dialog", { name: "Access for minecraft" });
-    await userEvent.click(within(matrix).getByRole("button", { name: /sam/ }));
+    await userEvent.click(within(matrix).getByRole("button", { name: /^sam/ }));
     await userEvent.click(within(matrix).getByRole("button", { name: "Make permanent" }));
     expect(call).toHaveBeenLastCalledWith(
       "wire.set",
@@ -332,7 +332,10 @@ describe("card menu", () => {
     await userEvent.click(screen.getByRole("button", { name: "Actions for riffle" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
     const move = await dialog("Move riffle to…");
-    await userEvent.click(within(move).getByRole("button", { name: "Games" }));
+    // The dialog shows the access of the card as it is, read only, until a pill previews a move.
+    expect(within(move).getByRole("group", { name: "Access after the change" })).toBeTruthy();
+    expect(within(move).queryByRole("button", { name: /^Add a Member/ })).toBeNull();
+    await userEvent.click(within(move).getByRole("button", { name: /^Games/ }));
     expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" });
 
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });

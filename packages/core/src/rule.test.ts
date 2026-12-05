@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess } from "./compile.ts";
-import { KITSHN_ROOM_ID, buildGraph, type Level, type Wire } from "./model.ts";
+import { buildGraph } from "./build.ts";
+import { KITSHN_ROOM_ID, type Level, type Wire } from "./model.ts";
 import {
   evaluateAnswer,
   evaluateRule,

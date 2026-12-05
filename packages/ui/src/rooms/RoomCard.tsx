@@ -27,12 +27,11 @@ import {
   type Span,
 } from "./grid.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
-import type { GridItem } from "./model.ts";
+import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
-export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
 /** The machine card kind: its wide tile renders as a dark rack. */
 const MACHINE_KIND = "place";
 

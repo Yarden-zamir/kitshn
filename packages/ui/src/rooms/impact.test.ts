@@ -9,15 +9,19 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
+import { cardRoom } from "./batch.ts";
+import { EMPTY_LAYOUT } from "./grid.ts";
 import { demoGraph } from "./demo.ts";
 import {
   cardOpGate,
+  diffNarrows,
+  diffWidens,
   folderMoveDiff,
   kernelGate,
   moveDiff,
   moveGate,
-  publicDiff,
   publicGate,
+  type TierDiff,
 } from "./impact.ts";
 import { logsGate } from "./logs.ts";
 
@@ -30,8 +34,21 @@ const card = (g: Graph, id: string) => {
   return found;
 };
 const room = (id: string) => id as RoomId;
-const names = (changes: readonly { member: { name: string }; before: unknown; after: unknown }[]) =>
-  changes.map(({ member, before, after }) => `${member.name}:${String(before)}→${String(after)}`);
+/** `gain control dana via Sites 1/3`: the chips of a diff below the top Room, strongest tier first. */
+const chips = (diff: TierDiff) =>
+  (["control", "use", "view"] as const).flatMap((level) =>
+    diff.tiers[level]
+      .filter((chip) => !chip.top)
+      .map((chip) =>
+        [
+          chip.tone,
+          level,
+          chip.member?.name ?? "Everyone",
+          ...(chip.via === null ? [] : ["via", chip.via]),
+          ...(chip.count < diff.total ? [`${chip.count}/${diff.total}`] : []),
+        ].join(" "),
+      ),
+  );
 
 describe("gates of the one rule for the viewer", () => {
   it("asks for a passkey via the Room Wire that needs one", () => {
@@ -111,60 +128,132 @@ describe("gates of the one rule for the viewer", () => {
   });
 });
 
-describe("access diffs", () => {
-  it("lists who gains and loses, and keeps the direct Wires of a moved card", () => {
+describe("matrix diffs", () => {
+  it("shows each Member once per tier, with what a move gains and loses", () => {
     const g = graph();
     const diff = moveDiff(g, [card(g, "minecraft")], room("machines"), NOW);
-    expect(names(diff.lost)).toEqual(["family:use→null"]);
-    expect(names(diff.gained)).toEqual(["t3 on studio:null→control"]);
-    expect(diff.keptDirect.map((wire) => wire.id)).toEqual(["w-mc-sam"]);
-    expect(diff.gainsPublic).toEqual([]);
+    // sam sits on the card, so the Wire moves with it. you keep control, but the Ask of dana becomes a passkey.
+    expect(chips(diff)).toEqual([
+      "same control sam",
+      "wider control you via Machines",
+      "gain control t3 on studio via Machines",
+      "lose use family via Games",
+    ]);
+    expect(diffWidens(diff) && diffNarrows(diff)).toBe(true);
+  });
+
+  it("marks a tier that stays with a weaker gate or a later end as wider", () => {
+    const g = graph();
+    const diff = moveDiff(g, [card(g, "minecraft")], room("home-lab"), NOW);
+    // In Games, you ask dana and family ends in 3 hours. In Home lab, neither Wire has a gate or an end.
+    expect(chips(diff)).toEqual(
+      expect.arrayContaining(["wider control you via Home lab", "wider use family via Home lab"]),
+    );
+    expect(diff.tiers.control.find((chip) => chip.member?.name === "you")?.was?.asks).toBe("dana");
+    expect(diff.tiers.use.find((chip) => chip.member?.name === "family")?.was?.endsAt).toBe(
+      NOW + 3 * 60 * 60_000,
+    );
+    expect(diffWidens(diff)).toBe(true);
+  });
+
+  it("marks a tier that stays with a stronger gate as narrower", () => {
+    const input = demoGraph(NOW);
+    const use = { level: "use", ops: null, needsPasskey: false, endsAt: null } as const;
+    const dana = "dana" as MemberId;
+    const wires = [
+      ...input.wires,
+      // The card asks you, the Room does not: dana uses minecraft with no gate until the card leaves Games.
+      { ...use, id: "w-mc-dana" as WireId, targetKind: "card", targetId: "minecraft", who: dana, asks: you },
+      { ...use, id: "w-games-dana" as WireId, targetKind: "room", targetId: "games", who: dana, asks: null },
+    ] as typeof input.wires;
+    const snapshot = {
+      graph: { ...input, wires },
+      viewer: you,
+      pauseMode: "off" as const,
+      admin: true,
+      layout: EMPTY_LAYOUT,
+    };
+    const g = buildGraph(snapshot.graph);
+    const made = cardRoom(snapshot, g, card(g, "minecraft"), "minecraft", new Set(), NOW);
+    expect(made.diff.tiers.use.find((chip) => chip.member?.name === "dana")).toMatchObject({
+      tone: "narrower",
+      wire: { asks: "you" },
+      was: { id: "w-games-dana" },
+    });
+    expect(diffNarrows(made.diff)).toBe(true);
+  });
+
+  it("leaves out a passkey Wire to a Member that cannot use a passkey: it grants nothing", () => {
+    const input = demoGraph(NOW);
+    const bot = {
+      id: "w-sites-bot" as WireId,
+      targetKind: "room",
+      targetId: "sites",
+      who: "ops-bot" as MemberId,
+      level: "use",
+      ops: null,
+      needsPasskey: true,
+      asks: null,
+      endsAt: null,
+    } as (typeof input.wires)[number];
+    const g = buildGraph({ ...input, wires: [...input.wires, bot] });
+    const diff = moveDiff(g, [card(g, "minecraft")], room("sites"), NOW);
+    expect(chips(diff).filter((chip) => chip.includes("ops bot"))).toEqual([]);
+  });
+
+  it("keeps the Wires of the top Room last and unchanged", () => {
+    const g = graph();
+    const top = moveDiff(g, [card(g, "minecraft")], room("machines"), NOW).tiers.control.filter(
+      (chip) => chip.top,
+    );
+    expect(top.map((chip) => `${chip.tone} ${chip.member?.name} via ${chip.via}`)).toEqual([
+      "same you via kitshn",
+      "same ops bot via kitshn",
+    ]);
   });
 
   it("drops the direct Wires of a card that enters Private", () => {
     const g = graph();
-    const diff = moveDiff(g, [card(g, "minecraft")], room("private"), NOW);
-    expect(diff.keptDirect).toEqual([]);
-    // You keep the card through the top Room.
-    expect(names(diff.lost)).toEqual(["family:use→null", "sam:control→null"]);
+    expect(chips(moveDiff(g, [card(g, "minecraft")], room("private"), NOW))).toEqual([
+      "lose control sam",
+      "lose control you via Games",
+      "lose use family via Games",
+    ]);
   });
 
-  it("keeps the own public of a card, and gains public in a public Room", () => {
+  it("shows Everyone on VIEW: kept by the own public of a card, gained in a public Room", () => {
     const g = graph();
-    const trek = card(g, "trek-site");
-    expect(moveDiff(g, [trek], room("games"), NOW).ownPublic).toEqual([trek]);
+    expect(chips(moveDiff(g, [card(g, "trek-site")], room("games"), NOW))).toContain("same view Everyone");
     const input = demoGraph(NOW);
     const open = buildGraph({
       ...input,
       rooms: input.rooms.map((each) => (each.id === "games" ? { ...each, public: true } : each)),
     });
-    expect(moveDiff(open, [card(open, "riffle")], room("games"), NOW).gainsPublic).toEqual([
-      card(open, "riffle"),
-    ]);
+    expect(chips(moveDiff(open, [card(open, "riffle")], room("games"), NOW))).toContain(
+      "gain view Everyone via Games",
+    );
   });
 
-  it("diffs a public switch and a Folder move", () => {
+  it("merges several cards and counts the cards of each chip", () => {
     const g = graph();
-    const riffle = card(g, "riffle");
-    expect(publicDiff(g, [riffle], true, NOW)).toMatchObject({ gainsPublic: [riffle], gained: [], lost: [] });
+    const diff = moveDiff(g, [card(g, "riffle"), card(g, "secrets"), card(g, "docs")], room("machines"), NOW);
+    expect(diff.total).toBe(3);
+    // riffle and secrets leave Home lab, docs leaves Sites.
+    expect(chips(diff)).toEqual(
+      expect.arrayContaining(["lose use family via Home lab 2/3", "lose view dana via Sites 1/3"]),
+    );
+    expect(chips(diff)).toContain("gain control t3 on studio via Machines");
+  });
+
+  it("diffs a Folder move, and changes nothing for cards that stay in their Room", () => {
+    const g = graph();
     const media = g.rooms.get(room("media"))!;
-    const diff = folderMoveDiff(g, media, room("games"), NOW);
     // family keeps use through Games; the asks Wire of claude-laptop sits on Home lab only.
-    expect(names(diff.lost)).toEqual(["claude-laptop:use→null"]);
-    expect(diff.gained).toEqual([]);
-  });
-
-  it("shows nothing for cards that stay in their Room", () => {
-    const g = graph();
-    const diff = moveDiff(g, [card(g, "riffle")], room("home-lab"), NOW);
-    expect(diff).toEqual({
-      gained: [],
-      lost: [],
-      gainsPublic: [],
-      losesPublic: [],
-      ownPublic: [],
-      keptDirect: [],
-    });
+    expect(
+      chips(folderMoveDiff(g, media, room("games"), NOW)).filter((chip) => chip.startsWith("lose")),
+    ).toEqual(["lose use claude-laptop via Home lab"]);
+    const stays = moveDiff(g, [card(g, "riffle")], room("home-lab"), NOW);
+    expect(diffWidens(stays) || diffNarrows(stays)).toBe(false);
   });
 
   it("relaxes local deny when the graph is partial (non-admin visibleGraph), while still surfacing passkey/ask", () => {
@@ -188,14 +277,24 @@ describe("access diffs", () => {
     const paused = { pauseMode: "pause" as const };
     expect(moveGate(g, you, [riffle], room("sites"), NOW, paused)).toEqual({
       kind: "deny",
+      label: "Paused",
       reason: "kitshn is paused.",
     });
     expect(moveGate(g, you, [riffle], room("private"), NOW, paused).kind).toBe("allow");
     expect(publicGate(g, you, [riffle], true, NOW, paused)).toEqual({
       kind: "deny",
+      label: "Paused",
       reason: "kitshn is paused.",
     });
     expect(publicGate(g, you, [trek], false, NOW, paused).kind).toBe("allow");
+    // The kernel runs only the ops that lower access while paused (K-1504).
+    const sam = g.wires.get("w-mc-sam" as WireId)!;
+    const gate = (call: Parameters<typeof kernelGate>[2]) => kernelGate(g, you, call, NOW, paused);
+    expect(gate({ op: "wire.set", input: { ...sam, wireId: null } })).toMatchObject({ label: "Paused" });
+    expect(
+      gate({ op: "room.create", input: { name: "Lab", parentRoomId: null, public: false } }),
+    ).toMatchObject({ label: "Paused" });
+    expect(gate({ op: "wire.delete", input: { wireId: sam.id } }).label).toBeUndefined();
     expect(cardOpGate(g, "claude-laptop" as MemberId, riffle, "use", "compose.logs", NOW, paused)).toEqual({
       kind: "deny",
       reason: "kitshn is paused (no new approvals).",
@@ -206,6 +305,6 @@ describe("access diffs", () => {
     const g = graph();
     const stale = { ...card(g, "riffle"), id: "deleted-card" as CardId };
     expect(moveGate(g, "you" as MemberId, [stale], room("sites"), NOW).kind).toBe("allow");
-    expect(moveDiff(g, [stale], room("sites"), NOW).gained).toEqual([]);
+    expect(moveDiff(g, [stale], room("sites"), NOW).total).toBe(0);
   });
 });

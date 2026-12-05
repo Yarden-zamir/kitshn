@@ -18,8 +18,9 @@ import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { CardChip, RoomChip } from "./EntityText.tsx";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box } from "./grid.ts";
-import { AccessRow, MoveHeadline, endsIn } from "./Impact.tsx";
+import { endsIn } from "./Impact.tsx";
 import { folderMoveDiff, moveDiff } from "./impact.ts";
+import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import type { RoomBox } from "./model.ts";
 import { subjectName, type PendingMove } from "./pending-moves.ts";
 
@@ -201,6 +202,8 @@ export function PendingMoveLayer({
 export interface PendingMoveDialogProps {
   readonly move: PendingMove;
   readonly graph: Graph;
+  /** Whether `graph` is the whole map (`snapshot.admin`). */
+  readonly complete: boolean;
   readonly viewer: MemberId;
   readonly now: number;
   readonly onApprove: (move: PendingMove) => Promise<void>;
@@ -213,15 +216,54 @@ export interface PendingMoveDialogProps {
   readonly onClose: () => void;
 }
 
-/** The move of an Ask, with its access diff and the answer that the viewer can give. */
-export function PendingMoveDialog(props: PendingMoveDialogProps) {
-  const { move, graph, now, onClose } = props;
-  const [busy, setBusy] = useState(false);
-  const { ask, subject } = move;
-  const diff =
-    subject.kind === "card"
+/**
+ * What a pending move does: `[docs] · [Home lab] → [Sites]` and the mini matrix that the mover saw. The map dialog,
+ * the Inbox and `/ask` show it, so the approver reads the same diff everywhere. A viewer who does not read the whole
+ * map gets a note in place of the matrix: a diff of a partial map can hide a Wire that the move gives.
+ */
+export function PendingMoveDiff({
+  graph,
+  complete,
+  move,
+  now,
+}: {
+  readonly graph: Graph;
+  /** Whether `graph` is the whole map. */
+  readonly complete: boolean;
+  readonly move: PendingMove;
+  readonly now: number;
+}) {
+  const { subject } = move;
+  const diff = !complete
+    ? null
+    : subject.kind === "card"
       ? moveDiff(graph, [subject.card], move.to.id, now)
       : folderMoveDiff(graph, subject.room, move.to.id, now);
+  return (
+    <div className="pending-diff">
+      <MoveHeadline
+        subject={
+          subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
+        }
+        from={move.from}
+        to={move.to}
+      />
+      {diff ? (
+        <MatrixDiff graph={graph} diff={diff} now={now} mini />
+      ) : (
+        <p className="matrix-diff-none" role="note">
+          You see a part of the map, so the access change does not show here.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The move of an Ask, with its matrix diff and the answer that the viewer can give. */
+export function PendingMoveDialog(props: PendingMoveDialogProps) {
+  const { move, graph, complete, now, onClose } = props;
+  const [busy, setBusy] = useState(false);
+  const { ask } = move;
   const act = (action: (move: PendingMove) => Promise<void>) => async () => {
     setBusy(true);
     try {
@@ -273,14 +315,7 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
       }
     >
       <div className="pending-detail">
-        <MoveHeadline
-          subject={
-            subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
-          }
-          from={move.from}
-          to={move.to}
-        />
-        <AccessRow graph={graph} diff={diff} now={now} />
+        <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />
         <p className="pending-status">
           <span className={cx("tag", move.mine ? "info" : "accent")}>
             {move.mine ? "Yours" : "To answer"}
@@ -288,7 +323,11 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
           <span>{whoLine(move)}</span>
           <span className="muted mono">expires {endsIn(ask.expiresAt, now)}</span>
         </p>
-        {ask.reason !== null && <blockquote className="pending-reason">{ask.reason}</blockquote>}
+        {ask.reason !== null && (
+          <blockquote className="pending-reason">
+            <span className="label">Reason</span> {ask.reason}
+          </blockquote>
+        )}
         {move.mine && (
           <p className="muted">
             When {ask.approver} approves, move the card again: the approved move runs once.

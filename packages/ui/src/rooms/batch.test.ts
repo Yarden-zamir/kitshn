@@ -9,19 +9,25 @@ import {
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import {
+  cardHoist,
+  cardRoom,
+  cardRoomGate,
   cardsInRect,
   commonRoom,
   fullRoomHoists,
+  grantKey,
   hoistCalls,
   hoistOptionsCalls,
   hoistToParentPlan,
   hoistable,
+  kernelCall,
   roomPlan,
   roomsInRect,
   sharedWires,
 } from "./batch.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
+import { diffNarrows, kernelGate } from "./impact.ts";
 import { layoutRooms } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -133,9 +139,9 @@ describe("selection plans", () => {
     const danaOpt = one.items.find((each) => each.fields.who === "dana")!;
     // `sam` is on 2 of 6 cards (`docs` + `config`), so hoisting removes 2 copies and reaches 4 other cards.
     expect(samOpt.wires.map((wire) => wire.id)).toEqual(["w-docs-sam", "w-config-sam"]);
-    expect(samOpt.newlyReached).toBe(4);
+    expect(samOpt.reached.length).toBe(4);
     expect(danaOpt.wires.map((wire) => wire.id)).toEqual(["w-config-dana"]);
-    expect(danaOpt.newlyReached).toBe(5);
+    expect(danaOpt.reached.length).toBe(5);
 
     // Multi-card in same Room sorts shared Wire (`sam`, allSelected=true) before partial Wire (`dana`).
     const multi = hoistToParentPlan(g, [card("docs"), card("config")], NOW);
@@ -160,7 +166,7 @@ describe("selection plans", () => {
     expect(hoistToParentPlan(g, [card("docs"), card("minecraft")], NOW)).toEqual({ kind: "mixed" });
     expect(hoistToParentPlan(g, [card("trip-video")], NOW)).toEqual({ kind: "private" });
 
-    // Folder inheritance: card in Folder `previews` whose parent Room `sites` already holds `sam VIEW` -> alreadyOnRoom, 0 newlyReached, no redundant Folder wire.set.
+    // Folder inheritance: card in Folder `previews` whose parent Room `sites` already holds `sam VIEW` -> alreadyOnRoom, reaches no card, no redundant Folder wire.set.
     const inheritedFolder = graph([
       { ...cardWire("w-sites-sam", "x", "sam", "view"), targetKind: "room", targetId: "sites" as RoomId },
       cardWire("w-pr412-sam", "pr-412", "sam", "view"),
@@ -169,7 +175,7 @@ describe("selection plans", () => {
     expect(folderPlan.kind).toBe("ready");
     if (folderPlan.kind !== "ready") throw new Error("expected ready");
     expect(folderPlan.items[0]?.alreadyOnRoom).toBe(true);
-    expect(folderPlan.items[0]?.newlyReached).toBe(0);
+    expect(folderPlan.items[0]?.reached.length).toBe(0);
     expect(
       hoistOptionsCalls(inheritedFolder, folderPlan.room.id, folderPlan.items, NOW).map((call) => call.name),
     ).toEqual(["wire.delete"]);
@@ -187,7 +193,7 @@ describe("selection plans", () => {
     if (roomPlanWithFolder.kind !== "ready") throw new Error("expected ready");
     const samWithFolder = roomPlanWithFolder.items.find((each) => each.fields.who === "sam")!;
     // 6 cards in Sites: docs + config hold direct, pr-412 + pr-415 inherit via Previews -> only 2 other cards newly reached.
-    expect(samWithFolder.newlyReached).toBe(2);
+    expect(samWithFolder.reached.length).toBe(2);
   });
 
   it("selects the card tiles that a marquee touches, on the logical grid", () => {
@@ -224,5 +230,103 @@ describe("selection plans", () => {
     ).toEqual([]);
     const all = roomsInRect(boxes, { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 });
     expect(all).toEqual(boxes.map((box) => box.room.id));
+  });
+});
+
+describe("one card: Hoist and New Room previews", () => {
+  const snapshotOf = (extra: readonly Wire[] = []) => {
+    const input = demoGraph(NOW);
+    return {
+      graph: { ...input, wires: [...input.wires, ...extra] },
+      viewer: "you" as MemberId,
+      pauseMode: "off" as const,
+      admin: true,
+      layout: EMPTY_LAYOUT,
+    };
+  };
+
+  it("names the cards that a hoist widens, and none when the Room has one card", () => {
+    const alone = snapshotOf();
+    const g = buildGraph(alone.graph);
+    // minecraft is the only card in Games: sam goes up and no other card changes. But the Wire is at control, so
+    // sam gets control of Games itself, and the hoist counts as one that widens.
+    const hoist = cardHoist(alone, g, g.cards.get(card("minecraft"))!, null, NOW);
+    expect(hoist?.widened).toEqual([]);
+    expect(hoist?.controls.map((item) => item.fields.who)).toEqual(["sam"]);
+    expect(hoist?.widens).toBe(true);
+    expect(hoist?.diff.tiers.control.find((chip) => chip.member?.name === "sam")).toMatchObject({
+      tone: "rise",
+      via: "Games",
+    });
+    const shared = snapshotOf([cardWire("w-docs-sam", "docs", "sam", "view")]);
+    const sites = buildGraph(shared.graph);
+    const wide = cardHoist(
+      shared,
+      sites,
+      sites.cards.get(card("docs"))!,
+      new Set([grantKey(cardWire("w-docs-sam", "docs", "sam", "view"))]),
+      NOW,
+    );
+    expect(wide?.widened.map((each) => each.id)).toContain("config");
+    expect(wide?.widened.map((each) => each.id)).not.toContain("docs");
+    expect(wide).toMatchObject({ controls: [], widens: true });
+    // Sites holds dana at view already: the hoist of an equal Wire only removes the copy on the card.
+    const held = snapshotOf([cardWire("w-docs-dana", "docs", "dana", "view")]);
+    const heldGraph = buildGraph(held.graph);
+    expect(cardHoist(held, heldGraph, heldGraph.cards.get(card("docs"))!, null, NOW)?.widens).toBe(false);
+    expect(
+      cardHoist(shared, sites, sites.cards.get(card("docs"))!, new Set(["no such grant"]), NOW),
+    ).toBeNull();
+  });
+
+  it("moves the own Wires to a new Room, loses the Wires of the old Room, and keeps the ones it takes", () => {
+    const snapshot = snapshotOf();
+    const g = buildGraph(snapshot.graph);
+    const minecraft = g.cards.get(card("minecraft"))!;
+    const tones = (taken: readonly string[]) => {
+      const plan = cardRoom(snapshot, g, minecraft, "minecraft", new Set(taken as WireId[]), NOW);
+      return [...plan.diff.tiers.control, ...plan.diff.tiers.use]
+        .filter((chip) => !chip.top)
+        .map((chip) => `${chip.tone} ${chip.member?.name} via ${chip.via}`);
+    };
+    expect(tones([])).toEqual(["rise sam via minecraft", "lose you via Games", "lose family via Games"]);
+    const all = cardRoom(snapshot, g, minecraft, "minecraft", new Set(), NOW).takeable.map((wire) => wire.id);
+    expect(tones(all)).toEqual([
+      "rise sam via minecraft",
+      "copy you via minecraft",
+      "copy family via minecraft",
+    ]);
+  });
+
+  it("still loses Everyone when the new Room takes every Wire of a public Room", () => {
+    const base = snapshotOf();
+    const snapshot = {
+      ...base,
+      graph: {
+        ...base.graph,
+        rooms: base.graph.rooms.map((each) => (each.id === "games" ? { ...each, public: true } : each)),
+      },
+    };
+    const g = buildGraph(snapshot.graph);
+    const minecraft = g.cards.get(card("minecraft"))!;
+    const all = cardRoom(snapshot, g, minecraft, "minecraft", new Set(), NOW).takeable.map((wire) => wire.id);
+    const made = cardRoom(snapshot, g, minecraft, "minecraft", new Set(all), NOW);
+    expect(made.diff.tiers.view.find((chip) => chip.member === null)?.tone).toBe("lose");
+    expect(diffNarrows(made.diff)).toBe(true);
+  });
+
+  it("gates a new Room by the worst gate of all its calls, so it never stops halfway", () => {
+    const snapshot = snapshotOf();
+    const g = buildGraph(snapshot.graph);
+    const made = (id: string) => cardRoom(snapshot, g, g.cards.get(card(id))!, id, new Set(), NOW);
+    const create = made("minecraft").calls[0]!;
+    // `room.create` alone needs the passkey of the top Room. The move of minecraft waits on an Ask of dana.
+    expect(kernelGate(g, snapshot.viewer, kernelCall(create), NOW).kind).toBe("passkey");
+    expect(cardRoomGate(snapshot, g, made("minecraft"), NOW).kind).toBe("ask");
+    expect(cardRoomGate(snapshot, g, made("trip-video"), NOW).kind).toBe("passkey");
+    expect(cardRoomGate(snapshot, g, made("trip-video"), NOW, { pauseMode: "pause" })).toMatchObject({
+      kind: "deny",
+      label: "Paused",
+    });
   });
 });

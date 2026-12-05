@@ -1,16 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { buildGraph, validateGraph } from "./build.ts";
 import {
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
-  buildGraph,
   effectiveWires,
   getCard,
   inheritanceChain,
   opPatternCovers,
   isPublic,
   leavesOf,
-  validateGraph,
   type GraphInput,
 } from "./model.ts";
 import { C, M, card, leaf, onCard, onRoom, room, set, wire, world } from "./testkit.ts";

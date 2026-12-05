@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { CardId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
@@ -135,6 +135,8 @@ export interface ApprovalCardProps {
   readonly onAnswer: (input: AskAnswer) => void;
   readonly onRevoke: () => void;
   readonly onGo: (index: number) => void;
+  /** The matrix diff of an Ask that moves a card or Folder. */
+  readonly move?: ReactNode;
 }
 
 /** One Ask on one phone screen. Give it `key={ask.id}` so the choice resets per Ask. */
@@ -147,6 +149,7 @@ export function ApprovalCard({
   onAnswer,
   onRevoke,
   onGo,
+  move,
 }: ApprovalCardProps) {
   const [picked, setChoice] = useState(() => initialChoice(ask));
   // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
@@ -215,6 +218,7 @@ export function ApprovalCard({
           </div>
           <pre className="ask-cmd mono">{ask.command}</pre>
           {ask.reason !== null && <p className="ask-reason">“{ask.reason}”</p>}
+          {move}
         </section>
 
         {ask.choices !== null && (

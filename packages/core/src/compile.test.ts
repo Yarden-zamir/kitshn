@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
-import { KITSHN_ROOM_ID, buildGraph, type Wire } from "./model.ts";
+import { buildGraph } from "./build.ts";
+import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
 import { C, card, leaf, onCard, onRoom, room, wire, world } from "./testkit.ts";
 
 const graphOf = (wires: readonly Wire[]) => buildGraph(world(wires));

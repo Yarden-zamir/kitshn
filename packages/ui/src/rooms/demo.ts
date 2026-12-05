@@ -12,13 +12,12 @@ import {
   type OpOutput,
   type OpName,
   type OpResult,
-  type AskId,
   type Room,
   type RoomId,
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { demoAsks, demoSource } from "../ask/demo.ts";
+import { DEMO_VIEWER, demoAsks, demoMoveAsks, demoSource } from "../ask/demo.ts";
 import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { demoPanelsSource } from "../panels/demo.ts";
@@ -49,83 +48,6 @@ const DAY = 24 * HOUR;
 const LATENCY_MS = 220;
 /** The demo announces one Ask this long after the map opens, to show the live toast. */
 export const DEMO_ASK_DELAY_MS = 2500;
-
-/** A pending move Ask, with the exact text that the kernel stores (askText of packages/edge/src/v3/kernel/asks.ts). */
-function moveAsk(
-  id: string,
-  caller: AskView["caller"],
-  approver: string,
-  cardRef: { readonly id: string; readonly name: string },
-  from: { readonly id: string; readonly name: string },
-  toRoomId: string,
-  reason: string | null,
-  expiresAt: number,
-): AskView {
-  return {
-    id: id as AskId,
-    caller,
-    approver,
-    card: { id: cardRef.id as CardId, name: cardRef.name },
-    room: { id: from.id as RoomId, name: from.name },
-    op: "card.move",
-    level: "control",
-    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId })}`,
-    reason,
-    requested: "once",
-    needsPasskey: false,
-    expiresAt,
-    state: { status: "pending" },
-    placeRunsOn: null,
-    choices: null,
-    chosenPlaceId: null,
-  };
-}
-
-/** The pending moves of the demo: one that an agent asks you to approve, and a card and a Folder of yours that wait for dana. */
-export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; readonly mine: AskView[] } {
-  return {
-    toAnswer: [
-      moveAsk(
-        "ask-move-docs",
-        { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" },
-        "you",
-        { id: "docs", name: "docs" },
-        { id: "sites", name: "Sites" },
-        "home-lab",
-        "Serve the docs next to riffle on the home lab.",
-        now + 40 * MINUTE,
-      ),
-    ],
-    mine: [
-      moveAsk(
-        "ask-move-minecraft",
-        { id: DEMO_VIEWER, name: "you", verifier: "person" },
-        "dana",
-        { id: "minecraft", name: "minecraft" },
-        { id: "games", name: "Games" },
-        "sites",
-        null,
-        now + 55 * MINUTE,
-      ),
-      {
-        ...moveAsk(
-          "ask-move-previews",
-          { id: DEMO_VIEWER, name: "you", verifier: "person" },
-          "dana",
-          { id: "previews", name: "Previews" },
-          { id: "sites", name: "Sites" },
-          "games",
-          null,
-          now + 50 * MINUTE,
-        ),
-        // A Folder move names no card: the kernel stores the Room of the Folder.
-        card: null,
-        op: "room.move",
-        command: `room.move ${JSON.stringify({ roomId: "previews", toParentRoomId: "games" })}`,
-      },
-    ],
-  };
-}
 
 const room = (id: string, name: string, parent: string | null = null, isPublic = false): Room => ({
   id: id as RoomId,
@@ -526,7 +448,6 @@ const DEMO_PREVIEW_VALUES: Readonly<Record<string, Readonly<Record<string, strin
 };
 
 /** The Member of the demo viewer. */
-const DEMO_VIEWER = "you" as MemberId;
 /** `DEVICE_INVITE_TTL_MS` of the Worker: an invite code works 15 minutes. */
 export const DEVICE_INVITE_TTL_MS = 15 * 60 * 1000;
 

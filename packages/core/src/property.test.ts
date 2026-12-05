@@ -4,13 +4,13 @@ import { describe, expect, it } from "vitest";
 import { effectiveAudience } from "./audience.ts";
 import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
+import { buildGraph } from "./build.ts";
 import {
   LEVELS,
   PLACE_KIND,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   atLeast,
-  buildGraph,
   cardTarget,
   roomTarget,
   type GraphInput,

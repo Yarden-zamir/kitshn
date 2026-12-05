@@ -11,10 +11,10 @@ import {
   type RoomId,
   type WireId,
 } from "@kitshn/core/client";
-import type { ReactNode } from "react";
+import { createContext, use, type ReactNode } from "react";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
-import { memberIcon } from "./AccessMatrix.tsx";
+import { memberIcon } from "./MatrixDiff.tsx";
 import { cardFace } from "./face.ts";
 import { glyph } from "./RoomCard.tsx";
 
@@ -62,6 +62,25 @@ export function CardChip({
   return <span className={cx("entity-chip entity-card static", className)}>{content}</span>;
 }
 
+/** The accent of each Room (`roomColors` of model.ts), so a Room chip shows the color that the Room has on the map. */
+export const RoomColors = createContext<ReadonlyMap<RoomId, string>>(new Map());
+
+/** The swatch of a Room in its map color, or the Folder icon. */
+export function RoomSwatch({ room }: { readonly room: Room }) {
+  const color = use(RoomColors).get(room.id);
+  return room.parentRoomId !== null ? (
+    <span className="entity-chip-icon" style={{ color }} aria-hidden="true">
+      <Icon name="folder" />
+    </span>
+  ) : (
+    <span
+      className={cx("entity-chip-swatch", room.id === PRIVATE_ROOM_ID && "private")}
+      style={{ background: color }}
+      aria-hidden="true"
+    />
+  );
+}
+
 export function RoomChip({
   room,
   nav,
@@ -74,13 +93,7 @@ export function RoomChip({
   const isPrivate = room.id === PRIVATE_ROOM_ID;
   const content = (
     <>
-      {room.parentRoomId !== null ? (
-        <span className="entity-chip-icon" aria-hidden="true">
-          <Icon name="folder" />
-        </span>
-      ) : (
-        <span className={cx("entity-chip-swatch", isPrivate && "private")} aria-hidden="true" />
-      )}
+      <RoomSwatch room={room} />
       <span className="clip">{room.name}</span>
     </>
   );
