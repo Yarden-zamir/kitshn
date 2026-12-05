@@ -2,6 +2,7 @@
 import { cfObjectsOfKind, deleteCfObject, getCfObject, putCfObject, type Json } from "../db/store.ts";
 import { cloudflare, CloudflareError } from "../plugins/cloudflare.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
+import type { AccessPolicyListing } from "./plan.ts";
 import type { AccessAppListing, CfKind } from "./plan.ts";
 
 export type Api = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
@@ -129,6 +130,9 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
     },
     // Known limit: one page of 1000 applications, as kitshn 2 read them. Revisit if the account holds more.
     listAccessApps: () => api<readonly AccessAppListing[]>("GET", `${account}/access/apps?per_page=1000`),
+    // Known limit: one page of 1000 policies, as the bootstrap script reads them. Revisit if the account holds more.
+    listAccessPolicies: () =>
+      api<readonly AccessPolicyListing[]>("GET", `${account}/access/policies?per_page=1000`),
   };
 }
 

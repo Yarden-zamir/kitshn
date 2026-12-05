@@ -4,6 +4,7 @@
 import type { Graph } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
+import type { AccessPolicyListing } from "./plan.ts";
 import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../migrate/import.ts";
 import {
   ACCESS_NAME_PREFIX,
@@ -50,6 +51,8 @@ export interface CfApiClient {
   revokeSessions(appId: string): Promise<void>;
   /** K-1623: every Access application of the account, also those that kitshn did not make. */
   listAccessApps(): Promise<readonly AccessAppListing[]>;
+  /** K-1723: every reusable Access policy of the account, also those that kitshn did not make. */
+  listAccessPolicies(): Promise<readonly AccessPolicyListing[]>;
 }
 
 /** An Access application with a kitshn name as Cloudflare lists it (#348). */

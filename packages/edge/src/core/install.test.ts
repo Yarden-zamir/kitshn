@@ -315,6 +315,12 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
     expect(calls.filter(({ path }) => path.endsWith(appId(`${HOST}/api/fresh`)))).toEqual([]);
   });
 
+  it("writes no policy: the Worker owns the people of the passkey policy (K-1723)", () => {
+    expect(calls.filter(({ method, path }) => method !== "GET" && path.includes("/access/policies"))).toEqual(
+      [],
+    );
+  });
+
   it("adds the machines policy to the admin application and keeps its policies and login page", () => {
     expect(bodies("PUT", `/accounts/acc/access/apps/${appId(HOST)}`)).toEqual([
       expect.objectContaining({
