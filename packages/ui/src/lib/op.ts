@@ -217,10 +217,11 @@ export function callPluginOp(
   name: PluginOpName,
   input: unknown,
   bytes: Blob | null = null,
+  opts: Pick<CallOpOptions, "passkey"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
     bytes === null ? json(input) : { headers: { [INPUT_HEADER]: JSON.stringify(input) }, body: bytes };
-  return post(name, init, {});
+  return post(name, init, opts);
 }
 
 /** The answer of a plugin op that did not run: its refusal, or the Ask that it waits on. */
@@ -228,14 +229,15 @@ export type PluginOpRefusal = Exclude<PluginOpResult, { readonly ok: true }>;
 
 /**
  * Calls a `stream` plugin op, such as `compose.logs_live`. The Worker answers its bytes, or the JSON result of a call
- * that did not run (packages/edge/src/v3/kernel/do.ts `answer`).
+ * that did not run (packages/edge/src/v3/kernel/do.ts `answer`). `passkey` routes it through `/op/passkey/<name>`.
  */
 export async function callStreamOp(
   name: PluginOpName,
   input: unknown,
   signal: AbortSignal,
+  opts: Pick<CallOpOptions, "passkey"> = {},
 ): Promise<ReadableStream<Uint8Array> | PluginOpRefusal> {
-  const response = await send(name, json(input), { signal });
+  const response = await send(name, json(input), { ...opts, signal });
   const type = response.headers.get("content-type") ?? "";
   if (response.ok && response.body !== null && !type.includes("json")) return response.body;
   const result = await resultOf(name, response);

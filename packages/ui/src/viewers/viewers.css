@@ -237,3 +237,16 @@
   color: var(--ink);
   font-weight: 800;
 }
+/* A stream that waits for its gate: the start button and why it is gated. */
+.stream-gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}

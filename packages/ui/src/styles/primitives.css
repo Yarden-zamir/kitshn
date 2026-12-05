@@ -308,10 +308,12 @@
   background: none;
   color: var(--ink);
 }
-.menu [role="menuitem"].has-hint:disabled {
+.menu [role="menuitem"].has-hint {
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
+}
+.menu [role="menuitem"].has-hint:disabled {
   opacity: 1;
   color: var(--muted);
 }
@@ -393,7 +395,7 @@
 .tip {
   position: fixed;
   z-index: 100;
-  max-width: 16rem;
+  max-width: min(16rem, calc(100vw - 16px));
   padding: 4px 8px;
   font-size: 0.76rem;
   font-weight: 600;
@@ -403,6 +405,8 @@
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow-sm);
   pointer-events: none;
+  /* A tooltip that lists Wires puts one on each line. */
+  white-space: pre-line;
 }
 .tip-anchor {
   display: inline-flex;

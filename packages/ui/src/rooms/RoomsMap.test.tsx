@@ -38,6 +38,11 @@ const fail = (message: string): never => {
   throw new Error(message);
 };
 const ghostPill = () => document.querySelector(".ghost .ghost-pill")?.textContent;
+/** The headline of the drag preview bar, one space between its parts: `Move minecraft from Games → Machines`. */
+const impactHead = () => {
+  const head = document.querySelector(".impact-bar .impact-head");
+  return head ? [...head.children].map((part) => part.textContent).join(" ") : undefined;
+};
 async function openWho() {
   await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
   return screen.getByRole("complementary", { name: "Who" });
@@ -87,18 +92,49 @@ describe("Rooms map", () => {
     expect(await within(await room("Private")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
   });
 
+  it("previews the access change and the gate of a drag to another Room in the bottom bar", async () => {
+    renderApp();
+    const machines = await room("Machines");
+    hold(tile(/^minecraft/), machines);
+    const bar = document.querySelector(".impact-bar") as HTMLElement;
+    expect(bar.getAttribute("role")).toBe("status");
+    // minecraft leaves Games, where family has use; sam's direct Wire moves with it.
+    const chip = (text: string) => within(bar).getByText(text);
+    const tip = (text: string) =>
+      document.getElementById(chip(text).getAttribute("aria-describedby") ?? "")?.textContent;
+    expect(chip("- family use").classList.contains("impact-lose")).toBe(true);
+    expect(chip("+ t3 on studio control").classList.contains("impact-gain")).toBe(true);
+    expect(tip("Keeps 1 direct Wire")).toContain("sam → control Wire on minecraft");
+    // Control on minecraft comes only through an Ask, and Machines needs a passkey: the passkey owner Wire covers both.
+    expect(bar.querySelector(".gate-tag.gate-passkey")?.textContent).toBe("🔑Passkey");
+    expect(bar.querySelector(".impact-why")?.textContent).toBe("via you → control Wire on Owner");
+    release();
+    expect(document.querySelector(".impact-bar")).toBeNull();
+  });
+
+  it("keeps a same-room drag to a minimal Reorder pill with no preview bar", async () => {
+    renderApp();
+    const games = await room("Games");
+    hold(tile(/^minecraft/), games);
+    expect(document.querySelector(".impact-bar")).toBeNull();
+    expect(ghostPill()).toMatch(/^(Reorder in Games|Push aside)$/);
+    release();
+  });
+
   it("flips Sum the moment ⌘ goes down or up mid-drag, with no pointer move", async () => {
     const { call } = renderApp();
     const machines = await room("Machines");
     hold(tile(/^minecraft/), machines);
-    expect(ghostPill()).toBe("Move to Machines");
+    expect(impactHead()).toBe("Move minecraft from Games → Machines");
+    expect(ghostPill()).toBeUndefined();
 
     fireEvent.keyDown(window, { key: "Meta", metaKey: true });
     expect(ghostPill()).toBe("⌘ Sum Wires of Games and Machines");
+    expect(impactHead()).toBeUndefined();
     expect(machines.classList.contains("sum")).toBe(true);
 
     fireEvent.keyUp(window, { key: "Meta", metaKey: false });
-    expect(ghostPill()).toBe("Move to Machines");
+    expect(impactHead()).toBe("Move minecraft from Games → Machines");
     expect(machines.classList.contains("sum")).toBe(false);
     release();
     expect(call).toHaveBeenCalledWith("card.move", { cardId: "minecraft", toRoomId: "machines" });
@@ -198,18 +234,17 @@ describe("Rooms map", () => {
   });
 
   it("refuses every change while paused, and says so", async () => {
-    const { call } = renderApp();
+    renderApp();
     await room("Games");
     await userEvent.click(screen.getByRole("button", { name: "■ Pause…" }));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
     expect(await screen.findByText("PAUSED")).toBeTruthy();
     fireEvent.keyDown(tile(/^notes\.html/), { key: "Enter" });
-    await userEvent.click(
-      within(screen.getByRole("group", { name: "Move to" })).getByRole("button", { name: "Games" }),
-    );
-    expect(call).toHaveBeenLastCalledWith("card.move", { cardId: "notes", toRoomId: "games" });
-    expect(await screen.findByText(/kitshn is paused/)).toBeTruthy();
+    const moveTo = screen.getByRole("group", { name: "Move to" });
+    const gamesButton = within(moveTo).getByRole("button", { name: "Games" });
+    expect((gamesButton as HTMLButtonElement).disabled).toBe(true);
+    expect(within(moveTo).getAllByLabelText(/Blocked: kitshn is paused/).length).toBeGreaterThan(0);
     expect(await within(await room("Private")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
   });
 
@@ -475,7 +510,7 @@ describe("Folders", () => {
     const games = await room("Games");
 
     hold(folderTile(sites), games);
-    expect(ghostPill()).toBe("Move into Games");
+    expect(impactHead()).toBe("Move Previews from Sites → Games");
     expect(games.classList.contains("over")).toBe(true);
     expect(games.querySelector(".slot-ghost")).toBeTruthy();
     release();

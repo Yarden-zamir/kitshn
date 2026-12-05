@@ -5,6 +5,14 @@ import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
+import { ActionGate, gateSentence } from "../rooms/ActionGate.tsx";
+import { ALLOW, type Gate } from "../rooms/impact.ts";
+
+/** The gate of a stream that the Worker refused until a passkey: no Wire is known, the refusal says why. */
+const passkeyRefusal = (note: StreamNote | null): Gate => ({
+  kind: "passkey",
+  reason: note?.text ?? "This stream needs a passkey.",
+});
 
 export interface StreamLine {
   /** Epoch ms. */
@@ -12,7 +20,8 @@ export interface StreamLine {
   readonly text: string;
   readonly tone: "plain" | "warn" | "error";
 }
-export type StreamEnd = "done" | "failed" | "asked";
+/** `passkey`: the op refused the call until the viewer confirms a passkey (K-1723). */
+export type StreamEnd = "done" | "failed" | "asked" | "passkey";
 /** Why a stream ended, for people. `askId`: the Ask that the stream waits on, which `/ask/<askId>` answers. */
 export interface StreamNote {
   readonly text: string;
@@ -24,9 +33,12 @@ export type StreamSource = (
   onEnd: (end: StreamEnd, note?: StreamNote) => void,
 ) => () => void;
 
-type StreamState = "live" | StreamEnd;
+/** `gated`: the stream waits for the viewer to start it through its gate. */
+type StreamState = "gated" | "live" | StreamEnd;
 const STATE: Record<StreamState, { readonly text: string; readonly tone: TagTone }> = {
+  gated: { text: "NOT STARTED", tone: "stone" },
   live: { text: "LIVE", tone: "green" },
+  passkey: { text: "NEEDS PASSKEY", tone: "accent" },
   done: { text: "DONE", tone: "stone" },
   failed: { text: "FAILED", tone: "coral" },
   asked: { text: "WAITS FOR ASK", tone: "warning" },
@@ -56,12 +68,37 @@ export interface LiveStreamViewerProps {
   /** A new source clears the old lines and starts again. Keep it stable across renders (`useMemo`). */
   readonly source: StreamSource;
   readonly label: string;
+  /**
+   * The gate of the stream op for the viewer (impact.ts). A passkey, an approval or a block waits for the viewer:
+   * the stream starts from an `ActionGate` button, never on its own.
+   */
+  readonly gate?: Gate | undefined;
+  /** The same stream through the passkey Access app. A passkey gate, or a passkey refusal, starts it. */
+  readonly passkeySource?: StreamSource | null | undefined;
+  /** The text of the start button: `Open live logs`. */
+  readonly startLabel?: string | undefined;
 }
 
-export function LiveStreamViewer({ source, label }: LiveStreamViewerProps) {
+type Run = "plain" | "passkey";
+
+export function LiveStreamViewer({
+  source,
+  label,
+  gate = ALLOW,
+  passkeySource = null,
+  startLabel = `Open ${label.toLowerCase()}`,
+}: LiveStreamViewerProps) {
   const [lines, setLines] = useState<readonly StreamLine[]>([]);
-  const [state, setState] = useState<StreamState>("live");
+  const gated = gate.kind !== "allow";
+  const [state, setState] = useState<StreamState>(gated ? "gated" : "live");
   const [note, setNote] = useState<StreamNote | null>(null);
+  /** Which source runs: none while a gate waits for the viewer. A new `source` resets it. */
+  const [running, setRunning] = useState<{ readonly from: StreamSource; readonly run: Run | null }>({
+    from: source,
+    run: gated ? null : "plain",
+  });
+  if (running.from !== source) setRunning({ from: source, run: gated ? null : "plain" });
+  const active = running.run === "passkey" ? passkeySource : running.run === "plain" ? source : null;
   /** Bumped by Restart, which starts the source again. */
   const [run, setRun] = useState(0);
   const [query, setQuery] = useState("");
@@ -71,22 +108,28 @@ export function LiveStreamViewer({ source, label }: LiveStreamViewerProps) {
 
   useEffect(() => {
     setLines([]);
-    setState("live");
     setNote(null);
-    return source(
+    if (active === null) {
+      setState("gated");
+      return;
+    }
+    setState("live");
+    return active(
       (line) => setLines((prev) => (prev.length >= MAX_LINES ? [...prev.slice(1), line] : [...prev, line])),
       (end, endNote) => {
         setState(end);
         setNote(endNote ?? null);
       },
     );
-  }, [source, run]);
+  }, [active, run]);
 
   useLayoutEffect(() => {
     const element = box.current;
     if (follow && element) element.scrollTop = element.scrollHeight;
   }, [lines, follow]);
 
+  /** A passkey refusal at run time wins over an upfront gate that missed it. */
+  const shownGate = state === "passkey" && gate.kind !== "passkey" ? passkeyRefusal(note) : gate;
   const needle = query.trim().toLowerCase();
   const shown = needle === "" ? lines : lines.filter((line) => line.text.toLowerCase().includes(needle));
 
@@ -109,13 +152,28 @@ export function LiveStreamViewer({ source, label }: LiveStreamViewerProps) {
         <span className="stream-count mono">
           {needle === "" ? lines.length : `${shown.length} of ${lines.length}`} lines
         </span>
-        {state !== "live" && (
+        {state !== "live" && state !== "gated" && state !== "passkey" && (
           <Button size="sm" onClick={() => setRun((each) => each + 1)}>
             Restart
           </Button>
         )}
       </div>
-      {note !== null && (
+      {(state === "gated" || state === "passkey") && (
+        <div className="stream-gate">
+          <ActionGate
+            gate={shownGate}
+            disabled={shownGate.kind === "passkey" && passkeySource === null}
+            onRun={(passkey) => {
+              setRunning({ from: source, run: passkey ? "passkey" : "plain" });
+              setRun((each) => each + 1);
+            }}
+          >
+            {startLabel}
+          </ActionGate>
+          <span className="muted">{gateSentence(shownGate)}</span>
+        </div>
+      )}
+      {note !== null && state !== "passkey" && (
         <p className="stream-note" role="status">
           <span>{note.text}</span>
           {note.askId !== null && (

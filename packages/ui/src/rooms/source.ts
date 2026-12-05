@@ -1,5 +1,14 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
-import type { Card, CardId, GraphInput, OpInput, OpName, OpResult, PauseMode } from "@kitshn/core/client";
+import type {
+  Card,
+  CardId,
+  GraphInput,
+  MemberId,
+  OpInput,
+  OpName,
+  OpResult,
+  PauseMode,
+} from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord, type KernelState } from "../lib/kernel.ts";
@@ -28,6 +37,8 @@ export interface RoomsSnapshot {
   readonly graph: GraphInput;
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
+  /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
+  readonly viewer: MemberId;
   /** The viewer is an owner of admin: only then the map saves its layout and offers admin panels. */
   readonly admin: boolean;
   /** The `ui_layout` body of the map scope. */
@@ -71,8 +82,11 @@ export interface RoomsSource {
   readonly panels: PanelsSource;
   /** The pending Asks that this viewer can answer. */
   readonly inbox: () => Promise<readonly AskView[]>;
-  /** The live log stream of a card, or null when its kind has no logs. Each call starts a new stream source. */
-  readonly logs: (card: Card) => StreamSource | null;
+  /**
+   * The live log stream of a card, or null when its kind has no logs. Each call starts a new stream source.
+   * `passkey` runs its ops through the passkey Access app (K-1723).
+   */
+  readonly logs: (card: Card, opts?: Pick<CallOpOptions, "passkey">) => StreamSource | null;
   /** The Problems and jobs of a card, and the Remove and Tear down of app cards. */
   readonly apps: AppOpsSource;
   /** The `stores` plugin ops of secret and value store cards. */
@@ -99,6 +113,7 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
   pauseMode: state.pauseMode,
+  viewer: state.viewer,
   admin: state.admin,
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
 });
@@ -156,7 +171,7 @@ export const httpRoomsSource: RoomsSource = {
   asks: httpSource,
   panels: httpPanelsSource,
   inbox: pendingAskViews,
-  logs: (card) => cardLogs(card),
+  logs: (card, opts) => cardLogs(card, undefined, opts),
   apps: httpAppOps,
   stores: httpStores,
   siteMeta: httpSiteMeta,

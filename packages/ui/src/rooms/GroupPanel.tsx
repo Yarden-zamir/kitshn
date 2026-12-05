@@ -26,6 +26,8 @@ import {
 import { cardFace } from "./face.ts";
 import { directWires } from "./model.ts";
 import { MoveTo, roomLabel } from "./MoveTo.tsx";
+import { ActionGate } from "./ActionGate.tsx";
+import { publicGate } from "./impact.ts";
 import { glyph, LEVEL_MARK, PUBLIC_TIP } from "./RoomCard.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
@@ -327,7 +329,6 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
   const ids = cards.map((card) => card.id);
   const shared = sharedWires(graph, ids, now);
   const home = commonRoom(graph, cards);
-  const sameRoom = new Set(cards.map((card) => card.roomId)).size === 1 ? (cards[0]?.roomId ?? null) : null;
   const first = cards[0];
   const allPublic = cards.every((card) => card.public);
   const nonePublic = cards.every((card) => !card.public);
@@ -409,7 +410,11 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
         <div className="label">Move to</div>
         <MoveTo
           graph={graph}
-          current={sameRoom}
+          cards={cards}
+          viewer={snapshot.viewer}
+          now={now}
+          admin={snapshot.admin}
+          pauseMode={snapshot.pauseMode}
           onMove={(toRoomId) => void moveCards(store, graph, cards, toRoomId)}
         />
 
@@ -447,12 +452,28 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
         <div className="label">Public</div>
         <p className="matrix-note">{PUBLIC_TIP}.</p>
         <div className="move-to">
-          <Button size="sm" disabled={allPublic} onClick={() => void setPublicAll(store, cards, true)}>
+          <ActionGate
+            size="sm"
+            disabled={allPublic}
+            gate={publicGate(graph, snapshot.viewer, cards, true, now, {
+              complete: snapshot.admin,
+              pauseMode: snapshot.pauseMode,
+            })}
+            onRun={() => void setPublicAll(store, cards, true)}
+          >
             Make all public
-          </Button>
-          <Button size="sm" disabled={nonePublic} onClick={() => void setPublicAll(store, cards, false)}>
+          </ActionGate>
+          <ActionGate
+            size="sm"
+            disabled={nonePublic}
+            gate={publicGate(graph, snapshot.viewer, cards, false, now, {
+              complete: snapshot.admin,
+              pauseMode: snapshot.pauseMode,
+            })}
+            onRun={() => void setPublicAll(store, cards, false)}
+          >
             Turn public off
-          </Button>
+          </ActionGate>
         </div>
       </div>
     </OverlayPanel>

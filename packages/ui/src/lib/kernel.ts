@@ -34,6 +34,8 @@ export interface KernelState {
   readonly paused: boolean;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
+  /** The leaf Member of the viewer. */
+  readonly viewer: MemberId;
   /** The viewer is an owner of admin. Only an admin writes the layout. */
   readonly admin: boolean;
   readonly pendingAsksCount: number;
@@ -137,6 +139,7 @@ export function decodeState(body: unknown): KernelState {
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
+  if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
   if (typeof body.pendingAsksCount !== "number")
     throw new Error(`${where}: pendingAsksCount is not a number`);
   return body as unknown as KernelState;

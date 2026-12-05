@@ -2082,3 +2082,122 @@ button.chip:hover .chip-tag {
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
+
+/* --- Action impact: the drag preview bar, access chips and gate tags (Impact.tsx, ActionGate.tsx) ------------- */
+.impact-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  translate: -50% 0;
+  z-index: 85;
+  display: grid;
+  gap: 6px;
+  width: max-content;
+  max-width: min(36rem, calc(100% - 16px));
+  padding: 8px 11px;
+  font-size: 0.82rem;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+.impact-bar.gate-deny {
+  background: color-mix(in srgb, var(--coral) 12%, var(--surface));
+}
+.impact-head,
+.impact-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.impact-head {
+  font-weight: 800;
+}
+.impact-head .entity-chip {
+  max-width: 12rem;
+}
+.impact-chip,
+.gate-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--ink);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.impact-chip:focus-visible,
+.gate-tag:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.impact-chip.impact-gain {
+  background: color-mix(in srgb, var(--green) 30%, var(--surface));
+}
+.impact-chip.impact-lose {
+  background: color-mix(in srgb, var(--coral) 22%, var(--surface));
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+.impact-chip.impact-keep {
+  background: var(--raised);
+}
+.gate-tag {
+  border-radius: var(--r-tag);
+  color: #19191b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.68rem;
+}
+.gate-tag.gate-passkey {
+  background: var(--violet);
+}
+.gate-tag.gate-ask {
+  background: var(--warning);
+}
+.gate-tag.gate-deny {
+  background: var(--coral);
+}
+.impact-why {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-weight: 600;
+}
+.action-gate-glyph {
+  margin-left: 2px;
+}
+/* A disabled button gets no pointer events: its Tooltip wrapper takes the hover instead. */
+.action-gate:disabled {
+  pointer-events: none;
+}
+
+/* Move to: one button per Room, with its gate and access diff under it. */
+.move-to-row {
+  display: inline-grid;
+  gap: 4px;
+  justify-items: start;
+}
+.move-to-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.move-to-row .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.move-to-row .impact-row {
+  padding-left: 4px;
+}

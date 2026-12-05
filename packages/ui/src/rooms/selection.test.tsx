@@ -20,6 +20,11 @@ const map = () => screen.getByRole("application", { name: "Rooms map" });
 const world = () => (document.querySelector(".world") as HTMLElement).style.transform;
 const pressed = (name: RegExp) => tile(name).getAttribute("aria-pressed");
 const ghostPill = () => document.querySelector(".ghost .ghost-pill")?.textContent;
+/** The headline of the drag preview bar, one space between its parts: `Move minecraft from Games → Machines`. */
+const impactHead = () => {
+  const head = document.querySelector(".impact-bar .impact-head");
+  return head ? [...head.children].map((part) => part.textContent).join(" ") : undefined;
+};
 /** The op names that the source got, in order. */
 const names = (call: ReturnType<typeof renderApp>["call"]) => call.mock.calls.map(([name]) => name);
 
@@ -258,7 +263,7 @@ describe("selection", () => {
     const machines = await room("Machines");
     await selectTwo(/^minecraft/, /^docs/);
     hold(tile(/^minecraft/), machines);
-    expect(ghostPill()).toBe("Move 2 cards to Machines");
+    expect(impactHead()).toBe("Move 2 cards → Machines");
     expect(document.querySelector(".ghost-count")?.textContent).toBe("2");
     expect(tile(/^docs/).classList.contains("lifted")).toBe(true);
     release();
@@ -284,7 +289,7 @@ describe("selection", () => {
     expect(lead?.textContent).toContain("minecraft");
     expect(lead?.querySelector(".ghost-count")?.textContent).toBe("5");
     expect(document.querySelectorAll(".ghost-stack .behind")).toHaveLength(3);
-    expect(ghostPill()).toBe("Move 5 cards to Machines");
+    expect(impactHead()).toBe("Move 5 cards → Machines");
     const more = (name: RegExp) => tile(name).nextElementSibling;
     expect(tile(/^docs/).classList.contains("lifted")).toBe(true);
     expect(more(/^docs/)?.classList.contains("shown")).toBe(false);

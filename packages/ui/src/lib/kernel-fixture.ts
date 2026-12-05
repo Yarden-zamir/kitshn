@@ -47,6 +47,7 @@ export const stateBody = () => ({
   uiLayout: { map: { version: 1, rooms: { "home-lab": { x: 40, y: 80, cols: 4 } }, slots: {}, windows: {} } },
   paused: false,
   pauseMode: "off",
+  viewer: "ana",
   admin: false,
   pendingAsksCount: 1,
 });
