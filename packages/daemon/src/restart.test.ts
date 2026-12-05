@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { windowsRestartArgs } from "./restart.ts";
+import { describe, expect, it, vi } from "vitest";
+import { restartSoon, windowsRestartArgs } from "./restart.ts";
 
 describe("the restart of the Windows task (K-622)", () => {
   it("starts the task from a waiter outside the task's run, after that run is over", () => {
@@ -10,5 +10,29 @@ describe("the restart of the Windows task (K-622)", () => {
     const waiter = Buffer.from(encoded, "base64").toString("utf16le");
     expect(waiter).toContain("while ($state -eq 'Running'");
     expect(waiter).toContain("Start-ScheduledTask -TaskPath '\\kitshn\\' -TaskName 'daemon'");
+  });
+});
+
+describe("restartSoon", () => {
+  it("runs beforeExit right before exiting after the grace delay", () => {
+    vi.useFakeTimers();
+    const order: Array<string> = [];
+    const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      order.push(`exit:${String(code)}`);
+      return undefined as never;
+    }) as typeof process.exit);
+    try {
+      restartSoon(
+        "darwin",
+        () => {},
+        () => order.push("stop"),
+      );
+      expect(order).toEqual([]);
+      vi.advanceTimersByTime(500);
+      expect(order).toEqual(["stop", "exit:0"]);
+    } finally {
+      exit.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

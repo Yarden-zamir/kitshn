@@ -115,7 +115,7 @@ export const bunRunner: Runner = {
       signal.removeEventListener("abort", stop);
       // After a stop, a program in the background that ignores SIGTERM keeps the group alive: the timer stays, so
       // SIGKILL still ends it. The group keeps its id reserved until its last process ends.
-      if (!posix || !signalAll(0)) clearTimeout(kill);
+      if (kill !== undefined && (!posix || !signalAll(0))) clearTimeout(kill);
     }
   },
 };

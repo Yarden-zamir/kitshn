@@ -647,7 +647,8 @@ export async function startMachine(
     `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets status only (K-1708)"}`,
   );
   startChores(config.os, process.execPath, homedir(), version, log);
-  const io = nodeUpdateIo(config.data, config.os, log);
+  let stopAll = () => {};
+  const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
   watch.start();
   const stop = await startDaemon({
@@ -669,8 +670,9 @@ export async function startMachine(
     onAccepted: () => watch.accepted(),
     onDropped: () => watch.dropped(),
   });
-  return () => {
+  stopAll = () => {
     watch.stop();
     stop();
   };
+  return stopAll;
 }
