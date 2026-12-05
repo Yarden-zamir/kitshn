@@ -712,17 +712,37 @@ describe("K-627 v3 daemon update", () => {
     });
   });
 
-  it("sends the update job again on a new socket after a failed install", async () => {
+  it("sends the update job again after a failed install, also when the result lands on a new socket", async () => {
     const key = await seedWithMachine();
     await withBridge(onRelease(), async () => {
       const daemon = await v3Daemon(key);
       await report(daemon, OLD, "first");
       const job = await daemon.next("job");
-      daemon.send({ type: "jobResult", id: job["id"], result: { ok: false, output: "No download." } });
+      // The first socket drops before the failure arrives; the reconnected socket delivers the first job's result.
+      daemon.socket.close();
       const again = await v3Daemon(key);
-      await report(again, OLD, "again");
+      // While the first attempt has no result yet, a reconnect does not loop or duplicate the job.
+      await report(again, OLD, "before-result");
+      expect(jobsOf(again)).toHaveLength(0);
+      again.send({ type: "jobResult", id: job["id"], result: { ok: false, output: "No download." } });
+      await report(again, OLD, "after-failure");
       expect(jobsOf(again)).toHaveLength(1);
       again.socket.close();
+    });
+  });
+
+  it("does not loop after a roll-back even if the install jobResult was lost", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "first");
+      await daemon.next("job");
+      // Disconnects before jobResult reaches the Worker, then rolls back and reconnects on OLD.
+      daemon.socket.close();
+      const back = await v3Daemon(key);
+      await report(back, OLD, "rolled-back-lost-result");
+      expect(jobsOf(back)).toHaveLength(0);
+      back.socket.close();
     });
   });
 

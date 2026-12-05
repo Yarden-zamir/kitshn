@@ -57,6 +57,10 @@ export const putMeta = (sql: SqlStorage, key: string, value: string): void => {
   );
 };
 
+export const deleteMeta = (sql: SqlStorage, key: string): void => {
+  sql.exec("DELETE FROM meta WHERE key = ?", key);
+};
+
 /** Writes `value` only when `key` has no value yet, and returns the value that the row holds after the write. */
 export const putMetaIfAbsent = (sql: SqlStorage, key: string, value: string): string => {
   sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", key, value);

@@ -294,16 +294,37 @@ interface Attachment {
    * the release was kept; it is not equal to any release, so the next Worker release sends its `update` job again.
    */
   readonly updateSent: boolean | string;
-  /** The id of the `update` job that a v3 socket got. It has no row in `jobs`, so its result is matched here. */
-  readonly updateJob?: number;
 }
 
 /**
- * K-627: the `meta` key of the release that the v3 daemon of a place installed last. A daemon that still reports
- * another release after that rolled back (K-629), so it gets no second `update` job for the same release.
- * Known limit: the row stays when its place goes. Revisit when `meta` gets other rows per place.
+ * K-627: the `meta` key of the last `update` job sent to a place's v3 daemon (`{ release, id }`). Written on send so
+ * a lost `jobResult` after a roll-back (K-629) stops instead of looping, and matched by place so a result arriving
+ * after a reconnect still clears the row on failure.
+ * Known limit: a lost `jobResult` after a real install failure waits for the next release, and the row stays when its
+ * place goes. Revisit if a manual daemon-update op or per-place meta cleanup is added.
  */
 const installedKey = (placeId: CardId) => `daemon-update:${placeId}`;
+
+function readUpdateAttempt(
+  sql: SqlStorage,
+  placeId: CardId,
+): { readonly release: string; readonly id: number } | null {
+  const raw = store.getMeta(sql, installedKey(placeId));
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      typeof (parsed as { release?: unknown }).release === "string" &&
+      typeof (parsed as { id?: unknown }).id === "number"
+    )
+      return { release: (parsed as { release: string }).release, id: (parsed as { id: number }).id };
+  } catch {
+    // A bare release string written by an older build has no job id.
+  }
+  return { release: raw, id: -1 };
+}
 
 const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as Attachment | null;
 
@@ -633,10 +654,12 @@ export class ConnectBridge {
         return this.setState(socket, attachment.placeId, message);
       case "jobProgress":
         return this.jobProgress(attachment, message);
-      case "jobResult":
-        return message.id === attachment.updateJob
-          ? this.updateResult(attachment.placeId, message.result)
+      case "jobResult": {
+        const attempt = readUpdateAttempt(this.ctx.storage.sql, attachment.placeId);
+        return attempt !== null && message.id === attempt.id
+          ? this.updateResult(attachment.placeId, attempt.release, message.result)
           : this.jobResult(attachment, message);
+      }
       case "exposures":
         return this.exposures(socket, attachment, message.exposures, graph(), message.plugin);
       case "card-status":
@@ -737,9 +760,9 @@ export class ConnectBridge {
   }
 
   /**
-   * K-627: one `update` job per release and socket to a signed v3 daemon that reports another release. Pause does not
-   * stop it, as for a legacy daemon: the update changes no map state. A daemon from source (`dev`) cannot swap its
-   * binary, and a Worker with no release (`local`, a test) names nothing to download, so neither starts a job.
+   * K-627: one `update` job per release to a signed v3 daemon that reports another release. Pause does not stop it, as
+   * for a legacy daemon: the update changes no map state. A daemon from source (`dev`) cannot swap its binary, and a
+   * Worker with no release (`local`, a test) names nothing to download, so neither starts a job.
    */
   private updateV3(socket: WebSocket): void {
     const attachment = attachmentOf(socket);
@@ -749,19 +772,26 @@ export class ConnectBridge {
     if (this.config.upgradeLegacy === false || !isRelease(release)) return;
     if (version === null || version === "dev" || version === release) return;
     if (attachment.updateSent === release) return;
-    // The daemon installed this release and came back on the old one: it rolled back, so a new job only loops.
-    if (store.getMeta(this.ctx.storage.sql, installedKey(placeId)) === release) return;
+    const sql = this.ctx.storage.sql;
+    // Already sent for this release (in progress, or installed and rolled back): wait for an explicit failure or the
+    // next release rather than looping on reconnect.
+    if (readUpdateAttempt(sql, placeId)?.release === release) return;
     const id = Date.now();
-    socket.serializeAttachment({ ...attachment, updateSent: release, updateJob: id });
+    store.putMeta(sql, installedKey(placeId), JSON.stringify({ release, id }));
+    socket.serializeAttachment({ ...attachment, updateSent: release });
     send(socket, { type: "job", id, command: { kind: "update", version: release } });
   }
 
-  /** The end of the `update` job of `updateV3`. The daemon restarts after an install, so `status` shows the rest. */
-  private updateResult(placeId: CardId, result: { readonly ok: boolean; readonly output: string }) {
+  /** The end of the `update` job of `updateV3`. On failure, clears the guard so the next status or reconnect retries. */
+  private updateResult(
+    placeId: CardId,
+    release: string,
+    result: { readonly ok: boolean; readonly output: string },
+  ) {
     console.log(
-      `v3 daemon update of ${placeId} to ${this.config.release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
+      `v3 daemon update of ${placeId} to ${release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
     );
-    if (result.ok) store.putMeta(this.ctx.storage.sql, installedKey(placeId), this.config.release);
+    if (!result.ok) store.deleteMeta(this.ctx.storage.sql, installedKey(placeId));
   }
 
   /**
