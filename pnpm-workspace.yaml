@@ -1,9 +1,7 @@
 packages:
   - packages/*
-minimumReleaseAgeExclude:
-  - '@cloudflare/workers-types@5.20261026.1'
-  - miniflare@5.20261023.1-beta
-  - wrangler@4.154.0
+# One day, the default of pnpm, written out because `cooldown` of .github/dependabot.yml must stay above it.
+minimumReleaseAge: 1440
 allowBuilds:
   esbuild: true
   workerd: true

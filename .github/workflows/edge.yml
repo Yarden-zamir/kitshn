@@ -45,6 +45,13 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
+      # wrangler, @cloudflare/vitest-plugin, @cloudflare/vite-plugin and miniflare each pin a workerd. Two versions
+      # mean that the tests and `wrangler dev` run different runtimes.
+      - name: workerd lockstep
+        run: |
+          versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
+          echo "$versions"
+          test "$(echo "$versions" | wc -l)" -eq 1
       - run: pnpm run format:check
       - run: pnpm run lint
       - run: pnpm run typecheck

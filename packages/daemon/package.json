@@ -14,14 +14,14 @@
     "@kitshn/core": "workspace:*",
     "@kitshn/edge": "workspace:*",
     "@kitshn/local": "workspace:*",
-    "effect": "4.0.6",
-    "jose": "6.2.14",
+    "effect": "4.2.0",
+    "jose": "6.2.19",
     "kitshn": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",
     "typescript": "7.0.2",
-    "vitest": "5.0.5"
+    "vitest": "5.1.2"
   },
   "version": "0.0.0"
 }

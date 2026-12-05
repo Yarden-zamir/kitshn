@@ -14,24 +14,24 @@
   "dependencies": {
     "@kitshn/core": "workspace:*",
     "@kitshn/local": "workspace:*",
-    "effect": "4.0.6",
-    "jose": "6.2.14",
+    "effect": "4.2.0",
+    "jose": "6.2.19",
     "kitshn": "workspace:*",
-    "preact": "11.0.2",
+    "preact": "11.2.0",
     "uqr": "0.1.3"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.65.0",
-    "@cloudflare/vitest-plugin": "1.4.11",
-    "@cloudflare/workers-types": "5.20261026.1",
+    "@cloudflare/vite-plugin": "1.72.0",
+    "@cloudflare/vitest-plugin": "1.10.2",
+    "@cloudflare/workers-types": "5.20261129.1",
     "@preact/preset-vite": "2.10.6",
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "happy-dom": "21.0.4",
     "playwright": "1.65.2",
     "typescript": "7.0.2",
-    "vite": "8.3.5",
-    "vitest": "5.0.5",
-    "wrangler": "4.154.0"
+    "vite": "8.4.1",
+    "vitest": "5.1.2",
+    "wrangler": "4.170.0"
   },
   "exports": {
     "./machine": "./src/core/machine.ts",
