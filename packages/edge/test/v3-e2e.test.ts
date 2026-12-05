@@ -316,6 +316,23 @@ describe("/connect", () => {
     // The alarm runs at the end of the grace time at the latest.
     const alarm = await runInDurableObject(object, (_, durable) => durable.storage.getAlarm());
     expect(alarm).toBeLessThanOrEqual(at + MACHINE_OFFLINE_GRACE_MS);
+
+    // An accepted socket closing while a sibling socket is still mid-challenge still starts an offline episode.
+    const live = await connect();
+    await answer(live, key, "3.0.0");
+    const pending = await connect();
+    await pending.next("challenge");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const secondStart = Date.now();
+    live.socket.close();
+    let secondAt = at;
+    for (let tries = 0; tries < 100 && secondAt <= at; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      secondAt = await episode();
+    }
+    expect(secondAt).toBeGreaterThanOrEqual(secondStart);
+    expect(secondAt).toBeGreaterThan(at);
+    pending.socket.close();
   });
 
   it("gives a daemon of protocol 2 only its update job (K-627)", async () => {

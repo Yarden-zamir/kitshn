@@ -19,7 +19,6 @@ import {
   putMember,
   putBlob,
   putMeta,
-  getMeta,
   putPluginKv,
   putRoom,
   putWire,

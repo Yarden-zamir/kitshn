@@ -744,10 +744,12 @@ export class ConnectBridge {
   closed(socket: WebSocket) {
     const attachment = attachmentOf(socket);
     if (attachment === null) return;
-    // A replaced socket closes after its successor opened; only the last socket of a place ends its work.
-    const others = this.ctx
-      .getWebSockets(placeTag(attachment.placeId))
-      .filter((other) => other !== socket && other.readyState === WebSocket.OPEN);
+    // A replaced socket closes after its successor is accepted; only sockets past the challenge keep the place online.
+    const others = this.ctx.getWebSockets(placeTag(attachment.placeId)).filter((other) => {
+      if (other === socket || other.readyState !== WebSocket.OPEN) return false;
+      const otherAttachment = attachmentOf(other);
+      return otherAttachment !== null && otherAttachment.phase !== "challenged";
+    });
     if (others.length > 0) return;
     // A socket that never passed the challenge was never online, so its close starts no offline episode.
     if (attachment.phase !== "challenged") this.wentOffline(attachment.placeId);
