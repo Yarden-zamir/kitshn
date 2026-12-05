@@ -14,6 +14,10 @@ import { Schema } from "effect";
  */
 export const V3_PROTOCOL = "3.1.0";
 
+/** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
+export const isRelease = (version: string) =>
+  version.length === 12 && [...version].every((char) => "0123456789abcdef".includes(char));
+
 /** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
 export function speaksExposureResult(protocol: string): boolean {
   const [majorText, minorText] = protocol.split(".");

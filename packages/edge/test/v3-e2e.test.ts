@@ -592,6 +592,34 @@ async function askState(daemon: Awaited<ReturnType<typeof connect>>, action = "s
   return answer;
 }
 
+/** The connect config that the production Worker builds from its env. */
+const connectConfig = (overrides: Partial<V3Env>) =>
+  (
+    ProductionKitshnV3.prototype as unknown as { createConnect(this: { env: V3Env }): ConnectConfig }
+  ).createConnect.call({ env: { ...v3Env, ...overrides } });
+
+/**
+ * Runs `scenario` with a bridge of another connect config. The Durable Object builds its bridge once, from its own
+ * env, and the tests of this file share one object, so the next test gets its own bridge back.
+ */
+async function withBridge(config: ConnectConfig, scenario: () => Promise<void>) {
+  type Bridged = { connectOnce: ConnectBridge | null | undefined };
+  const stub = v3Env.KITSHN.getByName("kitshn");
+  let original: Bridged["connectOnce"];
+  await runInDurableObject(stub, (instance, durable) => {
+    original = (instance as unknown as Bridged).connectOnce;
+    (instance as unknown as Bridged).connectOnce = new ConnectBridge(durable, config, () => {});
+  });
+  try {
+    await scenario();
+  } finally {
+    await runInDurableObject(stub, (instance, durable) => {
+      (instance as unknown as Bridged).connectOnce = original;
+      durable.storage.sql.exec("DELETE FROM meta WHERE key LIKE 'daemon-update:%'");
+    });
+  }
+}
+
 describe("K-627 legacy daemon update", () => {
   it("sends one update job per release and socket, and again to a socket that hibernated before the release was kept", async () => {
     const key = await seedWithMachine();
@@ -621,37 +649,182 @@ describe("K-627 legacy daemon update", () => {
   });
 
   it("sends no update job with KITSHN_V3_DAEMON_UPGRADE=0", async () => {
-    const config = (overrides: Partial<V3Env>) =>
-      (
-        ProductionKitshnV3.prototype as unknown as { createConnect(this: { env: V3Env }): ConnectConfig }
-      ).createConnect.call({ env: { ...v3Env, ...overrides } });
-    expect(config({ KITSHN_V3_DAEMON_UPGRADE: "0" }).upgradeLegacy).toBe(false);
-    expect(config({}).upgradeLegacy).toBe(true);
-    expect(config({ KITSHN_V3_DAEMON_UPGRADE: "1" }).upgradeLegacy).toBe(true);
+    expect(connectConfig({ KITSHN_V3_DAEMON_UPGRADE: "0" }).upgradeLegacy).toBe(false);
+    expect(connectConfig({}).upgradeLegacy).toBe(true);
+    expect(connectConfig({ KITSHN_V3_DAEMON_UPGRADE: "1" }).upgradeLegacy).toBe(true);
 
     const key = await seedWithMachine();
-    type Bridged = { connectOnce: ConnectBridge | null | undefined };
-    let original: Bridged["connectOnce"];
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance, durable) => {
-      // The Durable Object builds its bridge once, from its own env; this one has the setting off.
-      original = (instance as unknown as Bridged).connectOnce;
-      (instance as unknown as Bridged).connectOnce = new ConnectBridge(
-        durable,
-        config({ KITSHN_V3_DAEMON_UPGRADE: "0" }),
-        () => {},
+    await withBridge(connectConfig({ KITSHN_V3_DAEMON_UPGRADE: "0" }), async () => {
+      const daemon = await connect();
+      await answer(daemon, key);
+      daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
+      await askState(daemon);
+      expect(daemon.messages.some((message) => message.type === "job")).toBe(false);
+      expect(await updatesSent()).toEqual([false]);
+      daemon.socket.close();
+    });
+  });
+});
+
+describe("K-627 v3 daemon update", () => {
+  const OLD = "111111111111";
+  const NEW = "abc123def456";
+  const onRelease = (overrides: Partial<V3Env> = {}) => connectConfig({ KITSHN_VERSION: NEW, ...overrides });
+  type Daemon = Awaited<ReturnType<typeof connect>>;
+  const jobsOf = (daemon: Daemon) => daemon.messages.filter((message) => message.type === "job");
+
+  /** Sends a v3 `status` and waits until the Worker kept it. `os` makes each status of a test distinct. */
+  async function report(daemon: Daemon, version: string, os: string) {
+    daemon.send({ type: "status", version, os, plugins: [] });
+    const kept = () =>
+      runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+        durable
+          .getWebSockets(DAEMON_TAG)
+          .some((socket) => (socket.deserializeAttachment() as { os?: string | null }).os === os),
       );
-    });
+    for (let i = 0; i < 200 && !(await kept()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await kept()).toBe(true);
+  }
+
+  async function v3Daemon(key: Awaited<ReturnType<typeof newMachineKey>>) {
     const daemon = await connect();
-    await answer(daemon, key);
-    daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
-    await askState(daemon);
-    expect(daemon.messages.some((message) => message.type === "job")).toBe(false);
-    expect(await updatesSent()).toEqual([false]);
-    daemon.socket.close();
-    // The tests of this file share one Durable Object, so the next one gets its own bridge back.
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
-      (instance as unknown as Bridged).connectOnce = original;
+    await answer(daemon, key, V3_PROTOCOL);
+    return daemon;
+  }
+
+  it("sends one update job per release and socket, and none again after a roll-back", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "first");
+      const job = await daemon.next("job");
+      expect(job["command"]).toEqual({ kind: "update", version: NEW });
+      await report(daemon, OLD, "second");
+      expect(jobsOf(daemon)).toHaveLength(1);
+      expect(await updatesSent()).toEqual([NEW]);
+
+      // The daemon installed the release, restarted, rolled back (K-629) and connects on its old release again.
+      daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "Installed." } });
+      const back = await v3Daemon(key);
+      await report(back, OLD, "rolled-back");
+      expect(jobsOf(back)).toHaveLength(0);
+      back.socket.close();
     });
+  });
+
+  it("sends the update job again after a failed install, also when the result lands on a new socket", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "first");
+      const job = await daemon.next("job");
+      // The first socket drops before the failure arrives; the reconnected socket delivers the first job's result.
+      daemon.socket.close();
+      const again = await v3Daemon(key);
+      // While the first attempt has no result yet, a reconnect does not loop or duplicate the job.
+      await report(again, OLD, "before-result");
+      expect(jobsOf(again)).toHaveLength(0);
+      again.send({ type: "jobResult", id: job["id"], result: { ok: false, output: "No download." } });
+      await report(again, OLD, "after-failure");
+      expect(jobsOf(again)).toHaveLength(1);
+      again.socket.close();
+    });
+  });
+
+  it("does not loop after a roll-back even if the install jobResult was lost", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "first");
+      await daemon.next("job");
+      // Disconnects before jobResult reaches the Worker, then rolls back and reconnects on OLD.
+      daemon.socket.close();
+      const back = await v3Daemon(key);
+      await report(back, OLD, "rolled-back-lost-result");
+      expect(jobsOf(back)).toHaveLength(0);
+      back.socket.close();
+    });
+  });
+
+  it("sends no update job to a daemon from source or on the release of the Worker", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, "dev", "source");
+      await report(daemon, NEW, "current");
+      expect(jobsOf(daemon)).toHaveLength(0);
+      expect(await updatesSent()).toEqual([false]);
+      daemon.socket.close();
+    });
+  });
+
+  it("sends no update job when the Worker has no release", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease({ KITSHN_VERSION: "local" }), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "first");
+      expect(jobsOf(daemon)).toHaveLength(0);
+      daemon.socket.close();
+    });
+  });
+
+  it("sends no update job to a machine with no key (K-1708)", async () => {
+    await seedWithMachine();
+    const stub = v3Env.KITSHN.getByName("kitshn");
+    await runInDurableObject(stub, (_, durable) => {
+      const place = getCard(durable.storage.sql, "vps-1");
+      if (place === null) throw new Error("the demo map has no vps-1");
+      putCard(durable.storage.sql, {
+        ...place,
+        body: { name: "vps-1", machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "waiting" } } },
+      });
+    });
+    await withBridge(onRelease(), async () => {
+      const daemon = await connect();
+      await daemon.next("challenge");
+      daemon.send({ type: "status", status: { version: OLD, os: "keyless" } });
+      const version = () =>
+        runInDurableObject(stub, (_, durable) =>
+          durable
+            .getWebSockets(DAEMON_TAG)
+            .map((socket) => (socket.deserializeAttachment() as { version: string | null }).version),
+        );
+      for (let i = 0; i < 200 && (await version())[0] !== OLD; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(await version()).toEqual([OLD]);
+      expect(jobsOf(daemon)).toHaveLength(0);
+      daemon.socket.close();
+    });
+  });
+
+  it("sends no update job with KITSHN_V3_DAEMON_UPGRADE=0", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease({ KITSHN_V3_DAEMON_UPGRADE: "0" }), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "first");
+      expect(jobsOf(daemon)).toHaveLength(0);
+      daemon.socket.close();
+    });
+  });
+
+  it("sends the update job to a socket that hibernated through a release, once", async () => {
+    const key = await seedWithMachine();
+    // The socket reports on the Worker of its own release, then sends nothing more.
+    const daemon = await v3Daemon(key);
+    await withBridge(onRelease({ KITSHN_VERSION: OLD }), () => report(daemon, OLD, "before"));
+    expect(jobsOf(daemon)).toHaveLength(0);
+    await withBridge(onRelease(), async () => {
+      const wake = () =>
+        runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) =>
+          (instance as unknown as { connectOnce: ConnectBridge }).connectOnce.updateDaemons(),
+        );
+      await wake();
+      expect((await daemon.next("job"))["command"]).toEqual({ kind: "update", version: NEW });
+      await wake();
+      await report(daemon, OLD, "after");
+      expect(jobsOf(daemon)).toHaveLength(1);
+    });
+    daemon.socket.close();
   });
 });
 
