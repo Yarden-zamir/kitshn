@@ -16,7 +16,7 @@ import { signAttestation } from "@kitshn/edge/attest";
 import { type MachinePrivateKey, newMachineKey } from "@kitshn/edge/machine";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { PluginStates } from "./connect.ts";
+import { MachineInfo, PluginStates } from "./connect.ts";
 import { AGENT_COMMANDS } from "kitshn/agent";
 import { OP_IDS } from "kitshn/operations";
 import { skillVersion } from "kitshn/skill";
@@ -608,6 +608,7 @@ async function serveDaemon(
     access: new AccessTable(),
     reach: new ReachTable(),
     states: new PluginStates(),
+    machine: new MachineInfo("m1"),
     worker: () => null,
     linkSocket: join(folder, "link.sock"),
     identity: { ...machine, attestKey: () => key },
