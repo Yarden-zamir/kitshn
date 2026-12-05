@@ -427,6 +427,8 @@ export interface RoomsMapProps {
   readonly removedApps: ReadonlySet<CardId>;
   /** Opens the Member editor: null for a new Member. */
   readonly onEditMember: (memberId: MemberId | null) => void;
+  /** Opens the device invite dialog. */
+  readonly onInviteDevice: () => void;
   /** Files dropped on a Room or Folder window. */
   readonly onDropFiles: (roomId: RoomId, files: readonly File[]) => void;
   readonly ref?: Ref<RoomsMapHandle>;
@@ -459,6 +461,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onOpenCard,
     removedApps,
     onEditMember,
+    onInviteDevice,
     onDropFiles,
     ref,
   } = props;
@@ -2562,6 +2565,7 @@ export function RoomsMap(props: RoomsMapProps) {
           onToggle={toggleWho}
           onHighlight={setWho}
           onEdit={onEditMember}
+          onInvite={onInviteDevice}
           onPress={pressWho}
         />
       </div>

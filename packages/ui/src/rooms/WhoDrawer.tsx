@@ -1,6 +1,7 @@
 // The collapsible Who drawer: Everyone, then every Member, by kind. A click highlights where it reaches (through
 // `effectiveAudience`); a drag onto a Room, a card or an Access Matrix tier wires a Member there, or makes the target
-// public for Everyone. `+ Member` and `Edit` (of the highlighted Member) open the Member editor.
+// public for Everyone. `+ Member` and `Edit` (of the highlighted Member) open the Member editor; `+ Device` opens the
+// device invite.
 import type { Graph, Member, MemberId, RoomId } from "@kitshn/core/client";
 import { memo, useMemo, type PointerEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -58,6 +59,8 @@ export interface WhoDrawerProps {
   readonly onHighlight: (who: WhoPick | null) => void;
   /** Opens the Member editor: null for a new Member. */
   readonly onEdit: (memberId: MemberId | null) => void;
+  /** Opens the device invite dialog (`device.invite`). */
+  readonly onInvite: () => void;
   /** A pointer press on a chip: the map turns it into a drag, or into a highlight click on release. */
   readonly onPress: (who: WhoPick, event: PointerEvent<HTMLElement>) => void;
 }
@@ -191,6 +194,12 @@ export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
             </div>
           );
         })}
+      </div>
+      <div className="who-foot">
+        <Button size="sm" onClick={props.onInvite}>
+          + Device
+        </Button>
+        <span className="muted">Pair a phone or desktop app.</span>
       </div>
       <p className="who-hint">
         Click to highlight. Drag onto a Room, card or tier to wire. Everyone goes on VIEW only.

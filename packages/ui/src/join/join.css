@@ -1,0 +1,64 @@
+/* The standalone /join/device page: one phone screen on the dots canvas. */
+body {
+  min-height: 100dvh;
+}
+.join {
+  display: grid;
+  gap: 10px;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 16px;
+}
+.join-head {
+  display: flex;
+  gap: 6px;
+}
+.join-body {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  box-shadow: var(--shadow);
+}
+.join-body h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.join-steps {
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 0.9rem;
+}
+.join-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.join-text {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  word-break: break-all;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.join-note {
+  margin: 0;
+  font-size: 0.8rem;
+}
+.join-missing {
+  margin: 0;
+  padding: 6px 9px;
+  font-weight: 700;
+  color: #19191b;
+  background: var(--coral);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}

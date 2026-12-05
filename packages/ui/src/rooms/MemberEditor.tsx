@@ -1,5 +1,6 @@
 // The Member editor: makes or edits a leaf (person, token, repo, machine) or a set through `member.set`. A set
-// cannot take a Member that already holds it (a cycle), and every save passes the local K-105 check first.
+// cannot take a Member that already holds it (a cycle), and every save passes the local K-105 check first. A token
+// leaf goes through `device.revoke`, so kitshn also deletes the Access service token that a device invite made.
 import {
   VERIFIERS,
   type Graph,
@@ -16,6 +17,7 @@ import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { localRefusal } from "./apply.ts";
+import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 
@@ -57,10 +59,11 @@ export interface MemberEditorProps {
   /** null: a new Member. */
   readonly member: Member | null;
   readonly runCall: ReturnType<typeof useRooms>["runCall"];
+  readonly devices: DevicesSource;
   readonly onClose: () => void;
 }
 
-export function MemberEditor({ graph, snapshot, member, runCall, onClose }: MemberEditorProps) {
+export function MemberEditor({ graph, snapshot, member, runCall, devices, onClose }: MemberEditorProps) {
   const [kind, setKind] = useState<Kind>(
     member === null ? "person" : member.kind === "set" ? "set" : member.verifier,
   );
@@ -72,6 +75,9 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
   );
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  /** A token leaf: the first Revoke click asks to confirm, because Undo cannot bring its Access token back. */
+  const [revoke, setRevoke] = useState<"idle" | "confirm">("idle");
+  const token = member?.kind === "leaf" && member.verifier === "token" ? member : null;
 
   const others = [...graph.members.values()]
     .filter((each) => each.id !== member?.id)
@@ -122,6 +128,24 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
     setSending(false);
   };
 
+  const sendRevoke = async () => {
+    if (token === null) return;
+    if (revoke === "idle") {
+      setRevoke("confirm");
+      return;
+    }
+    setSending(true);
+    try {
+      await devices.revoke(token.id);
+      onClose();
+      return;
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error));
+    }
+    setRevoke("idle");
+    setSending(false);
+  };
+
   return (
     <Dialog
       open
@@ -129,6 +153,16 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
       heading={member === null ? "New Member" : `Edit ${member.name}`}
       footer={
         <>
+          {token !== null && (
+            <Button
+              variant="danger"
+              className="member-revoke"
+              disabled={sending}
+              onClick={() => void sendRevoke()}
+            >
+              {revoke === "confirm" ? "Revoke for good" : "Revoke"}
+            </Button>
+          )}
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!ready || sending} onClick={() => void save()}>
             {member === null ? "Add Member" : "Save"}
@@ -202,6 +236,12 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
               />
             )}
           </>
+        )}
+        {token !== null && revoke === "confirm" && (
+          <p className="member-revoke-note" role="alert">
+            Revoke removes {token.name}, its Wires and its places in sets. kitshn also deletes its Access
+            service token when a device invite made it. Undo brings the Member back, but not that token.
+          </p>
         )}
         {alert !== null && (
           <p className="matrix-alert" role="alert">

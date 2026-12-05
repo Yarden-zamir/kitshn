@@ -1169,6 +1169,26 @@ describe("@kitshn/ui assets", () => {
     expect((await page("/api/state")).text).not.toBe("/api/state");
     expect((await page("/", false)).status).toBe(404);
   });
+
+  it("serves the device invite page to anyone, and keeps POST /join/device on the join exchange", async () => {
+    const env: V3Env = { ...withoutAssets, ASSETS: assets };
+    /** No Access token: the person who opens an invite link has no login. */
+    const anonymous = (path: string, init: RequestInit = {}) => new Request(`https://${HOST}${path}`, init);
+    const shown = await worker.fetch(anonymous("/join/device"), env);
+    expect(shown.status).toBe(200);
+    expect(await shown.text()).toBe("/join/join.html");
+    expect(shown.headers.get("cache-control")).toBe("no-store");
+    expect(shown.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(shown.headers.get("x-frame-options")).toBe("DENY");
+    const file = await worker.fetch(anonymous("/join/assets/join.js"), env);
+    expect(await file.text()).toBe("/join/assets/join.js");
+    const exchange = await worker.fetch(
+      anonymous("/join/device", { method: "POST", body: JSON.stringify({ code: "nope" }) }),
+      env,
+    );
+    expect(exchange.status).toBe(400);
+    expect(await exchange.json()).toEqual({ error: "This is not a kitshn invite code." });
+  });
 });
 
 describe("host move (K-1209)", () => {

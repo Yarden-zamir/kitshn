@@ -7,7 +7,7 @@ import { escapeHtml } from "../core/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { AGENT_PREFIX, routeAgent } from "./kernel/agent-compat.ts";
-import { routeJoin } from "./kernel/join.ts";
+import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
 import { MAX_BUNDLE_BYTES } from "./kernel/deploy.ts";
@@ -502,22 +502,36 @@ export async function serveHost(
 /** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */
 export const ASK_PAGE = "/ask.html";
 const ASK_ROUTE = "/ask/";
+/**
+ * K-1601: the page of a device invite link, the own build of `@kitshn/ui` in `dist/join/`. It and its files live
+ * below the public Access path `/join`, because the person who opens it has no login.
+ */
+export const JOIN_DEVICE_PAGE = "/join/join.html";
 
 /**
- * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; every other path
- * gets its asset, or `index.html` through the SPA fallback of `wrangler.v3.jsonc`. No other site may frame the map or
- * the Approval page, so a click on them cannot be hijacked.
+ * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; a GET of
+ * `/join/device` gets the device invite page, which reads the code from the fragment; every other path gets its asset,
+ * or `index.html` through the SPA fallback of `wrangler.v3.jsonc`. No other site may frame the map or these pages, so
+ * a click on them cannot be hijacked.
  */
 export async function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> {
   if (assets === undefined) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
+  const joinPage = url.pathname === DEVICE_JOIN_PATH && request.method === "GET";
   const asset =
     url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length
       ? await assets.fetch(new Request(new URL(ASK_PAGE, url), request))
-      : await assets.fetch(request);
+      : joinPage
+        ? await assets.fetch(new Request(new URL(JOIN_DEVICE_PAGE, url), request))
+        : await assets.fetch(request);
   const framed = new Response(asset.body, asset);
   framed.headers.set("x-frame-options", "DENY");
   framed.headers.append("content-security-policy", "frame-ancestors 'none'");
+  if (joinPage) {
+    // The invite code is in the fragment, which no request carries; these keep the page out of caches and referrers.
+    framed.headers.set("cache-control", "no-store");
+    framed.headers.set("referrer-policy", "no-referrer");
+  }
   return framed;
 }
 
