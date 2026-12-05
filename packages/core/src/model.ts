@@ -39,7 +39,8 @@ const NAMESPACE_SUFFIX = ".*";
 export const opPatternCovers = (pattern: string, op: string) =>
   pattern === op ||
   pattern === EVERY_OP ||
-  (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -EVERY_OP.length)));
+  // `card.*` covers the ops that start with `card.`.
+  (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -"*".length)));
 
 /** A permission boundary. A Folder is a Room with a parent; the parent is always a top-level Room. */
 export interface Room {

@@ -301,6 +301,9 @@ async function run(
   plugins: PluginRun | null = null,
 ) {
   const call = decode(name, rawInput);
+  // Before the gate, so no one is asked to approve an op that can only fail.
+  if (changesTopRoom(call))
+    throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write.
   const text = askText(call.op, call.input);
@@ -1215,8 +1218,6 @@ function execute(
   call: AnyCall,
   now: number,
 ): OpOutput<OpName> {
-  if (changesTopRoom(call))
-    throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   const writer = new Writer(sql);
   const done = (summary: string) => commit(sql, writer, caller, summary, now, null);
   switch (call.op) {

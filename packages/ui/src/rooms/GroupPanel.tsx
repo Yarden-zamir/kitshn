@@ -24,7 +24,7 @@ import {
   type WireFields,
 } from "./batch.ts";
 import { cardFace } from "./face.ts";
-import { directWires } from "./model.ts";
+import { directWires, opsLabel } from "./model.ts";
 import { MoveTo, roomLabel } from "./MoveTo.tsx";
 import { ActionGate } from "./ActionGate.tsx";
 import { publicGate } from "./impact.ts";
@@ -52,7 +52,7 @@ function WireChip({
       <Icon name={memberIcon(getMember(graph, fields.who))} />
       <span className="clip">{name(fields.who)}</span>
       <span className="chip-tag">{LEVEL_MARK[fields.level]}</span>
-      {fields.ops !== null && <span className="chip-tag">{plural(fields.ops.length, "op")}</span>}
+      {fields.ops !== null && <span className="chip-tag">{opsLabel(fields.ops)}</span>}
       {fields.endsAt !== null && <span className="chip-tag">{timeLeft(fields.endsAt, now)}</span>}
       {fields.asks !== null && <span className="chip-tag">{`asks ${name(fields.asks)}`}</span>}
     </span>

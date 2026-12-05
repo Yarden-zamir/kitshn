@@ -240,13 +240,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
 
   /** The Room of a new app card: the asked Room, else everyone for a public app, else Deployments, owner, Private. */
   function targetRoom(graph: Graph, room: string | null | undefined, isPublic: boolean): RoomId {
-    const rooms = [...graph.rooms.values()];
+    // The top Room holds no cards, so a recipe `room` never names it, even when it reads `kitshn`.
+    const rooms = [...graph.rooms.values()].filter((each) => each.id !== KITSHN_ROOM_ID);
     if (room !== undefined && room !== null) {
       const wanted = room.toLowerCase();
       const found =
-        graph.rooms.get(room as RoomId) ?? rooms.find((each) => each.name.toLowerCase() === wanted);
+        rooms.find((each) => each.id === room) ?? rooms.find((each) => each.name.toLowerCase() === wanted);
       if (found === undefined) throw new PluginError("invalid", `No Room ${room}.`);
-      if (found.id === KITSHN_ROOM_ID) throw new PluginError("invalid", "The kitshn Room holds no cards.");
       return found.id;
     }
     const everyone = "circle:everyone" as RoomId;

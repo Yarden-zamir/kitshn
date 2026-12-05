@@ -587,6 +587,8 @@ describe("the top Room", () => {
       ["card.create", { kind: "file", roomId: "kitshn", placeId: null, body: {} }],
     ];
     for (const [name, input] of refused) expect(await code(name, input), name).toBe("invalid");
+    // Checked before the gate: no Ask is made for an op that can only fail.
+    expect(await code("card.move", { cardId: "app", toRoomId: "kitshn" }, "bob")).toBe("invalid");
 
     const manage = {
       wireId: null,

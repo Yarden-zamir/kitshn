@@ -236,7 +236,18 @@ export interface TopRoomReport {
   readonly withoutAdmin: readonly VerdictChange[];
   /** The persons that hold the top Room for K-105: permanent `control` with no op list and no Ask. */
   readonly owners: readonly string[];
+  /**
+   * The part of `withoutAdmin` that stops the admin path from going: a named op that gets a worse verdict, in the best
+   * session of its caller (a passkey session when the leaf can use one). Only the full level may change, because an
+   * `ops: ["*"]` Wire never gives it, and a session with no passkey may lose what a passkey Wire needs.
+   */
+  readonly losses: readonly VerdictChange[];
 }
+
+/** Ready to remove the admin path: a person holds the top Room, and no leaf loses a named op. */
+export const isReady = (report: TopRoomReport) => report.owners.length > 0 && report.losses.length === 0;
+
+const RANK: Record<Verdict, number> = { run: 2, ask: 1, refuse: 0, absent: 0 };
 
 const allowKey = (entry: AccessAllow) => `${entry.leafId}\n${entry.needsPasskey}`;
 
@@ -282,6 +293,11 @@ export function compareExports(before: StateExport, after: StateExport, now: num
   const [old, next] = [worldOfToday(inputs[0]), worldOfToday(inputs[1])];
   const later = worldWithoutAdmin(inputs[1]);
   const checks = checksOf(inputs);
+  const passkeyLeaves = new Set(
+    inputs[1].members.flatMap((member) =>
+      member.kind === "leaf" && canUsePasskey(member.verifier) ? [member.id] : [],
+    ),
+  );
   const verdicts: VerdictChange[] = [];
   const withoutAdmin: VerdictChange[] = [];
   for (const check of checks) {
@@ -299,6 +315,10 @@ export function compareExports(before: StateExport, after: StateExport, now: num
     verdicts,
     withoutAdmin,
     owners: topRoomOwners(next.graph, now),
+    losses: withoutAdmin.filter(
+      ({ check, from, to }) =>
+        check.op !== null && check.passkey === passkeyLeaves.has(check.caller) && RANK[to] < RANK[from],
+    ),
   };
 }
 
@@ -355,8 +375,17 @@ export function renderReport(report: TopRoomReport, after: StateExport): string 
       verdictLines(report.withoutAdmin, names),
     ),
     `Checked ${report.checks} calls.`,
-    report.owners.length === 0
-      ? `Not ready: no person holds a permanent control Wire with no ops and no asks on the Room ${KITSHN_ROOM_ID}.`
-      : `Ready: ${report.owners.join(", ")} hold the Room ${KITSHN_ROOM_ID}.`,
+    ...(report.owners.length === 0
+      ? [
+          `Not ready: no person holds a permanent control Wire with no ops and no asks on the Room ${KITSHN_ROOM_ID}.`,
+        ]
+      : []),
+    ...(report.losses.length === 0
+      ? []
+      : [
+          "Not ready: without the admin path these Members lose ops. Add their Wires to the Room kitshn first:",
+          ...verdictLines(report.losses, names),
+        ]),
+    ...(isReady(report) ? [`Ready: ${report.owners.join(", ")} hold the Room ${KITSHN_ROOM_ID}.`] : []),
   ].join("\n");
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { KITSHN_ROOM_ID, type GraphInput, type Wire } from "./model.ts";
-import { compareExports, renderReport, type StateExport } from "./top-room-check.ts";
+import { compareExports, isReady, renderReport, type StateExport } from "./top-room-check.ts";
 import { card, onCard, onRoom, room, set, wire, world } from "./testkit.ts";
 
 /** A graph input in the shape of `kitshn state --json`. */
@@ -57,7 +57,22 @@ describe("top-room-check", () => {
     expect(report.withoutAdmin.every((change) => change.check.op === null && change.to === "refuse")).toBe(
       true,
     );
+    expect(report.losses).toEqual([]);
+    expect(isReady(report)).toBe(true);
     expect(renderReport(report, after)).toContain("Ready: person:alice hold the Room kitshn.");
+  });
+
+  it("is not ready while a Member with a Wire on admin has none on the top Room", () => {
+    // bob also manages through admin, and the owner forgot to copy that Wire to the top Room.
+    const bobAdmin = wire("bob-admin", onCard("admin"), "bob", { level: "control", needsPasskey: true });
+    const forgot = exportOf(world([...beforeWires, ...topWires, bobAdmin], more));
+    const report = compareExports(exportOf(world([...beforeWires, bobAdmin], more)), forgot, 0);
+    expect(report.owners).toEqual(["person:alice"]);
+    expect(new Set(report.losses.map((change) => change.check.caller))).toEqual(new Set(["bob"]));
+    expect(report.losses.every((change) => change.check.op !== null && change.check.passkey)).toBe(true);
+    expect(isReady(report)).toBe(false);
+    expect(renderReport(report, forgot)).toContain("Not ready: without the admin path");
+    expect(renderReport(report, forgot)).not.toContain("Ready:");
   });
 
   it("is not ready, and shows the lockout, while the top Room holds no owner Wire", () => {

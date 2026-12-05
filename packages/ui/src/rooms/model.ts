@@ -61,9 +61,12 @@ const onTopRoom = (target: Target) => target.targetKind === "room" && target.tar
 export const wiresBelowTop = (graph: Graph, target: Target): Wire[] =>
   effectiveWires(graph, target).filter((wire) => !onTopRoom(wire));
 
-/** `every op` for `["*"]`, else the count: the tag of an ops-scoped Wire chip. */
-export const opsLabel = (ops: readonly string[]) =>
-  ops.includes(EVERY_OP) ? "every op" : `${ops.length} ${ops.length === 1 ? "op" : "ops"}`;
+/** The tag of an ops-scoped Wire chip: `every op` for `*`, the entry itself when there is one, else the count. */
+export const opsLabel = (ops: readonly string[]) => {
+  if (ops.includes(EVERY_OP)) return "every op";
+  const [only] = ops;
+  return ops.length === 1 && only !== undefined ? only : `${ops.length} ops`;
+};
 
 const COMPACT_KINDS = new Set(["file", "page", "folder"]);
 
