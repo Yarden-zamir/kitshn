@@ -437,15 +437,21 @@ section[id] {
     padding: 1.2rem 0.9rem 1.2rem 1.4rem;
   }
   .plan {
-    --row-gap: 2.3rem;
+    --row-gap: 2.6rem;
     column-gap: 0.45rem;
   }
   .zone {
     margin: -1.5rem -0.4rem -0.45rem;
-    padding-inline: 0.45rem;
+    padding: 0.4rem 0.6rem;
+  }
+  /* The narrow left column wraps this label to two lines, so its zone starts higher. */
+  .zone.z-more {
+    margin-top: -2rem;
+    padding-top: 0.3rem;
   }
   .zone > span {
     font-size: 0.64rem;
+    line-height: 1.15;
   }
   .node {
     grid-template-columns: 1fr;

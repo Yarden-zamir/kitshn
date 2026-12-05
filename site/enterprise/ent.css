@@ -774,6 +774,7 @@
   padding: 0.9rem 0.6rem;
   text-align: center;
   background: var(--raised);
+  border: var(--bw) solid var(--border);
   border-radius: 10px;
 }
 .trace-start span,
@@ -840,14 +841,18 @@
   align-items: center;
   padding: 0.7rem 0.9rem;
   background: var(--raised);
+  border: var(--bw) solid var(--border);
   border-radius: 10px;
   transition: background 160ms ease;
 }
+/* Only the deciding lane casts a shadow, so it stands out from the lanes it skips. */
 .lane.passes {
   background: color-mix(in srgb, var(--green) 30%, var(--surface));
+  box-shadow: var(--shadow);
 }
 .lane.asks {
   background: color-mix(in srgb, var(--yellow) 35%, var(--surface));
+  box-shadow: var(--shadow);
 }
 /* An approver does not block a Wire: it turns the answer into an Ask. */
 .lane li.asks {

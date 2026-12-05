@@ -1318,6 +1318,7 @@ figcaption {
   min-height: 3.2rem;
   padding: 0.5rem 0.8rem;
   background: var(--surface);
+  border: var(--bw) solid var(--border);
   border-radius: 10px;
 }
 .fm-part b {

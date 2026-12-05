@@ -221,6 +221,7 @@ section[id] {
   margin: 0.7rem;
   padding: 0.7rem 0.8rem;
   background: var(--surface);
+  border: var(--bw) solid var(--border);
   border-radius: 8px;
 }
 .see-secret {
