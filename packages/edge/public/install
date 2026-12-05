@@ -416,8 +416,8 @@ app "$KITSHN_HOST/deploy" "kitshn deploy (public)" 24h "$public_policy" >/dev/nu
 CONNECT_AUD=$(with_old "$(app "$KITSHN_HOST/connect" "kitshn connect" 24h "$machines_policy" "$(page login)")" /connect)
 # K-718: agent keys reach /agent with their service token; the Worker decides what each key may do.
 AGENT_AUD=$(with_old "$(app "$KITSHN_HOST/agent" "kitshn agent keys" 24h "$machines_policy" "$(page login)")" /agent)
-# K-1601: phones and desktop apps pair on /join/device and read their machines on /device/machines with their service
-# token; the Worker decides what each token opens. An application of a kitshn 2 run stays as it is.
+# K-1601: phones and desktop apps read their machines on /device/machines with their service token (pairing runs on the
+# public /join/device route); the Worker decides what each token opens. An application of a kitshn 2 run stays as it is.
 DEVICE_AUD=$(with_old "$(app "$KITSHN_HOST/device" "kitshn devices" 24h "$machines_policy" "$(page login)")" /device)
 # K-1504, K-1723: the passkey ops (Resume, answers, join codes) post to /op/passkey and need a fresh passkey: a 10-minute
 # application and MFA session for the owner emails. It has no machines policy, because only people prove a passkey.
