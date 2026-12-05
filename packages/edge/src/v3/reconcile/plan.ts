@@ -2,8 +2,14 @@
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
   ADMIN_KIND,
+  adminCard,
+  cardTarget,
   compileAccess,
+  effectiveAudience,
   getCard,
+  getLeaf,
+  isActive,
+  leavesOf,
   type AccessAllow,
   type AccessPolicy,
   type CardId,
@@ -142,7 +148,7 @@ export type AccessPolicyBody = {
   readonly require: readonly AccessRule[];
   readonly exclude: readonly AccessRule[];
   /** K-103: independent MFA asks for a passkey or a security key after the login. */
-  readonly mfa_config?: typeof PASSKEY_MFA;
+  readonly mfa_config?: typeof PASSKEY_MFA | typeof FRESH_PASSKEY_MFA;
 };
 
 export type AccessAppBody = {
@@ -195,6 +201,14 @@ const PASSKEY_MFA = {
   allowed_authenticators: ["biometrics", "security_key"],
   session_duration: "24h",
 } as const;
+
+/** K-1723: the session of the passkey application on `/op/passkey`, so a passkey op asks for the passkey again. */
+const FRESH_PASSKEY_MFA = {
+  allowed_authenticators: ["biometrics", "security_key"],
+  session_duration: "10m",
+} as const;
+/** The reusable policy of the passkey application. The bootstrap script makes it, and the reconciler owns its people. */
+export const FRESH_PASSKEY_NAME = `${ACCESS_NAME_PREFIX}fresh passkey` as const;
 
 const MINUTE = 60_000;
 /** K-109 */
@@ -326,6 +340,36 @@ function policiesOf(
           }),
         ]),
   ];
+}
+
+/**
+ * K-1723: the policy that lets people reach `/op/passkey`: each person of an active passkey Wire on any target, and
+ * each person with a full `control` grant on admin, whose owner routes also answer there. null with no such person,
+ * so the policy never gets an empty include list.
+ */
+export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody | null {
+  const emails: string[] = [];
+  for (const wire of graph.wires.values()) {
+    if (!wire.needsPasskey || !isActive(wire, now)) continue;
+    for (const leafId of leavesOf(graph, wire.who)) {
+      const leaf = getLeaf(graph, leafId);
+      if (leaf.verifier === "person") emails.push(leaf.externalId);
+    }
+  }
+  const admin = adminCard(graph);
+  if (admin !== null)
+    for (const grant of effectiveAudience(graph, cardTarget(admin.id), now).grants)
+      if (grant.verifier === "person" && grant.level === "control" && grant.ops === null)
+        emails.push(grant.externalId);
+  if (emails.length === 0) return null;
+  return {
+    name: FRESH_PASSKEY_NAME,
+    decision: "allow",
+    include: unique(emails).map((email) => ({ email: { email } })),
+    require: [],
+    exclude: [],
+    mfa_config: FRESH_PASSKEY_MFA,
+  };
 }
 
 /**

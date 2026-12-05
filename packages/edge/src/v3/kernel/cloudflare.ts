@@ -14,8 +14,10 @@ import {
   type KitshnAppListing,
   type ReconcileResult,
 } from "../reconcile/engine.ts";
+import { syncFreshPasskey } from "../reconcile/fresh-passkey.ts";
 import {
   ACCESS_NAME_PREFIX,
+  freshPasskeyPolicy,
   planDesired,
   type AccessAppListing,
   type CloudflaredRule,
@@ -367,6 +369,38 @@ export async function listedAccessApps(
   }
 }
 
+/** The `meta` key of what kitshn knows of the `kitshn fresh passkey` policy in Cloudflare (K-1723). */
+const FRESH_PASSKEY_KEY = "v3_cf_fresh_passkey";
+const decodeFreshPasskey = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      at: Schema.Number,
+      id: Schema.NullOr(Schema.String),
+      emails: Schema.NullOr(Schema.Array(Schema.String)),
+    }),
+  ),
+);
+
+/** K-1723: one run of `syncFreshPasskey` on the stored state. Returns whether it needs no other run. */
+async function reconcileFreshPasskey(
+  sql: SqlStorage,
+  graph: Graph,
+  client: CfApiClient,
+  now: number,
+): Promise<boolean> {
+  const text = store.getMeta(sql, FRESH_PASSKEY_KEY);
+  const { known, settled } = await syncFreshPasskey({
+    desired: freshPasskeyPolicy(graph, now),
+    known: text === null ? null : Option.getOrNull(decodeFreshPasskey(text)),
+    client,
+    now,
+  });
+  const next = known === null ? null : JSON.stringify(known);
+  if (next === null && text !== null) store.deleteMeta(sql, FRESH_PASSKEY_KEY);
+  else if (next !== null && next !== text) store.putMeta(sql, FRESH_PASSKEY_KEY, next);
+  return settled;
+}
+
 /**
  * The Access service token id of each client id (K-402): a `token` leaf keeps it in its member body, a machine in its
  * place card. A client id that both name with different ids resolves to null, so Access leaves it out (fails closed).
@@ -453,9 +487,11 @@ export async function reconcileCloudflare(input: {
   const result = await (expired.length === 0
     ? reconcile(run)
     : revokeSessionsForExpiredWires({ ...run, graph, expired }));
+  // K-1723: after the run, so a failure of this policy never stops the K-409 run of expired Wires.
+  const freshPasskey = await reconcileFreshPasskey(sql, graph, config.client, now);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
-  if (accessApps !== null || plan.heldTunnels.length === 0) return result;
+  if (freshPasskey && (accessApps !== null || plan.heldTunnels.length === 0)) return result;
   const retryAt = now + BACKOFF_BASE_MS;
   return {
     ...result,

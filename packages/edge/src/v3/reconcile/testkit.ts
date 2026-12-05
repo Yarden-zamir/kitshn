@@ -14,6 +14,7 @@ import {
 } from "@kitshn/core/client";
 import type { CfObject, Json } from "../db/store.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
+import type { AccessPolicyListing } from "./fresh-passkey.ts";
 import {
   planDesired,
   type AccessAppListing,
@@ -214,6 +215,13 @@ export class FakeCloudflare implements CfApiClient {
   async listAccessApps() {
     this.lists += 1;
     return this.accessApps;
+  }
+  /** K-1723: what `listAccessPolicies` answers, and how often it ran. */
+  accessPolicies: AccessPolicyListing[] = [];
+  policyLists = 0;
+  async listAccessPolicies() {
+    this.policyLists += 1;
+    return this.accessPolicies;
   }
   /** The calls since the last `take`, as short labels such as `put access_app`. */
   take(): string[] {

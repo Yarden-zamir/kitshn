@@ -118,4 +118,21 @@ describe("cloudflareClient", () => {
       aud: "",
     });
   });
+
+  it("replaces a reusable Access policy in place and lists the policies of the account (K-1723)", async () => {
+    const { calls, client } = recorder();
+    const body = {
+      name: "kitshn fresh passkey",
+      decision: "allow",
+      include: [{ email: { email: "a@example.com" } }],
+      require: [],
+      exclude: [],
+    } as const;
+    await client.put({ kind: "access_policy", key: body.name, body }, "policy-1");
+    await client.listAccessPolicies();
+    expect(calls).toEqual([
+      ["PUT", "/accounts/acct/access/policies/policy-1", body],
+      ["GET", "/accounts/acct/access/policies?per_page=1000", undefined],
+    ]);
+  });
 });
