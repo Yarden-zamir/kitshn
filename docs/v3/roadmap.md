@@ -4,6 +4,8 @@ kitshn v3 replaced kitshn 2 on `main` in one in-place cutover. The live Durable 
 
 This page lists the work packages (WP1 to WP5) with their status. [architecture.md](architecture.md) is the design. The merged PRs are the record of each step.
 
+The [GitHub Milestones](https://github.com/Yarden-zamir/kitshn/milestones) are the live queue of open work: `v3.1 — Stabilization & Reliability`, `v3.2 — Plugin & Agent Platform`, `v3.3 — UI Operational Completeness` and `v3.4 — Legacy v2 Retirement`. Track each open item there, not on this page.
+
 Status marks: **Shipped**, **Partial** (the part that is open follows the mark), **Open**.
 
 ## WP1 — Core, schema, OpRegistry and importer
@@ -23,15 +25,15 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 ## WP3 — Daemon and machine plugins
 
 - **WP3.1 Daemon core and `/connect`: Shipped.** Challenge, grant table sync, Path A links, and self-update of old daemons across the cutover.
-- **WP3.2 Machine plugins: Partial.** `compose`, `localhost`, `ports` and `exec` shipped. The restic-to-R2 backup engine runs on request (`backup.run`, `backup.restore`). Open: the scheduled 03:00 UTC daily backup, and the 8 GB guard that depends on it.
+- **WP3.2 Machine plugins: Shipped.** `compose`, `localhost`, `ports` and `exec`. The restic-to-R2 backup engine runs on request (`backup.run`, `backup.restore`, `backup.list`) and daily at 03:00 UTC, with a measured R2 size guard.
 - **WP3.3 External plugin socket: Shipped.** Unix socket and Windows named pipe, attestation, `call-op`, `forward` for a second OS user, and the machine read commands (`kitshn state`, `inspect`, `plugins`, `ops`).
 
 ## WP4 — React 19 UI
 
 - **WP4.1 Scaffold and tick3d primitives: Shipped.**
 - **WP4.2 Rooms map and Access Matrix: Shipped.**
-- **WP4.3 Viewers and `/ask/<askId>` page: Partial.** The approval page, the address pill, the file viewer and the store editor shipped. Open: live logs on a card (the Worker source gives no log stream yet), diagnostics, and teardown of a card from the UI.
-- **WP4.4 Playwright verification: Partial.** PRs attach captures. No capture script for the v3 UI is in the repo yet.
+- **WP4.3 Viewers and `/ask/<askId>` page: Shipped.** The approval page, the address pill, the file viewer, the store editor, live app logs, card Problems and jobs, and app Remove and Teardown.
+- **WP4.4 Playwright verification: Shipped.** `pnpm --filter @kitshn/ui capture` writes desktop and mobile PNGs of the `?demo=1` map for PRs.
 - **Notifications: Partial.** Push subscriptions and the notification list shipped. The Durable Object pushes each new Ask to the devices of its approvers, and a tap opens `/ask/<askId>`. Open: pushes for failed jobs and offline machines.
 
 ## WP5 — CLI, app deploys and cutover

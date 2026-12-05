@@ -6,5 +6,5 @@
     "types": ["node", "vite/client"],
     "erasableSyntaxOnly": true
   },
-  "include": ["src", "*.ts"]
+  "include": ["src", "scripts", "*.ts"]
 }

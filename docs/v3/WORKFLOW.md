@@ -82,7 +82,7 @@ coordinator thread ── briefs ──► one agent per area (own worktree, own
 **kitshn v3:**
 - **Tier 1 (fast unit + property tests):** `packages/core/src/*.test.ts` — includes the property test proving `effectiveAudience`, Access compiler, daemon grant tables, doors, and K-105 never disagree.
 - **Tier 2 (`workerd` DO & Worker route tests + Bun daemon tests):** `packages/edge/test/*.test.ts` and `packages/daemon/src/*.test.ts`. Every test sets up its own inputs cleanly (no hidden shared state).
-- **Tier 3 (Playwright UI captures + staging smoke test):** Desktop + mobile, light + dark against `pnpm --filter @kitshn/ui dev` with `?demo=1`, plus one real-Worker end-to-end deploy & request test when touching edge deploys.
+- **Tier 3 (Playwright UI captures + staging smoke test):** Desktop + mobile, light + dark from `pnpm --filter @kitshn/ui capture` (the `?demo=1` map), plus one real-Worker end-to-end deploy & request test when touching edge deploys.
 
 ---
 
