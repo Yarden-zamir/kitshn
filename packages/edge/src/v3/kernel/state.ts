@@ -87,7 +87,7 @@ export const READ_MAP = "state.read";
  * - the Wires that give the viewer something, and the Wires on what the viewer controls in full;
  * - the viewer, and the Members that those Wires name.
  * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
- * Access Matrix of a non-admin needs them.
+ * Access Matrix of such a viewer needs them.
  */
 export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   const controlled = new Set<string>();

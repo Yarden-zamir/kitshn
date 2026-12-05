@@ -92,7 +92,7 @@ export interface V3Env {
   readonly DEPLOY_PREVIEW_TRUST?: string;
   /** Comma-separated GitHub logins (or `owner/repo:login`) trusted for PR previews even in strict / `pull_request_target` mode. */
   readonly DEPLOY_TRUSTED_ACTORS?: string;
-  /** Comma-separated emails. A fresh, empty store seeds them as the owners of `admin` (K-105). */
+  /** Comma-separated emails. A fresh, empty store seeds them as the owners of the top Room `kitshn` (K-105). */
   readonly OWNER_EMAILS?: string;
   /** Local development only: the email to act as. Honoured only on localhost. */
   readonly DEV_IDENTITY?: string;

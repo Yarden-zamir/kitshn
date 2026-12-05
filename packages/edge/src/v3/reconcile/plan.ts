@@ -2,10 +2,8 @@
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
   KITSHN_ROOM_ID,
-  cardTarget,
   compileAccess,
   effectiveAudience,
-  getCard,
   getLeaf,
   isActive,
   leavesOf,

@@ -424,7 +424,7 @@ DEVICE_AUD=$(with_old "$(app "$KITSHN_HOST/device" "kitshn devices" 24h "$machin
 # Its cookie stays on its path, so the admin application's cookie of the whole host does not replace it.
 # The v2 application on /api/fresh of an older run stays as it is; the Worker reads only ACCESS_PASSKEY_AUD.
 # After the first run the Worker owns the people of the policy (packages/edge/src/v3/reconcile/fresh-passkey.ts): it
-# writes each person of a passkey Wire and each owner of admin. So the script makes the policy and never changes it.
+# writes each person of a passkey Wire and each owner of the Room kitshn. So the script makes the policy and never changes it.
 fresh_rules=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0) | {email: {email: .}})')
 fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson include "$fresh_rules" \
   '{name:"kitshn fresh passkey",decision:"allow",include:$include,require:[],exclude:[],mfa_config:{allowed_authenticators:["biometrics","security_key"],session_duration:"10m"}}')")

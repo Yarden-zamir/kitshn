@@ -4,7 +4,7 @@ kitshn replaced the machine map portal of the T3 Code fork. This file holds the 
 
 ## Devices
 
-- **K-1601** Phone and desktop app invites. An invite is a link `https://<KITSHN_HOST>/join/device#code=<code>` with a one-time code of 128 bits that expires after 15 minutes. Like join codes (K-602), it has no attempt limit. The op `device.invite` makes it and needs full control on admin, as `member.set`. The invite names a Member set: the set that the inviter names, else the one set that holds the inviter. The answer of `POST /join/device` names that set as `actor: { id, name }`.
+- **K-1601** Phone and desktop app invites. An invite is a link `https://<KITSHN_HOST>/join/device#code=<code>` with a one-time code of 128 bits that expires after 15 minutes. Like join codes (K-602), it has no attempt limit. The op `device.invite` makes it and needs `control` on the top Room `kitshn`, as `member.set`. The invite names a Member set: the set that the inviter names, else the one set that holds the inviter. The answer of `POST /join/device` names that set as `actor: { id, name }`.
   - The code stays in the URL fragment, so it never reaches a server log. The page reads it in the browser and shows the link, the code and a QR code of the link. It names no app.
   - Only `/join` is public in Access, so the page is its own Vite build with base `/join/` (`packages/ui/vite.join.config.ts`). It never loads the map files below `/assets/`, which need a login.
   - kitshn keeps only the SHA-256 hash of the code, in `plugin_kv` (`device-invites`), with no schema change.

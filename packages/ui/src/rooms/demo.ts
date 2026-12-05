@@ -410,11 +410,8 @@ function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null 
     if (graph.rooms.some((room) => room.parentRoomId === roomId))
       return `Room ${roomId} holds folders. Move them out first.`;
   }
-  if (call.name === "card.delete") {
-    const card = graph.cards.find((each) => each.id === call.input.cardId);
-    if (graph.cards.some((each) => each.placeId === call.input.cardId))
-      return `Card ${call.input.cardId} runs cards. Move or delete them first.`;
-  }
+  if (call.name === "card.delete" && graph.cards.some((each) => each.placeId === call.input.cardId))
+    return `Card ${call.input.cardId} runs cards. Move or delete them first.`;
   return null;
 }
 

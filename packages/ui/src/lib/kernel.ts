@@ -36,7 +36,7 @@ export interface KernelState {
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer. */
   readonly viewer: MemberId;
-  /** The viewer is an owner of admin. Only an admin writes the layout. */
+  /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
   readonly admin: boolean;
   readonly pendingAsksCount: number;
   /** Optional warm cached site metadata per visible card id (omitted by older Workers). */
