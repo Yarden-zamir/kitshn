@@ -2653,89 +2653,109 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await waitDaemonStatus("vps-1");
     type WithPublish = { publish: (events: readonly { event: { type: string } }[]) => void };
     const updates: { state: string; summary: string | null }[] = [];
+    let originalPublish: WithPublish["publish"] | null = null;
     await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
       const target = instance as unknown as WithPublish;
-      const original = target.publish.bind(target);
+      originalPublish = target.publish;
+      const bound = target.publish.bind(target);
       target.publish = (events) => {
         for (const { event } of events)
           if (event.type === "job.updated" && (event as { kind?: string }).kind === "exec.run")
             updates.push(event as unknown as (typeof updates)[number]);
-        original(events);
+        bound(events);
       };
     });
-    // Jobs of earlier tests stay in this shared store; only the jobs of this test count.
-    const allJobs = () =>
-      inDurable((sql) =>
-        sql
-          .exec<{
-            state: string;
-            summary: string | null;
-          }>("SELECT state, summary FROM jobs WHERE kind = 'exec.run' ORDER BY rowid")
-          .toArray(),
-      );
-    const before = (await allJobs()).length;
-    const jobStates = async () => (await allJobs()).slice(before);
-    const run = async () => {
-      const seen = daemon.messages.length;
-      const response = await send("owner", "/op/exec.run", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ cardId: "vps-1", argv: ["tail", "-f", "log"], cwd: null, env: {} }),
+    try {
+      // Jobs of earlier tests stay in this shared store; only the jobs of this test count.
+      const allJobs = () =>
+        inDurable((sql) =>
+          sql
+            .exec<{
+              state: string;
+              summary: string | null;
+            }>("SELECT state, summary FROM jobs WHERE kind = 'exec.run' ORDER BY rowid")
+            .toArray(),
+        );
+      const before = (await allJobs()).length;
+      const jobStates = async () => (await allJobs()).slice(before);
+      const run = async () => {
+        const seen = daemon.messages.length;
+        const response = await send("owner", "/op/exec.run", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId: "vps-1", argv: ["tail", "-f", "log"], cwd: null, env: {} }),
+        });
+        expect(response.status).toBe(200);
+        const stream = Number((await daemon.next("stream-open", seen))["stream"]);
+        const reader = response.body!.getReader();
+        daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe("line 1\n");
+        return { stream, reader };
+      };
+      const lastState = async (state: string) => {
+        for (let i = 0; i < 200; i++) {
+          const rows = await jobStates();
+          if (rows.at(-1)?.state === state) return rows;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        throw new Error(`the last job did not reach ${state}`);
+      };
+
+      // A clean stream-end ends the job as succeeded.
+      const clean = await run();
+      expect(await jobStates()).toEqual([{ state: "running", summary: null }]);
+      daemon.send({ type: "stream-end", stream: clean.stream, error: null });
+      expect((await clean.reader.read()).done).toBe(true);
+      expect((await lastState("succeeded")).at(-1)).toEqual({ state: "succeeded", summary: null });
+
+      // A stream-end with an error ends the job as failed, with the daemon's reason.
+      const broken = await run();
+      expect((await jobStates()).at(-1)?.state).toBe("running");
+      daemon.send({ type: "stream-end", stream: broken.stream, error: "exit code 1" });
+      await expect(broken.reader.read()).rejects.toThrow();
+      expect((await lastState("failed")).at(-1)).toEqual({ state: "failed", summary: "vps-1: exit code 1" });
+
+      // A caller who closes the stream early cancels the job, and the daemon stops the command.
+      const left = await run();
+      expect((await jobStates()).at(-1)?.state).toBe("running");
+      const closes = daemon.messages.length;
+      await left.reader.cancel();
+      expect(await daemon.next("stream-close", closes)).toMatchObject({ stream: left.stream });
+      expect((await lastState("canceled")).at(-1)).toEqual({
+        state: "canceled",
+        summary: "The stream was closed before it finished.",
       });
-      expect(response.status).toBe(200);
-      const stream = Number((await daemon.next("stream-open", seen))["stream"]);
-      const reader = response.body!.getReader();
-      daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
-      expect(new TextDecoder().decode((await reader.read()).value)).toBe("line 1\n");
-      return { stream, reader };
-    };
-    const lastState = async (state: string) => {
-      for (let i = 0; i < 200; i++) {
-        const rows = await jobStates();
-        if (rows.at(-1)?.state === state) return rows;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      throw new Error(`the last job did not reach ${state}`);
-    };
+      // A late stream-end of the closed stream changes nothing.
+      daemon.send({ type: "stream-end", stream: left.stream, error: null });
 
-    // A clean stream-end ends the job as succeeded.
-    const clean = await run();
-    expect(await jobStates()).toEqual([{ state: "running", summary: null }]);
-    daemon.send({ type: "stream-end", stream: clean.stream, error: null });
-    expect((await clean.reader.read()).done).toBe(true);
-    expect((await lastState("succeeded")).at(-1)).toEqual({ state: "succeeded", summary: null });
+      // A machine disconnect mid-stream ends the job as failed with the disconnect summary.
+      const dropped = await run();
+      expect((await jobStates()).at(-1)?.state).toBe("running");
+      daemon.socket.close();
+      await expect(dropped.reader.read()).rejects.toThrow();
+      expect((await lastState("failed")).at(-1)).toEqual({
+        state: "failed",
+        summary: "The machine vps-1 disconnected.",
+      });
 
-    // A stream-end with an error ends the job as failed, with the daemon's reason.
-    const broken = await run();
-    expect((await jobStates()).at(-1)?.state).toBe("running");
-    daemon.send({ type: "stream-end", stream: broken.stream, error: "exit code 1" });
-    await expect(broken.reader.read()).rejects.toThrow();
-    expect((await lastState("failed")).at(-1)).toEqual({ state: "failed", summary: "vps-1: exit code 1" });
-
-    // A caller who closes the stream early ends the job, and the daemon stops the command.
-    const left = await run();
-    expect((await jobStates()).at(-1)?.state).toBe("running");
-    const closes = daemon.messages.length;
-    await left.reader.cancel();
-    expect(await daemon.next("stream-close", closes)).toMatchObject({ stream: left.stream });
-    expect((await lastState("failed")).at(-1)).toEqual({
-      state: "failed",
-      summary: "The stream was closed before it finished.",
-    });
-    // A late stream-end of the closed stream changes nothing.
-    daemon.send({ type: "stream-end", stream: left.stream, error: null });
-
-    // Each job publishes running, then exactly one end state.
-    expect(updates.map((update) => update.state)).toEqual([
-      "running",
-      "succeeded",
-      "running",
-      "failed",
-      "running",
-      "failed",
-    ]);
-    expect(await jobStates()).toHaveLength(3);
-    daemon.socket.close();
+      // Each job publishes running, then exactly one end state.
+      expect(updates.map((update) => update.state)).toEqual([
+        "running",
+        "succeeded",
+        "running",
+        "failed",
+        "running",
+        "canceled",
+        "running",
+        "failed",
+      ]);
+      expect(await jobStates()).toHaveLength(4);
+    } finally {
+      daemon.socket.close();
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+        if (originalPublish !== null) (instance as unknown as WithPublish).publish = originalPublish;
+      });
+    }
   });
 });
 

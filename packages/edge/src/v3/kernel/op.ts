@@ -552,7 +552,9 @@ async function withJob(
     save({ ...job, state: "succeeded" });
     return output;
   }
-  // A stream op runs until its stream ends, so the job ends with the stream, once.
+  // A stream op runs until its stream ends, so the job ends with the stream, once. Known limit: if the Durable Object
+  // restarts or evicts while a stream is open, its row stays `running`; revisit when an orphan-job sweep or detached
+  // job tracking lands (#401).
   let settled = false;
   const settle = (end: () => void) => {
     if (settled) return;
@@ -562,7 +564,7 @@ async function withJob(
   return untilEnd(output as ReadableStream<Uint8Array>, {
     done: () => settle(() => save({ ...job, state: "succeeded" })),
     failed: (error) => settle(() => fail(error)),
-    cancelled: () => settle(() => save({ ...job, state: "failed", summary: STREAM_CANCELLED })),
+    cancelled: () => settle(() => save({ ...job, state: "canceled", summary: STREAM_CANCELLED })),
   });
 }
 
@@ -577,6 +579,7 @@ function untilEnd(
   end: { done: () => void; failed: (error: unknown) => void; cancelled: () => void },
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
+  let cancelled = false;
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
@@ -584,16 +587,19 @@ function untilEnd(
         try {
           chunk = await reader.read();
         } catch (error) {
+          if (cancelled) return;
           end.failed(error);
           controller.error(error);
           return;
         }
+        if (cancelled) return;
         if (chunk.done) {
           end.done();
           controller.close();
         } else controller.enqueue(chunk.value);
       },
       async cancel(reason) {
+        cancelled = true;
         end.cancelled();
         await reader.cancel(reason);
       },
