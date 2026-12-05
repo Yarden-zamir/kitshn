@@ -392,7 +392,7 @@
 }
 .ask-labels .sticker {
   margin-left: 0.3rem;
-  font-size: 0.58rem;
+  font-size: 0.7rem;
 }
 .ask-actions {
   display: flex;
@@ -773,10 +773,8 @@
   gap: 0.25rem;
   padding: 0.9rem 0.6rem;
   text-align: center;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
+  background: var(--raised);
+  border-radius: 10px;
 }
 .trace-start span,
 .trace-end span {
@@ -841,19 +839,15 @@
   gap: 1rem;
   align-items: center;
   padding: 0.7rem 0.9rem;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
+  background: var(--raised);
   border-radius: 10px;
-  box-shadow: 2px 2px 0 0 var(--ink);
   transition: background 160ms ease;
 }
 .lane.passes {
-  background: color-mix(in srgb, var(--green) 28%, var(--surface));
-  box-shadow: 4px 4px 0 0 var(--ink);
+  background: color-mix(in srgb, var(--green) 30%, var(--surface));
 }
 .lane.asks {
-  background: color-mix(in srgb, var(--yellow) 32%, var(--surface));
-  box-shadow: 4px 4px 0 0 var(--ink);
+  background: color-mix(in srgb, var(--yellow) 35%, var(--surface));
 }
 /* An approver does not block a Wire: it turns the answer into an Ask. */
 .lane li.asks {
@@ -988,9 +982,10 @@
   font-size: 1.2rem;
   font-weight: 800;
 }
+/* A soft ink, not --muted: the lit stage turns yellow, and grey text drops under 4.5:1 there. */
 .ent-path li > span:last-child {
   font-size: 0.92rem;
-  color: var(--muted);
+  color: color-mix(in srgb, var(--ink) 78%, transparent);
 }
 .path-icon {
   font-size: 1.5rem;

@@ -219,11 +219,9 @@ section[id] {
   display: grid;
   gap: 0.4rem;
   margin: 0.7rem;
-  padding: 0.6rem 0.7rem;
+  padding: 0.7rem 0.8rem;
   background: var(--surface);
-  border: var(--bw) solid var(--border);
   border-radius: 8px;
-  box-shadow: 2px 2px 0 0 var(--ink);
 }
 .see-secret {
   padding: 0.1rem 0.4rem;
@@ -267,8 +265,8 @@ section[id] {
   color: var(--accent-fg);
 }
 .see-term {
-  padding: 0.6rem 0.7rem;
-  font: 0.72rem/1.5 var(--mono);
+  padding: 0.7rem 0.8rem;
+  font: 0.78rem/1.5 var(--mono);
   color: var(--code-ink);
   background: var(--code-bg);
 }
@@ -333,7 +331,7 @@ section[id] {
 .see-public {
   margin-left: 0.3rem;
   padding: 0 0.35rem;
-  font-size: 0.66rem;
+  font-size: 0.7rem;
   font-style: normal;
   background: var(--green);
   border: 1.5px solid var(--ink);

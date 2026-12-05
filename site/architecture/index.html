@@ -16,12 +16,12 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261204" />
-    <link rel="stylesheet" href="/architecture/how.css?v=20261204" />
+    <link rel="stylesheet" href="/style.css?v=20261205" />
+    <link rel="stylesheet" href="/architecture/how.css?v=20261205" />
     <script>
       document.documentElement.classList.add("js");
     </script>
-    <script src="/architecture/how.js?v=20261204" defer></script>
+    <script src="/architecture/how.js?v=20261205" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -43,17 +43,17 @@
         <ul class="ideas">
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🗄️</span>
-            <h3>Control plane</h3>
+            <h2>Control plane</h2>
             <p>A Cloudflare Worker and one Durable Object keep the map in relational SQLite tables. One reconciler writes every Cloudflare object.</p>
           </li>
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🚪</span>
-            <h3>Access control</h3>
+            <h2>Access control</h2>
             <p>Rooms, Wires and the <code>public</code> flag become Access policies. Cloudflare checks them at its edge on every visit.</p>
           </li>
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🔌</span>
-            <h3>Machine tunnels</h3>
+            <h2>Machine tunnels</h2>
             <p>A daemon on each machine runs your apps and opens an outbound tunnel. No inbound port is needed.</p>
           </li>
         </ul>
@@ -68,7 +68,6 @@
            wires and plays the steps; without it the parts and the written steps still read in order. -->
       <section class="wrap" id="follow">
         <div class="head">
-          <span class="label">Request paths</span>
           <h2>What happens on each request</h2>
           <p class="lede">Pick a scenario to see each step, or click a part to see what it does.</p>
         </div>
@@ -147,7 +146,6 @@
 
       <section class="wrap" id="access">
         <div class="head">
-          <span class="label">Rooms, Wires and Access</span>
           <h2>How Wires become Access policies</h2>
           <p class="lede">
             kitshn does not check visitors itself. It compiles the Wires of each card into Cloudflare Access, and Access checks each visit at the edge.
@@ -253,7 +251,6 @@
 
       <section class="wrap" id="state">
         <div class="head">
-          <span class="label">Data</span>
           <h2>Where data is stored</h2>
           <p class="lede">
             Only the recipe is in Git. Rooms, Wires and Members are stored in kitshn. Compose app data stays on your machines, apart from encrypted backups in R2.
