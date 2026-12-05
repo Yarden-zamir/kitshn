@@ -9,7 +9,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -24,7 +23,6 @@ import type { MachinePlugin } from "../plugin.ts";
 import type { ComposeDeployCommand, Exposure, Service } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { withAppEnv } from "../../appEnv.ts";
-import { parseSiteFile } from "../../sites.ts";
 import { Command, Hostname, Port, Text, cardOf, decode, readJson, writeJson } from "./common.ts";
 
 /** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
@@ -159,24 +157,6 @@ async function composeConfig(
 
 function recordHostnames(app: AppRecord): readonly string[] {
   return app.hostnames !== undefined && app.hostnames.length > 0 ? app.hostnames : [app.hostname];
-}
-
-/** Removes any legacy `sites.json` entry whose socket lived under this card's folders, so `legacy-sites` drops it. */
-function pruneLegacySite(data: string, cardId: CardId) {
-  const file = join(data, "sites.json");
-  if (!existsSync(file)) return;
-  try {
-    const parsed = parseSiteFile(JSON.parse(readFileSync(file, "utf8")));
-    if (parsed === null) return;
-    const shortPrefix = `unix:${composeSocketFolder(data, cardId)}${sep}`;
-    const oldPrefix = `unix:${join(data, "apps", cardId)}${sep}`;
-    const kept = parsed.filter(
-      (site) => !site.target.startsWith(shortPrefix) && !site.target.startsWith(oldPrefix),
-    );
-    if (kept.length !== parsed.length) writeJson(file, kept);
-  } catch {
-    // Keep going if sites.json is unreadable; compose.remove still tore down the containers.
-  }
 }
 
 export interface ComposeBundleDeps {
@@ -399,7 +379,6 @@ export async function deployComposeBundle(
     }
 
     const hostnames = [...command.hostnames];
-    pruneLegacySite(deps.data, cardId);
     writeJson(join(folder, "kitshn.json"), {
       cardId,
       hostname: hostnames[0]!,
@@ -478,7 +457,6 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
             { cwd: folder, env, stdin: config },
           );
           const hostnames = input.hostnames ?? [input.hostname];
-          pruneLegacySite(data, cardId);
           // The record goes last, so a failed `up` leaves no exposure to an app that never came up.
           writeJson(recordFile(cardId), {
             cardId,
@@ -526,7 +504,6 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
             ...compose(cardId, "down", "--remove-orphans", ...(volumes ? ["--volumes"] : [])),
           ]);
           rmSync(socketFolder(cardId), { recursive: true, force: true });
-          pruneLegacySite(data, cardId);
           // The data folder stays unless the volumes go too.
           if (volumes) rmSync(appFolder(cardId), { recursive: true, force: true });
           else {

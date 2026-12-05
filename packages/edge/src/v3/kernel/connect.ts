@@ -39,15 +39,13 @@ import {
   type StateScope,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
-import { logAnswerOf, type LogAnswer, type LogSearch } from "../../core/logs.ts";
 import { pluginOwnsKind } from "../../core/attest.ts";
-import { connectText, newChallenge, verifyForHosts, type ServerToDaemon } from "../../core/machine.ts";
+import { connectText, newChallenge, verifyForHosts } from "../../core/machine.ts";
 import { JOB_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
-import { legacyAsk } from "./agent-compat.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { argsHash } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
@@ -81,9 +79,6 @@ export const KEY_CHANGED = 4005;
  * `compose.deploy` that pulls big images can need more. Revisit when the daemon reports progress for an op.
  */
 export const MACHINE_CALL_TIMEOUT_MS = 10 * 60 * 1000;
-
-/** K-1804: a legacy daemon answers a Compose log search in this time, as in v2. */
-export const LEGACY_LOGS_TIMEOUT_MS = 20_000;
 
 export interface ConnectConfig {
   /** K-1209: the hosts that a daemon may sign: the admin host, then the old one during a host move. */
@@ -334,25 +329,14 @@ const AnswerMessage = Schema.Struct({
   /** A daemon before K-724 names no protocol; it reads as protocol 2. */
   protocol: Schema.optionalKey(Schema.String),
 });
-/**
- * The only legacy messages that the Worker reads (K-724): the version in `status`, the `jobResult` of the update, an
- * `ask` of a local agent, and the answer to a Compose log search (K-1804), which the cutover bridge serves
- * (agent-compat.ts).
- */
+/** The only legacy messages that the Worker reads (K-724): the version in `status` and the `jobResult` of the update. */
 const LegacyMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("status"), status: Schema.Struct({ version: Schema.String }) }),
-  Schema.Struct({
-    type: Schema.Literal("ask"),
-    requestId: Schema.String,
-    ask: Schema.Struct({ action: Schema.String }),
-  }),
   Schema.Struct({
     type: Schema.Literal("jobResult"),
     id: Schema.Number,
     result: Schema.Struct({ ok: Schema.Boolean, output: Schema.String }),
   }),
-  // `logAnswerOf` reads the answer, as v2 did.
-  Schema.Struct({ type: Schema.Literal("logs"), id: Schema.String, answer: Schema.Unknown }),
 ]);
 const decodeAnswer = Schema.decodeUnknownOption(AnswerMessage);
 const decodeLegacy = Schema.decodeUnknownOption(LegacyMessage);
@@ -368,11 +352,8 @@ const parse = (text: string): unknown => {
   }
 };
 
-const send = (
-  socket: WebSocket,
-  message:
-    WorkerMessage | LegacyWorkerMessage | Extract<ServerToDaemon, { type: "askAnswer" } | { type: "logs" }>,
-) => socket.send(JSON.stringify(message));
+const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =>
+  socket.send(JSON.stringify(message));
 
 /** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
@@ -511,7 +492,7 @@ export class ConnectBridge {
       }
       case "keyless":
       case "legacy":
-        return this.legacy(socket, attachment, json, graph);
+        return this.legacy(socket, attachment, json);
       case "v3": {
         let message: DaemonV3Message;
         try {
@@ -568,32 +549,9 @@ export class ConnectBridge {
   }
 
   /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
-  private legacy(socket: WebSocket, attachment: Attachment, json: unknown, graph: () => Graph) {
+  private legacy(socket: WebSocket, attachment: Attachment, json: unknown) {
     const message = decodeLegacy(json);
     if (Option.isNone(message)) return;
-    if (message.value.type === "ask") {
-      // K-1708: a machine with no key cannot ask; its daemon sends no ask either.
-      if (attachment.phase !== "legacy") return;
-      const current = graph();
-      const outcome = legacyAsk(
-        this.ctx.storage.sql,
-        current,
-        findLeaf(current, "place", attachment.placeId),
-        message.value.ask.action,
-        Date.now(),
-        (placeId) => this.status(placeId),
-      );
-      send(socket, { type: "askAnswer", requestId: message.value.requestId, ...outcome });
-      return;
-    }
-    if (message.value.type === "logs") {
-      const pending = this.calls.get(message.value.id);
-      if (pending === undefined || pending.placeId !== attachment.placeId) return;
-      this.calls.delete(message.value.id);
-      clearTimeout(pending.timer);
-      pending.resolve(logAnswerOf(message.value.answer));
-      return;
-    }
     if (message.value.type === "jobResult") {
       const { ok, output } = message.value.result;
       console.log(
@@ -1001,49 +959,13 @@ export class ConnectBridge {
     }
   }
 
-  /** The accepted socket of a place in `phase`, or null when its machine is not connected that way. */
-  private socketOf(
-    placeId: CardId,
-    phase: "v3" | "legacy" = "v3",
-  ): { socket: WebSocket; attachment: Attachment } | null {
+  /** The accepted v3 socket of a place, or null when its machine is not connected that way. */
+  private socketOf(placeId: CardId): { socket: WebSocket; attachment: Attachment } | null {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const attachment = attachmentOf(socket);
-      if (attachment?.phase === phase && socket.readyState === WebSocket.OPEN) return { socket, attachment };
+      if (attachment?.phase === "v3" && socket.readyState === WebSocket.OPEN) return { socket, attachment };
     }
     return null;
-  }
-
-  /**
-   * K-1804: searches the logs of the Compose project `project` through the legacy daemon of a place, as v2 did.
-   * Never rejects: an offline machine, a disconnect and a timeout are error answers. Known limit: a daemon without
-   * the v2 `logs` capability ignores the request, so the search ends at the timeout.
-   */
-  legacyLogs(placeId: CardId, project: string, search: LogSearch): Promise<LogAnswer> {
-    const connected = this.socketOf(placeId, "legacy");
-    if (connected === null) {
-      const error =
-        this.socketOf(placeId) === null
-          ? `The machine ${placeId} is offline, so kitshn cannot read the logs of its apps.`
-          : `The machine ${placeId} runs a v3 daemon: call compose.logs through /op.`;
-      return Promise.resolve({ state: "error", error });
-    }
-    const id = crypto.randomUUID();
-    return new Promise<LogAnswer>((resolve) => {
-      const timer = setTimeout(() => {
-        this.calls.delete(id);
-        resolve({
-          state: "error",
-          error: `The daemon of ${placeId} did not answer in ${LEGACY_LOGS_TIMEOUT_MS / 1000} seconds (K-1804).`,
-        });
-      }, LEGACY_LOGS_TIMEOUT_MS);
-      this.calls.set(id, {
-        placeId,
-        resolve: (answer) => resolve(answer as LogAnswer),
-        reject: (error) => resolve({ state: "error", error: error.message }),
-        timer,
-      });
-      send(connected.socket, { type: "logs", id, project, search });
-    });
   }
 
   /**

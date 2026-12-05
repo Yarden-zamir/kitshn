@@ -299,59 +299,6 @@ describe("/connect after accepted", () => {
     expect(accepted).toEqual([{ machineName: "Kitchen Mac", zone: "example.com" }]);
   });
 
-  it("sends the v2 sites in their own legacy bucket, with the zone of the accept (#348)", async () => {
-    let zone: string | null = null;
-    const legacy = () =>
-      zone === null
-        ? []
-        : [
-            {
-              kind: "tunnel" as const,
-              cardId: C("live-m1-web"),
-              hostname: `web.${zone}`,
-              service: { kind: "port" as const, port: 80 },
-            },
-          ];
-    const { worker } = await setup({
-      host: new PluginHost([demo], legacy),
-      onAccepted: (handshake) => (zone = handshake.zone),
-    });
-    worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
-    await worker.next("answer");
-    worker.send({ type: "accepted", fingerprint: "fp", protocol: V3_PROTOCOL, zone: "example.com" });
-    await until(
-      () => worker.texts.filter((message) => message.type === "exposures").length >= 2,
-      "both exposure buckets",
-    );
-    const buckets = worker.texts.filter((message) => message.type === "exposures");
-    expect(buckets).toEqual([
-      {
-        type: "exposures",
-        plugin: "demo",
-        exposures: [
-          {
-            kind: "tunnel",
-            cardId: "app",
-            hostname: "app.example.com",
-            service: { kind: "port", port: 3000 },
-          },
-        ],
-      },
-      {
-        type: "exposures",
-        plugin: "legacy",
-        exposures: [
-          {
-            kind: "tunnel",
-            cardId: "live-m1-web",
-            hostname: "web.example.com",
-            service: { kind: "port", port: 80 },
-          },
-        ],
-      },
-    ]);
-  });
-
   it("keeps external plugin buckets on disconnect and clears only on explicit expose([])", async () => {
     const host = new PluginHost([demo]);
     const { worker } = await setup({ host });

@@ -4,7 +4,7 @@ import { fnv } from "./model.ts";
 
 /**
  * K-1104: the card id of the live site `name` of a machine. A long id keeps a hash of the machine and the name
- * instead of being cut, so two sites never meet. The daemon names the same id (`packages/daemon/src/v3/legacy-sites.ts`).
+ * instead of being cut, so two sites never meet.
  */
 export const liveSiteId = (machineId: string, name: string) => {
   const full = `live-${machineId}-${name}`;
