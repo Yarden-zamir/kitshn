@@ -1,6 +1,14 @@
 // How a card shows its site: the favicon or the type icon, a live frame, the social image or the description. Pure, so
 // the tile, the card panel and the tests share one set of rules.
-import { cardTarget, targetKey, type Card, type Graph } from "@kitshn/core/client";
+import {
+  cardTarget,
+  roomTarget,
+  targetKey,
+  type Card,
+  type Graph,
+  type Room,
+  type RoomId,
+} from "@kitshn/core/client";
 import type { UiPrefs } from "../lib/prefs.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { commitSlots } from "./drop.ts";
@@ -126,13 +134,22 @@ export const SIZE_PRESETS = [
   { w: 3, h: 2 },
   { w: 3, h: 3 },
 ] as const satisfies readonly Span[];
+/** The tile sizes that the Folder menu offers: the card sizes and the 1-wide tall ones that only a Folder takes. */
+export const FOLDER_SIZE_PRESETS = [
+  { w: 1, h: 1 },
+  { w: 2, h: 1 },
+  { w: 1, h: 2 },
+  { w: 2, h: 2 },
+  { w: 3, h: 2 },
+  { w: 3, h: 3 },
+] as const satisfies readonly Span[];
 export type SizeKey = `${Span["w"]}x${Span["h"]}`;
 export const sizeKey = ({ w, h }: Span): SizeKey => `${w}x${h}`;
 
-/** The grid of the card's Room: a top-level Room or a Folder window. */
-function gridOf(graph: Graph, layout: Layout, card: Card) {
-  const room = graph.rooms.get(card.roomId);
-  if (!room) throw new Error(`display: card ${card.id} sits in no Room`);
+/** The grid of a Room: a top-level Room or a Folder window. */
+function gridOf(graph: Graph, layout: Layout, roomId: RoomId) {
+  const room = graph.rooms.get(roomId);
+  if (!room) throw new Error(`display: no Room ${roomId}`);
   const cols =
     room.parentRoomId === null
       ? (layout.rooms[room.id]?.cols ?? null)
@@ -140,20 +157,37 @@ function gridOf(graph: Graph, layout: Layout, card: Card) {
   return packRoom(graph, room, layout, cols);
 }
 
-/** The footprint of the card's tile now. */
-export function cardSpan(graph: Graph, layout: Layout, card: Card): Span {
-  const key = targetKey(cardTarget(card.id));
-  const rect = gridOf(graph, layout, card).items.find((item) => item.rect.id === key)?.rect;
-  if (!rect) throw new Error(`display: card ${card.id} has no tile`);
+/** The grid of the Room that shows the tile of `target`: the Room of a card, or the parent Room of a Folder. */
+function homeOf(target: TileTarget): RoomId {
+  if (target.kind === "card") return target.card.roomId;
+  if (target.folder.parentRoomId === null) throw new Error(`display: Room ${target.folder.id} is no Folder`);
+  return target.folder.parentRoomId;
+}
+
+/** A card or a Folder: the two kinds of tile on a grid. */
+export type TileTarget =
+  { readonly kind: "card"; readonly card: Card } | { readonly kind: "folder"; readonly folder: Room };
+
+const keyOf = (target: TileTarget) =>
+  targetKey(target.kind === "card" ? cardTarget(target.card.id) : roomTarget(target.folder.id));
+
+function tileRect(graph: Graph, layout: Layout, target: TileTarget) {
+  const key = keyOf(target);
+  const grid = gridOf(graph, layout, homeOf(target));
+  const rect = grid.items.find((item) => item.rect.id === key)?.rect;
+  if (!rect) throw new Error(`display: ${key} has no tile`);
+  return { grid, rect };
+}
+
+/** The footprint of a card or Folder tile now. */
+export function tileSpan(graph: Graph, layout: Layout, target: TileTarget): Span {
+  const { rect } = tileRect(graph, layout, target);
   return toSpan(rect.w, rect.h);
 }
 
-/** Resizes the card's tile in place and pushes its neighbours aside, as a corner resize drag does. */
-export function resizeCard(graph: Graph, layout: Layout, card: Card, span: Span): Layout {
-  const key = targetKey(cardTarget(card.id));
-  const grid = gridOf(graph, layout, card);
-  const rect = grid.items.find((item) => item.rect.id === key)?.rect;
-  if (!rect) throw new Error(`display: card ${card.id} has no tile`);
+/** Resizes a card or Folder tile in place and pushes its neighbours aside, as a corner resize drag does. */
+export function resizeTile(graph: Graph, layout: Layout, target: TileTarget, span: Span): Layout {
+  const { grid, rect } = tileRect(graph, layout, target);
   const push = computePushLayout(
     grid.items.map((item) => item.rect),
     grid.cols,
@@ -161,6 +195,14 @@ export function resizeCard(graph: Graph, layout: Layout, card: Card, span: Span)
   );
   return commitSlots(layout, grid.items, push);
 }
+
+/** The footprint of the card's tile now. */
+export const cardSpan = (graph: Graph, layout: Layout, card: Card): Span =>
+  tileSpan(graph, layout, { kind: "card", card });
+
+/** Resizes the card's tile in place and pushes its neighbours aside. */
+export const resizeCard = (graph: Graph, layout: Layout, card: Card, span: Span): Layout =>
+  resizeTile(graph, layout, { kind: "card", card }, span);
 
 /** Sets one display field of a card, and drops the entry when every field is back on `auto`. */
 export function setDisplay(layout: Layout, card: Card, patch: CardDisplay): Layout {

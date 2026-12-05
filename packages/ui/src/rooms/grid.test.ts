@@ -61,13 +61,17 @@ describe("logical grid", () => {
   it("snaps a corner resize to a footprint up to 3×3 that fits the columns", () => {
     const stepX = CELL_W + GAP;
     const stepY = CELL_H + GAP;
-    expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 4)).toEqual({ w: 2, h: 1 });
-    expect(snapSpan(0, stepY, { w: 2, h: 1 }, 4)).toEqual({ w: 2, h: 2 });
-    expect(snapSpan(stepX, stepY, { w: 2, h: 1 }, 4)).toEqual({ w: 3, h: 2 });
-    expect(snapSpan(-stepX, stepY * 3, { w: 2, h: 2 }, 4)).toEqual({ w: 1, h: 1 });
-    expect(snapSpan(stepX * 5, stepY * 5, { w: 1, h: 1 }, 4)).toEqual({ w: 3, h: 3 });
-    expect(snapSpan(stepX * 5, stepY, { w: 1, h: 1 }, 2)).toEqual({ w: 2, h: 2 });
-    expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 1)).toEqual({ w: 1, h: 1 });
+    expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 4, "card")).toEqual({ w: 2, h: 1 });
+    expect(snapSpan(0, stepY, { w: 2, h: 1 }, 4, "card")).toEqual({ w: 2, h: 2 });
+    expect(snapSpan(stepX, stepY, { w: 2, h: 1 }, 4, "card")).toEqual({ w: 3, h: 2 });
+    expect(snapSpan(-stepX, stepY * 3, { w: 2, h: 2 }, 4, "card")).toEqual({ w: 1, h: 1 });
+    expect(snapSpan(stepX * 5, stepY * 5, { w: 1, h: 1 }, 4, "card")).toEqual({ w: 3, h: 3 });
+    expect(snapSpan(stepX * 5, stepY, { w: 1, h: 1 }, 2, "card")).toEqual({ w: 2, h: 2 });
+    expect(snapSpan(stepX, 0, { w: 1, h: 1 }, 1, "card")).toEqual({ w: 1, h: 1 });
+    // A Folder takes 1-wide tall footprints too.
+    expect(snapSpan(-stepX, stepY * 3, { w: 2, h: 2 }, 4, "folder")).toEqual({ w: 1, h: 3 });
+    expect(snapSpan(0, stepY, { w: 1, h: 1 }, 4, "folder")).toEqual({ w: 1, h: 2 });
+    expect(snapSpan(0, stepY, { w: 1, h: 1 }, 4, "card")).toEqual({ w: 1, h: 1 });
   });
 
   it("keeps the size of a saved slot that no longer fits, within the columns", () => {
@@ -127,11 +131,19 @@ describe("ui_layout", () => {
     const layout = decodeLayout({
       version: 1,
       rooms: { a: { x: 10, y: 20, cols: 99 }, bad: { x: "1", y: 2, cols: 3 } },
-      slots: { "card:x": { col: 1, row: 0, w: 1, h: 2 }, "card:y": { col: -1, row: 0, w: 1, h: 1 } },
+      slots: {
+        "card:x": { col: 1, row: 0, w: 1, h: 2 },
+        "card:y": { col: -1, row: 0, w: 1, h: 1 },
+        "room:f": { col: 0, row: 0, w: 1, h: 5 },
+      },
       windows: { f: { x: 0, y: 0, cols: 0, rows: 1 } },
     });
     expect(layout.rooms).toEqual({ a: { x: 10, y: 20, cols: 8 } });
-    expect(layout.slots).toEqual({ "card:x": { col: 1, row: 0, w: 1, h: 1 } });
+    // A 1-wide card is 1 high; a Folder keeps its 1-wide tall footprint.
+    expect(layout.slots).toEqual({
+      "card:x": { col: 1, row: 0, w: 1, h: 1 },
+      "room:f": { col: 0, row: 0, w: 1, h: 3 },
+    });
     expect(layout.windows).toEqual({});
     expect(layout.display).toEqual({});
   });

@@ -17,8 +17,13 @@ export const MOBILE_BREAKPOINT = 720;
 /** The outer band of a card that pushes it aside. The inner 48% is the Folder target. */
 export const EDGE_RATIO = 0.26;
 
-/** The card footprints, up to `3×3`. A 1-wide card is always 1 high. */
-export type Span = { readonly w: 1; readonly h: 1 } | { readonly w: 2 | 3; readonly h: 1 | 2 | 3 };
+/** The tile footprints, up to `3×3`. A Folder takes any of them; a card never a 1-wide tall one (`cardShape`). */
+export interface Span {
+  readonly w: 1 | 2 | 3;
+  readonly h: 1 | 2 | 3;
+}
+/** The two kinds of tile on a grid. */
+export type TileKind = "card" | "folder";
 
 export interface Cell {
   readonly col: number;
@@ -41,8 +46,10 @@ export const roomWidth = (cols: number) => PAD * 2 + gridWidth(cols);
 export const roomHeight = (rows: number) => HEAD + PAD * 2 + gridHeight(rows);
 export const cellOrigin = ({ col, row }: Cell) => ({ x: col * (CELL_W + GAP), y: row * (CELL_H + GAP) });
 
-export const toSpan = (w: number, h: number): Span =>
-  w >= 2 ? { w: w >= 3 ? 3 : 2, h: h >= 3 ? 3 : h >= 2 ? 2 : 1 } : { w: 1, h: 1 };
+const toCells = (n: number): Span["w"] => (n >= 3 ? 3 : n >= 2 ? 2 : 1);
+export const toSpan = (w: number, h: number): Span => ({ w: toCells(w), h: toCells(h) });
+/** A card face at 1 wide is an icon over its name, so a 1-wide card is always 1 high. */
+export const cardShape = (span: Span): Span => (span.w === 1 ? { w: 1, h: 1 } : span);
 
 const overlaps = (a: GridRect, b: GridRect) =>
   a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
@@ -202,11 +209,12 @@ export function placeBatch(
   });
 }
 
-/** The footprint after a corner resize drag of `(dx, dy)` world units. */
-export function snapSpan(dx: number, dy: number, start: Span, cols: number): Span {
+/** The footprint of a `kind` tile after a corner resize drag of `(dx, dy)` world units. */
+export function snapSpan(dx: number, dy: number, start: Span, cols: number, kind: TileKind): Span {
   const w = start.w + Math.round(dx / (CELL_W + GAP));
   const h = start.h + Math.round(dy / (CELL_H + GAP));
-  return toSpan(Math.min(w, cols), h);
+  const span = toSpan(Math.min(w, cols), h);
+  return kind === "card" ? cardShape(span) : span;
 }
 
 export interface PackItem {
@@ -349,11 +357,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
 const isCoord = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
-function entries<T>(value: unknown, decode: (entry: Record<string, unknown>) => T | null) {
+function entries<T>(value: unknown, decode: (entry: Record<string, unknown>, key: string) => T | null) {
   const out: Record<string, T> = {};
   if (!isRecord(value)) return out;
   for (const [key, entry] of Object.entries(value)) {
-    const decoded = isRecord(entry) ? decode(entry) : null;
+    const decoded = isRecord(entry) ? decode(entry, key) : null;
     if (decoded !== null) out[key] = decoded;
   }
   return out;
@@ -389,9 +397,12 @@ export function decodeLayout(value: unknown): Layout {
         ? { x, y, cols: Math.max(MIN_COLS, Math.min(MAX_COLS, cols)) }
         : null,
     ),
-    slots: entries(value.slots, ({ col, row, w, h }) =>
-      isCount(col) && isCount(row) && isCount(w) && isCount(h) ? { col, row, ...toSpan(w, h) } : null,
-    ),
+    // Slot keys are core `targetKey`s, so a `card:` key holds a card, which keeps the card shape.
+    slots: entries(value.slots, ({ col, row, w, h }, key) => {
+      if (!(isCount(col) && isCount(row) && isCount(w) && isCount(h))) return null;
+      const span = toSpan(w, h);
+      return { col, row, ...(key.startsWith("card:") ? cardShape(span) : span) };
+    }),
     windows: entries(value.windows, ({ x, y, cols, rows }) =>
       isCoord(x) && isCoord(y) && isCount(cols) && isCount(rows) && cols > 0 && rows > 0
         ? { x, y, cols, rows }
