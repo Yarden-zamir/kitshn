@@ -21,8 +21,9 @@ export const CALL_OUTPUT_MAX_BYTES = 256 * 1024;
 /**
  * The largest `stdin` of an exec op, in UTF-8 bytes. An op input travels as one JSON message: over the Worker
  * WebSocket (32 MiB a message on Cloudflare) and, from a plugin, as one `call-op` line (`MAX_LINE_BYTES`, 1 MiB).
- * JSON escapes plain text to at most twice its size, so a full `stdin` of text still fits in that line. A larger
- * input gets a clear refusal here and never a closed link.
+ * Ordinary text escapes to at most twice its size in JSON so it stays under that line (known limit: a payload of
+ * mostly control characters escapes up to 6x and can still hit `MAX_LINE_BYTES`; revisit if callers send raw
+ * control-heavy text over the plugin socket).
  */
 export const STDIN_MAX_BYTES = 256 * 1024;
 

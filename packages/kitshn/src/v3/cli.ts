@@ -1,7 +1,16 @@
 // The v3 CLI: `check`, `deploy`, `logs`, `share`, `try` and `op`. Every command but `check` and `try` calls
 // `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the same endpoint as the UI and `/mcp`.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  openAsBlob,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -834,9 +843,11 @@ const SHOWN_INPUT_CHARS = 200;
 
 /** The JSON text of `--input`: a file, or stdin for `-`. */
 async function inputText(io: CliIo, from: string): Promise<string> {
+  if (from === "") return usage("--input needs a file path, or - for stdin.");
   if (from !== "-") {
     const file = resolve(io.cwd, from);
-    if (!existsSync(file)) return usage(`The --input file ${file} does not exist.`);
+    if (!existsSync(file) || !statSync(file).isFile())
+      return usage(`The --input file ${file} does not exist.`);
     return readFileSync(file, "utf8");
   }
   if (io.stdin === undefined) return usage("--input - needs stdin, and this command has none.");
