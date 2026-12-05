@@ -1,6 +1,6 @@
 // The Rooms and Folders that cards can move to (`card.move`), as one button each. The current one is pressed. Under
 // each other Room: its gate for the viewer and what the move does to access (impact.ts).
-import type { Card, Graph, MemberId, Room, RoomId } from "@kitshn/core/client";
+import type { Card, Graph, MemberId, PauseMode, Room, RoomId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
 import { GateTag } from "./ActionGate.tsx";
 import { AccessRow } from "./Impact.tsx";
@@ -19,15 +19,19 @@ export interface MoveToProps {
   /** The leaf Member of the viewer, for the gate of each move. */
   readonly viewer: MemberId;
   readonly now: number;
+  /** Whether `graph` is the full admin graph (`snapshot.admin`). */
+  readonly admin?: boolean;
+  readonly pauseMode?: PauseMode;
   readonly onMove: (toRoomId: RoomId) => void;
 }
 
-export function MoveTo({ graph, cards, viewer, now, onMove }: MoveToProps) {
+export function MoveTo({ graph, cards, viewer, now, admin = true, pauseMode = "off", onMove }: MoveToProps) {
+  const options = { complete: admin, pauseMode };
   return (
     <div className="move-to" role="group" aria-label="Move to">
       {[...graph.rooms.values()].map((room) => {
         const current = cards.every((card) => card.roomId === room.id);
-        const gate = current ? null : moveGate(graph, viewer, cards, room.id, now);
+        const gate = current ? null : moveGate(graph, viewer, cards, room.id, now, options);
         const diff = current ? null : moveDiff(graph, cards, room.id, now);
         return (
           <div key={room.id} className="move-to-row">

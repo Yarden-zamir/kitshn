@@ -2093,8 +2093,9 @@ export function RoomsMap(props: RoomsMapProps) {
     );
   };
   /** Make public / Turn public off, with its gate: a passkey or an approval shows under the label. */
+  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
   const publicItem = (card: Card): MenuItem => {
-    const gate = publicGate(graph, snapshot.viewer, [card], !card.public, now);
+    const gate = publicGate(graph, snapshot.viewer, [card], !card.public, now, gateOpts);
     const text = card.public ? "Turn public off" : "Make public";
     return {
       id: "public",
@@ -2255,13 +2256,19 @@ export function RoomsMap(props: RoomsMapProps) {
           />
         ),
         diff: moveDiff(graph, cards, to, now),
-        gate: moveGate(graph, snapshot.viewer, cards, to, now),
+        gate: moveGate(graph, snapshot.viewer, cards, to, now, gateOpts),
       };
     }
     if (drag?.kind === "folder" && drag.moved && drag.intent !== null) {
       const { room } = drag.folder;
       const to = graph.rooms.get(drag.intent.roomId);
-      if (to === undefined || room.parentRoomId === null || to.id === room.parentRoomId) return null;
+      if (
+        to === undefined ||
+        room.parentRoomId === null ||
+        to.id === room.parentRoomId ||
+        !graph.rooms.has(room.id)
+      )
+        return null;
       return {
         head: (
           <MoveHeadline
@@ -2276,6 +2283,7 @@ export function RoomsMap(props: RoomsMapProps) {
           snapshot.viewer,
           { op: "room.move", input: { roomId: room.id, toParentRoomId: to.id } },
           now,
+          gateOpts,
         ),
       };
     }
@@ -2821,6 +2829,8 @@ export function RoomsMap(props: RoomsMapProps) {
             cards={[movingCard]}
             viewer={snapshot.viewer}
             now={now}
+            admin={snapshot.admin}
+            pauseMode={snapshot.pauseMode}
             onMove={(toRoomId) => {
               setMoving(null);
               land(cardTarget(movingCard.id));

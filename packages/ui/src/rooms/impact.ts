@@ -23,6 +23,7 @@ import {
   type Level,
   type Member,
   type MemberId,
+  type PauseMode,
   type Requirement,
   type Room,
   type RoomId,
@@ -50,6 +51,19 @@ export interface Gate {
 }
 
 export const ALLOW: Gate = { kind: "allow", reason: "Allowed." };
+
+export interface GateOptions {
+  /**
+   * Whether `graph` is the full admin graph (`snapshot.admin`). A non-admin receives `visibleGraph`, which omits
+   * set leaves and nested sets, so a local `deny` can be a false positive; when `false`, `deny` from rule
+   * evaluation becomes `ALLOW` so the control stays enabled and the kernel decides.
+   */
+  readonly complete?: boolean;
+  /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse widening moves, public-on, and new Asks. */
+  readonly pauseMode?: PauseMode;
+}
+
+const isPaused = (options?: GateOptions) => options?.pauseMode !== undefined && options.pauseMode !== "off";
 
 /** A batch waits on its worst gate: a block stops it, an Ask waits on a person, a passkey is one confirm. */
 const SEVERITY: Record<GateKind, number> = { allow: 0, passkey: 1, ask: 2, deny: 3 };
@@ -118,11 +132,14 @@ export function gateOf(
   viewer: MemberId,
   requirements: readonly Requirement[],
   now: number,
+  options?: GateOptions,
 ): Gate {
-  if (!graph.members.has(viewer)) return { kind: "deny", reason: "You are not on this map." };
+  const relax = (gate: Gate): Gate => (options?.complete === false && gate.kind === "deny" ? ALLOW : gate);
+  if (!graph.members.has(viewer)) return relax({ kind: "deny", reason: "You are not on this map." });
   const verdict = evaluateRule(graph, { caller: viewer, passkey: false, requirements }, now);
   if (verdict.verdict === "run") return ALLOW;
   if (verdict.verdict === "ask") {
+    if (isPaused(options)) return { kind: "deny", reason: "kitshn is paused (no new approvals)." };
     const [first] = verdict.pending;
     if (first === undefined) throw new Error("gateOf: an Ask with no pending requirement");
     const approver = first.approvers[0];
@@ -147,21 +164,43 @@ export function gateOf(
       reason: `Requires passkey${wire ? ` via ${wireText(graph, wire)}` : ""}.`,
     };
   }
-  if (verdict.reason !== "missing") return { kind: "deny", reason: `Refused: ${verdict.reason}.` };
+  if (verdict.reason !== "missing") return relax({ kind: "deny", reason: `Refused: ${verdict.reason}.` });
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetName(graph, asTarget(requirement))}`,
   );
-  return { kind: "deny", reason: `Needs ${needs.join(", ")}.` };
+  return relax({ kind: "deny", reason: `Needs ${needs.join(", ")}.` });
+}
+
+/** Whether `call` widens access in a way that Pause and Lockdown refuse (kernel `op.ts`). */
+function blockedByPause(call: KernelCall): boolean {
+  switch (call.op) {
+    case "card.move":
+      return call.input.toRoomId !== PRIVATE_ROOM_ID;
+    case "room.move":
+      return call.input.toParentRoomId !== PRIVATE_ROOM_ID;
+    case "card.set_public":
+    case "room.set_public":
+      return call.input.public;
+    default:
+      return false;
+  }
 }
 
 /**
- * The gate of a kernel op. The map of a non-admin holds no admin card, so a call that only admin covers (such as a
- * move to Private) is blocked for them, as on the Worker.
+ * The gate of a kernel op. The map of a non-admin holds no admin card, so an admin-only call (such as `pause.set`
+ * or `member.set`) is blocked for them, as on the Worker.
  */
-export function kernelGate(graph: Graph, viewer: MemberId, call: KernelCall, now: number): Gate {
+export function kernelGate(
+  graph: Graph,
+  viewer: MemberId,
+  call: KernelCall,
+  now: number,
+  options?: GateOptions,
+): Gate {
+  if (isPaused(options) && blockedByPause(call)) return { kind: "deny", reason: "kitshn is paused." };
   if (adminCard(graph) === null && needsAdmin(graph, call))
     return { kind: "deny", reason: "Needs control on admin." };
-  return gateOf(graph, viewer, kernelRequirements(graph, call), now);
+  return gateOf(graph, viewer, kernelRequirements(graph, call), now, options);
 }
 
 /** The calls whose requirements name the admin card (kernelRequirements of the core). */
@@ -194,7 +233,8 @@ export const cardOpGate = (
   level: Level,
   op: string,
   now: number,
-) => gateOf(graph, viewer, [{ ...cardTarget(card.id), level, op }], now);
+  options?: GateOptions,
+) => gateOf(graph, viewer, [{ ...cardTarget(card.id), level, op }], now, options);
 
 /** The gate of moving every card of `cards` to `toRoomId`: the worst gate of their `card.move` calls. */
 export const moveGate = (
@@ -203,12 +243,13 @@ export const moveGate = (
   cards: readonly Card[],
   toRoomId: RoomId,
   now: number,
+  options?: GateOptions,
 ): Gate =>
   worstGate(
     cards
-      .filter((card) => card.roomId !== toRoomId)
+      .filter((card) => graph.cards.has(card.id) && card.roomId !== toRoomId)
       .map((card) =>
-        kernelGate(graph, viewer, { op: "card.move", input: { cardId: card.id, toRoomId } }, now),
+        kernelGate(graph, viewer, { op: "card.move", input: { cardId: card.id, toRoomId } }, now, options),
       ),
   );
 
@@ -219,12 +260,19 @@ export const publicGate = (
   cards: readonly Card[],
   on: boolean,
   now: number,
+  options?: GateOptions,
 ): Gate =>
   worstGate(
     cards
-      .filter((card) => card.public !== on)
+      .filter((card) => graph.cards.has(card.id) && card.public !== on)
       .map((card) =>
-        kernelGate(graph, viewer, { op: "card.set_public", input: { cardId: card.id, public: on } }, now),
+        kernelGate(
+          graph,
+          viewer,
+          { op: "card.set_public", input: { cardId: card.id, public: on } },
+          now,
+          options,
+        ),
       ),
   );
 
@@ -320,7 +368,7 @@ const withCards = (graph: Graph, change: (card: Card) => Card, cards: readonly C
 
 /** The access diff of moving `cards` to `toRoomId`. A card that enters Private loses its direct Wires (apply.ts). */
 export function moveDiff(graph: Graph, cards: readonly Card[], toRoomId: RoomId, now: number): AccessDiff {
-  const moving = cards.filter((card) => card.roomId !== toRoomId);
+  const moving = cards.filter((card) => graph.cards.has(card.id) && card.roomId !== toRoomId);
   const moved = withCards(graph, (card) => ({ ...card, roomId: toRoomId }), moving);
   if (toRoomId !== PRIVATE_ROOM_ID) return accessDiff(graph, moved, moving, now);
   const wiresOn = new Map(graph.wiresOn);

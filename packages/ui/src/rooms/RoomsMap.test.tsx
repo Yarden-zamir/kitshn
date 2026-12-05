@@ -234,18 +234,17 @@ describe("Rooms map", () => {
   });
 
   it("refuses every change while paused, and says so", async () => {
-    const { call } = renderApp();
+    renderApp();
     await room("Games");
     await userEvent.click(screen.getByRole("button", { name: "■ Pause…" }));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
     expect(await screen.findByText("PAUSED")).toBeTruthy();
     fireEvent.keyDown(tile(/^notes\.html/), { key: "Enter" });
-    await userEvent.click(
-      within(screen.getByRole("group", { name: "Move to" })).getByRole("button", { name: "Games" }),
-    );
-    expect(call).toHaveBeenLastCalledWith("card.move", { cardId: "notes", toRoomId: "games" });
-    expect(await screen.findByText(/kitshn is paused/)).toBeTruthy();
+    const moveTo = screen.getByRole("group", { name: "Move to" });
+    const gamesButton = within(moveTo).getByRole("button", { name: "Games" });
+    expect((gamesButton as HTMLButtonElement).disabled).toBe(true);
+    expect(within(moveTo).getAllByLabelText(/Blocked: kitshn is paused/).length).toBeGreaterThan(0);
     expect(await within(await room("Private")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
   });
 

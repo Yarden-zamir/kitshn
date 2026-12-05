@@ -2,7 +2,7 @@
 // machine, which starts with the last 100 lines. A Worker shows the last hour of `cf-app.logs`, then reads the
 // Cloudflare tail of `cf-app.logs_live` itself, so its events cost kitshn nothing.
 import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
-import { ALLOW, cardOpGate, worstGate, type Gate } from "./impact.ts";
+import { ALLOW, cardOpGate, worstGate, type Gate, type GateOptions } from "./impact.ts";
 import { isRecord } from "../lib/kernel.ts";
 import { appKindOf } from "./app-ops.ts";
 import {
@@ -296,8 +296,14 @@ export function logOps(card: Card): readonly PluginOpName[] {
  * The gate of the logs of a card for the viewer. Compose falls back to `compose.logs` when the live op is refused, so
  * a block of the live op alone does not gate the stream.
  */
-export function logsGate(graph: Graph, viewer: MemberId, card: Card, now: number): Gate {
-  const gates = logOps(card).map((op) => cardOpGate(graph, viewer, card, "use", op, now));
+export function logsGate(
+  graph: Graph,
+  viewer: MemberId,
+  card: Card,
+  now: number,
+  options?: GateOptions,
+): Gate {
+  const gates = logOps(card).map((op) => cardOpGate(graph, viewer, card, "use", op, now, options));
   const [live, fallback] = gates;
   if (appKindOf(card.kind) === "compose" && live?.kind === "deny" && fallback?.kind === "allow") return ALLOW;
   return worstGate(gates);

@@ -413,6 +413,8 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
           cards={cards}
           viewer={snapshot.viewer}
           now={now}
+          admin={snapshot.admin}
+          pauseMode={snapshot.pauseMode}
           onMove={(toRoomId) => void moveCards(store, graph, cards, toRoomId)}
         />
 
@@ -453,7 +455,10 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
           <ActionGate
             size="sm"
             disabled={allPublic}
-            gate={publicGate(graph, snapshot.viewer, cards, true, now)}
+            gate={publicGate(graph, snapshot.viewer, cards, true, now, {
+              complete: snapshot.admin,
+              pauseMode: snapshot.pauseMode,
+            })}
             onRun={() => void setPublicAll(store, cards, true)}
           >
             Make all public
@@ -461,7 +466,10 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
           <ActionGate
             size="sm"
             disabled={nonePublic}
-            gate={publicGate(graph, snapshot.viewer, cards, false, now)}
+            gate={publicGate(graph, snapshot.viewer, cards, false, now, {
+              complete: snapshot.admin,
+              pauseMode: snapshot.pauseMode,
+            })}
             onRun={() => void setPublicAll(store, cards, false)}
           >
             Turn public off

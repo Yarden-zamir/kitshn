@@ -696,7 +696,8 @@ function CardPanel({
     setLogsEntry(logsOf());
   }
   const logs = logsEntry.stream;
-  const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now);
+  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   return (
     <OverlayPanel heading={face.title} onClose={onClose}>
@@ -730,6 +731,8 @@ function CardPanel({
           cards={[card]}
           viewer={snapshot.viewer}
           now={now}
+          admin={snapshot.admin}
+          pauseMode={snapshot.pauseMode}
           onMove={(toRoomId) => void moveCards(store, graph, [card], toRoomId)}
         />
         <CardDisplaySettings

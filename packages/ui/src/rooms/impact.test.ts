@@ -164,4 +164,46 @@ describe("access diffs", () => {
       keptDirect: [],
     });
   });
+
+  it("relaxes local deny when the graph is partial (non-admin visibleGraph), while still surfacing passkey/ask", () => {
+    const g = graph();
+    const dana = "dana" as MemberId;
+    const you = "you" as MemberId;
+    expect(moveGate(g, dana, [card(g, "jellyfin")], room("sites"), NOW, { complete: false }).kind).toBe(
+      "allow",
+    );
+    expect(moveGate(g, you, [card(g, "riffle")], room("games"), NOW, { complete: false }).kind).toBe("ask");
+    expect(moveGate(g, you, [card(g, "riffle")], room("machines"), NOW, { complete: false }).kind).toBe(
+      "passkey",
+    );
+  });
+
+  it("blocks widening moves, public-on, and new asks while paused, but still allows moving to Private and public-off", () => {
+    const g = graph();
+    const you = "you" as MemberId;
+    const riffle = card(g, "riffle");
+    const trek = card(g, "trek-site");
+    const paused = { pauseMode: "pause" as const };
+    expect(moveGate(g, you, [riffle], room("sites"), NOW, paused)).toEqual({
+      kind: "deny",
+      reason: "kitshn is paused.",
+    });
+    expect(moveGate(g, you, [riffle], room("private"), NOW, paused).kind).toBe("allow");
+    expect(publicGate(g, you, [riffle], true, NOW, paused)).toEqual({
+      kind: "deny",
+      reason: "kitshn is paused.",
+    });
+    expect(publicGate(g, you, [trek], false, NOW, paused).kind).toBe("allow");
+    expect(cardOpGate(g, "claude-laptop" as MemberId, riffle, "use", "compose.logs", NOW, paused)).toEqual({
+      kind: "deny",
+      reason: "kitshn is paused (no new approvals).",
+    });
+  });
+
+  it("ignores cards deleted from the graph mid-drag instead of throwing", () => {
+    const g = graph();
+    const stale = { ...card(g, "riffle"), id: "deleted-card" as CardId };
+    expect(moveGate(g, "you" as MemberId, [stale], room("sites"), NOW).kind).toBe("allow");
+    expect(moveDiff(g, [stale], room("sites"), NOW).gained).toEqual([]);
+  });
 });
