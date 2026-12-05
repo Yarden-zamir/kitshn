@@ -23,7 +23,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.72.0",
     "@cloudflare/vitest-plugin": "1.10.2",
-    "@cloudflare/workers-types": "5.20261129.1",
+    "@cloudflare/workers-types": "5.20261201.1",
     "@preact/preset-vite": "2.10.6",
     "@types/node": "24.19.4",
     "happy-dom": "21.0.4",
