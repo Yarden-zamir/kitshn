@@ -10,8 +10,16 @@ import type {
   PauseMode,
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
-import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
-import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord, type KernelState } from "../lib/kernel.ts";
+import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
+import {
+  LAYOUT_SCOPE,
+  decodeAsk,
+  decodeState,
+  getJson,
+  graphOf,
+  isRecord,
+  type KernelState,
+} from "../lib/kernel.ts";
 import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
@@ -82,6 +90,8 @@ export interface RoomsSource {
   readonly panels: PanelsSource;
   /** The pending Asks that this viewer can answer. */
   readonly inbox: () => Promise<readonly AskView[]>;
+  /** The pending Asks that this viewer made, such as a move that waits for an approval. */
+  readonly mine: () => Promise<readonly AskView[]>;
   /**
    * The live log stream of a card, or null when its kind has no logs. Each call starts a new stream source.
    * `passkey` runs its ops through the passkey Access app (K-1723).
@@ -141,6 +151,13 @@ function seedFromState(store: SiteMetaStore, cards: readonly Card[], raw: unknow
 
 const httpSiteMeta = createSiteMetaStore(httpFetchMeta);
 
+/** The pending Asks that this viewer made, as UI views. Here, not in ask/source.ts: only the map reads them. */
+async function myAskViews(): Promise<readonly AskView[]> {
+  const body = await getJson("/api/asks/mine");
+  if (!isRecord(body) || !Array.isArray(body.asks)) throw new Error("/api/asks/mine: no asks list");
+  return body.asks.map((ask) => toAskView(decodeAsk(ask)));
+}
+
 export const httpRoomsSource: RoomsSource = {
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
@@ -171,6 +188,7 @@ export const httpRoomsSource: RoomsSource = {
   asks: httpSource,
   panels: httpPanelsSource,
   inbox: pendingAskViews,
+  mine: myAskViews,
   logs: (card, opts) => cardLogs(card, undefined, opts),
   apps: httpAppOps,
   stores: httpStores,

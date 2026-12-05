@@ -9,6 +9,8 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
+import { GateTag } from "../rooms/ActionGate.tsx";
+import { ALLOW, type Gate } from "../rooms/impact.ts";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
 import type { PanelsSource, WaitingRun } from "./source.ts";
 
@@ -24,11 +26,13 @@ export interface PortsReposPanelProps {
   readonly source: PanelsSource;
   readonly graph: Graph;
   readonly setPublic: (cardId: CardId, open: boolean) => Promise<OpResult<"card.set_public">>;
+  /** The gate of opening or closing a door for the viewer (`publicGate`). Absent: no gate shows. */
+  readonly gateOf?: (card: Card, open: boolean) => Gate;
   readonly nav?: EntityNav;
   readonly onClose: () => void;
 }
 
-export function PortsReposPanel({ source, graph, setPublic, nav, onClose }: PortsReposPanelProps) {
+export function PortsReposPanel({ source, graph, setPublic, gateOf, nav, onClose }: PortsReposPanelProps) {
   const cards = [...graph.cards.values()];
   const ports = cards.filter((card) => card.kind === PORT_KIND);
   const repos = cards.filter((card) => card.kind === REPO_KIND);
@@ -56,6 +60,7 @@ export function PortsReposPanel({ source, graph, setPublic, nav, onClose }: Port
           <ul className="ops-list">
             {ports.map((card) => {
               const face = cardFace(card);
+              const gate = gateOf?.(card, !card.public) ?? ALLOW;
               return (
                 <li key={card.id} className="ops-item" aria-label={face.title}>
                   <Dot state={face.status} label={face.status} />
@@ -63,9 +68,11 @@ export function PortsReposPanel({ source, graph, setPublic, nav, onClose }: Port
                     <CardChip card={card} nav={nav} />
                     <span className="muted mono ops-meta">{face.address ?? "no address"}</span>
                   </div>
+                  <GateTag gate={gate} compact />
                   <Switch
                     label="Door open"
                     checked={card.public}
+                    disabled={gate.kind === "deny"}
                     onChange={(event) => void door(card, event.target.checked)}
                   />
                 </li>

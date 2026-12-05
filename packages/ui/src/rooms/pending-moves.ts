@@ -1,0 +1,103 @@
+// The moves that wait for an approval: pending `card.move` and `room.move` Asks, read from the exact Ask text
+// (`<op> <canonical JSON input>`, askText in packages/edge/src/v3/kernel/asks.ts). The map draws each one as a
+// ghost at the destination with a connector from the origin.
+import type { Card, CardId, Graph, Room, RoomId } from "@kitshn/core/client";
+import { statusAt, type AskView } from "../ask/model.ts";
+import { cardFace } from "./face.ts";
+
+export type MoveSubject =
+  { readonly kind: "card"; readonly card: Card } | { readonly kind: "folder"; readonly room: Room };
+
+export interface PendingMove {
+  readonly ask: AskView;
+  /** The viewer made the Ask, so they can cancel it. Else the viewer answers it. */
+  readonly mine: boolean;
+  readonly subject: MoveSubject;
+  readonly from: Room;
+  readonly to: Room;
+}
+
+type MoveInput =
+  | { readonly kind: "card"; readonly id: CardId; readonly to: RoomId }
+  | { readonly kind: "folder"; readonly id: RoomId; readonly to: RoomId };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The input of a move Ask, or null when the Ask is no move or its text does not parse. */
+export function moveInput(ask: Pick<AskView, "op" | "command">): MoveInput | null {
+  if (ask.op !== "card.move" && ask.op !== "room.move") return null;
+  const prefix = `${ask.op} `;
+  if (!ask.command.startsWith(prefix)) return null;
+  let input: unknown;
+  try {
+    input = JSON.parse(ask.command.slice(prefix.length));
+  } catch {
+    return null;
+  }
+  if (!isRecord(input)) return null;
+  if (ask.op === "card.move")
+    return typeof input.cardId === "string" && typeof input.toRoomId === "string"
+      ? { kind: "card", id: input.cardId as CardId, to: input.toRoomId as RoomId }
+      : null;
+  return typeof input.roomId === "string" && typeof input.toParentRoomId === "string"
+    ? { kind: "folder", id: input.roomId as RoomId, to: input.toParentRoomId as RoomId }
+    : null;
+}
+
+function pendingMove(graph: Graph, ask: AskView, mine: boolean, now: number): PendingMove | null {
+  if (statusAt(ask, now) !== "pending") return null;
+  const input = moveInput(ask);
+  if (input === null) return null;
+  const to = graph.rooms.get(input.to);
+  if (to === undefined) return null;
+  if (input.kind === "card") {
+    const card = graph.cards.get(input.id);
+    const from = card && graph.rooms.get(card.roomId);
+    if (!card || !from || card.roomId === to.id) return null;
+    return { ask, mine, subject: { kind: "card", card }, from, to };
+  }
+  const room = graph.rooms.get(input.id);
+  const from = room?.parentRoomId == null ? undefined : graph.rooms.get(room.parentRoomId);
+  if (!room || !from || from.id === to.id) return null;
+  return { ask, mine, subject: { kind: "folder", room }, from, to };
+}
+
+/**
+ * The pending moves that the map shows: the Asks that the viewer answers and the Asks that the viewer made. A move
+ * whose card, Folder or Room the viewer does not see, or that already landed, shows nothing.
+ */
+export function pendingMoves(
+  graph: Graph,
+  asksToAnswer: readonly AskView[],
+  myAsks: readonly AskView[],
+  now: number,
+): PendingMove[] {
+  const seen = new Set<string>();
+  const moves: PendingMove[] = [];
+  for (const [asks, mine] of [
+    [asksToAnswer, false],
+    [myAsks, true],
+  ] as const)
+    for (const ask of asks) {
+      if (seen.has(ask.id)) continue;
+      seen.add(ask.id);
+      const move = pendingMove(graph, ask, mine, now);
+      if (move !== null) moves.push(move);
+    }
+  return moves;
+}
+
+/** The number of ghost cards that each top-level Room shows: a move into a Folder lands in the Folder's Room. */
+export function ghostCounts(moves: readonly PendingMove[]): Map<RoomId, number> {
+  const counts = new Map<RoomId, number>();
+  for (const { to } of moves) {
+    const top = to.parentRoomId ?? to.id;
+    counts.set(top, (counts.get(top) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** `riffle`, or the Folder name. */
+export const subjectName = (subject: MoveSubject) =>
+  subject.kind === "card" ? cardFace(subject.card).title : subject.room.name;

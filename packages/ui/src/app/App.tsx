@@ -48,6 +48,7 @@ import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
 import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
+import { publicGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { moveCards, useRooms } from "../rooms/store.ts";
@@ -129,6 +130,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const [asks, setAsks] = useState<readonly AskView[]>([]);
+  const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [askToast, setAskToast] = useState<AskView | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
@@ -176,6 +178,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
   const store = useRooms(source, dispatchEvent);
   const loadInbox = async (announce: string | null) => {
+    // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
+    source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
     let list: readonly AskView[];
     try {
       list = await source.inbox();
@@ -483,6 +487,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             onEditMember={editMember}
             onInviteDevice={inviteDevice}
             onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
+            asksToAnswer={asks}
+            myAsks={myAsks}
+            askSource={source.asks}
+            onAsksChanged={() => void loadInbox(null)}
+            onOpenInbox={openInbox}
+            onNewRoom={() => setNewRoom(true)}
             ref={map}
           />
           {panel === "history" && (
@@ -527,6 +537,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               graph={ready}
               nav={entityNav}
               setPublic={(cardId, open) => store.run("card.set_public", { cardId, public: open })}
+              gateOf={(card, open) =>
+                publicGate(ready, snapshot.viewer, [card], open, now, {
+                  complete: snapshot.admin,
+                  pauseMode: snapshot.pauseMode,
+                })
+              }
               onClose={closePanel}
             />
           )}

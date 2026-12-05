@@ -1,0 +1,210 @@
+// The map tools of issue #416: pending move overlays, Wire chips dragged across tiers, right-click menus on Rooms,
+// Folders and the canvas, and the gates on the Everyone chip and the Ports switch.
+import { buildGraph, roomTarget, type CardId, type RoomId } from "@kitshn/core/client";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../app/App.tsx";
+import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
+import { demoPanelsSource } from "../panels/demo.ts";
+import { AccessMatrix } from "./AccessMatrix.tsx";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
+import { EMPTY_LAYOUT } from "./grid.ts";
+
+beforeEach(() => localStorage.clear());
+afterEach(() => vi.restoreAllMocks());
+
+function renderApp(moves = false) {
+  const source = demoRoomsSource({ latencyMs: 0, live: false, moves });
+  const call = vi.spyOn(source, "call");
+  render(<App demo source={source} />);
+  return { source, call };
+}
+
+const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
+const tier = (matrix: HTMLElement, level: string) => {
+  const row = matrix.querySelector<HTMLElement>(`.tier-${level}`);
+  if (!row) throw new Error(`no ${level} tier`);
+  return row;
+};
+/** Right-clicks `element` and picks `item` of the menu that opens. */
+async function pick(element: Element, item: string | RegExp) {
+  fireEvent.contextMenu(element, { clientX: 40, clientY: 40 });
+  await userEvent.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+describe("pending moves on the map", () => {
+  it("shows an Ask to answer as a ghost in its destination, and Approve moves the card", async () => {
+    renderApp(true);
+    const home = await room("Home lab");
+    const ghost = await screen.findByRole("button", {
+      name: /^docs waits to move into Home lab: claude-laptop/,
+    });
+    expect(screen.getByRole("button", { name: "Pending move of docs to Home lab" })).toBeTruthy();
+    expect(document.querySelectorAll(".pending-line")).toHaveLength(2);
+
+    await userEvent.click(ghost);
+    const dialog = await screen.findByRole("dialog", { name: "Pending move" });
+    expect(within(dialog).getByText("claude-laptop asks you")).toBeTruthy();
+    expect(within(dialog).getByText("Serve the docs next to riffle on the home lab.")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Approve · once" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^docs waits to move/ })).toBeNull());
+    expect(within(home).getByRole("button", { name: /^docs/ })).toBeTruthy();
+  });
+
+  it("opens your own move from the connector or the origin badge, and Cancel request withdraws it", async () => {
+    const { call } = renderApp(true);
+    await room("Sites");
+    const hit = document.querySelectorAll(".pending-hit")[1];
+    if (!hit) throw new Error("no connector of the second move");
+    fireEvent.click(hit);
+    const fromLine = await screen.findByRole("dialog", { name: "Pending move" });
+    expect(within(fromLine).getByText("Waits for dana")).toBeTruthy();
+    await userEvent.click(within(fromLine).getByRole("button", { name: "Close" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Pending move of minecraft to Sites" }));
+    const dialog = await screen.findByRole("dialog", { name: "Pending move" });
+    expect(within(dialog).queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel request" }));
+    expect(call).toHaveBeenCalledWith("ask.cancel", { askId: "ask-move-minecraft" });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Pending move of minecraft to Sites" })).toBeNull(),
+    );
+  });
+});
+
+describe("Wire chips across tiers", () => {
+  it("drags a direct Wire chip onto another tier through wire.set, and keeps the click to edit", async () => {
+    const { call } = renderApp();
+    await pick(await room("Home lab"), "Access Matrix");
+    const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
+    const family = within(tier(matrix, "use")).getByRole("button", { name: /family/ });
+
+    Object.defineProperty(document, "elementsFromPoint", {
+      configurable: true,
+      value: () => [family, tier(matrix, "control")],
+    });
+    fireEvent.pointerDown(family, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(family, { clientX: 60, clientY: -40 });
+    expect(tier(matrix, "control").classList.contains("over")).toBe(true);
+    expect(within(tier(matrix, "control")).getByRole("status").textContent).toContain("family → CTRL");
+    fireEvent.pointerUp(family, { clientX: 60, clientY: -40 });
+    fireEvent.click(family);
+    Reflect.deleteProperty(document, "elementsFromPoint");
+
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ wireId: "w-home-family", who: "family", level: "control" }),
+    );
+    expect(await within(tier(matrix, "control")).findByRole("button", { name: /family/ })).toBeTruthy();
+    // The click that ends a drag opens no editor.
+    expect(within(matrix).queryByRole("group", { name: /Wire/ })).toBeNull();
+  });
+
+  it("moves an inherited Wire nowhere: only direct chips drag, and a right-click moves a direct one", async () => {
+    const { call } = renderApp();
+    await room("Home lab");
+    // Media is a Folder of Home lab, so the Home lab Wires reach it from its parent.
+    await pick(document.querySelector("[data-folder='media']") ?? document.body, "Access Matrix");
+    const matrix = screen.getByRole("dialog", { name: "Access for Media" });
+    expect(within(tier(matrix, "use")).queryByRole("button", { name: /family/ })).toBeNull();
+
+    await pick(within(tier(matrix, "control")).getByRole("button", { name: /dana/ }), "Move to VIEW");
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ wireId: "w-media-dana", level: "view" }),
+    );
+  });
+});
+
+describe("right-click menus", () => {
+  it("opens the canvas menu on empty map, and New Room from it", async () => {
+    renderApp();
+    await room("Home lab");
+    await pick(screen.getByRole("application", { name: "Rooms map" }), "New Room");
+    expect(await screen.findByRole("dialog", { name: "New Room" })).toBeTruthy();
+  });
+
+  it("gives a Room its actions, with the gate of Make public under the label", async () => {
+    renderApp();
+    fireEvent.contextMenu(await room("Games"), { clientX: 40, clientY: 40 });
+    const menu = await screen.findByRole("menu", { name: "Room Games actions" });
+    const publish = within(menu).getByRole("menuitem", { name: /Make public ✋/ });
+    expect(publish.textContent).toContain("Asks dana");
+    expect(within(menu).getByRole("menuitem", { name: /Delete room/ })).toHaveProperty("disabled", true);
+  });
+
+  it("renames a Folder and moves it to another Room from its menu", async () => {
+    const { call } = renderApp();
+    await room("Home lab");
+    const media = document.querySelector("[data-folder='media']");
+    if (!media) throw new Error("no Media tile");
+    await pick(media, "Rename");
+    const rename = await screen.findByRole("dialog", { name: "Rename Media" });
+    const name = within(rename).getByRole("textbox", { name: "Name" });
+    await userEvent.clear(name);
+    await userEvent.type(name, "Movies{Enter}");
+    expect(call).toHaveBeenCalledWith("room.rename", { roomId: "media", name: "Movies" });
+
+    await pick(media, "Move to…");
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Sites" }));
+    expect(call).toHaveBeenCalledWith("room.move", { roomId: "media", toParentRoomId: "sites" });
+  });
+});
+
+describe("gates on public switches", () => {
+  const now = Date.UTC(2026, 11, 1, 12, 0, 0);
+
+  it("tags the Everyone chip of a public Room with the gate of turning it off", () => {
+    const input = demoGraph(now);
+    const games = "games" as RoomId;
+    const graphInput = {
+      ...input,
+      rooms: input.rooms.map((each) => (each.id === games ? { ...each, public: true } : each)),
+    };
+    render(
+      <AccessMatrix
+        graph={buildGraph(graphInput)}
+        snapshot={{
+          graph: graphInput,
+          pauseMode: "off",
+          viewer: "you" as never,
+          admin: true,
+          layout: EMPTY_LAYOUT,
+        }}
+        target={roomTarget(games)}
+        now={now}
+        runCall={vi.fn()}
+        dropTier={null}
+        highlight={null}
+      />,
+    );
+    const view = document.querySelector<HTMLElement>(".tier-view");
+    if (!view) throw new Error("no VIEW tier");
+    expect(within(view).getByLabelText(/^Approval: Asks dana/)).toBeTruthy();
+  });
+
+  it("tags the Ports door switch with its gate, and a block turns the switch off", () => {
+    const graph = buildGraph(demoGraph(now));
+    const gate = { kind: "deny" as const, reason: "Needs control on Games." };
+    render(
+      <PortsReposPanel
+        source={demoPanelsSource({
+          wait: async () => {},
+          run: vi.fn(),
+          graph: () => demoGraph(now),
+          changes: () => [],
+        })}
+        graph={graph}
+        setPublic={vi.fn()}
+        gateOf={(card) =>
+          card.id === ("minecraft" as CardId) ? gate : { kind: "allow", reason: "Allowed." }
+        }
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByLabelText("Blocked: Needs control on Games.")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Door open" })).toHaveProperty("disabled", true);
+  });
+});

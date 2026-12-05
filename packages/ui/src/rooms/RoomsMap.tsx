@@ -8,6 +8,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type KernelCall,
   type Level,
   type MemberId,
   type Room,
@@ -26,6 +27,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type Ref,
@@ -34,6 +36,7 @@ import { readUiPrefs, useUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
+import { Field } from "../primitives/Field.tsx";
 import { Icon, retiltIcons, scheduleRetilt } from "../primitives/Icons.tsx";
 import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -124,6 +127,15 @@ import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type useRooms } from "./store.ts";
 import { WhoDrawer } from "./WhoDrawer.tsx";
+import {
+  PendingMoveDialog,
+  PendingMoveLayer,
+  answerMove as answerMoveAsk,
+  placeMoves,
+} from "./PendingMoves.tsx";
+import { ghostCounts, pendingMoves, subjectName, type PendingMove } from "./pending-moves.ts";
+import type { AskView } from "../ask/model.ts";
+import type { AskSource } from "../ask/source.ts";
 
 type Point = { readonly x: number; readonly y: number };
 interface Press {
@@ -435,8 +447,21 @@ export interface RoomsMapProps {
   readonly onInviteDevice: () => void;
   /** Files dropped on a Room or Folder window. */
   readonly onDropFiles: (roomId: RoomId, files: readonly File[]) => void;
+  /** The pending Asks that the viewer answers: a move among them draws on the map. */
+  readonly asksToAnswer?: readonly AskView[];
+  /** The pending Asks that the viewer made: a move among them draws on the map, and the viewer can cancel it. */
+  readonly myAsks?: readonly AskView[];
+  /** Answers an Ask from the map. Without it, the move dialog offers no Approve or Deny. */
+  readonly askSource?: AskSource;
+  /** An Ask was answered or cancelled from the map: re-read the Asks. */
+  readonly onAsksChanged?: () => void;
+  readonly onOpenInbox?: () => void;
+  /** Opens the New Room dialog, for the canvas menu. */
+  readonly onNewRoom?: () => void;
   readonly ref?: Ref<RoomsMapHandle>;
 }
+
+const NO_ASKS: readonly AskView[] = [];
 
 /** What the command palette asks of the map. */
 export interface RoomsMapHandle {
@@ -467,6 +492,12 @@ export function RoomsMap(props: RoomsMapProps) {
     onEditMember,
     onInviteDevice,
     onDropFiles,
+    asksToAnswer: asksGiven,
+    myAsks: myAsksGiven,
+    askSource,
+    onAsksChanged,
+    onOpenInbox,
+    onNewRoom,
     ref,
   } = props;
   const viewport = useRef<HTMLDivElement>(null);
@@ -501,6 +532,12 @@ export function RoomsMap(props: RoomsMapProps) {
   const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
     null,
   );
+  /** The right-click menu of a Room, a Folder or the empty canvas, with its items as they were at the click. */
+  const [mapMenu, setMapMenu] = useState<{
+    readonly label: string;
+    readonly items: readonly MenuItem[];
+    readonly anchor: MenuAnchor;
+  } | null>(null);
   const [moving, setMoving] = useState<CardId | null>(null);
   /** The app card whose delete waits for the warning dialog. */
   const [deleting, setDeleting] = useState<CardId | null>(null);
@@ -556,10 +593,27 @@ export function RoomsMap(props: RoomsMapProps) {
     setDragState(next);
   };
 
-  const boxes = useMemo(
-    () => layoutRoomsFrom(graph, layout.rooms, layout.slots),
-    [graph, layout.rooms, layout.slots],
+  const asksToAnswer = asksGiven ?? NO_ASKS;
+  const myAsks = myAsksGiven ?? NO_ASKS;
+  const moves = useMemo(
+    () => pendingMoves(graph, asksToAnswer, myAsks, now),
+    [graph, asksToAnswer, myAsks, now],
   );
+  // A string key, so the clock tick that rebuilds `moves` does not lay the rooms out again.
+  const ghostKey = JSON.stringify([...ghostCounts(moves)]);
+  const boxes = useMemo(
+    () =>
+      layoutRoomsFrom(graph, layout.rooms, layout.slots, new Map(JSON.parse(ghostKey) as [RoomId, number][])),
+    [graph, layout.rooms, layout.slots, ghostKey],
+  );
+  const pendingPlan = useMemo(() => placeMoves(graph, boxes, moves), [graph, boxes, moves]);
+  const pendingCards = useMemo(
+    () => new Set(moves.flatMap((move) => (move.subject.kind === "card" ? [move.subject.card.id] : []))),
+    [moves],
+  );
+  /** The Ask of the pending move whose dialog is open. */
+  const [openMoveId, setOpenMoveId] = useState<AskView["id"] | null>(null);
+  const openMove = moves.find((move) => move.ask.id === openMoveId);
   /** The accent of each top-level room in turn. Private takes none: its lit cards bloom in the app accent. */
   const accents = useMemo(
     () =>
@@ -1998,6 +2052,7 @@ export function RoomsMap(props: RoomsMapProps) {
         directWires={directWires(graph, cardTarget(card.id)).length}
         lit={litCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
+        pendingOut={pendingCards.has(card.id)}
         selected={chosen.has(card.id)}
         lifted={
           drag?.kind === "card" &&
@@ -2055,6 +2110,17 @@ export function RoomsMap(props: RoomsMapProps) {
     drag.intent?.kind === "slot" &&
     drag.intent.roomId === roomId &&
     canSum(drag.card.roomId, roomId);
+
+  const answerMove = async (move: PendingMove, approve: boolean) => {
+    if (!askSource) return;
+    store.setNotice(await answerMoveAsk(askSource, move, approve));
+    onAsksChanged?.();
+  };
+  const cancelMove = async (move: PendingMove) => {
+    const result = await store.run("ask.cancel", { askId: move.ask.id });
+    if (result.ok) store.setNotice(`Cancelled the move of ${subjectName(move.subject)}.`);
+    onAsksChanged?.();
+  };
 
   const startRename = (roomId: RoomId) => setRenaming({ roomId, value: roomName(roomId) });
   const deleteRoom = async (room: Room) => {
@@ -2133,7 +2199,135 @@ export function RoomsMap(props: RoomsMapProps) {
       },
     ];
   };
+  /** `Make public` / `Turn public off` of a Room or Folder, with its gate under the label. */
+  const roomPublicItem = (room: Room): MenuItem => {
+    const call: KernelCall = { op: "room.set_public", input: { roomId: room.id, public: !room.public } };
+    const gate = kernelGate(graph, snapshot.viewer, call, now, gateOpts);
+    const text = room.public ? "Turn public off" : "Make public";
+    return {
+      id: "public",
+      label: gate.kind === "allow" ? text : `${text} ${GATE_GLYPH[gate.kind]}`,
+      disabled: gate.kind === "deny",
+      ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
+      onSelect: () => void store.run("room.set_public", { roomId: room.id, public: !room.public }),
+    };
+  };
+  const deleteItem = (room: Room, label: string, isPrivate: boolean, empty: boolean): MenuItem => ({
+    id: "delete",
+    label,
+    danger: true,
+    disabled: isPrivate || !empty,
+    ...(isPrivate || !empty
+      ? { hint: isPrivate ? "The Private room stays." : "Move its cards and folders out first." }
+      : {}),
+    onSelect: () => void deleteRoom(room),
+  });
+  /** The actions of a top-level Room: its `⋯` menu and its right-click menu. */
+  const roomItems = (box: RoomBox): MenuItem[] => [
+    // The kernel never wires, renames or publishes Private.
+    ...(box.isPrivate
+      ? []
+      : [
+          { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(box.room.id)) },
+          { id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) },
+        ]),
+    { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
+    {
+      id: "folder",
+      label: "New folder",
+      onSelect: () =>
+        void store.run("room.create", { name: "New folder", parentRoomId: box.room.id, public: false }),
+    },
+    ...(box.isPrivate ? [] : [roomPublicItem(box.room)]),
+    deleteItem(box.room, "Delete room", box.isPrivate, box.items.length === 0),
+  ];
+  /** The Rooms that a Folder can move into, with the gate of each move under its name. */
+  const folderMoveItems = (folder: Room): MenuItem[] =>
+    boxes
+      .filter((box) => !box.isPrivate && box.room.id !== folder.parentRoomId)
+      .map((box) => {
+        const call: KernelCall = {
+          op: "room.move",
+          input: { roomId: folder.id, toParentRoomId: box.room.id },
+        };
+        const gate = kernelGate(graph, snapshot.viewer, call, now, gateOpts);
+        return {
+          id: `move-${box.room.id}`,
+          label: gate.kind === "allow" ? box.room.name : `${box.room.name} ${GATE_GLYPH[gate.kind]}`,
+          disabled: gate.kind === "deny",
+          ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
+          onSelect: () => void store.run("room.move", { roomId: folder.id, toParentRoomId: box.room.id }),
+        };
+      });
+  /** The actions of a Folder: on its tile and on its open window. */
+  const folderItems = (folder: Room, anchor: MenuAnchor): MenuItem[] => {
+    const empty = ![...graph.cards.values()].some((card) => card.roomId === folder.id);
+    return [
+      {
+        id: "open",
+        label: openFolder === folder.id ? "Close" : "Open",
+        onSelect: () => setOpenFolder(openFolder === folder.id ? null : folder.id),
+      },
+      { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(folder.id)) },
+      { id: "rename", label: "Rename", onSelect: () => startRename(folder.id) },
+      {
+        id: "move",
+        label: "Move to…",
+        onSelect: () =>
+          setMapMenu({ label: `Move ${folder.name} to`, items: folderMoveItems(folder), anchor }),
+      },
+      {
+        id: "room",
+        label: "Turn into Room",
+        onSelect: () => {
+          if (openFolder === folder.id) setOpenFolder(null);
+          void store.run("room.turn_into_room", { roomId: folder.id });
+        },
+      },
+      roomPublicItem(folder),
+      deleteItem(folder, "Delete folder", false, empty),
+    ];
+  };
+  const canvasItems: MenuItem[] = [
+    ...(onNewRoom ? [{ id: "room", label: "New Room", onSelect: onNewRoom }] : []),
+    { id: "fit", label: "Fit to screen", onSelect: fit },
+    { id: "in", label: "Zoom in", onSelect: () => zoomBy(1.2) },
+    { id: "out", label: "Zoom out", onSelect: () => zoomBy(1 / 1.2) },
+    { id: "who", label: whoOpen ? "Hide Who" : "Show Who", onSelect: toggleWho },
+  ];
+  /** Right-click on the map: the menu of the Folder, Room or empty canvas under the pointer. Cards open their own. */
+  const onMapContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return;
+    const target = event.target as Element;
+    // Panels, fields and controls over the map keep the browser menu.
+    if (
+      target.closest("input, textarea, a, .matrix, .who-dock, .map-tools, .pick-bar, .pager, [role='dialog']")
+    )
+      return;
+    event.preventDefault();
+    const anchor = { x: event.clientX, y: event.clientY };
+    const folderId = target.closest<HTMLElement>("[data-folder]")?.dataset.folder;
+    const dropValue = target.closest<HTMLElement>("[data-drop^='room|']")?.dataset.drop;
+    const spot = dropValue === undefined ? null : parseDrop(dropValue);
+    const roomId = folderId ?? (spot?.kind === "room" ? spot.roomId : undefined);
+    const room = roomId === undefined ? undefined : graph.rooms.get(roomId as RoomId);
+    if (room?.parentRoomId != null) {
+      setMapMenu({ label: `Folder ${room.name} actions`, items: folderItems(room, anchor), anchor });
+      return;
+    }
+    const box = room && boxes.find((each) => each.room.id === room.id);
+    if (box) {
+      setMapMenu({ label: `Room ${box.room.name} actions`, items: roomItems(box), anchor });
+      return;
+    }
+    setMapMenu({ label: "Map actions", items: canvasItems, anchor });
+  };
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
+  /** A Folder has no name field on the map, so its rename opens a dialog. */
+  const renamingFolder = (() => {
+    const room = renaming === null ? undefined : graph.rooms.get(renaming.roomId);
+    return room?.parentRoomId == null ? undefined : room;
+  })();
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
   const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard.kind);
@@ -2390,6 +2584,7 @@ export function RoomsMap(props: RoomsMapProps) {
         const files = [...event.dataTransfer.files];
         if (roomId !== null && files.length > 0) onDropFiles(roomId, files);
       }}
+      onContextMenu={onMapContextMenu}
       onDoubleClick={(event) => {
         const target = event.target as Element;
         if (target.closest("[data-card], [data-folder], button, input, .matrix, .who, .window")) return;
@@ -2406,43 +2601,12 @@ export function RoomsMap(props: RoomsMapProps) {
         {boxes.map((box) => {
           const preview = previewIn(box.room.id);
           // The room grows while a drop previews below its last row, so no slot shows outside its frame.
-          const rows = Math.max(box.rows, preview?.rows ?? 0);
+          const rows = Math.max(box.rows + (pendingPlan.extraRows.get(box.room.id) ?? 0), preview?.rows ?? 0);
           const lit = highlight !== null && roomInHighlight(highlight, box);
           const direct = directWires(graph, roomTarget(box.room.id));
           const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
           const isRenaming = renaming?.roomId === box.room.id;
-          const items: MenuItem[] = [
-            ...(box.isPrivate
-              ? []
-              : [{ id: "access", label: "Access", onSelect: () => setMatrix(roomTarget(box.room.id)) }]),
-            // The kernel never renames Private.
-            ...(box.isPrivate
-              ? []
-              : [{ id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) }]),
-            { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
-            {
-              id: "folder",
-              label: "New folder",
-              onSelect: () =>
-                void store.run("room.create", {
-                  name: "New folder",
-                  parentRoomId: box.room.id,
-                  public: false,
-                }),
-            },
-            {
-              id: "delete",
-              label: "Delete room",
-              danger: true,
-              disabled: box.isPrivate || box.items.length > 0,
-              ...(box.isPrivate || box.items.length > 0
-                ? {
-                    hint: box.isPrivate ? "The Private room stays." : "Move its cards and folders out first.",
-                  }
-                : {}),
-              onSelect: () => void deleteRoom(box.room),
-            },
-          ];
+          const items = roomItems(box);
           return (
             <section
               key={box.room.id}
@@ -2594,6 +2758,8 @@ export function RoomsMap(props: RoomsMapProps) {
             </section>
           );
         })}
+
+        <PendingMoveLayer places={pendingPlan.places} onOpen={setOpenMoveId} />
 
         {folder && folderParent && windowPlace && folderPack && (
           <FolderWindow
@@ -2820,6 +2986,62 @@ export function RoomsMap(props: RoomsMapProps) {
                 ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(menuCard.id)}"]`)
                 ?.focus();
           }}
+        />
+      )}
+      {renamingFolder && renaming && (
+        <Dialog
+          open
+          onClose={() => setRenaming(null)}
+          heading={`Rename ${renamingFolder.name}`}
+          footer={
+            <>
+              <Button onClick={() => setRenaming(null)}>Cancel</Button>
+              <Button variant="primary" disabled={renaming.value.trim() === ""} onClick={commitRename}>
+                Rename
+              </Button>
+            </>
+          }
+        >
+          <form
+            className="form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              commitRename();
+            }}
+          >
+            <Field
+              label="Name"
+              value={renaming.value}
+              maxLength={80}
+              autoFocus
+              onChange={(event) => setRenaming({ roomId: renamingFolder.id, value: event.target.value })}
+            />
+          </form>
+        </Dialog>
+      )}
+      {mapMenu && (
+        <MenuPopover
+          label={mapMenu.label}
+          items={mapMenu.items}
+          anchor={mapMenu.anchor}
+          onClose={() => setMapMenu(null)}
+        />
+      )}
+      {openMove && (
+        <PendingMoveDialog
+          move={openMove}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          onApprove={(move) => answerMove(move, true)}
+          onDeny={(move) => answerMove(move, false)}
+          onCancel={cancelMove}
+          canAnswer={askSource !== undefined}
+          onOpenInbox={() => {
+            setOpenMoveId(null);
+            onOpenInbox?.();
+          }}
+          onClose={() => setOpenMoveId(null)}
         />
       )}
       {movingCard && (

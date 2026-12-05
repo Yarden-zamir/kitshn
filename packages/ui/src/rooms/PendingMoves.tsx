@@ -1,0 +1,309 @@
+// Pending moves on the map: the origin card or Folder gets a `⏳` badge, the destination Room gets a dashed ghost card,
+// and a dashed connector joins them. A click on any of the three opens the move with its access diff, and the
+// Approve / Deny (an Ask to answer) or Cancel (your own Ask) of it.
+import {
+  roomTarget,
+  targetKey,
+  cardTarget,
+  type Graph,
+  type MemberId,
+  type RoomId,
+} from "@kitshn/core/client";
+import { useState, type CSSProperties } from "react";
+import { approveInput, defaultChoice } from "../ask/model.ts";
+import type { AskSource } from "../ask/source.ts";
+import { resultNotice } from "../lib/op.ts";
+import { Button } from "../primitives/Button.tsx";
+import { cx } from "../primitives/cx.ts";
+import { Dialog } from "../primitives/Dialog.tsx";
+import { CardChip, RoomChip } from "./EntityText.tsx";
+import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box } from "./grid.ts";
+import { AccessRow, MoveHeadline, endsIn } from "./Impact.tsx";
+import { folderMoveDiff, moveDiff } from "./impact.ts";
+import type { RoomBox } from "./model.ts";
+import { subjectName, type PendingMove } from "./pending-moves.ts";
+
+/** One pending move on the world plane: where it starts, where its ghost sits, and the connector between them. */
+export interface MovePlace {
+  readonly move: PendingMove;
+  readonly origin: Box;
+  readonly ghost: Box;
+  readonly path: string;
+}
+
+const center = (box: Box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+/** A curve from the nearest side of `from` to the nearest side of `to`, along the axis where they are farther apart. */
+export function connectorPath(from: Box, to: Box): string {
+  const a = center(from);
+  const b = center(to);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const sign = Math.sign(dx) || 1;
+    const sx = a.x + (sign * from.width) / 2;
+    const ex = b.x - (sign * to.width) / 2;
+    const bend = Math.max(40, Math.abs(ex - sx) / 2) * sign;
+    return `M ${sx} ${a.y} C ${sx + bend} ${a.y}, ${ex - bend} ${b.y}, ${ex} ${b.y}`;
+  }
+  const sign = Math.sign(dy) || 1;
+  const sy = a.y + (sign * from.height) / 2;
+  const ey = b.y - (sign * to.height) / 2;
+  const bend = Math.max(40, Math.abs(ey - sy) / 2) * sign;
+  return `M ${a.x} ${sy} C ${a.x} ${sy + bend}, ${b.x} ${ey - bend}, ${b.x} ${ey}`;
+}
+
+/** The world box of a grid item of a top-level Room. */
+const itemBox = (box: RoomBox, rect: { col: number; row: number; w: number; h: number }): Box => {
+  const { x, y } = cellOrigin(rect);
+  return {
+    x: box.x + PAD + x,
+    y: box.y + HEAD + PAD + y,
+    width: spanPx(rect.w, CELL_W),
+    height: spanPx(rect.h, CELL_H),
+  };
+};
+
+/**
+ * Where each pending move draws, and the extra rows that each top-level Room takes for its incoming ghosts. A card in
+ * a Folder starts at the Folder tile; a move into a Folder lands its ghost in the Folder's Room.
+ */
+export function placeMoves(
+  graph: Graph,
+  boxes: readonly RoomBox[],
+  moves: readonly PendingMove[],
+): { readonly places: MovePlace[]; readonly extraRows: ReadonlyMap<RoomId, number> } {
+  const topOf = (roomId: RoomId) => graph.rooms.get(roomId)?.parentRoomId ?? roomId;
+  const boxOf = (roomId: RoomId) => boxes.find((each) => each.room.id === topOf(roomId));
+  const incoming = new Map<RoomId, number>();
+  const places: MovePlace[] = [];
+  for (const move of moves) {
+    const { subject } = move;
+    const fromBox = boxOf(move.from.id);
+    const toBox = boxOf(move.to.id);
+    if (!fromBox || !toBox) continue;
+    // The tile that stands for the subject: the card, its Folder, or the Folder that moves.
+    const key =
+      subject.kind === "folder"
+        ? targetKey(roomTarget(subject.room.id))
+        : move.from.parentRoomId === null
+          ? targetKey(cardTarget(subject.card.id))
+          : targetKey(roomTarget(move.from.id));
+    const item = fromBox.items.find((each) => each.rect.id === key);
+    if (!item) continue;
+    const index = incoming.get(toBox.room.id) ?? 0;
+    incoming.set(toBox.room.id, index + 1);
+    const cols = Math.max(1, toBox.cols);
+    const origin = itemBox(fromBox, item.rect);
+    const ghost = itemBox(toBox, {
+      col: index % cols,
+      row: toBox.rows + Math.floor(index / cols),
+      w: 1,
+      h: 1,
+    });
+    places.push({ move, origin, ghost, path: connectorPath(origin, ghost) });
+  }
+  const extraRows = new Map<RoomId, number>();
+  for (const [roomId, count] of incoming) {
+    const cols = Math.max(1, boxes.find((each) => each.room.id === roomId)?.cols ?? 1);
+    extraRows.set(roomId, Math.ceil(count / cols));
+  }
+  return { places, extraRows };
+}
+
+const at = (box: Box): CSSProperties => ({ left: box.x, top: box.y, width: box.width, height: box.height });
+
+/** `claude-laptop asks you` or `Waits for dana`. */
+const whoLine = (move: PendingMove) =>
+  move.mine ? `Waits for ${move.ask.approver}` : `${move.ask.caller.name} asks ${move.ask.approver}`;
+
+/** The connectors, ghosts and origin badges of the pending moves, in world coordinates. */
+export function PendingMoveLayer({
+  places,
+  onOpen,
+}: {
+  readonly places: readonly MovePlace[];
+  readonly onOpen: (askId: PendingMove["ask"]["id"]) => void;
+}) {
+  if (places.length === 0) return null;
+  return (
+    <>
+      <svg className="pending-links" aria-hidden="true">
+        <defs>
+          <marker
+            id="pending-arrow"
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0 L 10 5 L 0 10 z" className="pending-arrow" />
+          </marker>
+        </defs>
+        {places.map(({ move, path }) => (
+          <g key={move.ask.id} className={cx("pending-link", move.mine && "mine")}>
+            {/* A wide clear stroke under the dashes, so the thin line is easy to hit. */}
+            <path
+              d={path}
+              className="pending-hit"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => onOpen(move.ask.id)}
+            />
+            <path d={path} className="pending-line" markerEnd="url(#pending-arrow)" />
+          </g>
+        ))}
+      </svg>
+      {places.map(({ move, origin, ghost }) => {
+        const name = subjectName(move.subject);
+        return (
+          <div key={move.ask.id} className="pending-move-set">
+            <button
+              type="button"
+              className={cx("pending-badge", move.mine && "mine")}
+              style={{ left: origin.x + origin.width - 12, top: origin.y - 10 }}
+              aria-label={`Pending move of ${name} to ${move.to.name}`}
+              onClick={() => onOpen(move.ask.id)}
+            >
+              <span aria-hidden="true">⏳</span> Pending
+            </button>
+            <button
+              type="button"
+              className={cx("pending-ghost", move.mine && "mine")}
+              style={at(ghost)}
+              aria-label={`${name} waits to move into ${move.to.name}: ${whoLine(move)}`}
+              onClick={() => onOpen(move.ask.id)}
+            >
+              <span className="pending-ghost-title clip">{name}</span>
+              {move.to.parentRoomId !== null && (
+                <span className="pending-ghost-into clip">into {move.to.name}</span>
+              )}
+              <span className="tag pending-tag clip">{move.mine ? "⏳ Yours" : "✋ Approve?"}</span>
+              <span className="pending-ghost-who clip">{whoLine(move)}</span>
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+export interface PendingMoveDialogProps {
+  readonly move: PendingMove;
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
+  readonly onApprove: (move: PendingMove) => Promise<void>;
+  readonly onDeny: (move: PendingMove) => Promise<void>;
+  readonly onCancel: (move: PendingMove) => Promise<void>;
+  /** The map can answer Asks; else only Open in Inbox shows. */
+  readonly canAnswer: boolean;
+  /** Opens the Inbox, with the scopes and durations of a full approval. */
+  readonly onOpenInbox: () => void;
+  readonly onClose: () => void;
+}
+
+/** The move of an Ask, with its access diff and the answer that the viewer can give. */
+export function PendingMoveDialog(props: PendingMoveDialogProps) {
+  const { move, graph, now, onClose } = props;
+  const [busy, setBusy] = useState(false);
+  const { ask, subject } = move;
+  const diff =
+    subject.kind === "card"
+      ? moveDiff(graph, [subject.card], move.to.id, now)
+      : folderMoveDiff(graph, subject.room, move.to.id, now);
+  const act = (action: (move: PendingMove) => Promise<void>) => async () => {
+    setBusy(true);
+    try {
+      await action(move);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+  // The raw window name (`once`, `1h`, `forever`): the strip labels of ask/model.ts stay in the /ask bundle.
+  const duration = defaultChoice(ask).duration;
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      heading="Pending move"
+      footer={
+        move.mine ? (
+          <>
+            <Button autoFocus onClick={onClose}>
+              Close
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={() => void act(props.onCancel)()}>
+              Cancel request
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button autoFocus={!props.canAnswer} onClick={props.onOpenInbox}>
+              Open in Inbox
+            </Button>
+            {props.canAnswer && (
+              <>
+                <Button variant="danger" disabled={busy} onClick={() => void act(props.onDeny)()}>
+                  Deny
+                </Button>
+                <Button
+                  variant="primary"
+                  autoFocus
+                  disabled={busy}
+                  onClick={() => void act(props.onApprove)()}
+                >
+                  {`Approve · ${duration}${ask.needsPasskey ? " 🔑" : ""}`}
+                </Button>
+              </>
+            )}
+          </>
+        )
+      }
+    >
+      <div className="pending-detail">
+        <MoveHeadline
+          subject={
+            subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
+          }
+          from={move.from}
+          to={move.to}
+        />
+        <AccessRow graph={graph} diff={diff} now={now} />
+        <p className="pending-status">
+          <span className={cx("tag", move.mine ? "info" : "accent")}>
+            {move.mine ? "Yours" : "To answer"}
+          </span>
+          <span>{whoLine(move)}</span>
+          <span className="muted mono">expires {endsIn(ask.expiresAt, now)}</span>
+        </p>
+        {ask.reason !== null && <blockquote className="pending-reason">{ask.reason}</blockquote>}
+        {move.mine && (
+          <p className="muted">
+            When {ask.approver} approves, move the card again: the approved move runs once.
+          </p>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** The `ask.answer` input of the quick Approve: the window and scopes that the caller asked for. */
+export const quickApprove = (move: PendingMove) => approveInput(move.ask, defaultChoice(move.ask));
+
+/** Approves or denies the Ask of `move` from the map, and returns the notice for people. */
+export async function answerMove(source: AskSource, move: PendingMove, approve: boolean): Promise<string> {
+  const input = approve ? quickApprove(move) : { askId: move.ask.id, answer: "deny" as const };
+  try {
+    const result = await source.answer(input, {
+      passkey: approve && move.ask.needsPasskey,
+      keepalive: false,
+    });
+    if (!result.ok) return resultNotice(result) ?? "The Ask was not answered.";
+  } catch (error) {
+    return `Could not answer the Ask: ${String(error)}`;
+  }
+  return `${approve ? "Approved" : "Denied"} the move of ${subjectName(move.subject)}.`;
+}
