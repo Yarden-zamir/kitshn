@@ -114,6 +114,7 @@ import {
   memberReach,
   packRoomSlots,
   roomInHighlight,
+  savedSpan,
   searchReach,
   sumWires,
   type GridItem,
@@ -1943,6 +1944,7 @@ export function RoomsMap(props: RoomsMapProps) {
       _event: ReactPointerEvent<HTMLElement>,
     ) => {},
     folderDown: (_item: FolderItem, _event: ReactPointerEvent<HTMLElement>) => {},
+    folderCardDown: (_card: Card, _event: ReactPointerEvent<HTMLElement>) => {},
     whoDown: (_pick: WhoPick, _event: ReactPointerEvent<HTMLElement>) => {},
   });
   useLayoutEffect(() => {
@@ -1964,6 +1966,14 @@ export function RoomsMap(props: RoomsMapProps) {
       },
       folderDown(item, event) {
         press(event, { kind: "folder", folder: item, tilt: -2, intent: null });
+      },
+      folderCardDown(card, event) {
+        const span = savedSpan(layout, card);
+        tileActionsRef.current.cardDown(
+          card,
+          { id: targetKey(cardTarget(card.id)), col: 0, row: 0, w: span.w, h: span.h },
+          event,
+        );
       },
       whoDown(pick, event) {
         press(event, { kind: "who", who: pick, over: null });
@@ -1987,12 +1997,7 @@ export function RoomsMap(props: RoomsMapProps) {
   );
   /** A press on a card inside a Folder tile: a click opens the card, a drag carries it out like any card. */
   const onFolderCardPointerDown = useCallback(
-    (card: Card, event: ReactPointerEvent<HTMLElement>) =>
-      tileActionsRef.current.cardDown(
-        card,
-        { id: targetKey(cardTarget(card.id)), col: 0, row: 0, w: 1, h: 1 },
-        event,
-      ),
+    (card: Card, event: ReactPointerEvent<HTMLElement>) => tileActionsRef.current.folderCardDown(card, event),
     [],
   );
   const onCardMenu = useCallback((cardId: CardId, anchor: MenuAnchor) => setCardMenu({ cardId, anchor }), []);
