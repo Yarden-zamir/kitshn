@@ -28,6 +28,7 @@ import {
   putCard,
   putJob,
   putMember,
+  putMetaIfAbsent,
   putRoom,
   putValue,
   putWire,
@@ -83,6 +84,9 @@ describe("migrateV3", () => {
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(putMetaIfAbsent(sql, "once", "first")).toBe("first");
+      expect(putMetaIfAbsent(sql, "once", "second")).toBe("first");
+      expect(getMeta(sql, "once")).toBe("first");
       const tables = sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%'",

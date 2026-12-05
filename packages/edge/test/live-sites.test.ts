@@ -535,8 +535,12 @@ it("keeps the offline route and holds requests while a Compose job switches the 
   // The origin answers 502 twice while the containers switch; the held GET reaches it the third time.
   vi.spyOn(scheduler, "wait").mockResolvedValue(undefined);
   const methods: Array<string> = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    methods.push((input as Request).method);
+  // Count only the origin calls of the held site: a background fetch to another address must not count.
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : null;
+    const url = new URL(request?.url ?? String(input));
+    if (url.hostname !== "hold.example.com") return new Response(null, { status: 404 });
+    methods.push(request?.method ?? init?.method ?? "GET");
     return new Response("ok", { status: methods.length < 3 ? 502 : 200 });
   });
   const send = async (method: string) => {

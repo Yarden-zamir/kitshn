@@ -1246,7 +1246,10 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     expect((await send("partner", "/api/jobs")).status).toBe(200);
     const feed = (await (await send("owner", "/api/notifications")).json()) as { events: { kind: string }[] };
     expect(feed.events.filter((event) => event.kind === "ask")).toHaveLength(2);
-    expect(await (await send("partner", "/api/push")).json()).toEqual({ vapidPublicKey: null, devices: [] });
+    expect(await (await send("partner", "/api/push")).json()).toEqual({
+      vapidPublicKey: expect.any(String),
+      devices: [],
+    });
     // The reconciler is off in this Worker, so a sign-out has no application to end.
     const signOut = await send("owner", "/api/sessions/sign-out-all", { method: "POST" });
     expect(await signOut.json()).toEqual({ ok: true, data: { revoked: [], left: [] } });

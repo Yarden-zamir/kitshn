@@ -107,6 +107,15 @@ const decodeCached = Schema.decodeUnknownOption(Schema.fromJsonString(CachedMeta
 export const faviconBlobId = (cardId: CardId) => `favicon:${cardId}`;
 export const faviconPath = (cardId: CardId) => `/api/cards/${encodeURIComponent(cardId)}/favicon`;
 
+/**
+ * Deletes the cached metadata and favicon of a card that goes. The cache is not part of an Undo patch: a card that
+ * Undo brings back fetches its metadata again.
+ */
+export function deleteCardSiteMeta(sql: SqlStorage, cardId: string): void {
+  store.deletePluginKv(sql, SITE_META_KIND, cardId);
+  store.deleteBlob(sql, faviconBlobId(cardId as CardId));
+}
+
 /** The cached metadata of a card, or null when it is missing, expired or for another address. */
 export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now: number): SiteMeta | null {
   const blob = store.getPluginKv(sql, SITE_META_KIND, cardId);
@@ -348,6 +357,7 @@ async function storeFavicon(
     // The bytes name their type: a server's content type is not trusted.
     const type = bytes === null ? null : iconType(bytes);
     if (bytes === null || type === null) continue;
+    if (store.getCard(context.sql, cardId) === null) return false;
     store.putBlob(context.sql, {
       id: faviconBlobId(cardId),
       contentType: type,
@@ -360,9 +370,8 @@ async function storeFavicon(
 }
 
 /**
- * Fetches the metadata of the card's address, stores it with its favicon, and returns it. Never throws for a site
- * that fails: the answer then says why in `frameReason`. Known limit: one cache row per card, which stays after the
- * card goes. Revisit if the rows of deleted cards add up.
+ * Fetches the metadata of the card's address, stores it with its favicon while the card still exists, and returns it.
+ * Never throws for a site that fails: the answer then says why in `frameReason`. Deleting the card removes both rows.
  */
 export async function refreshMeta(
   context: MetaContext,
@@ -421,6 +430,10 @@ export async function refreshMeta(
       frameable: response.ok && frame.frameable,
       frameReason: frame.reason ?? (response.ok ? null : `It answered HTTP ${response.status}.`),
     };
+  }
+  if (store.getCard(context.sql, cardId) === null) {
+    deleteCardSiteMeta(context.sql, cardId);
+    return meta;
   }
   const cached: typeof CachedMeta.Type = { source: start.href, expiresAt: context.now + ttl, meta };
   store.putPluginKv(

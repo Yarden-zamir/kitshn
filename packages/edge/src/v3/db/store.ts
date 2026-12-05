@@ -57,6 +57,14 @@ export const putMeta = (sql: SqlStorage, key: string, value: string): void => {
   );
 };
 
+/** Writes `value` only when `key` has no value yet, and returns the value that the row holds after the write. */
+export const putMetaIfAbsent = (sql: SqlStorage, key: string, value: string): string => {
+  sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", key, value);
+  const stored = getMeta(sql, key);
+  if (stored === null) throw new Error(`The meta row ${key} is missing after its write.`);
+  return stored;
+};
+
 // ── rooms ─────────────────────────────────────────────────────────────────────
 
 export interface Room {

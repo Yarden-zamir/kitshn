@@ -12,6 +12,7 @@ import { cardTitle, nameOf } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
+import { generateVapidJwk } from "./push.ts";
 import { isAdmin, visibleGraph } from "./state.ts";
 
 /** Whether a daemon of a place is connected now, and the version that it reported. */
@@ -384,9 +385,20 @@ function vapidPublicKey(jwkText: string | null): string | null {
 
 const deviceView = ({ id, endpoint, label, createdAt }: PushDevice) => ({ id, endpoint, label, createdAt });
 
-function pushDevices(context: ParityContext): Response {
+/**
+ * The stored VAPID private key. A fresh install has none, so the first read makes one (K-1907). An existing key is
+ * never replaced: the subscriptions of every browser depend on it.
+ */
+async function ensureVapidJwk(sql: SqlStorage): Promise<string> {
+  const stored = store.getMeta(sql, VAPID_META_KEY);
+  if (stored !== null) return stored;
+  // A request that runs during the await can store a key first; `putMetaIfAbsent` then keeps that key.
+  return store.putMetaIfAbsent(sql, VAPID_META_KEY, await generateVapidJwk());
+}
+
+async function pushDevices(context: ParityContext): Promise<Response> {
   return Response.json({
-    vapidPublicKey: vapidPublicKey(store.getMeta(context.sql, VAPID_META_KEY)),
+    vapidPublicKey: vapidPublicKey(await ensureVapidJwk(context.sql)),
     devices: readDevices(context.sql, context.viewer).map(deviceView),
   });
 }
