@@ -233,7 +233,7 @@ export function MoveTo({ onMove, always = false, foot, ...context }: MoveToProps
             <strong className="clip">{cards.length === 1 && only ? cardFace(only).title : ""}</strong>
             {shown && <span className="tag accent">Preview · in {shown.to.name}</span>}
           </header>
-          <MatrixDiff graph={graph} diff={diff} now={now} />
+          <MatrixDiff graph={graph} diff={diff} now={now} partial={context.admin === false} />
           {foot !== undefined && <p className="matrix-foot">{foot}</p>}
         </div>
       )}

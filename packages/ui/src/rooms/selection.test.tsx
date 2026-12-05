@@ -475,7 +475,9 @@ describe("selection", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "New Room options" }));
     await userEvent.click(screen.getByRole("menuitem", { name: /^Take the Games Wires too/ }));
     expect(within(panel).getByText("Preview · new Room + Games Wires")).toBeTruthy();
-    expect(within(panel).getByRole("status").textContent).toContain("minecraft keeps the same access");
+    expect(within(panel).getByRole("status").textContent).toContain(
+      "sam gets control of the new Room itself",
+    );
     expect(call).not.toHaveBeenCalled();
 
     await userEvent.click(within(panel).getByRole("button", { name: NEW_ROOM }));

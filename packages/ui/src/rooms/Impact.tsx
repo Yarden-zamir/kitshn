@@ -69,11 +69,12 @@ export function ImpactBar({
   head,
   diff,
   gate,
-}: ImpactPreview & { readonly graph: Graph; readonly now: number }) {
+  partial,
+}: ImpactPreview & { readonly graph: Graph; readonly now: number; readonly partial: boolean }) {
   return (
     <div className={cx("impact-bar", gate.kind !== "allow" && `gate-${gate.kind}`)} role="status">
       {head}
-      <MatrixDiff graph={graph} diff={diff} now={now} mini />
+      <MatrixDiff graph={graph} diff={diff} now={now} mini partial={partial} />
       <RequiresRow graph={graph} gate={gate} />
     </div>
   );

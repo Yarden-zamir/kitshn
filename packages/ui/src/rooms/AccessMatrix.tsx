@@ -37,7 +37,7 @@ import { resultNotice } from "../lib/op.ts";
 import { localRefusal, publicCall, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";
-import { diffNarrows, kernelGate, worstGate, type Gate, type TierDiff } from "./impact.ts";
+import { diffNarrows, diffWidens, kernelGate, worstGate, type Gate, type TierDiff } from "./impact.ts";
 import {
   cardHoist,
   cardRoom,
@@ -499,6 +499,11 @@ export const AccessMatrix = memo(function AccessMatrix({
       const lost = making.takeable.length - making.taken.length;
       const moved = making.plan.grants.map(({ fields }) => memberName(fields.who));
       const leaves = diffNarrows(making.diff);
+      // A `control` Wire that moves to the new Room controls the Room itself, as a `control` hoist does.
+      const controllers = making.plan.grants
+        .filter(({ fields }) => fields.level === "control")
+        .map(({ fields }) => memberName(fields.who));
+      const widens = diffWidens(making.diff) || controllers.length > 0;
       const everyone = making.diff.tiers[EVERYONE_LEVEL].some(
         (chip) => chip.member === null && chip.tone === "lose",
       );
@@ -510,7 +515,7 @@ export const AccessMatrix = memo(function AccessMatrix({
             ? `Preview · new Room + ${from} Wires`
             : "Preview · new Room",
         diff: making.diff,
-        tone: leaves ? "leaves" : "same",
+        tone: leaves ? "leaves" : widens ? "widens" : "same",
         strip: leaves ? (
           <>
             <strong>Leaves {from}</strong>
@@ -520,6 +525,15 @@ export const AccessMatrix = memo(function AccessMatrix({
                 `· ${moved.length === 1 ? `${moved[0]} moves` : `${moved.length} Wires move`} to the new Room `}
               {everyone && `· ${EVERYONE_LABEL} stops viewing `}
               {lost > 0 && "· ＋ take keeps one"}
+            </span>
+          </>
+        ) : widens ? (
+          <>
+            <strong>Widens</strong>
+            <span>
+              {controllers.length > 0
+                ? `· ${controllers.join(", ")} ${controllers.length === 1 ? "gets" : "get"} control of the new Room itself`
+                : "· see the orange chips"}
             </span>
           </>
         ) : (
@@ -813,6 +827,7 @@ export const AccessMatrix = memo(function AccessMatrix({
           graph={graph}
           diff={shown.diff}
           now={now}
+          partial={!snapshot.admin}
           onTake={
             shown.onTake &&
             ((chip) => {

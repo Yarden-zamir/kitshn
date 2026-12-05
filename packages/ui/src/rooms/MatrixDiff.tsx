@@ -122,9 +122,29 @@ export interface MatrixDiffProps {
   readonly onTake?: ((chip: DiffChip) => void) | undefined;
   /** The last cell of each tier row, such as the inert `＋` of the editable matrix that the diff stands in for. */
   readonly tierEnd?: ((level: Level) => ReactNode) | undefined;
+  /**
+   * The viewer reads only a part of the map (`snapshot.admin` is false). The diff then misses the Wires of other
+   * Members that the viewer does not see, so it can hide what they gain; a note says so.
+   */
+  readonly partial?: boolean;
 }
 
-export function MatrixDiff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffProps) {
+/** The note under a diff of a partial map. */
+const PARTIAL_NOTE = "You see a part of the map: other Members may gain access too.";
+
+export function MatrixDiff(props: MatrixDiffProps) {
+  if (!props.partial) return <Diff {...props} />;
+  return (
+    <>
+      <Diff {...props} />
+      <p className="matrix-diff-none" role="note">
+        {PARTIAL_NOTE}
+      </p>
+    </>
+  );
+}
+
+function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffProps) {
   const rows = TIERS.map((level) => ({
     level,
     chips: mini ? diff.tiers[level].filter((chip) => !chip.top) : diff.tiers[level],

@@ -2994,7 +2994,7 @@ export function RoomsMap(props: RoomsMapProps) {
           {impact === null && <span className="ghost-pill">{ghost.text}</span>}
         </div>
       )}
-      {impact && <ImpactBar graph={graph} now={now} {...impact} />}
+      {impact && <ImpactBar graph={graph} now={now} partial={!snapshot.admin} {...impact} />}
       {roomPill !== null && drag && (
         <div
           ref={roomPillRef}

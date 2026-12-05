@@ -125,6 +125,15 @@ describe("MatrixDiff", () => {
     expect(container.querySelector(".tier-view")?.textContent).toContain("None");
     expect(screen.getByText("ops bot")).toBeTruthy();
   });
+
+  it("warns under the diff of a partial map that other Members may gain access", async () => {
+    const g = graph();
+    const minecraft = g.cards.get("minecraft" as CardId)!;
+    render(<MoveTo graph={g} cards={[minecraft]} viewer={you} now={NOW} admin={false} onMove={vi.fn()} />);
+    const group = screen.getByRole("group", { name: "Move to" });
+    await userEvent.hover(within(group).getByRole("button", { name: /^Machines/ }));
+    expect(screen.getByRole("note").textContent).toContain("other Members may gain access too");
+  });
 });
 
 describe("RequiresRow", () => {
