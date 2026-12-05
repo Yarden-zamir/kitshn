@@ -599,7 +599,7 @@ export class ConnectBridge {
         if (stream === undefined || stream.placeId !== attachment.placeId) return;
         this.streams.delete(message.stream);
         if (message.error === null) stream.controller.close();
-        else stream.controller.error(new Error(`${attachment.placeId}: ${message.error}`));
+        else stream.controller.error(new PluginError("internal", `${attachment.placeId}: ${message.error}`));
         return;
       }
       case "state-set":
@@ -757,7 +757,7 @@ export class ConnectBridge {
     for (const [id, stream] of this.streams)
       if (stream.placeId === attachment.placeId) {
         this.streams.delete(id);
-        stream.controller.error(gone);
+        stream.controller.error(new PluginError("internal", gone.message));
       }
   }
 

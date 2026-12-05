@@ -2631,6 +2631,112 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(jobs).toEqual([{ kind: "exec.run", state: "succeeded" }]);
     daemon.socket.close();
   });
+
+  it("ends an exec.run job with its stream, not when the stream opens (#400)", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "exec",
+          version: "3.1.0",
+          external: false,
+          ops: [{ name: "exec.run", mode: "stream", level: "control" }],
+        },
+      ],
+    });
+    await daemon.next("grants");
+    await waitDaemonStatus("vps-1");
+    type WithPublish = { publish: (events: readonly { event: { type: string } }[]) => void };
+    const updates: { state: string; summary: string | null }[] = [];
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
+      const target = instance as unknown as WithPublish;
+      const original = target.publish.bind(target);
+      target.publish = (events) => {
+        for (const { event } of events)
+          if (event.type === "job.updated" && (event as { kind?: string }).kind === "exec.run")
+            updates.push(event as unknown as (typeof updates)[number]);
+        original(events);
+      };
+    });
+    // Jobs of earlier tests stay in this shared store; only the jobs of this test count.
+    const allJobs = () =>
+      inDurable((sql) =>
+        sql
+          .exec<{
+            state: string;
+            summary: string | null;
+          }>("SELECT state, summary FROM jobs WHERE kind = 'exec.run' ORDER BY rowid")
+          .toArray(),
+      );
+    const before = (await allJobs()).length;
+    const jobStates = async () => (await allJobs()).slice(before);
+    const run = async () => {
+      const seen = daemon.messages.length;
+      const response = await send("owner", "/op/exec.run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cardId: "vps-1", argv: ["tail", "-f", "log"], cwd: null, env: {} }),
+      });
+      expect(response.status).toBe(200);
+      const stream = Number((await daemon.next("stream-open", seen))["stream"]);
+      const reader = response.body!.getReader();
+      daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("line 1\n");
+      return { stream, reader };
+    };
+    const lastState = async (state: string) => {
+      for (let i = 0; i < 200; i++) {
+        const rows = await jobStates();
+        if (rows.at(-1)?.state === state) return rows;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`the last job did not reach ${state}`);
+    };
+
+    // A clean stream-end ends the job as succeeded.
+    const clean = await run();
+    expect(await jobStates()).toEqual([{ state: "running", summary: null }]);
+    daemon.send({ type: "stream-end", stream: clean.stream, error: null });
+    expect((await clean.reader.read()).done).toBe(true);
+    expect((await lastState("succeeded")).at(-1)).toEqual({ state: "succeeded", summary: null });
+
+    // A stream-end with an error ends the job as failed, with the daemon's reason.
+    const broken = await run();
+    expect((await jobStates()).at(-1)?.state).toBe("running");
+    daemon.send({ type: "stream-end", stream: broken.stream, error: "exit code 1" });
+    await expect(broken.reader.read()).rejects.toThrow();
+    expect((await lastState("failed")).at(-1)).toEqual({ state: "failed", summary: "vps-1: exit code 1" });
+
+    // A caller who closes the stream early ends the job, and the daemon stops the command.
+    const left = await run();
+    expect((await jobStates()).at(-1)?.state).toBe("running");
+    const closes = daemon.messages.length;
+    await left.reader.cancel();
+    expect(await daemon.next("stream-close", closes)).toMatchObject({ stream: left.stream });
+    expect((await lastState("failed")).at(-1)).toEqual({
+      state: "failed",
+      summary: "The stream was closed before it finished.",
+    });
+    // A late stream-end of the closed stream changes nothing.
+    daemon.send({ type: "stream-end", stream: left.stream, error: null });
+
+    // Each job publishes running, then exactly one end state.
+    expect(updates.map((update) => update.state)).toEqual([
+      "running",
+      "succeeded",
+      "running",
+      "failed",
+      "running",
+      "failed",
+    ]);
+    expect(await jobStates()).toHaveLength(3);
+    daemon.socket.close();
+  });
 });
 
 describe("tunnel rules of placed cards (#348)", () => {
