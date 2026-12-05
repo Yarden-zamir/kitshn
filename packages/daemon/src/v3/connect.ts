@@ -5,7 +5,7 @@
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
 import type { CardId, DaemonGrants } from "@kitshn/core/client";
-import type { BackupReport } from "./protocol.ts";
+import type { BackupReport, ExposureOutcome } from "./protocol.ts";
 import type { AccessTable, GrantTable } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import type { PluginHost, StreamSink } from "./plugin.ts";
@@ -106,6 +106,35 @@ export class MachineInfo {
   }
 }
 
+/**
+ * The last `exposure-result` of the Worker for each plugin. The plugin socket pushes each change to the owning plugin
+ * (`exposures-changed`) and sends the current one after `register`. An outcome outlives the socket of its plugin and
+ * the connection to kitshn, as the stored exposures of the Worker do. Known limit: it lives in memory only, so a plugin
+ * hears nothing after a daemon restart until it sends `expose`; revisit if a plugin needs it before its first `expose`.
+ */
+export class ExposureOutcomes {
+  readonly #outcomes = new Map<string, ExposureOutcome>();
+  readonly #listeners = new Set<(plugin: string, outcome: ExposureOutcome) => void>();
+
+  get(plugin: string): ExposureOutcome | null {
+    return this.#outcomes.get(plugin) ?? null;
+  }
+
+  /** Takes one `exposure-result`. The same outcome again (a reconnect, or a list that changed no hostname) is silent. */
+  set(plugin: string, outcome: ExposureOutcome) {
+    const next: ExposureOutcome = { accepted: outcome.accepted, dropped: outcome.dropped };
+    const last = this.#outcomes.get(plugin);
+    if (last !== undefined && JSON.stringify(last) === JSON.stringify(next)) return;
+    this.#outcomes.set(plugin, next);
+    for (const listener of this.#listeners) listener(plugin, next);
+  }
+
+  onChange(listener: (plugin: string, outcome: ExposureOutcome) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+}
+
 export interface ConnectionDeps {
   readonly identity: MachineIdentity;
   readonly version: string;
@@ -115,6 +144,8 @@ export interface ConnectionDeps {
   readonly access: AccessTable;
   readonly reach: ReachTable;
   readonly states: PluginStates;
+  /** Missing: the daemon keeps no `exposure-result` (tests of other parts). */
+  readonly exposures?: ExposureOutcomes;
   readonly jobs: JobRunner;
   /** Survives WebSocket reconnects so running jobs deliver progress and results on the active connection. */
   readonly jobHub?: JobHub;
@@ -311,6 +342,14 @@ export class Connection {
         return;
       case "state":
         deps.states.set(message.plugin, message.scope ?? "machine", message.blob, message.rev);
+        return;
+      case "exposure-result":
+        // The Worker checks a list only when it gets it. So a bucket with a dropped hostname goes out again with the
+        // next exposure change of any plugin, and on each `expose` of its plugin (`PluginHost.recheckExposures`).
+        // Known limit: a hostname that another machine frees stays dropped until then or until the next connection;
+        // revisit when the Worker stores dropped exposures and checks them again itself.
+        if (message.dropped.length > 0) this.#sentExposures.delete(message.plugin);
+        deps.exposures?.set(message.plugin, message);
         return;
       case "request-answer": {
         const pending = this.#requests.get(message.requestId);

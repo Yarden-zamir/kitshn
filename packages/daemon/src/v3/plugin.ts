@@ -124,6 +124,14 @@ export class PluginHost {
     this.#exposuresMaybeChanged();
   }
 
+  /**
+   * Tells the listeners with no change, so the connection sends again each bucket whose last answer of the Worker
+   * dropped a hostname (connect.ts). A hostname that was taken can be free now.
+   */
+  recheckExposures() {
+    this.#emit("exposures");
+  }
+
   setExternalExposures(name: string, exposures: readonly Exposure[]) {
     const entry = this.#externals.get(name);
     if (entry === undefined) throw new Error(`${name} is not registered`);
