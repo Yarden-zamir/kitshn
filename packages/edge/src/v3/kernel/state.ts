@@ -37,6 +37,8 @@ export interface V3State {
   /** `pauseMode !== "off"`, kept for readers that know only Pause. */
   readonly paused: boolean;
   readonly pauseMode: PauseMode;
+  /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
+  readonly viewer: MemberId;
   /** The viewer is an owner of admin: the UI offers admin-only actions, such as the layout write, only then. */
   readonly admin: boolean;
   /** The pending Asks that this viewer can answer. */
@@ -149,6 +151,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     paused: pauseMode !== "off",
     pauseMode,
     admin,
+    viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
   };

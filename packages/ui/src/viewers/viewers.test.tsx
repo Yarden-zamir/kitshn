@@ -88,6 +88,68 @@ describe("LiveStreamViewer", () => {
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByRole("log").textContent).not.toContain("old line");
   });
+
+  it("waits on a passkey gate, then starts the passkey stream from the gated button", async () => {
+    const plain = controlled();
+    const passkey = controlled();
+    const started = vi.fn(passkey.source);
+    const gate = { kind: "passkey", reason: "Requires passkey via Owner → control Wire on Owner." } as const;
+    render(
+      <LiveStreamViewer
+        source={plain.source}
+        passkeySource={started}
+        gate={gate}
+        label="Logs of riffle"
+        startLabel="Open live logs"
+      />,
+    );
+    expect(screen.getByText("NOT STARTED")).toBeTruthy();
+    expect(
+      screen.getByText("🔑 Requires passkey via Owner → control Wire on Owner.", {
+        selector: ".muted",
+      }),
+    ).toBeTruthy();
+    expect(started).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Open live logs Passkey" }));
+    expect(started).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("LIVE")).toBeTruthy();
+    passkey.line("web-1 | up");
+    expect(screen.getByRole("log").textContent).toContain("web-1 | up");
+  });
+
+  it("turns a passkey refusal at run time into the gated button, not a raw refusal", async () => {
+    let end: (state: "passkey", note: { text: string; askId: null }) => void = () => {};
+    const source: StreamSource = (_onLine, onEnd) => {
+      end = onEnd;
+      return () => {};
+    };
+    const passkey = controlled();
+    const started = vi.fn(passkey.source);
+    render(
+      <LiveStreamViewer source={source} passkeySource={started} label="Logs" startLabel="Open live logs" />,
+    );
+    act(() => end("passkey", { text: "Live logs need a passkey. Confirm it to start them.", askId: null }));
+    expect(screen.getByText("NEEDS PASSKEY")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open live logs Passkey" }));
+    expect(started).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks a denied stream with a disabled button and never starts it", () => {
+    const plain = controlled();
+    const started = vi.fn(plain.source);
+    render(
+      <LiveStreamViewer
+        source={started}
+        gate={{ kind: "deny", reason: "Needs use on riffle." }}
+        label="Logs"
+      />,
+    );
+    expect((screen.getByRole("button", { name: "Open logs Blocked" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(started).not.toHaveBeenCalled();
+  });
 });
 
 describe("AddressPill", () => {

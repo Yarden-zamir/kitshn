@@ -61,6 +61,10 @@ import {
 import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
 import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
 import { MoveTo } from "./MoveTo.tsx";
+import { RoomChip } from "./EntityText.tsx";
+import { ImpactBar, MoveHeadline, cardsSubject, type ImpactPreview } from "./Impact.tsx";
+import { folderMoveDiff, kernelGate, moveDiff, moveGate, publicGate } from "./impact.ts";
+import { GATE_GLYPH, gateSentence } from "./ActionGate.tsx";
 import {
   CELL_H,
   CELL_W,
@@ -2088,17 +2092,25 @@ export function RoomsMap(props: RoomsMapProps) {
       (error: unknown) => store.setNotice(`Could not copy ${url}: ${String(error)}`),
     );
   };
+  /** Make public / Turn public off, with its gate: a passkey or an approval shows under the label. */
+  const publicItem = (card: Card): MenuItem => {
+    const gate = publicGate(graph, snapshot.viewer, [card], !card.public, now);
+    const text = card.public ? "Turn public off" : "Make public";
+    return {
+      id: "public",
+      label: gate.kind === "allow" ? text : `${text} ${GATE_GLYPH[gate.kind]}`,
+      disabled: gate.kind === "deny",
+      ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
+      onSelect: () => void store.run("card.set_public", { cardId: card.id, public: !card.public }),
+    };
+  };
   const cardItems = (card: Card): MenuItem[] => {
     const address = cardFace(card).address;
     return [
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
-      {
-        id: "public",
-        label: card.public ? "Turn public off" : "Make public",
-        onSelect: () => void store.run("card.set_public", { cardId: card.id, public: !card.public }),
-      },
+      publicItem(card),
       {
         id: "copy",
         label: "Copy address",
@@ -2137,7 +2149,8 @@ export function RoomsMap(props: RoomsMapProps) {
         return `${text} into folder ${intent.folder.name}`;
       case "slot":
         // Name the Room as soon as one card changes rooms, also when the dragged card stays.
-        if (cards.every((each) => each.roomId === intent.roomId)) return `Move ${text}`;
+        if (cards.every((each) => each.roomId === intent.roomId))
+          return `Reorder ${text} in ${roomName(intent.roomId)}`;
         return intent.roomId === PRIVATE_ROOM_ID
           ? `Make ${text} private`
           : `Move ${text} to ${roomName(intent.roomId)}`;
@@ -2155,7 +2168,8 @@ export function RoomsMap(props: RoomsMapProps) {
         return `Into folder ${intent.folder.name}`;
       case "slot":
         if (summing) return `⌘ Sum Wires of ${roomName(card.roomId)} and ${roomName(intent.roomId)}`;
-        if (intent.roomId === card.roomId) return intent.edge ? "Push aside" : `Move ${title}`;
+        if (intent.roomId === card.roomId)
+          return intent.edge ? "Push aside" : `Reorder in ${roomName(intent.roomId)}`;
         return intent.roomId === PRIVATE_ROOM_ID ? "Make private" : `Move to ${roomName(intent.roomId)}`;
     }
   };
@@ -2215,6 +2229,54 @@ export function RoomsMap(props: RoomsMapProps) {
         ),
         behind: [],
         text: folderGhostText(room, drag.intent),
+      };
+    }
+    return null;
+  })();
+
+  /** What a drop to another Room does to access, and the gate that it needs, for the preview bar. */
+  const impact = ((): ImpactPreview | null => {
+    if (drag?.kind === "card" && drag.moved && drag.intent !== null) {
+      const { card, group, intent } = drag;
+      if (group.length === 0 && intent.kind === "slot" && drag.sum && canSum(card.roomId, intent.roomId))
+        return null;
+      const to = intent.kind === "into-folder" ? intent.folder.id : intent.roomId;
+      const cards = [card, ...group];
+      const room = graph.rooms.get(to);
+      if (room === undefined || cards.every((each) => each.roomId === to)) return null;
+      const froms = new Set(cards.map((each) => each.roomId));
+      const [only] = froms;
+      return {
+        head: (
+          <MoveHeadline
+            subject={cardsSubject(cards)}
+            from={froms.size === 1 && only !== undefined ? (graph.rooms.get(only) ?? null) : null}
+            to={room}
+          />
+        ),
+        diff: moveDiff(graph, cards, to, now),
+        gate: moveGate(graph, snapshot.viewer, cards, to, now),
+      };
+    }
+    if (drag?.kind === "folder" && drag.moved && drag.intent !== null) {
+      const { room } = drag.folder;
+      const to = graph.rooms.get(drag.intent.roomId);
+      if (to === undefined || room.parentRoomId === null || to.id === room.parentRoomId) return null;
+      return {
+        head: (
+          <MoveHeadline
+            subject={<RoomChip room={room} />}
+            from={graph.rooms.get(room.parentRoomId) ?? null}
+            to={to}
+          />
+        ),
+        diff: folderMoveDiff(graph, room, to.id, now),
+        gate: kernelGate(
+          graph,
+          snapshot.viewer,
+          { op: "room.move", input: { roomId: room.id, toParentRoomId: to.id } },
+          now,
+        ),
       };
     }
     return null;
@@ -2365,7 +2427,11 @@ export function RoomsMap(props: RoomsMapProps) {
               label: "Delete room",
               danger: true,
               disabled: box.isPrivate || box.items.length > 0,
-              hint: box.isPrivate ? "The Private room stays." : "Move its cards and folders out first.",
+              ...(box.isPrivate || box.items.length > 0
+                ? {
+                    hint: box.isPrivate ? "The Private room stays." : "Move its cards and folders out first.",
+                  }
+                : {}),
               onSelect: () => void deleteRoom(box.room),
             },
           ];
@@ -2695,9 +2761,10 @@ export function RoomsMap(props: RoomsMapProps) {
               .reverse()}
             {ghost.lead}
           </div>
-          <span className="ghost-pill">{ghost.text}</span>
+          {impact === null && <span className="ghost-pill">{ghost.text}</span>}
         </div>
       )}
+      {impact && <ImpactBar graph={graph} now={now} {...impact} />}
       {roomPill !== null && drag && (
         <div
           ref={roomPillRef}
@@ -2751,7 +2818,9 @@ export function RoomsMap(props: RoomsMapProps) {
         <Dialog open onClose={() => setMoving(null)} heading={`Move ${cardFace(movingCard).title} to…`}>
           <MoveTo
             graph={graph}
-            current={movingCard.roomId}
+            cards={[movingCard]}
+            viewer={snapshot.viewer}
+            now={now}
             onMove={(toRoomId) => {
               setMoving(null);
               land(cardTarget(movingCard.id));

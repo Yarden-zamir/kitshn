@@ -3,6 +3,9 @@ import { createPortal } from "react-dom";
 
 export const TOOLTIP_DELAY_MS = 300;
 const GAP = 6;
+/** The `.tip` max width (16rem) and the gutter that keeps it inside the viewport. */
+const TIP_MAX = 256;
+const EDGE = 8;
 
 type Place = { readonly x: number; readonly y: number; readonly below: boolean };
 
@@ -33,7 +36,10 @@ export function Tooltip({ content, children }: TooltipProps) {
     const rect = element?.getBoundingClientRect();
     if (!rect) return;
     const below = rect.top < 48;
-    setPlace({ x: rect.left + rect.width / 2, y: below ? rect.bottom + GAP : rect.top - GAP, below });
+    // Known limit: it clamps for the widest tip, so a short tip near an edge sits a little off its anchor.
+    const half = Math.min(TIP_MAX, window.innerWidth - 2 * EDGE) / 2;
+    const x = Math.min(Math.max(rect.left + rect.width / 2, EDGE + half), window.innerWidth - EDGE - half);
+    setPlace({ x, y: below ? rect.bottom + GAP : rect.top - GAP, below });
   };
   const hide = () => {
     cancel();

@@ -193,7 +193,9 @@ export function demoGraph(now: number): GraphInput {
       set("owners", "owners", ["you"]),
     ],
     wires: [
-      wire("w-owner", "room:owner", "you", "control"),
+      // A passkey on admin, so the demo shows the gates of the one rule (impact.ts) on Rooms that you do not wire.
+      wire("w-owner", "room:owner", "you", "control", { needsPasskey: true }),
+      wire("w-games-you", "room:games", "you", "control", { asks: "dana" as MemberId }),
       wire("w-home-you", "room:home-lab", "you", "control"),
       wire("w-home-family", "room:home-lab", "family", "use"),
       wire("w-home-claude", "room:home-lab", "claude-laptop", "use", {
@@ -461,6 +463,7 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
   let snapshot: RoomsSnapshot = {
     graph: demoGraph(Date.now()),
     pauseMode: "off",
+    viewer: DEMO_VIEWER,
     admin: true,
     layout: EMPTY_LAYOUT,
   };

@@ -41,6 +41,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
+import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel, HoistCardWires, PromoteWires } from "../rooms/GroupPanel.tsx";
 import { DeviceInviteDialog } from "../rooms/DeviceInviteDialog.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
@@ -683,16 +684,19 @@ function CardPanel({
 }: CardPanelProps) {
   const face = cardFace(card);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
-  const [logsEntry, setLogsEntry] = useState(() => ({
+  const logsOf = () => ({
     source,
     id: card.id,
     kind: card.kind,
     stream: source.logs(card),
-  }));
+    passkeyStream: source.logs(card, { passkey: true }),
+  });
+  const [logsEntry, setLogsEntry] = useState(logsOf);
   if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.kind !== card.kind) {
-    setLogsEntry({ source, id: card.id, kind: card.kind, stream: source.logs(card) });
+    setLogsEntry(logsOf());
   }
   const logs = logsEntry.stream;
+  const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   return (
     <OverlayPanel heading={face.title} onClose={onClose}>
@@ -723,7 +727,9 @@ function CardPanel({
         <div className="label">Room</div>
         <MoveTo
           graph={graph}
-          current={card.roomId}
+          cards={[card]}
+          viewer={snapshot.viewer}
+          now={now}
           onMove={(toRoomId) => void moveCards(store, graph, [card], toRoomId)}
         />
         <CardDisplaySettings
@@ -755,7 +761,15 @@ function CardPanel({
           onRemoved={onAppRemoved}
         />
         {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
-        {logs && <LiveStreamViewer source={logs} label={`Logs of ${face.title}`} />}
+        {logs && (
+          <LiveStreamViewer
+            source={logs}
+            passkeySource={logsEntry.passkeyStream}
+            gate={logsGated ?? undefined}
+            label={`Logs of ${face.title}`}
+            startLabel="Open live logs"
+          />
+        )}
         {FILE_KINDS.has(card.kind) && <FileViewer onUpload={(file) => source.upload(card.id, file)} />}
       </div>
     </OverlayPanel>

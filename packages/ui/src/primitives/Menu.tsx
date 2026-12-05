@@ -18,7 +18,8 @@ export interface MenuItem {
   readonly onSelect: () => void;
   readonly danger?: boolean;
   readonly disabled?: boolean;
-  /** Why a disabled item is off. It shows under the label, so it never hides in a tooltip. */
+  /** Why a disabled item is off, or what an item needs (a passkey, an approval). It shows under the label, so it never
+   * hides in a tooltip. */
   readonly hint?: string;
 }
 
@@ -94,7 +95,7 @@ export function MenuPopover({ label, items, anchor, onClose, opener }: MenuPopov
           type="button"
           role="menuitem"
           tabIndex={-1}
-          className={cx(item.danger && "danger", item.disabled && item.hint !== undefined && "has-hint")}
+          className={cx(item.danger && "danger", item.hint !== undefined && "has-hint")}
           disabled={item.disabled}
           onClick={() => {
             onClose(true);
@@ -102,7 +103,7 @@ export function MenuPopover({ label, items, anchor, onClose, opener }: MenuPopov
           }}
         >
           {item.label}
-          {item.disabled && item.hint !== undefined && <span className="menu-hint">{item.hint}</span>}
+          {item.hint !== undefined && <span className="menu-hint">{item.hint}</span>}
         </button>
       ))}
     </div>,

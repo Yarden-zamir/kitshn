@@ -30,6 +30,7 @@ import type { RoomsSnapshot } from "./source.ts";
 const NOW = Date.UTC(2026, 11, 1, 12);
 const snapshot = (): RoomsSnapshot => ({
   graph: demoGraph(NOW),
+  viewer: "you" as MemberId,
   pauseMode: "off",
   admin: true,
   layout: EMPTY_LAYOUT,

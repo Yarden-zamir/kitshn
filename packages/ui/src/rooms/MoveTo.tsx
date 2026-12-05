@@ -1,6 +1,10 @@
-// The Rooms and Folders that cards can move to (`card.move`), as one button each. The current one is pressed.
-import type { Graph, Room, RoomId } from "@kitshn/core/client";
+// The Rooms and Folders that cards can move to (`card.move`), as one button each. The current one is pressed. Under
+// each other Room: its gate for the viewer and what the move does to access (impact.ts).
+import type { Card, Graph, MemberId, Room, RoomId } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
+import { GateTag } from "./ActionGate.tsx";
+import { AccessRow } from "./Impact.tsx";
+import { changesAccess, moveDiff, moveGate } from "./impact.ts";
 
 /** `Home lab / Media` for a Folder, the name for a top-level Room. */
 export const roomLabel = (graph: Graph, room: Room) =>
@@ -10,26 +14,40 @@ export const roomLabel = (graph: Graph, room: Room) =>
 
 export interface MoveToProps {
   readonly graph: Graph;
-  /** The Room that holds every card to move, or null when they sit in several. */
-  readonly current: RoomId | null;
+  /** The cards to move. */
+  readonly cards: readonly Card[];
+  /** The leaf Member of the viewer, for the gate of each move. */
+  readonly viewer: MemberId;
+  readonly now: number;
   readonly onMove: (toRoomId: RoomId) => void;
 }
 
-export function MoveTo({ graph, current, onMove }: MoveToProps) {
+export function MoveTo({ graph, cards, viewer, now, onMove }: MoveToProps) {
   return (
     <div className="move-to" role="group" aria-label="Move to">
-      {[...graph.rooms.values()].map((room) => (
-        <Button
-          key={room.id}
-          size="sm"
-          pressed={room.id === current}
-          onClick={() => {
-            if (room.id !== current) onMove(room.id);
-          }}
-        >
-          {roomLabel(graph, room)}
-        </Button>
-      ))}
+      {[...graph.rooms.values()].map((room) => {
+        const current = cards.every((card) => card.roomId === room.id);
+        const gate = current ? null : moveGate(graph, viewer, cards, room.id, now);
+        const diff = current ? null : moveDiff(graph, cards, room.id, now);
+        return (
+          <div key={room.id} className="move-to-row">
+            <span className="move-to-pick">
+              <Button
+                size="sm"
+                pressed={current}
+                disabled={gate?.kind === "deny"}
+                onClick={() => {
+                  if (!current) onMove(room.id);
+                }}
+              >
+                {roomLabel(graph, room)}
+              </Button>
+              {gate && <GateTag gate={gate} compact />}
+            </span>
+            {diff && changesAccess(diff) && <AccessRow graph={graph} diff={diff} now={now} />}
+          </div>
+        );
+      })}
     </div>
   );
 }

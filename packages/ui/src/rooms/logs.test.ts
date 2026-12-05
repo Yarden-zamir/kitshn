@@ -96,6 +96,33 @@ describe("httpRoomsSource.logs", () => {
     expect(run.note?.text).toContain("No Wire allows it.");
   });
 
+  it("ends as passkey on a passkey refusal, with no fallback call", async () => {
+    const fetch = opFetch({
+      "/op/compose.logs_live": () =>
+        Response.json(
+          {
+            ok: false,
+            error: {
+              code: "passkey",
+              message: "This op needs a passkey: retry on /op/passkey/compose.logs_live.",
+            },
+          },
+          { status: 403 },
+        ),
+    });
+    const run = await collect(httpRoomsSource.logs(card("riffle", "compose-app"))!);
+    expect(run.end).toBe("passkey");
+    expect(run.note?.text).toBe("Live logs need a passkey. Confirm it to start them.");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("streams through /op/passkey/<op> with { passkey: true }", async () => {
+    const fetch = opFetch({ "/op/passkey/compose.logs_live": () => bytes("web-1 | up\n") });
+    const run = await collect(httpRoomsSource.logs(card("riffle", "compose-app"), { passkey: true })!);
+    expect(bodyOf(fetch, "/op/passkey/compose.logs_live")).toEqual({ cardId: "riffle" });
+    expect(run.lines.map((line) => line.text)).toEqual(["web-1 | up"]);
+  });
+
   it("names an offline machine for not-found, with no fallback call", async () => {
     const fetch = opFetch({
       "/op/compose.logs_live": () =>

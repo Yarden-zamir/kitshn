@@ -1168,6 +1168,7 @@ describe("demo seed and /api/state", () => {
         "siteMeta",
         "uiLayout",
         "wires",
+        "viewer",
       ].sort(),
     );
     const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
