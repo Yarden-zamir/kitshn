@@ -51,7 +51,7 @@ import {
   type WireId,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../../core/attest.ts";
+import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../shared/attest.ts";
 import * as store from "../db/store.ts";
 import { PluginError, checksCallerItself, type OpContext } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
@@ -76,7 +76,7 @@ import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { isAdmin } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
-import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../../core/kinds.ts";
+import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";

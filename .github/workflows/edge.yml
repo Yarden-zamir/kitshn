@@ -45,7 +45,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: pnpm install --frozen-lockfile
-      # wrangler, @cloudflare/vitest-plugin, @cloudflare/vite-plugin and miniflare each pin a workerd. Two versions
+      # wrangler, @cloudflare/vitest-plugin and miniflare each pin a workerd. Two versions
       # mean that the tests and `wrangler dev` run different runtimes.
       - name: workerd lockstep
         run: |
@@ -57,21 +57,6 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run test
       - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-      # K-701: a compiled binary reads the peer user id with the daemon's code, so a Bun without `socket.fd` fails here.
-      - name: Peer user id self-test, compiled for linux-x64 (K-701)
-        working-directory: packages/daemon
-        run: bun build src/peer.selftest.ts --compile --outfile="$RUNNER_TEMP/selftest" && "$RUNNER_TEMP/selftest"
-      # K-722: a root daemon enters the folder of a run only as the exec user.
-      - name: Exec as another user, from root (K-722)
-        working-directory: packages/daemon
-        run: sudo "$(command -v bun)" --bun vitest run src/exec.root.test.ts
-      # K-2005: the door helper with real traffic in network namespaces, the Docker DNAT path and a reboot included.
-      - name: Door helper traffic test (K-2005)
-        working-directory: packages/daemon
-        run: |
-          command -v nft >/dev/null || sudo apt-get install -y -q nftables
-          bun -e 'import { HELPER } from "./src/doors.ts"; await Bun.write(`${process.env.RUNNER_TEMP}/doors`, HELPER)'
-          sudo sh test/doors-netns.sh "$RUNNER_TEMP/doors"
       - run: pnpm --filter @kitshn/edge run build:v3
       - name: The kitshn types build, and the .d.ts has no imports (K-801)
         working-directory: packages/kitshn
@@ -83,32 +68,9 @@ jobs:
           name: kitshn-edge
           path: packages/edge/dist/kitshn-v3-edge.tar.gz
 
-  # K-701: the same self-test on a native arm64 runner, for the linux-arm64 daemon.
-  selftest-arm64:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || '' }}
-      # The commit that this job builds: the PR head of a dispatch, else the pushed or tested commit.
-      - run: echo "KITSHN_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - run: pnpm install --frozen-lockfile
-      - name: Peer user id self-test, compiled for linux-arm64 (K-701)
-        working-directory: packages/daemon
-        run: bun build src/peer.selftest.ts --compile --outfile="$RUNNER_TEMP/selftest" && "$RUNNER_TEMP/selftest"
-
   release:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    needs: [check, selftest-arm64]
+    needs: [check]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -139,19 +101,7 @@ jobs:
         working-directory: packages/kitshn
         run: |
           pnpm run build
-          node scripts/build.ts --v3
-          mv dist/kitshn-v3.mjs dist/kitshn.mjs
           pnpm pack --out dist/kitshn.tgz
-      # K-723: the schemas of the local socket and the contract tests, for providers in other repos. No registry: a
-      # provider depends on the release asset of one edge-<version>.
-      - name: Pack @kitshn/local and the contract tests (K-723)
-        env:
-          PR: ${{ inputs.pr }}
-        run: |
-          version="0.0.0-${PR:+pr.$PR.}edge.${KITSHN_SHA:0:12}"
-          for package in local contract; do
-            (cd "packages/$package" && pnpm run build && npm pkg set version="$version" && pnpm pack --out "dist/$package.tgz")
-          done
       - uses: actions/download-artifact@v8
         with:
           name: kitshn-edge
@@ -171,8 +121,6 @@ jobs:
           # The v3 bundle under the v2 name, which install (K-1203) and rollout (K-636) download.
           cp kitshn-v3-edge.tar.gz "$out/kitshn-edge.tar.gz"
           cp packages/kitshn/dist/kitshn.mjs packages/kitshn/dist/kitshn.tgz "$out"/
-          cp packages/local/dist/local.tgz "$out/kitshn-local.tgz"
-          cp packages/contract/dist/contract.tgz "$out/kitshn-contract-tests.tgz"
           # K-636: kitshn rollout <version> runs the bootstrap of that release.
           cp packages/edge/public/install "$out/kitshn-install.sh"
           # Each daemon is a Bun binary with its runtime inside (85 to 105 MB); gzip takes it to about a third.

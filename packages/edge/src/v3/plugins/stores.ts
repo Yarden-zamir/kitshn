@@ -1,7 +1,7 @@
 // The `stores` edge plugin: one storage and injection path for `secret-store` cards (AES-256-GCM under a master key
 // outside the Durable Object) and `value-store` cards (plain). `view` lists, `use` reads and injects, `control` writes.
 // A pull request preview (section 2.4) gets a key only when its store allows previews, or its preview override value.
-import { SECRET_STORE, VALUE_STORE } from "../../core/kinds.ts";
+import { SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import type { StoreValue } from "../db/store.ts";

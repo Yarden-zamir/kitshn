@@ -1,18 +1,18 @@
 // The `cf-app` edge plugin: a Cloudflare Worker (or Workers Static Assets site) as a card, with a `worker` exposure
 // for its hostnames and the ops `storage`, `assets_session`, `deploy`, `teardown`, `logs` and `logs_live`.
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
-import { CF_APP_KIND } from "../../core/kinds.ts";
+import { CF_APP_KIND } from "../shared/kinds.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { STATIC_SITE } from "kitshn/recipe";
-import type { LogAnswer } from "../../core/logs.ts";
+import type { LogAnswer } from "../shared/logs.ts";
 import {
   STATIC_WORKER,
   parseConfigFile,
   parseManifest,
   parseWorkerSecrets,
   workerMetadata,
-} from "../../core/cf-worker.ts";
+} from "./cf-worker.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { cardHostnames } from "../kernel/hosts.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";

@@ -1,6 +1,6 @@
 // K-602, K-1706: machine joins and key codes. An owner makes a one-time code on the map. The machine trades it on a
 // public route below the `/join` Access path, where the code itself is the secret. `kitshn join` and `kitshn rekey`
-// (the kitshn 2 CLI in packages/daemon/src/main.ts) send these requests and read `{ error }` on a refusal.
+// (packages/daemon/src/v3/setup-cli.ts) send these requests and read `{ error }` on a refusal.
 import {
   PLACE_KIND,
   PRIVATE_ROOM_ID,
@@ -10,7 +10,7 @@ import {
   type MemberId,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { fingerprintOf, parsePublicKey, sealJoin } from "../../core/machine.ts";
+import { fingerprintOf, parsePublicKey, sealJoin } from "../shared/machine.ts";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
@@ -71,7 +71,7 @@ const decodeRekey = (blob: ArrayBuffer) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(RekeyRecord))(new TextDecoder().decode(blob));
 const newCode = (prefix: string) => `${prefix}${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
 
-/** The refusal shape of the kitshn 2 CLI: it prints `error` as it is. */
+/** The refusal shape that `kitshn join` and `kitshn rekey` read: they print `error` as it is. */
 const refuse = (status: number, message: string) => Response.json({ error: message }, { status });
 
 export interface JoinContext {

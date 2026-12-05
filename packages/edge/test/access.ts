@@ -1,8 +1,5 @@
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { vi } from "vitest";
-import worker from "../src/worker/index.ts";
 
 const TEAM = "https://team.example.com";
 const keys = await generateKeyPair("RS256");
@@ -35,15 +32,4 @@ export function stubAccessCerts() {
     if (url === `${TEAM}/cdn-cgi/access/certs`) return Response.json({ keys: [jwk] });
     throw new Error(`Unexpected fetch: ${url}`);
   });
-}
-
-/** One request to the Worker on the admin host, as Cloudflare sends it. */
-export async function send(path: string, init: RequestInit<IncomingRequestCfProperties> = {}) {
-  const request = new Request<unknown, IncomingRequestCfProperties>(`https://kit.example.com${path}`, init);
-  const ctx = createExecutionContext();
-  const response = await worker.fetch(request, env, ctx);
-  // Read the whole body here: an unread body keeps the request to the Durable Object open, so a later eviction waits.
-  const body = [101, 204, 205, 304].includes(response.status) ? null : await response.arrayBuffer();
-  await waitOnExecutionContext(ctx);
-  return new Response(body, response);
 }

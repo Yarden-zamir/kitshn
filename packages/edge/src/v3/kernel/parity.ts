@@ -4,7 +4,7 @@
 import { PLACE_KIND, leavesOf, type Card, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
-import { FILE_KIND, SITE_KIND } from "../../core/kinds.ts";
+import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks, decodeSpec } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";

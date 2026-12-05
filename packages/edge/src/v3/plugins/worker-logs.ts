@@ -1,6 +1,5 @@
-// K-1806, K-1807: the Worker logs of the v3 `cf-app` plugin: a copy of the v2 helpers (`src/worker/logs.ts`), so
-// `src/v3` needs nothing from `src/worker`, which goes at the cutover.
-import { LOG_LINES, type LogAnswer, type LogSearch, telemetryLine } from "../../core/logs.ts";
+// K-1806, K-1807: the Worker logs of the `cf-app` plugin.
+import { LOG_LINES, type LogAnswer, type LogSearch, telemetryLine } from "../shared/logs.ts";
 import { CloudflareError } from "./cloudflare.ts";
 
 type Api = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;

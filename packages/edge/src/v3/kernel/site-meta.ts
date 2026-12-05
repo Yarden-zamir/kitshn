@@ -4,7 +4,7 @@
 import type { Card, CardId } from "@kitshn/core";
 import { ICON_LIMIT, iconType } from "kitshn/icon";
 import { Option, Schema } from "effect";
-import { SiteMeta } from "../../core/reads.ts";
+import { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 
 /** The `plugin_kv` kind of the cached metadata, one row per card. */

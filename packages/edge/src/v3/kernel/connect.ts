@@ -39,8 +39,8 @@ import {
   type StateScope,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
-import { pluginOwnsKind } from "../../core/attest.ts";
-import { connectText, newChallenge, verifyForHosts } from "../../core/machine.ts";
+import { pluginOwnsKind } from "../shared/attest.ts";
+import { connectText, newChallenge, verifyForHosts } from "../shared/machine.ts";
 import { JOB_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
@@ -59,7 +59,7 @@ import {
   exposureScopeKey,
   type DaemonTunnel,
 } from "./hosts.ts";
-import { MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../../core/kinds.ts";
+import { MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../shared/kinds.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 

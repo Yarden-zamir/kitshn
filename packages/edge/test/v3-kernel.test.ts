@@ -27,7 +27,7 @@ import {
 } from "../src/v3/db/store.ts";
 import { PRIVATE_ROOM_ID, buildGraph, checkK105, opNames, validateGraph, type CardId } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
-import { fingerprintOf, newMachineKey, openJoin } from "../src/core/machine.ts";
+import { fingerprintOf, newMachineKey, openJoin } from "../src/v3/shared/machine.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
@@ -42,7 +42,7 @@ import {
 import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
-import type { Diagnostics, PluginsList, StateSummary } from "../src/core/reads.ts";
+import type { Diagnostics, PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import worker, {
   TEST_IDENTITY_HEADER,
   TEST_OBJECT_HEADER,

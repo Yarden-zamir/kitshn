@@ -5,7 +5,7 @@
 import type { CardId } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
-import { COMPOSE_APP_KIND } from "../../core/kinds.ts";
+import { COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";

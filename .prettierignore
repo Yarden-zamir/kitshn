@@ -8,4 +8,3 @@ pnpm-lock.yaml
 packages/edge/public/install
 dist/
 packages/edge/public/join
-packages/local/protocol.lock.json

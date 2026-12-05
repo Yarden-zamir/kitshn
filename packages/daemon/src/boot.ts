@@ -1,5 +1,4 @@
-// The first steps of a daemon start, shared by the v2 entry (`entry.ts`) and the v3 entry (`v3/main.ts`). K-629: they
-// run before any other module of the daemon loads. Keep this file and its imports small.
+// The first steps of a daemon start (`v3/main.ts`). K-629: they run before any other module of the daemon loads. Keep this file and its imports small.
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { format } from "node:util";

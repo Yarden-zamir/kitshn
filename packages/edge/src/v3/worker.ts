@@ -2,8 +2,8 @@
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
 // identity and the demo map. It replaces the v2 Worker in place: the same script name, the same `KITSHN` binding of the
 // `Kitshn` class, and a Durable Object that imports its v2 state on its first start (`startStorage`).
-import { contentSecurityPolicy } from "../core/library.ts";
-import { escapeHtml } from "../core/html.ts";
+import { contentSecurityPolicy } from "./kernel/library.ts";
+import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";

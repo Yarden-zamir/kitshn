@@ -32,7 +32,7 @@ import {
   RoomView,
   StateSummary,
   WireView,
-} from "../../core/reads.ts";
+} from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";

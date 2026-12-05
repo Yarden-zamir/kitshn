@@ -1,6 +1,6 @@
 // Machine label placement and deterministic app card ID derivation for v3 deploys.
 import { PLACE_KIND, type Card, type CardId, type Graph } from "@kitshn/core";
-import { deployLabels, machineFacts } from "../../core/facts.ts";
+import { deployLabels, machineFacts } from "./facts.ts";
 import { cardTitle } from "./graph.ts";
 
 export interface PlaceRuntimeInfo {

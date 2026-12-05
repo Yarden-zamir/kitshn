@@ -284,7 +284,7 @@ export function daemonSocketOf(
 }
 
 /**
- * The plugin socket where a daemon v3 of `machineId` answers, or null. `kitshn rekey` of the kitshn 2 CLI asks it,
+ * The plugin socket where a daemon v3 of `machineId` answers, or null. `kitshn rekey` (setup-cli.ts) asks it,
  * because a daemon v3 promotes `machine.key.rekey` itself and a rename would race it. It tries every socket that a
  * daemon v3 of this machine can have: `KITSHN_PLUGINS_SOCKET`, the default socket or pipe, and the group socket of the
  * split-user setup. A daemon that answers with no status still counts as running.

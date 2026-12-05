@@ -12,8 +12,8 @@ import {
   compileAccess,
   effectiveAudience,
 } from "@kitshn/core/client";
-import { type Rule, circlePolicies } from "../../core/access.ts";
-import { type Resource, type State, activeShares } from "../../core/model.ts";
+import { type Rule, circlePolicies } from "./v2/access.ts";
+import { type Resource, type State, activeShares } from "./v2/model.ts";
 import { readV3GraphInput } from "./graph.ts";
 import { credentialLeaf, importLevel, principalOf, readV2State, rulePrincipal } from "./import.ts";
 

@@ -1,6 +1,5 @@
 // Daemon v3 wiring: the tables, the plugin host with the four built-in plugins, the link proxy, the plugin socket, the
-// backup engine and the `/connect` loop. `main.ts` loads this file after the start gate. The v2 entry (`../entry.ts`)
-// stays the release binary until the cutover (docs/v3/roadmap.md, WP5) switches the release to `--v3`.
+// backup engine and the `/connect` loop. `main.ts` loads this file after the start gate.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import {

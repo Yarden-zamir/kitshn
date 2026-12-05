@@ -3,10 +3,10 @@
 // published link breaks at the cutover.
 import { cardTarget, effectiveAudience, isPublic, type CardId } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { isLibraryId, objectKey } from "../../core/library.ts";
+import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
-import { FILE_KIND, SITE_KIND } from "../../core/kinds.ts";
+import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { FilesData, cardPrefix, isRelativePath } from "../plugins/files.ts";
 import { loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";

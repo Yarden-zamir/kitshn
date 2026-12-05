@@ -1,15 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   cloudflaredUrl,
-  expectedDaemonUid,
   expectedHash,
-  localSocket,
-  otherUsersSockets,
-  type Platform,
   pathsFor,
   releaseAsset,
   releaseFiles,
-  restartTunnel,
   serviceCommands,
   serviceFile,
   windowsElevated,
@@ -112,36 +107,6 @@ describe("daemon service (K-601)", () => {
     expect(task).toContain("--token-file &quot;C:\\k\\tunnel-token&quot;");
     expect(tunnelCommands("win32", "C:\\t.xml", -1).start[0]?.argv).toContain("\\kitshn\\tunnel");
   });
-
-  it("restarts the tunnel service on each platform, and fails with the steps that failed (K-634)", () => {
-    const ran = (platform: Platform, failing: string | null = null) => {
-      const argvs: Array<string> = [];
-      const outcome = restartTunnel(tunnelCommands(platform, "/t/tunnel", 501).restart, (argv) => {
-        argvs.push(argv.join(" "));
-        return argv[1] !== failing;
-      });
-      return { argvs, outcome };
-    };
-    expect(ran("darwin").argvs).toEqual([
-      "launchctl bootout gui/501 /t/tunnel",
-      "launchctl bootstrap gui/501 /t/tunnel",
-    ]);
-    expect(ran("linux").argvs).toContain("systemctl --user restart kitshn-tunnel.service");
-    expect(ran("win32").argvs).toEqual([
-      "schtasks /End /TN \\kitshn\\tunnel",
-      expect.stringContaining("kitshn-cloudflared.exe"),
-      "schtasks /Create /TN \\kitshn\\tunnel /XML /t/tunnel /F",
-      "schtasks /Run /TN \\kitshn\\tunnel",
-    ]);
-    expect(ran("linux").outcome).toEqual({ ok: true, exitCode: 0, output: "the tunnel restarted" });
-    // `bootout` of an agent that is not loaded fails, and means "already so".
-    expect(ran("darwin", "bootout").outcome.ok).toBe(true);
-    expect(ran("darwin", "bootstrap").outcome).toMatchObject({
-      ok: false,
-      output: expect.stringContaining("bootstrap"),
-    });
-  });
-
   it("reads the tunnel state from its service manager (K-605)", () => {
     expect(tunnelStateOf("linux", "active\n")).toBe("running");
     expect(tunnelStateOf("linux", "activating\n")).toBe("starting");
@@ -230,60 +195,6 @@ describe("daemon service (K-601)", () => {
       reason: expect.stringContaining("HTTP 504, and the GitHub API lists no"),
     });
   });
-
-  it("names the shared socket and the daemon user that a client expects there (K-701)", () => {
-    expect(pathsFor("linux", {}, "/home/u", 7).sharedSocket).toBe("/tmp/kitshn-7/kitshn.sock");
-    expect(expectedDaemonUid({}, "/tmp/kitshn-1000/kitshn.sock", 1001)).toBe(1000);
-    // Root reaches the private socket of the daemon user 7 and expects 7 there.
-    expect(expectedDaemonUid({}, "/run/user/7/kitshn/kitshn.sock", 0)).toBe(7);
-    expect(expectedDaemonUid({ KITSHN_DAEMON_UID: "1000" }, "/srv/k.sock", 1001)).toBe(1000);
-    expect(expectedDaemonUid({ KITSHN_DAEMON_UID: "kitshn" }, "/srv/k.sock", 1001)).toMatch(/not a user id/);
-    expect(expectedDaemonUid({ KITSHN_DAEMON_UID: "1e3" }, "/srv/k.sock", 1001)).toMatch(/not a user id/);
-    expect(expectedDaemonUid({}, "/tmp/kitshn-x/kitshn.sock", 5)).toBe(5);
-  });
-
-  it("finds the socket with no setting: its own, else the one shared socket of the user kitshn (K-701)", () => {
-    const root = pathsFor("linux", {}, "/root", 0);
-    const folder = { uid: 1000, mode: 0o40711, directory: true, socket: false };
-    const sock = { uid: 1000, mode: 0o140666, directory: false, socket: true };
-    const at =
-      (entries: Record<string, { uid: number; mode: number; directory: boolean; socket: boolean }>) =>
-      (path: string) =>
-        entries[path] ?? null;
-    const named = (uid: number) => (uid === 1000 ? "kitshn" : uid === 1001 ? "mallory" : null);
-    const daemon = { "/tmp/kitshn-1000": folder, "/tmp/kitshn-1000/kitshn.sock": sock };
-    const tmp = ["kitshn-1000", "kitshn-x", "other"];
-    expect(localSocket({ KITSHN_LOCAL_SOCKET: "/srv/k.sock" }, root, at({}), tmp, named)).toBe("/srv/k.sock");
-    expect(localSocket({}, root, at({ ...daemon, [root.socket]: sock }), tmp, named)).toBe(root.socket);
-    expect(localSocket({}, root, at(daemon), tmp, named)).toBe("/tmp/kitshn-1000/kitshn.sock");
-    expect(localSocket({}, root, at({}), tmp, named)).toBe(root.socket);
-    // The folder of another user, also with the right modes, is not the daemon's.
-    const mallory = {
-      "/tmp/kitshn-1001": { ...folder, uid: 1001 },
-      "/tmp/kitshn-1001/kitshn.sock": { ...sock, uid: 1001 },
-    };
-    expect(localSocket({}, root, at(mallory), ["kitshn-1001"], named)).toBe(root.socket);
-    // So "not running" names it, instead of only the caller's own socket.
-    expect(otherUsersSockets(at({ ...daemon, ...mallory }), [...tmp, "kitshn-1001"], named)).toEqual([
-      "/tmp/kitshn-1001/kitshn.sock (user mallory)",
-    ]);
-    // Another user's fake socket next to the daemon's neither counts nor blocks the daemon's.
-    expect(localSocket({}, root, at({ ...daemon, ...mallory }), [...tmp, "kitshn-1001"], named)).toBe(
-      "/tmp/kitshn-1000/kitshn.sock",
-    );
-    // A folder of kitshn that names another uid than its owner.
-    const renamed = { "/tmp/kitshn-1002": folder, "/tmp/kitshn-1002/kitshn.sock": sock };
-    expect(localSocket({}, root, at(renamed), ["kitshn-1002"], named)).toEqual({
-      refused: expect.stringContaining("belongs to user id 1000, not 1002"),
-    });
-    expect(
-      localSocket({}, root, at({ ...daemon, "/tmp/kitshn-1000": { ...folder, mode: 0o40777 } }), tmp, named),
-    ).toEqual({ refused: expect.stringContaining("mode 777") });
-    expect(localSocket({}, root, at({ ...daemon, ...renamed }), [...tmp, "kitshn-1002"], named)).toEqual({
-      several: ["/tmp/kitshn-1000/kitshn.sock", "/tmp/kitshn-1002/kitshn.sock"],
-    });
-  });
-
   it("names itself kitshn 2 and its protocol in one stable JSON line, so tools can tell it from KitSHn 1 (K-1714, K-724)", () => {
     expect(JSON.parse(versionJson("edge-abc", "2.1.0", 2))).toEqual({
       product: "kitshn",

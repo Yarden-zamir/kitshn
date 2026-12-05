@@ -15,7 +15,7 @@ updates:
       prefix: chore
       include: scope
     groups:
-      # wrangler, the Vite and Vitest plugins and miniflare each pin one workerd, so they move together. The
+      # wrangler, the Vitest plugin and miniflare each pin one workerd, so they move together. The
       # `workerd lockstep` step of edge.yml fails a PR that leaves two workerd versions in the lockfile.
       cloudflare:
         patterns: ["wrangler", "miniflare", "workerd", "@cloudflare/*"]
@@ -31,8 +31,6 @@ updates:
           - "@testing-library/*"
           - "happy-dom"
           - "playwright"
-          - "preact"
-          - "@preact/*"
         update-types: [minor, patch]
       build-test-lint:
         patterns: ["vite", "vitest", "typescript", "oxlint", "prettier", "@types/*"]
