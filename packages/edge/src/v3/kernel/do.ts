@@ -1,5 +1,6 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import {
+  KITSHN_ROOM_ID,
   ASK_DURATIONS,
   cardTarget,
   effectiveAudience,
@@ -149,7 +150,15 @@ import {
   refreshMeta,
   type Fetcher,
 } from "./site-meta.ts";
-import { LAYOUT_MAX_CHARS, LayoutWrite, adminGrants, canReadState, isAdmin, readState } from "./state.ts";
+import {
+  LAYOUT_MAX_CHARS,
+  LayoutWrite,
+  READ_MAP,
+  canReadState,
+  holdsTopRoom,
+  readState,
+  topRoomGrants,
+} from "./state.ts";
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
@@ -217,16 +226,26 @@ const STATUS: Record<OpError["code"], number> = {
 const noMemberMessage = (identity: { readonly verifier: Verifier; readonly externalId: string }) =>
   `No member holds ${identity.verifier}:${identity.externalId}. Add it as a Member on the kitshn map.`;
 
-/** Why an owner route refuses the viewer, or null: it needs a full admin grant, with a passkey login where the Wire asks one. */
-function adminRefusal(graph: Graph, viewer: MemberId, passkey: boolean, now: number): Response | null {
-  const grants = adminGrants(graph, viewer, now);
-  if (grants.length === 0) return error(403, "refused", "Only an owner of admin reads or does this.");
+/**
+ * Why an owner route refuses the viewer, or null: it needs `control` on the top Room for `op`, with a passkey login
+ * where the Wire asks one.
+ */
+function topRoomRefusal(
+  graph: Graph,
+  viewer: MemberId,
+  op: string,
+  passkey: boolean,
+  now: number,
+): Response | null {
+  const grants = topRoomGrants(graph, viewer, op, now);
+  if (grants.length === 0)
+    return error(403, "refused", `Only a member with control on the Room ${KITSHN_ROOM_ID} does this.`);
   return grants.some((grant) => !grant.needsPasskey || passkey)
     ? null
     : error(
         403,
         "passkey",
-        `Your admin Wire needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`,
+        `Your Wire on the Room ${KITSHN_ROOM_ID} needs a passkey login for this: retry under ${PASSKEY_PREFIX}machines/.`,
       );
 }
 
@@ -981,8 +1000,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const machineRoute = machineAdminRoute(path);
     if (machineRoute !== null) {
       if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
-      // A machine join and a new key raise access, so they need what an admin op needs: a passkey where the Wire asks one.
-      const refused = adminRefusal(graph, memberId, caller.passkey, now);
+      // A machine join and a new key raise access, so they need what an owner op needs: a passkey where the Wire asks one.
+      const refused = topRoomRefusal(graph, memberId, `machine.${machineRoute.kind}`, caller.passkey, now);
       if (refused !== null) return refused;
       return machineRoute.kind === "join"
         ? mintJoin(request, this.joinContext(graph, now), memberId)
@@ -1036,9 +1055,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return Response.json(readState(sql, graph, memberId, now));
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
-      // The layout is one shared map arrangement, so only an owner of admin writes it.
-      if (!isAdmin(graph, memberId, now))
-        return error(403, "refused", "Only an owner of admin arranges the shared map.");
+      // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
+      if (!holdsTopRoom(graph, memberId, "layout.set", now))
+        return error(
+          403,
+          "refused",
+          `Only a member with control on the Room ${KITSHN_ROOM_ID} arranges the shared map.`,
+        );
       return this.putLayout(request);
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
@@ -1334,7 +1357,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (request.method !== "GET") return error(405, "invalid", "Read site metadata with GET.");
     const card = graph.cards.get(route.cardId as CardId);
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
-    const admin = isAdmin(graph, viewer, now);
+    const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
     const mine = audience?.grants.filter((grant) => grant.leafId === viewer) ?? [];
     if (card === undefined || audience === null || !(admin || audience.publicView || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);

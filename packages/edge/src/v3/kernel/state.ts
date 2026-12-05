@@ -1,7 +1,8 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import {
-  adminCard,
+  KITSHN_ROOM_ID,
   cardTarget,
+  covers,
   effectiveAudience,
   leavesOf,
   roomTarget,
@@ -11,6 +12,7 @@ import {
   type Member,
   type MemberId,
   type PauseMode,
+  type Requirement,
   type Room,
   type Target,
   type Wire,
@@ -23,7 +25,7 @@ import { pauseModeOf } from "./op.ts";
 import { cachedMetas } from "./site-meta.ts";
 
 /**
- * What the map draws for one viewer: the whole graph for an admin, else the part that the viewer reaches. It never
+ * What the map draws for one viewer: the whole graph for a reader of the whole map, else the part that the viewer reaches. It never
  * holds a store value: those stay in `values` and leave only through the `stores` ops.
  */
 export interface V3State {
@@ -39,7 +41,7 @@ export interface V3State {
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
-  /** The viewer is an owner of admin: the UI offers admin-only actions, such as the layout write, only then. */
+  /** The viewer reads the whole map (`READ_MAP` on the top Room): the UI offers owner-only actions only then. */
   readonly admin: boolean;
   /** The pending Asks that this viewer can answer. */
   readonly pendingAsksCount: number;
@@ -53,22 +55,34 @@ export const canReadState = (graph: Graph, memberId: MemberId) => {
   return member?.kind === "leaf" && member.verifier === "person";
 };
 
-/** The grants that make the viewer an admin: the admin card at full `control`, with no op list and no Ask. */
-export function adminGrants(graph: Graph, viewer: MemberId, now: number) {
-  const admin = adminCard(graph);
-  if (admin === null) return [];
-  return effectiveAudience(graph, cardTarget(admin.id), now).grants.filter(
-    (grant) =>
-      grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
+/** The requirement of what only an owner does: `control` on the top Room, which every Room and card inherits. */
+export const onTopRoom = (op: string): Requirement => ({
+  ...roomTarget(KITSHN_ROOM_ID),
+  level: "control",
+  op,
+});
+
+/**
+ * The grants that let the viewer do `op` on the whole map: `control` on the top Room for that op, with no Ask. The
+ * check always names an op, never the full level, so a Wire with `ops: ["*"]` counts: such a Member manages the map
+ * and opens no site. A check that belongs to a kernel route with no op names the op that gives the same thing, or a
+ * name of its own in the shape of an op name. The passkey is the caller's to check (`topRoomRefusal`).
+ */
+export function topRoomGrants(graph: Graph, viewer: MemberId, op: string, now: number) {
+  const need = onTopRoom(op);
+  return effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.filter(
+    (grant) => grant.leafId === viewer && grant.asks === null && covers(grant, need, true),
   );
 }
 
-/** An admin holds the admin card at full `control`: no op list and no Ask. They see the whole graph. */
-export const isAdmin = (graph: Graph, viewer: MemberId, now: number): boolean =>
-  adminGrants(graph, viewer, now).length > 0;
+export const holdsTopRoom = (graph: Graph, viewer: MemberId, op: string, now: number): boolean =>
+  topRoomGrants(graph, viewer, op, now).length > 0;
+
+/** The op whose holder on the top Room reads the whole map: every Room, card, Wire and Member. */
+export const READ_MAP = "state.read";
 
 /**
- * The part of the graph that a non-admin reaches, from `effectiveAudience` (pillar 2):
+ * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
  * - cards and Rooms that are public or that a Wire gives the viewer, with the Room (and parent Room) of each such card;
  * - the Wires that give the viewer something, and the Wires on what the viewer controls in full;
  * - the viewer, and the Members that those Wires name.
@@ -116,7 +130,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
 }
 
 export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
-  const admin = isAdmin(graph, viewer, now);
+  const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
   const { rooms, cards, wires, members } = admin
     ? {
         rooms: [...graph.rooms.values()],
@@ -127,7 +141,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     : visibleGraph(graph, viewer, now);
   const shown = new Set(members.map((member) => member.id));
   const pauseMode = pauseModeOf(sql);
-  // Known limit: a layout body is opaque grid data that names cards and Rooms, so only an admin gets it. Revisit
+  // Known limit: a layout body is opaque grid data that names cards and Rooms, so only a reader of the whole map gets it. Revisit
   // when the layout has a schema that a per-viewer filter can read.
   const uiLayout: Record<string, store.Json> = {};
   if (admin)

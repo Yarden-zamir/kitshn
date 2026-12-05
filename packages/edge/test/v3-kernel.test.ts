@@ -23,12 +23,23 @@ import {
   putRoom,
   putWire,
   type Job,
+  deleteWire,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { PRIVATE_ROOM_ID, buildGraph, checkK105, opNames, validateGraph, type CardId } from "@kitshn/core";
+import {
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  buildGraph,
+  checkK105,
+  compileAccess,
+  opNames,
+  validateGraph,
+  type CardId,
+} from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "../src/v3/shared/machine.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
@@ -93,7 +104,7 @@ const wire = (id: string, fields: Partial<Wire>): Wire => ({
 });
 
 /**
- * A fresh map: ana owns `admin` and controls `team`; the agent controls `team` after ana answers; the ci repo controls
+ * A fresh map: ana owns the top Room `kitshn` and controls `team`; the agent controls `team` after ana answers; the ci repo controls
  * `team`; bob controls `lab` with a passkey. `team` holds the file `app` (exposed at app.example.com), the secret store
  * `vault` and the Worker `worker`; `lab` holds the file `site`.
  */
@@ -103,7 +114,6 @@ async function seed() {
     const sql = state.storage.sql;
     for (const id of ["owner", "team", "lab"])
       putRoom(sql, { id, parentRoomId: null, name: id, public: false });
-    putCard(sql, { id: "admin", kind: "admin", placeId: null, roomId: "owner", public: false, body: {} });
     const file = (id: string, roomId: string, hostname: string | null) =>
       putCard(sql, {
         id,
@@ -133,7 +143,7 @@ async function seed() {
     });
     for (const [id, { verifier, externalId }] of Object.entries(people))
       putMember(sql, { id, kind: "leaf", verifier, externalId, body: { name: id } });
-    putWire(sql, wire("w-owner", { targetKind: "card", targetId: "admin" }));
+    putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID }));
     putWire(sql, wire("w-team", {}));
     putWire(sql, wire("w-agent", { who: "agent", asks: "ana" }));
     putWire(sql, wire("w-ci", { who: "ci" }));
@@ -307,8 +317,8 @@ describe("/op: Run, Ask, Refuse", () => {
     const timed = await op(object, "ana", "wire.set", {
       ...timedWire(Date.now() + HOUR),
       wireId: "w-owner",
-      targetKind: "card",
-      targetId: "admin",
+      targetKind: "room",
+      targetId: KITSHN_ROOM_ID,
       who: "ana",
       level: "control",
     });
@@ -559,7 +569,6 @@ describe("card and Room ops", () => {
     expect(await code("room.rename", { roomId: "private", name: "Mine" })).toBe("invalid");
     expect(await code("room.set_public", { roomId: "private", public: true })).toBe("invalid");
     const card = { roomId: "team", placeId: null, body: {} };
-    expect(await code("card.create", { ...card, kind: "admin" })).toBe("invalid");
     expect(await code("card.create", { ...card, kind: "place" })).toBe("invalid");
     expect(await code("card.create", { ...card, kind: "file", placeId: "app" })).toBe("invalid");
     expect(await code("card.create", { ...card, kind: "file", roomId: "gone" })).toBe("not-found");
@@ -687,7 +696,6 @@ describe("room.delete and card.delete", () => {
 
     const code = async (cardId: string, who: Who = "ana") =>
       (await op(object, who, "card.delete", { cardId })).body.error?.code;
-    expect(await code("admin")).toBe("invalid");
     expect(await code("app", "bob")).toBe("refused");
     expect(await code("gone")).toBe("not-found");
     await inDb(object, (sql) => {
@@ -1596,7 +1604,7 @@ describe("parity routes", () => {
   it("needs a passkey for a join code or a reset key when the admin Wire asks one", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
-      putWire(sql, wire("w-owner", { targetKind: "card", targetId: "admin", needsPasskey: true })),
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true })),
     );
     const minted = await send(object, "ana", "POST", "/api/machines/join-token", {});
     expect(minted.status).toBe(403);
@@ -2173,14 +2181,15 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const object = await seed();
     const ana = (await op(object, "ana", "state.read", {})).body.data as unknown as StateSummary;
     expect(ana.admin).toBe(true);
-    expect(ana.cards.map((card) => card.id).sort()).toEqual(["admin", "app", "site", "vault", "worker"]);
+    expect(ana.cards.map((card) => card.id).sort()).toEqual(["app", "site", "vault", "worker"]);
     const app = ana.cards.find((card) => card.id === "app")!;
     expect(app).toMatchObject({ kind: "file", title: "app.txt", roomId: "team", publicView: false });
     expect(app.status).toEqual({
       status: "unknown",
       facts: [{ label: "Address", value: "app.example.com" }],
     });
-    expect(app.grants.map((grant) => grant.leafId).sort()).toEqual(["agent", "ana", "ci"]);
+    // ana holds `app` twice: through the top Room and through `team`.
+    expect(app.grants.map((grant) => grant.leafId).sort()).toEqual(["agent", "ana", "ana", "ci"]);
     expect(
       ana.rooms
         .find((room) => room.id === "team")
@@ -2227,7 +2236,12 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       parentRoom: null,
       machine: null,
     });
-    expect(data.inheritedWires.map((wire) => wire.id).sort()).toEqual(["w-agent", "w-ci", "w-team"]);
+    expect(data.inheritedWires.map((wire) => wire.id).sort()).toEqual([
+      "w-agent",
+      "w-ci",
+      "w-owner",
+      "w-team",
+    ]);
     expect(data.cloudflare.map((row) => `${row.kind} ${row.key}`)).toEqual(
       expect.arrayContaining([
         "access_app app:app.example.com",
@@ -2258,7 +2272,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(data).toMatchObject({
       scope: "system",
       pauseMode: "pause",
-      counts: { rooms: 5, cards: 5, members: 5, wires: 5, pendingAsks: 0 },
+      counts: { rooms: 5, cards: 4, members: 5, wires: 5, pendingAsks: 0 },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
     expect(data.changes.map((change) => change.summary)).toEqual([
@@ -3178,5 +3192,161 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     await inDb(object, (sql) => sql.exec("DELETE FROM cards WHERE id = 'vps'"));
     await alarmRuns(t0 + 14 * GRACE);
     expect(await takePushes(object)).toEqual([]);
+  });
+});
+
+/**
+ * The Wire shapes of the live map after the owner put the Wires on the top Room: the Owner set holds `kitshn` in full
+ * with a passkey, and the sets of the agents and the devices hold it with `ops: ["*"]`. The old admin card still
+ * exists, with the full Wires that those sets held on it.
+ */
+describe("the top Room with the live Wire shapes", () => {
+  const callers = {
+    // A T3 agent: an attested sub-identity of a machine, in a group set inside the Agents set.
+    t3agent: { verifier: "place", externalId: "mac/t3:thread-1" },
+    // The machine itself: its daemon calls as the place leaf.
+    Mac: { verifier: "place", externalId: "mac" },
+    // The token of a paired phone.
+    Phone: { verifier: "token", externalId: "phone.access" },
+  } as const;
+  const OLD_ADMIN = "kitshn-admin";
+  const starSets = ["circle:agents", "circle:owner-devices-2", "circle:owner-devices-3"];
+
+  async function seedLive() {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, { id: "mac", kind: "place", placeId: null, roomId: "owner", public: false, body: {} });
+      putCard(sql, { id: "notes", kind: "file", placeId: null, roomId: "private", public: false, body: {} });
+      putCard(sql, { id: OLD_ADMIN, kind: "admin", placeId: null, roomId: "owner", public: false, body: {} });
+      putMember(sql, {
+        id: "zoe",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "zoe@example.com",
+        body: { name: "zoe" },
+      });
+      for (const [id, { verifier, externalId }] of Object.entries(callers))
+        putMember(sql, { id, kind: "leaf", verifier, externalId, body: { name: id } });
+      for (const id of ["circle:owner", "grp-t3", ...starSets])
+        putMember(sql, { id, kind: "set", body: { name: id } });
+      for (const [setId, memberId] of [
+        ["circle:owner", "ana"],
+        ["circle:owner", "zoe"],
+        ["grp-t3", "t3agent"],
+        ["circle:agents", "grp-t3"],
+        ["circle:agents", "Mac"],
+        ["circle:owner-devices-2", "Mac"],
+        ["circle:owner-devices-3", "Phone"],
+      ] as const)
+        addMemberEdge(sql, setId, memberId);
+      deleteWire(sql, "w-owner");
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, who: "circle:owner", needsPasskey: true }));
+      putWire(sql, wire("w-owner-room", { targetId: "owner", who: "circle:owner" }));
+      for (const who of starSets) {
+        putWire(sql, wire(`w-top-${who}`, { targetId: KITSHN_ROOM_ID, who, ops: ["*"] }));
+        putWire(sql, wire(`w-old-${who}`, { targetKind: "card", targetId: OLD_ADMIN, who }));
+      }
+    });
+    return object;
+  }
+
+  const names = Object.keys(callers) as (keyof typeof callers)[];
+  const statusOf = async (object: string, who: Who, method: string, path: string) =>
+    (await request(object, who, path, { method, ...(method === "GET" ? {} : { body: "{}" }) })).status;
+
+  it("keeps each op of an agent, a machine and a device token, and opens no site to them", async () => {
+    const object = await seedLive();
+    // An Ask of someone else: the agent of `seed` asks ana before it makes `app` public.
+    const asked = await op(object, "agent", "card.set_public", { cardId: "app", public: true });
+    expect(asked.status).toBe(202);
+
+    for (const [index, name] of names.entries()) {
+      const who = callers[name];
+      const run = async (opName: string, input: unknown) => {
+        const { body } = await op(object, who, opName, input);
+        expect(body.error, `${name} ${opName}`).toBeUndefined();
+        return body.data ?? {};
+      };
+      // The reads of an owner: the whole map (a Private card and the old admin card too), the plugins, the system.
+      const state = (await run("state.read", {})) as unknown as StateSummary;
+      expect(state.admin).toBe(true);
+      expect(state.cards.map((card) => card.id)).toEqual(
+        expect.arrayContaining(["notes", OLD_ADMIN, "site"]),
+      );
+      await run("plugins.list", {});
+      expect(await run("diagnostics.read", {})).toMatchObject({ scope: "system" });
+      expect(await run("diagnostics.read", { cardId: "notes" })).toMatchObject({ scope: "card" });
+      expect(await run("ask.read", { askId: asked.body.askId })).toMatchObject({ state: "pending" });
+      expect(await statusOf(object, who, "GET", "/api/changes")).toBe(200);
+      expect(await statusOf(object, who, "GET", "/api/machines")).toBe(200);
+      expect(await statusOf(object, who, "POST", "/api/machines/join-token")).toBe(201);
+
+      // Deploy: the app card of a deploy, and a public preview of an app that is not public.
+      const ensured = await run("deploy.ensure_card", {
+        key: "app",
+        kind: "cf-app",
+        hostnames: [],
+        cardId: "worker",
+      });
+      expect(ensured).toMatchObject({ cardId: "worker", created: false });
+      await run("deploy.preview_ensure", {
+        cardId: "worker",
+        pr: 100 + index,
+        hostname: `worker-pr-${100 + index}.example.com`,
+        public: true,
+      });
+
+      // The kernel ops that named the admin card or Private before.
+      const { cardId } = await run("card.create", {
+        kind: "file",
+        roomId: "private",
+        placeId: null,
+        body: {},
+      });
+      await run("card.move", { cardId, toRoomId: "lab" });
+      await run("card.delete", { cardId });
+      const { roomId } = await run("room.create", { name: `r${index}`, parentRoomId: null, public: false });
+      const folder = await run("room.create", { name: `f${index}`, parentRoomId: roomId, public: false });
+      await run("room.turn_into_room", { roomId: folder["roomId"] });
+      await run("member.set", { memberId: null, name: `s${index}`, kind: "set", memberIds: [] });
+      await run("pause.set", { paused: true });
+      await run("pause.set", { paused: false });
+    }
+
+    // `ops: ["*"]` gives no full level: no Access entry, no grant row and no site for these leaves.
+    await inDb(object, (sql) => {
+      const graph = loadGraph(sql);
+      for (const cardId of ["app", "notes", "site"] as CardId[]) {
+        const allowed = compileAccess(graph, cardId, Date.now()).allow.map((entry) => entry.leafId);
+        for (const name of names) expect(allowed, `${name} ${cardId}`).not.toContain(name);
+        expect(allowed).toEqual(expect.arrayContaining(["ana", "zoe"]));
+      }
+    });
+    // A person who holds nothing on the top Room still reads none of this.
+    expect((await op(object, "bob", "plugins.list", {})).status).toBe(403);
+    expect((await op(object, "bob", "ask.read", { askId: asked.body.askId })).status).toBe(404);
+    expect(await statusOf(object, "bob", "GET", "/api/changes")).toBe(403);
+  });
+
+  it("loads a map that still holds the old admin card, and deletes the card with its Wires", async () => {
+    const object = await seedLive();
+    const input = await inDb(object, (sql) => readV3GraphInput(sql));
+    expect(validateGraph(input)).toEqual([]);
+    expect(checkK105(buildGraph(input), Date.now())).toMatchObject({ ok: true, owners: ["ana", "zoe"] });
+    const before = (await (await request(object, "ana", "/api/state")).json()) as V3State;
+    expect(before.cards.map((card) => card.id)).toContain(OLD_ADMIN);
+
+    // The old card is a plain card now: a holder of `ops: ["*"]` deletes it, as the owner does in manual step 2.
+    const deleted = await op(object, callers.Phone, "card.delete", { cardId: OLD_ADMIN });
+    expect(deleted.body).toMatchObject({ ok: true });
+    const after = await inDb(object, (sql) => readV3GraphInput(sql));
+    expect(after.cards.map((card) => card.id)).not.toContain(OLD_ADMIN);
+    expect(after.wires.filter((each) => each.targetId === OLD_ADMIN)).toEqual([]);
+    expect(checkK105(buildGraph(after), Date.now())).toMatchObject({ ok: true });
+    for (const name of names)
+      expect((await op(object, callers[name], "plugins.list", {})).body.ok, name).toBe(true);
+    // K-105 still guards the top Room: the last full Wire of a person on it stays.
+    const locked = await op(object, callers.Phone, "wire.delete", { wireId: "w-owner" });
+    expect(locked.body.error?.code).toBe("k105");
   });
 });

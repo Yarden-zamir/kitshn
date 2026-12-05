@@ -1,6 +1,6 @@
 // The plugin registry: one table of plugin kinds, card kinds and `<plugin>.<op>` names, checked once at start, so a
 // clash fails the Worker at deploy instead of shadowing an op at run time.
-import { ADMIN_KIND, PLACE_KIND, opNames, type Requirement } from "@kitshn/core";
+import { PLACE_KIND, opNames, type Requirement } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   PluginError,
@@ -23,7 +23,7 @@ const isShortOpName = (name: string) => isName(name, `${LOWER}0123456789_`);
 
 /** Namespaces and card kinds that the kernel owns. */
 const KERNEL_NAMESPACES = new Set(opNames.map((name) => name.split(".")[0]!));
-const KERNEL_CARD_KINDS = new Set([ADMIN_KIND, PLACE_KIND]);
+const KERNEL_CARD_KINDS = new Set([PLACE_KIND]);
 
 export class RegistryError extends Error {
   override readonly name = "RegistryError";

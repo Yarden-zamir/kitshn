@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -51,7 +52,6 @@ async function seed() {
   await inDb(name, (sql) => {
     for (const id of ["owner", "team", "lab", "scoped-room"])
       putRoom(sql, { id, parentRoomId: null, name: id, public: false });
-    putCard(sql, { id: "admin", kind: "admin", placeId: null, roomId: "owner", public: false, body: {} });
     putCard(sql, {
       id: "mac",
       kind: "place",
@@ -92,7 +92,7 @@ async function seed() {
     });
     addMemberEdge(sql, "ana-devices", "ana");
     putMember(sql, { id: "guests", kind: "set", body: { name: "Guests" } });
-    putWire(sql, wire("w-owner", { targetKind: "card", targetId: "admin", level: "control" }));
+    putWire(sql, wire("w-owner", { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control" }));
     putWire(sql, wire("w-team", { who: "ana-devices" }));
     putWire(sql, wire("w-t3a", { targetKind: "card", targetId: "t3-a", who: "ana-devices", level: "use" }));
     putWire(sql, wire("w-scoped", { targetId: "scoped-room", who: "ana-devices", ops: ["t3.open"] }));

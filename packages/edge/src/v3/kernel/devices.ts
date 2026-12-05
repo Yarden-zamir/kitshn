@@ -2,7 +2,8 @@
 // it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, so the
 // Wires of that set reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
 import {
-  adminCard,
+  roomTarget,
+  KITSHN_ROOM_ID,
   cardTarget,
   effectiveAudience,
   higherLevel,
@@ -141,16 +142,12 @@ function forgetServiceToken(writer: Writer, leafId: MemberId): void {
   };
 }
 
-/** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need full control on admin, as `member.set`. */
+/** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need control on the top Room, as `member.set`. */
 export function devicePlugin(config: DevicePluginConfig): Plugin {
   const { storage, publish } = config;
   const sql = storage.sql;
   /** The requirement of `member.set`: the token joins a Member set, so the op needs what a member edit needs. */
-  const onAdmin = () => {
-    const admin = adminCard(loadGraph(sql));
-    if (admin === null) throw new PluginError("internal", "The graph has no admin card.");
-    return [{ ...cardTarget(admin.id), level: "control" as const }];
-  };
+  const onTopRoom = () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "control" as const }];
   return {
     kind: DEVICE_PLUGIN,
     ops: {
@@ -167,7 +164,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           expiresAt: Schema.Int,
         }),
         level: "control",
-        requires: onAdmin,
+        requires: onTopRoom,
         async run(context, input) {
           if (config.account() === null)
             throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
@@ -205,7 +202,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         input: Schema.Struct({ memberId: MemberIdSchema }),
         output: Schema.Struct({ changeId: Schema.String, serviceTokenDeleted: Schema.Boolean }),
         level: "control",
-        requires: onAdmin,
+        requires: onTopRoom,
         lowersAccess: true,
         async run(context, input) {
           const graph = loadGraph(sql);
