@@ -217,6 +217,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           KITSHN_OWNER_EMAILS: ${{ secrets.KITSHN_OWNER_EMAILS }}
           KITSHN_HOST: ${{ vars.KITSHN_HOST }}
+          KITSHN_OLD_HOST: ${{ vars.KITSHN_OLD_HOST }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$KITSHN_HOST" ] || [ -z "$KITSHN_OWNER_EMAILS" ]; then
             echo "kitshn-edge environment secrets/vars are not set; skipping deploy."
