@@ -173,3 +173,28 @@ body,
     animation: none;
   }
 }
+/* Inbox and its map toggle as one split control: the toggle (in its tooltip anchor) shares the Inbox border. */
+.btn-pair {
+  display: inline-flex;
+}
+.btn-pair > .btn:has(+ .tip-anchor) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.btn-pair > .tip-anchor {
+  margin-left: calc(-1 * var(--bw));
+}
+.btn-pair > .tip-anchor > .btn {
+  position: relative;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+/* Off: a strike through the eye, so the state does not rest on the color alone. */
+.btn-pair > .tip-anchor > .btn[aria-pressed="false"]::after {
+  content: "";
+  position: absolute;
+  width: 1rem;
+  height: var(--bw);
+  background: currentColor;
+  rotate: -45deg;
+}

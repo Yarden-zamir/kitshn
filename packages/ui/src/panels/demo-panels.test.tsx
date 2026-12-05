@@ -281,6 +281,7 @@ describe("Settings", () => {
       defaultPanMode: "hand",
       overviewBelow: 0.65,
       livePreviewsAbove: 1,
+      pendingOnMap: true,
     };
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toEqual(stored);
     expect(events).toBe(4);

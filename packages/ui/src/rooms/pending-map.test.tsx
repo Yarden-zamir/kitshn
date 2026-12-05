@@ -27,6 +27,12 @@ const tier = (matrix: HTMLElement, level: string) => {
   if (!row) throw new Error(`no ${level} tier`);
   return row;
 };
+/** The `⏳ → Room` sticker in the marks of a card or Folder tile. */
+const sticker = (selector: string) => {
+  const found = document.querySelector<HTMLElement>(`${selector} .pending-sticker`);
+  if (!found) throw new Error(`no pending sticker on ${selector}`);
+  return found;
+};
 /** Right-clicks `element` and picks `item` of the menu that opens. */
 async function pick(element: Element, item: string | RegExp) {
   fireEvent.contextMenu(element, { clientX: 40, clientY: 40 });
@@ -40,8 +46,13 @@ describe("pending moves on the map", () => {
     const ghost = await screen.findByRole("button", {
       name: /^docs waits to move into Home lab: claude-laptop/,
     });
-    expect(screen.getByRole("button", { name: "Pending move of docs to Home lab" })).toBeTruthy();
-    expect(document.querySelectorAll(".pending-line")).toHaveLength(2);
+    // The origin card dims and names the move in its own marks.
+    const docs = screen.getByRole("button", {
+      name: /^docs, .*Pending move to Home lab \(from claude-laptop\)$/,
+    });
+    expect(docs.classList.contains("pending-out")).toBe(true);
+    expect(sticker("[data-card='docs']").textContent).toBe("⏳ → Home lab");
+    expect(document.querySelectorAll(".pending-line")).toHaveLength(3);
 
     await userEvent.click(ghost);
     const dialog = await screen.findByRole("dialog", { name: "Pending move" });
@@ -53,7 +64,7 @@ describe("pending moves on the map", () => {
     expect(within(home).getByRole("button", { name: /^docs/ })).toBeTruthy();
   });
 
-  it("opens your own move from the connector or the origin badge, and Cancel request withdraws it", async () => {
+  it("opens your own move from the connector or the origin sticker, and Cancel request withdraws it", async () => {
     const { call } = renderApp(true);
     await room("Sites");
     const hit = document.querySelectorAll(".pending-hit")[1];
@@ -63,14 +74,55 @@ describe("pending moves on the map", () => {
     expect(within(fromLine).getByText("Waits for dana")).toBeTruthy();
     await userEvent.click(within(fromLine).getByRole("button", { name: "Close" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Pending move of minecraft to Sites" }));
+    await userEvent.click(sticker("[data-card='minecraft']"));
     const dialog = await screen.findByRole("dialog", { name: "Pending move" });
     expect(within(dialog).queryByRole("button", { name: /Approve/ })).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel request" }));
     expect(call).toHaveBeenCalledWith("ask.cancel", { askId: "ask-move-minecraft" });
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Pending move of minecraft to Sites" })).toBeNull(),
+      expect(document.querySelector("[data-card='minecraft'] .pending-sticker")).toBeNull(),
     );
+    expect(document.querySelector("[data-card='minecraft']")?.classList.contains("pending-out")).toBe(false);
+  });
+
+  it("dims a Folder that waits to move, and its sticker opens the Folder move", async () => {
+    renderApp(true);
+    const previews = await screen.findByRole("button", {
+      name: "Folder Previews, 2 cards, Pending move to Games (asks dana)",
+    });
+    expect(previews.classList.contains("pending-out")).toBe(true);
+    expect(sticker("[data-folder='previews']").textContent).toBe("⏳ → Games");
+
+    await userEvent.click(sticker("[data-folder='previews']"));
+    const dialog = await screen.findByRole("dialog", { name: "Pending move" });
+    expect(within(dialog).getByText("Waits for dana")).toBeTruthy();
+    // The sticker click opens no Folder window.
+    expect(previews.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("hides the moves on the map from the toggle next to Inbox, and keeps the Inbox", async () => {
+    renderApp(true);
+    await screen.findByRole("button", { name: /^docs waits to move/ });
+    const inbox = screen.getByRole("button", { name: /^Inbox/ });
+    const inboxCount = inbox.textContent;
+    const toggle = screen.getByRole("button", { name: "Pending moves on map" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    await userEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("button", { name: /waits to move/ })).toBeNull();
+    expect(document.querySelectorAll(".pending-line, .pending-sticker, .pending-out")).toHaveLength(0);
+    expect(inbox.textContent).toBe(inboxCount);
+
+    await userEvent.click(toggle);
+    expect(await screen.findByRole("button", { name: /^docs waits to move/ })).toBeTruthy();
+  });
+
+  it("shows no map toggle while no move waits", async () => {
+    renderApp();
+    await room("Home lab");
+    expect(screen.getByRole("button", { name: /^Inbox/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pending moves on map" })).toBeNull();
   });
 });
 

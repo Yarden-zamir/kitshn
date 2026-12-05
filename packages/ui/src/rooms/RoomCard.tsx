@@ -21,6 +21,7 @@ import {
 } from "./grid.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
 import type { GridItem } from "./model.ts";
+import type { PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
@@ -37,6 +38,10 @@ interface TileProps {
   readonly reach: Level | null | undefined;
   readonly target: boolean;
   readonly directWires: number;
+  /** A move of this card or Folder waits for an approval: it shows dimmed where it still is, with a sticker. */
+  readonly pendingMove?: PendingMove | undefined;
+  /** A click on the pending sticker: opens the dialog of the move. */
+  readonly onOpenMove?: OpenMove | undefined;
 }
 
 const place = (rect: GridRect, pushedTo: TileProps["pushedTo"]) => {
@@ -85,6 +90,40 @@ export const wirePill = (count: number, on: "card" | "Folder", tips = true) =>
       {count}
     </span>,
   );
+
+/** `Pending move to Home lab (asks dana)`: the tooltip and the accessible name of the pending sticker. */
+export const pendingText = (move: PendingMove) =>
+  `Pending move to ${move.to.name} (${move.mine ? `asks ${move.ask.approver}` : `from ${move.ask.caller.name}`})`;
+
+/**
+ * The `⏳ → Home lab` sticker of a pending move, in the marks of its card or Folder tile next to the Wire pill. It is
+ * no focus stop: a control inside the tile button would be a nested control. The ghost card is the keyboard path to
+ * the same dialog, and the tile name says that a move waits.
+ */
+const pendingSticker = (move: PendingMove | undefined, onOpen: OpenMove | undefined, tips: boolean) =>
+  move &&
+  tip(
+    tips,
+    pendingText(move),
+    <span
+      className={cx("pending-sticker", move.mine && "mine")}
+      data-pending-ask={move.ask.id}
+      aria-hidden="true"
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen?.(move.ask.id);
+      }}
+    >
+      ⏳
+      <span className="pending-to">
+        {" "}
+        → <span className="clip">{move.to.name}</span>
+      </span>
+    </span>,
+  );
+
+type OpenMove = (askId: PendingMove["ask"]["id"]) => void;
 
 const reachMark = (reach: Level | null | undefined) =>
   reach && <span className={cx("tier-mark", `tier-${reach}`)}>{LEVEL_MARK[reach]}</span>;
@@ -241,8 +280,6 @@ export interface RoomCardProps extends TileProps {
   readonly lit: boolean;
   /** The card turned lit just now: a one-shot bloom. */
   readonly bloomed: boolean;
-  /** A move of this card waits for an approval: it shows dimmed where it still is. */
-  readonly pendingOut?: boolean;
   readonly selected: boolean;
   readonly lifted: boolean;
   readonly landed: boolean;
@@ -352,6 +389,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           face.status,
           ...(props.lit ? [] : ["private"]),
           ...(activity ? [activityLabel(activity)] : []),
+          ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
         ].join(", ")}
         aria-pressed={props.selected}
         data-card={card.id}
@@ -367,7 +405,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           props.target && "folder-target",
           props.lifted && "lifted",
           props.bloomed ? "bloomed" : props.landed && "landed",
-          props.pendingOut && "pending-out",
+          props.pendingMove && "pending-out",
         )}
         style={style}
         onPointerDown={(event) => onPointerDown(card, rect, event)}
@@ -396,6 +434,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
               {reachMark(props.reach)}
               {card.public && tip(tips, PUBLIC_TIP, <span className="tier-mark public">PUBLIC</span>)}
               {wirePill(props.directWires, "card", tips)}
+              {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>
           }
         />
@@ -490,11 +529,15 @@ export interface FolderTileProps extends TileProps {
 /** A Folder (a child Room) in its parent's grid: a 2×2 preview of its cards, a count and its direct-Wire pill. */
 export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
   const { item, room, cards, rect, onPointerDown, onOpen } = props;
+  const tips = useUiPrefs().tooltips;
   return (
     <div
       role="button"
       tabIndex={0}
-      aria-label={`Folder ${room.name}, ${cards.length} cards`}
+      aria-label={[
+        `Folder ${room.name}, ${cards.length} cards`,
+        ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
+      ].join(", ")}
       aria-expanded={props.open}
       data-folder={room.id}
       className={cx(
@@ -506,6 +549,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         props.target && "folder-target",
         props.lifted && "lifted",
         props.landed && "landed",
+        props.pendingMove && "pending-out",
       )}
       style={place(rect, props.pushedTo)}
       onPointerDown={(event) => onPointerDown(item, event)}
@@ -520,7 +564,8 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         marks={
           <>
             {reachMark(props.reach)}
-            {wirePill(props.directWires, "Folder")}
+            {wirePill(props.directWires, "Folder", tips)}
+            {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
           </>
         }
       />

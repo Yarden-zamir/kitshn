@@ -1,5 +1,5 @@
-// Pending moves on the map: the origin card or Folder gets a `⏳` badge, the destination Room gets a dashed ghost card,
-// and a dashed connector joins them. A click on any of the three opens the move with its access diff, and the
+// Pending moves on the map: the origin card or Folder gets a `⏳ → Room` sticker in its own marks (RoomCard.tsx), the
+// destination Room gets a dashed ghost card, and a dashed connector joins them. A click on any of the three opens the move with its access diff, and the
 // Approve / Deny (an Ask to answer) or Cancel (your own Ask) of it.
 import {
   roomTarget,
@@ -117,7 +117,10 @@ const at = (box: Box): CSSProperties => ({ left: box.x, top: box.y, width: box.w
 const whoLine = (move: PendingMove) =>
   move.mine ? `Waits for ${move.ask.approver}` : `${move.ask.caller.name} asks ${move.ask.approver}`;
 
-/** The connectors, ghosts and origin badges of the pending moves, in world coordinates. */
+/** The arrowheads: one per direction, because a marker cannot take the color of the line that uses it everywhere. */
+const ARROWS = { answer: "pending-arrow", mine: "pending-arrow-mine" } as const;
+
+/** The connectors and ghosts of the pending moves, in world coordinates. */
 export function PendingMoveLayer({
   places,
   onOpen,
@@ -130,17 +133,20 @@ export function PendingMoveLayer({
     <>
       <svg className="pending-links" aria-hidden="true">
         <defs>
-          <marker
-            id="pending-arrow"
-            viewBox="0 0 10 10"
-            refX="8"
-            refY="5"
-            markerWidth="7"
-            markerHeight="7"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 0 L 10 5 L 0 10 z" className="pending-arrow" />
-          </marker>
+          {Object.entries(ARROWS).map(([kind, id]) => (
+            <marker
+              key={id}
+              id={id}
+              viewBox="-1 -1 12 12"
+              refX="7"
+              refY="5"
+              markerWidth="5"
+              markerHeight="5"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 0 L 10 5 L 0 10 z" className={cx("pending-arrow", kind === "mine" && "mine")} />
+            </marker>
+          ))}
         </defs>
         {places.map(({ move, path }) => (
           <g key={move.ask.id} className={cx("pending-link", move.mine && "mine")}>
@@ -149,40 +155,43 @@ export function PendingMoveLayer({
               d={path}
               className="pending-hit"
               onPointerDown={(event) => event.stopPropagation()}
-              onClick={() => onOpen(move.ask.id)}
+              onClick={(event) => {
+                // If another tile's pending sticker sits directly under this crossing connector, open that sticker's move.
+                const under = document
+                  .elementsFromPoint?.(event.clientX, event.clientY)
+                  .find((el) => el.closest?.("[data-pending-ask]"));
+                const underId = under?.closest<HTMLElement>("[data-pending-ask]")?.dataset.pendingAsk;
+                onOpen((underId ?? move.ask.id) as PendingMove["ask"]["id"]);
+              }}
             />
-            <path d={path} className="pending-line" markerEnd="url(#pending-arrow)" />
+            {/* A solid dark casing under the colored dashes: the line reads on the dots, on Rooms and in both themes. */}
+            <path d={path} className="pending-case" />
+            <path
+              d={path}
+              className="pending-line"
+              markerEnd={`url(#${move.mine ? ARROWS.mine : ARROWS.answer})`}
+            />
           </g>
         ))}
       </svg>
-      {places.map(({ move, origin, ghost }) => {
+      {places.map(({ move, ghost }) => {
         const name = subjectName(move.subject);
         return (
-          <div key={move.ask.id} className="pending-move-set">
-            <button
-              type="button"
-              className={cx("pending-badge", move.mine && "mine")}
-              style={{ left: origin.x + origin.width - 12, top: origin.y - 10 }}
-              aria-label={`Pending move of ${name} to ${move.to.name}`}
-              onClick={() => onOpen(move.ask.id)}
-            >
-              <span aria-hidden="true">⏳</span> Pending
-            </button>
-            <button
-              type="button"
-              className={cx("pending-ghost", move.mine && "mine")}
-              style={at(ghost)}
-              aria-label={`${name} waits to move into ${move.to.name}: ${whoLine(move)}`}
-              onClick={() => onOpen(move.ask.id)}
-            >
-              <span className="pending-ghost-title clip">{name}</span>
-              {move.to.parentRoomId !== null && (
-                <span className="pending-ghost-into clip">into {move.to.name}</span>
-              )}
-              <span className="tag pending-tag clip">{move.mine ? "⏳ Yours" : "✋ Approve?"}</span>
-              <span className="pending-ghost-who clip">{whoLine(move)}</span>
-            </button>
-          </div>
+          <button
+            key={move.ask.id}
+            type="button"
+            className={cx("pending-ghost", move.mine && "mine")}
+            style={at(ghost)}
+            aria-label={`${name} waits to move into ${move.to.name}: ${whoLine(move)}`}
+            onClick={() => onOpen(move.ask.id)}
+          >
+            <span className="pending-ghost-title clip">{name}</span>
+            {move.to.parentRoomId !== null && (
+              <span className="pending-ghost-into clip">into {move.to.name}</span>
+            )}
+            <span className="tag pending-tag clip">{move.mine ? "⏳ Yours" : "✋ Approve?"}</span>
+            <span className="pending-ghost-who clip">{whoLine(move)}</span>
+          </button>
         );
       })}
     </>

@@ -23,6 +23,8 @@ export interface UiPrefs {
   readonly overviewBelow: OverviewZoom;
   /** Mount live `<iframe>` previews only at or above this zoom factor (`0` = Always). */
   readonly livePreviewsAbove: LivePreviewZoom;
+  /** The map draws pending moves: ghost cards, connectors and the pending stickers on their origins. */
+  readonly pendingOnMap: boolean;
 }
 
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
@@ -33,6 +35,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   defaultPanMode: "select",
   overviewBelow: 0.55,
   livePreviewsAbove: 0.65,
+  pendingOnMap: true,
 };
 /** `writeUiPrefs` fires it, because the `storage` event reaches only the other tabs. */
 const CHANGE_EVENT = "kitshn-ui-prefs";
@@ -70,6 +73,7 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
     livePreviewsAbove:
       LIVE_PREVIEW_ZOOM_OPTIONS.find((zoom) => zoom === value.livePreviewsAbove) ??
       DEFAULT_UI_PREFS.livePreviewsAbove,
+    pendingOnMap: flag(value.pendingOnMap, DEFAULT_UI_PREFS.pendingOnMap),
   };
 }
 

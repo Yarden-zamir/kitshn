@@ -595,9 +595,11 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const asksToAnswer = asksGiven ?? NO_ASKS;
   const myAsks = myAsksGiven ?? NO_ASKS;
+  /** The topbar toggle next to Inbox hides the pending moves on the map; the Inbox keeps them. */
+  const { pendingOnMap } = uiPrefs;
   const moves = useMemo(
-    () => pendingMoves(graph, asksToAnswer, myAsks, now),
-    [graph, asksToAnswer, myAsks, now],
+    () => (pendingOnMap ? pendingMoves(graph, asksToAnswer, myAsks, now) : []),
+    [pendingOnMap, graph, asksToAnswer, myAsks, now],
   );
   // A string key, so the clock tick that rebuilds `moves` does not lay the rooms out again.
   const ghostKey = JSON.stringify([...ghostCounts(moves)]);
@@ -607,10 +609,18 @@ export function RoomsMap(props: RoomsMapProps) {
     [graph, layout.rooms, layout.slots, ghostKey],
   );
   const pendingPlan = useMemo(() => placeMoves(graph, boxes, moves), [graph, boxes, moves]);
-  const pendingCards = useMemo(
-    () => new Set(moves.flatMap((move) => (move.subject.kind === "card" ? [move.subject.card.id] : []))),
-    [moves],
-  );
+  /** The pending move of each card and Folder that waits to leave. The first Ask wins when two move the same one. */
+  const pendingFrom = useMemo(() => {
+    const byTarget = new Map<string, PendingMove>();
+    for (const move of moves) {
+      const { subject } = move;
+      const key = targetKey(
+        subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
+      );
+      if (!byTarget.has(key)) byTarget.set(key, move);
+    }
+    return byTarget;
+  }, [moves]);
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskView["id"] | null>(null);
   const openMove = moves.find((move) => move.ask.id === openMoveId);
@@ -2027,6 +2037,8 @@ export function RoomsMap(props: RoomsMapProps) {
           }
           directWires={directWires(graph, roomTarget(item.room.id)).length}
           open={openFolder === item.room.id}
+          pendingMove={pendingFrom.get(item.rect.id)}
+          onOpenMove={setOpenMoveId}
           lifted={drag?.kind === "folder" && drag.moved && drag.folder.room.id === item.room.id}
           landed={landed === item.rect.id}
           onPointerDown={onFolderPointerDown}
@@ -2052,7 +2064,8 @@ export function RoomsMap(props: RoomsMapProps) {
         directWires={directWires(graph, cardTarget(card.id)).length}
         lit={litCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
-        pendingOut={pendingCards.has(card.id)}
+        pendingMove={pendingFrom.get(item.rect.id)}
+        onOpenMove={setOpenMoveId}
         selected={chosen.has(card.id)}
         lifted={
           drag?.kind === "card" &&
