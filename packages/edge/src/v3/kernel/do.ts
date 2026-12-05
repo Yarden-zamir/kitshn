@@ -709,12 +709,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       storage: this.ctx.storage,
       host: () => this.deployment()?.host ?? null,
       account: () => this.accountApi(),
+      deviceApp: () => this.deviceApp(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
     });
     const backupJobs = this.backups();
     const kernel = [...introspection, deploy, device];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
+  }
+
+  /**
+   * Whether the `/device` Access application exists, which lets any service token reach `/device/*`. Without it, a
+   * device token cannot read its list, so no app pairs. Off in the base class.
+   */
+  protected deviceApp(): boolean {
+    return false;
   }
 
   /** Runs the Cloudflare reconciler soon, when it is on. */
@@ -1093,6 +1102,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           storage: this.ctx.storage,
           now: context.now,
           account: context.account,
+          deviceApp: this.deviceApp(),
           machines: (leaf) => this.deviceMachines(leaf),
         }),
       );

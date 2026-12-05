@@ -317,6 +317,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     };
   }
 
+  protected override deviceApp(): boolean {
+    return audTags(this.env.ACCESS_DEVICE_AUD).length > 0;
+  }
+
   protected override accountApi(): AccountApi | null {
     const { env } = this;
     if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) return null;

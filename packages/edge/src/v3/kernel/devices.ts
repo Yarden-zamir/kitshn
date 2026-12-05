@@ -19,7 +19,7 @@ import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
 import type { Broadcast } from "./events.ts";
-import { cardTitle, loadGraph, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, loadGraph, madeByInvite, serviceTokenIdOf } from "./graph.ts";
 import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
 import { DEVICE_JOIN_PATH, type JoinAnswer, sweep } from "./join.ts";
 import { commit, pauseModeOf } from "./op.ts";
@@ -109,18 +109,36 @@ function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): 
   return only;
 }
 
-/** Whether a `token` leaf body marks a token that an invite made, so kitshn may delete its service token. */
-const madeByInvite = (body: store.Json) =>
-  typeof body === "object" && body !== null && "device" in body && body.device === true;
-
 export interface DevicePluginConfig {
   readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   /** The admin host for the invite link, or null when kitshn does not know it. */
   readonly host: () => string | null;
   readonly account: () => AccountApi | null;
+  /** Whether the `/device` Access application exists (`ACCESS_DEVICE_AUD`), so a device token can read its list. */
+  readonly deviceApp: () => boolean;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Runs the Cloudflare reconciler soon, so Access policies name the new or removed token (K-402). */
   readonly scheduleReconcile: () => Promise<void>;
+}
+
+/** The refusal of kitshn 2 while the `/device` Access application is missing: a token could not read its list. */
+const NO_DEVICE_APP = "Run the bootstrap again to turn on the device list.";
+
+/**
+ * The Undo state of a revoked device leaf without its service token id: kitshn deletes that token, so an Undo must
+ * never put the dead id back into Access policies (K-402).
+ */
+function forgetServiceToken(writer: Writer, leafId: MemberId): void {
+  const index = writer.patch.findIndex((entry) => entry.table === "members" && entry.id === leafId);
+  const entry = writer.patch[index];
+  if (entry?.table !== "members" || entry.before === null) return;
+  const body = entry.before.member.body;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return;
+  const { serviceTokenId: _dropped, ...rest } = body as Record<string, store.Json>;
+  writer.patch[index] = {
+    ...entry,
+    before: { ...entry.before, member: { ...entry.before.member, body: rest } },
+  };
 }
 
 /** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need full control on admin, as `member.set`. */
@@ -153,6 +171,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
         async run(context, input) {
           if (config.account() === null)
             throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
+          if (!config.deviceApp()) throw new PluginError("internal", NO_DEVICE_APP);
           const set = targetSet(loadGraph(sql), context.caller.memberId, input.memberSetId);
           const code = hex(crypto.getRandomValues(new Uint8Array(16)));
           const expiresAt = context.now + DEVICE_INVITE_TTL_MS;
@@ -203,8 +222,11 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
             );
           const row = store.getMember(sql, leafId);
           if (row === null) throw new PluginError("not-found", `No member ${input.memberId}.`);
+          const tokenId = serviceTokenIdOf(row.body);
+          const account = config.account();
+          const deletes = tokenId !== null && account !== null && madeByInvite(row.body);
           // Undo brings the Member, its set edges and its Wires back. Known limit: it cannot bring back a service
-          // token that the revoke deleted, so the restored Member then reaches nothing through Access.
+          // token that the revoke deletes, so the restored Member names no token and reaches nothing through Access.
           const changeId = storage.transactionSync(() => {
             const writer = new Writer(sql);
             for (const wire of graph.wires.values()) if (wire.who === leafId) writer.wire(wire.id, null);
@@ -217,6 +239,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               });
             }
             writer.member(leafId, null);
+            if (deletes) forgetServiceToken(writer, leafId);
             return commit(
               sql,
               writer,
@@ -228,10 +251,8 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           });
           publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
           await config.scheduleReconcile();
-          const tokenId = serviceTokenIdOf(row.body);
-          const account = config.account();
           let deleted = false;
-          if (tokenId !== null && account !== null && madeByInvite(row.body)) {
+          if (deletes) {
             try {
               await account.call("DELETE", `/accounts/${account.accountId}/access/service_tokens/${tokenId}`);
               deleted = true;
@@ -251,6 +272,8 @@ export interface DeviceExchangeContext {
   readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   readonly now: number;
   readonly account: AccountApi | null;
+  /** Whether the `/device` Access application exists (`ACCESS_DEVICE_AUD`). */
+  readonly deviceApp: boolean;
   readonly machines: (leaf: MemberId) => DeviceMachine[];
 }
 
@@ -284,6 +307,7 @@ export async function exchangeDevice(request: Request, context: DeviceExchangeCo
   if (record.expiresAt <= now) return answer(refuse(410, "This invite expired. Ask for a new one."));
   if (pauseModeOf(sql) !== "off")
     return answer(refuse(423, "kitshn is paused. Try the invite again after Resume."));
+  if (!context.deviceApp) return answer(refuse(503, NO_DEVICE_APP));
   if (account === null)
     return answer(refuse(503, "kitshn has no Cloudflare API token here, so no app pairs."));
   store.deletePluginKv(sql, DEVICE_INVITE_KIND, hash);
@@ -373,9 +397,10 @@ export function deviceMachines(
   now: number,
   online: (placeId: CardId) => boolean,
 ): DeviceMachine[] {
-  const tunnels = new Map(
-    daemonTunnels(sql, graph).map((tunnel) => [tunnel.cardId as string, tunnel.hostname]),
-  );
+  // The first exposure of a card is its address, as in kitshn 2.
+  const tunnels = new Map<string, string>();
+  for (const tunnel of daemonTunnels(sql, graph))
+    if (!tunnels.has(tunnel.cardId)) tunnels.set(tunnel.cardId, tunnel.hostname);
   const claimed = claimedHostnames(sql, graph);
   const lockdown = pauseModeOf(sql) === "lockdown";
   const machines: DeviceMachine[] = [];

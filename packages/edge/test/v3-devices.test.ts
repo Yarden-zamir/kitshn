@@ -298,4 +298,77 @@ describe("device invites (K-1601)", () => {
     ]);
     expect((await machines(object, device)).status).toBe(403);
   });
+
+  it("refuses invites and redeems while the /device Access app is missing, and keeps the code", async () => {
+    const object = await seed();
+    const { code } = await invite(object);
+    const deviceApp = (on: boolean) =>
+      runInDurableObject(stub(object), (instance) => {
+        instance.hasDeviceApp = on;
+      });
+    await deviceApp(false);
+    const refused = await op(object, ana, "device.invite", { name: "Pixel" });
+    expect(refused.body.error?.message).toContain("Run the bootstrap again");
+    const redeemed = await redeem(object, { code });
+    expect([redeemed.status, redeemed.body["error"]]).toEqual([
+      503,
+      "Run the bootstrap again to turn on the device list.",
+    ]);
+    expect(await accountCalls(object)).toEqual([]);
+    await deviceApp(true);
+    expect((await redeem(object, { code })).status).toBe(200);
+  });
+
+  it("puts the code back when Cloudflare makes no token, and drops the token when the set is gone", async () => {
+    const object = await seed();
+    const { code } = await invite(object);
+    await runInDurableObject(stub(object), (instance) => {
+      instance.account.fail = "service_tokens";
+    });
+    expect((await redeem(object, { code })).status).toBe(502);
+    await runInDurableObject(stub(object), (instance) => {
+      instance.account.fail = null;
+    });
+    expect((await redeem(object, { code })).status).toBe(200);
+
+    const gone = await invite(object, { name: "Tablet", memberSetId: "guests" });
+    await inDb(object, (sql) => sql.exec("DELETE FROM members WHERE id = ?", "guests"));
+    expect((await redeem(object, { code: gone.code })).status).toBe(410);
+    expect(await accountCalls(object)).toEqual([
+      "POST /accounts/acct/access/service_tokens",
+      "POST /accounts/acct/access/service_tokens",
+      "POST /accounts/acct/access/service_tokens",
+      "DELETE /accounts/acct/access/service_tokens/st-2",
+    ]);
+    expect((await redeem(object, { code: gone.code })).status).toBe(404);
+  });
+
+  it("keeps the device mark through a rename, and an undo of the revoke names no dead token", async () => {
+    const object = await seed();
+    const joined = await redeem(object, { code: (await invite(object)).code });
+    const leafId = joined.body["memberId"] as string;
+    const renamed = await op(object, ana, "member.set", {
+      memberId: leafId,
+      name: "Phone",
+      kind: "leaf",
+      verifier: "token",
+      externalId: joined.body["clientId"],
+    });
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+    expect((await inDb(object, (sql) => getMember(sql, leafId)))?.body).toEqual({
+      name: "Phone",
+      serviceTokenId: "st-1",
+      device: true,
+    });
+
+    const revoked = await op(object, ana, "device.revoke", { memberId: leafId });
+    expect(revoked.body.data?.["serviceTokenDeleted"]).toBe(true);
+    const undone = await op(object, ana, "change.undo", { changeId: revoked.body.data?.["changeId"] });
+    expect(undone.status, JSON.stringify(undone.body)).toBe(200);
+    const restored = await inDb(object, (sql) => [
+      getMember(sql, leafId)?.body,
+      membersOf(sql, "ana-devices"),
+    ]);
+    expect(restored).toEqual([{ name: "Phone", device: true }, ["ana", leafId].sort()]);
+  });
 });
