@@ -35,7 +35,7 @@ const pluginsBody = {
       name: "kernel",
       scope: "edge",
       enabled: true,
-      cardKinds: ["admin", "place"],
+      cardKinds: ["place"],
       ops: [{ name: "card.move", level: "control", mode: "call" }],
     },
     {

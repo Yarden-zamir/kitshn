@@ -2197,11 +2197,11 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
         .sort(),
     ).toEqual(["w-agent", "w-ci", "w-team"]);
 
-    // bob reaches lab only, and sees only his own grants there.
+    // bob reaches lab only. He controls it, so he sees each grant on it: his own, and the owner's through the top Room.
     const bob = (await op(object, "bob", "state.read", {})).body.data as unknown as StateSummary;
     expect(bob.admin).toBe(false);
     expect(bob.cards.map((card) => card.id)).toEqual(["site"]);
-    expect(bob.cards[0]?.grants.map((grant) => grant.leafId)).toEqual(["bob"]);
+    expect(bob.cards[0]?.grants.map((grant) => grant.leafId)).toEqual(["bob", "ana"]);
 
     // A token and a repo read their own part too; /api/state stays for people.
     const agent = await rpc(object, "agent", "state.read", {});
