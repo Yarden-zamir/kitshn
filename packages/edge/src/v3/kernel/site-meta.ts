@@ -328,12 +328,51 @@ export function frameCheck(
   return { frameable: true, reason: null };
 }
 
+/** The top-level types that a browser shows in a frame. */
+const VIEWABLE_GROUPS = ["text", "image", "audio", "video"];
+/** The `application/` types that a browser shows in a frame, with every `+xml` and `+json` type (feeds, manifests). */
+const VIEWABLE_TYPES = [
+  "application/xhtml+xml",
+  "application/pdf",
+  "application/json",
+  "application/xml",
+  "application/javascript",
+];
+
+/** Why a browser downloads a response of this `Content-Type` (parameters ignored) and does not show it, or null. */
+export function typeDownloadReason(contentType: string): string | null {
+  const mime = contentType.split(";")[0]!.trim().toLowerCase();
+  const viewable =
+    mime === "" ||
+    VIEWABLE_GROUPS.includes(mime.split("/")[0]!) ||
+    VIEWABLE_TYPES.includes(mime) ||
+    mime.endsWith("+xml") ||
+    mime.endsWith("+json");
+  return viewable ? null : `It serves ${mime}, which downloads instead of previewing.`;
+}
+
+/**
+ * Why a frame of the response starts a download and shows nothing, or null. A response with no `Content-Type` passes:
+ * the browser then decides from the bytes. The UI reads the words "downloads instead of previewing" (`downloads` in
+ * packages/ui/src/rooms/display.ts).
+ */
+export function downloadReason(headers: Headers): string | null {
+  if ((headers.get("content-disposition") ?? "").trim().toLowerCase().startsWith("attachment"))
+    return "It sends Content-Disposition: attachment, so it downloads instead of previewing.";
+  return typeDownloadReason(headers.get("content-type") ?? "");
+}
+
 export interface MetaContext {
   readonly sql: SqlStorage;
   readonly fetcher: Fetcher;
   /** The admin host that frames the site; null when this kitshn does not know it. */
   readonly adminHost: string | null;
   readonly now: number;
+  /**
+   * The `Content-Type` that this kitshn serves at the address (the R2 object of a `file` card), or null. The probe
+   * cannot read the type behind an Access login, so this is the one source of it there.
+   */
+  readonly servedType?: () => Promise<string | null>;
 }
 
 /** Fetches the favicon at the first candidate that answers with an image, and stores it. Returns whether one did. */
@@ -394,10 +433,14 @@ export async function refreshMeta(
   const fetched = await fetchSafe(context.fetcher, start, allowHttp, signal);
   if (fetched.kind === "access") {
     store.deleteBlob(context.sql, faviconBlobId(cardId));
+    const servedType = (await context.servedType?.().catch(() => null)) ?? null;
     meta = {
       ...base,
       frameable: false,
-      frameReason: "It asks for a Cloudflare Access login, so kitshn cannot read it.",
+      // The UI still tries a frame behind Access, so a download must name itself here.
+      frameReason:
+        (servedType === null ? null : typeDownloadReason(servedType)) ??
+        "It asks for a Cloudflare Access login, so kitshn cannot read it.",
     };
   } else if (fetched.kind === "failed") {
     store.deleteBlob(context.sql, faviconBlobId(cardId));
@@ -406,6 +449,7 @@ export async function refreshMeta(
   } else {
     const { response, url } = fetched;
     const frame = frameCheck(response.headers, context.adminHost);
+    const download = downloadReason(response.headers);
     const isHtml = (response.headers.get("content-type") ?? "").toLowerCase().includes("html");
     const html = isHtml ? await readCapped(response, HTML_MAX_BYTES, "truncate").catch(() => null) : null;
     if (!isHtml) await response.body?.cancel();
@@ -427,8 +471,8 @@ export async function refreshMeta(
           ? image.href
           : null,
       faviconUrl: favicon ? faviconPath(cardId) : null,
-      frameable: response.ok && frame.frameable,
-      frameReason: frame.reason ?? (response.ok ? null : `It answered HTTP ${response.status}.`),
+      frameable: response.ok && frame.frameable && download === null,
+      frameReason: frame.reason ?? (response.ok ? download : `It answered HTTP ${response.status}.`),
     };
   }
   if (store.getCard(context.sql, cardId) === null) {

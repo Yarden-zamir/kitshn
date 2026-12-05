@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { frameCheck, urlProblem } from "./site-meta.ts";
+import { downloadReason, frameCheck, urlProblem } from "./site-meta.ts";
 
 describe("urlProblem", () => {
   it.each([
@@ -40,5 +40,45 @@ describe("frameCheck", () => {
     expect(check({})).toBe(true);
     // A header sent twice reaches the Worker joined with a comma; any blocking value blocks.
     expect(check({ "x-frame-options": "ALLOWALL, DENY" })).toBe(false);
+  });
+});
+
+describe("downloadReason", () => {
+  const downloads = (headers: Record<string, string>) => downloadReason(new Headers(headers)) !== null;
+
+  it.each([
+    "text/html; charset=utf-8",
+    "application/xhtml+xml",
+    "text/plain",
+    "application/json",
+    "application/xml",
+    "application/rss+xml",
+    "application/pdf",
+    "image/png",
+    "image/svg+xml",
+    "audio/mpeg",
+    "Video/MP4",
+  ])("lets %s preview", (type) => {
+    expect(downloads({ "content-type": type })).toBe(false);
+  });
+
+  it.each([
+    "application/octet-stream",
+    "application/vnd.android.package-archive",
+    "application/zip",
+    "Application/X-Msdownload; name=setup.exe",
+  ])("names %s a download", (type) => {
+    expect(downloads({ "content-type": type })).toBe(true);
+  });
+
+  it("names an attachment a download whatever its type, and passes a response with no type", () => {
+    expect(
+      downloads({ "content-type": "text/html", "content-disposition": "Attachment; filename=a.html" }),
+    ).toBe(true);
+    expect(downloads({ "content-type": "application/pdf", "content-disposition": "inline" })).toBe(false);
+    expect(downloads({})).toBe(false);
+    expect(downloadReason(new Headers({ "content-type": "application/zip; x=1" }))).toBe(
+      "It serves application/zip, which downloads instead of previewing.",
+    );
   });
 });

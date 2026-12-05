@@ -1894,6 +1894,52 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     expect((await meta(object, "ana", "app", "?refresh=1")).body["frameReason"]).toContain("did not answer");
   });
 
+  it("marks a download as not frameable, also for a file card behind Access, and keeps viewable types", async () => {
+    const object = await seed();
+    const served = async (headers: Record<string, string>) => {
+      await web(object, (sites) =>
+        sites.routes.set("https://app.example.com/", () => new Response("bytes", { headers })),
+      );
+      return (await meta(object, "ana", "app", "?refresh=1")).body;
+    };
+    for (const type of ["text/html; charset=utf-8", "application/pdf", "image/png", "text/plain"])
+      expect([type, (await served({ "content-type": type }))["frameable"]]).toEqual([type, true]);
+    expect(await served({ "content-type": "application/vnd.android.package-archive" })).toMatchObject({
+      frameable: false,
+      frameReason:
+        "It serves application/vnd.android.package-archive, which downloads instead of previewing.",
+    });
+    expect(
+      await served({ "content-type": "text/html", "content-disposition": "attachment; filename=a.html" }),
+    ).toMatchObject({ frameable: false, frameReason: expect.stringContaining("Content-Disposition") });
+
+    // Behind Access the probe sees no headers: the type of the card's own R2 object decides.
+    const stored = async (name: string, contentType: string) => {
+      await inDb(object, (sql) =>
+        putCard(sql, {
+          id: "apk",
+          kind: "file",
+          placeId: null,
+          roomId: "team",
+          public: false,
+          body: { hostname: "apk.example.com", name },
+        }),
+      );
+      await runInDurableObject(stub(object), (instance) => {
+        instance.bucket.objects.set(`files/apk/${name}`, { text: "bytes", contentType });
+        instance.sites.routes.set(
+          "https://apk.example.com/",
+          redirect("https://team.cloudflareaccess.com/cdn-cgi/access/login"),
+        );
+      });
+      return (await meta(object, "ana", "apk", "?refresh=1")).body["frameReason"];
+    };
+    expect(await stored("FlorbLauncher-4.1.apk", "application/octet-stream")).toBe(
+      "It serves application/octet-stream, which downloads instead of previewing.",
+    );
+    expect(await stored("guide.pdf", "application/pdf")).toContain("Cloudflare Access");
+  });
+
   it("hides a card that the caller cannot see, and a card with no address", async () => {
     const object = await seed();
     expect((await meta(object, "stranger")).status).toBe(404);

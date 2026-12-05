@@ -138,6 +138,10 @@ export class TestKitshnV3 extends KitshnV3 {
     return this.sites.fetch;
   }
 
+  protected override objectType(key: string): Promise<string | null> {
+    return Promise.resolve(this.bucket.objects.get(key)?.contentType ?? null);
+  }
+
   protected override deployment(): Deployment {
     return { version: "3.0.0-test", host: "kit.example.com", zone: "example.com" };
   }

@@ -62,6 +62,16 @@ describe("live site frame", () => {
     expect(shield()).not.toBeNull();
   });
 
+  it("allows downloads only while unlocked", async () => {
+    render(<SiteFrame src="https://docs.example.com/" title="docs" variant="detail" />);
+    const allows = () => frame().getAttribute("sandbox")!.split(" ").includes("allow-downloads");
+    expect(allows()).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Interact" }));
+    expect(allows()).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(allows()).toBe(false);
+  });
+
   it("toggles with Interact in the card panel, and a press on its own toolbar does not lock it", async () => {
     render(<SiteFrame src="https://docs.example.com/" title="docs" variant="detail" />);
     await userEvent.click(screen.getByRole("button", { name: "Interact" }));
@@ -90,9 +100,9 @@ describe("social preview", () => {
   });
 });
 
-const card = (id: string, address: string): Card => ({
+const card = (id: string, address: string, kind = "site"): Card => ({
   id: id as CardId,
-  kind: "site",
+  kind,
   roomId: "sites" as RoomId,
   placeId: null,
   public: false,
@@ -118,6 +128,35 @@ describe("card panel site preview", () => {
     );
     expect(await screen.findByRole("link", { name: "Open site ↗" })).toBeTruthy();
     expect(screen.queryByLabelText(/^Live preview of/)).toBeNull();
+  });
+
+  it("frames a viewable file card, and shows a binary file card as a summary with its link", async () => {
+    const panel = (id: string, patch: Partial<SiteMeta>, livePreview: "auto" | "on") =>
+      render(
+        <CardSitePreview
+          card={card(id, `${id}.example.com`, "file")}
+          address={`${id}.example.com`}
+          siteMeta={createSiteMetaStore(async () => meta({ url: `https://${id}.example.com/`, ...patch }))}
+          display={{ livePreview }}
+          onNotice={() => {}}
+        />,
+      );
+    const pdf = panel("guide", {}, "auto");
+    expect(await screen.findByLabelText(/^Live preview of/)).toBeTruthy();
+    pdf.unmount();
+
+    const reason =
+      "It serves application/vnd.android.package-archive, which downloads instead of previewing.";
+    for (const livePreview of ["auto", "on"] as const) {
+      const apk = panel("apk", { frameable: false, frameReason: reason }, livePreview);
+      expect((await screen.findByRole("link", { name: "Open site ↗" })).getAttribute("href")).toBe(
+        "https://apk.example.com",
+      );
+      expect(screen.getByText("No preview")).toBeTruthy();
+      expect(screen.queryByLabelText(/^Live preview of/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try live" })).toBeNull();
+      apk.unmount();
+    }
   });
 
   it("tries the frame behind Access, and offers the summary when it stays blank", async () => {

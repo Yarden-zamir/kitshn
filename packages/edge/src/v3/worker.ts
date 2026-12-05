@@ -287,6 +287,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     );
   }
 
+  protected override async objectType(key: string): Promise<string | null> {
+    const object = (await this.env.BUCKET?.head(key)) ?? null;
+    return object === null ? null : servedType(object);
+  }
+
   protected override backupKey(): string | null {
     return this.env.KITSHN_BACKUP_KEY || null;
   }
@@ -424,6 +429,9 @@ async function contentViewer(
   });
 }
 
+/** The `Content-Type` of an R2 object as kitshn serves it: the type of its upload. */
+const servedType = (object: R2Object) => object.httpMetadata?.contentType ?? "application/octet-stream";
+
 async function fromBucket(
   request: Request,
   env: V3Env,
@@ -437,7 +445,7 @@ async function fromBucket(
     const object = request.method === "HEAD" ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
     if (object === null) continue;
     const headers = new Headers({
-      "content-type": answer.contentType ?? object.httpMetadata?.contentType ?? "application/octet-stream",
+      "content-type": answer.contentType ?? servedType(object),
       "content-length": String(object.size),
       etag: object.httpEtag,
       "x-content-type-options": "nosniff",

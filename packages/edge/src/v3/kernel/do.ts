@@ -29,9 +29,10 @@ import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
-import { REPO_KIND } from "../../core/kinds.ts";
+import { FILE_KIND, REPO_KIND } from "../../core/kinds.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import { FilesData, cardPrefix } from "../plugins/files.ts";
 import {
   evaluatePreviewTrust,
   repoPolicyFromBody,
@@ -358,6 +359,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The host of the Approval links: the deployment's admin host, else the host that the request came to. */
   private adminHost(url: URL): string {
     return this.deployment()?.host ?? url.host;
+  }
+
+  /** The `Content-Type` that the Worker serves for an R2 object key. null: no R2 or no such object. */
+  protected objectType(_key: string): Promise<string | null> {
+    return Promise.resolve(null);
   }
 
   /** The outbound fetch of site metadata. Tests replace it, so no test reaches the internet. */
@@ -1350,10 +1356,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (refresh && !controls)
       return error(403, "refused", "Only a member who controls the card refreshes its metadata.");
     const sql = this.ctx.storage.sql;
+    // A `file` card serves one R2 object at every path of its address (`hostContent`).
+    const fileName =
+      card.kind === FILE_KIND
+        ? Option.getOrUndefined(Schema.decodeUnknownOption(FilesData)(card.body))?.name
+        : undefined;
     const meta =
       (refresh ? null : cachedMeta(sql, card.id, address.url.href, now)) ??
       (await refreshMeta(
-        { sql, fetcher: this.siteFetch(), adminHost: this.deployment()?.host ?? null, now },
+        {
+          sql,
+          fetcher: this.siteFetch(),
+          adminHost: this.deployment()?.host ?? null,
+          now,
+          ...(fileName === undefined
+            ? {}
+            : { servedType: () => this.objectType(`${cardPrefix(card.id)}${fileName}`) }),
+        },
         card.id,
         address,
       ));
