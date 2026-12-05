@@ -9,8 +9,13 @@ import { refusesFrame } from "./display.ts";
 import type { SiteMeta } from "./site-meta.ts";
 
 /** What a framed site may do: run, keep its own login and open new tabs, but never navigate the kitshn window. */
-const SANDBOX =
-  "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
+const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox";
+/**
+ * A locked frame never downloads: a file address or a script must not start a download that the viewer did not ask
+ * for. Limit: a browser reads `sandbox` when the frame navigates, so a page that was loaded locked downloads only
+ * after its next navigation. Revisit (reload the frame on unlock) when a framed app needs downloads at once.
+ */
+const SANDBOX_UNLOCKED = `${SANDBOX} allow-downloads`;
 export const UNLOCK_TIP = "Double-click to use the site here";
 
 /** The social image of a site, or nothing when it fails to load. */
@@ -112,7 +117,7 @@ export function SiteFrame({ src, title, variant, actions }: SiteFrameProps) {
         src={src}
         // `aria-label`, not `title`: a native title shows as a browser tooltip (kitshn-ui skill).
         aria-label={`Live preview of ${title}`}
-        sandbox={SANDBOX}
+        sandbox={unlocked ? SANDBOX_UNLOCKED : SANDBOX}
         loading="lazy"
         referrerPolicy="strict-origin-when-cross-origin"
         tabIndex={unlocked ? 0 : -1}

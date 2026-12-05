@@ -32,6 +32,10 @@ export const refusesFrame = (meta: SiteMeta) =>
  */
 export const behindAccess = (meta: SiteMeta) => !meta.frameable && reasonHas(meta, ["Cloudflare Access"]);
 
+/** A frame of the address starts a download and shows nothing (a binary file, or `Content-Disposition: attachment`). */
+export const downloads = (meta: SiteMeta) =>
+  !meta.frameable && reasonHas(meta, ["downloads instead of previewing"]);
+
 /**
  * The address that a frame loads: the address after redirects when the metadata knows it. null when neither is an
  * http(s) URL (`addressUrl`), so no frame loads it.
@@ -44,11 +48,13 @@ const isThisOrigin = (url: string) => new URL(url).origin === window.location.or
 
 /**
  * Whether to try a live frame of the site. `on` tries even a site that refuses frames (the panel offers the summary
- * when it stays blank); `auto` tries a site that allows frames or that only the Worker could not pass Access for.
+ * when it stays blank); `auto` tries a site that allows frames or that only the Worker could not pass Access for. No
+ * mode frames a download: it has nothing to show.
  */
 export function canTryLive(address: string, meta: SiteMeta | null, livePreview: ShowMode): boolean {
   const src = frameSrc(address, meta);
   if (livePreview === "off" || src === null || isThisOrigin(src)) return false;
+  if (meta !== null && downloads(meta)) return false;
   if (livePreview === "on") return true;
   return meta !== null && (meta.frameable || behindAccess(meta));
 }

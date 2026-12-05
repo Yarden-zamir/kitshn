@@ -24,6 +24,13 @@ const ACCESS = meta({
   frameable: false,
   frameReason: "It asks for a Cloudflare Access login, so kitshn cannot read it.",
 });
+const DOWNLOAD = meta({
+  title: null,
+  description: null,
+  ogImage: null,
+  frameable: false,
+  frameReason: "It serves application/vnd.android.package-archive, which downloads instead of previewing.",
+});
 const DOWN = meta({ frameable: false, frameReason: "It did not answer in time." });
 const S = (w: Span["w"], h: Span["h"]) => ({ w, h }) as Span;
 const look = (span: Span, m: SiteMeta | null, display = {}, prefs: Partial<UiPrefs> = {}, liveZoom = true) =>
@@ -59,6 +66,14 @@ describe("tile look", () => {
     expect(look(S(3, 2), DOWN).body).toBe("image");
     expect(look(S(3, 2), REFUSED, { livePreview: "on" }).body).toBe("live");
     expect(look(S(3, 2), null).body).toBe("art");
+  });
+
+  it("never frames a download, and still frames a viewable file", () => {
+    const file = (m: SiteMeta, display = {}) =>
+      tileLook("apk.example.com", S(3, 3), display, DEFAULT_UI_PREFS, m).body;
+    expect(file(DOWNLOAD)).toBe("art");
+    expect(file(DOWNLOAD, { livePreview: "on" })).toBe("art");
+    expect(file(meta({ url: "https://apk.example.com/", title: null, description: null }))).toBe("live");
   });
 
   it("never frames this app inside itself", () => {
