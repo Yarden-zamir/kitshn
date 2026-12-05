@@ -17,7 +17,7 @@
     "build": "rm -rf dist && bun build src/cli.ts src/reference-provider.ts --target=node --outdir dist --external ws"
   },
   "dependencies": {
-    "ws": "8.22.0"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@kitshn/daemon": "workspace:*",
