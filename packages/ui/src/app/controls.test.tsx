@@ -168,7 +168,7 @@ describe("Wire editor", () => {
     ).toBe(true);
     expect(within(editor).getByText("Only a person can prove a passkey.")).toBeTruthy();
     await userEvent.type(within(editor).getByRole("textbox", { name: "Add an op" }), "Bad Op");
-    expect(within(editor).getByText("An op name looks like compose.logs.")).toBeTruthy();
+    expect(within(editor).getByText(/^An op name looks like compose\.logs\./)).toBeTruthy();
   });
 
   it("makes a timed Wire permanent and ends another now", async () => {

@@ -1,7 +1,7 @@
 // WP2.2: the single Cloudflare reconciler (docs/v3/architecture.md section 1.1). It is the sole writer of DNS, tunnel
 // ingress, Worker routes and Access. It diffs the plan against `cf_objects` and makes the fewest calls that close the
 // gap, so a run with nothing to do makes no call and no SQLite write.
-import type { Graph } from "@kitshn/core/client";
+import { cardTarget, inheritanceChain, type Graph } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import type { AccessPolicyListing } from "./plan.ts";
@@ -648,14 +648,13 @@ export function cardsReachedBy(graph: Graph, expired: readonly ExpiredWire[]): s
   const cards = new Set<string>();
   for (const wire of expired) {
     if (wire.ops !== null || wire.asks !== null) continue;
-    for (const card of graph.cards.values()) {
-      const room = graph.rooms.get(card.roomId);
-      const reached =
-        wire.targetKind === "card"
-          ? card.id === wire.targetId
-          : card.roomId === wire.targetId || room?.parentRoomId === wire.targetId;
-      if (reached) cards.add(card.id);
-    }
+    for (const card of graph.cards.values())
+      if (
+        inheritanceChain(graph, cardTarget(card.id)).some(
+          (link) => link.targetKind === wire.targetKind && link.targetId === wire.targetId,
+        )
+      )
+        cards.add(card.id);
   }
   return [...cards].sort();
 }

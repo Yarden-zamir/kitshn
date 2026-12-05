@@ -571,6 +571,44 @@ describe("card and Room ops", () => {
   });
 });
 
+describe("the top Room", () => {
+  it("stays as it is, holds no cards or Folders, and gives its Wires to every Room", async () => {
+    const object = await seed();
+    const code = async (name: string, input: unknown, who: Who = "ana") =>
+      (await op(object, who, name, input)).body.error?.code;
+    const refused: [string, unknown][] = [
+      ["room.rename", { roomId: "kitshn", name: "Top" }],
+      ["room.set_public", { roomId: "kitshn", public: true }],
+      ["room.delete", { roomId: "kitshn" }],
+      ["room.move", { roomId: "kitshn", toParentRoomId: "team" }],
+      ["room.move", { roomId: "lab", toParentRoomId: "kitshn" }],
+      ["room.create", { name: "F", parentRoomId: "kitshn", public: false }],
+      ["card.move", { cardId: "app", toRoomId: "kitshn" }],
+      ["card.create", { kind: "file", roomId: "kitshn", placeId: null, body: {} }],
+    ];
+    for (const [name, input] of refused) expect(await code(name, input), name).toBe("invalid");
+
+    const manage = {
+      wireId: null,
+      targetKind: "room",
+      targetId: "kitshn",
+      who: "stranger",
+      level: "control",
+      ops: ["*"],
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    };
+    expect(await code("wire.set", manage, "bob")).toBe("refused");
+    expect(await code("room.rename", { roomId: "lab", name: "Lab" }, "stranger")).toBe("refused");
+    expect((await op(object, "ana", "wire.set", manage)).body.ok).toBe(true);
+    // The Wire reaches a Room that held no Wire for the stranger, and Private through admin.
+    expect((await op(object, "stranger", "room.rename", { roomId: "lab", name: "Lab" })).body.ok).toBe(true);
+    const inPrivate = { kind: "file", roomId: "private", placeId: null, body: {} };
+    expect((await op(object, "stranger", "card.create", inPrivate)).body.ok).toBe(true);
+  });
+});
+
 describe("room.delete and card.delete", () => {
   const undo = async (object: string, change: { body: OpAnswer }) =>
     (await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok;
@@ -1180,6 +1218,7 @@ describe("demo seed and /api/state", () => {
       "Family",
       "Private",
       "Prod",
+      "kitshn",
     ]);
     expect(state.wires.some((each) => each.endsAt !== null)).toBe(true);
     expect(state.wires.some((each) => each.asks === "owner")).toBe(true);
@@ -2217,7 +2256,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(data).toMatchObject({
       scope: "system",
       pauseMode: "pause",
-      counts: { rooms: 4, cards: 5, members: 5, wires: 5, pendingAsks: 0 },
+      counts: { rooms: 5, cards: 5, members: 5, wires: 5, pendingAsks: 0 },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
     expect(data.changes.map((change) => change.summary)).toEqual([

@@ -172,7 +172,7 @@ const CardDiagnostics = Schema.Struct({
   room: RoomView,
   /** The parent Room of a Folder; null for a top-level Room. */
   parentRoom: Schema.NullOr(RoomView),
-  /** The Wires of the card's Room and of its parent Room, which the card inherits. */
+  /** The Wires of every Room above the card, which the card inherits: its Room, the parent Room and the top Room. */
   inheritedWires: Schema.Array(WireView),
   /** The Cloudflare objects of the card: its Access apps and policies, and the DNS records and routes of its hostnames. */
   cloudflare: Schema.Array(CfObjectView),

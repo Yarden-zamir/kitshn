@@ -1,4 +1,4 @@
-import { ASK_STATES, PRIVATE_ROOM_ID, type AskState } from "@kitshn/core/client";
+import { ASK_STATES, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type AskState } from "@kitshn/core/client";
 
 export { ASK_STATES, type AskState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
@@ -223,6 +223,13 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
     ...TRIGGERS,
     ...INDEXES,
     `INSERT INTO rooms (id, parent_room_id, name, public) VALUES ('${PRIVATE_ROOM_ID}', NULL, 'Private', 0)`,
+  ],
+  // The top Room. An object from before it gets the row here, with no Wire, so no access changes until an owner adds one.
+  [
+    `INSERT INTO rooms (id, parent_room_id, name, public) VALUES ('${KITSHN_ROOM_ID}', NULL, 'kitshn', 0)
+     ON CONFLICT (id) DO NOTHING`,
+    `CREATE TRIGGER rooms_top_delete BEFORE DELETE ON rooms WHEN OLD.id = '${KITSHN_ROOM_ID}'
+     BEGIN ${fail("the kitshn room stays")}; END`,
   ],
 ];
 

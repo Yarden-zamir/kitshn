@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   GraphError,
+  KITSHN_ROOM_ID,
   MissingError,
   buildGraph,
   effectiveWires,
   getCard,
+  inheritanceChain,
+  opPatternCovers,
   isPublic,
   leavesOf,
   validateGraph,
@@ -78,6 +81,18 @@ describe("graph validation", () => {
     ).toEqual(["empty-ops", "bad-ends-at"]);
   });
 
+  it("keeps the top Room top-level, not public and without cards or Folders", () => {
+    const top = (more: Partial<GraphInput>, parent: string | null = null, isPublic = false) =>
+      issuesOf(
+        world([], { ...more, rooms: [room(KITSHN_ROOM_ID, parent, isPublic), ...(more.rooms ?? [])] }),
+      );
+    expect(top({})).toEqual([]);
+    expect(top({}, null, true)).toEqual(["bad-top-room"]);
+    expect(top({}, "home")).toEqual(["bad-top-room"]);
+    expect(top({ rooms: [room("inTop", KITSHN_ROOM_ID)] })).toEqual(["bad-top-room"]);
+    expect(top({ cards: [card("inTop", KITSHN_ROOM_ID)] })).toEqual(["bad-top-room"]);
+  });
+
   it("detects Member set cycles, also through a self reference", () => {
     const input = world([], { members: [set("a", "b"), set("b", "c"), set("c", "a"), set("me", "me")] });
     const cycles = validateGraph(input).flatMap((issue) =>
@@ -139,6 +154,44 @@ describe("inheritance", () => {
     expect(ids(effectiveWires(graph, onRoom("work")))).toEqual(["onWork"]);
     expect(ids(effectiveWires(graph, onCard("doc")))).toEqual(["onWork"]);
     expect(ids(effectiveWires(graph, onRoom("private")))).toEqual([]);
+  });
+
+  it("ends every chain at the top Room, Private included, when the graph has one", () => {
+    const top = buildGraph(
+      world([wire("onTop", onRoom(KITSHN_ROOM_ID), "alice"), wire("onWork", onRoom("work"), "bob")], {
+        rooms: [room(KITSHN_ROOM_ID)],
+        cards: [card("secret", "private")],
+      }),
+    );
+    const chain = (target: Parameters<typeof inheritanceChain>[1]) =>
+      inheritanceChain(top, target).map((link) => link.targetId);
+    expect(chain(onRoom(KITSHN_ROOM_ID))).toEqual(["kitshn"]);
+    expect(chain(onRoom("private"))).toEqual(["private", "kitshn"]);
+    expect(chain(onRoom("work"))).toEqual(["work", "kitshn"]);
+    expect(chain(onRoom("proj"))).toEqual(["proj", "work", "kitshn"]);
+    expect(chain(onCard("app"))).toEqual(["app", "proj", "work", "kitshn"]);
+    expect(chain(onCard("secret"))).toEqual(["secret", "private", "kitshn"]);
+    expect(ids(effectiveWires(top, onCard("secret")))).toEqual(["onTop"]);
+    expect(ids(effectiveWires(top, onCard("app")))).toEqual(["onTop", "onWork"]);
+    // A graph from before the top Room has no such link.
+    expect(inheritanceChain(graph, onCard("app")).map((link) => link.targetId)).toEqual([
+      "app",
+      "proj",
+      "work",
+    ]);
+  });
+
+  it("matches an ops entry by name, by namespace or for every op", () => {
+    expect(opPatternCovers("card.move", "card.move")).toBe(true);
+    expect(opPatternCovers("card.move", "card.delete")).toBe(false);
+    expect(opPatternCovers("card.*", "card.delete")).toBe(true);
+    expect(opPatternCovers("card.*", "cards.read")).toBe(false);
+    expect(opPatternCovers("card.*", "cf-app.deploy")).toBe(false);
+    expect(opPatternCovers("*", "exec.run")).toBe(true);
+    // A pattern as the op of a requirement: only an entry that is as wide covers it.
+    expect(opPatternCovers("card.move", "card.*")).toBe(false);
+    expect(opPatternCovers("card.*", "*")).toBe(false);
+    expect(opPatternCovers("*", "card.*")).toBe(true);
   });
 
   it("makes cards public through a public Room above them", () => {

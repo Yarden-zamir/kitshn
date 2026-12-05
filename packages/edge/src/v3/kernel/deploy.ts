@@ -6,6 +6,7 @@
 //   daemon over `/connect`, avoiding Cloudflare's 100s proxy timeout on long Docker/Rust builds.
 import {
   PLACE_KIND,
+  KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   adminCard,
   cardTarget,
@@ -245,6 +246,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       const found =
         graph.rooms.get(room as RoomId) ?? rooms.find((each) => each.name.toLowerCase() === wanted);
       if (found === undefined) throw new PluginError("invalid", `No Room ${room}.`);
+      if (found.id === KITSHN_ROOM_ID) throw new PluginError("invalid", "The kitshn Room holds no cards.");
       return found.id;
     }
     const everyone = "circle:everyone" as RoomId;
@@ -484,6 +486,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             targetRoomId = hasRoom("circle:everyone") ? ("circle:everyone" as RoomId) : PRIVATE_ROOM_ID;
           } else if (input.roomId && hasRoom(input.roomId)) {
             const requested = input.roomId as RoomId;
+            if (requested === KITSHN_ROOM_ID)
+              throw new PluginError("invalid", "The kitshn Room holds no cards.");
             const allowedRoom =
               requested === (parent.roomId as RoomId) ||
               requested === PRIVATE_ROOM_ID ||

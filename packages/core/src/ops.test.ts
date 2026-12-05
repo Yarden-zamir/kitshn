@@ -100,6 +100,12 @@ describe("OpRegistry", () => {
       ["card.move", { cardId: "c1" }],
       ["wire.set", { ...samples["wire.set"], ops: [] }],
       ["wire.set", { ...samples["wire.set"], ops: ["NoNamespace"] }],
+      ["wire.set", { ...samples["wire.set"], ops: [""] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["**"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["*.move"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["card."] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["card.*.move"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["card.mo*"] }],
       ["wire.set", { ...samples["wire.set"], level: "owner" }],
       ["wire.set", { ...samples["wire.set"], endsAt: 1.5 }],
       ["wire.set", { ...samples["wire.set"], targetKind: "room", targetId: "" }],
@@ -120,6 +126,11 @@ describe("OpRegistry", () => {
     ];
     for (const [name, input] of bad)
       expect(() => decodeOpInput(name, input), JSON.stringify(input)).toThrow();
+  });
+
+  it("takes an op name, a namespace pattern and `*` in the ops of a Wire", () => {
+    for (const ops of [["*"], ["card.*"], ["cf-app.*", "exec.run"]])
+      expect(decodeOpInput("wire.set", { ...samples["wire.set"], ops }).ops).toEqual(ops);
   });
 
   it("takes an optional machine choice on an approval", () => {

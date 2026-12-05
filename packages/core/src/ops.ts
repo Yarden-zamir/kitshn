@@ -26,13 +26,12 @@ const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const MachineLabel = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._:-]{0,39}$/));
 const Level = Schema.Literals(LEVELS);
 const Time = Schema.Int.check(Schema.isGreaterThan(0));
-/** A namespaced op name: `<plugin>.<op>`. */
-const OpNameSchema = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/));
-const Ops = Schema.Array(OpNameSchema).check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(50),
-  Schema.isUnique(),
-);
+/**
+ * One entry of a Wire `ops` list: a namespaced op name `<plugin>.<op>`, `<plugin>.*` for every op of that plugin, or
+ * `*` for every op (`opPatternCovers`).
+ */
+const OpPattern = Schema.String.check(Schema.isPattern(/^(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))$/));
+const Ops = Schema.Array(OpPattern).check(Schema.isMinLength(1), Schema.isMaxLength(50), Schema.isUnique());
 
 const Changed = Schema.Struct({ changeId: ChangeId });
 
@@ -167,7 +166,7 @@ export const kernelOps = {
     ]),
     output: Schema.Struct({ wireId: WireId, changeId: ChangeId }),
     description:
-      "Give a Member a level (view, use or control) on a Room or card, optionally limited to some ops, behind an approver (asks), or until endsAt. wireId null creates a Wire; an id replaces it.",
+      "Give a Member a level (view, use or control) on a Room or card, optionally limited to some ops (an op name, card.* for a namespace, or * for every op), behind an approver (asks), or until endsAt. wireId null creates a Wire; an id replaces it.",
   }),
   "wire.delete": defineOp({
     input: Schema.Struct({ wireId: WireId }),

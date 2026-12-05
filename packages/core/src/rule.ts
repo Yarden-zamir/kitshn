@@ -10,6 +10,7 @@ import {
   getLeaf,
   getWire,
   leavesOf,
+  opPatternCovers,
   roomTarget,
   targetKey,
   type Graph,
@@ -55,9 +56,9 @@ export type Refuse =
   | { readonly verdict: "refuse"; readonly reason: "not-approver" | "self-approval" }
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" };
 
-/** `op: null` is the full level, which only an `ops: null` Wire covers. */
+/** `op: null` is the full level, which only an `ops: null` Wire covers: `ops: ["*"]` covers every op, not the level. */
 const opsCover = (ops: readonly string[] | null, op: string | null) =>
-  op === null ? ops === null : ops === null || ops.includes(op);
+  op === null ? ops === null : ops === null || ops.some((pattern) => opPatternCovers(pattern, op));
 
 export const covers = (grant: Grant, requirement: Requirement, passkey: boolean) =>
   atLeast(grant.level, requirement.level) &&

@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "../src/v3/shared/attest.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import {
   getCard,
   getJob,
@@ -213,7 +213,7 @@ describe("demo map and per-viewer state", () => {
   it("seeds the demo map on localhost and shows the owner the whole graph", async () => {
     const owner = await state("dev");
     expect(owner.rooms.map((room) => room.id).sort()).toEqual(
-      ["databases", "dev", "family", PRIVATE_ROOM_ID, "prod"].sort(),
+      ["databases", "dev", "family", KITSHN_ROOM_ID, PRIVATE_ROOM_ID, "prod"].sort(),
     );
     expect(owner.cards.map((card) => card.id)).toContain("my-secrets");
     expect(owner.members.map((member) => member.kind === "leaf" && member.externalId)).toContain(
@@ -1154,7 +1154,7 @@ describe("first-owner bootstrap", () => {
     const stateOf = async (who: Who) => (await (await call(who, "/api/state")).json()) as V3State;
 
     const owner = await stateOf("owner");
-    expect(owner.rooms.map((room) => room.id)).toEqual([PRIVATE_ROOM_ID]);
+    expect(owner.rooms.map((room) => room.id)).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID]);
     expect(owner.cards).toMatchObject([{ id: "admin", kind: "admin", roomId: PRIVATE_ROOM_ID }]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
     expect(emails.sort()).toEqual(["owner@example.com", "second@example.com"]);
@@ -1336,7 +1336,7 @@ describe("production cutover", () => {
     expect(routed?.status).toBe(200);
     const owner = (await routed!.json()) as V3State;
     expect(owner.rooms.map((room) => room.id).sort()).toEqual(
-      ["circle:everyone", "circle:owner", PRIVATE_ROOM_ID].sort(),
+      ["circle:everyone", "circle:owner", KITSHN_ROOM_ID, PRIVATE_ROOM_ID].sort(),
     );
     expect(owner.cards.map((card) => card.id).sort()).toEqual(
       [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE].sort(),

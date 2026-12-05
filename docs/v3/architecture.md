@@ -99,6 +99,7 @@ Geometric `Circle (x, y, r)` containment is removed completely. `Group` and `Mem
 - **Room (and Folder):** A permission boundary holding zero or more **Wires**, `public: boolean`, and optional `parentRoomId: RoomId | null` (enforced depth ≤ 1 via SQLite `CHECK` / trigger).
   - `parentRoomId == null`: top-level **Room** (flush `Private` room has 0 wires).
   - `parentRoomId != null`: **Folder** inside its parent Room — inherits parent Wires automatically and enables bulk ops with zero extra kernel noun.
+  - **`kitshn`** is the top Room. Every other Room inherits its Wires, `Private` included, so a Wire on `kitshn` reaches every card. It is a row with `parentRoomId == null`, like every top-level Room: the inheritance is a rule of the core, not a parent link, so depth stays ≤ 1. It holds only Wires: no card and no Folder, and it is never public, renamed, moved or deleted. The map does not show it; its Wires show as "via kitshn" chips in the Access Matrix. A graph with no `kitshn` row has no such inheritance.
 - **Wire:**
   ```ts
   interface Wire {
@@ -107,14 +108,14 @@ Geometric `Circle (x, y, r)` containment is removed completely. `Group` and `Mem
     targetId: RoomId | CardId;
     who: MemberId;
     level: "view" | "use" | "control";
-    ops: string[] | null;       // null = full level; non-null = specific namespaced ops only
+    ops: string[] | null;       // null = full level; non-null = only these ops: an op name, "<plugin>.*" or "*"
     needsPasskey: boolean;
     asks: MemberId | null;      // null = run immediately; MemberId = ask this Member first
     endsAt: number | null;      // epoch ms; null = permanent
   }
   ```
   - **Additive-only inheritance:**
-    - `effectiveWires(room) = wiresOn(room) ∪ effectiveWires(room.parentRoomId)`
+    - `effectiveWires(room) = wiresOn(room) ∪ effectiveWires(room.parentRoomId) ∪ wiresOn(kitshn)`
     - `effectiveWires(card) = wiresOn(card) ∪ effectiveWires(card.roomId)`
   - **Private safety:** Dragging a card into `Private` clears its direct Card Wires by default (undoable); moving between shared Rooms prompts whether to keep or clear direct Wires.
 - **Member:** Either a **leaf** (`person`, `token`, `repo`, future SSO) or a **set** (named group containing other Members, cycle-free, expanded transitively). Both `Wire.who` and `Wire.asks` take a `MemberId`.
@@ -129,7 +130,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
 
 **Enforcement invariants:**
 - **Passkey routing (K-1723):** Cloudflare Access JWTs do not reliably indicate passkey vs. OTP login. Passkey-gated `/op` calls route through a dedicated passkey Access app (`/op/passkey/*`) unless `amr` is verified reliable with independent MFA. The bootstrap script makes its reusable policy `kitshn fresh passkey` once. After that the reconciler is the only writer of its people: each person of an active passkey Wire and each person with full `control` of admin. It never creates, deletes or empties the policy, so a graph with no such person keeps the last people.
-- **Cloudflare Access boundary:** Only Wires with **`ops == null && asks == null && level >= view`** for `person`/`token` leaves and machines (plus `public: boolean` → Bypass) compile into Cloudflare Access, daemon grant tables, or link reach. A machine is a `place` leaf that names its place card; Access names its service token (K-107). An attested sub-identity has no service token, so it reaches only the daemon grant tables. Scoped `ops` and `asks` Wires are enforced solely by the kernel `/op` middleware. So is the admin path: full `control` on `admin` covers every op requirement in the rule (including `Private` and Rooms with no owner Wire), while Access, grant tables, and doors still read only the card's Wires so admin gets no unintended visitor reach. Lockdown (a Pause mode) drops every Bypass, so public cards ask for an Access login too.
+- **Cloudflare Access boundary:** Only Wires with **`ops == null && asks == null && level >= view`** for `person`/`token` leaves and machines (plus `public: boolean` → Bypass) compile into Cloudflare Access, daemon grant tables, or link reach. A machine is a `place` leaf that names its place card; Access names its service token (K-107). An attested sub-identity has no service token, so it reaches only the daemon grant tables. Scoped `ops` and `asks` Wires are enforced solely by the kernel `/op` middleware. This holds for `ops: ["*"]` too: that Wire runs every op and opens no site, and it never covers a check of the full level. So is the admin path: full `control` on `admin` covers every op requirement in the rule (including `Private` and Rooms with no owner Wire), while Access, grant tables, and doors still read only the card's Wires so admin gets no unintended visitor reach. Lockdown (a Pause mode) drops every Bypass, so public cards ask for an Access login too.
 - **Kernel mutation gates (no magical hardcodes):**
   - `card.move` (Room A → Room B): requires `control` on the card **and** `control` on destination Room B.
   - `room.move` (Folder reparent): requires `control` on the Folder and destination Room.

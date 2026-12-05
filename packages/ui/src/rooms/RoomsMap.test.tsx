@@ -343,6 +343,25 @@ describe("Access Matrix", () => {
     expect(within(use).getByText("asks you")).toBeTruthy();
   });
 
+  it("shows the Wires of the top Room as inherited `via kitshn` chips, and no kitshn Room on the map", async () => {
+    renderApp();
+    await screen.findByRole("button", { name: "Home lab 4" });
+    expect(screen.queryByRole("button", { name: /^kitshn/ })).toBeNull();
+    // A Private card inherits them too, and an inherited chip is no button: it opens no editor.
+    for (const [open, name] of [
+      [/^riffle/, "riffle"],
+      [/^notes\.html/, "notes.html"],
+    ] as const) {
+      fireEvent.keyDown(tile(open), { key: "Enter" });
+      const control = tier(screen.getByRole("dialog", { name: `Access for ${name}` }), "control");
+      const chip = within(control).getByText("ops bot").closest(".chip") as HTMLElement;
+      expect(chip.classList.contains("inherited")).toBe(true);
+      expect(chip.tagName).toBe("SPAN");
+      expect(within(chip).getByText("every op")).toBeTruthy();
+      expect(within(chip).getByText("via kitshn")).toBeTruthy();
+    }
+  });
+
   it("adds Everyone on VIEW through room.set_public, shows it inherited below, and revokes it", async () => {
     const { call } = renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));

@@ -1,6 +1,7 @@
 // Builders and a seeded random graph for the tests. Not exported from the package.
 import {
   ADMIN_KIND,
+  KITSHN_ROOM_ID,
   LEVELS,
   PLACE_KIND,
   PRIVATE_ROOM_ID,
@@ -128,9 +129,11 @@ export function random(seed: number) {
 }
 
 export const RANDOM_OPS = ["a.x", "a.y", "b.z"] as const;
+/** What a random Wire lists: the ops, and patterns that cover some or all of them. */
+const RANDOM_OP_PATTERNS = [...RANDOM_OPS, "a.*", "*"] as const;
 export const RANDOM_NOW = 1_000_000;
 
-/** A valid random graph: Folders, nested acyclic sets, public flags, timed, scoped, passkey and ask Wires. */
+/** A valid random graph: Folders, sometimes the top Room, nested acyclic sets, public flags, timed, scoped, passkey and ask Wires. */
 export function randomGraph(seed: number): GraphInput {
   const rng = random(seed);
   const rooms: Room[] = [];
@@ -158,7 +161,9 @@ export function randomGraph(seed: number): GraphInput {
     members.push(set(`s${i}`, ...refs));
   }
 
+  // Cards and Folders never sit in the top Room, so it joins after the card Rooms are picked from.
   const roomIds = rooms.map((r) => r.id);
+  if (rng.chance(0.5)) rooms.push(room(KITSHN_ROOM_ID));
   const cards: Card[] = [card("admin", rng.pick(roomIds), { kind: ADMIN_KIND })];
   for (let i = 0; i < placeCount; i++) cards.push(card(`p${i}`, rng.pick(roomIds), { kind: PLACE_KIND }));
   const cardCount = rng.int(1, 5);
@@ -181,7 +186,9 @@ export function randomGraph(seed: number): GraphInput {
     wires.push(
       wire(`w${i}`, rng.pick(targets), rng.pick(memberIds), {
         level: rng.pick(LEVELS),
-        ops: rng.chance(0.6) ? null : [...new Set([rng.pick(RANDOM_OPS), rng.pick(RANDOM_OPS)])],
+        ops: rng.chance(0.6)
+          ? null
+          : [...new Set([rng.pick(RANDOM_OP_PATTERNS), rng.pick(RANDOM_OP_PATTERNS)])],
         needsPasskey: rng.chance(0.3),
         ...(rng.chance(0.3) ? { asks: rng.pick(memberIds) } : {}),
         endsAt: rng.chance(0.6) ? null : RANDOM_NOW + rng.int(-500, 500),

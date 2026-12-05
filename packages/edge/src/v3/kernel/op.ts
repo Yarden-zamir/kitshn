@@ -4,6 +4,7 @@
 // the plugin registry.
 import {
   GraphError,
+  KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
   ADMIN_KIND,
@@ -1188,6 +1189,25 @@ function topLevelRoom(graph: Graph, id: RoomId) {
   return room;
 }
 
+/** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
+function changesTopRoom(call: AnyCall): boolean {
+  switch (call.op) {
+    case "card.create":
+    case "room.rename":
+    case "room.set_public":
+    case "room.delete":
+      return call.input.roomId === KITSHN_ROOM_ID;
+    case "card.move":
+      return call.input.toRoomId === KITSHN_ROOM_ID;
+    case "room.create":
+      return call.input.parentRoomId === KITSHN_ROOM_ID;
+    case "room.move":
+      return call.input.roomId === KITSHN_ROOM_ID || call.input.toParentRoomId === KITSHN_ROOM_ID;
+    default:
+      return false;
+  }
+}
+
 function execute(
   sql: SqlStorage,
   graph: Graph,
@@ -1195,6 +1215,8 @@ function execute(
   call: AnyCall,
   now: number,
 ): OpOutput<OpName> {
+  if (changesTopRoom(call))
+    throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   const writer = new Writer(sql);
   const done = (summary: string) => commit(sql, writer, caller, summary, now, null);
   switch (call.op) {

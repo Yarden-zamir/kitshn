@@ -7,6 +7,7 @@ import {
   adminCard,
   cardTarget,
   effectiveAudience,
+  inheritanceChain,
   opNames,
   roomTarget,
   targetKey,
@@ -379,7 +380,10 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
     card: cardView(registry, scope, card),
     room: roomView(scope, room),
     parentRoom: parent === null ? null : roomView(scope, parent),
-    inheritedWires: [...roomWires(scope, room), ...(parent === null ? [] : roomWires(scope, parent))],
+    inheritedWires: inheritanceChain(graph, cardTarget(card.id))
+      .slice(1)
+      .flatMap((link) => scope.wires.get(targetKey(link)) ?? [])
+      .map((wire) => wireView(scope.graph, wire)),
     cloudflare,
     machine: place === undefined ? null : machineInfo(place, source.machine(place.id)),
     changes: full

@@ -32,6 +32,8 @@ describe("MoveTo", () => {
       "Asks dana via you → control Wire on Games.",
     );
     expect(within(row("Games")).queryByLabelText(/^(Passkey|Approval|Blocked): /)).toBeNull();
+    // The top Room holds no cards, so it is no place to move to.
+    expect(within(group).queryByRole("button", { name: "kitshn" })).toBeNull();
     expect(within(group).getByRole("button", { name: "Games" }).getAttribute("aria-pressed")).toBe("true");
 
     const keeps = within(row("Machines")).getByText("Keeps 1 direct Wire");
