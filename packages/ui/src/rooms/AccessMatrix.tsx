@@ -112,16 +112,18 @@ interface WireDrag {
 }
 
 /**
- * The tier row under a viewport point, from its `data-level`. It tests the row boxes, not `elementFromPoint`: the
- * dragged chip sits under the pointer and belongs to its old row.
+ * The tier row under a viewport point, from its `data-level`, as the map finds drop targets (`elementsFromPoint`).
+ * The dragged chip sits on top and belongs to its old row, so only the rows themselves count.
  */
 function tierAt(x: number, y: number, matrix: HTMLElement | null): Level | null {
-  for (const row of matrix?.querySelectorAll<HTMLElement>(".tier[data-level]") ?? []) {
-    const box = row.getBoundingClientRect();
-    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)
-      return LEVELS.find((level) => level === row.dataset.level) ?? null;
-  }
-  return null;
+  const row = document
+    .elementsFromPoint(x, y)
+    .find(
+      (element): element is HTMLElement =>
+        element instanceof HTMLElement && element.matches(".tier[data-level]"),
+    );
+  if (!row || !matrix?.contains(row)) return null;
+  return LEVELS.find((level) => level === row.dataset.level) ?? null;
 }
 
 export interface AccessMatrixProps {
@@ -245,7 +247,8 @@ export const AccessMatrix = memo(function AccessMatrix({
 
   const pressChip = (wire: Wire, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    // The chip keeps the pointer while it leaves its row. jsdom has no pointer capture.
+    event.currentTarget.setPointerCapture?.(event.pointerId);
     setWireDrag({
       wireId: wire.id,
       start: { x: event.clientX, y: event.clientY },

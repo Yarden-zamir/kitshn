@@ -1341,7 +1341,9 @@ describe("rich askView", () => {
     const pending = (await (await request(object, "ana", "/api/asks/pending")).json()) as { asks: AskView[] };
     expect(pending.asks.map((ask) => ask.callerName)).toEqual(["agent"]);
     // `/api/asks/mine` lists the Asks of the caller only.
-    const ownBefore = (await (await request(object, "agent", "/api/asks/mine")).json()) as { asks: AskView[] };
+    const ownBefore = (await (await request(object, "agent", "/api/asks/mine")).json()) as {
+      asks: AskView[];
+    };
     expect(ownBefore.asks.map((ask) => ask.id)).toEqual([askId]);
     const anaOwn = (await (await request(object, "ana", "/api/asks/mine")).json()) as { asks: AskView[] };
     expect(anaOwn.asks).toEqual([]);

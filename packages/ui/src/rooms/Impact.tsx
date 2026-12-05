@@ -13,7 +13,7 @@ const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "
 const titles = (cards: readonly Card[]) => cards.map((card) => cardFace(card).title).join(", ");
 
 /** `in 45m`, `in 3h`, `in 2d`. */
-function endsIn(endsAt: number, now: number): string {
+export function endsIn(endsAt: number, now: number): string {
   const minutes = Math.max(1, Math.round((endsAt - now) / 60_000));
   if (minutes < 60) return `in ${minutes}m`;
   const hours = Math.round(minutes / 60);

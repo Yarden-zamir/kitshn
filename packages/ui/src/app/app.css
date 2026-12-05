@@ -155,3 +155,21 @@ body,
   margin: 0;
   font-size: 0.72rem;
 }
+
+/* The pop-in of every menu (primitives/Menu.tsx). It lives here, not in primitives.css, so the `/ask` bundle stays in
+   its budget: the Approval page shows no menu. */
+.menu {
+  transform-origin: top left;
+  animation: menu-in 120ms ease-out;
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu {
+    animation: none;
+  }
+}

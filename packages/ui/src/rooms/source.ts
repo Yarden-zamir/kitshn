@@ -10,8 +10,16 @@ import type {
   PauseMode,
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
-import { httpSource, myAskViews, pendingAskViews, type AskSource } from "../ask/source.ts";
-import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord, type KernelState } from "../lib/kernel.ts";
+import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
+import {
+  LAYOUT_SCOPE,
+  decodeAsk,
+  decodeState,
+  getJson,
+  graphOf,
+  isRecord,
+  type KernelState,
+} from "../lib/kernel.ts";
 import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
@@ -142,6 +150,13 @@ function seedFromState(store: SiteMetaStore, cards: readonly Card[], raw: unknow
 }
 
 const httpSiteMeta = createSiteMetaStore(httpFetchMeta);
+
+/** The pending Asks that this viewer made, as UI views. Here, not in ask/source.ts: only the map reads them. */
+async function myAskViews(): Promise<readonly AskView[]> {
+  const body = await getJson("/api/asks/mine");
+  if (!isRecord(body) || !Array.isArray(body.asks)) throw new Error("/api/asks/mine: no asks list");
+  return body.asks.map((ask) => toAskView(decodeAsk(ask)));
+}
 
 export const httpRoomsSource: RoomsSource = {
   load: async () => {

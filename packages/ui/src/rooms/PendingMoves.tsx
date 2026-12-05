@@ -10,7 +10,7 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { useState, type CSSProperties } from "react";
-import { DURATIONS, countdown, defaultChoice, approveInput } from "../ask/model.ts";
+import { approveInput, defaultChoice } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -18,7 +18,7 @@ import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { CardChip, RoomChip } from "./EntityText.tsx";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box } from "./grid.ts";
-import { AccessRow, MoveHeadline } from "./Impact.tsx";
+import { AccessRow, MoveHeadline, endsIn } from "./Impact.tsx";
 import { folderMoveDiff, moveDiff } from "./impact.ts";
 import type { RoomBox } from "./model.ts";
 import { subjectName, type PendingMove } from "./pending-moves.ts";
@@ -222,7 +222,8 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
       setBusy(false);
     }
   };
-  const duration = DURATIONS[defaultChoice(ask).duration].label;
+  // The raw window name (`once`, `1h`, `forever`): the strip labels of ask/model.ts stay in the /ask bundle.
+  const duration = defaultChoice(ask).duration;
   return (
     <Dialog
       open
@@ -276,7 +277,7 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
             {move.mine ? "Yours" : "To answer"}
           </span>
           <span>{whoLine(move)}</span>
-          <span className="muted mono">expires in {countdown(ask.expiresAt - now)}</span>
+          <span className="muted mono">expires {endsIn(ask.expiresAt, now)}</span>
         </p>
         {ask.reason !== null && <blockquote className="pending-reason">{ask.reason}</blockquote>}
         {move.mine && (
