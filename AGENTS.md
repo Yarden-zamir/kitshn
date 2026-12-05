@@ -40,7 +40,7 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 - Put `DEV_IDENTITY=you@example.com` and optionally `DEV_DEMO=1` in `packages/edge/.dev.vars`. The Worker honours them only on localhost.
 - Run the v3 Worker with `pnpm --filter @kitshn/edge dev:v3`. Run the UI with `pnpm --filter @kitshn/ui dev`. The UI proxies the kernel routes to the Worker on `127.0.0.1:8787` (`KITSHN_DEV_WORKER` changes it).
 - Open the UI with `?demo=1` to use the built-in demo source with no Worker.
-- `pnpm --filter @kitshn/edge capture` and `packages/edge/scripts/captures/` drive the kitshn 2 UI only. For v3 UI screenshots, run Playwright against `pnpm --filter @kitshn/ui dev` with `?demo=1`.
+- `pnpm --filter @kitshn/edge capture` and `packages/edge/scripts/captures/` drive the kitshn 2 UI only. For v3 UI screenshots, run `pnpm --filter @kitshn/ui capture [--out <dir>]`. It writes PNGs of the `?demo=1` map to `/tmp/kitshn-v3-captures` by default. Do not commit them.
 
 ## Legacy kitshn 2 code
 
