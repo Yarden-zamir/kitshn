@@ -456,7 +456,7 @@ const PUSH_TITLE_MAX = 200;
 const PUSH_BODY_MAX = 900;
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-/** The push of a new Ask, in the shape that `public/sw.js` shows. A tap opens `path`, the Approval UI of the Ask. */
+/** The push of a new Ask, in the shape that `packages/ui/public/sw.js` shows. A tap opens `path`, the Approval UI of the Ask. */
 export function askPushMessage(graph: Graph, ask: store.Ask) {
   const spec = decodeSpec(ask.spec);
   const body = spec.reason === null ? spec.text : `${spec.text}\nWhy: ${spec.reason}`;
@@ -496,7 +496,7 @@ function reachPushTargets(
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
 }
 
-/** One push message, in the shape that `public/sw.js` shows, and the devices that get it. */
+/** One push message, in the shape that `packages/ui/public/sw.js` shows, and the devices that get it. */
 export interface PushBatch {
   readonly targets: readonly PushDeviceTarget[];
   readonly message: {

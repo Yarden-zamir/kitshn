@@ -15,7 +15,7 @@ import {
 } from "../lib/op.ts";
 import type { StreamEnd, StreamLine, StreamNote, StreamSource } from "../viewers/LiveStreamViewer.tsx";
 
-/** One log line (`LogLine` of packages/edge/src/core/logs.ts). */
+/** One log line (`LogLine` of packages/edge/src/v3/shared/logs.ts). */
 interface LogLine {
   readonly at: number;
   /** The Compose service or the Worker event, such as `GET /`. */
@@ -23,7 +23,7 @@ interface LogLine {
   readonly text: string;
 }
 
-/** `LogAnswer` of packages/edge/src/core/logs.ts: the answer of `cf-app.logs`. */
+/** `LogAnswer` of packages/edge/src/v3/shared/logs.ts: the answer of `cf-app.logs`. */
 type LogAnswer =
   | { readonly state: "lines"; readonly lines: readonly LogLine[] }
   | { readonly state: "error"; readonly error: string }
@@ -34,9 +34,7 @@ const asText = (value: unknown) => (typeof value === "string" ? value : JSON.str
 
 /**
  * K-1807: the lines of one `trace-v1` tail event: its request with its outcome and status, then its `console` calls and
- * exceptions. It mirrors `tailLines` of packages/edge/src/core/logs.ts. Limit: the UI cannot import that file, as its
- * `Newest` class uses a parameter property that the UI `erasableSyntaxOnly` refuses. Revisit when the file moves to
- * `@kitshn/core`.
+ * exceptions. The map reads the tail itself, so this is the one copy.
  */
 export function tailLines(event: unknown): LogLine[] {
   const at =
