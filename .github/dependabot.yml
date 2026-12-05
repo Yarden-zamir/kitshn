@@ -1,0 +1,61 @@
+# Dependabot version updates. `ad/` is not here: it is its own pnpm project that CI does not install or test, and
+# `ad/mv` names its Python packages in inline script metadata, which Dependabot does not read.
+version: 2
+updates:
+  # The pnpm workspace: the root manifest, every packages/*/package.json and the one pnpm-lock.yaml.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # pnpm refuses a version that is younger than `minimumReleaseAge` of pnpm-workspace.yaml (1 day), also in
+    # `pnpm install --frozen-lockfile`. Two days keep a new PR clear of that limit.
+    cooldown:
+      default-days: 2
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      # wrangler, the Vite and Vitest plugins and miniflare each pin one workerd, so they move together. The
+      # `workerd lockstep` step of edge.yml fails a PR that leaves two workerd versions in the lockfile.
+      cloudflare:
+        patterns: ["wrangler", "miniflare", "workerd", "@cloudflare/*"]
+      # react and react-dom must have the same version, so this group also takes a major update.
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+      ui-tooling:
+        patterns:
+          - "@vitejs/*"
+          - "@rolldown/*"
+          - "@babel/*"
+          - "babel-plugin-*"
+          - "@testing-library/*"
+          - "happy-dom"
+          - "playwright"
+          - "preact"
+          - "@preact/*"
+        update-types: [minor, patch]
+      build-test-lint:
+        patterns: ["vite", "vitest", "typescript", "oxlint", "prettier", "@types/*"]
+        update-types: [minor, patch]
+      runtime:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # The types follow the Node version of CI and of `engines` (24).
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # The types follow the Bun of .bun-version, which Dependabot does not update.
+      - dependency-name: "@types/bun"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 2
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
