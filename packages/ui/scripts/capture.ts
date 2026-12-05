@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
 
 type Theme = "light" | "dark";
-type Lod = "overview" | "compact" | "full";
+type Lod = "overview" | "full";
 interface View {
   readonly name: "desktop" | "mobile";
   readonly width: number;
@@ -31,7 +31,7 @@ const VIEWS: readonly View[] = [
     themes: ["light", "dark"],
     shots: ["fit", "full", "overview", "settings"],
   },
-  { name: "mobile", width: 390, height: 844, themes: ["light"], shots: ["fit"] },
+  { name: "mobile", width: 390, height: 844, themes: ["light", "dark"], shots: ["fit"] },
 ];
 
 const { values } = parseArgs({
@@ -45,11 +45,12 @@ const port = values.port === undefined ? 0 : Number(values.port);
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port ${values.port} is no port.`);
 mkdirSync(out, { recursive: true });
 
-const freePort = () =>
+/** Probes `wanted` (0 = any free port) on 127.0.0.1 so an explicit busy `--port` fails fast instead of hitting another server. */
+const reservePort = (wanted: number) =>
   new Promise<number>((done, fail) => {
     const probe = createServer();
     probe.once("error", fail);
-    probe.listen(0, "127.0.0.1", () => {
+    probe.listen(wanted, "127.0.0.1", () => {
       const address = probe.address();
       probe.close(() =>
         typeof address === "object" && address ? done(address.port) : fail(new Error("no free port")),
@@ -59,7 +60,7 @@ const freePort = () =>
 
 /** `vite dev` in its own process group, so `stop` also ends the children that Vite starts. */
 async function devServer() {
-  const chosen = port === 0 ? await freePort() : port;
+  const chosen = await reservePort(port);
   const child = spawn(
     "npx",
     ["--no", "vite", "dev", "--host", "127.0.0.1", "--port", String(chosen), "--strictPort"],
@@ -90,6 +91,8 @@ async function devServer() {
       // The group ended already.
     }
   });
+  for (const signal of ["SIGINT", "SIGTERM"] as const)
+    process.on(signal, () => process.exit(signal === "SIGINT" ? 130 : 143));
   let log = "";
   const onLog = (chunk: Buffer) => {
     log = (log + chunk.toString()).slice(-4000);
@@ -128,7 +131,10 @@ async function zoomTo(page: Page, lod: Lod) {
 async function shoot(page: Page, shot: Shot) {
   const fit = page.getByRole("button", { name: "Fit", exact: true });
   await fit.click();
-  if (shot === "full" || shot === "overview") await zoomTo(page, shot);
+  if (shot === "full" || shot === "overview") {
+    await page.waitForTimeout(350);
+    await zoomTo(page, shot);
+  }
   if (shot === "settings") {
     await page.getByRole("button", { name: "Panels ▾" }).click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
