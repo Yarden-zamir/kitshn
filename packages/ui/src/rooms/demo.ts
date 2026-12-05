@@ -39,7 +39,7 @@ import { demoFetchMeta } from "./demo-meta.ts";
 import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
-import { PRIVATE_ROOM_ID } from "./model.ts";
+import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { moveInput } from "./pending-moves.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -198,6 +198,7 @@ export function demoGraph(now: number): GraphInput {
   return {
     rooms: [
       room(PRIVATE_ROOM_ID, "Private"),
+      room(KITSHN_ROOM_ID, "kitshn"),
       room("owner", "Owner"),
       room("home-lab", "Home lab"),
       room("media", "Media", "home-lab"),
@@ -267,6 +268,7 @@ export function demoGraph(now: number): GraphInput {
       leaf("claude-laptop", "claude-laptop", "token"),
       leaf("t3-studio", "t3 on studio", "place"),
       leaf("riffle-repo", "example/riffle", "repo"),
+      leaf("ops-bot", "ops bot", "token"),
       set("family", "family", ["dana", "sam"]),
       set("agents", "agents", ["claude-laptop", "t3-studio"]),
       // The set of the demo viewer, so `device.invite` with no set has one to pick, as on the Worker.
@@ -294,6 +296,8 @@ export function demoGraph(now: number): GraphInput {
         endsAt: now + 50 * MINUTE,
       }),
       wire("w-video-dana", "card:trip-video", "dana", "view", { endsAt: now + 24 * 60 * MINUTE }),
+      // The top Room: the ops bot runs every op on every card and opens no site.
+      wire("w-top-bot", `room:${KITSHN_ROOM_ID}`, "ops-bot", "control", { ops: ["*"] }),
     ],
   };
 }

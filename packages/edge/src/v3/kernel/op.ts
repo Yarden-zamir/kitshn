@@ -4,6 +4,7 @@
 // the plugin registry.
 import {
   GraphError,
+  KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
   ADMIN_KIND,
@@ -300,6 +301,9 @@ async function run(
   plugins: PluginRun | null = null,
 ) {
   const call = decode(name, rawInput);
+  // Before the gate, so no one is asked to approve an op that can only fail.
+  if (changesTopRoom(call))
+    throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write.
   const text = askText(call.op, call.input);
@@ -1186,6 +1190,25 @@ function topLevelRoom(graph: Graph, id: RoomId) {
   const room = getRoom(graph, id);
   if (room.parentRoomId !== null) throw invalid(`Room ${id} is a folder; a folder holds no folders.`);
   return room;
+}
+
+/** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
+function changesTopRoom(call: AnyCall): boolean {
+  switch (call.op) {
+    case "card.create":
+    case "room.rename":
+    case "room.set_public":
+    case "room.delete":
+      return call.input.roomId === KITSHN_ROOM_ID;
+    case "card.move":
+      return call.input.toRoomId === KITSHN_ROOM_ID;
+    case "room.create":
+      return call.input.parentRoomId === KITSHN_ROOM_ID;
+    case "room.move":
+      return call.input.roomId === KITSHN_ROOM_ID || call.input.toParentRoomId === KITSHN_ROOM_ID;
+    default:
+      return false;
+  }
 }
 
 function execute(

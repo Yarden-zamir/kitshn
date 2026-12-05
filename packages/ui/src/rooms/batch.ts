@@ -16,7 +16,14 @@ import {
 } from "@kitshn/core/client";
 import { localRefusal, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
-import { PRIVATE_ROOM_ID, cardsInside, directWires, type GridItem, type RoomBox } from "./model.ts";
+import {
+  PRIVATE_ROOM_ID,
+  cardsInside,
+  directWires,
+  wiresBelowTop,
+  type GridItem,
+  type RoomBox,
+} from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
 
@@ -215,7 +222,7 @@ export function roomPlan(graph: Graph, cardIds: readonly CardId[], now: number):
   const leaves = rooms
     .map((room) => ({
       room,
-      wires: effectiveWires(graph, roomTarget(room.id)).filter((wire) => isActive(wire, now)),
+      wires: wiresBelowTop(graph, roomTarget(room.id)).filter((wire) => isActive(wire, now)),
     }))
     .filter((leave) => leave.wires.length > 0);
   return { cards, grants, kept: all - moved, leaves };

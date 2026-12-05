@@ -40,8 +40,8 @@ const EXTEND = [
   { label: "+1h", ms: 60 * MINUTE },
 ] as const;
 
-/** The op name rule of the OpRegistry (`OpNameSchema` in packages/core/src/ops.ts). */
-const OP_NAME = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/;
+/** The rule of an `ops` entry in the OpRegistry (`OpPattern` in packages/core/src/ops.ts): an op, `card.*` or `*`. */
+const OP_NAME = /^(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))$/;
 /** The largest `ops` list that the OpRegistry takes. */
 const MAX_OPS = 50;
 /**
@@ -110,7 +110,7 @@ export function WireEditor(props: WireEditorProps) {
       ? ops.length >= MAX_OPS
         ? `A Wire names at most ${MAX_OPS} ops.`
         : null
-      : "An op name looks like compose.logs.";
+      : "An op name looks like compose.logs. card.* names every card op, and * every op.";
   const addOp = (name: string) => {
     if (OP_NAME.test(name) && !ops.includes(name) && ops.length < MAX_OPS) setOps([...ops, name]);
   };

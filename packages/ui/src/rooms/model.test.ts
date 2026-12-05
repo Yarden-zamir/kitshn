@@ -13,10 +13,12 @@ import { demoGraph } from "./demo.ts";
 import { parseDrop, resolveCardDrop, tierDrop } from "./drop.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import {
+  KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   isLit,
   layoutRooms,
   litCardIds,
+  mapRooms,
   memberReach,
   memberRoomCounts,
   packRoom,
@@ -83,6 +85,33 @@ describe("rooms view model", () => {
       "family:use",
       "you:control",
     ]);
+  });
+
+  it("keeps the top Room off the map and out of the reach counts, and its Wires out of bloom and sums", () => {
+    const input = demoGraph(NOW);
+    const top = {
+      id: "w-top-you" as WireId,
+      ...roomTarget(KITSHN_ROOM_ID),
+      who: "you" as MemberId,
+      level: "control" as const,
+      ops: null,
+      needsPasskey: true,
+      asks: null,
+      endsAt: null,
+    };
+    const g = buildGraph({ ...input, wires: [...input.wires, top] });
+    expect(g.rooms.has(KITSHN_ROOM_ID)).toBe(true);
+    expect(layoutRooms(g, EMPTY_LAYOUT).map((box) => box.room.id)).not.toContain(KITSHN_ROOM_ID);
+    expect(mapRooms(g).map((each) => each.id)).not.toContain(KITSHN_ROOM_ID);
+    // You reach every card through the top Room. A Private card with no other Wire still stays dim.
+    const reach = memberReach(g, "you" as MemberId, NOW);
+    expect(reach.cards.size).toBe(g.cards.size);
+    expect(reach.rooms.has(KITSHN_ROOM_ID)).toBe(false);
+    expect(memberRoomCounts(g, NOW).members.get("you" as MemberId)).toBe(reachedRooms(g, reach));
+    expect(isLit(g, card("notes"), NOW)).toBe(false);
+    expect(sumWires(g, room("sites"), room("home-lab"), NOW)).toEqual(
+      sumWires(graph(), room("sites"), room("home-lab"), NOW),
+    );
   });
 
   it("puts Private first and never overlaps rooms, even when one grows", () => {

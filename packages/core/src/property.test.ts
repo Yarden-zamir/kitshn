@@ -8,6 +8,7 @@ import { checkK105 } from "./k105.ts";
 import {
   LEVELS,
   PLACE_KIND,
+  KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   atLeast,
   buildGraph,
@@ -36,13 +37,20 @@ function oracle(input: GraphInput) {
   const chain = (target: Target): string[] => {
     const roomChain = (roomId: string): string[] => {
       const parent = input.rooms.find((room) => room.id === roomId)?.parentRoomId ?? null;
-      return [`room:${roomId}`, ...(parent === null ? [] : [`room:${parent}`])];
+      const top =
+        roomId !== KITSHN_ROOM_ID && input.rooms.some((room) => room.id === KITSHN_ROOM_ID)
+          ? [`room:${KITSHN_ROOM_ID}`]
+          : [];
+      return [`room:${roomId}`, ...(parent === null ? [] : [`room:${parent}`]), ...top];
     };
     if (target.targetKind === "room") return roomChain(target.targetId);
     const card = input.cards.find((c) => c.id === target.targetId);
     if (!card) throw new Error("no card");
     return [`card:${card.id}`, ...roomChain(card.roomId)];
   };
+  /** Section 2.1: an `ops` entry is an op name, `<namespace>.*` or `*`. */
+  const patternCovers = (pattern: string, op: string | null) =>
+    pattern === "*" || pattern === op || pattern === `${op?.split(".")[0]}.*`;
   const verifierOf = (leaf: MemberId) => {
     const member = memberOf(leaf);
     return member?.kind === "leaf" ? member.verifier : null;
@@ -55,7 +63,9 @@ function oracle(input: GraphInput) {
         (w.endsAt === null || now < w.endsAt) &&
         leaves(w.who).includes(leaf) &&
         atLeast(w.level, need.level) &&
-        (need.op === null ? w.ops === null : w.ops === null || w.ops.includes(need.op)) &&
+        (need.op === null
+          ? w.ops === null
+          : w.ops === null || w.ops.some((p) => patternCovers(p, need.op))) &&
         (!w.needsPasskey || (passkey && isPerson(leaf))),
     );
   /** What the Wires alone give: Access, grant tables and doors follow this. */

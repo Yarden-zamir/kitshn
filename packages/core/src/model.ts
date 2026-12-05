@@ -25,6 +25,22 @@ export const ADMIN_KIND = "admin";
 export const PLACE_KIND = "place";
 /** The Room that holds cards nobody else reaches. It holds no Wires and stays a private top-level Room. */
 export const PRIVATE_ROOM_ID = "private" as RoomId;
+/**
+ * The top Room. Every other Room, Private included, inherits its Wires. It is top-level, never public, and holds no
+ * card and no Folder: it only holds Wires. A graph without it (made before the top Room) has no such inheritance.
+ */
+export const KITSHN_ROOM_ID = "kitshn" as RoomId;
+
+/** The `ops` entry that covers every op. `<namespace>.*` covers every op of one namespace, such as `card.*`. */
+export const EVERY_OP = "*";
+const NAMESPACE_SUFFIX = ".*";
+
+/** Whether one entry of a Wire `ops` list covers `op`: the same name, `*`, or the `<namespace>.*` of the op. */
+export const opPatternCovers = (pattern: string, op: string) =>
+  pattern === op ||
+  pattern === EVERY_OP ||
+  // `card.*` covers the ops that start with `card.`.
+  (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -"*".length)));
 
 /** A permission boundary. A Folder is a Room with a parent; the parent is always a top-level Room. */
 export interface Room {
@@ -119,7 +135,11 @@ export type GraphIssue =
   | { readonly issue: "empty-ops"; readonly wireId: WireId }
   | { readonly issue: "bad-ends-at"; readonly wireId: WireId }
   | { readonly issue: "place-not-a-place"; readonly cardId: CardId; readonly placeId: CardId }
-  | { readonly issue: "many-admin-cards"; readonly cardIds: readonly CardId[] };
+  | { readonly issue: "many-admin-cards"; readonly cardIds: readonly CardId[] }
+  | {
+      readonly issue: "bad-top-room";
+      readonly reason: "has-parent" | "public" | "holds-folder" | "holds-card";
+    };
 
 export class GraphError extends Error {
   readonly issues: readonly GraphIssue[];
@@ -183,6 +203,21 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     if (!parent) missing("room", room.id, "parentRoomId", room.parentRoomId);
     else if (parent.parentRoomId !== null || parent.id === room.id)
       issues.push({ issue: "room-too-deep", roomId: room.id, parentRoomId: parent.id });
+  }
+
+  const top = rooms.get(KITSHN_ROOM_ID);
+  if (top) {
+    const reason =
+      top.parentRoomId !== null
+        ? "has-parent"
+        : top.public
+          ? "public"
+          : [...rooms.values()].some((room) => room.parentRoomId === top.id)
+            ? "holds-folder"
+            : [...cards.values()].some((card) => card.roomId === top.id)
+              ? "holds-card"
+              : null;
+    if (reason !== null) issues.push({ issue: "bad-top-room", reason });
   }
 
   for (const card of cards.values()) {
@@ -295,11 +330,16 @@ export function adminCard(graph: Graph): Card | null {
   return null;
 }
 
-/** The target and every Room that it inherits from: card → Room → parent Room. */
+/** The target and every Room that it inherits from: card → Room → parent Room → the top Room, when the graph has one. */
 export function inheritanceChain(graph: Graph, target: Target): readonly Target[] {
   const roomChain = (id: RoomId): Target[] => {
     const room = getRoom(graph, id);
-    return [roomTarget(id), ...(room.parentRoomId === null ? [] : [roomTarget(room.parentRoomId)])];
+    if (id === KITSHN_ROOM_ID) return [roomTarget(id)];
+    return [
+      roomTarget(id),
+      ...(room.parentRoomId === null ? [] : [roomTarget(room.parentRoomId)]),
+      ...(graph.rooms.has(KITSHN_ROOM_ID) ? [roomTarget(KITSHN_ROOM_ID)] : []),
+    ];
   };
   if (target.targetKind === "room") return roomChain(target.targetId);
   return [target, ...roomChain(getCard(graph, target.targetId).roomId)];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
-import { buildGraph, type Wire } from "./model.ts";
+import { KITSHN_ROOM_ID, buildGraph, type Wire } from "./model.ts";
 import { C, card, leaf, onCard, onRoom, room, wire, world } from "./testkit.ts";
 
 const graphOf = (wires: readonly Wire[]) => buildGraph(world(wires));
@@ -26,6 +26,26 @@ describe("compileAccess", () => {
       "box:place",
       "ci:token",
     ]);
+  });
+
+  it('keeps a Wire with `ops: ["*"]` out of Access, grant tables and doors: it gives every op and no site', () => {
+    const graph = buildGraph(
+      world([wire("manage", onRoom(KITSHN_ROOM_ID), "alice", { level: "control", ops: ["*"] })], {
+        rooms: [room(KITSHN_ROOM_ID)],
+      }),
+    );
+    expect(compileAccess(graph, C("doc"), 0).allow).toEqual([]);
+    expect(daemonGrants(graph, C("app"), 0).rows).toEqual([]);
+    expect(doorProjection(graph, C("doc"), 0)).toEqual({ cardId: "doc", openToAll: false, people: [] });
+    // The same Wire with no op list reaches every card, Private included.
+    const full = buildGraph(
+      world([wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" })], {
+        rooms: [room(KITSHN_ROOM_ID)],
+        cards: [card("secret", "private")],
+      }),
+    );
+    for (const id of ["doc", "app", "secret", "admin"])
+      expect(compileAccess(full, C(id), 0).allow.map((entry) => entry.leafId)).toEqual(["alice"]);
   });
 
   it("leaves out an attested sub-identity of a machine, which the daemon alone checks (K-107)", () => {

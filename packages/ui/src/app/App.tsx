@@ -46,7 +46,7 @@ import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel, HoistCardWires, PromoteWires } from "../rooms/GroupPanel.tsx";
 import { DeviceInviteDialog } from "../rooms/DeviceInviteDialog.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
-import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
+import { PRIVATE_ROOM_ID, mapRooms } from "../rooms/model.ts";
 import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { pendingMoves } from "../rooms/pending-moves.ts";
@@ -345,7 +345,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       keywords: "dark light",
       run: () => changeTheme(otherTheme(theme)),
     },
-    ...[...graph.rooms.values()].map((room): PaletteEntry => ({
+    ...mapRooms(graph).map((room): PaletteEntry => ({
       id: `room:${room.id}`,
       group: "Room",
       label: roomLabel(graph, room),

@@ -1,7 +1,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
   CHANGES_KEPT_COUNT,
@@ -20,6 +20,7 @@ import {
   getJob,
   getMember,
   getMeta,
+  getRoom,
   getValue,
   getWire,
   nextWireExpiry,
@@ -98,7 +99,42 @@ describe("migrateV3", () => {
       expect(tables).toHaveLength(14);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
-      expect(sql.exec("SELECT id FROM rooms").toArray()).toEqual([{ id: PRIVATE_ROOM_ID }]);
+      expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
+        { id: KITSHN_ROOM_ID },
+        { id: PRIVATE_ROOM_ID },
+      ]);
+      expect(() => deleteRoom(sql, KITSHN_ROOM_ID)).toThrow("the kitshn room stays");
+    }));
+
+  it("adds the top Room to an object from before it and leaves its rows as they are", () =>
+    withDb((sql, storage) => {
+      // The store as schema version 1 left it.
+      sql.exec("DROP TRIGGER rooms_top_delete");
+      sql.exec("DELETE FROM rooms WHERE id = ?", KITSHN_ROOM_ID);
+      sql.exec("UPDATE meta SET value = '1' WHERE key = 'v3_schema_version'");
+      putMember(sql, leaf("ana"));
+      putRoom(sql, room("team"));
+      putCard(sql, card("app", "team"));
+      putWire(sql, wire("w-ana"));
+      const rows = () =>
+        ["cards", "wires", "members"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray());
+      const before = rows();
+
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(getRoom(sql, KITSHN_ROOM_ID)).toEqual({
+        id: KITSHN_ROOM_ID,
+        parentRoomId: null,
+        name: "kitshn",
+        public: false,
+      });
+      expect(rows()).toEqual(before);
+      expect(
+        sql
+          .exec("SELECT id FROM rooms ORDER BY id")
+          .toArray()
+          .map((row) => row["id"]),
+      ).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID, "team"]);
+      expect(wiresOn(sql, "room", KITSHN_ROOM_ID)).toEqual([]);
     }));
 
   it("refuses a schema version newer than the code", () =>

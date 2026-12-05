@@ -2,6 +2,8 @@
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
   ADMIN_KIND,
+  EVERY_OP,
+  KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   cardTarget,
   effectiveAudience,
@@ -41,7 +43,30 @@ import {
   type Span,
 } from "./grid.ts";
 
-export { PRIVATE_ROOM_ID };
+export { KITSHN_ROOM_ID, PRIVATE_ROOM_ID };
+
+/**
+ * The Rooms and Folders that the map shows and that a card or Folder can move to. The top Room is none of them: it
+ * holds only Wires, which show as "via kitshn" chips in the Access Matrix.
+ */
+export const mapRooms = (graph: Graph): Room[] =>
+  [...graph.rooms.values()].filter((room) => room.id !== KITSHN_ROOM_ID);
+
+const onTopRoom = (target: Target) => target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
+
+/**
+ * The Wires on `target` and on the Rooms above it, without those of the top Room. A move between Rooms never changes
+ * the Wires of the top Room, so what a card leaves behind or takes along is only these.
+ */
+export const wiresBelowTop = (graph: Graph, target: Target): Wire[] =>
+  effectiveWires(graph, target).filter((wire) => !onTopRoom(wire));
+
+/** The tag of an ops-scoped Wire chip: `every op` for `*`, the entry itself when there is one, else the count. */
+export const opsLabel = (ops: readonly string[]) => {
+  if (ops.includes(EVERY_OP)) return "every op";
+  const [only] = ops;
+  return ops.length === 1 && only !== undefined ? only : `${ops.length} ops`;
+};
 
 const COMPACT_KINDS = new Set(["file", "page", "folder"]);
 
@@ -72,10 +97,13 @@ export const cardsInside = (graph: Graph, roomId: RoomId): Card[] => [
   ...foldersOf(graph, roomId).flatMap((folder) => cardsIn(graph, folder.id)),
 ];
 
-/** Bloom: a card shows in full color once anyone can reach it, through a Wire or `public`. */
+/**
+ * Bloom: a card shows in full color once anyone can reach it, through a Wire or `public`. The Wires of the top Room
+ * do not count: they reach every card, so with them no card would stay dim.
+ */
 export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
-  return audience.publicView || audience.grants.length > 0;
+  return audience.publicView || audience.grants.some((grant) => !onTopRoom(grant.source.on));
 }
 
 /** Every lit card id in `graph` at `now`, computed in one pass so callers do not repeat `isLit` per card. */
@@ -199,7 +227,7 @@ export function layoutRoomsFrom(
   /** The ghost cards that each top-level room shows below its grid (pending moves): its frame grows for them. */
   ghosts?: ReadonlyMap<RoomId, number>,
 ): RoomBox[] {
-  const rooms = [...graph.rooms.values()]
+  const rooms = mapRooms(graph)
     .filter((room) => room.parentRoomId === null)
     .sort((a, b) => Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b));
   const sized = rooms.map((room) => {
@@ -287,7 +315,7 @@ export function memberReach(graph: Graph, memberId: MemberId, now: number): High
     if (level !== null) cards.set(card.id, level);
   }
   const rooms = new Set<RoomId>();
-  for (const room of graph.rooms.values()) if (best(roomTarget(room.id)) !== null) rooms.add(room.id);
+  for (const room of mapRooms(graph)) if (best(roomTarget(room.id)) !== null) rooms.add(room.id);
   const member = graph.members.get(memberId);
   return { label: member?.name ?? memberId, cards, rooms };
 }
@@ -331,7 +359,7 @@ type WireFields = Omit<
 /** ⌘+Drag = Sum: the active Wires that rooms `a` and `b` grant, once each. */
 export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireFields[] {
   const out = new Map<string, WireFields>();
-  for (const wire of [...effectiveWires(graph, roomTarget(a)), ...effectiveWires(graph, roomTarget(b))]) {
+  for (const wire of [...wiresBelowTop(graph, roomTarget(a)), ...wiresBelowTop(graph, roomTarget(b))]) {
     if (!isActive(wire, now)) continue;
     const { who, level, ops, needsPasskey, asks, endsAt } = wire;
     const fields = { who, level, ops, needsPasskey, asks, endsAt };
@@ -420,7 +448,7 @@ export function memberRoomCounts(graph: Graph, now: number): MemberRoomCounts {
       set.add(topRoomId);
     }
   };
-  for (const room of graph.rooms.values()) record(roomTarget(room.id), top(room.id));
+  for (const room of mapRooms(graph)) record(roomTarget(room.id), top(room.id));
   for (const card of graph.cards.values()) record(cardTarget(card.id), top(card.roomId));
 
   const members = new Map<MemberId, number>();

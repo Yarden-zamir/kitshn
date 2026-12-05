@@ -5,6 +5,7 @@ import { Button } from "../primitives/Button.tsx";
 import { GateTag } from "./ActionGate.tsx";
 import { AccessRow } from "./Impact.tsx";
 import { changesAccess, moveDiff, moveGate } from "./impact.ts";
+import { mapRooms } from "./model.ts";
 
 /** `Home lab / Media` for a Folder, the name for a top-level Room. */
 export const roomLabel = (graph: Graph, room: Room) =>
@@ -29,7 +30,7 @@ export function MoveTo({ graph, cards, viewer, now, admin = true, pauseMode = "o
   const options = { complete: admin, pauseMode };
   return (
     <div className="move-to" role="group" aria-label="Move to">
-      {[...graph.rooms.values()].map((room) => {
+      {mapRooms(graph).map((room) => {
         const current = cards.every((card) => card.roomId === room.id);
         const gate = current ? null : moveGate(graph, viewer, cards, room.id, now, options);
         const diff = current ? null : moveDiff(graph, cards, room.id, now);

@@ -58,6 +58,22 @@ describe("evaluateRule", () => {
     expect(verdict(wires, "alice", [need(onCard("doc"), "view", null)]).verdict).toBe("refuse");
   });
 
+  it("reads `*` and `<namespace>.*` in ops as every op and every op of a namespace, never as the full level", () => {
+    const all = [wire("w", onRoom("work"), "alice", { level: "control", ops: ["*"] })];
+    expect(verdict(all, "alice", [need(onCard("doc"), "control", "exec.run")]).verdict).toBe("run");
+    expect(verdict(all, "alice", [need(onCard("app"), "use", "files.read")]).verdict).toBe("run");
+    expect(verdict(all, "alice", [need(onCard("doc"), "view", null)]).verdict).toBe("refuse");
+    const scoped = [wire("w", onCard("doc"), "alice", { level: "use", ops: ["files.*", "exec.run"] })];
+    expect(verdict(scoped, "alice", [need(onCard("doc"), "use", "files.read")]).verdict).toBe("run");
+    expect(verdict(scoped, "alice", [need(onCard("doc"), "use", "exec.run")]).verdict).toBe("run");
+    expect(verdict(scoped, "alice", [need(onCard("doc"), "use", "exec.call")]).verdict).toBe("refuse");
+    expect(verdict(scoped, "alice", [need(onCard("doc"), "control", "files.read")]).verdict).toBe("refuse");
+    // The refusal names a pattern Wire as one that confers the op.
+    expect(verdict(all, "bob", [need(onCard("doc"), "control", "exec.run")])).toMatchObject({
+      missing: [{ conferredBy: ["w"] }],
+    });
+  });
+
   it("asks the approver of an asks Wire, unless a direct Wire covers the call", () => {
     const asking = wire("ask", onCard("doc"), "ci", { level: "use", asks: "alice" });
     expect(verdict([asking], "ci", [need(onCard("doc"), "use")])).toEqual({

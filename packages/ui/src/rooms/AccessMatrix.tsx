@@ -40,6 +40,7 @@ import {
   PRIVATE_ROOM_ID,
   directWires,
   everyoneRefusal,
+  opsLabel,
   publicVia,
   rollup,
   type WhoPick,
@@ -489,7 +490,7 @@ export const AccessMatrix = memo(function AccessMatrix({
                   >
                     <Icon name={memberIcon(getMember(graph, wire.who))} />
                     <span className="clip">{memberName(wire.who)}</span>
-                    {wire.ops !== null && <span className="chip-tag">{wire.ops.length} ops</span>}
+                    {wire.ops !== null && <span className="chip-tag">{opsLabel(wire.ops)}</span>}
                     {wire.endsAt !== null && (
                       <span className="chip-tag">
                         <Icon name="clock" />
@@ -514,7 +515,13 @@ export const AccessMatrix = memo(function AccessMatrix({
                   <span key={wire.id} className="chip inherited">
                     <Icon name={memberIcon(getMember(graph, wire.who))} />
                     <span className="clip">{memberName(wire.who)}</span>
+                    {wire.ops !== null && <span className="chip-tag">{opsLabel(wire.ops)}</span>}
                     <span className="chip-tag">via {targetName(graph, wire)}</span>
+                    {wire.needsPasskey && (
+                      <span className="chip-key" role="img" aria-label="Needs passkey">
+                        <Icon name="key" />
+                      </span>
+                    )}
                   </span>
                 ))}
                 {chipOver && blocked === null && draggedWire && (

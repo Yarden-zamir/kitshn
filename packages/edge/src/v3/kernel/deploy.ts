@@ -6,6 +6,7 @@
 //   daemon over `/connect`, avoiding Cloudflare's 100s proxy timeout on long Docker/Rust builds.
 import {
   PLACE_KIND,
+  KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   adminCard,
   cardTarget,
@@ -239,11 +240,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
 
   /** The Room of a new app card: the asked Room, else everyone for a public app, else Deployments, owner, Private. */
   function targetRoom(graph: Graph, room: string | null | undefined, isPublic: boolean): RoomId {
-    const rooms = [...graph.rooms.values()];
+    // The top Room holds no cards, so a recipe `room` never names it, even when it reads `kitshn`.
+    const rooms = [...graph.rooms.values()].filter((each) => each.id !== KITSHN_ROOM_ID);
     if (room !== undefined && room !== null) {
       const wanted = room.toLowerCase();
       const found =
-        graph.rooms.get(room as RoomId) ?? rooms.find((each) => each.name.toLowerCase() === wanted);
+        rooms.find((each) => each.id === room) ?? rooms.find((each) => each.name.toLowerCase() === wanted);
       if (found === undefined) throw new PluginError("invalid", `No Room ${room}.`);
       return found.id;
     }
@@ -484,6 +486,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             targetRoomId = hasRoom("circle:everyone") ? ("circle:everyone" as RoomId) : PRIVATE_ROOM_ID;
           } else if (input.roomId && hasRoom(input.roomId)) {
             const requested = input.roomId as RoomId;
+            if (requested === KITSHN_ROOM_ID)
+              throw new PluginError("invalid", "The kitshn Room holds no cards.");
             const allowedRoom =
               requested === (parent.roomId as RoomId) ||
               requested === PRIVATE_ROOM_ID ||
