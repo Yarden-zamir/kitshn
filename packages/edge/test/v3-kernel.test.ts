@@ -8,6 +8,7 @@ import {
   getBlob,
   getCard,
   getMember,
+  getMeta,
   getPluginKv,
   getRoom,
   getValue,
@@ -25,14 +26,20 @@ import {
   type Job,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { PRIVATE_ROOM_ID, buildGraph, checkK105, opNames, validateGraph } from "@kitshn/core";
+import { PRIVATE_ROOM_ID, buildGraph, checkK105, opNames, validateGraph, type CardId } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "../src/core/machine.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
-import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
+import {
+  MACHINE_OFFLINE_GRACE_MS,
+  OFFLINE_SINCE_KEY,
+  VAPID_META_KEY,
+  writeDevices,
+  type PushDevice,
+} from "../src/v3/kernel/parity.ts";
 import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
@@ -2862,5 +2869,214 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const actorBlocked = await op(object, botPr({ oidcRunId: "55504" }), "deploy.ensure_card", input);
     expect(actorBlocked.status).toBe(403);
     expect(actorBlocked.body.error?.message).toContain("blockedActors");
+  });
+});
+
+describe("Web Push of failed jobs and offline machines (K-1907)", () => {
+  const device = (id: string): PushDevice => ({
+    id,
+    endpoint: `https://push.example.com/${id}`,
+    keys: { p256dh: "p-key", auth: "a-key" },
+    label: null,
+    createdAt: 1,
+  });
+
+  /**
+   * `seed()` plus the machine `vps` in `team`, which the stranger views, and push devices: ana (an owner) has a phone
+   * and a subscription that ended, and bob, the stranger and the agent (a token, no person) have one phone each.
+   */
+  async function seedPush() {
+    const object = await seed();
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => {
+      putMeta(sql, VAPID_META_KEY, jwk);
+      putCard(sql, { id: "vps", kind: "place", placeId: null, roomId: "team", public: false, body: {} });
+      putWire(
+        sql,
+        wire("w-stranger", { targetKind: "card", targetId: "vps", who: "stranger", level: "view" }),
+      );
+      writeDevices(sql, "ana", [device("ana-phone"), device("ana-gone")]);
+      for (const who of ["bob", "stranger", "agent"]) writeDevices(sql, who, [device(`${who}-phone`)]);
+    });
+    return object;
+  }
+  const mute = async (object: string, who: Who, kind: string, until: number | "forever" | null) => {
+    const response = await request(object, who, "/api/notifications/mute", {
+      method: "POST",
+      body: JSON.stringify({ kind, until }),
+    });
+    expect(response.status).toBe(200);
+  };
+  /** The pushes since the last call, as `<device> <title>`, in order of the device. */
+  const takePushes = (object: string) =>
+    runInDurableObject(stub(object), (instance) =>
+      instance.pushes
+        .splice(0)
+        .map(
+          ({ endpoint, message }) => `${endpoint.split("/").at(-1)} ${(message as { title: string }).title}`,
+        )
+        .sort(),
+    );
+  const devicesOf = (object: string, who: string) =>
+    inDb(object, (sql) => {
+      const blob = getPluginKv(sql, "push", who);
+      const list = blob === null ? [] : (JSON.parse(new TextDecoder().decode(blob)) as PushDevice[]);
+      return list.map((each) => each.id);
+    });
+
+  it("pushes a failed job to the unmuted people who see it, and drops a device that is gone", async () => {
+    const object = await seedPush();
+    // The stranger sees jobs of the place `vps`, but snoozed them.
+    await mute(object, "stranger", "job", Date.now() + HOUR);
+
+    // A deploy with no module fails inside its job. Only ana is a person who reaches the card `worker`.
+    const failed = await op(object, "ana", "cf-app.deploy", { cardId: "worker" });
+    expect(failed.body.error?.code).toBe("invalid");
+    const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
+    await until(async () => (await pushes()).length === 2);
+    const jobId = await inDb(
+      object,
+      (sql) => sql.exec<{ id: string }>("SELECT id FROM jobs WHERE state = 'failed'").one().id,
+    );
+    // No summary: it can hold daemon output, and a push shows on a lock screen.
+    const message = {
+      id: `job:${jobId}`,
+      tag: `job:${jobId}`,
+      title: "deploy of worker failed",
+      body: "",
+      path: "/",
+    };
+    expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([
+      { endpoint: "https://push.example.com/ana-gone", message },
+      { endpoint: "https://push.example.com/ana-phone", message },
+    ]);
+    await until(async () => (await devicesOf(object, "ana")).length === 1);
+    expect(await devicesOf(object, "ana")).toEqual(["ana-phone"]);
+    await takePushes(object);
+
+    // A job of `worker` on the place `vps`, as a daemon reports its end.
+    const onPlace = async (id: string, state: Job["state"]) => {
+      await runInDurableObject(stub(object), (instance, durable) => {
+        putJob(durable.storage.sql, {
+          id,
+          placeId: "vps",
+          cardId: "worker",
+          kind: "deploy",
+          caller: "ci",
+          state,
+          progress: null,
+          summary: "secret daemon output",
+          createdAt: Date.now(),
+        });
+        instance.publish([
+          {
+            event: {
+              type: "job.updated",
+              jobId: id,
+              state,
+              cardId: "worker",
+              kind: "deploy",
+              progress: null,
+            },
+            to: "all",
+          },
+        ]);
+      });
+    };
+    await onPlace("j-snoozed", "failed");
+    await until(async () => (await pushes()).length === 1);
+    expect(await takePushes(object)).toEqual(["ana-phone deploy of worker failed"]);
+
+    // Without the snooze, the stranger hears of it too, but reaches only the place, so never reads the card name.
+    await mute(object, "stranger", "job", null);
+    await onPlace("j-heard", "failed");
+    await until(async () => (await pushes()).length === 2);
+    expect(await takePushes(object)).toEqual([
+      "ana-phone deploy of worker failed",
+      "stranger-phone deploy failed",
+    ]);
+
+    // A job that ends well pushes nothing, and a mute holds for an owner too.
+    await onPlace("j-fine", "succeeded");
+    await mute(object, "ana", "job", "forever");
+    await onPlace("j-muted", "failed");
+    await until(async () => (await pushes()).length === 1);
+    expect(await takePushes(object)).toEqual(["stranger-phone deploy failed"]);
+    // bob reaches neither the card nor the place, and the agent is no person.
+    expect(await devicesOf(object, "bob")).toEqual(["bob-phone"]);
+    expect(await devicesOf(object, "agent")).toEqual(["agent-phone"]);
+  });
+
+  it("pushes a machine that stays offline for the grace time, once per episode", async () => {
+    const object = await seedPush();
+    const GRACE = MACHINE_OFFLINE_GRACE_MS;
+    const wentOffline = (at: number) =>
+      runInDurableObject(stub(object), (instance) => instance.machineWentOffline("vps" as CardId, at));
+    const alarmRuns = (at: number) =>
+      runInDurableObject(stub(object), (instance) => instance.pushOfflineMachines(at));
+    const waiting = () =>
+      inDb(object, (sql) => JSON.parse(getMeta(sql, OFFLINE_SINCE_KEY) ?? "{}") as object);
+
+    // The disconnect sets the alarm to the end of the grace time; before it, nothing goes out.
+    const t0 = Date.now();
+    await wentOffline(t0);
+    await until(async () => (await alarmAt(object)) === t0 + GRACE);
+    await alarmRuns(t0 + GRACE - 1);
+    expect(await takePushes(object)).toEqual([]);
+
+    // ana (an owner) and the stranger (who views `vps`) hear of it; bob and the agent do not.
+    await alarmRuns(t0 + GRACE);
+    const pushes = await runInDurableObject(stub(object), (instance) => [...instance.pushes]);
+    expect(pushes.find((push) => push.endpoint.endsWith("/stranger-phone"))?.message).toEqual({
+      id: "machine:vps",
+      tag: "machine:vps",
+      title: "vps is offline",
+      body: "",
+      path: "/",
+    });
+    expect(await takePushes(object)).toEqual([
+      "ana-gone vps is offline",
+      "ana-phone vps is offline",
+      "stranger-phone vps is offline",
+    ]);
+    expect(await devicesOf(object, "ana")).toEqual(["ana-phone"]);
+
+    // The machine is still offline: the same episode pushes nothing more.
+    expect(await waiting()).toEqual({});
+    await alarmRuns(t0 + 3 * GRACE);
+    expect(await takePushes(object)).toEqual([]);
+
+    // A new episode skips a snooze and a mute.
+    await mute(object, "stranger", "machine", t0 + 6 * GRACE);
+    await wentOffline(t0 + 4 * GRACE);
+    await alarmRuns(t0 + 5 * GRACE);
+    expect(await takePushes(object)).toEqual(["ana-phone vps is offline"]);
+    await mute(object, "stranger", "machine", null);
+    await mute(object, "ana", "machine", "forever");
+    await wentOffline(t0 + 6 * GRACE);
+    await alarmRuns(t0 + 7 * GRACE);
+    expect(await takePushes(object)).toEqual(["stranger-phone vps is offline"]);
+
+    // A daemon that drops again within the grace time starts the count again from its last disconnect.
+    await wentOffline(t0 + 8 * GRACE);
+    await wentOffline(t0 + 9 * GRACE - 1);
+    await alarmRuns(t0 + 9 * GRACE);
+    expect(await takePushes(object)).toEqual([]);
+    await alarmRuns(t0 + 10 * GRACE - 1);
+    expect(await takePushes(object)).toEqual(["stranger-phone vps is offline"]);
+
+    // A machine that is online again at the end of the grace time pushes nothing, and its episode ends.
+    await wentOffline(t0 + 11 * GRACE);
+    await runInDurableObject(stub(object), (instance) => instance.online.add("vps"));
+    await alarmRuns(t0 + 12 * GRACE);
+    expect(await takePushes(object)).toEqual([]);
+    expect(await waiting()).toEqual({});
+
+    // A place card that went away pushes nothing.
+    await runInDurableObject(stub(object), (instance) => instance.online.delete("vps"));
+    await wentOffline(t0 + 13 * GRACE);
+    await inDb(object, (sql) => sql.exec("DELETE FROM cards WHERE id = 'vps'"));
+    await alarmRuns(t0 + 14 * GRACE);
+    expect(await takePushes(object)).toEqual([]);
   });
 });

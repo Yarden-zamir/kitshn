@@ -1,7 +1,7 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
-import { PLACE_KIND, leavesOf, type CardId, type Graph, type MemberId } from "@kitshn/core";
+import { PLACE_KIND, leavesOf, type Card, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../../core/kinds.ts";
@@ -13,7 +13,7 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
-import { isAdmin, visibleGraph } from "./state.ts";
+import { canReadState, isAdmin, visibleGraph } from "./state.ts";
 
 /** Whether a daemon of a place is connected now, and the version that it reported. */
 export interface MachineStatus {
@@ -57,10 +57,8 @@ const PAGE_MAX = 200;
 const PAGE_DEFAULT = 50;
 
 /** The cards that a viewer reaches: every card for an admin, else the ones that `effectiveAudience` gives them. */
-const reachableCards = (context: ParityContext) =>
-  isAdmin(context.graph, context.viewer, context.now)
-    ? [...context.graph.cards.values()]
-    : visibleGraph(context.graph, context.viewer, context.now).cards;
+const reachableCards = ({ graph, viewer, now }: Pick<ParityContext, "graph" | "viewer" | "now">) =>
+  isAdmin(graph, viewer, now) ? [...graph.cards.values()] : visibleGraph(graph, viewer, now).cards;
 
 /** Routes one parity request, or answers 404 for a path under a parity root that has no route. */
 export async function parityRoute(request: Request, path: string, context: ParityContext): Promise<Response> {
@@ -219,6 +217,7 @@ const activeMutes = (mutes: Mutes, now: number): Mutes =>
   Object.fromEntries(Object.entries(mutes).filter(([, until]) => until === "forever" || until > now));
 
 const askTitle = (graph: Graph, ask: store.Ask) => `${nameOf(graph, ask.caller)} asks to run ${ask.shape}`;
+const offlineTitle = (place: Card) => `${cardTitle(place)} is offline`;
 
 type NotificationEvent = {
   readonly id: string;
@@ -262,7 +261,7 @@ function notifications(context: ParityContext): Response {
         kind: "machine",
         id: `machine:${card.id}`,
         at: null,
-        title: `${cardTitle(card)} is offline`,
+        title: offlineTitle(card),
         placeId: card.id,
         muted: muted("machine"),
       })),
@@ -431,8 +430,8 @@ function unsubscribe(id: string, context: ParityContext): Response {
   return ok({ id });
 }
 
-/** One device of one member that hears of a new Ask. */
-export interface AskPushTarget {
+/** One device of one member that hears of an event. */
+export interface PushDeviceTarget {
   readonly viewer: MemberId;
   readonly device: PushDevice;
 }
@@ -441,7 +440,12 @@ export interface AskPushTarget {
  * The devices that hear of a new Ask: those of each leaf that can answer it (the rule of `answerableAsks`) and that did
  * not mute or snooze Asks.
  */
-export function askPushTargets(sql: SqlStorage, graph: Graph, ask: store.Ask, now: number): AskPushTarget[] {
+export function askPushTargets(
+  sql: SqlStorage,
+  graph: Graph,
+  ask: store.Ask,
+  now: number,
+): PushDeviceTarget[] {
   return [...leavesOf(graph, ask.approver as MemberId)]
     .filter((viewer) => viewer !== ask.caller && activeMutes(readMutes(sql, viewer), now).ask === undefined)
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
@@ -463,6 +467,142 @@ export function askPushMessage(graph: Graph, ask: store.Ask) {
     body: clip(body, PUSH_BODY_MAX),
     path: `/ask/${encodeURIComponent(ask.id)}`,
   };
+}
+
+/**
+ * The devices that hear of a failed job or an offline machine: those of each person who did not mute or snooze `kind`
+ * and for whom `sees` holds on the cards that they reach (the rule of `GET /api/notifications`). Only a member with a
+ * device row is checked, so a map with no devices costs one read.
+ */
+function reachPushTargets(
+  sql: SqlStorage,
+  graph: Graph,
+  kind: "job" | "machine",
+  now: number,
+  sees: (reach: ReadonlySet<string>, viewer: MemberId) => boolean,
+): PushDeviceTarget[] {
+  const owners = sql
+    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
+    .toArray()
+    .map((row) => row.scope_key as MemberId);
+  return owners
+    .filter(
+      (viewer) =>
+        // The device row of a member that left the map, or that is no person, hears nothing.
+        canReadState(graph, viewer) &&
+        activeMutes(readMutes(sql, viewer), now)[kind] === undefined &&
+        sees(new Set(reachableCards({ graph, viewer, now }).map((card) => card.id)), viewer),
+    )
+    .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
+}
+
+/** One push message, in the shape that `public/sw.js` shows, and the devices that get it. */
+export interface PushBatch {
+  readonly targets: readonly PushDeviceTarget[];
+  readonly message: {
+    readonly id: string;
+    readonly tag: string;
+    readonly title: string;
+    readonly body: string;
+    readonly path: string;
+  };
+}
+
+/**
+ * The pushes of a failed job, to the people who see it in `GET /api/notifications`: they reach its card or its place,
+ * or they started it. Only a person who reaches the card reads its name, so a person who reaches only the place gets
+ * a message without it. The message never holds the summary: it can hold daemon output, and a push shows on a lock
+ * screen (K-1907). A tap opens the map, where the bell shows the reason.
+ */
+export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch[] {
+  const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
+  const named = new Set<MemberId>();
+  const targets = reachPushTargets(sql, graph, "job", now, (reach, viewer) => {
+    if (card !== undefined && reach.has(card.id)) named.add(viewer);
+    return (
+      (job.cardId !== null && reach.has(job.cardId)) ||
+      (job.placeId !== null && reach.has(job.placeId)) ||
+      job.caller === viewer
+    );
+  });
+  const id = `job:${job.id}`;
+  const batch = (title: string, to: readonly PushDeviceTarget[]): PushBatch => ({
+    targets: to,
+    message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" },
+  });
+  return [
+    ...(card === undefined
+      ? []
+      : [
+          batch(
+            `${job.kind} of ${cardTitle(card)} failed`,
+            targets.filter(({ viewer }) => named.has(viewer)),
+          ),
+        ]),
+    batch(
+      `${job.kind} failed`,
+      targets.filter(({ viewer }) => !named.has(viewer)),
+    ),
+  ].filter((each) => each.targets.length > 0);
+}
+
+/** The push of a machine that stayed offline, to the people who reach its place card. A tap opens the map. */
+export function machinePush(sql: SqlStorage, graph: Graph, place: Card, now: number): PushBatch {
+  const id = `machine:${place.id}`;
+  return {
+    targets: reachPushTargets(sql, graph, "machine", now, (reach) => reach.has(place.id)),
+    message: { id, tag: id, title: clip(offlineTitle(place), PUSH_TITLE_MAX), body: "", path: "/" },
+  };
+}
+
+// ── Offline episodes of machines ────────────────────────────────────────────
+
+/**
+ * A machine pushes "offline" only when it stays offline for this long, so a daemon that restarts or connects again
+ * pushes nothing (as K-1910 did in kitshn 2).
+ */
+export const MACHINE_OFFLINE_GRACE_MS = 15 * 60 * 1000;
+/** The `meta` key of the places whose daemon disconnected and that wait for the end of the grace time. */
+export const OFFLINE_SINCE_KEY = "machine_offline_since";
+/** The time of the last disconnect of each waiting place. */
+const OfflineSince = Schema.Record(Schema.String, Schema.Int);
+
+/** A row that does not decode throws, so a bad row never reads as "no machine waits". */
+function readOfflineSince(sql: SqlStorage): Readonly<Record<string, number>> {
+  const raw = store.getMeta(sql, OFFLINE_SINCE_KEY);
+  return raw === null ? {} : Schema.decodeUnknownSync(Schema.fromJsonString(OfflineSince))(raw);
+}
+
+/**
+ * The daemon of a place disconnected at `now`. A later disconnect of the same place starts the grace time again, so it
+ * always counts from the last time that the machine was online.
+ */
+export function noteMachineOffline(sql: SqlStorage, placeId: CardId, now: number): void {
+  store.putMeta(sql, OFFLINE_SINCE_KEY, JSON.stringify({ ...readOfflineSince(sql), [placeId]: now }));
+}
+
+/** The time when the first waiting place ends its grace time; null when none waits. */
+export function nextOfflineDue(sql: SqlStorage): number | null {
+  const times = Object.values(readOfflineSince(sql));
+  return times.length === 0 ? null : Math.min(...times) + MACHINE_OFFLINE_GRACE_MS;
+}
+
+/**
+ * Takes the places whose grace time ended at `now` out of the waiting list. A place leaves the list before its push,
+ * so one episode pushes at most once, also when the push fails.
+ */
+export function takeOfflineDue(sql: SqlStorage, now: number): CardId[] {
+  const waiting = Object.entries(readOfflineSince(sql));
+  const due = waiting.filter(([, since]) => since + MACHINE_OFFLINE_GRACE_MS <= now);
+  if (due.length > 0)
+    store.putMeta(
+      sql,
+      OFFLINE_SINCE_KEY,
+      JSON.stringify(
+        Object.fromEntries(waiting.filter(([, since]) => since + MACHINE_OFFLINE_GRACE_MS > now)),
+      ),
+    );
+  return due.map(([placeId]) => placeId as CardId);
 }
 
 /** Removes one device that the push service no longer takes (404 or 410). */

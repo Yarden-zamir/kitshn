@@ -34,7 +34,7 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 - **WP4.2 Rooms map and Access Matrix: Shipped.**
 - **WP4.3 Viewers and `/ask/<askId>` page: Shipped.** The approval page, the address pill, the file viewer, the store editor, live app logs, card Problems and jobs, and app Remove and Teardown.
 - **WP4.4 Playwright verification: Shipped.** `pnpm --filter @kitshn/ui capture` writes desktop and mobile PNGs of the `?demo=1` map for PRs.
-- **Notifications: Partial.** Push subscriptions and the notification list shipped. The Durable Object pushes each new Ask to the devices of its approvers, and a tap opens `/ask/<askId>`. Open: pushes for failed jobs and offline machines.
+- **Notifications: Shipped.** Push subscriptions and the notification list. The Durable Object pushes each new Ask to the devices of its approvers, and a tap opens `/ask/<askId>`. It pushes a failed job, and a machine that stays offline for 15 minutes, to the people who see that event in the bell and did not mute or snooze its kind.
 
 ## WP5 — CLI, app deploys and cutover
 

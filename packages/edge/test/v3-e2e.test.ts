@@ -49,6 +49,7 @@ import { seed } from "../src/core/seed.ts";
 import { getMeta, putMeta } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { TAB_TAG } from "../src/v3/kernel/do.ts";
+import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { DAILY_BACKUP_DAY_KEY } from "../src/v3/kernel/backup.ts";
@@ -284,6 +285,37 @@ describe("/connect", () => {
       true,
     );
     daemon.socket.close();
+  });
+
+  it("starts an offline episode when the last socket of an accepted daemon closes", async () => {
+    const key = await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const since = () =>
+      runInDurableObject(
+        object,
+        (_, durable) =>
+          JSON.parse(getMeta(durable.storage.sql, OFFLINE_SINCE_KEY) ?? "{}") as Record<string, number>,
+      );
+    // The tests share one object, so an earlier test can leave an older episode of this machine.
+    const episode = async () => (await since())["vps-1"] ?? 0;
+    // A socket that never answers the challenge was never online.
+    const start = Date.now();
+    const refused = await connect();
+    await refused.next("challenge");
+    refused.socket.close();
+    const daemon = await connect();
+    await answer(daemon, key, "3.0.0");
+    expect(await episode()).toBeLessThan(start);
+    daemon.socket.close();
+    let at = 0;
+    for (let tries = 0; tries < 100 && at < start; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      at = await episode();
+    }
+    expect(at).toBeGreaterThanOrEqual(start);
+    // The alarm runs at the end of the grace time at the latest.
+    const alarm = await runInDurableObject(object, (_, durable) => durable.storage.getAlarm());
+    expect(alarm).toBeLessThanOrEqual(at + MACHINE_OFFLINE_GRACE_MS);
   });
 
   it("gives a daemon of protocol 2 only its update job (K-627)", async () => {
