@@ -61,8 +61,8 @@ describe("deriveAppCardId", () => {
   });
 
   it("matches the v2 card id of every repo and app key", () => {
-    // Outputs of v2 `environmentNames(repoId, repo, "prod", key).resourceId` (src/worker/deploys.ts). src/v3 may not
-    // import v2 code, so they stay fixed here; v2 is frozen, so they cannot drift.
+    // Outputs of the kitshn 2 `environmentNames(repoId, repo, "prod", key).resourceId`. That code is gone, so they
+    // stay fixed here and cannot drift.
     const v2: [repo: string, key: string, cardId: string][] = [
       ["Yarden-zamir/kitshn", "app", "app-kitshn-1234567890-prod"],
       ["Yarden-zamir/kitshn", "site", "app-kitshn-1234567890-site-prod"],

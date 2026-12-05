@@ -1,8 +1,21 @@
 // K-619: the TCP ports that listen on this machine, with their process and one HTTP check, for the site wizard.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { MAX_SERVERS, type ServerReport } from "@kitshn/edge/sites";
 import { type Platform, ownUid } from "./service.ts";
+
+/** K-619: a TCP port that listens on a machine, with its process and one HTTP check. */
+export interface ServerReport {
+  readonly port: number;
+  /** The process name, or null when the system does not say. */
+  readonly process: string | null;
+  /** The status of `GET /` on the port, or null when it gave no HTTP answer. */
+  readonly status: number | null;
+  /** The `<title>` of that answer, at most 80 characters, or null. */
+  readonly title: string | null;
+}
+
+/** K-619: a scan lists at most this many servers. */
+const MAX_SERVERS = 32;
 
 const run = promisify(execFile);
 
@@ -177,5 +190,48 @@ export async function scanServers(
       );
       return old && !recheck ? old : { ...listener, ...(await check(listener.port)) };
     }),
+  );
+}
+
+/**
+ * Dev servers first. Known limit: "dev" means a process of a known runtime that answers HTTP; revisit when an owner
+ * misses a server at the end of the list.
+ */
+const DEV_RUNTIMES: ReadonlySet<string> = new Set([
+  "node",
+  "bun",
+  "deno",
+  "python",
+  "python3",
+  "ruby",
+  "php",
+  "java",
+  "dotnet",
+  "go",
+  "hugo",
+]);
+
+const serverRank = (server: ServerReport) =>
+  server.status === null ? 2 : DEV_RUNTIMES.has((server.process ?? "").toLowerCase()) ? 0 : 1;
+
+/** C10 of the UX audit: the table of `kitshn servers`. */
+export function serverTable(servers: ReadonlyArray<ServerReport>): Array<string> {
+  const rows = [...servers]
+    .sort((a, b) => serverRank(a) - serverRank(b) || a.port - b.port)
+    .map((server) => [
+      String(server.port),
+      server.process ?? "?",
+      server.status === null ? "no http" : String(server.status),
+      server.title ?? "",
+    ]);
+  const header = ["PORT", "PROCESS", "HTTP", "TITLE"];
+  const widths = header.map((title, column) =>
+    Math.max(title.length, ...rows.map((row) => (row[column] ?? "").length)),
+  );
+  return [header, ...rows].map((row) =>
+    row
+      .map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column] ?? 0)))
+      .join("  ")
+      .trimEnd(),
   );
 }

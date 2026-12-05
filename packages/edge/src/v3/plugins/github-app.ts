@@ -1,5 +1,4 @@
-// The GitHub App calls of the v3 `github` plugin: a copy of the v2 helpers (`src/worker/github.ts`), so `src/v3`
-// needs nothing from `src/worker`, which goes at the cutover.
+// The GitHub App calls of the `github` plugin.
 import { SignJWT, importPKCS8 } from "jose";
 
 /** The kitshn GitHub App (K-908): its id and its private key, in the PKCS #1 PEM that GitHub gives, or PKCS #8. */

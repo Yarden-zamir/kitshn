@@ -13,12 +13,10 @@ const targets = [
   // K-620: one console binary, so `kitshn status` prints in a terminal; the tasks start it without a window.
   ["bun-windows-x64", "kitshn-windows-x64.exe"],
 ] as const;
-// `--v3` builds the daemon v3 entry into dist/v3 with the same file names, so the cutover release only switches the
-// folder. Without it the v2 entry stays the release binary until the cutover (docs/v3/roadmap.md, WP5).
-const args = process.argv.slice(2);
-const v3 = args.includes("--v3");
-const only = args.find((arg) => arg !== "--v3");
-const [entry, out] = v3 ? ["src/v3/main.ts", "dist/v3"] : ["src/entry.ts", "dist"];
+// The binaries go to dist/v3, with the file names that the join script and the daemon update download. `--v3` is
+// the old name of this only mode; any other argument builds only the platform whose file name ends with it.
+const only = process.argv.slice(2).find((arg) => arg !== "--v3");
+const [entry, out] = ["src/v3/main.ts", "dist/v3"];
 mkdirSync(new URL(`../${out}`, import.meta.url), { recursive: true });
 for (const [target, name] of targets) {
   if (only && !name.endsWith(only)) continue;

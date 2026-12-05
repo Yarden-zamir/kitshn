@@ -2,9 +2,6 @@
   "name": "@kitshn/daemon",
   "private": true,
   "type": "module",
-  "exports": {
-    "./service": "./src/service.ts"
-  },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun --bun vitest run",
@@ -13,7 +10,6 @@
   "dependencies": {
     "@kitshn/core": "workspace:*",
     "@kitshn/edge": "workspace:*",
-    "@kitshn/local": "workspace:*",
     "effect": "4.2.0",
     "jose": "6.2.19",
     "kitshn": "workspace:*"

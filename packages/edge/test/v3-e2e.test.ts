@@ -1,8 +1,8 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { signAttestation, signPluginCall } from "../src/core/attest.ts";
-import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
+import { signAttestation, signPluginCall } from "../src/v3/shared/attest.ts";
+import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import {
   getCard,
@@ -36,15 +36,21 @@ import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { BACKOFF_BASE_MS } from "../src/v3/reconcile/engine.ts";
 import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
-import type { Machine } from "../src/core/machine.ts";
+import type { Machine } from "../src/v3/shared/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { V3_PROTOCOL, encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
-import type { PluginsList, StateSummary } from "../src/core/reads.ts";
+import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env, v3Verifier } from "../src/v3/worker.ts";
-import { ADMIN_RESOURCE_ID, type Actor, type Circle, type Resource, actorIdOf } from "../src/core/model.ts";
-import { seed } from "../src/core/seed.ts";
+import {
+  ADMIN_RESOURCE_ID,
+  type Actor,
+  type Circle,
+  type Resource,
+  actorIdOf,
+} from "../src/v3/migrate/v2/model.ts";
+import { seed } from "../src/v3/migrate/v2/seed.ts";
 import { getMeta, putMeta } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { TAB_TAG } from "../src/v3/kernel/do.ts";
@@ -54,7 +60,7 @@ import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { DAILY_BACKUP_DAY_KEY } from "../src/v3/kernel/backup.ts";
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { serveHost } from "../src/v3/worker.ts";
-import { migrate } from "../src/worker/migrations.ts";
+import { migrate } from "../src/v3/migrate/v2/migrations.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 /** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */

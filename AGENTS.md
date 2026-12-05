@@ -23,38 +23,32 @@ Local skills in `.claude/skills/`:
 It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint, typecheck, tests) before a push. The daemon tests run on Bun, so `bun` must be on the path.
 
 - `packages/core`: the pure v3 core. It holds the model, `effectiveAudience`, the rule, the Access compiler, the K-105 guard and the `OpRegistry`. The `./client` export is type-only, so the UI bundle has no `effect`.
-- `packages/edge`: the Worker and its Durable Object. v3 code is in `src/v3/` (`kernel/`, `plugins/`, `reconcile/`, `db/`, `migrate/`). Tests run in workerd (`@cloudflare/vitest-plugin`) and sign Access tokens with a test key, so a route test goes through the real JWT check.
+- `packages/edge`: the Worker and its Durable Object, in `src/v3/` (`kernel/`, `plugins/`, `reconcile/`, `db/`, `migrate/`, `shared/`). `shared/` holds the modules that the daemon and the UI import through the package exports. `migrate/v2/` holds the kitshn 2 state shapes that only the importer reads. Tests run in workerd (`@cloudflare/vitest-plugin`) and sign Access tokens with a test key, so a route test goes through the real JWT check.
 - `packages/ui`: the React 19 + Vite UI, with three entries: the map (`index.html`), the approval page (`ask.html`) and the device invite page (`join.html`, its own build below `/join/`).
-- `packages/kitshn`: the recipe package and the app CLI. v3 code is in `src/v3/`.
-- `packages/daemon`: the Bun machine daemon. v3 code is in `src/v3/`. `node packages/daemon/scripts/build.ts --v3 [<platform>]` writes the binaries to `packages/daemon/dist/v3/`.
-- `packages/local` and `packages/contract`: the kitshn 2 provider schemas and contract tests. They test the kitshn 2 daemon, not daemon v3.
+- `packages/kitshn`: the recipe package and the app CLI. The CLI is in `src/v3/`; the top-level files of `src/` are its helpers and the public types (`index.ts`).
+- `packages/daemon`: the Bun machine daemon. Its entry is `src/v3/main.ts`; the top-level files of `src/` are helpers that it imports (service files, update, skill). `src/v3/setup-cli.ts` runs `join`, `rekey`, `service`, `skill` and `servers`, which `packages/edge/public/join` calls. `node packages/daemon/scripts/build.ts [<platform>]` writes the binaries to `packages/daemon/dist/v3/`.
 
 ## Build, release and deploy
 
 - CI is `.github/workflows/edge.yml`. On a push to `main`, it publishes the release `edge-<sha12>` and the rolling release `edge`. Then it deploys the Worker through `packages/edge/public/install` with the `kitshn-edge` GitHub Environment.
-- Bundle trap: `pnpm run build` still writes the kitshn 2 bundle `packages/edge/dist/kitshn-edge.tar.gz`. A kitshn 2 bundle fails on a migrated v3 Durable Object. Build the v3 bundle with `pnpm --filter @kitshn/edge run build:v3`. It writes `packages/edge/dist/kitshn-v3-edge.tar.gz`. Pass it to the bootstrap with `KITSHN_BUNDLE=<path>`. The release publishes the v3 bundle under the old name `kitshn-edge.tar.gz`.
+- `pnpm --filter @kitshn/edge run build` (or `build:v3`, the same script) writes the Worker bundle `packages/edge/dist/kitshn-v3-edge.tar.gz`. Pass it to the bootstrap with `KITSHN_BUNDLE=<path>`. The release publishes it under the name `kitshn-edge.tar.gz`, which the bootstrap downloads.
 - `packages/edge/public/join` is the machine join script (K-602). `packages/edge/public/install` is the bootstrap script (K-1201).
 
 ## Local development
 
 - Put `DEV_IDENTITY=you@example.com` and optionally `DEV_DEMO=1` in `packages/edge/.dev.vars`. The Worker honours them only on localhost.
-- Run the v3 Worker with `pnpm --filter @kitshn/edge dev:v3`. Run the UI with `pnpm --filter @kitshn/ui dev`. The UI proxies the kernel routes to the Worker on `127.0.0.1:8787` (`KITSHN_DEV_WORKER` changes it).
+- Run the Worker with `pnpm --filter @kitshn/edge dev:v3`. Run the UI with `pnpm --filter @kitshn/ui dev`. The UI proxies the kernel routes to the Worker on `127.0.0.1:8787` (`KITSHN_DEV_WORKER` changes it).
 - Open the UI with `?demo=1` to use the built-in demo source with no Worker.
-- `pnpm --filter @kitshn/edge capture` and `packages/edge/scripts/captures/` drive the kitshn 2 UI only. For v3 UI screenshots, run `pnpm --filter @kitshn/ui capture [--out <dir>]`. It writes PNGs of the `?demo=1` map to `/tmp/kitshn-v3-captures` by default. Do not commit them.
+- For UI screenshots, run `pnpm --filter @kitshn/ui capture [--out <dir>]`. It writes PNGs of the `?demo=1` map to `/tmp/kitshn-v3-captures` by default. Do not commit them.
 
-## Legacy kitshn 2 code
+## kitshn 2 documents
 
-The v2 code stays in the tree until its cleanup is done. Do not extend it. v3 still imports some of its modules, so check the imports before you delete a file.
-
-- `packages/edge/src/worker/`, `packages/edge/src/core/`, `packages/edge/src/ui/` (Preact), `packages/edge/vite.config.ts`, `packages/edge/wrangler.jsonc`.
-- The top-level files of `packages/kitshn/src/` and `packages/daemon/src/`. The v3 daemon binary still runs the kitshn 2 CLI commands (`join`, `rekey`, `service`, `doors`, `exec`, `skill`).
-- `packages/local`, `packages/contract`, `.github/workflows/kitshn2-deploy.yml`.
-- `docs/internals/` and `docs/operations/`: the kitshn 2 `K-` rules and procedures. CI, the bootstrap and the daemon still cite many of these rules.
+The kitshn 2 code is gone. `docs/internals/` and `docs/operations/` still hold its `K-` rules and procedures. CI, the bootstrap and the daemon still cite many of these rules.
 
 ## Other folders
 
 - `site/` is the kitshn.com site: static files with no build, deployed by `kitshn.config.ts` and `.github/workflows/kitshn-site.yml`. Every page uses `site/style.css` (the yellow-white tokens of the logo). The theme is locked: no dark mode and no switch. The try-it map on the home page and on `/enterprise/` is a small standalone script (`site/try.js`, `site/try.css`) with no product code. Keep its text true when a feature that it names changes.
-- `ad/` is the explainer video: Remotion for the picture, `ad/mv` (uv, ElevenLabs) for the sound, and plates from `packages/edge/scripts/captures/ad.ts`. It is its own pnpm project outside the workspace, so CI does not install it. See `ad/README.md`.
+- `ad/` is the explainer video: Remotion for the picture, `ad/mv` (uv, ElevenLabs) for the sound, and plates of the kitshn 2 map in `ad/public/shots/`. The script that made the plates went with the kitshn 2 UI, so new plates need a new capture script. It is its own pnpm project outside the workspace, so CI does not install it. See `ad/README.md`.
 - `packages/kitshn/skill/SKILL.md` is the agent skill for app repos. `kitshn.tgz` and the daemon binary ship it. Keep it true when a recipe field, a CLI command or a deploy message changes.
 
 ## Live state

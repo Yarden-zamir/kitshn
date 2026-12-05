@@ -1,10 +1,9 @@
-// The daemon v3 binary starts here (`node scripts/build.ts --v3`). K-629: the update gate runs before the daemon
+// The daemon binary starts here (`node scripts/build.ts`). K-629: the update gate runs before the daemon
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
-import { isOpId } from "kitshn/operations";
 import { exitLog, updateGate } from "../boot.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
 
@@ -34,7 +33,7 @@ The machine token goes only to the server of machine.json. A user that cannot re
 with KITSHN_ATTEST or KITSHN_ATTEST_FILE through the daemon on KITSHN_PLUGINS_SOCKET, which adds the machine token.
 With no --socket, no KITSHN_PLUGINS_SOCKET and no socket of its own, it uses /run/kitshn-plugins/plugins.sock when that exists.
 For now, kitshn logs with no identity reads compose logs as the whole machine, as kitshn 2 did.
-join, rekey, service, skill and servers are the commands of the kitshn 2 CLI.`;
+join, rekey, service, skill and servers set the machine up: kitshn <command> --help shows each one.`;
 
 /** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */
 const READ_COMMANDS = ["state", "ops", "plugins", "inspect"] as const;
@@ -42,18 +41,18 @@ type ReadCommand = (typeof READ_COMMANDS)[number];
 const isReadCommand = (name: string): name is ReadCommand =>
   (READ_COMMANDS as readonly string[]).includes(name);
 
-/** The kitshn 2 commands that work on a daemon v3 machine: the kitshn 2 CLI runs them. */
-const V2_COMMANDS: ReadonlySet<string> = new Set(["join", "rekey", "service", "skill", "servers"]);
+/** The commands that set a machine up (setup-cli.ts). */
+export const SETUP_COMMANDS = ["join", "rekey", "service", "skill", "servers"] as const;
+export type SetupCommand = (typeof SETUP_COMMANDS)[number];
+const isSetupCommand = (name: string): name is SetupCommand =>
+  (SETUP_COMMANDS as readonly string[]).includes(name);
 
 const OP_HINT = "run its v3 op with kitshn op <name> [<json input>]; kitshn ops lists them";
 const SHARE_HINT = "use kitshn share <file|localhost:<port>> --card <id> --hostname <name>";
 const GITHUB_HINT =
   "kitshn op github.mint_token gives a GitHub token; daemon v3 has no git credential helper yet";
 
-/**
- * The kitshn 2 commands that need the kitshn 2 socket or helpers, which daemon v3 does not have, with the v3 way.
- * main.test.ts checks this list against every command of the kitshn 2 CLI. The kitshn 2 ops (`isOpId`) take OP_HINT.
- */
+/** The kitshn 2 commands that need the kitshn 2 socket or helpers, which daemon v3 does not have, with the v3 way. */
 const REMOVED_V2_COMMANDS: Readonly<Record<string, string>> = {
   agent: OP_HINT,
   expose: SHARE_HINT,
@@ -79,10 +78,8 @@ const REMOVED_V2_COMMANDS: Readonly<Record<string, string>> = {
 };
 
 /** The hint of a kitshn 2 command that daemon v3 does not run, or null for a name that kitshn 2 did not know. */
-function removedHint(name: string): string | null {
-  if (Object.hasOwn(REMOVED_V2_COMMANDS, name)) return REMOVED_V2_COMMANDS[name]!;
-  return isOpId(name) ? OP_HINT : null;
-}
+const removedHint = (name: string): string | null =>
+  Object.hasOwn(REMOVED_V2_COMMANDS, name) ? REMOVED_V2_COMMANDS[name]! : null;
 
 /** The commands of the v3 app CLI (`runCli` of the `kitshn` package). */
 const APP_COMMANDS: ReadonlySet<string> = new Set(["check", "deploy", "logs", "share", "try", "op"]);
@@ -130,8 +127,7 @@ export type Command =
     }
   | { readonly kind: "version"; readonly json: boolean }
   | { readonly kind: "help"; readonly app: boolean }
-  /** A command of `V2_COMMANDS`: the kitshn 2 CLI runs it. */
-  | { readonly kind: "cli" }
+  | { readonly kind: "setup"; readonly name: SetupCommand; readonly args: ReadonlyArray<string> }
   | { readonly kind: "fail"; readonly error: string }
   | { readonly kind: "usage"; readonly error: string };
 
@@ -178,7 +174,7 @@ export function parseCommand(
       kind: "fail",
       error: "daemon v3 cannot rotate its key yet. Use Reset key on the map, then kitshn rekey <code>.",
     };
-  if (V2_COMMANDS.has(name)) return { kind: "cli" };
+  if (isSetupCommand(name)) return { kind: "setup", name, args: rest };
   if (name !== "run" && name !== "status" && !isReadCommand(name)) {
     const hint = removedHint(name);
     if (hint === null) return { kind: "usage", error: `kitshn does not know ${name}` };
@@ -295,10 +291,9 @@ async function main() {
       process.exit(await cli.runMachineCommand(command, cli.processIo(VERSION)));
       return;
     }
-    case "cli":
-      // The kitshn 2 CLI reads process.argv itself. It loads only here, so `kitshn run` keeps its small start (K-629).
-      // Only V2_COMMANDS come here: they need no kitshn 2 local socket, which daemon v3 does not serve.
-      await import("../main.ts");
+    case "setup":
+      // It loads only here, so `kitshn run` keeps its small start (K-629).
+      await (await import("./setup-cli.ts")).runSetupCommand(command.name, command.args);
       return;
     case "fail":
       console.error(`kitshn: ${command.error}`);

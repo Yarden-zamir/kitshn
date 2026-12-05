@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The entry of the v3 CLI. `node scripts/build.ts --v3` bundles it to `dist/kitshn-v3.mjs`.
+// The entry of the CLI. `node scripts/build.ts` bundles it to `dist/kitshn.mjs`.
 import { text } from "node:stream/consumers";
 import { runCli } from "./cli.ts";
 

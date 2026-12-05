@@ -17,10 +17,7 @@ import { type MachinePrivateKey, newMachineKey } from "@kitshn/edge/machine";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { ExposureOutcomes, MachineInfo, PluginStates } from "./connect.ts";
-import { AGENT_COMMANDS } from "kitshn/agent";
-import { OP_IDS } from "kitshn/operations";
 import { skillVersion } from "kitshn/skill";
-import { MACHINE_HELP } from "../cli.ts";
 import { globalSkillPaths, installGlobalSkill } from "../skill.ts";
 import {
   allowedPlugins,
@@ -126,7 +123,7 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["run"], {}, "freebsd", "/h").kind).toBe("usage");
   });
 
-  it("runs status, state, ops and the app CLI natively, and gives the kitshn 2 commands to the kitshn 2 CLI", () => {
+  it("runs status, state, ops and the app CLI natively, and gives the setup commands to setup-cli.ts", () => {
     expect(parseCommand(["status", "--json"], {}, "linux", "/h")).toMatchObject({
       kind: "status",
       json: true,
@@ -181,20 +178,17 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["op", "--help"], {}, "linux", "/h")).toEqual({ kind: "help", app: true });
     expect(parseCommand(["rotate-key"], {}, "linux", "/h").kind).toBe("fail");
     expect(parseCommand(["status", "x"], {}, "linux", "/h").kind).toBe("usage");
-    for (const argv of [
+    for (const [name, ...args] of [
       ["join", "code"],
       ["rekey", "code"],
       ["service", "install"],
       ["skill", "install"],
       ["servers"],
     ])
-      expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "cli" });
+      expect(parseCommand([name!, ...args], {}, "linux", "/h")).toEqual({ kind: "setup", name, args });
   });
 
   it("stops each other kitshn 2 command with its v3 way, and calls an unknown command a usage error", () => {
-    // Every command of the kitshn 2 CLI: v3 runs it, gives it to the kitshn 2 CLI, or names the v3 way.
-    for (const name of [...Object.keys(MACHINE_HELP), ...AGENT_COMMANDS, ...OP_IDS, "git-credential"])
-      expect(parseCommand([name], {}, "linux", "/h").kind, name).not.toBe("usage");
     const hint = (name: string) => {
       const command = parseCommand([name], {}, "linux", "/h");
       if (command.kind !== "fail") throw new Error(`${name}: ${command.kind}`);
@@ -206,7 +200,6 @@ describe("the command of a daemon v3 start", () => {
     expect(hint("local-users")).toContain("KITSHN_PLUGINS_SOCKET_GROUP");
     expect(hint("exec")).toContain("needs no exec helper");
     expect(hint("doors")).toContain("sudo -n nft -f -");
-    expect(hint("rollout")).toContain("kitshn op <name>");
     expect(parseCommand(["nope"], {}, "linux", "/h")).toEqual({
       kind: "usage",
       error: "kitshn does not know nope",

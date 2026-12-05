@@ -16,7 +16,7 @@ import {
   type Wire,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import type { SiteMeta } from "../../core/reads.ts";
+import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";

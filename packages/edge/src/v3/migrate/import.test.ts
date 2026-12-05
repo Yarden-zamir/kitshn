@@ -6,8 +6,8 @@ import {
   membershipsFromGeometry,
   type Resource,
   type State,
-} from "../../core/model.ts";
-import { seed } from "../../core/seed.ts";
+} from "./v2/model.ts";
+import { seed } from "./v2/seed.ts";
 import { planImport, roomIdOf } from "./import.ts";
 
 const NOW = 1_000;

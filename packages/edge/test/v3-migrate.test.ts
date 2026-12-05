@@ -2,7 +2,7 @@ import { buildGraph, checkK105, validateGraph } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { Machine } from "../src/core/machine.ts";
+import type { Machine } from "../src/v3/shared/machine.ts";
 import {
   ADMIN_RESOURCE_ID,
   type Actor,
@@ -13,8 +13,8 @@ import {
   actorIdOf,
   machineActorId,
   membershipsFromGeometry,
-} from "../src/core/model.ts";
-import { seed } from "../src/core/seed.ts";
+} from "../src/v3/migrate/v2/model.ts";
+import { seed } from "../src/v3/migrate/v2/seed.ts";
 import { serviceTokenIds } from "../src/v3/kernel/cloudflare.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import {
@@ -39,7 +39,7 @@ import {
   roomIdOf,
   upgradeImportedV2,
 } from "../src/v3/migrate/import.ts";
-import { migrate } from "../src/worker/migrations.ts";
+import { migrate } from "../src/v3/migrate/v2/migrations.ts";
 import type { V3Migrate } from "./v3-migrate-worker.ts";
 
 /** WP1.4: the in-place import of a v2 Durable Object, in a real SQLite Durable Object. */

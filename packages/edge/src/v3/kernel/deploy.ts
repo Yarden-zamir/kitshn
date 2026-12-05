@@ -20,7 +20,7 @@ import {
   type RoomId,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { CF_APP_KIND, COMPOSE_APP_KIND } from "../../core/kinds.ts";
+import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";

@@ -187,35 +187,6 @@ async function iconCandidates(
   return candidates;
 }
 
-/** K-1115: a page reads at most this many `<link>` tags for its icon. */
-const PAGE_LINK_LIMIT = 64;
-
-/**
- * K-1115: the first `<link rel="icon">` of a page whose href is a `data:` URL, as bytes; null when there is none or
- * it does not decode. A page is one file, so a link to a path names nothing kitshn has.
- */
-export function pageDataIcon(html: string): Uint8Array | null {
-  // A page links its icon near the top; the limit keeps a page with thousands of links within the CPU budget.
-  const href = tags(html, "link", PAGE_LINK_LIMIT)
-    .filter((item) => relHas(item, "icon"))
-    .map((item) => (item.get("href") ?? "").trim())
-    .find((value) => value.toLowerCase().startsWith("data:"));
-  const comma = href?.indexOf(",") ?? -1;
-  if (href === undefined || comma === -1) return null;
-  const data = href.slice(comma + 1);
-  try {
-    if (!href.slice("data:".length, comma).toLowerCase().endsWith(";base64"))
-      return new TextEncoder().encode(decodeURIComponent(data));
-    // atob skips ASCII whitespace itself; a plain loop is far cheaper than Uint8Array.from with a callback.
-    const text = atob(data);
-    const bytes = new Uint8Array(text.length);
-    for (let index = 0; index < text.length; index++) bytes[index] = text.charCodeAt(index);
-    return bytes;
-  } catch {
-    return null;
-  }
-}
-
 export interface SiteIcon {
   readonly path: string;
   readonly type: IconType;

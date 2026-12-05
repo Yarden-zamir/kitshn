@@ -12,7 +12,7 @@ import {
   buildGraph,
   checkK105,
 } from "@kitshn/core/client";
-import type { Machine } from "../../core/machine.ts";
+import type { Machine } from "../shared/machine.ts";
 import {
   type Actor,
   type Circle,
@@ -32,13 +32,13 @@ import {
   pauseModeOf,
   shareKey,
   sharesOf,
-} from "../../core/model.ts";
+} from "./v2/model.ts";
 import { Option, Schema } from "effect";
 import { TABLES, migrateV3 } from "../db/schema.ts";
 import { rowKey } from "../kernel/changes.ts";
 import { PAUSE_MODE_KEY } from "../kernel/op.ts";
 import { PUSH_DEVICES_MAX, PushDevice, writeDevices } from "../kernel/parity.ts";
-import { CF_APP_KIND, COMPOSE_APP_KIND } from "../../core/kinds.ts";
+import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import { CfAppData } from "../plugins/cf-app.ts";
 import { ACCESS_KIND } from "../kernel/kinds.ts";
 import {
@@ -63,8 +63,8 @@ import {
 import { readV3GraphInput } from "./graph.ts";
 
 /**
- * The v2 secrets that stay in place, as the v2 state export leaves them out (K-1831, `SECRET_ROWS` of
- * `src/worker/backups.ts`). A copy, because `src/worker` goes at the cutover; v2 is frozen, so the list cannot drift.
+ * The v2 secrets that stay in place, as the v2 state export leaves them out (K-1831). The list is the one of the
+ * kitshn 2 Worker; that code is gone, so it cannot drift.
  */
 const SECRET_ROWS: ReadonlyArray<{ readonly table: string } | { readonly metaPrefix: string }> = [
   { table: "pass_keys" },

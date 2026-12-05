@@ -2,11 +2,6 @@
 import { readFileSync } from "node:fs";
 
 declare const KITSHN_SKILL: string;
-declare const KITSHN_VERSION: string;
-
-/** The release that this build is, `dev` from source. */
-export const KITSHN_RELEASE = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
-
 /** The skill of this release, built in; from source, the repo's file. */
 export const skillText = () =>
   typeof KITSHN_SKILL === "string"

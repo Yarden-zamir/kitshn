@@ -41,6 +41,5 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 - **WP5.1 CLI and recipe: Shipped.** `check`, `deploy`, `logs`, `share`, `try` and `op`. Full app deploys for `compose`, `cf-app`, `site`, `file`, `ports` and `plugin`, with PR previews.
 - **Zero-ID onboarding: Shipped.** A `compose` or `"cf-app"` app needs no card id. Its first deploy asks the owner (`deploy.ensure_card`), and the approver picks a live machine on the `/ask` page.
 - **WP5.2 Cutover and rollout: Partial.** The cutover, the shared `kitshn-deploy.yml` workflow and CI auto-deploy shipped. Open:
-  - Remove the last temporary bridges: the logs bridge (`logs-bridge.ts`), once every agent thread gets `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`, and the kitshn 2 commands in the v3 daemon binary (`join`, `rekey`, `service`, `skill`, `servers`), once daemon v3 has its own.
-  - Remove the kitshn 2 code: `packages/edge/src/worker/`, `packages/edge/src/ui/`, the v2 modules of `packages/kitshn/src/` and `packages/daemon/src/` that v3 does not import, `packages/local`, `packages/contract`, and `.github/workflows/kitshn2-deploy.yml`.
+  - Remove the last temporary bridge: the logs bridge (`logs-bridge.ts`), once every agent thread gets `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`.
   - Decide which `K-` rules of `docs/internals/` still hold for v3, and retire the rest.

@@ -35,7 +35,3 @@ export function contentType(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
   return (dot >= 0 ? TYPES[fileName.slice(dot).toLowerCase()] : undefined) ?? "application/octet-stream";
 }
-
-/** K-520: a type that a browser shows in a frame instead of downloading it: images, PDF, text, audio, video. */
-export const showsInline = (type: string) =>
-  ["image/", "text/", "audio/", "video/", "application/pdf"].some((prefix) => type.startsWith(prefix));

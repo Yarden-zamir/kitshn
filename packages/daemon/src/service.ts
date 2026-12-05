@@ -1,6 +1,5 @@
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
-import { RELEASE_WAIT_MS } from "kitshn/operations";
 
 export type Platform = "linux" | "darwin" | "win32";
 
@@ -162,117 +161,6 @@ function windowsTask(
 
 /** K-701: the private socket folder sits in a folder that only its user can pass, so the shared one is in /tmp. */
 export const sharedSocketOf = (uid: number) => `/tmp/kitshn-${uid}/kitshn.sock`;
-
-/** The owner and the permission bits of a path, from `lstat`; null when it is missing. */
-export interface PathFacts {
-  readonly uid: number;
-  readonly mode: number;
-  readonly directory: boolean;
-  readonly socket: boolean;
-}
-
-/** K-701: the only user whose shared socket the commands find by themselves. */
-export const DAEMON_USER = "kitshn";
-
-/**
- * K-701: the socket that the commands use. `KITSHN_LOCAL_SOCKET` wins; else the user's own socket; else the one shared
- * socket in /tmp of the system user `kitshn`, in its own folder with mode 0711, so an allowed local user needs no
- * setting. Another user can make a folder in /tmp under its own uid, so only the user name anchors the trust.
- */
-/** K-701: the folders `/tmp/kitshn-<uid>` that hold a socket, with the name of the user that owns each. */
-function sharedFolders(
-  facts: (path: string) => PathFacts | null,
-  tmpEntries: ReadonlyArray<string>,
-  userName: (uid: number) => string | null,
-) {
-  return tmpEntries
-    .filter((name) => name.startsWith("kitshn-") && isDigits(name.slice("kitshn-".length)))
-    .flatMap((name) => {
-      const folder = `/tmp/${name}`;
-      const owner = facts(folder);
-      if (owner === null || facts(`${folder}/kitshn.sock`) === null) return [];
-      return [
-        {
-          folder,
-          uid: Number(name.slice("kitshn-".length)),
-          owner: userName(owner.uid) ?? `id ${owner.uid}`,
-        },
-      ];
-    });
-}
-
-/** K-701: the shared sockets that kitshn does not use because another user than `kitshn` owns their folder. */
-export const otherUsersSockets = (
-  facts: (path: string) => PathFacts | null,
-  tmpEntries: ReadonlyArray<string>,
-  userName: (uid: number) => string | null,
-) =>
-  sharedFolders(facts, tmpEntries, userName)
-    .filter(({ owner }) => owner !== DAEMON_USER)
-    .map(({ folder, owner }) => `${folder}/kitshn.sock (user ${owner})`);
-
-export function localSocket(
-  env: Record<string, string | undefined>,
-  own: Paths,
-  facts: (path: string) => PathFacts | null,
-  tmpEntries: ReadonlyArray<string>,
-  userName: (uid: number) => string | null,
-): string | { readonly several: ReadonlyArray<string> } | { readonly refused: string } {
-  const given = env["KITSHN_LOCAL_SOCKET"];
-  if (given) return given;
-  if (facts(own.socket)?.socket) return own.socket;
-  // Only folders of the user `kitshn` count, so another user's folder can neither pose as the daemon nor block it.
-  const found = sharedFolders(facts, tmpEntries, userName).filter(({ owner }) => owner === DAEMON_USER);
-  if (found.length > 1) return { several: found.map(({ folder }) => `${folder}/kitshn.sock`) };
-  const [one] = found;
-  if (!one) return own.socket;
-  const folder = facts(one.folder);
-  const socket = facts(`${one.folder}/kitshn.sock`);
-  const problem =
-    folder === null || !folder.directory
-      ? "is not a real folder"
-      : folder.uid !== one.uid
-        ? `belongs to user id ${folder.uid}, not ${one.uid}`
-        : (folder.mode & 0o777) !== 0o711
-          ? `has mode ${(folder.mode & 0o777).toString(8)}, not 711`
-          : !socket?.socket || socket.uid !== one.uid
-            ? "holds a socket of another user"
-            : null;
-  return problem === null
-    ? `${one.folder}/kitshn.sock`
-    : {
-        refused: `kitshn does not trust ${one.folder}: it ${problem}. Set KITSHN_LOCAL_SOCKET to the socket of your daemon.`,
-      };
-}
-
-/**
- * K-701: the user id of the daemon that a client expects at the socket: `KITSHN_DAEMON_UID`, else the id in the
- * name of a shared socket folder, else its own. A string is the reason when `KITSHN_DAEMON_UID` is not a user id.
- */
-export function expectedDaemonUid(
-  env: Record<string, string | undefined>,
-  socket: string,
-  own: number,
-): number | string {
-  const given = env["KITSHN_DAEMON_UID"];
-  if (given !== undefined && given !== "")
-    return isDigits(given) ? Number(given) : `KITSHN_DAEMON_UID=${given} is not a user id.`;
-  const shared = socket.startsWith("/tmp/kitshn-")
-    ? socket.slice("/tmp/kitshn-".length, -"/kitshn.sock".length)
-    : "";
-  // The private socket of a Linux daemon: /run/user/<uid>/kitshn/kitshn.sock, which root also uses.
-  const runtime = socket.startsWith("/run/user/")
-    ? (socket.slice("/run/user/".length).split("/")[0] ?? "")
-    : "";
-  if (socket.endsWith("/kitshn.sock") && isDigits(shared)) return Number(shared);
-  if (isDigits(runtime)) return Number(runtime);
-  return own;
-}
-
-/** A user id in decimal digits only, as `kitshn local-users` takes it. */
-export const isDigits = (text: string) =>
-  text !== "" && [...text].every((char) => char >= "0" && char <= "9");
-
 const xml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
@@ -439,18 +327,6 @@ export function tunnelCommands(
   } satisfies Record<string, ReadonlyArray<Step> | ReadonlyArray<string>>;
 }
 
-/**
- * K-634: the job "tunnel-restart" runs the restart steps of the tunnel service as its file stands, and fails with the
- * steps that failed. A step that may fail means "already so", so it never fails the job.
- */
-export function restartTunnel(steps: ReadonlyArray<Step>, runStep: (argv: ReadonlyArray<string>) => boolean) {
-  const failed: Array<string> = [];
-  for (const step of steps) if (!runStep(step.argv) && !step.mayFail) failed.push(step.argv.join(" "));
-  return failed.length === 0
-    ? { ok: true, exitCode: 0, output: "the tunnel restarted" }
-    : { ok: false, exitCode: 1, output: `the tunnel restart failed: ${failed.join("; ")}` };
-}
-
 /** K-605: the tunnel state for the status report, from the output of the state command. */
 export function tunnelStateOf(platform: Platform, output: string): "starting" | "running" | "stopped" {
   if (platform === "darwin") return output.includes("state = running") ? "running" : "stopped";
@@ -510,6 +386,8 @@ export function cloudflaredUrl(platform: Platform, arch: string): { url: string;
 /** K-617: where kitshn releases live. Each release edge-<version> holds the daemons and SHA256SUMS. */
 export const RELEASES = "https://github.com/Yarden-zamir/kitshn/releases/download";
 
+/** K-617: how long a daemon waits for the files of its release before the update fails. */
+const RELEASE_WAIT_MS = 10 * 60_000;
 /** K-617: a release file that is missing gets a try every 30 seconds, for RELEASE_WAIT_MS. */
 const RELEASE_RETRY_MS = 30_000;
 const RELEASE_TRIES = RELEASE_WAIT_MS / RELEASE_RETRY_MS + 1;

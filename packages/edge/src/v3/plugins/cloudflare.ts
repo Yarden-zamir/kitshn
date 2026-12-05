@@ -1,5 +1,4 @@
-// The Cloudflare REST API calls of the v3 edge: a copy of the v2 helper (`src/worker/cloudflare.ts`), so `src/v3`
-// needs nothing from `src/worker`, which goes at the cutover.
+// The Cloudflare REST API calls of the edge.
 export class CloudflareError extends Error {
   override readonly name = "CloudflareError";
   constructor(

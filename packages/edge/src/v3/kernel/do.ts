@@ -23,12 +23,12 @@ import {
   verifyAttestation,
   verifyPluginCall,
   type AttestPayload,
-} from "../../core/attest.ts";
+} from "../shared/attest.ts";
 import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
-import { FILE_KIND, REPO_KIND } from "../../core/kinds.ts";
+import { FILE_KIND, REPO_KIND } from "../shared/kinds.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
@@ -101,7 +101,7 @@ import {
   type JoinAnswer,
   type JoinContext,
 } from "./join.ts";
-import { CF_APP_KIND, isReservedPluginName } from "../../core/kinds.ts";
+import { CF_APP_KIND, isReservedPluginName } from "../shared/kinds.ts";
 import {
   VAPID_META_KEY,
   askPushMessage,

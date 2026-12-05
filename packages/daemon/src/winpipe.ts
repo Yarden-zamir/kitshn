@@ -1,15 +1,8 @@
 // K-621: who serves a named pipe, and who this process is, as Windows account SIDs. Node has no call for either, so
 // they go through `bun:ffi` to kernel32 and advapi32. Windows only; nothing loads the DLLs on another platform.
 import { FFIType, dlopen, ptr, read } from "bun:ffi";
-
-const GENERIC_READ = 0x80000000;
-const OPEN_EXISTING = 3;
-const ERROR_FILE_NOT_FOUND = 2;
-const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const TOKEN_QUERY = 0x0008;
 const TOKEN_USER = 1;
-const INVALID_HANDLE = -1n;
-
 type Calls = ReturnType<typeof load>;
 let calls: Calls | null = null;
 
@@ -76,47 +69,3 @@ function sidOf(process: bigint): string | null {
 
 /** K-623: the account SID of this process. */
 export const ownSid = (): string | null => sidOf(windows().GetCurrentProcess());
-
-/**
- * K-621: the account SID of the process that serves `path`: `missing` when no pipe has that name, or an error when
- * Windows does not say who serves it. A client sends nothing in either case, so a busy or odd pipe never skips the
- * check.
- */
-export function pipeServer(
-  path: string,
-): { readonly sid: string } | { readonly missing: true } | { readonly error: string } {
-  const w = windows();
-  const name = Buffer.from(`${path}\0`, "utf16le");
-  const handle = w.CreateFileW(ptr(name), GENERIC_READ, 0, null, OPEN_EXISTING, 0, null);
-  if (handle === INVALID_HANDLE) {
-    const code = w.GetLastError();
-    return code === ERROR_FILE_NOT_FOUND ? { missing: true } : { error: `Windows error ${code} on ${path}` };
-  }
-  try {
-    const pid = new Uint32Array(1);
-    if (!w.GetNamedPipeServerProcessId(handle, ptr(pid)))
-      return { error: "Windows does not name the pipe's server" };
-    const process = w.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid[0]!);
-    if (process === 0n) return { error: `kitshn cannot read the process ${pid[0]} that serves the pipe` };
-    try {
-      const sid = sidOf(process);
-      return sid === null ? { error: `kitshn cannot read the account of the process ${pid[0]}` } : { sid };
-    } finally {
-      w.CloseHandle(process);
-    }
-  } finally {
-    w.CloseHandle(handle);
-  }
-}
-
-/** K-621: why a client must not use `path`, or null when its server runs as this account, or `missing`. */
-export function pipeServerProblem(path: string): string | "missing" | null {
-  const server = pipeServer(path);
-  if ("missing" in server) return "missing";
-  if ("error" in server) return `${server.error}; kitshn sent nothing (K-621).`;
-  const own = ownSid();
-  if (own === null) return "kitshn cannot read its own account; it sent nothing (K-621).";
-  return server.sid === own
-    ? null
-    : `${path} is served by the account ${server.sid}, not by yours (${own}); kitshn sent nothing (K-621).`;
-}
