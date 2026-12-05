@@ -2027,6 +2027,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "state",
       "diagnostics",
       "deploy",
+      "device",
     ]);
     expect(byName.get("kernel")?.ops).toContainEqual({ name: "card.move", level: "control", mode: "call" });
     expect(byName.get("kernel")?.ops).toContainEqual({ name: "ask.answer", level: null, mode: "call" });

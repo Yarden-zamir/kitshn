@@ -136,8 +136,12 @@ export const PARITY_ROOTS = [
 export const isParityPath = (path: string) =>
   PARITY_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
 
+/** K-1617: the cards that a device token reaches (devices.ts). */
+export const DEVICE_MACHINES_PATH = "/device/machines";
+
 export const isKernelPath = (path: string) =>
   path.startsWith("/op/") ||
+  path === DEVICE_MACHINES_PATH ||
   path.startsWith(DEPLOY_OP_PREFIX) ||
   path === "/mcp" ||
   path === "/ws" ||

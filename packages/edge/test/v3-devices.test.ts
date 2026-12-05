@@ -1,0 +1,301 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import {
+  addMemberEdge,
+  getMember,
+  membersOf,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
+import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS } from "../src/v3/kernel/devices.ts";
+import { sha256Hex } from "../src/v3/kernel/parity.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+
+/** K-1601, K-1617: device invites, the public `POST /join/device`, `GET /device/machines` and `device.revoke`. */
+
+const testEnv = env as unknown as TestEnv;
+const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
+const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
+  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+
+type Identity = { verifier: string; externalId: string };
+const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
+const bob: Identity = { verifier: "person", externalId: "bob@example.com" };
+const deviceOf = (clientId: string): Identity => ({ verifier: "token", externalId: clientId });
+
+const wire = (id: string, fields: Partial<Wire>): Wire => ({
+  id,
+  targetKind: "room",
+  targetId: "team",
+  who: "ana",
+  level: "view",
+  ops: null,
+  needsPasskey: false,
+  asks: null,
+  endsAt: null,
+  ...fields,
+});
+
+/**
+ * ana owns admin and is in the set `ana-devices`, which views `team` and uses the card `t3-a`. The machine `mac` runs
+ * `t3-a` (team, with an address), `t3-b` (lab, unreached), `no-address` (team, no address) and `scoped` (a room whose
+ * only Wire names ops). `edge-file` in team has an address but no machine. bob is in no set and owns nothing.
+ */
+async function seed() {
+  const name = crypto.randomUUID();
+  await inDb(name, (sql) => {
+    for (const id of ["owner", "team", "lab", "scoped-room"])
+      putRoom(sql, { id, parentRoomId: null, name: id, public: false });
+    putCard(sql, { id: "admin", kind: "admin", placeId: null, roomId: "owner", public: false, body: {} });
+    putCard(sql, {
+      id: "mac",
+      kind: "place",
+      placeId: null,
+      roomId: "private",
+      public: false,
+      body: { name: "Mac" },
+    });
+    const placed = (id: string, roomId: string, body: Record<string, string>) =>
+      putCard(sql, { id, kind: "t3", placeId: "mac", roomId, public: false, body });
+    placed("t3-a", "team", { hostname: "t3-a.example.com" });
+    placed("t3-b", "lab", { hostname: "t3-b.example.com" });
+    placed("no-address", "team", {});
+    placed("scoped", "scoped-room", { hostname: "scoped.example.com" });
+    putCard(sql, {
+      id: "edge-file",
+      kind: "file",
+      placeId: null,
+      roomId: "team",
+      public: false,
+      body: { hostname: "file.example.com" },
+    });
+    for (const [id, who] of [
+      ["ana", ana],
+      ["bob", bob],
+    ] as const)
+      putMember(sql, {
+        id,
+        kind: "leaf",
+        verifier: who.verifier,
+        externalId: who.externalId,
+        body: { name: id },
+      });
+    putMember(sql, {
+      id: "ana-devices",
+      kind: "set",
+      body: { name: "Ana" },
+    });
+    addMemberEdge(sql, "ana-devices", "ana");
+    putMember(sql, { id: "guests", kind: "set", body: { name: "Guests" } });
+    putWire(sql, wire("w-owner", { targetKind: "card", targetId: "admin", level: "control" }));
+    putWire(sql, wire("w-team", { who: "ana-devices" }));
+    putWire(sql, wire("w-t3a", { targetKind: "card", targetId: "t3-a", who: "ana-devices", level: "use" }));
+    putWire(sql, wire("w-scoped", { targetId: "scoped-room", who: "ana-devices", ops: ["t3.open"] }));
+  });
+  return name;
+}
+
+const call = (object: string, who: Identity | null, path: string, init: RequestInit = {}) =>
+  worker.fetch(
+    new Request(`https://kit.example.com${path}`, {
+      ...init,
+      headers: {
+        [TEST_OBJECT_HEADER]: object,
+        ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }) }),
+        ...init.headers,
+      },
+    }),
+    testEnv,
+  );
+
+interface OpAnswer {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: { code: string; message: string };
+}
+async function op(object: string, who: Identity, name: string, input: unknown) {
+  const response = await call(object, who, `/op/${name}`, { method: "POST", body: JSON.stringify(input) });
+  return { status: response.status, body: (await response.json()) as OpAnswer };
+}
+
+async function redeem(object: string, body: unknown) {
+  const response = await call(object, null, "/join/device", { method: "POST", body: JSON.stringify(body) });
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+async function machines(object: string, who: Identity) {
+  const response = await call(object, who, "/device/machines");
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+async function invite(object: string, input: unknown = { name: "Pixel" }) {
+  const { status, body } = await op(object, ana, "device.invite", input);
+  expect(status, JSON.stringify(body)).toBe(200);
+  return body.data as { code: string; link: string; memberSetId: string; expiresAt: number };
+}
+
+const accountCalls = (object: string) =>
+  runInDurableObject(stub(object), (instance) => [...instance.account.calls]);
+
+describe("device invites (K-1601)", () => {
+  it("lets an owner make a 15-minute invite into their own set, and keeps only the hash of the code", async () => {
+    const object = await seed();
+    const before = Date.now();
+    const made = await invite(object);
+    expect(made.code).toMatch(/^[0-9a-f]{32}$/);
+    expect(made.link).toBe(`https://kit.example.com/join/device#code=${made.code}`);
+    expect(made.memberSetId).toBe("ana-devices");
+    expect(made.expiresAt).toBeGreaterThanOrEqual(before + DEVICE_INVITE_TTL_MS);
+    expect(made.expiresAt).toBeLessThanOrEqual(Date.now() + DEVICE_INVITE_TTL_MS);
+    const rows = await inDb(object, (sql) =>
+      sql
+        .exec<{ scope_key: string; blob: ArrayBuffer }>(
+          "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+          DEVICE_INVITE_KIND,
+        )
+        .toArray()
+        .map((row) => ({ key: row.scope_key, text: new TextDecoder().decode(row.blob) })),
+    );
+    expect(rows.map((row) => row.key)).toEqual([await sha256Hex(made.code)]);
+    expect(rows[0]?.text).not.toContain(made.code);
+  });
+
+  it("refuses an invite from a caller without control on admin, and a bad Member set", async () => {
+    const object = await seed();
+    const refused = await op(object, bob, "device.invite", { name: "Pixel" });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error?.code).toBe("refused");
+    expect(
+      (await op(object, ana, "device.invite", { name: "Pixel", memberSetId: "nope" })).body.error?.code,
+    ).toBe("not-found");
+    expect(
+      (await op(object, ana, "device.invite", { name: "Pixel", memberSetId: "bob" })).body.error?.code,
+    ).toBe("invalid");
+    // In two sets, the inviter names one.
+    await inDb(object, (sql) => addMemberEdge(sql, "guests", "ana"));
+    expect((await op(object, ana, "device.invite", { name: "Pixel" })).body.error?.code).toBe("invalid");
+    expect((await invite(object, { name: "Pixel", memberSetId: "guests" })).memberSetId).toBe("guests");
+  });
+
+  it("trades a code once for a token leaf in the set, and answers in the kitshn 2 shape", async () => {
+    const object = await seed();
+    const { code } = await invite(object);
+    const joined = await redeem(object, { code, device: "Pixel 9" });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    expect(joined.body).toMatchObject({
+      clientId: "client-1.access",
+      name: "Pixel",
+      actor: { id: "ana-devices", name: "Ana" },
+      serviceToken: { clientId: "client-1.access", clientSecret: "secret-1" },
+      machinesUrl: "https://kit.example.com/device/machines",
+      machines: [
+        {
+          id: "mac",
+          name: "Mac",
+          origin: "https://t3-a.example.com",
+          card: "t3-a",
+          kind: "t3",
+          level: "use",
+          online: false,
+        },
+      ],
+    });
+    const leafId = joined.body["memberId"] as string;
+    const stored = await inDb(object, (sql) => ({
+      leaf: getMember(sql, leafId),
+      set: membersOf(sql, "ana-devices"),
+      change: sql.exec<{ summary: string; member: string }>("SELECT summary, member FROM changes").toArray(),
+    }));
+    expect(stored.leaf).toMatchObject({
+      kind: "leaf",
+      verifier: "token",
+      externalId: "client-1.access",
+      body: { name: "Pixel", serviceTokenId: "st-1", device: true },
+    });
+    expect(stored.set).toContain(leafId);
+    expect(stored.change).toEqual([
+      { summary: "device.join Pixel in Ana (the app says: Pixel 9)", member: "ana" },
+    ]);
+    expect(await accountCalls(object)).toEqual(["POST /accounts/acct/access/service_tokens"]);
+
+    const replay = await redeem(object, { code });
+    expect(replay.status).toBe(404);
+    expect(await accountCalls(object)).toHaveLength(1);
+  });
+
+  it("refuses a malformed, an unknown and an expired code, and waits during a pause", async () => {
+    const object = await seed();
+    expect((await redeem(object, { code: "not-hex" })).status).toBe(400);
+    expect((await redeem(object, null)).status).toBe(400);
+    expect((await redeem(object, { code: "0".repeat(32) })).status).toBe(404);
+
+    const { code } = await invite(object);
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "pause"));
+    expect((await redeem(object, { code })).status).toBe(423);
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "off"));
+
+    const hash = await sha256Hex(code);
+    await inDb(object, (sql) => {
+      const [row] = sql
+        .exec<{ blob: ArrayBuffer }>(
+          "SELECT blob FROM plugin_kv WHERE plugin_kind = ? AND scope_key = ?",
+          DEVICE_INVITE_KIND,
+          hash,
+        )
+        .toArray();
+      const record = JSON.parse(new TextDecoder().decode(row?.blob)) as Record<string, unknown>;
+      sql.exec(
+        "UPDATE plugin_kv SET blob = ? WHERE plugin_kind = ? AND scope_key = ?",
+        new TextEncoder().encode(JSON.stringify({ ...record, expiresAt: Date.now() - 1 })).buffer,
+        DEVICE_INVITE_KIND,
+        hash,
+      );
+    });
+    expect((await redeem(object, { code })).status).toBe(410);
+    // The expired row is gone, so the code reads as unknown.
+    expect((await redeem(object, { code })).status).toBe(404);
+    expect(await accountCalls(object)).toEqual([]);
+  });
+
+  it("lists only placed cards with an address that the token reaches through Access", async () => {
+    const object = await seed();
+    const joined = await redeem(object, { code: (await invite(object)).code });
+    const device = deviceOf(joined.body["clientId"] as string);
+    const listed = await machines(object, device);
+    expect(listed.status).toBe(200);
+    expect((listed.body["machines"] as { card: string }[]).map((each) => each.card)).toEqual(["t3-a"]);
+    // A card in `lab` turns up once the set views `lab` too.
+    await inDb(object, (sql) => putWire(sql, wire("w-lab", { targetId: "lab", who: "ana-devices" })));
+    expect(
+      ((await machines(object, device)).body["machines"] as { card: string }[]).map((each) => each.card),
+    ).toEqual(["t3-a", "t3-b"]);
+    // A person reads the map, and an unknown token reaches nothing.
+    expect((await machines(object, ana)).status).toBe(403);
+    expect((await machines(object, deviceOf("stranger.access"))).status).toBe(403);
+  });
+
+  it("revokes a device token: its leaf, its set edge and its service token go", async () => {
+    const object = await seed();
+    const joined = await redeem(object, { code: (await invite(object)).code });
+    const leafId = joined.body["memberId"] as string;
+    const device = deviceOf(joined.body["clientId"] as string);
+
+    expect((await op(object, bob, "device.revoke", { memberId: leafId })).status).toBe(403);
+    expect((await op(object, ana, "device.revoke", { memberId: "ana" })).body.error?.code).toBe("invalid");
+
+    const revoked = await op(object, ana, "device.revoke", { memberId: leafId });
+    expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
+    expect(revoked.body.data?.["serviceTokenDeleted"]).toBe(true);
+    expect(await accountCalls(object)).toContain("DELETE /accounts/acct/access/service_tokens/st-1");
+    expect(await inDb(object, (sql) => [getMember(sql, leafId), membersOf(sql, "ana-devices")])).toEqual([
+      null,
+      ["ana"],
+    ]);
+    expect((await machines(object, device)).status).toBe(403);
+  });
+});

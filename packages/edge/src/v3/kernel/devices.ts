@@ -1,0 +1,407 @@
+// K-1601, K-1617: phone and desktop app invites. An owner makes a one-time code with `device.invite`. The app trades
+// it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, so the
+// Wires of that set reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
+import {
+  adminCard,
+  cardTarget,
+  effectiveAudience,
+  higherLevel,
+  type CardId,
+  type ChangeId,
+  type Graph,
+  type Level,
+  type MemberId,
+  type SetMember,
+} from "@kitshn/core";
+import { Option, Schema } from "effect";
+import * as store from "../db/store.ts";
+import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";
+import { Writer } from "./changes.ts";
+import type { AccountApi } from "./cloudflare.ts";
+import type { Broadcast } from "./events.ts";
+import { cardTitle, loadGraph, serviceTokenIdOf } from "./graph.ts";
+import { cardHostnames, claimedHostnames, daemonTunnels } from "./hosts.ts";
+import { DEVICE_JOIN_PATH, type JoinAnswer, sweep } from "./join.ts";
+import { commit, pauseModeOf } from "./op.ts";
+import { hex, readBody, sha256Hex } from "./parity.ts";
+import { DEVICE_MACHINES_PATH } from "./router.ts";
+
+export const DEVICE_PLUGIN = "device";
+/** The `plugin_kv` kind of the waiting invites, keyed by the SHA-256 hash of the code. */
+export const DEVICE_INVITE_KIND = "device-invites";
+/** An invite code works this long (K-1601). */
+export const DEVICE_INVITE_TTL_MS = 15 * 60 * 1000;
+/** The Access service token of a device lives a year, as in kitshn 2. */
+const DEVICE_TOKEN_DURATION = "8760h";
+/** Every Access object of kitshn has a name that starts with `kitshn `. */
+const DEVICE_TOKEN_PREFIX = "kitshn device ";
+/** 128 bits as 32 hex digits: the code shape of kitshn 2 links, so a client that checks it keeps working. */
+const CODE_PATTERN = /^[0-9a-f]{32}$/;
+
+const DeviceName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(60));
+const MemberIdSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(400));
+
+const InviteRecord = Schema.Struct({
+  name: Schema.String,
+  memberSetId: Schema.String,
+  createdBy: Schema.String,
+  expiresAt: Schema.Int,
+});
+type InviteRecord = typeof InviteRecord.Type;
+const decodeInvite = (blob: ArrayBuffer) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(InviteRecord))(new TextDecoder().decode(blob));
+const encodeInvite = (record: InviteRecord) =>
+  new TextEncoder().encode(JSON.stringify(record)).buffer as ArrayBuffer;
+
+const ExchangeInput = Schema.Struct({
+  code: Schema.String.check(Schema.isMaxLength(200)),
+  /** What the app says about itself, such as "Pixel 9". History shows it as the app's own words. */
+  device: Schema.optionalKey(Schema.Unknown),
+});
+const ServiceToken = Schema.Struct({
+  id: Schema.String,
+  client_id: Schema.String,
+  client_secret: Schema.String,
+});
+
+/** One card that a device reaches: the shape of kitshn 2 `/device/machines` (K-1617). */
+export interface DeviceMachine {
+  /** The place card of the machine that runs the card. */
+  readonly id: string;
+  readonly name: string;
+  readonly origin: string;
+  readonly card: string;
+  readonly kind: string;
+  readonly level: Level;
+  readonly online: boolean;
+}
+
+const refuse = (status: number, message: string) => Response.json({ error: message }, { status });
+const answer = (response: Response, changeId: ChangeId | null = null): JoinAnswer => ({
+  response,
+  changeId,
+  reconnect: null,
+});
+
+/** The sets that hold `leaf` directly. */
+const setsHolding = (graph: Graph, leaf: MemberId): SetMember[] =>
+  [...graph.members.values()].filter(
+    (member): member is SetMember => member.kind === "set" && member.memberIds.includes(leaf),
+  );
+
+/**
+ * The Member set that a new device token joins: the one that the inviter names, else the one set that holds the
+ * inviter directly. Throws when that set is missing or not one set.
+ */
+function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): SetMember {
+  if (named !== undefined) {
+    const member = graph.members.get(named as MemberId);
+    if (member === undefined) throw new PluginError("not-found", `No member ${named}.`);
+    if (member.kind !== "set") throw new PluginError("invalid", `Member ${named} is a leaf, not a set.`);
+    return member;
+  }
+  const [only, ...more] = setsHolding(graph, inviter);
+  if (only === undefined || more.length > 0)
+    throw new PluginError(
+      "invalid",
+      `You are in ${only === undefined ? "no" : "more than one"} Member set. Name the set of the device in memberSetId.`,
+    );
+  return only;
+}
+
+/** Whether a `token` leaf body marks a token that an invite made, so kitshn may delete its service token. */
+const madeByInvite = (body: store.Json) =>
+  typeof body === "object" && body !== null && "device" in body && body.device === true;
+
+export interface DevicePluginConfig {
+  readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
+  /** The admin host for the invite link, or null when kitshn does not know it. */
+  readonly host: () => string | null;
+  readonly account: () => AccountApi | null;
+  readonly publish: (events: readonly Broadcast[]) => void;
+  /** Runs the Cloudflare reconciler soon, so Access policies name the new or removed token (K-402). */
+  readonly scheduleReconcile: () => Promise<void>;
+}
+
+/** The `device` kernel plugin: `device.invite` and `device.revoke`. Both need full control on admin, as `member.set`. */
+export function devicePlugin(config: DevicePluginConfig): Plugin {
+  const { storage, publish } = config;
+  const sql = storage.sql;
+  /** The requirement of `member.set`: the token joins a Member set, so the op needs what a member edit needs. */
+  const onAdmin = () => {
+    const admin = adminCard(loadGraph(sql));
+    if (admin === null) throw new PluginError("internal", "The graph has no admin card.");
+    return [{ ...cardTarget(admin.id), level: "control" as const }];
+  };
+  return {
+    kind: DEVICE_PLUGIN,
+    ops: {
+      invite: callOp({
+        description:
+          "Make a one-time link (15 minutes) that pairs a phone or desktop app. The app gets its own token in a Member set (default: the set that holds you).",
+        input: Schema.Struct({ name: DeviceName, memberSetId: Schema.optionalKey(MemberIdSchema) }),
+        output: Schema.Struct({
+          code: Schema.String,
+          link: Schema.NullOr(Schema.String),
+          name: Schema.String,
+          memberSetId: Schema.String,
+          memberSetName: Schema.String,
+          expiresAt: Schema.Int,
+        }),
+        level: "control",
+        requires: onAdmin,
+        async run(context, input) {
+          if (config.account() === null)
+            throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
+          const set = targetSet(loadGraph(sql), context.caller.memberId, input.memberSetId);
+          const code = hex(crypto.getRandomValues(new Uint8Array(16)));
+          const expiresAt = context.now + DEVICE_INVITE_TTL_MS;
+          const hash = await sha256Hex(code);
+          sweep(sql, DEVICE_INVITE_KIND, decodeInvite, context.now);
+          store.putPluginKv(
+            sql,
+            DEVICE_INVITE_KIND,
+            hash,
+            encodeInvite({
+              name: input.name,
+              memberSetId: set.id,
+              createdBy: context.caller.memberId,
+              expiresAt,
+            }),
+          );
+          const host = config.host();
+          return {
+            code,
+            link: host === null ? null : `https://${host}${DEVICE_JOIN_PATH}#code=${code}`,
+            name: input.name,
+            memberSetId: set.id,
+            memberSetName: set.name,
+            expiresAt,
+          };
+        },
+      }),
+      revoke: callOp({
+        description:
+          "Remove a device token: its Member, its set edges and its Wires. kitshn deletes the Access service token of a device that an invite paired.",
+        input: Schema.Struct({ memberId: MemberIdSchema }),
+        output: Schema.Struct({ changeId: Schema.String, serviceTokenDeleted: Schema.Boolean }),
+        level: "control",
+        requires: onAdmin,
+        lowersAccess: true,
+        async run(context, input) {
+          const graph = loadGraph(sql);
+          const leafId = input.memberId as MemberId;
+          const leaf = graph.members.get(leafId);
+          if (leaf === undefined) throw new PluginError("not-found", `No member ${input.memberId}.`);
+          if (leaf.kind !== "leaf" || leaf.verifier !== "token")
+            throw new PluginError("invalid", `Member ${input.memberId} is no token.`);
+          const approves = [...graph.wires.values()].filter((wire) => wire.asks === leafId);
+          if (approves.length > 0)
+            throw new PluginError(
+              "invalid",
+              `${leaf.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+            );
+          const row = store.getMember(sql, leafId);
+          if (row === null) throw new PluginError("not-found", `No member ${input.memberId}.`);
+          // Undo brings the Member, its set edges and its Wires back. Known limit: it cannot bring back a service
+          // token that the revoke deleted, so the restored Member then reaches nothing through Access.
+          const changeId = storage.transactionSync(() => {
+            const writer = new Writer(sql);
+            for (const wire of graph.wires.values()) if (wire.who === leafId) writer.wire(wire.id, null);
+            for (const set of setsHolding(graph, leafId)) {
+              const setRow = store.getMember(sql, set.id);
+              if (setRow === null) continue;
+              writer.member(set.id, {
+                member: setRow,
+                memberIds: set.memberIds.filter((id) => id !== leafId),
+              });
+            }
+            writer.member(leafId, null);
+            return commit(
+              sql,
+              writer,
+              context.caller.memberId,
+              `device.revoke ${leaf.name} ${leafId}`,
+              context.now,
+              null,
+            );
+          });
+          publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+          await config.scheduleReconcile();
+          const tokenId = serviceTokenIdOf(row.body);
+          const account = config.account();
+          let deleted = false;
+          if (tokenId !== null && account !== null && madeByInvite(row.body)) {
+            try {
+              await account.call("DELETE", `/accounts/${account.accountId}/access/service_tokens/${tokenId}`);
+              deleted = true;
+            } catch (deleteError) {
+              // The Member is gone, so kitshn refuses the token already; the token stays until an owner deletes it.
+              console.error(`v3 device.revoke kept the service token ${tokenId}`, deleteError);
+            }
+          }
+          return { changeId, serviceTokenDeleted: deleted };
+        },
+      }),
+    },
+  };
+}
+
+export interface DeviceExchangeContext {
+  readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
+  readonly now: number;
+  readonly account: AccountApi | null;
+  readonly machines: (leaf: MemberId) => DeviceMachine[];
+}
+
+/**
+ * Public route (K-1601): trades an invite code, once and before it ends, for a new Access service token. Its `token`
+ * leaf joins the Member set of the invite in one change. The code goes before the Cloudflare call, so two trades of
+ * one code never both get a token; a failed call puts it back. The answer keeps the kitshn 2 shape.
+ */
+export async function exchangeDevice(request: Request, context: DeviceExchangeContext): Promise<JoinAnswer> {
+  const { storage, now, account } = context;
+  const sql = storage.sql;
+  const input = await readBody(request, ExchangeInput);
+  const code = Option.isSome(input) ? input.value.code.trim().toLowerCase() : "";
+  if (!CODE_PATTERN.test(code)) return answer(refuse(400, "This is not a kitshn invite code."));
+  const said =
+    Option.isSome(input) && typeof input.value.device === "string"
+      ? input.value.device.trim().slice(0, 200)
+      : "";
+  const hash = await sha256Hex(code);
+  // No await until the code is gone, so no other request uses it in between.
+  const blob = store.getPluginKv(sql, DEVICE_INVITE_KIND, hash);
+  const record = blob === null ? null : decodeInvite(blob);
+  sweep(sql, DEVICE_INVITE_KIND, decodeInvite, now);
+  if (blob === null || record === null)
+    return answer(
+      refuse(
+        404,
+        "This invite code is used, cancelled or unknown. A code works once, also when its answer got lost. Ask the owner for a new invite.",
+      ),
+    );
+  if (record.expiresAt <= now) return answer(refuse(410, "This invite expired. Ask for a new one."));
+  if (pauseModeOf(sql) !== "off")
+    return answer(refuse(423, "kitshn is paused. Try the invite again after Resume."));
+  if (account === null)
+    return answer(refuse(503, "kitshn has no Cloudflare API token here, so no app pairs."));
+  store.deletePluginKv(sql, DEVICE_INVITE_KIND, hash);
+
+  const base = `/accounts/${account.accountId}/access/service_tokens`;
+  let token: typeof ServiceToken.Type;
+  try {
+    token = Schema.decodeUnknownSync(ServiceToken)(
+      await account.call("POST", base, {
+        name: `${DEVICE_TOKEN_PREFIX}${record.name}`,
+        duration: DEVICE_TOKEN_DURATION,
+      }),
+    );
+  } catch (tokenError) {
+    console.error("v3 device join made no service token", tokenError);
+    store.putPluginKv(sql, DEVICE_INVITE_KIND, hash, blob);
+    return answer(refuse(502, `Cloudflare made no token: ${String(tokenError)}`));
+  }
+  const drop = () =>
+    account.call("DELETE", `${base}/${token.id}`).catch((dropError: unknown) => {
+      console.error(`v3 device join left the service token ${token.id}`, dropError);
+    });
+  // A pause can start while Cloudflare makes the token. No await comes between these checks and the write.
+  if (pauseModeOf(sql) !== "off") {
+    await drop();
+    store.putPluginKv(sql, DEVICE_INVITE_KIND, hash, blob);
+    return answer(refuse(423, "kitshn is paused. Try the invite again after Resume."));
+  }
+  const graph = loadGraph(sql);
+  const set = graph.members.get(record.memberSetId as MemberId);
+  if (set === undefined || set.kind !== "set") {
+    await drop();
+    return answer(refuse(410, "The Member set of this invite is gone. Ask the owner for a new invite."));
+  }
+  const leafId = crypto.randomUUID() as MemberId;
+  let changeId: ChangeId;
+  try {
+    changeId = storage.transactionSync(() => {
+      const setRow = store.getMember(sql, set.id);
+      if (setRow === null) throw new Error(`the set ${set.id} went away`);
+      const writer = new Writer(sql);
+      writer.member(leafId, {
+        member: {
+          id: leafId,
+          kind: "leaf",
+          verifier: "token",
+          externalId: token.client_id,
+          body: { name: record.name, serviceTokenId: token.id, device: true },
+        },
+        memberIds: [],
+      });
+      writer.member(set.id, { member: setRow, memberIds: [...set.memberIds, leafId] });
+      // `said` comes from the anonymous caller, so History marks it as the app's own words.
+      const summary = `device.join ${record.name} in ${set.name}${said === "" ? "" : ` (the app says: ${said})`}`;
+      return commit(sql, writer, record.createdBy as MemberId, summary, now, null);
+    });
+  } catch (writeError) {
+    await drop();
+    store.putPluginKv(sql, DEVICE_INVITE_KIND, hash, blob);
+    throw writeError;
+  }
+  const origin = new URL(request.url).origin;
+  return answer(
+    Response.json({
+      clientId: token.client_id,
+      name: record.name,
+      memberId: leafId,
+      actor: { id: set.id, name: set.name },
+      serviceToken: { clientId: token.client_id, clientSecret: token.client_secret },
+      machines: context.machines(leafId),
+      machinesUrl: `${origin}${DEVICE_MACHINES_PATH}`,
+    }),
+    changeId,
+  );
+}
+
+/**
+ * K-1617: every placed card with an address that `leaf` reaches at `view` or more through Access: a Wire with no
+ * `ops` and no `asks` (section 2.2), or a public card outside a lockdown. The address is the card's daemon exposure,
+ * else the first hostname of its body that this card holds. Each entry names the card kind, so a client picks its
+ * own cards and kitshn names no app (K-005).
+ */
+export function deviceMachines(
+  sql: SqlStorage,
+  graph: Graph,
+  leaf: MemberId,
+  now: number,
+  online: (placeId: CardId) => boolean,
+): DeviceMachine[] {
+  const tunnels = new Map(
+    daemonTunnels(sql, graph).map((tunnel) => [tunnel.cardId as string, tunnel.hostname]),
+  );
+  const claimed = claimedHostnames(sql, graph);
+  const lockdown = pauseModeOf(sql) === "lockdown";
+  const machines: DeviceMachine[] = [];
+  for (const card of graph.cards.values()) {
+    if (card.placeId === null) continue;
+    const place = graph.cards.get(card.placeId);
+    const address =
+      tunnels.get(card.id) ?? cardHostnames(card.body).find((hostname) => claimed.get(hostname) === card.id);
+    if (place === undefined || address === undefined) continue;
+    const audience = effectiveAudience(graph, cardTarget(card.id), now);
+    const level = audience.grants
+      .filter((grant) => grant.leafId === leaf && grant.ops === null && grant.asks === null)
+      .reduce<Level | null>(
+        (best, grant) => (best === null ? grant.level : higherLevel(best, grant.level)),
+        audience.publicView && !lockdown ? "view" : null,
+      );
+    if (level === null) continue;
+    machines.push({
+      id: place.id,
+      name: cardTitle(place),
+      origin: `https://${address}`,
+      card: card.id,
+      kind: card.kind,
+      level,
+      online: online(place.id),
+    });
+  }
+  return machines.sort((a, b) => (a.card < b.card ? -1 : a.card > b.card ? 1 : 0));
+}
