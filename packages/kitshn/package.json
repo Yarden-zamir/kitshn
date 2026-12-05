@@ -42,11 +42,11 @@
     "build": "rm -rf dist && node scripts/build.ts && tsc -p tsconfig.build.json"
   },
   "devDependencies": {
+    "@babel/parser": "8.1.5",
     "@kitshn/core": "workspace:*",
-    "@babel/parser": "8.0.8",
-    "@types/node": "24.19.2",
-    "effect": "4.0.6",
+    "@types/node": "24.19.4",
+    "effect": "4.2.0",
     "typescript": "7.0.2",
-    "vitest": "5.0.5"
+    "vitest": "5.1.2"
   }
 }

@@ -17,15 +17,15 @@
     "build": "rm -rf dist && bun build src/cli.ts src/reference-provider.ts --target=node --outdir dist --external ws"
   },
   "dependencies": {
-    "ws": "8.22.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@kitshn/daemon": "workspace:*",
     "@kitshn/edge": "workspace:*",
     "@kitshn/local": "workspace:*",
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "@types/ws": "8.18.2",
-    "jose": "6.2.14",
+    "jose": "6.2.19",
     "typescript": "7.0.2"
   }
 }

@@ -64,7 +64,9 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       input: { index: page("index.html"), ask: page("ask.html") },
-      output: { codeSplitting: { groups: [{ name: "vendor", test: /node_modules/ }] } },
+      // `vendor` holds the packages and the runtime modules of Vite itself (`\0vite/preload-helper.js`,
+      // `\0vite/modulepreload-polyfill.js`): none of them is route-own code (bundle-guard.ts).
+      output: { codeSplitting: { groups: [{ name: "vendor", test: /node_modules|^\0vite\// }] } },
     },
   },
   test: {
