@@ -20,7 +20,7 @@ export interface AppOpsSource {
 
 export type AppKind = "compose" | "worker";
 /**
- * The app card kinds: `COMPOSE_APP_KIND` and `CF_APP_KIND` of packages/edge/src/core/kinds.ts. That file imports the
+ * The app card kinds: `COMPOSE_APP_KIND` and `CF_APP_KIND` of packages/edge/src/v3/shared/kinds.ts. That file imports the
  * machine code, so the map keeps its own copy, as face.ts does.
  */
 const APP_KINDS: Readonly<Record<string, AppKind>> = { "compose-app": "compose", "cf-app": "worker" };

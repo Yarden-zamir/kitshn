@@ -43,7 +43,7 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 
 ## kitshn 2 documents
 
-The kitshn 2 code is gone. `docs/internals/` and `docs/operations/` still hold its `K-` rules and procedures. CI, the bootstrap and the daemon still cite many of these rules.
+The kitshn 2 code is gone. `docs/internals/` holds the `K-` rules that code, CI, the bootstrap or the daemon still cite. Each file starts with the rules that hold for v3 and ends with the section "kitshn 2 rules that v3 still cites": rules that describe kitshn 2 only. `docs/operations/` holds kitshn 2 procedures.
 
 ## Other folders
 
