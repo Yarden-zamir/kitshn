@@ -47,7 +47,7 @@ export interface RoomsSnapshot {
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
   readonly viewer: MemberId;
-  /** The viewer is an owner of admin: only then the map saves its layout and offers admin panels. */
+  /** The viewer reads the whole map through the top Room: only then the map saves its layout and offers owner panels. */
   readonly admin: boolean;
   /** The `ui_layout` body of the map scope. */
   readonly layout: Layout;

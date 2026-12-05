@@ -8,7 +8,6 @@ import {
   PLACE_KIND,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
-  adminCard,
   cardTarget,
   effectiveAudience,
   evaluateRule,
@@ -25,6 +24,7 @@ import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import { holdsTopRoom } from "./state.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
 import { defaultScriptName } from "../plugins/cf-app.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
@@ -212,15 +212,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       throw new PluginError("refused", `This pull request run (#${tokenPr}) cannot touch preview pr-${pr}.`);
   }
 
-  function callerIsAdmin(graph: ReturnType<typeof loadGraph>, memberId: MemberId, now: number): boolean {
-    const admin = adminCard(graph);
-    if (admin === null) return false;
-    return effectiveAudience(graph, cardTarget(admin.id), now).grants.some(
-      (grant) =>
-        grant.leafId === memberId && grant.level === "control" && grant.ops === null && grant.asks === null,
-    );
-  }
-
   const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
   const runs = (graph: Graph, memberId: MemberId, requirement: Requirement, now: number) =>
     evaluateRule(graph, { caller: memberId, passkey: false, requirements: [requirement] }, now);
@@ -229,14 +220,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     level: "control",
     op: ENSURE_OP,
   });
-
-  /** The Private room has no Wires, so `admin` stands in for it, as in the kernel gates. */
-  function roomRequirement(graph: Graph, roomId: RoomId): Requirement {
-    if (roomId !== PRIVATE_ROOM_ID) return control(roomTarget(roomId));
-    const admin = adminCard(graph);
-    if (admin === null) throw new PluginError("internal", "The graph has no admin card.");
-    return control(cardTarget(admin.id));
-  }
 
   /** The Room of a new app card: the asked Room, else everyone for a public app, else Deployments, owner, Private. */
   function targetRoom(graph: Graph, room: string | null | undefined, isPublic: boolean): RoomId {
@@ -332,7 +315,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           config.validateHostnames?.(cardId, input.hostnames);
           const isPublic = input.public === true;
           const roomId = targetRoom(graph, input.room, isPublic);
-          const roomNeed = roomRequirement(graph, roomId);
+          const roomNeed = control(roomTarget(roomId));
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
@@ -469,7 +452,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
           const graph = loadGraph(sql);
-          const isAdmin = callerIsAdmin(graph, context.caller.memberId, context.now);
+          // The check names this op, so a Wire with `ops: ["*"]` on the top Room passes it.
+          const isAdmin = holdsTopRoom(
+            graph,
+            context.caller.memberId,
+            `${DEPLOY_PLUGIN}.preview_ensure`,
+            context.now,
+          );
           const parentRoom = graph.rooms.get(parent.roomId as RoomId);
           const parentIsPublic = parent.public || parentRoom?.public === true;
           if (input.public && !parentIsPublic && !isAdmin)

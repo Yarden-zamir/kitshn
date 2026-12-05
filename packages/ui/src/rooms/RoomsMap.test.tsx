@@ -113,7 +113,7 @@ describe("Rooms map", () => {
     expect(tip("Keeps 1 direct Wire")).toContain("sam → control Wire on minecraft");
     // Control on minecraft comes only through an Ask, and Machines needs a passkey: the passkey owner Wire covers both.
     expect(bar.querySelector(".gate-tag.gate-passkey")?.textContent).toBe("🔑Passkey");
-    expect(bar.querySelector(".impact-why")?.textContent).toBe("via you → control Wire on Owner");
+    expect(bar.querySelector(".impact-why")?.textContent).toBe("via you → control Wire on kitshn");
     release();
     expect(document.querySelector(".impact-bar")).toBeNull();
   });
@@ -390,16 +390,6 @@ describe("Access Matrix", () => {
     await userEvent.click(revoke);
     expect(call).toHaveBeenCalledWith("room.set_public", { roomId: "home-lab", public: false });
     await waitFor(() => expect(within(matrix).queryByRole("button", { name: "Revoke Everyone" })).toBeNull());
-  });
-
-  it("shows the K-105 reason and sends nothing when a revoke would lock the owner out", async () => {
-    const { call } = renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Owner 1" }));
-    const matrix = screen.getByRole("dialog", { name: "Access for Owner" });
-    await userEvent.click(within(matrix).getByRole("button", { name: /you/ }));
-    await userEvent.click(within(matrix).getByRole("button", { name: "Revoke" }));
-    expect(within(matrix).getByRole("alert").textContent).toMatch(/K-105/);
-    expect(call).not.toHaveBeenCalledWith("wire.delete", expect.anything());
   });
 
   it("extends a timed Wire and makes a card public through Everyone", async () => {

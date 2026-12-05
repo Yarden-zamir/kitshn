@@ -1,5 +1,6 @@
 // @vitest-environment node
 import {
+  KITSHN_ROOM_ID,
   buildGraph,
   type CardId,
   type Graph,
@@ -45,14 +46,14 @@ describe("gates of the one rule for the viewer", () => {
     });
   });
 
-  it("asks for a passkey via the owner Wire when only admin covers the move (Private has no Wires)", () => {
+  it("asks for a passkey via the Wire on the top Room when only it covers the move (Private has no Wires)", () => {
     const g = graph();
     const gate = moveGate(g, you, [card(g, "notes")], room("sites"), NOW);
     expect(gate).toMatchObject({
       kind: "passkey",
       wire: { id: "w-owner" as WireId },
-      viaTargetName: "Owner",
-      reason: "Requires passkey via you → control Wire on Owner.",
+      viaTargetName: "kitshn",
+      reason: "Requires passkey via you → control Wire on kitshn.",
     });
   });
 
@@ -85,15 +86,15 @@ describe("gates of the one rule for the viewer", () => {
     expect(publicGate(g, dana, [card(g, "jellyfin")], true, NOW).kind).toBe("allow");
   });
 
-  it("blocks a call that only admin covers on a map with no admin card (a non-admin view)", () => {
+  it("blocks a call that needs the top Room on a map without it (the view of a non-owner)", () => {
     const input = demoGraph(NOW);
     const g = buildGraph({
       ...input,
-      cards: input.cards.filter((each) => each.kind !== "admin"),
-      wires: input.wires.filter((wire) => wire.id !== "w-owner"),
+      rooms: input.rooms.filter((each) => each.id !== KITSHN_ROOM_ID),
+      wires: input.wires.filter((wire) => wire.targetId !== KITSHN_ROOM_ID),
     });
     const call = { op: "room.create", input: { name: "Lab", parentRoomId: null, public: false } } as const;
-    expect(kernelGate(g, you, call, NOW)).toEqual({ kind: "deny", reason: "Needs control on admin." });
+    expect(kernelGate(g, you, call, NOW)).toEqual({ kind: "deny", reason: "Needs control on kitshn." });
   });
 
   it("gates a plugin op by its level and op list, as the kernel does", () => {
@@ -124,7 +125,8 @@ describe("access diffs", () => {
     const g = graph();
     const diff = moveDiff(g, [card(g, "minecraft")], room("private"), NOW);
     expect(diff.keptDirect).toEqual([]);
-    expect(names(diff.lost)).toEqual(["family:use→null", "sam:control→null", "you:control→null"]);
+    // You keep the card through the top Room.
+    expect(names(diff.lost)).toEqual(["family:use→null", "sam:control→null"]);
   });
 
   it("keeps the own public of a card, and gains public in a public Room", () => {

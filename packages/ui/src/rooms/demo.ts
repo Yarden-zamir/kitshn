@@ -1,7 +1,6 @@
 // The `?demo=1` graph and a fake Worker, so the Rooms app runs with no backend. Ops go through the same
 // `applyCall` and K-105 check as the optimistic UI.
 import {
-  ADMIN_KIND,
   GraphError,
   buildGraph,
   type Card,
@@ -199,7 +198,6 @@ export function demoGraph(now: number): GraphInput {
     rooms: [
       room(PRIVATE_ROOM_ID, "Private"),
       room(KITSHN_ROOM_ID, "kitshn"),
-      room("owner", "Owner"),
       room("home-lab", "Home lab"),
       room("media", "Media", "home-lab"),
       room("sites", "Sites"),
@@ -208,7 +206,6 @@ export function demoGraph(now: number): GraphInput {
       room("machines", "Machines"),
     ],
     cards: [
-      card("admin", "admin", "owner", { title: "admin", status: "online" }),
       card("studio", "place", "machines", {
         title: "studio",
         status: "online",
@@ -275,8 +272,9 @@ export function demoGraph(now: number): GraphInput {
       set("owners", "owners", ["you"]),
     ],
     wires: [
-      // A passkey on admin, so the demo shows the gates of the one rule (impact.ts) on Rooms that you do not wire.
-      wire("w-owner", "room:owner", "you", "control", { needsPasskey: true }),
+      // K-105: you hold the top Room. A passkey on it, so the demo shows the gates of the one rule (impact.ts) on Rooms
+      // that you do not wire.
+      wire("w-owner", `room:${KITSHN_ROOM_ID}`, "you", "control", { needsPasskey: true }),
       wire("w-games-you", "room:games", "you", "control", { asks: "dana" as MemberId }),
       wire("w-home-you", "room:home-lab", "you", "control"),
       wire("w-home-family", "room:home-lab", "family", "use"),
@@ -412,12 +410,8 @@ function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null 
     if (graph.rooms.some((room) => room.parentRoomId === roomId))
       return `Room ${roomId} holds folders. Move them out first.`;
   }
-  if (call.name === "card.delete") {
-    const card = graph.cards.find((each) => each.id === call.input.cardId);
-    if (card?.kind === ADMIN_KIND) return "The admin card stays (K-105).";
-    if (graph.cards.some((each) => each.placeId === call.input.cardId))
-      return `Card ${call.input.cardId} runs cards. Move or delete them first.`;
-  }
+  if (call.name === "card.delete" && graph.cards.some((each) => each.placeId === call.input.cardId))
+    return `Card ${call.input.cardId} runs cards. Move or delete them first.`;
   return null;
 }
 

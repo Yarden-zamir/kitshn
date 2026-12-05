@@ -162,23 +162,23 @@ describe("canvas", () => {
 
   it("selects the Rooms whose heads a marquee touches, never their cards, and moves them together", async () => {
     const { call } = renderApp();
-    const owner = await room("Owner");
-    const sites = await room("Sites");
+    const homeLab = await room("Home lab");
+    const machines = await room("Machines");
     const games = await room("Games");
-    const [a, b] = [boxOf(owner), boxOf(sites)];
+    const [a, b] = [boxOf(homeLab), boxOf(machines)];
     expect(a.y).toBe(b.y);
-    // A thin band over the two heads of the lowest row of Rooms.
+    // A thin band over the two heads of one row of Rooms.
     marquee([a.x - 10, a.y - 5], [b.x + b.width + 10, b.y + 5]);
-    expect(isSelected(owner) && isSelected(sites)).toBe(true);
+    expect(isSelected(homeLab) && isSelected(machines)).toBe(true);
     expect(isSelected(games)).toBe(false);
     expect(pressedCards()).toBe(0);
     expect(screen.getByRole("toolbar", { name: "Room selection" }).textContent).toMatch(/2 Rooms selected/);
 
     const { s } = viewOf();
-    expect(dragRoom(owner, "Owner", 60, 30)).toBe("Move 2 Rooms");
-    expect(boxOf(owner)).toMatchObject({ x: a.x + 60 / s, y: a.y + 30 / s });
-    expect(boxOf(sites)).toMatchObject({ x: b.x + 60 / s, y: b.y + 30 / s });
-    expect(isSelected(owner) && isSelected(sites)).toBe(true);
+    expect(dragRoom(homeLab, "Home lab", 60, 30)).toBe("Move 2 Rooms");
+    expect(boxOf(homeLab)).toMatchObject({ x: a.x + 60 / s, y: a.y + 30 / s });
+    expect(boxOf(machines)).toMatchObject({ x: b.x + 60 / s, y: b.y + 30 / s });
+    expect(isSelected(homeLab) && isSelected(machines)).toBe(true);
     // A Room move changes the layout only: no op, and no nesting.
     expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
 

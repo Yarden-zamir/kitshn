@@ -2,9 +2,8 @@
 // `state.read` and `diagnostics.read`. They are kernel plugins, so `/op/<name>` and `/mcp` serve them like any other
 // op, and an agent never needs a screenshot to learn non-visual state.
 import {
-  ADMIN_KIND,
+  KITSHN_ROOM_ID,
   PLACE_KIND,
-  adminCard,
   cardTarget,
   effectiveAudience,
   inheritanceChain,
@@ -44,7 +43,7 @@ import { daemonTunnels } from "./hosts.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
-import { isAdmin, visibleGraph } from "./state.ts";
+import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
 export interface Deployment {
@@ -96,7 +95,7 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
     name: "kernel",
     scope: "edge",
     enabled: true,
-    cardKinds: [ADMIN_KIND, PLACE_KIND],
+    cardKinds: [PLACE_KIND],
     ops: opNames.map((name) => ({ name, level: kernelOpLevel(name), mode: "call" })),
   };
   const edgePlugins = [...registry.plugins.values()].map((plugin): typeof EdgePlugin.Type => ({
@@ -182,8 +181,9 @@ interface Scope {
   readonly wires: ReadonlyMap<string, readonly Wire[]>;
 }
 
-function scopeOf(graph: Graph, viewer: MemberId, now: number) {
-  const admin = isAdmin(graph, viewer, now);
+/** What the caller of `op` sees: the whole map when its Wire on the top Room covers that op, else what it reaches. */
+function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number) {
+  const admin = holdsTopRoom(graph, viewer, op, now);
   const visible = admin
     ? {
         rooms: [...graph.rooms.values()],
@@ -271,7 +271,7 @@ export function readStateSummary(
   now: number,
 ): StateSummary {
   const registry = source.registry();
-  const { visible, scope } = scopeOf(graph, viewer, now);
+  const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now);
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
@@ -344,7 +344,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
   const card = graph.cards.get(cardId);
   // The rule checked `view` on the card, so it exists.
   if (card === undefined) throw new Error(`diagnostics.read passed the rule for a missing card ${cardId}`);
-  const { scope } = scopeOf(graph, viewer, now);
+  const { scope } = scopeOf(graph, viewer, "diagnostics.read", now);
   const room = graph.rooms.get(card.roomId)!;
   const parent = room.parentRoomId === null ? null : graph.rooms.get(room.parentRoomId)!;
   // A body that its plugin cannot read has no declared exposures; the reconciler logs the same error and goes on.
@@ -446,12 +446,8 @@ function diagnoseSystem(source: IntrospectSource, graph: Graph, now: number) {
 
 // ── The plugins ─────────────────────────────────────────────────────────────
 
-/** The requirement of a whole-system read: `view` on the admin card, which only owners hold by default. */
-function onAdmin(sql: SqlStorage) {
-  const admin = adminCard(loadGraph(sql));
-  if (admin === null) throw new Error("The graph has no admin card");
-  return [{ ...cardTarget(admin.id), level: "view" as const }];
-}
+/** The requirement of a whole-system read: `view` on the top Room, which only owners hold by default. */
+const onTopRoom = () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "view" as const }];
 
 export function introspectionPlugins(source: IntrospectSource): Plugin[] {
   const { sql } = source;
@@ -466,7 +462,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           output: PluginsList,
           level: "view",
           read: "rule",
-          requires: () => onAdmin(sql),
+          requires: onTopRoom,
           run: async () => listPlugins(source, loadGraph(sql)),
         }),
       },
@@ -499,7 +495,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           level: "view",
           read: "rule",
           requires: ({ cardId = null }) =>
-            cardId === null ? onAdmin(sql) : [{ ...cardTarget(cardId), level: "view" as const }],
+            cardId === null ? onTopRoom() : [{ ...cardTarget(cardId), level: "view" as const }],
           run: async (context, { cardId = null }) => {
             const graph = loadGraph(sql);
             return cardId === null

@@ -82,10 +82,10 @@
   KITSHN_HOST=kit.example.com \
   KITSHN_OWNER_EMAILS=you@example.com \
   KITSHN_DEPLOY_OWNERS=your-github-name sh</code></pre></div>
-              <p>It creates the Worker, its database, the R2 bucket and the Access applications. Your map starts with the <code>admin</code> card in the <code>Private</code> room, and a <code>control</code> wire on it for the owner emails. You can run the setup again at any time: it changes only what is not right, and prints each change.</p>
+              <p>It creates the Worker, its database, the R2 bucket and the Access applications. Your map starts empty. The owner emails hold a <code>control</code> wire on the top room <code>kitshn</code>, which every room inherits. You can run the setup again at any time: it changes only what is not right, and prints each change.</p>
               <label class="tick done"><input type="checkbox" data-step="setup" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> Worker</p><p><b>✓</b> R2 bucket</p><p><b>✓</b> Access applications</p><p><b>✓</b> Owners wire on admin</p><p>Admin: https://kit.example.com</p><p>Passkey: register link</p></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> Worker</p><p><b>✓</b> R2 bucket</p><p><b>✓</b> Access applications</p><p><b>✓</b> Owners wire on kitshn</p><p>Admin: https://kit.example.com</p><p>Passkey: register link</p></div></div></figure>
           </li>
           <li class="card step" data-card="passkey">
             <div class="step-main">
@@ -93,7 +93,7 @@
               <p>At the end, the setup prints the admin address and a link to register your passkey. Register it, then open <code>https://kit.example.com</code>. You log in with an email code and the passkey.</p>
               <label class="tick done"><input type="checkbox" data-step="passkey" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">admin</span></span></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em></span></div></div></figure>
           </li>
         </ol>
       </section>
@@ -157,7 +157,7 @@ jobs:
               <p>The new card starts in the <code>Private</code> room, at the address in its recipe. With <code>public: true</code>, everyone can open it. To share it with some people only, turn off <strong>Public</strong> on the card, then drag it into a room: the wires of the room decide who gets in.</p>
               <label class="tick done"><input type="checkbox" data-step="share" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">admin</span><span class="see-card">your-repo <i class="see-public">Public</i></span></span></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">your-repo <i class="see-public">Public</i></span></span></div></div></figure>
           </li>
         </ol>
       </section>

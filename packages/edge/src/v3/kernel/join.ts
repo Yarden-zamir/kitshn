@@ -26,7 +26,7 @@ export const JOIN_REKEY_PATH = "/join/rekey";
 export const DEVICE_JOIN_PATH = "/join/device";
 /**
  * The owner routes that raise access: `<prefix>join-token` and `<prefix><placeId>/reset-key`. The passkey prefix sits
- * behind the passkey Access app, for an admin Wire that needs a passkey (K-1723).
+ * behind the passkey Access app, for a Wire on the top Room that needs a passkey (K-1723).
  */
 const MACHINES_PREFIXES = ["/api/machines/", `${PASSKEY_PREFIX}machines/`] as const;
 const JOIN_TOKEN_NAME = "join-token";

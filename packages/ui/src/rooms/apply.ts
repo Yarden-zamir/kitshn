@@ -165,9 +165,9 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
 }
 
 const K105_TEXT: Record<Extract<K105Result, { ok: false }>["reason"], string> = {
-  "no-admin-card": "This change leaves kitshn with no admin card (K-105).",
+  "no-top-room": "This map has no Room kitshn (K-105).",
   "no-permanent-owner":
-    "This change leaves no person with permanent control of admin (K-105). Timed, ops-scoped and asks Wires do not count.",
+    "This change leaves no person with permanent control of the Room kitshn (K-105). Timed, ops-scoped and asks Wires do not count.",
 };
 
 /** The K-105 reason that the Worker would give for `call`, or null. An already broken graph never blocks. */

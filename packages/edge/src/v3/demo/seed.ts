@@ -8,7 +8,7 @@ import {
   targetKey,
   type KernelCall,
   type MemberId,
-  PRIVATE_ROOM_ID,
+  KITSHN_ROOM_ID,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { ASK_TTL_MS, argsHash, askText, encodeSpec, type AskSpec } from "../kernel/asks.ts";
@@ -70,7 +70,6 @@ const ROOMS = [
 ];
 
 const CARDS = [
-  card("admin", "admin", PRIVATE_ROOM_ID, {}),
   card("vps-1", "place", "prod", { name: "vps-1" }),
   card("minecraft", "port", "prod", { port: 25565, protocol: "tcp" }, "vps-1"),
   card("my-secrets", "secret-store", "databases", { allowInPreviews: false }),
@@ -90,8 +89,8 @@ const LEAVES = [
 const HOUSEHOLD = { id: "household", members: ["owner", "partner"] } as const;
 
 const wires = (now: number) => [
-  // K-105: the owner keeps `admin` with a permanent full Wire.
-  wire("w-owner-admin", { card: "admin" }, "owner", "control"),
+  // K-105: the owner keeps the top Room with a permanent full Wire.
+  wire("w-owner-kitshn", { room: KITSHN_ROOM_ID }, "owner", "control"),
   wire("w-owner-prod", { room: "prod" }, "owner", "control"),
   wire("w-owner-family", { room: "family" }, "owner", "control"),
   wire("w-owner-dev", { room: "dev" }, "owner", "control"),

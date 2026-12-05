@@ -7,7 +7,6 @@ import {
   KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
-  ADMIN_KIND,
   CARD_BODY_MAX_CHARS,
   PAUSE_MODES,
   PLACE_KIND,
@@ -28,7 +27,6 @@ import {
   roomTarget,
   targetKey,
   validateGraph,
-  adminCard,
   type AnswerRequest,
   type AskDuration,
   type AskId,
@@ -75,7 +73,7 @@ import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./
 import type { Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
-import { isAdmin } from "./state.ts";
+import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
 
@@ -613,15 +611,7 @@ function untilEnd(
 }
 
 function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
-  const admin = adminCard(graph);
-  if (
-    admin !== null &&
-    effectiveAudience(graph, cardTarget(admin.id), now).grants.some(
-      (grant) =>
-        grant.leafId === viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
-    )
-  )
-    return true;
+  if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
   const audience = effectiveAudience(graph, target, now);
   return audience.publicView || audience.grants.some((grant) => grant.leafId === viewer);
 }
@@ -1010,7 +1000,7 @@ function nextStep(ask: store.Ask, spec: AskSpec, now: number): string {
 }
 
 /**
- * `ask.read`: the state of one Ask for its caller, its approvers and owners of admin. For anyone else it reads as
+ * `ask.read`: the state of one Ask for its caller, its approvers and the holders of `ask.read` on the top Room. For anyone else it reads as
  * missing, so its existence does not leak.
  */
 function readAsk(
@@ -1026,7 +1016,7 @@ function readAsk(
     ask !== null &&
     (ask.caller === caller.memberId ||
       leavesOf(graph, ask.approver as MemberId).has(caller.memberId) ||
-      isAdmin(graph, caller.memberId, now));
+      holdsTopRoom(graph, caller.memberId, "ask.read", now));
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);
   const data: OpOutput<"ask.read"> = {
@@ -1058,9 +1048,9 @@ const changeNumber = (changeId: ChangeId): number => {
 };
 
 /**
- * Undo needs `control` on every Room, card and Wire target that it writes back, and on `admin` for Members. A deleted
- * card or Room that Undo brings back needs what creating it needs: its Room, or its parent Room (admin for a top-level
- * Room).
+ * Undo needs `control` on every Room, card and Wire target that it writes back, and on the top Room for Members. A
+ * deleted card or Room that Undo brings back needs what creating it needs: its Room, or its parent Room (the top Room
+ * for a top-level Room).
  */
 function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Requirement[] {
   const change = readChange(sql, changeNumber(changeId));
@@ -1080,7 +1070,7 @@ function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Re
         add(roomTarget(entry.id as RoomId));
         if (entry.before !== null && !graph.rooms.has(entry.id as RoomId)) {
           const parent = entry.before.parentRoomId;
-          add(parent === null ? cardTarget(adminCardId(graph)) : roomTarget(parent as RoomId));
+          add(roomTarget(parent === null ? KITSHN_ROOM_ID : (parent as RoomId)));
         }
         break;
       case "cards":
@@ -1095,18 +1085,12 @@ function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Re
         break;
       }
       case "members":
-        add(cardTarget(adminCardId(graph)));
+        add(roomTarget(KITSHN_ROOM_ID));
         break;
     }
   }
-  if (targets.size === 0) add(cardTarget(adminCardId(graph)));
+  if (targets.size === 0) add(roomTarget(KITSHN_ROOM_ID));
   return [...targets.values()].map((target) => ({ ...target, level: "control", op: "change.undo" }));
-}
-
-function adminCardId(graph: Graph): CardId {
-  const admin = adminCard(graph);
-  if (admin === null) throw new Error("The graph has no admin card");
-  return admin.id;
 }
 
 /** True when deleting the row would drop or orphan rows that later changes made. */
@@ -1239,9 +1223,8 @@ function execute(
     }
     case "card.create": {
       const { kind, roomId, placeId, body } = call.input;
-      // The admin card is unique and a place card names the service token that `/connect` trusts: both come from
-      // the kernel, never from an op.
-      if (kind === ADMIN_KIND || kind === PLACE_KIND) throw invalid(`An op cannot create a ${kind} card.`);
+      // A place card names the service token that `/connect` trusts: it comes from the kernel, never from an op.
+      if (kind === PLACE_KIND) throw invalid(`An op cannot create a ${kind} card.`);
       getRoom(graph, roomId);
       if (placeId !== null && getCard(graph, placeId).kind !== PLACE_KIND)
         throw invalid(`Card ${placeId} is not a place.`);
@@ -1252,7 +1235,6 @@ function execute(
     case "card.delete": {
       const { cardId } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
-      if (card.kind === ADMIN_KIND) throw invalid("The admin card stays (K-105).");
       if ([...graph.cards.values()].some((each) => each.placeId === cardId))
         throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
       // Store values leave no Undo patch (the state export excludes them), so a delete never drops them silently.

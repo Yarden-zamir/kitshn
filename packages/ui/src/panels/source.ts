@@ -316,8 +316,8 @@ async function act(method: "POST" | "DELETE", path: string, body?: unknown): Pro
 }
 
 /**
- * Sends a machine owner route (`join-token`, `<placeId>/reset-key`). When the admin Wire needs a passkey, it sends the
- * same route again through the passkey Access app (K-1723).
+ * Sends a machine owner route (`join-token`, `<placeId>/reset-key`). When the Wire on the top Room needs a passkey, it
+ * sends the same route again through the passkey Access app (K-1723).
  */
 async function machineAct(route: string, body?: unknown): Promise<unknown> {
   try {
@@ -371,7 +371,7 @@ export const httpPanelsSource: PanelsSource = {
   async setMachineLabels(placeId, labels) {
     const input = { placeId, labels: [...labels] };
     const result = await callOp("place.set_labels", input);
-    // When the admin Wire needs a passkey, send the op again through the passkey Access app (K-1723).
+    // When the Wire on the top Room needs a passkey, send the op again through the passkey Access app (K-1723).
     const passkey = !result.ok && "error" in result && result.error.code === "passkey";
     pluginData(passkey ? await callOp("place.set_labels", input, { passkey: true }) : result);
   },

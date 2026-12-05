@@ -1142,7 +1142,7 @@ describe("host move (K-1209)", () => {
 });
 
 describe("first-owner bootstrap", () => {
-  it("seeds OWNER_EMAILS as the owners of admin into an empty store, once", async () => {
+  it("seeds OWNER_EMAILS as the owners of the top Room into an empty store, once", async () => {
     // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.
     const object = v3Env.KITSHN.getByName(crypto.randomUUID());
     const verify = v3Verifier(v3Env);
@@ -1155,14 +1155,15 @@ describe("first-owner bootstrap", () => {
 
     const owner = await stateOf("owner");
     expect(owner.rooms.map((room) => room.id)).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID]);
-    expect(owner.cards).toMatchObject([{ id: "admin", kind: "admin", roomId: PRIVATE_ROOM_ID }]);
+    // A fresh install has no admin card.
+    expect(owner.cards).toEqual([]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
     expect(emails.sort()).toEqual(["owner@example.com", "second@example.com"]);
     expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
     expect(owner.wires).toMatchObject([
       {
-        targetKind: "card",
-        targetId: "admin",
+        targetKind: "room",
+        targetId: KITSHN_ROOM_ID,
         who: "owners",
         level: "control",
         ops: null,
@@ -1178,7 +1179,7 @@ describe("first-owner bootstrap", () => {
     expect(created.status).toBe(200);
     expect((await call("partner", "/api/state")).status).toBe(403);
     // A seeded store seeds nothing more, not even the localhost demo.
-    expect((await stateOf("dev")).cards.map((card) => card.id)).toEqual(["admin"]);
+    expect((await stateOf("dev")).cards).toEqual([]);
   });
 });
 

@@ -61,13 +61,11 @@ describe("graph validation", () => {
     expect(issuesOf(world([], { rooms: [room("loop", "loop")] }))).toContain("room-too-deep");
   });
 
-  it("rejects a place that is not a place card, and a second admin card", () => {
+  it("rejects a place that is not a place card, and loads a card of the old admin kind as a plain card", () => {
     expect(issuesOf(world([], { cards: [card("x", "home", { placeId: "doc" })] }))).toContain(
       "place-not-a-place",
     );
-    expect(issuesOf(world([], { cards: [card("admin2", "home", { kind: "admin" })] }))).toContain(
-      "many-admin-cards",
-    );
+    expect(issuesOf(world([], { cards: [card("old", "home", { kind: "admin" })] }))).toEqual([]);
   });
 
   it("rejects an empty ops list and a non-finite end", () => {
@@ -173,8 +171,10 @@ describe("inheritance", () => {
     expect(chain(onCard("secret"))).toEqual(["secret", "private", "kitshn"]);
     expect(ids(effectiveWires(top, onCard("secret")))).toEqual(["onTop"]);
     expect(ids(effectiveWires(top, onCard("app")))).toEqual(["onTop", "onWork"]);
-    // A graph from before the top Room has no such link.
-    expect(inheritanceChain(graph, onCard("app")).map((link) => link.targetId)).toEqual([
+    // A part of the map without the top Room, as a non-owner sees it, has no such link.
+    const input = world();
+    const part = buildGraph({ ...input, rooms: input.rooms.filter((each) => each.id !== KITSHN_ROOM_ID) });
+    expect(inheritanceChain(part, onCard("app")).map((link) => link.targetId)).toEqual([
       "app",
       "proj",
       "work",

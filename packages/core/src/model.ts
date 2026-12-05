@@ -19,15 +19,14 @@ export type AskState = (typeof ASK_STATES)[number];
 export const atLeast = (have: Level, need: Level) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
 export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
 
-/** The card kind of the one owner card. K-105 keeps it reachable. */
-export const ADMIN_KIND = "admin";
 /** The card kind of a machine. A place is also a leaf Member. */
 export const PLACE_KIND = "place";
 /** The Room that holds cards nobody else reaches. It holds no Wires and stays a private top-level Room. */
 export const PRIVATE_ROOM_ID = "private" as RoomId;
 /**
- * The top Room. Every other Room, Private included, inherits its Wires. It is top-level, never public, and holds no
- * card and no Folder: it only holds Wires. A graph without it (made before the top Room) has no such inheritance.
+ * The top Room. Every other Room, Private included, inherits its Wires, so `control` on it is what an owner holds:
+ * K-105 keeps it reachable by a person. It is top-level, never public, and holds no card and no Folder: it only holds
+ * Wires. A graph without it (a part of the map, as a non-owner sees it) has no such inheritance.
  */
 export const KITSHN_ROOM_ID = "kitshn" as RoomId;
 
@@ -135,7 +134,6 @@ export type GraphIssue =
   | { readonly issue: "empty-ops"; readonly wireId: WireId }
   | { readonly issue: "bad-ends-at"; readonly wireId: WireId }
   | { readonly issue: "place-not-a-place"; readonly cardId: CardId; readonly placeId: CardId }
-  | { readonly issue: "many-admin-cards"; readonly cardIds: readonly CardId[] }
   | {
       readonly issue: "bad-top-room";
       readonly reason: "has-parent" | "public" | "holds-folder" | "holds-card";
@@ -228,8 +226,6 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     else if (place.kind !== PLACE_KIND)
       issues.push({ issue: "place-not-a-place", cardId: card.id, placeId: place.id });
   }
-  const admins = [...cards.values()].filter((card) => card.kind === ADMIN_KIND).map((card) => card.id);
-  if (admins.length > 1) issues.push({ issue: "many-admin-cards", cardIds: admins });
 
   for (const member of members.values())
     if (member.kind === "set")
@@ -322,12 +318,6 @@ export function leavesOf(graph: Graph, id: MemberId): ReadonlySet<MemberId> {
   const leaves = graph.leavesOf.get(id);
   if (!leaves) throw new MissingError("member", id);
   return leaves;
-}
-
-/** The one admin card. K-105 keeps it reachable by a person. */
-export function adminCard(graph: Graph): Card | null {
-  for (const card of graph.cards.values()) if (card.kind === ADMIN_KIND) return card;
-  return null;
 }
 
 /** The target and every Room that it inherits from: card → Room → parent Room → the top Room, when the graph has one. */

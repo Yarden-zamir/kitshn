@@ -250,15 +250,9 @@ describe("Store editor", () => {
 });
 
 describe("deletes", () => {
-  it("deletes a card from its menu through card.delete, and keeps the admin card", async () => {
+  it("deletes a card from its menu through card.delete", async () => {
     const { call } = renderApp();
     await room("Games");
-    fireEvent.contextMenu(tile(/^admin/), { clientX: 40, clientY: 40 });
-    const adminDelete = screen.getByRole("menuitem", { name: /Delete card/ }) as HTMLButtonElement;
-    expect(adminDelete.disabled).toBe(true);
-    expect(adminDelete.textContent).toContain("The admin card stays.");
-    fireEvent.keyDown(adminDelete, { key: "Escape" });
-
     fireEvent.contextMenu(tile(/^minecraft/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete card" }));
     expect(call).toHaveBeenCalledWith("card.delete", { cardId: "minecraft" });

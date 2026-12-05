@@ -1,12 +1,11 @@
-// The first-owner bootstrap of a fresh v3 Durable Object: the admin card, one person leaf per `OWNER_EMAILS` entry,
-// the `owners` set and its permanent `control` Wire on admin, so K-105 holds from the first request.
-import { ADMIN_KIND, PRIVATE_ROOM_ID, checkK105 } from "@kitshn/core";
+// The first-owner bootstrap of a fresh v3 Durable Object: one person leaf per `OWNER_EMAILS` entry, the `owners` set
+// and its permanent `control` Wire on the top Room (which the schema makes), so K-105 holds from the first request.
+import { KITSHN_ROOM_ID, checkK105 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 
-export const ADMIN_CARD_ID = "admin";
 export const OWNERS_SET_ID = "owners";
 
 /** The distinct, lower-case emails of a comma-separated `OWNER_EMAILS`. An entry without `@` is a config error. */
@@ -32,14 +31,6 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
   storage.transactionSync(() => {
     if (!isEmpty(sql, "members") || !isEmpty(sql, "cards"))
       throw new Error("The owner bootstrap needs an empty store.");
-    store.putCard(sql, {
-      id: ADMIN_CARD_ID,
-      kind: ADMIN_KIND,
-      placeId: null,
-      roomId: PRIVATE_ROOM_ID,
-      public: false,
-      body: {},
-    });
     store.putMember(sql, { id: OWNERS_SET_ID, kind: "set", body: { name: "Owners" } });
     for (const email of emails) {
       const id = crypto.randomUUID();
@@ -54,8 +45,8 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
     }
     store.putWire(sql, {
       id: crypto.randomUUID(),
-      targetKind: "card",
-      targetId: ADMIN_CARD_ID,
+      targetKind: "room",
+      targetId: KITSHN_ROOM_ID,
       who: OWNERS_SET_ID,
       level: "control",
       ops: null,

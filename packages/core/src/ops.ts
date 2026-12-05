@@ -113,14 +113,12 @@ export const kernelOps = {
   "card.create": defineOp({
     input: Schema.Struct({ kind: CardKind, roomId: RoomId, placeId: Schema.NullOr(CardId), body: CardBody }),
     output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
-    description:
-      "Create a card of a plugin kind in a Room, optionally on a machine (placeId). The Private room needs control on admin.",
+    description: "Create a card of a plugin kind in a Room, optionally on a machine (placeId).",
   }),
   "card.delete": defineOp({
     input: Schema.Struct({ cardId: CardId }),
     output: Changed,
-    description:
-      "Delete a card and its direct Wires. A machine that still runs cards and the admin card cannot be deleted.",
+    description: "Delete a card and its direct Wires. A machine that still runs cards cannot be deleted.",
   }),
   "card.set_data": defineOp({
     input: Schema.Struct({ cardId: CardId, data: CardBody.check(Schema.isMinProperties(1)) }),
@@ -264,6 +262,20 @@ export type OpResult<K extends OpName> =
   | { readonly ok: false; readonly error: OpError };
 
 export const opNames = Object.keys(kernelOps) as OpName[];
+
+/**
+ * The names that kernel routes check on the top Room, in the shape of op names, though no op has them. No plugin may
+ * take their namespaces, so a Wire `ops` entry for a plugin never also grants a route.
+ */
+export const routeOpNames = [
+  "change.read",
+  "layout.set",
+  "machine.join",
+  "machine.read",
+  "machine.reset",
+  "session.sign_out_all",
+] as const;
+export type RouteOpName = (typeof routeOpNames)[number];
 
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 

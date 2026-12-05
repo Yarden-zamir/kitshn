@@ -1,4 +1,5 @@
 import {
+  KITSHN_ROOM_ID,
   buildGraph,
   type Card,
   type CardId,
@@ -23,7 +24,7 @@ const leaf = (id: string, verifier: "person" | "token" = "person"): Member => ({
   externalId: verifier === "person" ? email(id) : id,
 });
 
-/** Room `work` holds the admin card and card `site`. The set `owners` holds `ownerIds` and controls admin. */
+/** Room `work` holds the card `site`. The set `owners` holds `ownerIds` and controls the top Room. */
 function world(ownerIds: readonly string[], wires: readonly Wire[] = []): Graph {
   const card = (id: string, kind: string): Card => ({
     id: id as CardId,
@@ -34,8 +35,11 @@ function world(ownerIds: readonly string[], wires: readonly Wire[] = []): Graph 
     body: null,
   });
   return buildGraph({
-    rooms: [{ id: "work" as RoomId, parentRoomId: null, name: "work", public: false }],
-    cards: [card("admin", "admin"), card("site", "compose-app")],
+    rooms: [
+      { id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn", public: false },
+      { id: "work" as RoomId, parentRoomId: null, name: "work", public: false },
+    ],
+    cards: [card("site", "compose-app")],
     members: [
       leaf("alice"),
       leaf("alice2"),
@@ -45,12 +49,12 @@ function world(ownerIds: readonly string[], wires: readonly Wire[] = []): Graph 
       { kind: "set", id: "owners" as MemberId, name: "Owners", memberIds: ownerIds as MemberId[] },
       { kind: "set", id: "team" as MemberId, name: "Team", memberIds: ["bob", "ci"] as MemberId[] },
     ],
-    wires: [wire("owner", { card: "admin" }, "owners", { level: "control" }), ...wires],
+    wires: [wire("owner", { room: KITSHN_ROOM_ID }, "owners", { level: "control" }), ...wires],
   });
 }
 
 describe("freshPasskeyPolicy", () => {
-  it("lets each person in who controls admin, with the 10-minute passkey session", () => {
+  it("lets each person in who controls the top Room, with the 10-minute passkey session", () => {
     expect(freshPasskeyPolicy(world(["alice", "alice2"]), T0)).toEqual({
       name: "kitshn fresh passkey",
       decision: "allow",
@@ -74,32 +78,23 @@ describe("freshPasskeyPolicy", () => {
     expect(freshPasskeyPolicy(graph, T0)?.include).toEqual(rules("alice", "bob"));
   });
 
-  it("leaves out an expired passkey Wire, a scoped admin Wire, and an admin Wire with asks", () => {
+  it("leaves out an expired passkey Wire, a scoped Wire on the top Room, and one with asks", () => {
     const graph = world(
       ["alice"],
       [
         wire("gone", { card: "site" }, "bob", { needsPasskey: true, endsAt: T0 + HOUR }),
-        wire("scoped", { card: "admin" }, "carol", { level: "control", ops: ["wire.create"] }),
-        wire("asked", { card: "admin" }, "carol", { level: "control", asks: "owners" as MemberId }),
+        wire("scoped", { room: KITSHN_ROOM_ID }, "carol", { level: "control", ops: ["*"] }),
+        wire("asked", { room: KITSHN_ROOM_ID }, "carol", { level: "control", asks: "owners" as MemberId }),
       ],
     );
     expect(freshPasskeyPolicy(graph, T0)?.include).toEqual(rules("alice", "bob"));
     expect(freshPasskeyPolicy(graph, T0 + HOUR)?.include).toEqual(rules("alice"));
   });
 
-  it("inherits admin control through a Room and nested sets, and deduplicates email case", () => {
+  it("reads control on the top Room through nested sets, and deduplicates email case", () => {
     const graph = buildGraph({
-      rooms: [{ id: "work" as RoomId, parentRoomId: null, name: "work", public: false }],
-      cards: [
-        {
-          id: "admin" as CardId,
-          kind: "admin",
-          placeId: null,
-          roomId: "work" as RoomId,
-          public: false,
-          body: null,
-        },
-      ],
+      rooms: [{ id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn", public: false }],
+      cards: [],
       members: [
         {
           kind: "leaf",
@@ -118,7 +113,7 @@ describe("freshPasskeyPolicy", () => {
         },
         { kind: "set", id: "outer" as MemberId, name: "Outer", memberIds: ["inner", "alice"] as MemberId[] },
       ],
-      wires: [wire("room-owner", { room: "work" }, "outer", { level: "control" })],
+      wires: [wire("room-owner", { room: KITSHN_ROOM_ID }, "outer", { level: "control" })],
     });
     expect(freshPasskeyPolicy(graph, T0)?.include).toEqual(rules("alice", "bob"));
   });

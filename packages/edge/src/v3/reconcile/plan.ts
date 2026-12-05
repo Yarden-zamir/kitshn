@@ -1,15 +1,13 @@
 // WP2.2: the desired Cloudflare state of the graph (docs/v3/architecture.md sections 1.1 and 2.2). Pure: the engine
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
-  ADMIN_KIND,
-  adminCard,
-  cardTarget,
+  KITSHN_ROOM_ID,
   compileAccess,
   effectiveAudience,
-  getCard,
   getLeaf,
   isActive,
   leavesOf,
+  roomTarget,
   type AccessAllow,
   type AccessPolicy,
   type CardId,
@@ -219,7 +217,6 @@ export const FRESH_PASSKEY_NAME = `${ACCESS_NAME_PREFIX}fresh passkey` as const;
 
 const MINUTE = 60_000;
 /** K-109 */
-const ADMIN_SESSION_MS = 24 * 60 * MINUTE;
 const SESSION_MS = 720 * 60 * MINUTE;
 /**
  * The cap of a timed Wire rounds up to this step, so the app body changes at most once per step and not on every
@@ -283,8 +280,8 @@ const formatDuration = (ms: number) =>
   ms % (60 * MINUTE) === 0 ? `${ms / (60 * MINUTE)}h` : `${ms / MINUTE}m`;
 
 /** K-109, capped to the remaining time of the shortest timed Wire behind the app (section 2.3). */
-export function sessionDuration(cardKind: string, access: AccessPolicy, now: number): string {
-  const base = cardKind === ADMIN_KIND ? ADMIN_SESSION_MS : SESSION_MS;
+export function sessionDuration(access: AccessPolicy, now: number): string {
+  const base = SESSION_MS;
   const ends = access.allow.flatMap((entry) => (entry.endsAt === null ? [] : [entry.endsAt]));
   if (access.bypass || ends.length === 0) return formatDuration(base);
   const remaining = Math.min(...ends) - now;
@@ -351,7 +348,7 @@ function policiesOf(
 
 /**
  * K-1723: the policy that lets people reach `/op/passkey`: each person of an active passkey Wire on any target, and
- * each person with a full `control` grant on admin, whose owner routes also answer there. null with no such person,
+ * each person with a full `control` grant on the top Room, whose owner routes also answer there. null with no such person,
  * so the policy never gets an empty include list.
  */
 export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody | null {
@@ -363,9 +360,8 @@ export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody 
       if (leaf.verifier === "person") emails.push(leaf.externalId.toLowerCase());
     }
   }
-  const admin = adminCard(graph);
-  if (admin !== null)
-    for (const grant of effectiveAudience(graph, cardTarget(admin.id), now).grants)
+  if (graph.rooms.has(KITSHN_ROOM_ID))
+    for (const grant of effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants)
       if (
         grant.verifier === "person" &&
         grant.level === "control" &&
@@ -424,7 +420,7 @@ export function planDesired({
         name: `${ACCESS_NAME_PREFIX}${hostname}`,
         type: "self_hosted",
         domain: hostname,
-        session_duration: sessionDuration(getCard(graph, cardId).kind, compiled.access, now),
+        session_duration: sessionDuration(compiled.access, now),
         same_site_cookie_attribute: "lax",
         policyKeys: compiled.policyKeys,
       },

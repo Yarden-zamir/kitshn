@@ -1,12 +1,11 @@
-// Proves that the move from the admin card to the top Room `kitshn` changes only what the owner expects.
-//   kitshn state --json > before.json      (as an owner, before the Wires on `kitshn`)
-//   kitshn state --json > after.json       (after them)
+// Proves that a step of the move from the admin card to the top Room `kitshn` changes only what the owner expects.
+//   kitshn state --json > before.json      (as an owner, before the step)
+//   kitshn state --json > after.json       (after it, for example after `card.delete` of the old admin card)
 //   node scripts/top-room-check.ts before.json after.json [--ready]
 // It prints what Cloudflare Access lets in for each card and every rule verdict that differs, for each leaf Member
-// over every op and target. It also prints what the rule without the admin path changes for the second export.
+// over every op and target that both exports hold. It names the Rooms and cards that only one export holds.
 // With --ready it exits 1 unless a person holds `kitshn` as K-105 counts it (a permanent `control` Wire with no ops
-// and no asks), and no Member loses a named op without the admin path. Remove the admin path only after that.
-// Delete this script when the admin card is gone.
+// and no asks) in the second export. Delete this script when no map holds an old admin card.
 import { readFileSync } from "node:fs";
 import {
   compareExports,

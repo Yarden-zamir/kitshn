@@ -26,7 +26,7 @@ describe("MoveTo", () => {
       within(group).getByRole("button", { name }).closest(".move-to-row") as HTMLElement;
 
     const machines = within(row("Machines")).getByLabelText(/^Passkey: /);
-    expect(tipOf(machines)).toBe("Requires passkey via you → control Wire on Owner.");
+    expect(tipOf(machines)).toBe("Requires passkey via you → control Wire on kitshn.");
     // Moving minecraft out needs control on it: an Ask of dana through the Games Wire.
     expect(tipOf(within(row("Sites")).getByLabelText(/^Approval: /))).toBe(
       "Asks dana via you → control Wire on Games.",

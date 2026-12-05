@@ -1,7 +1,6 @@
 // The view model of the Rooms map: the core graph laid out on the logical grid. Permissions come only from
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
-  ADMIN_KIND,
   EVERY_OP,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
@@ -384,7 +383,6 @@ export function cardDeleteBlock(
   graph: Graph,
   card: Card,
 ): { readonly disabled: boolean; readonly hint?: string } {
-  if (card.kind === ADMIN_KIND) return { disabled: true, hint: "The admin card stays." };
   if ([...graph.cards.values()].some((each) => each.placeId === card.id))
     return { disabled: true, hint: "It runs cards. Move or delete them first." };
   return { disabled: false };

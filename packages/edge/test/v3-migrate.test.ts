@@ -1,4 +1,4 @@
-import { buildGraph, checkK105, validateGraph } from "@kitshn/core/client";
+import { KITSHN_ROOM_ID, buildGraph, checkK105, validateGraph } from "@kitshn/core/client";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -24,6 +24,7 @@ import {
   getCfObject,
   getMeta,
   getPluginKv,
+  getWire,
   putCard,
   putWire,
   stateRows,
@@ -281,10 +282,26 @@ describe("importV2", () => {
       expect(result.unexpected).toEqual([]);
       // The boundaries of the timed share, circle and card are checked too.
       expect(result.times).toEqual([NOW, NOW + 30 * MINUTE, NOW + 60 * MINUTE, NOW + 120 * MINUTE]);
-      // Each unmapped rule with a principal shows up as lost access, and nothing else does.
-      expect(new Set(result.diffs.map((diff) => diff.principal.replace(" +passkey", "")))).toEqual(
-        new Set(["domain:example.org", "ip:192.168.0.0/16", "all:lan", `actor:${agent.id}`, "public"]),
+      // Each unmapped rule with a principal shows up as lost access. The owner gains every card through the top Room,
+      // which the diff allows. Nothing else differs.
+      const owner = `person:${OWNER}`;
+      const principalOf = (diff: (typeof result.diffs)[number]) => diff.principal.replace(" +passkey", "");
+      expect(new Set(result.diffs.map(principalOf))).toEqual(
+        new Set(["domain:example.org", "ip:192.168.0.0/16", "all:lan", `actor:${agent.id}`, "public", owner]),
       );
+      expect(
+        result.diffs.filter((diff) => principalOf(diff) === owner).every((diff) => diff.before === null),
+      ).toBe(true);
+      // The Owner circle held the v2 admin card, so its set holds the top Room in full (K-105).
+      expect(getWire(sql, `w:room:${KITSHN_ROOM_ID}:${OWNER_CIRCLE_ID}`)).toMatchObject({
+        targetKind: "room",
+        targetId: KITSHN_ROOM_ID,
+        who: roomIdOf(OWNER_CIRCLE_ID),
+        level: "control",
+        ops: null,
+        asks: null,
+        endsAt: null,
+      });
       expect(new Set(report.unmapped.map((each) => each.rule))).toEqual(
         new Set([
           "actor-conditions",

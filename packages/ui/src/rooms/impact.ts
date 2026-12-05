@@ -4,7 +4,6 @@
 import {
   LEVELS,
   PRIVATE_ROOM_ID,
-  adminCard,
   asTarget,
   atLeast,
   cardTarget,
@@ -100,30 +99,15 @@ const myGrants = (graph: Graph, viewer: MemberId, requirement: Requirement, pass
 const wireOf = (graph: Graph, grant: Grant | undefined) =>
   grant === undefined ? undefined : graph.wires.get(grant.source.wireId);
 
-/**
- * The passkey Wire that the rule needs: the Wire of the first requirement that fails without a passkey, or full
- * `control` on admin when a failing requirement has no passkey Wire of its own (admin then covers the whole call).
- */
+/** The passkey Wire that the rule needs: the Wire of the first requirement that fails without a passkey. */
 function passkeyWire(graph: Graph, viewer: MemberId, requirements: readonly Requirement[], now: number) {
   const fullOnly = (grant: Grant) => grant.asks === null && grant.needsPasskey;
-  let first: Wire | undefined;
   for (const requirement of requirements) {
     if (myGrants(graph, viewer, requirement, false, now).some((grant) => grant.asks === null)) continue;
     const wire = wireOf(graph, myGrants(graph, viewer, requirement, true, now).find(fullOnly));
-    if (wire === undefined) return adminPasskeyWire(graph, viewer, now);
-    first ??= wire;
+    if (wire !== undefined) return wire;
   }
-  return first ?? adminPasskeyWire(graph, viewer, now);
-}
-
-function adminPasskeyWire(graph: Graph, viewer: MemberId, now: number) {
-  const admin = adminCard(graph);
-  if (admin === null) return undefined;
-  const full: Requirement = { ...cardTarget(admin.id), level: "control", op: null };
-  return wireOf(
-    graph,
-    myGrants(graph, viewer, full, true, now).find((grant) => grant.asks === null && grant.needsPasskey),
-  );
+  return undefined;
 }
 
 /** The verdict of the one rule for `viewer` on `requirements`, with no passkey session, as the first call runs. */
@@ -187,8 +171,8 @@ function blockedByPause(call: KernelCall): boolean {
 }
 
 /**
- * The gate of a kernel op. The map of a non-admin holds no admin card, so an admin-only call (such as `pause.set`
- * or `member.set`) is blocked for them, as on the Worker.
+ * The gate of a kernel op. The map of a viewer who does not read the whole map can lack a Room that the call needs,
+ * such as the top Room for `pause.set` or `member.set`: the call is blocked for them, as on the Worker.
  */
 export function kernelGate(
   graph: Graph,
@@ -198,31 +182,10 @@ export function kernelGate(
   options?: GateOptions,
 ): Gate {
   if (isPaused(options) && blockedByPause(call)) return { kind: "deny", reason: "kitshn is paused." };
-  if (adminCard(graph) === null && needsAdmin(graph, call))
-    return { kind: "deny", reason: "Needs control on admin." };
-  return gateOf(graph, viewer, kernelRequirements(graph, call), now, options);
-}
-
-/** The calls whose requirements name the admin card (kernelRequirements of the core). */
-function needsAdmin(graph: Graph, call: KernelCall): boolean {
-  const isPrivate = (roomId: RoomId) => roomId === PRIVATE_ROOM_ID;
-  switch (call.op) {
-    case "member.set":
-    case "pause.set":
-    case "room.turn_into_room":
-      return true;
-    case "card.create":
-    case "room.rename":
-    case "room.set_public":
-    case "room.delete":
-      return isPrivate(call.input.roomId);
-    case "room.create":
-      return call.input.parentRoomId === null || isPrivate(call.input.parentRoomId);
-    case "room.move":
-      return isPrivate(call.input.toParentRoomId);
-    default:
-      return false;
-  }
+  const requirements = kernelRequirements(graph, call);
+  const absent = requirements.find((need) => need.targetKind === "room" && !graph.rooms.has(need.targetId));
+  if (absent !== undefined) return { kind: "deny", reason: `Needs control on ${absent.targetId}.` };
+  return gateOf(graph, viewer, requirements, now, options);
 }
 
 /** The gate of a plugin op on one card, such as `compose.logs_live` at `use`. */

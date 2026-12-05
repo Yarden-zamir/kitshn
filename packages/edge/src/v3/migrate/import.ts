@@ -3,7 +3,8 @@
 // and secrets that v3 has no table for yet (VAPID key, pass keys, sealed GitHub tokens) stay where they are. Push
 // subscriptions also go to the `push` rows of `plugin_kv`, and the v2 pause to the v3 Pause mode.
 import {
-  ADMIN_KIND,
+  EVERY_OP,
+  KITSHN_ROOM_ID,
   PLACE_KIND,
   PRIVATE_ROOM_ID,
   type Level,
@@ -302,7 +303,9 @@ function nativeCard(
   const face = faceOf(resource);
   switch (resource.kind) {
     case "kitshn.admin":
-      return { kind: ADMIN_KIND, body: { ...face, v2 } };
+      // v3 has no admin card: the top Room holds what this card gave (`planImport`). The card stays as a plain card
+      // that keeps the v2 record, and an owner can delete it.
+      return { kind: "admin", body: { ...face, v2 } };
     case "site.compose":
       // The v2 Compose project of an app is its card id, as the v3 `compose` plugin names it (`projectOf`).
       return { kind: COMPOSE_APP_KIND, body: { ...face, project: resource.id, v2 } };
@@ -816,6 +819,22 @@ export function planImport(
       if (!active(end) || circle.match === "all") continue;
       const isHome = home?.id === circle.id;
       const setId = setOf.get(circle.id);
+      // `control` on the v2 admin card made an owner. In v3 that is `control` on the top Room: in full for the Owner
+      // circle, so K-105 holds, and for every op but no site (`ops: ["*"]`) for the other circles. A share below
+      // `control` gave no owner right, so it stays a Wire on the card.
+      if (resource.kind === "kitshn.admin" && setId !== undefined && share.level === "control")
+        plan.wires.push({
+          ...wire(
+            `w:room:${KITSHN_ROOM_ID}:${circle.id}`,
+            "room",
+            KITSHN_ROOM_ID,
+            setId,
+            "control",
+            circle,
+            end,
+          ),
+          ops: circle.id === OWNER_CIRCLE_ID ? null : [EVERY_OP],
+        });
       if (!isHome && setId !== undefined)
         plan.wires.push(
           wire(`w:${resource.id}:${circle.id}`, "card", resource.id, setId, share.level, circle, end),

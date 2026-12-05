@@ -1,7 +1,16 @@
 // The operational read and action routes of the v3 map (WP4.5A): History, Jobs, notifications, Web Push devices,
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
-import { PLACE_KIND, leavesOf, type Card, type CardId, type Graph, type MemberId } from "@kitshn/core";
+import {
+  KITSHN_ROOM_ID,
+  PLACE_KIND,
+  leavesOf,
+  type Card,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type RouteOpName,
+} from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
@@ -13,7 +22,7 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
-import { canReadState, isAdmin, visibleGraph } from "./state.ts";
+import { READ_MAP, canReadState, holdsTopRoom, visibleGraph } from "./state.ts";
 
 /** Whether a daemon of a place is connected now, and the version that it reported. */
 export interface MachineStatus {
@@ -56,18 +65,23 @@ function intParam(url: URL, name: string, fallback: number | null, max: number):
 const PAGE_MAX = 200;
 const PAGE_DEFAULT = 50;
 
-/** The cards that a viewer reaches: every card for an admin, else the ones that `effectiveAudience` gives them. */
+/** The cards that a viewer reaches: every card for a reader of the whole map, else the ones that `effectiveAudience` gives them. */
 const reachableCards = ({ graph, viewer, now }: Pick<ParityContext, "graph" | "viewer" | "now">) =>
-  isAdmin(graph, viewer, now) ? [...graph.cards.values()] : visibleGraph(graph, viewer, now).cards;
+  holdsTopRoom(graph, viewer, READ_MAP, now)
+    ? [...graph.cards.values()]
+    : visibleGraph(graph, viewer, now).cards;
 
 /** Routes one parity request, or answers 404 for a path under a parity root that has no route. */
 export async function parityRoute(request: Request, path: string, context: ParityContext): Promise<Response> {
   const method = request.method;
-  const admin = () => isAdmin(context.graph, context.viewer, context.now);
-  const adminOnly = (run: () => Response | Promise<Response>) =>
-    admin() ? run() : error(403, "refused", "Only an owner of admin reads or does this.");
+  // An owner route is no op, so its check on the top Room names the route in the shape of an op name.
+  const ownerOnly = (name: RouteOpName, run: () => Response | Promise<Response>) =>
+    holdsTopRoom(context.graph, context.viewer, name, context.now)
+      ? run()
+      : error(403, "refused", `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`);
 
-  if (path === "/api/changes" && method === "GET") return adminOnly(() => changes(request, context));
+  if (path === "/api/changes" && method === "GET")
+    return ownerOnly("change.read", () => changes(request, context));
   if (path === "/api/jobs" && method === "GET") return jobs(request, context);
   if (path === "/api/notifications" && method === "GET") return notifications(context);
   if (path === "/api/notifications/mute" && method === "POST") return mute(request, context);
@@ -75,8 +89,9 @@ export async function parityRoute(request: Request, path: string, context: Parit
   if (path === "/api/push/subscribe" && method === "POST") return subscribe(request, context);
   if (path.startsWith(PUSH_DELETE_PREFIX) && method === "DELETE")
     return unsubscribe(decodeURIComponent(path.slice(PUSH_DELETE_PREFIX.length)), context);
-  if (path === "/api/sessions/sign-out-all" && method === "POST") return adminOnly(() => signOutAll(context));
-  if (path === "/api/machines" && method === "GET") return adminOnly(() => machines(context));
+  if (path === "/api/sessions/sign-out-all" && method === "POST")
+    return ownerOnly("session.sign_out_all", () => signOutAll(context));
+  if (path === "/api/machines" && method === "GET") return ownerOnly("machine.read", () => machines(context));
   if (path === "/api/library" && method === "GET") return library(context);
   return error(404, "not-found", `No route ${method} ${path}.`);
 }

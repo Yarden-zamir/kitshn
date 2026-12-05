@@ -30,9 +30,7 @@ describe("compileAccess", () => {
 
   it('keeps a Wire with `ops: ["*"]` out of Access, grant tables and doors: it gives every op and no site', () => {
     const graph = buildGraph(
-      world([wire("manage", onRoom(KITSHN_ROOM_ID), "alice", { level: "control", ops: ["*"] })], {
-        rooms: [room(KITSHN_ROOM_ID)],
-      }),
+      world([wire("manage", onRoom(KITSHN_ROOM_ID), "alice", { level: "control", ops: ["*"] })]),
     );
     expect(compileAccess(graph, C("doc"), 0).allow).toEqual([]);
     expect(daemonGrants(graph, C("app"), 0).rows).toEqual([]);
@@ -40,11 +38,10 @@ describe("compileAccess", () => {
     // The same Wire with no op list reaches every card, Private included.
     const full = buildGraph(
       world([wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" })], {
-        rooms: [room(KITSHN_ROOM_ID)],
         cards: [card("secret", "private")],
       }),
     );
-    for (const id of ["doc", "app", "secret", "admin"])
+    for (const id of ["doc", "app", "secret", "box"])
       expect(compileAccess(full, C(id), 0).allow.map((entry) => entry.leafId)).toEqual(["alice"]);
   });
 

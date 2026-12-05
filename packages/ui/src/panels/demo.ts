@@ -183,7 +183,7 @@ export function demoPanelsSource({ wait, graph, changes, run }: DemoPanelsOption
             name: "kernel",
             scope: "edge",
             enabled: true,
-            cardKinds: ["admin", "place"],
+            cardKinds: ["place"],
             ops: [
               ...ops("card", "control", ["create", "move", "delete", "set_public"]),
               ...ops("wire", "control", ["set", "end"]),

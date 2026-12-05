@@ -5,6 +5,7 @@ import {
   type CardId,
   type Graph,
   type Level,
+  KITSHN_ROOM_ID,
   atLeast,
   buildGraph,
   canUsePasskey,
@@ -42,7 +43,10 @@ export interface DiffResult {
   readonly cards: number;
   readonly times: ReadonlyArray<number>;
   readonly diffs: ReadonlyArray<AudienceDiff>;
-  /** The diffs that no `allowedDiffs` entry matches. An import is safe when this is empty. */
+  /**
+   * The diffs that no `allowedDiffs` entry matches and that the top Room does not explain. An import is safe when this
+   * is empty.
+   */
   readonly unexpected: ReadonlyArray<AudienceDiff>;
 }
 
@@ -178,7 +182,22 @@ function checkTimes(state: State, graph: Graph, now: number): number[] {
   return [...new Set([now, ...ends])].sort((a, b) => a - b);
 }
 
-/** Compares the v2 state with the v3 graph for every card of either, at every time an end changes them. */
+/** The graph without the Wires on the top Room. */
+const withoutTopRoom = (graph: Graph): Graph =>
+  buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    members: [...graph.members.values()],
+    wires: [...graph.wires.values()].filter(
+      (wire) => !(wire.targetKind === "room" && wire.targetId === KITSHN_ROOM_ID),
+    ),
+  });
+
+/**
+ * Compares the v2 state with the v3 graph for every card of either, at every time an end changes them. A diff that
+ * only the Wires on the top Room make counts as allowed: v2 had no such Room, and by design its holders reach every
+ * card (the Owner in full, the other owners of the v2 admin card for ops only).
+ */
 export function diffAudiences(
   state: State,
   graph: Graph,
@@ -188,7 +207,15 @@ export function diffAudiences(
   const cardIds = [...new Set([...state.resources.keys(), ...graph.cards.keys()])].sort();
   const times = checkTimes(state, graph, now);
   const diffs: AudienceDiff[] = [];
-  const compare = (view: DiffView, cardId: string, at: number, before: Holds, after: Holds) => {
+  const plain = withoutTopRoom(graph);
+  const compare = (
+    view: DiffView,
+    cardId: string,
+    at: number,
+    before: Holds,
+    after: Holds,
+    afterPlain: Holds,
+  ) => {
     // Access lets anyone through a Bypass, so a side with a Bypass loses nobody by not listing a principal.
     const coveredBy = (holds: Holds, principal: string) =>
       view === "access" && principal !== rulePrincipal.public && holds.has(rulePrincipal.public);
@@ -207,14 +234,29 @@ export function diffAudiences(
         (diff.after === null && coveredBy(after, principal))
       )
         continue;
-      diffs.push({ ...diff, allowed: allowedDiffs.some((each) => allows(each, diff)) });
+      const fromTopRoom = (afterPlain.get(principal) ?? null) === diff.before;
+      diffs.push({ ...diff, allowed: fromTopRoom || allowedDiffs.some((each) => allows(each, diff)) });
     }
   };
   for (const at of times)
     for (const cardId of cardIds) {
       const resource = state.resources.get(cardId);
-      compare("audience", cardId, at, v2Audience(state, resource, at), v3Audience(graph, cardId, at));
-      compare("access", cardId, at, v2Access(state, resource, at), v3Access(graph, cardId, at));
+      compare(
+        "audience",
+        cardId,
+        at,
+        v2Audience(state, resource, at),
+        v3Audience(graph, cardId, at),
+        v3Audience(plain, cardId, at),
+      );
+      compare(
+        "access",
+        cardId,
+        at,
+        v2Access(state, resource, at),
+        v3Access(graph, cardId, at),
+        v3Access(plain, cardId, at),
+      );
     }
   return { cards: cardIds.length, times, diffs, unexpected: diffs.filter((diff) => !diff.allowed) };
 }
