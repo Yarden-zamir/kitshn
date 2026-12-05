@@ -2202,13 +2202,52 @@ button.chip:hover .chip-tag {
   padding-left: 4px;
 }
 
-/* Pending moves (PendingMoves.tsx): a dimmed origin with a badge, a dashed ghost in the destination, and a dashed
-   connector. The marching dashes are the one continuous motion on the map: they say "waiting", and they stop under
-   reduced motion. */
+/* Pending moves (PendingMoves.tsx): a dimmed origin with a sticker in its marks, a dashed ghost in the destination,
+   and a cased dashed connector. Yellow is an Ask to answer, blue is your own Ask, in the connector, the arrow, the
+   sticker and the ghost. The marching dashes are the one continuous motion on the map: they say "waiting", and they
+   stop under reduced motion. */
 .tile.pending-out {
-  opacity: 0.55;
   outline: 2px dashed var(--ink);
   outline-offset: 2px;
+}
+/* A wash dims the face, not the tile: the sticker in the marks stays above it at full contrast. */
+.tile.pending-out::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--canvas) 50%, transparent);
+  pointer-events: none;
+}
+.pending-sticker {
+  position: relative;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 9rem;
+  padding: 0 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: #19191b;
+  background: var(--accent);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  box-shadow: 1px 1px 0 0 var(--shadow-ink);
+  cursor: pointer;
+}
+.pending-sticker.mine {
+  background: var(--info);
+}
+.pending-sticker .clip {
+  min-width: 0;
+}
+.s1x1 .pending-sticker {
+  max-width: 5.5rem;
 }
 .pending-links {
   position: absolute;
@@ -2223,45 +2262,61 @@ button.chip:hover .chip-tag {
 .pending-hit {
   fill: none;
   stroke: transparent;
-  stroke-width: 16px;
+  stroke-width: 18px;
   pointer-events: stroke;
   cursor: pointer;
 }
+.pending-case,
 .pending-line {
   fill: none;
-  stroke: var(--ink);
-  stroke-width: 2.5px;
   stroke-linecap: round;
-  stroke-dasharray: 9 7;
-  animation: pending-march 900ms linear infinite;
   pointer-events: none;
 }
+.pending-case {
+  stroke: var(--shadow-ink);
+  stroke-width: 6px;
+}
+.pending-line {
+  stroke: var(--accent);
+  stroke-width: 3px;
+  stroke-dasharray: 10 8;
+  animation: pending-march 900ms linear infinite;
+}
+.pending-link.mine .pending-line {
+  stroke: var(--info);
+}
 .pending-arrow {
-  fill: var(--ink);
+  fill: var(--accent);
+  stroke: var(--shadow-ink);
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
+}
+.pending-arrow.mine {
+  fill: var(--info);
+}
+.pending-link:hover .pending-case {
+  stroke-width: 8px;
 }
 .pending-link:hover .pending-line {
-  stroke-width: 3.5px;
+  stroke-width: 4px;
 }
 @keyframes pending-march {
   to {
-    stroke-dashoffset: -16;
+    stroke-dashoffset: -18;
   }
 }
-.pending-ghost,
-.pending-badge {
+.pending-ghost {
   position: absolute;
   z-index: 4;
-  font: inherit;
-  color: var(--ink);
-  cursor: pointer;
-}
-.pending-ghost {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 3px;
   padding: 8px;
+  font: inherit;
   text-align: left;
+  color: var(--ink);
+  cursor: pointer;
   border: 2px dashed var(--ink);
   border-radius: var(--r-card);
   background: color-mix(in srgb, var(--accent) 28%, var(--surface));
@@ -2269,13 +2324,11 @@ button.chip:hover .chip-tag {
 .pending-ghost.mine {
   background: color-mix(in srgb, var(--info) 24%, var(--surface));
 }
-.pending-ghost:hover,
-.pending-badge:hover {
+.pending-ghost:hover {
   translate: -1px -1px;
   box-shadow: var(--shadow-sm);
 }
-.pending-ghost:focus-visible,
-.pending-badge:focus-visible {
+.pending-ghost:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
@@ -2300,21 +2353,6 @@ button.chip:hover .chip-tag {
   background: var(--info);
   color: #19191b;
 }
-.pending-badge {
-  padding: 1px 6px;
-  font-size: 0.72rem;
-  font-weight: 800;
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-tag);
-  background: var(--accent);
-  color: var(--accent-fg);
-  box-shadow: var(--shadow-sm);
-  white-space: nowrap;
-}
-.pending-badge.mine {
-  background: var(--info);
-  color: #19191b;
-}
 .pending-detail {
   display: grid;
   gap: 10px;
@@ -2336,8 +2374,7 @@ button.chip:hover .chip-tag {
   .pending-line {
     animation: none;
   }
-  .pending-ghost:hover,
-  .pending-badge:hover {
+  .pending-ghost:hover {
     translate: none;
   }
 }

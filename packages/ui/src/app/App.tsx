@@ -15,6 +15,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
+import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
@@ -48,6 +49,7 @@ import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
 import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
+import { pendingMoves } from "../rooms/pending-moves.ts";
 import { publicGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
@@ -305,6 +307,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
+  /** The map toggle next to Inbox shows only while a move waits: other Asks draw nothing on the map. */
+  const hasPendingMoves = useMemo(
+    () => ready !== null && pendingMoves(ready, asks, myAsks, now).length > 0,
+    [ready, asks, myAsks, now],
+  );
+  const { pendingOnMap } = useUiPrefs();
   const cardActivity = useMemo(() => byCard(activities.values()), [activities]);
   const looseJobs = useMemo(
     () => [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length,
@@ -429,9 +437,30 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         >
           Panels ▾
         </Button>
-        <Button size="sm" pressed={inboxOpen} onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}>
-          Inbox <span className="badge">{asks.length}</span>
-        </Button>
+        <span className="btn-pair">
+          <Button
+            size="sm"
+            pressed={inboxOpen}
+            onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}
+          >
+            Inbox <span className="badge">{asks.length}</span>
+          </Button>
+          {hasPendingMoves && (
+            <Tooltip
+              content={pendingOnMap ? "Hide pending moves on the map." : "Show pending moves on the map."}
+            >
+              <Button
+                size="sm"
+                icon
+                aria-label="Pending moves on map"
+                pressed={pendingOnMap}
+                onClick={() => writeUiPrefs({ pendingOnMap: !pendingOnMap })}
+              >
+                <Icon name="eye" />
+              </Button>
+            </Tooltip>
+          )}
+        </span>
         <Tooltip content="Undo your last change on the map.">
           <Button size="sm" disabled={!store.canUndo} onClick={store.undo}>
             Undo

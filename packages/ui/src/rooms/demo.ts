@@ -82,7 +82,7 @@ function moveAsk(
   };
 }
 
-/** The pending moves of the demo: one that an agent asks you to approve, and one of yours that waits for dana. */
+/** The pending moves of the demo: one that an agent asks you to approve, and a card and a Folder of yours that wait for dana. */
 export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; readonly mine: AskView[] } {
   return {
     toAnswer: [
@@ -108,6 +108,22 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
         null,
         now + 55 * MINUTE,
       ),
+      {
+        ...moveAsk(
+          "ask-move-previews",
+          { id: DEMO_VIEWER, name: "you", verifier: "person" },
+          "dana",
+          { id: "previews", name: "Previews" },
+          { id: "sites", name: "Sites" },
+          "games",
+          null,
+          now + 50 * MINUTE,
+        ),
+        // A Folder move names no card: the kernel stores the Room of the Folder.
+        card: null,
+        op: "room.move",
+        command: `room.move ${JSON.stringify({ roomId: "previews", toParentRoomId: "games" })}`,
+      },
     ],
   };
 }
