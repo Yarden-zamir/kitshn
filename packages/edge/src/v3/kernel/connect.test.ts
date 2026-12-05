@@ -43,9 +43,13 @@ describe("acceptExposures", () => {
       "web web.example.com",
     ]);
     expect(dropped).toEqual([
-      "app.example.com is in the report twice",
-      "taken.example.com belongs to the card other",
-      "kit.example.com is a host of kitshn itself",
+      { cardId: "app", hostname: "app.example.com", reason: "app.example.com is in the report twice" },
+      {
+        cardId: "app",
+        hostname: "taken.example.com",
+        reason: "taken.example.com belongs to the card other",
+      },
+      { cardId: "app", hostname: "kit.example.com", reason: "kit.example.com is a host of kitshn itself" },
     ]);
   });
 
@@ -65,7 +69,10 @@ describe("acceptExposures", () => {
       "app onion-climbers.com",
       "web sub.onion-climbers.com",
     ]);
-    expect(dropped).toEqual(["example.com is not inside example.com", "evil.org is not inside example.com"]);
+    expect(dropped.map((each) => each.reason)).toEqual([
+      "example.com is not inside example.com",
+      "evil.org is not inside example.com",
+    ]);
   });
 });
 

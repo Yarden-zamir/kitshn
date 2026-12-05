@@ -39,7 +39,7 @@ import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "../src/core/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
-import { encodeFrame } from "../../daemon/src/v3/protocol.ts";
+import { V3_PROTOCOL, encodeFrame } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/core/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
@@ -272,7 +272,7 @@ describe("/connect", () => {
     const key = await seedWithMachine();
     const daemon = await connect();
     const accepted = await answer(daemon, key, "3.0.0");
-    expect(accepted).toMatchObject({ protocol: "3.0.0", fingerprint: await fingerprintOf(key.x) });
+    expect(accepted).toMatchObject({ protocol: V3_PROTOCOL, fingerprint: await fingerprintOf(key.x) });
     const grants = await daemon.next("grants");
     const tables = grants["tables"] as { cardId: string; public: boolean }[];
     expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft"]);
@@ -2627,6 +2627,74 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     // Explicitly reporting an empty "t3" bucket clears "t3".
     daemon.send({ type: "exposures", plugin: "t3", exposures: [] });
     await waitFor(async () => (await readKey("vps-1/t3")) === null, "t3 bucket cleared");
+    daemon.socket.close();
+  });
+
+  it("tells a daemon of protocol 3.1 which hostnames it dropped, and that a freed one is taken now", async () => {
+    const key = await seedWithMachine();
+    const key2 = await addSecondMachine();
+    await inDurable((sql) => {
+      for (const [id, placeId] of [
+        ["t3-app", "vps-1"],
+        ["t3-far", "vps-2"],
+      ] as const)
+        putCard(sql, { id, kind: "t3-app", placeId, roomId: PRIVATE_ROOM_ID, public: false, body: {} });
+    });
+    const tunnel = (cardId: string, hostname: string) => ({
+      kind: "tunnel",
+      cardId,
+      hostname,
+      service: { kind: "port", port: 3773 },
+    });
+    const stored = (scope: string) =>
+      inDurable((sql) => getPluginKv(sql, DAEMON_EXPOSURES_KIND, scope) !== null);
+    const waitStored = async (scope: string, present: boolean) => {
+      for (let i = 0; i < 100 && (await stored(scope)) !== present; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(await stored(scope)).toBe(present);
+    };
+    // A daemon of protocol 3.0 holds the hostname first. It cannot read `exposure-result`, so it gets none.
+    const old = await connect("machine2");
+    await answer(old, key2, "3.0.0", "vps-2");
+    old.send({ type: "exposures", plugin: "t3", exposures: [tunnel("t3-far", "shared.example.com")] });
+    await waitStored("vps-2/t3", true);
+
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    const report = {
+      type: "exposures",
+      plugin: "t3",
+      exposures: [tunnel("t3-app", "Shared.example.com"), tunnel("t3-app", "app.example.com")],
+    };
+    daemon.send(report);
+    expect(await daemon.next("exposure-result")).toEqual({
+      type: "exposure-result",
+      plugin: "t3",
+      accepted: [{ cardId: "t3-app", hostname: "app.example.com" }],
+      dropped: [
+        {
+          cardId: "t3-app",
+          hostname: "shared.example.com",
+          reason: "shared.example.com belongs to the card t3-far",
+        },
+      ],
+    });
+    // The holder lets go. The next report of the same list takes the hostname.
+    old.send({ type: "exposures", plugin: "t3", exposures: [] });
+    await waitStored("vps-2/t3", false);
+    const seen = daemon.messages.length;
+    daemon.send(report);
+    expect(await daemon.next("exposure-result", seen)).toEqual({
+      type: "exposure-result",
+      plugin: "t3",
+      accepted: [
+        { cardId: "t3-app", hostname: "app.example.com" },
+        { cardId: "t3-app", hostname: "shared.example.com" },
+      ],
+      dropped: [],
+    });
+    expect(old.messages.filter((message) => message.type === "exposure-result")).toEqual([]);
+    old.socket.close();
     daemon.socket.close();
   });
 

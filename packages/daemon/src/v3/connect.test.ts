@@ -13,6 +13,7 @@ import {
   type ConnectionDeps,
   type JobRunner,
   type MachineIdentity,
+  ExposureOutcomes,
   PluginStates,
   PROTOCOL_ERROR,
   connect,
@@ -134,6 +135,7 @@ async function setup(
     identity?: (server: string) => MachineIdentity;
     onAccepted?: ConnectionDeps["onAccepted"];
     host?: PluginHost;
+    exposures?: ExposureOutcomes;
   } = {},
 ) {
   const worker = fakeWorker();
@@ -159,6 +161,7 @@ async function setup(
     jobs: options.jobs ?? { run: async () => ({ ok: true, output: "done" }) },
     log: () => {},
     ...(options.onAccepted === undefined ? {} : { onAccepted: options.onAccepted }),
+    ...(options.exposures === undefined ? {} : { exposures: options.exposures }),
   };
   let connection: Parameters<NonNullable<Parameters<typeof connect>[1]>>[0] | null = null;
   const closed = connect(deps, (opened) => (connection = opened));
@@ -388,6 +391,57 @@ describe("/connect after accepted", () => {
       plugin: "t3",
       exposures: [],
     });
+  });
+
+  it("keeps each exposure-result, and sends a bucket with a dropped hostname again on the next check", async () => {
+    const host = new PluginHost([demo]);
+    const exposures = new ExposureOutcomes();
+    const heard: string[] = [];
+    exposures.onChange((plugin, outcome) => heard.push(`${plugin} ${outcome.dropped.length}`));
+    const { worker } = await setup({ host, exposures });
+    await handshake(worker);
+    host.registerExternal({
+      name: "t3",
+      version: "1.0.0",
+      ops: [],
+      call: async () => null,
+      stream: async () => {},
+    });
+    host.setExternalExposures("t3", [
+      {
+        kind: "tunnel",
+        cardId: C("t3-card"),
+        hostname: "t3-mac.example.com",
+        service: { kind: "port", port: 3773 },
+      },
+    ]);
+    const sent = (plugin: string) =>
+      worker.texts.filter((message) => message.type === "exposures" && message.plugin === plugin).length;
+    await until(() => sent("t3") === 1);
+    const held = { cardId: "t3-card", hostname: "t3-mac.example.com" };
+    const collision = {
+      type: "exposure-result",
+      plugin: "t3",
+      accepted: [],
+      dropped: [{ ...held, reason: "t3-mac.example.com belongs to the card other" }],
+    };
+    worker.send(collision);
+    // A reconnect brings the same answer again: it is no change.
+    worker.send(collision);
+    worker.send({ type: "exposure-result", plugin: "demo", accepted: [], dropped: [] });
+    await until(() => heard.length === 2);
+    expect(heard).toEqual(["t3 1", "demo 0"]);
+    expect(exposures.get("t3")?.dropped).toEqual(collision.dropped);
+    // Only the bucket with a dropped hostname goes out again.
+    host.recheckExposures();
+    await until(() => sent("t3") === 2);
+    expect(sent("demo")).toBe(1);
+    worker.send({ type: "exposure-result", plugin: "t3", accepted: [held], dropped: [] });
+    await until(() => heard.length === 3);
+    expect(exposures.get("t3")).toEqual({ accepted: [held], dropped: [] });
+    host.recheckExposures();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sent("t3")).toBe(2);
   });
 
   it("re-emits an external plugin's exposures if it disconnected while offline and reconnected after accepted", async () => {

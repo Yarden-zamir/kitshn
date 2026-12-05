@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { MachineInfo, PluginStates, type Connection } from "./connect.ts";
+import { ExposureOutcomes, MachineInfo, PluginStates, type Connection } from "./connect.ts";
 import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
@@ -34,6 +34,7 @@ function pluginClient(path: string) {
     received,
     closed,
     send: (message: unknown) => socket.write(`${JSON.stringify(message)}\n`),
+    close: () => socket.end(),
     async reply(id: string) {
       await until(
         () => received.some((message) => message["type"] === "reply" && message["id"] === id),
@@ -82,6 +83,7 @@ async function setup(
     access: new AccessTable(),
     reach: new ReachTable(),
     states: new PluginStates(),
+    exposures: new ExposureOutcomes(),
     worker: () => worker,
     linkSocket: join(folder, "link.sock"),
     log: () => {},
@@ -136,7 +138,7 @@ describe("local plugin socket", () => {
     const { path, host } = await setup();
     const client = pluginClient(path);
     client.send(t3);
-    expect(await client.reply("1")).toMatchObject({ ok: true, data: { protocol: "3.0.0" } });
+    expect(await client.reply("1")).toMatchObject({ ok: true, data: { protocol: V3_PROTOCOL } });
     expect(host.report()).toEqual([{ plugin: "t3code", version: "0.9.0", external: true, ops: t3.ops }]);
     const second = pluginClient(path);
     second.send(t3);
@@ -568,6 +570,63 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
       { type: "machine-changed", machineName: "Kitchen Mac", zone: "example.com" },
       { type: "machine-changed", machineName: "Pantry Mac", zone: "example.com" },
     ]);
+  });
+
+  it("pushes what kitshn did with the exposures of a plugin, checks a dropped list again, and replays on register", async () => {
+    const { path, grants, host, exposures } = await setup();
+    grants.replace([{ cardId: C("t3"), kind: "t3code-app", public: false, rows: [] }], "h");
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    const tunnel = {
+      kind: "tunnel",
+      cardId: "t3",
+      hostname: "t3.example.com",
+      service: { kind: "port", port: 3773 },
+    };
+    const expose = async (id: string) => {
+      client.send({ type: "expose", id, exposures: [tunnel] });
+      expect(await client.reply(id)).toMatchObject({ ok: true });
+    };
+    await expose("e1");
+    const held = { cardId: C("t3"), hostname: "t3.example.com" };
+    const collision = {
+      accepted: [],
+      dropped: [{ ...held, reason: "t3.example.com belongs to the card other" }],
+    };
+    // The outcome of another plugin stays with that plugin.
+    exposures.set("compose", { accepted: [], dropped: [{ ...held, reason: "not for t3code" }] });
+    exposures.set("t3code", collision);
+    expect(await client.next("exposures-changed")).toEqual({ type: "exposures-changed", ...collision });
+    // The same list again changes no bucket, but the Worker must check the dropped hostname again.
+    const changes: string[] = [];
+    host.onChange((change) => changes.push(change));
+    await expose("e2");
+    expect(changes).toEqual(["exposures"]);
+    exposures.set("t3code", collision);
+    exposures.set("t3code", { accepted: [held], dropped: [] });
+    await until(
+      () => client.received.filter((message) => message["type"] === "exposures-changed").length === 2,
+      "the outcome with no collision",
+    );
+    // With nothing dropped, the same list again reaches nobody.
+    await expose("e3");
+    expect(changes).toEqual(["exposures"]);
+    expect(client.received.filter((message) => message["type"] === "exposures-changed")).toEqual([
+      { type: "exposures-changed", ...collision },
+      { type: "exposures-changed", accepted: [held], dropped: [] },
+    ]);
+    // A plugin that connects again hears the current outcome of the exposures that it left.
+    client.close();
+    await until(() => host.report().length === 0, "the plugin to leave");
+    const again = pluginClient(path);
+    again.send(t3);
+    await again.reply("1");
+    expect(await again.next("exposures-changed")).toEqual({
+      type: "exposures-changed",
+      accepted: [held],
+      dropped: [],
+    });
   });
 
   it("signs the group of a subject into its attestation, and drops a plugin that sends a bad group", async () => {

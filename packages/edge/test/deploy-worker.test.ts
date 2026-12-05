@@ -1267,6 +1267,10 @@ describe("folder sites (K-1123)", () => {
     );
     if (!card) throw new Error("The folder site has no card.");
 
+    // A failed upload waits for its retry time instead of running the alarm again at once.
+    // workerd also runs the alarms that kitshn schedules, and every alarm runs the redirect step whatever its back-off
+    // says. Arm failUploads before moving the address so an auto alarm cannot upload the redirect Worker early.
+    cloudflare.state.failUploads = 1000;
     let moved = { status: 503, body: {} as Record<string, unknown> };
     for (let attempt = 0; attempt < 10 && moved.status === 503; attempt++)
       moved = await agentStep("move-key.access", "/agent/cards/moving/address", { address: "second" });
@@ -1280,10 +1284,6 @@ describe("folder sites (K-1123)", () => {
       runInDurableObject(durable, (instance) =>
         (instance as unknown as { redirectWork(): boolean }).redirectWork(),
       );
-    // A failed upload waits for its retry time instead of running the alarm again at once.
-    // workerd also runs the alarms that kitshn schedules, and every alarm runs the redirect step whatever its back-off
-    // says. So the uploads fail for as long as the test needs, and the test reads redirectWork only while they fail.
-    cloudflare.state.failUploads = 1000;
     await alarm();
     expect(cloudflare.served("first.example.com")).toEqual([]);
     expect(await redirectWork()).toBe(false);

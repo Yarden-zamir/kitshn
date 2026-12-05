@@ -22,6 +22,7 @@ import { Option, Schema } from "effect";
 import {
   HOSTNAME,
   V3_PROTOCOL,
+  speaksExposureResult,
   decodeDaemonMessage,
   decodeFrame,
   type CardAccess,
@@ -146,6 +147,13 @@ export function tunnelHostProblem(
   return null;
 }
 
+/** A tunnel exposure that the Worker did not take, and why. `hostname` is lowercase. */
+export interface DroppedExposure {
+  readonly cardId: CardId;
+  readonly hostname: string;
+  readonly reason: string;
+}
+
 /**
  * The tunnel exposures of the daemon of `placeId` that the Worker takes, and why it drops each other one. A tunnel
  * exposure needs a card that runs on that place and a hostname inside the zone that no other card, no host of kitshn
@@ -157,12 +165,12 @@ export function acceptExposures(
   placeId: CardId,
   reported: readonly ReportedExposure[],
   rules: ExposureRules,
-): { readonly accepted: DaemonTunnel[]; readonly dropped: string[] } {
+): { readonly accepted: DaemonTunnel[]; readonly dropped: DroppedExposure[] } {
   const claimed = new Map([...rules.claimed].map(([host, cardId]) => [host.toLowerCase(), cardId]));
   const reserved = new Set([...rules.reserved].map((host) => host.toLowerCase()));
   const taken = new Set<string>();
   const accepted: DaemonTunnel[] = [];
-  const dropped: string[] = [];
+  const dropped: DroppedExposure[] = [];
   for (const exposure of reported) {
     if (exposure.kind !== "tunnel") continue;
     const { cardId, service, httpHostHeader } = exposure;
@@ -178,7 +186,7 @@ export function acceptExposures(
               ? `${hostname} is in the report twice`
               : null));
     if (problem !== null) {
-      dropped.push(problem);
+      dropped.push({ cardId, hostname, reason: problem });
       continue;
     }
     taken.add(hostname);
@@ -270,6 +278,8 @@ interface Attachment {
    * passed, and its protocol chose the path.
    */
   readonly phase: "challenged" | "keyless" | "v3" | "legacy";
+  /** The protocol of the `answer`. Missing on a socket that hibernated before it was kept; it reads as 3.0. */
+  readonly protocol?: string;
   readonly version: string | null;
   readonly os?: string | null;
   readonly plugins: readonly PluginReport[];
@@ -505,7 +515,11 @@ export class ConnectBridge {
     for (const old of this.ctx.getWebSockets(placeTag(attachment.placeId)))
       if (old !== socket) old.close(REPLACED, "A newer connection of this machine replaced it.");
     const protocol = answer.protocol ?? "2.0.0";
-    const accepted: Attachment = { ...attachment, phase: majorOf(protocol) === V3_MAJOR ? "v3" : "legacy" };
+    const accepted: Attachment = {
+      ...attachment,
+      phase: majorOf(protocol) === V3_MAJOR ? "v3" : "legacy",
+      protocol,
+    };
     socket.serializeAttachment(accepted);
     const handshake = { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL } as const;
     if (accepted.phase !== "v3") return send(socket, handshake);
@@ -611,7 +625,7 @@ export class ConnectBridge {
       case "jobResult":
         return this.jobResult(attachment, message);
       case "exposures":
-        return this.exposures(attachment.placeId, message.exposures, graph(), message.plugin);
+        return this.exposures(socket, attachment, message.exposures, graph(), message.plugin);
       case "card-status":
       case "link-audit":
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
@@ -622,9 +636,18 @@ export class ConnectBridge {
   /**
    * Capability 3: keeps the tunnel exposures that the Worker takes from one plugin's bucket (or from a legacy flat
    * report when `plugin` is omitted), and runs the reconciler when stored exposures changed. When a per-plugin bucket
-   * writes, any matching or dead entries in a pre-bucket flat row for `placeId` are pruned cleanly.
+   * writes, any matching or dead entries in a pre-bucket flat row for `placeId` are pruned cleanly. A daemon of
+   * protocol 3.1 gets `exposure-result` for each bucket, also for a list that changed nothing, so its plugin learns of
+   * each dropped hostname and of one that is free again. Known limit: the Worker checks a list only when it gets it.
    */
-  private exposures(placeId: CardId, reported: readonly ReportedExposure[], graph: Graph, plugin?: string) {
+  private exposures(
+    socket: WebSocket,
+    attachment: Attachment,
+    reported: readonly ReportedExposure[],
+    graph: Graph,
+    plugin?: string,
+  ) {
+    const { placeId } = attachment;
     const sql = this.ctx.storage.sql;
     const { accepted, dropped } = acceptExposures(graph, placeId, reported, {
       zone: this.config.zone || null,
@@ -632,7 +655,7 @@ export class ConnectBridge {
       reserved: this.reservedHosts(),
       claimed: claimedHostnames(sql, graph, placeId, plugin),
     });
-    for (const reason of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
+    for (const { reason } of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
     const key = exposureScopeKey(placeId, plugin);
     const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, key);
     const next = JSON.stringify(accepted);
@@ -674,6 +697,13 @@ export class ConnectBridge {
         }
       }
     }
+    if (plugin !== undefined && speaksExposureResult(attachment.protocol ?? "3.0.0"))
+      send(socket, {
+        type: "exposure-result",
+        plugin,
+        accepted: accepted.map(({ cardId, hostname }) => ({ cardId, hostname })),
+        dropped,
+      });
     if (!changed) return;
     this.exposuresChanged();
   }

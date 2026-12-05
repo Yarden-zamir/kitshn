@@ -29,7 +29,7 @@ import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type Socket, createServer } from "node:net";
-import type { Connection, MachineIdentity, MachineInfo, PluginStates } from "./connect.ts";
+import type { Connection, ExposureOutcomes, MachineIdentity, MachineInfo, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import { logsBridgeProblem } from "./logs-bridge.ts";
@@ -75,6 +75,8 @@ export interface SocketDeps {
   readonly access: AccessTable;
   readonly reach: ReachTable;
   readonly states: PluginStates;
+  /** What the Worker did with the exposures of each plugin (`exposures-changed`). */
+  readonly exposures: ExposureOutcomes;
   /** The machine name and the zone that `register` answers with. */
   readonly machine: MachineInfo;
   /** The current `/connect` connection, or null while the daemon is offline. */
@@ -296,6 +298,8 @@ class PluginSession {
               throw new Error(`the plugin ${name} exposes a loopback port, not a socket path`);
           }
           this.deps.host.setExternalExposures(name, message.exposures);
+          // `ok` means that the daemon took the list. The answer of kitshn comes later, as `exposures-changed`.
+          if ((this.deps.exposures.get(name)?.dropped.length ?? 0) > 0) this.deps.host.recheckExposures();
           return this.#reply(message.id, { ok: true, data: null });
         case "result": {
           const pending = this.#pending.get(message.id);
@@ -361,6 +365,9 @@ class PluginSession {
       }),
       this.deps.reach.onChange((peers) => this.#send({ type: "reach-changed", peers })),
       this.deps.machine.onChange((facts) => this.#send({ type: "machine-changed", ...facts })),
+      this.deps.exposures.onChange((plugin, outcome) => {
+        if (plugin === name) this.#send({ type: "exposures-changed", ...outcome });
+      }),
     );
     const registered: Registered = {
       protocol: V3_PROTOCOL,
@@ -374,6 +381,9 @@ class PluginSession {
       const state = this.deps.states.get(name, scope);
       if (state) this.#send({ type: "state", ...state, scope });
     }
+    // The exposures of a plugin outlive its socket, so a plugin that connects again hears what kitshn did with them.
+    const outcome = this.deps.exposures.get(name);
+    if (outcome !== null) this.#send({ type: "exposures-changed", ...outcome });
   }
 
   async #check(message: Extract<PluginMessage, { type: "check" }>): Promise<Checked> {

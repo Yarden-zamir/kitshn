@@ -29,6 +29,7 @@ import {
   type Connection,
   type JobRunner,
   type MachineIdentity,
+  ExposureOutcomes,
   MachineInfo,
   PluginStates,
   connectLoop,
@@ -414,6 +415,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const access = new AccessTable();
   const reach = new ReachTable();
   const states = new PluginStates();
+  const exposures = new ExposureOutcomes();
+  exposures.onChange((plugin, outcome) => {
+    for (const { cardId, hostname, reason } of outcome.dropped)
+      log(`kitshn dropped the exposure ${hostname} of ${cardId} (plugin ${plugin}): ${reason}`);
+  });
   const localhost = localhostPlugin({ data });
   const machine = new MachineInfo(identity.machineId);
   const host = new PluginHost(
@@ -458,6 +464,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         access,
         reach,
         states,
+        exposures,
         machine,
         worker: () => current,
         linkSocket,
@@ -506,6 +513,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       access,
       reach,
       states,
+      exposures,
       jobs: jobRunner(host, env, options.update, { identity, access }),
       log,
       onAccepted: (handshake) => {

@@ -8,8 +8,19 @@ import { PLUGIN_NAME } from "@kitshn/edge/attest";
 import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
 import { Schema } from "effect";
 
-/** The protocol that the daemon names in its `answer`. A Worker that sees another major uses the legacy subset. */
-export const V3_PROTOCOL = "3.0.0";
+/**
+ * The protocol that the daemon names in its `answer`. A Worker that sees another major uses the legacy subset. Minor 1
+ * adds `exposure-result`: the Worker sends it only to a daemon that names minor 1 or later (`speaksExposureResult`).
+ */
+export const V3_PROTOCOL = "3.1.0";
+
+/** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
+export function speaksExposureResult(protocol: string): boolean {
+  const [majorText, minorText] = protocol.split(".");
+  const major = Number(majorText);
+  const minor = Number(minorText);
+  return Number.isInteger(major) && Number.isInteger(minor) && (major > 3 || (major === 3 && minor >= 1));
+}
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -259,8 +270,25 @@ export const WorkerMessage = Schema.Union([
     scope: Schema.optionalKey(StateScope),
   }),
   Schema.Struct({ type: Schema.Literal("request-answer"), requestId: Text, error: Schema.NullOr(Text) }),
+  /**
+   * Capability 3, protocol 3.1: the answer to each `exposures` report that names a plugin. `accepted` holds the tunnel
+   * hostnames that the Worker keeps for the reconciler. `dropped` holds each one that it refused, and why. Hostnames
+   * are lowercase.
+   */
+  Schema.Struct({
+    type: Schema.Literal("exposure-result"),
+    plugin: PluginName,
+    accepted: Schema.Array(Schema.Struct({ cardId: CardId, hostname: Text })),
+    dropped: Schema.Array(Schema.Struct({ cardId: CardId, hostname: Text, reason: Text })),
+  }),
 ]);
 export type WorkerMessage = typeof WorkerMessage.Type;
+
+/** What the Worker did with the last exposure list of one plugin (`exposure-result`). */
+export type ExposureOutcome = Pick<
+  Extract<WorkerMessage, { type: "exposure-result" }>,
+  "accepted" | "dropped"
+>;
 
 export const BackupReport = Schema.Struct({
   snapshotId: Text,
@@ -559,6 +587,12 @@ export type DaemonToPlugin =
    * registers before the first `accepted` gets its zone this way.
    */
   | { readonly type: "machine-changed"; readonly machineName: string; readonly zone: string | null }
+  /**
+   * What kitshn did with the last `expose` list of this plugin: the hostnames that it keeps, and each one that it
+   * dropped with the reason (such as a hostname that another card holds). It comes after `register` when the daemon
+   * knows an outcome, and each time the outcome changes. A Worker older than protocol 3.1 sends none.
+   */
+  | ({ readonly type: "exposures-changed" } & ExposureOutcome)
   | {
       readonly type: "op";
       readonly id: string;
