@@ -61,23 +61,38 @@ export const bunRunner: Runner = {
     }
   },
   /**
-   * A stop sends SIGTERM, then SIGKILL after `KILL_GRACE_MS`, and stops reading at once: a grandchild that keeps the
-   * pipes open can no longer hold the call. Known limit: such a grandchild keeps running; revisit when the runner
-   * starts each program in its own process group.
+   * On POSIX the program leads its own process group. A stop sends SIGTERM to the group, then SIGKILL after
+   * `KILL_GRACE_MS`, and stops reading at once, so a program in the background ends too and cannot hold the call.
+   * Known limit: Windows has no process groups, so there only the main process ends; revisit with a Job Object when
+   * a Windows machine runs programs that start their own.
    */
   async stream(argv, onChunk, signal, options = {}) {
+    const posix = process.platform !== "win32";
     const child = Bun.spawn([...argv], {
       stdin: options.stdin === undefined ? "ignore" : new TextEncoder().encode(options.stdin),
       stdout: "pipe",
       stderr: "pipe",
+      detached: posix,
       ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
       ...(options.cwd ? { cwd: options.cwd } : {}),
     });
     const readers = [child.stdout.getReader(), child.stderr.getReader()] as const;
+    /** Signals every process of the run. Returns false when none is left. */
+    const signalAll = (name: NodeJS.Signals | 0): boolean => {
+      try {
+        if (posix) process.kill(-child.pid, name);
+        else child.kill(name);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     let kill: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
-      child.kill("SIGTERM");
-      kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+      signalAll("SIGTERM");
+      kill = setTimeout(() => signalAll("SIGKILL"), KILL_GRACE_MS);
+      // The timer never holds the daemon open.
+      kill.unref();
       for (const reader of readers) reader.cancel().catch(() => {});
     };
     if (signal.aborted) stop();
@@ -98,7 +113,9 @@ export const bunRunner: Runner = {
       return await child.exited;
     } finally {
       signal.removeEventListener("abort", stop);
-      clearTimeout(kill);
+      // After a stop, a program in the background that ignores SIGTERM keeps the group alive: the timer stays, so
+      // SIGKILL still ends it. The group keeps its id reserved until its last process ends.
+      if (kill !== undefined && (!posix || !signalAll(0))) clearTimeout(kill);
     }
   },
 };
