@@ -591,8 +591,8 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
       const wires = graph.wires.filter((each) => each.who !== memberId);
       const next = { ...snapshot, graph: { ...graph, members, wires } };
       const entry = { summary: `device.revoke ${found.name} ${memberId}`, memberName: "you", cards: [] };
-      // The demo has no Access, so no service token goes away.
-      return { changeId: record(next, entry, null), serviceTokenDeleted: false };
+      // The demo has no Access, so it answers as for a token that an invite made and kitshn deleted.
+      return { changeId: record(next, entry, null), serviceTokenDeleted: true };
     },
   };
 

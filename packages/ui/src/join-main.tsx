@@ -1,5 +1,5 @@
-// The standalone /join/device entry: the page of a device invite link. It never imports the main app or the map
-// (bundle-guard.ts checks it), because a stranger opens it with no login.
+// The standalone /join/device entry: the page of a device invite link. A stranger opens it with no login, so it is its
+// own build (vite.join.config.ts) below the public `/join/` path and shares no chunk with the map.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { JoinPage } from "./join/JoinPage.tsx";

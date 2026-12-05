@@ -3,7 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { DEVICE_INVITE_TTL_MS, demoRoomsSource } from "./demo.ts";
-import { timeLeft } from "./DeviceInviteDialog.tsx";
+import { buildGraph } from "@kitshn/core/client";
+import { DeviceInviteDialog, timeLeft } from "./DeviceInviteDialog.tsx";
+import { demoGraph } from "./demo.ts";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -57,21 +59,48 @@ describe("device invites", () => {
     ).toBeTruthy();
   });
 
-  it("revokes a token Member through device.revoke after a confirm", async () => {
-    const { revoke } = renderApp();
-    const who = await openWho();
+  const editLaptop = async (who: HTMLElement) => {
     const chip = within(who).getByRole("button", { name: /claude-laptop/ });
     chip.focus();
     await userEvent.keyboard("{Enter}");
     await userEvent.click(within(who).getByRole("button", { name: "Edit claude-laptop" }));
-    const edit = await screen.findByRole("dialog", { name: "Edit claude-laptop" });
-    await userEvent.click(within(edit).getByRole("button", { name: "Revoke" }));
+    return screen.findByRole("dialog", { name: "Edit claude-laptop" });
+  };
+
+  it("revokes a token Member through device.revoke after a separate confirm", async () => {
+    const { revoke } = renderApp();
+    const who = await openWho();
+    const edit = await editLaptop(who);
+    // A double-click on Revoke… opens the confirm row only: its button goes away under the pointer.
+    await userEvent.dblClick(within(edit).getByRole("button", { name: "Revoke…" }));
     expect(revoke).not.toHaveBeenCalled();
     expect(within(edit).getByRole("alert").textContent).toContain("Access service token");
     await userEvent.click(within(edit).getByRole("button", { name: "Revoke for good" }));
     expect(revoke).toHaveBeenCalledWith("claude-laptop");
     expect(screen.queryByRole("dialog", { name: "Edit claude-laptop" })).toBeNull();
     await waitFor(() => expect(within(who).queryByRole("button", { name: /claude-laptop/ })).toBeNull());
+    expect(screen.queryByText(/service token stays/)).toBeNull();
+  });
+
+  it("backs out of a revoke with Keep", async () => {
+    const { revoke } = renderApp();
+    const edit = await editLaptop(await openWho());
+    await userEvent.click(within(edit).getByRole("button", { name: "Revoke…" }));
+    await userEvent.click(within(edit).getByRole("button", { name: "Keep" }));
+    expect(within(edit).queryByRole("button", { name: "Revoke for good" })).toBeNull();
+    expect(within(edit).getByRole("button", { name: "Revoke…" })).toBeTruthy();
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it("tells the owner when the Access service token stays", async () => {
+    const { revoke } = renderApp();
+    revoke.mockResolvedValueOnce({ changeId: "change-x", serviceTokenDeleted: false });
+    const edit = await editLaptop(await openWho());
+    await userEvent.click(within(edit).getByRole("button", { name: "Revoke…" }));
+    await userEvent.click(within(edit).getByRole("button", { name: "Revoke for good" }));
+    expect(
+      await screen.findByText(/claude-laptop is gone from kitshn, but its Access service token stays/),
+    ).toBeTruthy();
   });
 
   it("offers Revoke on token Members only", async () => {
@@ -82,7 +111,44 @@ describe("device invites", () => {
     await userEvent.keyboard("{Enter}");
     await userEvent.click(within(who).getByRole("button", { name: "Edit dana" }));
     const edit = await screen.findByRole("dialog", { name: "Edit dana" });
-    expect(within(edit).queryByRole("button", { name: "Revoke" })).toBeNull();
+    expect(within(edit).queryByRole("button", { name: "Revoke…" })).toBeNull();
+  });
+});
+
+describe("the invite countdown", () => {
+  const shown = async (expiresAt: number) => {
+    const devices = {
+      invite: async () => ({
+        code: "0".repeat(32),
+        link: null,
+        name: "tab",
+        memberSetId: "family" as never,
+        memberSetName: "family",
+        expiresAt,
+      }),
+      revoke: async () => ({ changeId: "c", serviceTokenDeleted: true }),
+    };
+    render(<DeviceInviteDialog graph={buildGraph(demoGraph(0))} devices={devices} onClose={() => {}} />);
+    await userEvent.type(screen.getByLabelText("Device name"), "tab{Enter}");
+    return screen.findByRole("dialog", { name: "Invite of tab" });
+  };
+
+  it("keeps the ticking count out of the live region", async () => {
+    const dialog = await shown(Date.now() + DEVICE_INVITE_TTL_MS);
+    expect(
+      within(dialog)
+        .getByText(/^Expires in/)
+        .closest("[aria-live]"),
+    ).toBeNull();
+  });
+
+  it("speaks the end of the invite", async () => {
+    const dialog = await shown(Date.now() - 1);
+    expect(
+      within(dialog)
+        .getByText(/^Expired at/)
+        .closest("[aria-live]"),
+    ).not.toBeNull();
   });
 });
 

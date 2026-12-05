@@ -587,6 +587,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
           runCall={store.runCall}
           devices={source.devices}
+          onNotice={store.setNotice}
           onClose={() => setMemberEdit(null)}
         />
       )}

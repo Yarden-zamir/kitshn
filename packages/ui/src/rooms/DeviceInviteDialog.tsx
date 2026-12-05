@@ -49,8 +49,10 @@ function InviteShown({ invite }: { readonly invite: DeviceInvite }) {
       <div className="device-invite-meta">
         <Tag tone="accent">One use</Tag>
         <Tag tone="plain">{invite.memberSetName}</Tag>
-        <span className={left === null ? "device-invite-ended" : "muted"} aria-live="polite">
-          {left === null ? `Expired at ${until}` : `Expires in ${left} (${until})`}
+        {left !== null && <span className="muted">{`Expires in ${left} (${until})`}</span>}
+        {/* Only the end is spoken: a live region on the ticking count would speak every second. */}
+        <span aria-live="polite">
+          {left === null && <span className="device-invite-ended">{`Expired at ${until}`}</span>}
         </span>
       </div>
       <p className="muted device-invite-help">
@@ -153,7 +155,13 @@ export function DeviceInviteDialog({ graph, devices, onClose }: DeviceInviteDial
             onChange={(event) => setName(event.target.value)}
           />
           <span className="label">Member set</span>
-          <Segmented label="Member set" options={options} value={setId} onChange={setSetId} />
+          <Segmented
+            label="Member set"
+            className="device-sets"
+            options={options}
+            value={setId}
+            onChange={setSetId}
+          />
           {step.status === "form" && step.error !== null && (
             <p className="matrix-alert" role="alert">
               {step.error}

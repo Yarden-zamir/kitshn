@@ -60,10 +60,20 @@ export interface MemberEditorProps {
   readonly member: Member | null;
   readonly runCall: ReturnType<typeof useRooms>["runCall"];
   readonly devices: DevicesSource;
+  /** Shows a map notice that stays after the editor closes. */
+  readonly onNotice: (text: string) => void;
   readonly onClose: () => void;
 }
 
-export function MemberEditor({ graph, snapshot, member, runCall, devices, onClose }: MemberEditorProps) {
+export function MemberEditor({
+  graph,
+  snapshot,
+  member,
+  runCall,
+  devices,
+  onNotice,
+  onClose,
+}: MemberEditorProps) {
   const [kind, setKind] = useState<Kind>(
     member === null ? "person" : member.kind === "set" ? "set" : member.verifier,
   );
@@ -75,8 +85,11 @@ export function MemberEditor({ graph, snapshot, member, runCall, devices, onClos
   );
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  /** A token leaf: the first Revoke click asks to confirm, because Undo cannot bring its Access token back. */
-  const [revoke, setRevoke] = useState<"idle" | "confirm">("idle");
+  /**
+   * A token leaf: `Revoke…` opens a confirm row with its own buttons, so a double-click never confirms. Undo cannot
+   * bring the Access token back.
+   */
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
   const token = member?.kind === "leaf" && member.verifier === "token" ? member : null;
 
   const others = [...graph.members.values()]
@@ -130,19 +143,20 @@ export function MemberEditor({ graph, snapshot, member, runCall, devices, onClos
 
   const sendRevoke = async () => {
     if (token === null) return;
-    if (revoke === "idle") {
-      setRevoke("confirm");
-      return;
-    }
     setSending(true);
     try {
-      await devices.revoke(token.id);
+      const { serviceTokenDeleted } = await devices.revoke(token.id);
+      // false: a token that no invite made, or Cloudflare kept the token. Access then still lets it in.
+      if (!serviceTokenDeleted)
+        onNotice(
+          `${token.name} is gone from kitshn, but its Access service token stays. Delete it in Cloudflare Zero Trust (Service Auth) unless something else uses it.`,
+        );
       onClose();
       return;
     } catch (error) {
       setAlert(error instanceof Error ? error.message : String(error));
     }
-    setRevoke("idle");
+    setConfirmRevoke(false);
     setSending(false);
   };
 
@@ -153,14 +167,14 @@ export function MemberEditor({ graph, snapshot, member, runCall, devices, onClos
       heading={member === null ? "New Member" : `Edit ${member.name}`}
       footer={
         <>
-          {token !== null && (
+          {token !== null && !confirmRevoke && (
             <Button
               variant="danger"
               className="member-revoke"
               disabled={sending}
-              onClick={() => void sendRevoke()}
+              onClick={() => setConfirmRevoke(true)}
             >
-              {revoke === "confirm" ? "Revoke for good" : "Revoke"}
+              Revoke…
             </Button>
           )}
           <Button onClick={onClose}>Cancel</Button>
@@ -237,11 +251,21 @@ export function MemberEditor({ graph, snapshot, member, runCall, devices, onClos
             )}
           </>
         )}
-        {token !== null && revoke === "confirm" && (
-          <p className="member-revoke-note" role="alert">
-            Revoke removes {token.name}, its Wires and its places in sets. kitshn also deletes its Access
-            service token when a device invite made it. Undo brings the Member back, but not that token.
-          </p>
+        {token !== null && confirmRevoke && (
+          <div className="member-revoke-note" role="alert">
+            <p>
+              Revoke removes {token.name}, its Wires and its places in sets. kitshn also deletes its Access
+              service token when a device invite made it. Undo brings the Member back, but not that token.
+            </p>
+            <div className="member-revoke-row">
+              <Button size="sm" variant="danger" disabled={sending} onClick={() => void sendRevoke()}>
+                Revoke for good
+              </Button>
+              <Button size="sm" disabled={sending} onClick={() => setConfirmRevoke(false)}>
+                Keep
+              </Button>
+            </div>
+          </div>
         )}
         {alert !== null && (
           <p className="matrix-alert" role="alert">
