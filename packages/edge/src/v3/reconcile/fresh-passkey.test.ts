@@ -74,16 +74,53 @@ describe("freshPasskeyPolicy", () => {
     expect(freshPasskeyPolicy(graph, T0)?.include).toEqual(rules("alice", "bob"));
   });
 
-  it("leaves out an expired passkey Wire and a scoped admin Wire", () => {
+  it("leaves out an expired passkey Wire, a scoped admin Wire, and an admin Wire with asks", () => {
     const graph = world(
       ["alice"],
       [
         wire("gone", { card: "site" }, "bob", { needsPasskey: true, endsAt: T0 + HOUR }),
         wire("scoped", { card: "admin" }, "carol", { level: "control", ops: ["wire.create"] }),
+        wire("asked", { card: "admin" }, "carol", { level: "control", asks: "owners" as MemberId }),
       ],
     );
     expect(freshPasskeyPolicy(graph, T0)?.include).toEqual(rules("alice", "bob"));
     expect(freshPasskeyPolicy(graph, T0 + HOUR)?.include).toEqual(rules("alice"));
+  });
+
+  it("inherits admin control through a Room and nested sets, and deduplicates email case", () => {
+    const graph = buildGraph({
+      rooms: [{ id: "work" as RoomId, parentRoomId: null, name: "work", public: false }],
+      cards: [
+        {
+          id: "admin" as CardId,
+          kind: "admin",
+          placeId: null,
+          roomId: "work" as RoomId,
+          public: false,
+          body: null,
+        },
+      ],
+      members: [
+        {
+          kind: "leaf",
+          id: "alice-upper" as MemberId,
+          name: "Alice",
+          verifier: "person",
+          externalId: "Alice@example.com",
+        },
+        leaf("alice"),
+        leaf("bob"),
+        {
+          kind: "set",
+          id: "inner" as MemberId,
+          name: "Inner",
+          memberIds: ["alice-upper", "bob"] as MemberId[],
+        },
+        { kind: "set", id: "outer" as MemberId, name: "Outer", memberIds: ["inner", "alice"] as MemberId[] },
+      ],
+      wires: [wire("room-owner", { room: "work" }, "outer", { level: "control" })],
+    });
+    expect(freshPasskeyPolicy(graph, T0)?.include).toEqual(rules("alice", "bob"));
   });
 
   it("is null with no person, so the policy never gets an empty include list", () => {

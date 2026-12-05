@@ -89,6 +89,13 @@ export interface AccessAppListing {
   readonly policies?: ReadonlyArray<{ readonly decision: string }>;
 }
 
+/** One reusable Access policy as Cloudflare lists it. */
+export interface AccessPolicyListing {
+  readonly id: string;
+  readonly name: string;
+  readonly include?: readonly unknown[] | null;
+}
+
 /**
  * K-603: the Access check of an ingress rule. `app`: the key of a kitshn application; the engine puts in its AUD once
  * Cloudflare holds it with no Bypass. `aud`: the AUD of an application that kitshn did not make (K-1623).
@@ -353,14 +360,19 @@ export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody 
     if (!wire.needsPasskey || !isActive(wire, now)) continue;
     for (const leafId of leavesOf(graph, wire.who)) {
       const leaf = getLeaf(graph, leafId);
-      if (leaf.verifier === "person") emails.push(leaf.externalId);
+      if (leaf.verifier === "person") emails.push(leaf.externalId.toLowerCase());
     }
   }
   const admin = adminCard(graph);
   if (admin !== null)
     for (const grant of effectiveAudience(graph, cardTarget(admin.id), now).grants)
-      if (grant.verifier === "person" && grant.level === "control" && grant.ops === null)
-        emails.push(grant.externalId);
+      if (
+        grant.verifier === "person" &&
+        grant.level === "control" &&
+        grant.ops === null &&
+        grant.asks === null
+      )
+        emails.push(grant.externalId.toLowerCase());
   if (emails.length === 0) return null;
   return {
     name: FRESH_PASSKEY_NAME,

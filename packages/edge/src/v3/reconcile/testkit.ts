@@ -14,7 +14,7 @@ import {
 } from "@kitshn/core/client";
 import type { CfObject, Json } from "../db/store.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
-import type { AccessPolicyListing } from "./fresh-passkey.ts";
+import type { AccessPolicyListing } from "./plan.ts";
 import {
   planDesired,
   type AccessAppListing,

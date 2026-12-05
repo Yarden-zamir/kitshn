@@ -2,7 +2,7 @@
 import { cfObjectsOfKind, deleteCfObject, getCfObject, putCfObject, type Json } from "../db/store.ts";
 import { cloudflare, CloudflareError } from "../plugins/cloudflare.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
-import type { AccessPolicyListing } from "./fresh-passkey.ts";
+import type { AccessPolicyListing } from "./plan.ts";
 import type { AccessAppListing, CfKind } from "./plan.ts";
 
 export type Api = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;

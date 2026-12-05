@@ -4,13 +4,6 @@
 import { CfApiError, type CfApiClient } from "./engine.ts";
 import { FRESH_PASSKEY_NAME, type AccessPolicyBody } from "./plan.ts";
 
-/** One reusable Access policy as Cloudflare lists it. */
-export interface AccessPolicyListing {
-  readonly id: string;
-  readonly name: string;
-  readonly include?: readonly unknown[] | null;
-}
-
 /**
  * What kitshn knows of the policy in Cloudflare. `id: null`: the account had no such policy at `at`. `emails: null`:
  * its include list holds a rule that is not an email, so the next run writes it.
