@@ -107,6 +107,7 @@ const pendingSticker = (move: PendingMove | undefined, onOpen: OpenMove | undefi
     pendingText(move),
     <span
       className={cx("pending-sticker", move.mine && "mine")}
+      data-pending-ask={move.ask.id}
       aria-hidden="true"
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
@@ -114,7 +115,11 @@ const pendingSticker = (move: PendingMove | undefined, onOpen: OpenMove | undefi
         onOpen?.(move.ask.id);
       }}
     >
-      ⏳ → <span className="clip">{move.to.name}</span>
+      ⏳
+      <span className="pending-to">
+        {" "}
+        → <span className="clip">{move.to.name}</span>
+      </span>
     </span>,
   );
 

@@ -2233,7 +2233,7 @@ button.chip:hover .chip-tag {
   font-weight: 600;
   line-height: 1.35;
   white-space: nowrap;
-  color: #19191b;
+  color: var(--accent-fg);
   background: var(--accent);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-tag);
@@ -2243,11 +2243,17 @@ button.chip:hover .chip-tag {
 .pending-sticker.mine {
   background: var(--info);
 }
+.pending-sticker .pending-to {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
 .pending-sticker .clip {
   min-width: 0;
 }
-.s1x1 .pending-sticker {
-  max-width: 5.5rem;
+.s1x1 .pending-sticker .pending-to {
+  display: none;
 }
 .pending-links {
   position: absolute;

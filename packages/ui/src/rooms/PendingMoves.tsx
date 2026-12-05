@@ -155,7 +155,14 @@ export function PendingMoveLayer({
               d={path}
               className="pending-hit"
               onPointerDown={(event) => event.stopPropagation()}
-              onClick={() => onOpen(move.ask.id)}
+              onClick={(event) => {
+                // If another tile's pending sticker sits directly under this crossing connector, open that sticker's move.
+                const under = document
+                  .elementsFromPoint?.(event.clientX, event.clientY)
+                  .find((el) => el.closest?.("[data-pending-ask]"));
+                const underId = under?.closest<HTMLElement>("[data-pending-ask]")?.dataset.pendingAsk;
+                onOpen((underId ?? move.ask.id) as PendingMove["ask"]["id"]);
+              }}
             />
             {/* A solid dark casing under the colored dashes: the line reads on the dots, on Rooms and in both themes. */}
             <path d={path} className="pending-case" />
