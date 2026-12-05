@@ -26,7 +26,7 @@ on:
       server:
         description: The kitshn address.
         type: string
-        default: https://kit.yarden-zamir.com
+        default: https://kitshn.yarden-zamir.com
       artifact:
         description: >-
           An assets folder that an earlier job of the same run built: the name of its artifact. kitshn puts it

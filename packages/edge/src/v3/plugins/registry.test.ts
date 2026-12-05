@@ -76,7 +76,7 @@ describe("createRegistry", () => {
     const registry = createRegistry([
       cfAccessPlugin({ teamDomain: "team.example.com", audiences: ["aud"], passkeyAudiences: ["pk"], keys }),
       githubPlugin({
-        verify: { audience: "https://kit.example.com", ownerIds: ["1"], keys },
+        verify: { audiences: ["https://kit.example.com"], ownerIds: ["1"], keys },
         cards,
         app: { mintToken: async () => ({ token: "", expiresAt: "" }), rerun: async () => {} },
         runs: { allow: () => {} },

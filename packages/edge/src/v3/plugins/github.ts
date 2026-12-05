@@ -144,8 +144,8 @@ export function evaluatePreviewTrust(
 }
 
 export interface GithubVerifyConfig {
-  /** The `aud` that the workflow asks for: the kitshn origin. */
-  readonly audience: string;
+  /** The `aud` values that a workflow may ask for: the kitshn origin, and the old one during a host move (K-1209). */
+  readonly audiences: readonly string[];
   /** K-811: the GitHub ids of the owner accounts whose repos kitshn trusts. */
   readonly ownerIds: readonly string[];
   /** Default PR preview trust mode (`"same-repo"` unless `"strict"` is set). */
@@ -191,7 +191,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
     try {
       ({ payload } = await jwtVerify(header.slice("Bearer ".length), keys, {
         issuer: GITHUB_ISSUER,
-        audience: config.audience,
+        audience: [...config.audiences],
       }));
     } catch (error) {
       return { verdict: "invalid", reason: error instanceof Error ? error.message : String(error) };
