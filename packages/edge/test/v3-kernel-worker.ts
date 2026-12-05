@@ -146,6 +146,12 @@ export class TestKitshnV3 extends KitshnV3 {
     return { ownerIds: ["7"], defaultTrust: "same-repo" as const, trustedActors: () => [] };
   }
 
+  /** The `/device` Access application exists; a test turns it off to see the refusal. */
+  hasDeviceApp = true;
+  protected override deviceApp(): boolean {
+    return this.hasDeviceApp;
+  }
+
   protected override accountApi(): AccountApi {
     return { accountId: "acct", call: this.account.call };
   }

@@ -81,7 +81,9 @@ import {
   type OpOutcome,
   type PluginCaller,
 } from "./op.ts";
+import { deviceMachines, devicePlugin, exchangeDevice, type DeviceMachine } from "./devices.ts";
 import {
+  DEVICE_JOIN_PATH,
   JOIN_EXCHANGE_PATH,
   JOIN_REKEY_PATH,
   exchangeJoin,
@@ -121,6 +123,7 @@ import {
   CALLER_HEADER,
   CONNECT_PATH,
   DEPLOY_OP_PREFIX,
+  DEVICE_MACHINES_PATH,
   ForwardedCaller,
   LAYOUT_PATH,
   PASSKEY_PREFIX,
@@ -698,16 +701,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machineStatus: (placeId) => this.machineStatus(placeId),
       bridge,
       publish,
-      scheduleReconcile: async () => {
-        if (this.cloudflare() === null) return;
-        this.reconcileAgain = true;
-        await this.scheduleAlarm(Date.now());
-      },
+      scheduleReconcile: () => this.reconcileSoon(),
       validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
       onBundleDone: (bundleId) => this.onBundleDone(bundleId),
     });
+    const device = devicePlugin({
+      storage: this.ctx.storage,
+      host: () => this.deployment()?.host ?? null,
+      account: () => this.accountApi(),
+      deviceApp: () => this.deviceApp(),
+      publish,
+      scheduleReconcile: () => this.reconcileSoon(),
+    });
     const backupJobs = this.backups();
-    return backupJobs === null ? [...introspection, deploy] : [...introspection, deploy, backupJobs.plugin];
+    const kernel = [...introspection, deploy, device];
+    return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
+  }
+
+  /**
+   * Whether the `/device` Access application exists, which lets any service token reach `/device/*`. Without it, a
+   * device token cannot read its list, so no app pairs. Off in the base class.
+   */
+  protected deviceApp(): boolean {
+    return false;
+  }
+
+  /** Runs the Cloudflare reconciler soon, when it is on. */
+  private async reconcileSoon(): Promise<void> {
+    if (this.cloudflare() === null) return;
+    this.reconcileAgain = true;
+    await this.scheduleAlarm(Date.now());
   }
 
   /** K-1815: the backup ops and the daily run; null without the key or without `/connect`. */
@@ -974,6 +997,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? mintJoin(request, this.joinContext(graph, now), memberId)
         : this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
     }
+    if (path === DEVICE_MACHINES_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
+      // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
+      if (forwarded.value.verifier !== "token")
+        return error(403, "refused", "The device path takes a service token only.");
+      return Response.json({ machines: this.deviceMachines(memberId) });
+    }
     if (path.startsWith("/op/")) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
       const name = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
@@ -1066,7 +1096,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const context = this.joinContext(loadGraph(this.ctx.storage.sql), Date.now());
     if (path === JOIN_EXCHANGE_PATH) return this.settle(await exchangeJoin(request, context));
     if (path === JOIN_REKEY_PATH) return this.settle(await exchangeRekey(request, context));
+    if (path === DEVICE_JOIN_PATH)
+      return this.settle(
+        await exchangeDevice(request, {
+          storage: this.ctx.storage,
+          now: context.now,
+          account: context.account,
+          deviceApp: this.deviceApp(),
+          machines: (leaf) => this.deviceMachines(leaf),
+        }),
+      );
     return error(404, "not-found", `No join route ${path}.`);
+  }
+
+  /** K-1617: the cards that a device leaf reaches, with the live status of each machine. */
+  private deviceMachines(leaf: MemberId): DeviceMachine[] {
+    const sql = this.ctx.storage.sql;
+    return deviceMachines(
+      sql,
+      loadGraph(sql),
+      leaf,
+      Date.now(),
+      (placeId) => this.machineStatus(placeId).online,
+    );
   }
 
   private joinContext(graph: Graph, now: number): JoinContext {

@@ -73,7 +73,7 @@ import {
 import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
-import { cardTitle, loadGraph, nameOf, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { isAdmin } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../../core/kinds.ts";
@@ -1418,24 +1418,26 @@ function memberSet(
 }
 
 /**
- * The service token id of a `token` leaf (K-402). An edit that keeps the client id and omits it keeps the stored one,
- * so a rename never drops the token from Access policies.
+ * The service token id of a `token` leaf (K-402), and the mark of a device token that an invite made (devices.ts). An
+ * edit that keeps the client id keeps both: a rename never drops the token from Access policies, and
+ * `device.revoke` still deletes the service token of a renamed device. A new client id is another token, so both go.
  */
 function tokenBody(
   sql: SqlStorage,
   existing: Member | undefined,
   input: OpInput<"member.set">,
-): { serviceTokenId?: string } {
+): { serviceTokenId?: string; device?: true } {
   if (input.kind !== "leaf") return {};
   if (input.verifier !== "token") {
     if (input.serviceTokenId !== undefined) throw invalid("Only a token member has a service token id.");
     return {};
   }
-  if (input.serviceTokenId !== undefined) return { serviceTokenId: input.serviceTokenId };
   const same =
     existing?.kind === "leaf" && existing.verifier === "token" && existing.externalId === input.externalId;
-  const kept = same
-    ? serviceTokenIdOf(found(store.getMember(sql, existing.id), "member", existing.id).body)
-    : null;
-  return kept === null ? {} : { serviceTokenId: kept };
+  const stored = same ? found(store.getMember(sql, existing.id), "member", existing.id).body : null;
+  const kept = input.serviceTokenId ?? (stored === null ? null : serviceTokenIdOf(stored));
+  return {
+    ...(kept === null ? {} : { serviceTokenId: kept }),
+    ...(stored !== null && madeByInvite(stored) ? { device: true as const } : {}),
+  };
 }

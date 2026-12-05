@@ -94,6 +94,10 @@ export const serviceTokenIdOf = (body: store.Json): string | null => {
   return typeof id === "string" && id !== "" ? id : null;
 };
 
+/** Whether a `token` leaf body marks a token that a device invite made, so kitshn may delete its service token. */
+export const madeByInvite = (body: store.Json): boolean =>
+  typeof body === "object" && body !== null && "device" in body && body.device === true;
+
 export const toMember = (row: store.Member, memberIds: readonly string[]): Member => {
   const name = memberName(row.body, row.id);
   if (row.kind === "set")

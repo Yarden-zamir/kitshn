@@ -22,6 +22,8 @@ import { error, PASSKEY_PREFIX } from "./router.ts";
 
 export const JOIN_EXCHANGE_PATH = "/join/exchange";
 export const JOIN_REKEY_PATH = "/join/rekey";
+/** K-1601: an app trades a device invite code here (devices.ts). */
+export const DEVICE_JOIN_PATH = "/join/device";
 /**
  * The owner routes that raise access: `<prefix>join-token` and `<prefix><placeId>/reset-key`. The passkey prefix sits
  * behind the passkey Access app, for an admin Wire that needs a passkey (K-1723).
@@ -108,7 +110,7 @@ export function machineAdminRoute(path: string): MachineAdminRoute | null {
 }
 
 /** Drops the records of one kind that ended, and the ones that `drop` names, so the rows stay few without a sweep. */
-function sweep<R extends { readonly expiresAt: number }>(
+export function sweep<R extends { readonly expiresAt: number }>(
   sql: SqlStorage,
   kind: string,
   decode: (blob: ArrayBuffer) => R,
@@ -360,12 +362,16 @@ export async function exchangeRekey(request: Request, context: JoinContext): Pro
   return answer(Response.json({ machineId: placeId, fingerprint }), changeId, placeId);
 }
 
-/** The Worker side of the public join routes: they reach the Durable Object by RPC, with no verified caller. */
+/**
+ * The Worker side of the public join routes: they reach the Durable Object by RPC, with no verified caller. Only a
+ * POST of `/join/device` is a join route; a GET of it is the invite page of the UI.
+ */
 export function routeJoin(
   request: Request,
   stub: { publicJoin(request: Request): Promise<Response> },
 ): Promise<Response> | null {
   const path = new URL(request.url).pathname;
+  if (path === DEVICE_JOIN_PATH) return request.method === "POST" ? stub.publicJoin(request) : null;
   if (path !== JOIN_EXCHANGE_PATH && path !== JOIN_REKEY_PATH) return null;
   if (request.method !== "POST") return Promise.resolve(refuse(405, "Send the code with POST."));
   return stub.publicJoin(request);
