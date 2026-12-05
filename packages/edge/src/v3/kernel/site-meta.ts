@@ -433,7 +433,7 @@ export async function refreshMeta(
   const fetched = await fetchSafe(context.fetcher, start, allowHttp, signal);
   if (fetched.kind === "access") {
     store.deleteBlob(context.sql, faviconBlobId(cardId));
-    const servedType = (await context.servedType?.()) ?? null;
+    const servedType = (await context.servedType?.().catch(() => null)) ?? null;
     meta = {
       ...base,
       frameable: false,
