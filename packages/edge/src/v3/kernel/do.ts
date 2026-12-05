@@ -773,6 +773,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               (bundleId) => this.onBundleDone(bundleId),
               (placeId) => this.machineWentOffline(placeId, Date.now()),
             );
+      // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
+      this.connectOnce?.updateDaemons();
     }
     return this.connectOnce;
   }

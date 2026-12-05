@@ -21,6 +21,7 @@ import {
   writeMarker,
 } from "../update.ts";
 import type { JobOutcome } from "./connect.ts";
+import { isRelease } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
 type Download =
@@ -47,10 +48,6 @@ export interface UpdateTarget {
   readonly os: Platform;
   readonly arch: string;
 }
-
-/** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
-const isRelease = (version: string) =>
-  version.length === 12 && [...version].every((char) => "0123456789abcdef".includes(char));
 
 /**
  * K-612, K-617, K-629: the `update` job. It downloads the daemon of `edge-<version>`, checks it against the release's

@@ -76,7 +76,7 @@ export interface V3Env {
   readonly CLOUDFLARE_ACCOUNT_ID: string;
   readonly CLOUDFLARE_ZONE_ID: string;
   readonly CLOUDFLARE_API_TOKEN?: string;
-  /** K-627: "0" keeps v2 daemons on their release: the Worker sends them no `update` job. Any other value updates them. */
+  /** K-627: "0" keeps daemons on their release: the Worker sends them no `update` job. Any other value updates them. */
   readonly KITSHN_V3_DAEMON_UPGRADE?: string;
   /** "1" turns on the Cloudflare reconciler. Off by default: see `createCloudflare`. */
   readonly KITSHN_V3_RECONCILE?: string;

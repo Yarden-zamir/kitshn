@@ -24,7 +24,7 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 
 ## WP3 — Daemon and machine plugins
 
-- **WP3.1 Daemon core and `/connect`: Shipped.** Challenge, grant table sync, Path A links, and self-update of old daemons across the cutover.
+- **WP3.1 Daemon core and `/connect`: Shipped.** Challenge, grant table sync, Path A links, and self-update of old daemons across the cutover. A v3 daemon also updates to each new Worker release.
 - **WP3.2 Machine plugins: Shipped.** `compose`, `localhost`, `ports` and `exec`. The restic-to-R2 backup engine runs on request (`backup.run`, `backup.restore`, `backup.list`) and daily at 03:00 UTC, with a measured R2 size guard.
 - **WP3.3 External plugin socket: Shipped.** Unix socket and Windows named pipe, attestation, `call-op`, `forward` for a second OS user, and the machine read commands (`kitshn state`, `inspect`, `plugins`, `ops`).
 

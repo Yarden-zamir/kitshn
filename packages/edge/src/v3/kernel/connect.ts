@@ -3,6 +3,7 @@
 // 2. A daemon of protocol 3 gets `accepted`, then `grants`, `access` and `reach` on accept and after each graph or
 //    reconciler change (K-706), its stored plugin `state`, and the machine plugin ops that passed the one rule. A daemon of another protocol gets the legacy subset only: `accepted`
 //    and one `update` job to the release of this Worker, so no machine is stranded at the cutover (K-627, K-724).
+// 3. A daemon of protocol 3 on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import {
   PLACE_KIND,
@@ -22,6 +23,7 @@ import { Option, Schema } from "effect";
 import {
   HOSTNAME,
   V3_PROTOCOL,
+  isRelease,
   speaksExposureResult,
   decodeDaemonMessage,
   decodeFrame,
@@ -86,9 +88,9 @@ export const LEGACY_LOGS_TIMEOUT_MS = 20_000;
 export interface ConnectConfig {
   /** K-1209: the hosts that a daemon may sign: the admin host, then the old one during a host move. */
   readonly hosts: readonly string[];
-  /** K-627: the release that a daemon of another protocol updates to. */
+  /** K-627: the release that a daemon on another release updates to. */
   readonly release: string;
-  /** K-627: false keeps legacy daemons on their release: they get no `update` job. Missing counts as true. */
+  /** K-627: false keeps every daemon on its release: none gets an `update` job. Missing counts as true. */
   readonly upgradeLegacy?: boolean;
   /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
   readonly teamDomain?: string;
@@ -292,7 +294,16 @@ interface Attachment {
    * the release was kept; it is not equal to any release, so the next Worker release sends its `update` job again.
    */
   readonly updateSent: boolean | string;
+  /** The id of the `update` job that a v3 socket got. It has no row in `jobs`, so its result is matched here. */
+  readonly updateJob?: number;
 }
+
+/**
+ * K-627: the `meta` key of the release that the v3 daemon of a place installed last. A daemon that still reports
+ * another release after that rolled back (K-629), so it gets no second `update` job for the same release.
+ * Known limit: the row stays when its place goes. Revisit when `meta` gets other rows per place.
+ */
+const installedKey = (placeId: CardId) => `daemon-update:${placeId}`;
 
 const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as Attachment | null;
 
@@ -600,7 +611,7 @@ export class ConnectBridge {
           os: message.os,
           plugins: message.plugins,
         });
-        return;
+        return this.updateV3(socket);
       case "result": {
         const pending = this.calls.get(message.id);
         if (pending === undefined || pending.placeId !== attachment.placeId) return;
@@ -623,7 +634,9 @@ export class ConnectBridge {
       case "jobProgress":
         return this.jobProgress(attachment, message);
       case "jobResult":
-        return this.jobResult(attachment, message);
+        return message.id === attachment.updateJob
+          ? this.updateResult(attachment.placeId, message.result)
+          : this.jobResult(attachment, message);
       case "exposures":
         return this.exposures(socket, attachment, message.exposures, graph(), message.plugin);
       case "card-status":
@@ -713,6 +726,42 @@ export class ConnectBridge {
     const job = store.getJob(sql, String(message.id));
     if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
     appendJobOutput(sql, job.id, message.chunk);
+  }
+
+  /**
+   * K-627: sends the `update` job to each v3 daemon on another release. A hibernated socket can outlive a Worker
+   * deploy with no new `status`, so the Durable Object calls this once per wake.
+   */
+  updateDaemons(): void {
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) this.updateV3(socket);
+  }
+
+  /**
+   * K-627: one `update` job per release and socket to a signed v3 daemon that reports another release. Pause does not
+   * stop it, as for a legacy daemon: the update changes no map state. A daemon from source (`dev`) cannot swap its
+   * binary, and a Worker with no release (`local`, a test) names nothing to download, so neither starts a job.
+   */
+  private updateV3(socket: WebSocket): void {
+    const attachment = attachmentOf(socket);
+    if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
+    const { release } = this.config;
+    const { version, placeId } = attachment;
+    if (this.config.upgradeLegacy === false || !isRelease(release)) return;
+    if (version === null || version === "dev" || version === release) return;
+    if (attachment.updateSent === release) return;
+    // The daemon installed this release and came back on the old one: it rolled back, so a new job only loops.
+    if (store.getMeta(this.ctx.storage.sql, installedKey(placeId)) === release) return;
+    const id = Date.now();
+    socket.serializeAttachment({ ...attachment, updateSent: release, updateJob: id });
+    send(socket, { type: "job", id, command: { kind: "update", version: release } });
+  }
+
+  /** The end of the `update` job of `updateV3`. The daemon restarts after an install, so `status` shows the rest. */
+  private updateResult(placeId: CardId, result: { readonly ok: boolean; readonly output: string }) {
+    console.log(
+      `v3 daemon update of ${placeId} to ${this.config.release}: ${result.ok ? "installed" : "failed"} ${result.output.slice(0, 200)}`,
+    );
+    if (result.ok) store.putMeta(this.ctx.storage.sql, installedKey(placeId), this.config.release);
   }
 
   /**
