@@ -1,9 +1,10 @@
-import { VERIFIERS } from "@kitshn/core";
+import { VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
 import type { AccountApi, CloudflareConfig } from "../src/v3/kernel/cloudflare.ts";
 import type { Deployment } from "../src/v3/kernel/introspect.ts";
+import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
 import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
@@ -113,8 +114,14 @@ export class TestKitshnV3 extends KitshnV3 {
   /** `<repoId> <runId>` of each workflow rerun that an approved Ask started. */
   readonly reruns: string[] = [];
 
-  /** Each Web Push that a new Ask sent: the device endpoint and the message. */
+  /** Each Web Push that the object sent: the device endpoint and the message. */
   readonly pushes: { endpoint: string; message: object }[] = [];
+  /** The places whose daemon counts as connected; the kernel tests have no `/connect`. */
+  readonly online = new Set<string>();
+
+  protected override machineStatus(placeId: CardId): PlaceRuntimeInfo {
+    return { online: this.online.has(placeId), version: null, os: null };
+  }
 
   /** An endpoint that holds `gone` answers 410, as a push service does for a subscription that ended. */
   protected override sendPush(target: PushTarget, message: object): Promise<PushResult> {

@@ -4,6 +4,7 @@ import {
   cardTarget,
   effectiveAudience,
   evaluateRule,
+  PLACE_KIND,
   isOpName,
   leavesOf,
   opNames,
@@ -92,7 +93,19 @@ import {
   type JoinContext,
 } from "./join.ts";
 import { CF_APP_KIND, isReservedPluginName } from "../../core/kinds.ts";
-import { VAPID_META_KEY, askPushMessage, askPushTargets, parityRoute, removePushDevice } from "./parity.ts";
+import {
+  VAPID_META_KEY,
+  askPushMessage,
+  askPushTargets,
+  jobPushes,
+  machinePush,
+  nextOfflineDue,
+  noteMachineOffline,
+  parityRoute,
+  removePushDevice,
+  takeOfflineDue,
+  type PushDeviceTarget,
+} from "./parity.ts";
 import {
   pushTopic,
   sendPush,
@@ -488,23 +501,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Pushes a new Ask to the devices of its approvers (`askPushTargets`), so a tap opens `/ask/<askId>` on a phone. It
-   * runs in `waitUntil`, after the op answered. A device that the push service no longer takes goes; any other failure
-   * is logged, and the Ask still waits in the queue and the bell. No VAPID key or no admin host: no push.
+   * Sends one message to each device (K-1907). A device that the push service no longer takes goes; any other failure
+   * of a device is logged, and the event still shows in the bell. No VAPID key or no admin host: no push. `event`
+   * names the event and becomes the topic, so a newer push of the same event replaces one that still waits.
    */
-  private async pushAsk(askId: AskId): Promise<void> {
+  private async deliverPush(
+    targets: readonly PushDeviceTarget[],
+    message: object,
+    { urgency, event }: { readonly urgency: PushOptions["urgency"]; readonly event: string },
+  ): Promise<void> {
+    if (targets.length === 0) return;
     const sql = this.ctx.storage.sql;
     const jwk = store.getMeta(sql, VAPID_META_KEY);
     const host = this.deployment()?.host;
-    const ask = store.getAsk(sql, askId);
-    if (jwk === null || host === undefined || ask === null) return;
-    const graph = loadGraph(sql);
-    const targets = askPushTargets(sql, graph, ask, Date.now());
-    if (targets.length === 0) return;
-    const message = askPushMessage(graph, ask);
+    if (jwk === null || host === undefined) return;
     const key = await vapidKey(jwk);
     if (key === null) return;
-    const options: PushOptions = { urgency: "high", topic: await pushTopic(`ask:${askId}`) };
+    const options: PushOptions = { urgency, topic: await pushTopic(event) };
     await Promise.all(
       targets.map(async ({ viewer, device }) => {
         const target = { endpoint: device.endpoint, p256dh: device.keys.p256dh, auth: device.keys.auth };
@@ -520,8 +533,80 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
+  /** Runs a push in `waitUntil`, after the caller answered. A push that fails is logged and breaks nothing else. */
+  private pushLater(what: string, push: () => Promise<void>): void {
+    this.ctx.waitUntil(
+      push().catch((pushError: unknown) => {
+        console.error(`v3 push of ${what} failed`, pushError);
+      }),
+    );
+  }
+
+  /** Pushes a new Ask to the devices of its approvers (`askPushTargets`), so a tap opens `/ask/<askId>` on a phone. */
+  private async pushAsk(askId: AskId): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const ask = store.getAsk(sql, askId);
+    if (ask === null) return;
+    const graph = loadGraph(sql);
+    await this.deliverPush(askPushTargets(sql, graph, ask, Date.now()), askPushMessage(graph, ask), {
+      urgency: "high",
+      event: `ask:${askId}`,
+    });
+  }
+
+  /** Pushes a failed job to the people who see it in the bell (`jobPushes`). */
+  private async pushFailedJob(jobId: string): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const job = store.getJob(sql, jobId);
+    if (job === null || job.state !== "failed") return;
+    await Promise.all(
+      jobPushes(sql, loadGraph(sql), job, Date.now()).map(({ targets, message }) =>
+        this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
+      ),
+    );
+  }
+
+  /**
+   * The daemon of a place disconnected: the place waits for `MACHINE_OFFLINE_GRACE_MS`, and the alarm then pushes it
+   * when it is still offline. It never throws, because a socket close calls it. Known limit: a socket that ends with
+   * no close event, such as on a deploy of the Worker, starts no episode, so a machine that never connects again
+   * after it pushes nothing; the bell still shows it. Revisit when `/connect` records a last-seen time.
+   */
+  machineWentOffline(placeId: CardId, now: number): void {
+    try {
+      noteMachineOffline(this.ctx.storage.sql, placeId, now);
+    } catch (noteError) {
+      console.error(`v3 offline episode of ${placeId} not recorded`, noteError);
+      return;
+    }
+    void this.scheduleAlarm(null).catch((scheduleError: unknown) => {
+      console.error(`v3 alarm for the offline push of ${placeId} not scheduled`, scheduleError);
+    });
+  }
+
+  /**
+   * Pushes each machine whose grace time ended at `now` and that is still offline (`machinePush`). A machine that
+   * connected again, or whose place card went away, pushes nothing. The alarm calls it; tests call it with a chosen
+   * time. Known limit: these pushes share the subrequests of the alarm run with the reconciler (K-406), so a push
+   * over the limit fails and is logged. Revisit if offline pushes get lost.
+   */
+  async pushOfflineMachines(now: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const due = takeOfflineDue(sql, now).filter((placeId) => !this.machineStatus(placeId).online);
+    if (due.length === 0) return;
+    const graph = loadGraph(sql);
+    await Promise.all(
+      due.map(async (placeId) => {
+        const place = graph.cards.get(placeId);
+        if (place === undefined || place.kind !== PLACE_KIND) return;
+        const { targets, message } = machinePush(sql, graph, place, now);
+        await this.deliverPush(targets, message, { urgency: "normal", event: `machine:${placeId}` });
+      }),
+    );
+  }
+
   /** The live status of a machine's daemon, for place matching. Offline when this kitshn takes no daemons. */
-  private machineStatus(placeId: CardId): PlaceRuntimeInfo {
+  protected machineStatus(placeId: CardId): PlaceRuntimeInfo {
     return this.bridge()?.status(placeId) ?? { online: false, version: null, os: null };
   }
 
@@ -663,6 +748,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   console.error("v3 reconcile after a daemon exposure change not scheduled", scheduleError);
                 }),
               (bundleId) => this.onBundleDone(bundleId),
+              (placeId) => this.machineWentOffline(placeId, Date.now()),
             );
     }
     return this.connectOnce;
@@ -1266,12 +1352,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
     this.publish(outcome.events);
     for (const { event } of outcome.events)
-      if (event.type === "ask.created")
-        this.ctx.waitUntil(
-          this.pushAsk(event.askId).catch((pushError: unknown) => {
-            console.error(`v3 push of Ask ${event.askId} failed`, pushError);
-          }),
-        );
+      if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     if (outcome.result.ok) {
       const reconcile =
         this.cloudflare() !== null && outcome.events.some(({ event }) => event.type === "graph.changed");
@@ -1284,10 +1365,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Sends events to open tabs, and the new grant tables to daemons after a graph change. Public, so plugins (for
-   * example `job.updated`) push through the same sockets.
+   * example `job.updated`) push through the same sockets. Every job state passes here, so a job that failed also
+   * goes to the push devices of the people who see it.
    */
   publish(broadcasts: readonly Broadcast[]): void {
     if (broadcasts.some(({ event }) => event.type === "graph.changed")) this.pushGrants();
+    for (const { event } of broadcasts)
+      if (event.type === "job.updated" && event.state === "failed")
+        this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
     for (const { event, to } of broadcasts) {
       const sockets =
         to === "all"
@@ -1324,8 +1409,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), the next timed Wire, or the next
-   * daily backup run. It never moves a pending alarm later, so frequent writes cannot push an earlier expiry away. A
+   * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), the next timed Wire, the next
+   * daily backup run, or the end of the grace time of an offline machine. It never moves a pending alarm later, so
+   * frequent writes cannot push an earlier expiry away. A
    * Wire expiry that is already past waits for `due`, so an expiry that keeps failing cannot spin the alarm. The daily
    * run counts only with backups on and a card to back up, so an object without backups never wakes for it.
    */
@@ -1336,9 +1422,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // The run records its day before any step, so a past time here runs it once and then moves to tomorrow.
     const daily =
       this.backups() !== null && dailyBackupCards(sql).length > 0 ? nextDailyBackupAt(sql, now) : null;
-    const times = [due, expiry !== null && (due === null || expiry > now) ? expiry : null, daily].filter(
-      (time): time is number => time !== null,
-    );
+    // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
+    // retry time, so it cannot spin the alarm. Every op sets the alarm, so a bad row here must not fail it.
+    let offline: number | null = null;
+    try {
+      offline = nextOfflineDue(sql);
+    } catch (offlineError) {
+      console.error("v3 offline episodes not read", offlineError);
+    }
+    const times = [
+      due,
+      expiry !== null && (due === null || expiry > now) ? expiry : null,
+      daily,
+      offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
+    ].filter((time): time is number => time !== null);
     if (times.length === 0) return;
     const next = Math.min(...times);
     const current = await this.ctx.storage.getAlarm();
@@ -1393,8 +1490,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, and sets
-   * the next due time. It never throws.
+   * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, pushes
+   * the machines that stayed offline, and sets the next due time. It never throws.
    */
   override async alarm(): Promise<void> {
     try {
@@ -1415,6 +1512,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.dailyBackups(now);
       } catch (backupError) {
         console.error("v3 daily backups failed", backupError);
+      }
+      try {
+        await this.pushOfflineMachines(now);
+      } catch (offlineError) {
+        console.error("v3 offline pushes failed", offlineError);
       }
       if (this.reconcileAgain) due = Date.now();
       await this.scheduleAlarm(due);

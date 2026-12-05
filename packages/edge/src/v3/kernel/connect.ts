@@ -375,6 +375,8 @@ export class ConnectBridge {
     private readonly exposuresChanged: () => void = () => {},
     /** Called when a job referencing an R2 deploy bundle finishes so the temporary archive is deleted. */
     private readonly bundleDone: (bundleId: string) => void = () => {},
+    /** The last socket of a place that was online closed, so its machine is offline now. */
+    private readonly wentOffline: (placeId: CardId) => void = () => {},
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no Path A address may name one. */
@@ -742,11 +744,15 @@ export class ConnectBridge {
   closed(socket: WebSocket) {
     const attachment = attachmentOf(socket);
     if (attachment === null) return;
-    // A replaced socket closes after its successor opened; only the last socket of a place ends its work.
-    const others = this.ctx
-      .getWebSockets(placeTag(attachment.placeId))
-      .filter((other) => other !== socket && other.readyState === WebSocket.OPEN);
+    // A replaced socket closes after its successor is accepted; only sockets past the challenge keep the place online.
+    const others = this.ctx.getWebSockets(placeTag(attachment.placeId)).filter((other) => {
+      if (other === socket || other.readyState !== WebSocket.OPEN) return false;
+      const otherAttachment = attachmentOf(other);
+      return otherAttachment !== null && otherAttachment.phase !== "challenged";
+    });
     if (others.length > 0) return;
+    // A socket that never passed the challenge was never online, so its close starts no offline episode.
+    if (attachment.phase !== "challenged") this.wentOffline(attachment.placeId);
     const gone = new Error(`The machine ${attachment.placeId} disconnected.`);
     for (const [id, pending] of this.calls)
       if (pending.placeId === attachment.placeId) {
