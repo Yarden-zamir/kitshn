@@ -656,13 +656,6 @@ export class ConnectBridge {
       claimed: claimedHostnames(sql, graph, placeId, plugin),
     });
     for (const { reason } of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
-    if (plugin !== undefined && speaksExposureResult(attachment.protocol ?? "3.0.0"))
-      send(socket, {
-        type: "exposure-result",
-        plugin,
-        accepted: accepted.map(({ cardId, hostname }) => ({ cardId, hostname })),
-        dropped,
-      });
     const key = exposureScopeKey(placeId, plugin);
     const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, key);
     const next = JSON.stringify(accepted);
@@ -704,6 +697,13 @@ export class ConnectBridge {
         }
       }
     }
+    if (plugin !== undefined && speaksExposureResult(attachment.protocol ?? "3.0.0"))
+      send(socket, {
+        type: "exposure-result",
+        plugin,
+        accepted: accepted.map(({ cardId, hostname }) => ({ cardId, hostname })),
+        dropped,
+      });
     if (!changed) return;
     this.exposuresChanged();
   }

@@ -14,8 +14,13 @@ import { Schema } from "effect";
  */
 export const V3_PROTOCOL = "3.1.0";
 
-/** Whether a daemon of protocol 3 that named `protocol` in its `answer` reads `exposure-result` (minor 1 or later). */
-export const speaksExposureResult = (protocol: string): boolean => Number(protocol.split(".")[1]) >= 1;
+/** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
+export function speaksExposureResult(protocol: string): boolean {
+  const [majorText, minorText] = protocol.split(".");
+  const major = Number(majorText);
+  const minor = Number(minorText);
+  return Number.isInteger(major) && Number.isInteger(minor) && (major > 3 || (major === 3 && minor >= 1));
+}
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
