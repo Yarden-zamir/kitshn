@@ -247,6 +247,7 @@ export const AccessMatrix = memo(function AccessMatrix({
 
   const pressChip = (wire: Wire, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
+    dragged.current = false;
     // The chip keeps the pointer while it leaves its row. jsdom has no pointer capture.
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setWireDrag({

@@ -297,7 +297,10 @@ export const quickApprove = (move: PendingMove) => approveInput(move.ask, defaul
 export async function answerMove(source: AskSource, move: PendingMove, approve: boolean): Promise<string> {
   const input = approve ? quickApprove(move) : { askId: move.ask.id, answer: "deny" as const };
   try {
-    const result = await source.answer(input, { passkey: move.ask.needsPasskey, keepalive: false });
+    const result = await source.answer(input, {
+      passkey: approve && move.ask.needsPasskey,
+      keepalive: false,
+    });
     if (!result.ok) return resultNotice(result) ?? "The Ask was not answered.";
   } catch (error) {
     return `Could not answer the Ask: ${String(error)}`;
