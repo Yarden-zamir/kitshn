@@ -503,15 +503,15 @@ async function runPlugin(
 }
 
 /** Records a `jobs` row around an op that declares `job`, and pushes each state of it. */
-async function withJob<T>(
+async function withJob(
   storage: Storage,
   graph: Graph,
   caller: Caller,
   call: PreparedCall,
   now: number,
   publish: PluginRun["publish"],
-  run: () => Promise<T>,
-): Promise<T> {
+  run: () => Promise<unknown>,
+): Promise<unknown> {
   const kind = call.op.job;
   if (kind === undefined) return run();
   const need = call.requirements.find((requirement) => requirement.targetKind === "card");
@@ -533,17 +533,79 @@ async function withJob<T>(
     const line = typeof progress === "string" ? progress : null;
     publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: "all" }]);
   };
+  // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
+  const fail = (error: unknown) =>
+    save({
+      ...job,
+      state: "failed",
+      summary: error instanceof PluginError ? error.message : "The op failed inside kitshn.",
+    });
   save(job);
+  let output: unknown;
   try {
-    const output = await run();
-    save({ ...job, state: "succeeded" });
-    return output;
+    output = await run();
   } catch (error) {
-    // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
-    const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
-    save({ ...job, state: "failed", summary });
+    fail(error);
     throw error;
   }
+  if (!(output instanceof ReadableStream)) {
+    save({ ...job, state: "succeeded" });
+    return output;
+  }
+  // A stream op runs until its stream ends, so the job ends with the stream, once. Known limit: if the Durable Object
+  // restarts or evicts while a stream is open, its row stays `running`; revisit when an orphan-job sweep or detached
+  // job tracking lands (#401).
+  let settled = false;
+  const settle = (end: () => void) => {
+    if (settled) return;
+    settled = true;
+    end();
+  };
+  return untilEnd(output as ReadableStream<Uint8Array>, {
+    done: () => settle(() => save({ ...job, state: "succeeded" })),
+    failed: (error) => settle(() => fail(error)),
+    cancelled: () => settle(() => save({ ...job, state: "canceled", summary: STREAM_CANCELLED })),
+  });
+}
+
+const STREAM_CANCELLED = "The stream was closed before it finished.";
+
+/**
+ * Passes the bytes of `source` through and reports how it ended. Each read pulls one chunk from `source`, so this
+ * wrapper adds no buffer of its own, and a cancel reaches the source (the daemon then stops the command).
+ */
+function untilEnd(
+  source: ReadableStream<Uint8Array>,
+  end: { done: () => void; failed: (error: unknown) => void; cancelled: () => void },
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let cancelled = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          if (cancelled) return;
+          end.failed(error);
+          controller.error(error);
+          return;
+        }
+        if (cancelled) return;
+        if (chunk.done) {
+          end.done();
+          controller.close();
+        } else controller.enqueue(chunk.value);
+      },
+      async cancel(reason) {
+        cancelled = true;
+        end.cancelled();
+        await reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
