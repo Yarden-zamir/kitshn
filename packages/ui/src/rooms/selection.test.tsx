@@ -498,11 +498,17 @@ describe("selection", () => {
       within(within(panel).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
     );
     await userEvent.click(within(panel).getByRole("button", { name: "Add Wire" }));
+    // The chip mounts again when the Worker gives the new Wire its id, so the click waits for that.
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("wire.set", expect.objectContaining({ who: "sam" })),
+    );
     call.mockClear();
-
-    await userEvent.click(await within(panel).findByRole("button", { name: "Hoist sam VIEW to Sites" }));
-    // Every other card in Sites would get sam, so the first click only previews it.
-    expect(within(panel).getByRole("status").textContent).toMatch(/other cards in Sites also get sam VIEW/);
+    await waitFor(async () => {
+      const up = within(panel).queryByRole("button", { name: "Hoist sam VIEW to Sites" });
+      if (up) await userEvent.click(up);
+      // Every other card in Sites would get sam, so the first click only previews it.
+      expect(within(panel).getByRole("status").textContent).toMatch(/other cards in Sites also get sam VIEW/);
+    });
     expect(call).not.toHaveBeenCalled();
     await userEvent.click(within(panel).getByRole("button", { name: "Hoist anyway" }));
     await waitFor(() => expect(names(call)).toEqual(["wire.set", "wire.delete"]));

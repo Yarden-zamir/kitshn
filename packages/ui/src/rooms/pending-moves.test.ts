@@ -1,7 +1,8 @@
 import { buildGraph, type AskId, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import type { AskView } from "../ask/model.ts";
-import { demoGraph, demoMoveAsks } from "./demo.ts";
+import { demoMoveAsks } from "../ask/demo.ts";
+import { demoGraph } from "./demo.ts";
 import { layoutRoomsFrom } from "./model.ts";
 import { connectorPath, placeMoves } from "./PendingMoves.tsx";
 import { ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";

@@ -2325,9 +2325,6 @@ button.chip:hover .chip-tag {
 .matrix-strip > * + * {
   margin-left: 5px;
 }
-.strip-cancel {
-  float: right;
-}
 .move-summary .impact-why {
   flex: 1 1 10rem;
 }

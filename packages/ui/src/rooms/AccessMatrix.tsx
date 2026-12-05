@@ -973,11 +973,6 @@ export const AccessMatrix = memo(function AccessMatrix({
           {shown && (
             <div className={cx("matrix-strip", `strip-${shown.tone}`)} role="status">
               {shown.strip}
-              {action?.sticky && (
-                <Button size="sm" className="strip-cancel" onClick={cancel}>
-                  Cancel
-                </Button>
-              )}
             </div>
           )}
           <footer className="matrix-footer">
@@ -995,6 +990,11 @@ export const AccessMatrix = memo(function AccessMatrix({
               direct
             </span>
             <span className="matrix-footer-actions">
+              {action?.sticky && (
+                <Button size="sm" onClick={cancel}>
+                  Cancel
+                </Button>
+              )}
               {canHoist &&
                 hoistGate &&
                 actionButton(

@@ -1,8 +1,11 @@
-// The `?demo=1` fixture: a queue of three Asks and a fake Worker, so the route runs with no backend.
+// The `?demo=1` fixture: a queue of Asks, the pending moves of the demo map and a fake Worker, so the route runs
+// with no backend.
 import type { AskId, CardId, ChangeId, MemberId, RoomId, WireId } from "@kitshn/core/client";
 import { DURATIONS, type AskView } from "./model.ts";
 import type { AskSource } from "./source.ts";
 
+/** The leaf Member that the demo runs as. */
+export const DEMO_VIEWER = "you" as MemberId;
 const MINUTE = 60_000;
 const LATENCY_MS = 350;
 
@@ -99,12 +102,90 @@ export function demoAsks(now: number): AskView[] {
   ];
 }
 
+/** A pending move Ask, with the exact text that the kernel stores (askText of packages/edge/src/v3/kernel/asks.ts). */
+function moveAsk(
+  id: string,
+  caller: AskView["caller"],
+  approver: string,
+  cardRef: { readonly id: string; readonly name: string },
+  from: { readonly id: string; readonly name: string },
+  toRoomId: string,
+  reason: string | null,
+  expiresAt: number,
+): AskView {
+  return {
+    id: id as AskId,
+    caller,
+    approver,
+    card: { id: cardRef.id as CardId, name: cardRef.name },
+    room: { id: from.id as RoomId, name: from.name },
+    op: "card.move",
+    level: "control",
+    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId })}`,
+    reason,
+    requested: "once",
+    needsPasskey: false,
+    expiresAt,
+    state: { status: "pending" },
+    placeRunsOn: null,
+    choices: null,
+    chosenPlaceId: null,
+  };
+}
+
+/** The pending moves of the demo: one that an agent asks you to approve, and a card and a Folder of yours that wait for dana. */
+export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; readonly mine: AskView[] } {
+  return {
+    toAnswer: [
+      moveAsk(
+        "ask-move-docs",
+        { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" },
+        "you",
+        { id: "docs", name: "docs" },
+        { id: "sites", name: "Sites" },
+        "home-lab",
+        "Serve the docs next to riffle on the home lab.",
+        now + 40 * MINUTE,
+      ),
+    ],
+    mine: [
+      moveAsk(
+        "ask-move-minecraft",
+        { id: DEMO_VIEWER, name: "you", verifier: "person" },
+        "dana",
+        { id: "minecraft", name: "minecraft" },
+        { id: "games", name: "Games" },
+        "sites",
+        null,
+        now + 55 * MINUTE,
+      ),
+      {
+        ...moveAsk(
+          "ask-move-previews",
+          { id: DEMO_VIEWER, name: "you", verifier: "person" },
+          "dana",
+          { id: "previews", name: "Previews" },
+          { id: "sites", name: "Sites" },
+          "games",
+          null,
+          now + 50 * MINUTE,
+        ),
+        // A Folder move names no card: the kernel stores the Room of the Folder.
+        card: null,
+        op: "room.move",
+        command: `room.move ${JSON.stringify({ roomId: "previews", toParentRoomId: "games" })}`,
+      },
+    ],
+  };
+}
+
 const wait = () => new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
 
 export function demoSource(): AskSource {
   let wires = 0;
   return {
-    load: async () => demoAsks(Date.now()),
+    // The move that waits for the viewer comes last: the queue opens on the deploy Ask as before.
+    load: async () => [...demoAsks(Date.now()), ...demoMoveAsks(Date.now()).toAnswer],
     async answer(input) {
       await wait();
       const timed = input.answer === "approve" && input.duration !== "once";

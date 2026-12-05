@@ -169,7 +169,6 @@
   min-height: 22px;
 }
 .matrix-diff.mini .chip {
-  height: 22px;
   padding: 1px 6px;
   font-size: 0.72rem;
 }
@@ -187,4 +186,19 @@
   gap: 6px;
   min-width: 0;
   font-size: 0.82rem;
+}
+
+/* A chip in a tier row never hides its Member: in a narrow matrix its tags wrap to a second line instead. */
+.tier-chips .chip {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  height: auto;
+  min-height: 26px;
+}
+.tier-chips .chip > .clip {
+  flex: none;
+  max-width: 100%;
+}
+.matrix-diff.mini .tier-chips .chip {
+  min-height: 22px;
 }
