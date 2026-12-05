@@ -1,6 +1,5 @@
 // Property test: on random graphs, the rule, the Access compiler, the daemon grant tables, the doors and K-105 agree
-// with each other and with a naive oracle that reads the raw Wires without the audience engine. The rule alone adds
-// the admin path into Private.
+// with each other and with a naive oracle that reads the raw Wires without the audience engine.
 import { describe, expect, it } from "vitest";
 import { effectiveAudience } from "./audience.ts";
 import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
@@ -77,8 +76,6 @@ function oracle(input: GraphInput) {
     );
     return askable ? "ask" : "refuse";
   };
-  const admin = input.cards.find((card) => card.kind === "admin");
-  if (!admin) throw new Error("random graphs always have an admin card");
   const inPrivate = (target: Target) =>
     target.targetKind === "room"
       ? target.targetId === PRIVATE_ROOM_ID
@@ -96,13 +93,6 @@ function oracle(input: GraphInput) {
     /** The daemon grant tables also hold places (Path A). */
     isDaemonReach: (leaf: MemberId) => ["person", "token", "place"].includes(verifierOf(leaf) ?? ""),
     audienceVerdict,
-    /** The rule: the audience, plus full `control` on admin covering every op requirement. */
-    verdict(leaf: MemberId, need: Requirement, passkey: boolean, now: number) {
-      const plain = audienceVerdict(leaf, need, passkey, now);
-      const full: Requirement = { ...cardTarget(admin.id), level: "control", op: null };
-      const ownsAdmin = covering(leaf, full, passkey, now).some((w) => w.asks === null);
-      return plain !== "run" && ownsAdmin ? "run" : plain;
-    },
     inPrivate,
   };
 }
@@ -142,20 +132,15 @@ describe("property: every consumer of the audience agrees", () => {
                   ).verdict;
                   same(
                     got,
-                    truth.verdict(leaf, need, passkey, now),
+                    truth.audienceVerdict(leaf, need, passkey, now),
                     `${at} ${JSON.stringify({ need, leaf, passkey, now })}`,
                   );
                   seen[got]++;
-                  if (
-                    truth.inPrivate(target) &&
-                    got === "run" &&
-                    truth.audienceVerdict(leaf, need, passkey, now) !== "run"
-                  )
-                    seen.privateRun++;
+                  // Private holds no Wires of its own, so a run there comes from the top Room or from the card.
+                  if (truth.inPrivate(target) && got === "run") seen.privateRun++;
                 }
 
         for (const card of input.cards) {
-          // The admin path into Private is the rule's alone, so the projections follow the Wires (check 1 ties both).
           const runs = (leaf: MemberId, level: Level, passkey: boolean) =>
             truth.audienceVerdict(leaf, { ...cardTarget(card.id), level, op: null }, passkey, now) === "run";
           const access = compileAccess(graph, card.id, now);
@@ -204,10 +189,8 @@ describe("property: every consumer of the audience agrees", () => {
           }
         }
 
-        // 6. K-105 passes exactly when a person still runs `control` on admin after every timed Wire ended.
+        // 6. K-105 passes exactly when a person still runs `control` on the top Room after every timed Wire ended.
         const k105 = checkK105(graph, now);
-        const admin = input.cards.find((card) => card.kind === "admin");
-        if (!admin) throw new Error("random graphs always have an admin card");
         const owners = leafIds.filter(
           (leaf) =>
             truth.isPerson(leaf) &&
@@ -216,7 +199,7 @@ describe("property: every consumer of the audience agrees", () => {
               {
                 caller: leaf,
                 passkey: true,
-                requirements: [{ ...cardTarget(admin.id), level: "control", op: null }],
+                requirements: [{ ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null }],
               },
               NEVER,
             ).verdict === "run",

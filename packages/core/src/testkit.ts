@@ -1,6 +1,5 @@
 // Builders and a seeded random graph for the tests. Not exported from the package.
 import {
-  ADMIN_KIND,
   KITSHN_ROOM_ID,
   LEVELS,
   PLACE_KIND,
@@ -81,14 +80,22 @@ export const wire = (id: string, target: Target, who: string, options: WireOptio
 });
 
 /**
- * A small world: a top-level Room `home` with the admin card, a Room `work` with the Folder `proj`, an empty
- * `private` Room, and the leaves alice and bob (persons), ci (token), gh (repo) and box (place).
+ * A small world: the top Room `kitshn`, a top-level Room `home`, a Room `work` with the Folder `proj`, an empty
+ * `private` Room, and the leaves alice and bob (persons), ci (token), gh (repo) and box (place). A `more.rooms`
+ * entry with the id of the top Room replaces it.
  */
 export function world(wires: readonly Wire[] = [], more: Partial<GraphInput> = {}): GraphInput {
+  const ownTop = (more.rooms ?? []).some((each) => each.id === KITSHN_ROOM_ID);
   return {
-    rooms: [room("home"), room("work"), room("proj", "work"), room("private"), ...(more.rooms ?? [])],
+    rooms: [
+      ...(ownTop ? [] : [room(KITSHN_ROOM_ID)]),
+      room("home"),
+      room("work"),
+      room("proj", "work"),
+      room("private"),
+      ...(more.rooms ?? []),
+    ],
     cards: [
-      card("admin", "home", { kind: ADMIN_KIND }),
       card("box", "home", { kind: PLACE_KIND }),
       card("app", "proj", { placeId: "box" }),
       card("doc", "work"),
@@ -163,8 +170,8 @@ export function randomGraph(seed: number): GraphInput {
 
   // Cards and Folders never sit in the top Room, so it joins after the card Rooms are picked from.
   const roomIds = rooms.map((r) => r.id);
-  if (rng.chance(0.5)) rooms.push(room(KITSHN_ROOM_ID));
-  const cards: Card[] = [card("admin", rng.pick(roomIds), { kind: ADMIN_KIND })];
+  rooms.push(room(KITSHN_ROOM_ID));
+  const cards: Card[] = [];
   for (let i = 0; i < placeCount; i++) cards.push(card(`p${i}`, rng.pick(roomIds), { kind: PLACE_KIND }));
   const cardCount = rng.int(1, 5);
   for (let i = 0; i < cardCount; i++)

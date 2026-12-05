@@ -2,11 +2,11 @@
 // There is no branch for agents or humans: every caller is a leaf Member.
 import { effectiveAudience, isActive, type Audience, type Grant } from "./audience.ts";
 import {
-  adminCard,
   asTarget,
   atLeast,
   cardTarget,
   effectiveWires,
+  KITSHN_ROOM_ID,
   getLeaf,
   getWire,
   leavesOf,
@@ -78,29 +78,12 @@ function audiences(graph: Graph, now: number) {
   };
 }
 
-/**
- * Full `control` on admin (no op list, no Ask) covers every op requirement in the rule, including Private and Rooms
- * with no owner Wire: an owner can always move, edit, wire or undo anywhere on the map. Like `ops` and `asks` Wires,
- * this path lives in the rule only; Access, grant tables and doors still read only the card's Wires so admin gets no
- * unintended visitor reach.
- */
-function ownsAdmin(graph: Graph, audienceOf: (target: Target) => Audience, request: CallRequest): boolean {
-  const admin = adminCard(graph);
-  if (admin === null) return false;
-  const full: Requirement = { ...cardTarget(admin.id), level: "control", op: null };
-  return audienceOf(full).grants.some(
-    (grant) => grant.leafId === request.caller && grant.asks === null && covers(grant, full, request.passkey),
-  );
-}
-
 /** Run, Ask or Refuse for one call. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
   getLeaf(graph, request.caller);
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
   const audienceOf = audiences(graph, now);
-  let adminChecked: boolean | null = null;
-  const isAdmin = () => (adminChecked ??= ownsAdmin(graph, audienceOf, request));
   const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
   const missing: Missing[] = [];
 
@@ -109,7 +92,6 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
       (grant) => grant.leafId === request.caller && covers(grant, requirement, request.passkey),
     );
     if (mine.some((grant) => grant.asks === null)) continue;
-    if (isAdmin()) continue;
     // Guardrail 3: an approver set that holds only the caller can never answer, so it does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
       (approver) => [...leavesOf(graph, approver)].some((leaf) => leaf !== request.caller),
@@ -185,14 +167,9 @@ export type KernelCall = {
 /** The kernel mutation gates: the requirements of a kernel op, all at `control`. */
 export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[] {
   const control = (target: Target): Requirement => ({ ...target, level: "control", op: call.op });
-  const admin = () => {
-    const card = adminCard(graph);
-    if (!card) throw new Error("The graph has no admin card");
-    return control(cardTarget(card.id));
-  };
-  const isPrivate = (roomId: RoomId) => roomId === PRIVATE_ROOM_ID;
-  /** The Private room holds no Wires, so `admin` stands in for `control` on it. */
-  const room = (roomId: RoomId) => (isPrivate(roomId) ? admin() : control(roomTarget(roomId)));
+  /** What only an owner does: `control` on the top Room, which every other Room inherits. */
+  const admin = () => control(roomTarget(KITSHN_ROOM_ID));
+  const room = (roomId: RoomId) => control(roomTarget(roomId));
   switch (call.op) {
     case "card.create":
       return call.input.placeId === null
@@ -208,9 +185,9 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "room.delete":
       return [room(call.input.roomId)];
     case "card.move":
-      return isPrivate(call.input.toRoomId)
+      return call.input.toRoomId === PRIVATE_ROOM_ID
         ? [control(cardTarget(call.input.cardId))]
-        : [control(cardTarget(call.input.cardId)), control(roomTarget(call.input.toRoomId))];
+        : [control(cardTarget(call.input.cardId)), room(call.input.toRoomId)];
     case "card.set_public":
       return [control(cardTarget(call.input.cardId))];
     case "room.create":

@@ -1,15 +1,11 @@
 // The check of the move from the admin card to the top Room (`scripts/top-room-check.ts`). It compares two
 // `kitshn state --json` exports of an owner: the Access policy of every card, and the verdict of the rule for every
-// leaf over every op and target. It also runs the rule as it is after the admin path goes, so the owner sees what
-// that removal changes before it ships. Delete this file and the script when the admin card is gone.
+// leaf over every op and target. Delete this file and the script when no map holds an old admin card.
 import { effectiveAudience } from "./audience.ts";
 import { compileAccess, type AccessAllow } from "./compile.ts";
 import {
-  ADMIN_KIND,
   KITSHN_ROOM_ID,
   LEVELS,
-  PRIVATE_ROOM_ID,
-  adminCard,
   buildGraph,
   canUsePasskey,
   cardTarget,
@@ -125,42 +121,10 @@ export function graphInputOf(state: StateExport): GraphInput {
   };
 }
 
-type Verdict = "run" | "ask" | "refuse" | "absent";
-
-/** A graph with the rule that reads it: the target that stands in for another one, or null when it has none. */
-interface World {
-  readonly graph: Graph;
-  readonly standIn: (target: Target) => Target | null;
-}
+type Verdict = "run" | "ask" | "refuse";
 
 const has = (graph: Graph, target: Target) =>
   target.targetKind === "room" ? graph.rooms.has(target.targetId) : graph.cards.has(target.targetId);
-
-/** The rule of today: the Private room holds no Wires, so the admin card stands in for it. */
-function worldOfToday(input: GraphInput): World {
-  const graph = buildGraph(input);
-  const admin = adminCard(graph);
-  return {
-    graph,
-    standIn: (target) =>
-      target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID
-        ? admin && cardTarget(admin.id)
-        : target,
-  };
-}
-
-/** The rule after the admin path goes: no admin card, and the top Room stands in for it. */
-function worldWithoutAdmin(input: GraphInput): World {
-  const admins = new Set(input.cards.filter((card) => card.kind === ADMIN_KIND).map((card) => card.id));
-  const isAdmin = (target: Target) => target.targetKind === "card" && admins.has(target.targetId);
-  const graph = buildGraph({
-    ...input,
-    cards: input.cards.filter((card) => !admins.has(card.id)),
-    wires: input.wires.filter((wire) => !isAdmin(wire)),
-  });
-  const top = graph.rooms.has(KITSHN_ROOM_ID) ? roomTarget(KITSHN_ROOM_ID) : null;
-  return { graph, standIn: (target) => (isAdmin(target) ? top : target) };
-}
 
 interface Check {
   readonly caller: MemberId;
@@ -171,13 +135,11 @@ interface Check {
   readonly op: string | null;
 }
 
-function verdictOf(world: World, check: Check, now: number): Verdict {
-  const target = world.standIn(check.target);
-  if (target === null || !has(world.graph, target)) return "absent";
-  if (world.graph.members.get(check.caller)?.kind !== "leaf") return "absent";
-  const requirements = [{ ...target, level: check.level, op: check.op }];
-  return evaluateRule(world.graph, { caller: check.caller, passkey: check.passkey, requirements }, now)
-    .verdict;
+/** The verdict of the rule, or null when the graph has no such target or leaf: it has no verdict to compare. */
+function verdictOf(graph: Graph, check: Check, now: number): Verdict | null {
+  if (!has(graph, check.target) || graph.members.get(check.caller)?.kind !== "leaf") return null;
+  const requirements = [{ ...check.target, level: check.level, op: check.op }];
+  return evaluateRule(graph, { caller: check.caller, passkey: check.passkey, requirements }, now).verdict;
 }
 
 /**
@@ -230,24 +192,17 @@ export interface TopRoomReport {
   readonly checks: number;
   /** What Cloudflare Access lets in for each card, from the first export to the second. */
   readonly access: readonly AccessChange[];
-  /** The rule of today, from the first export to the second. */
+  /** The rule, from the first export to the second, for each leaf and target that both exports hold. */
   readonly verdicts: readonly VerdictChange[];
-  /** The second export, from the rule of today to the rule after the admin path goes. */
-  readonly withoutAdmin: readonly VerdictChange[];
+  /** The Rooms and cards that only one export holds, such as the deleted admin card, as target keys. */
+  readonly onlyBefore: readonly string[];
+  readonly onlyAfter: readonly string[];
   /** The persons that hold the top Room for K-105: permanent `control` with no op list and no Ask. */
   readonly owners: readonly string[];
-  /**
-   * The part of `withoutAdmin` that stops the admin path from going: a named op that gets a worse verdict, in the best
-   * session of its caller (a passkey session when the leaf can use one). Only the full level may change, because an
-   * `ops: ["*"]` Wire never gives it, and a session with no passkey may lose what a passkey Wire needs.
-   */
-  readonly losses: readonly VerdictChange[];
 }
 
-/** Ready to remove the admin path: a person holds the top Room, and no leaf loses a named op. */
-export const isReady = (report: TopRoomReport) => report.owners.length > 0 && report.losses.length === 0;
-
-const RANK: Record<Verdict, number> = { run: 2, ask: 1, refuse: 0, absent: 0 };
+/** K-105 holds on the second export: a person holds the top Room. */
+export const isReady = (report: TopRoomReport) => report.owners.length > 0;
 
 const allowKey = (entry: AccessAllow) => `${entry.leafId}\n${entry.needsPasskey}`;
 
@@ -272,7 +227,7 @@ function accessChanges(before: Graph, after: Graph, now: number): AccessChange[]
   return changes;
 }
 
-/** The persons that hold the top Room as K-105 counts them. Empty: the admin path cannot go yet. */
+/** The persons that hold the top Room as K-105 counts them. */
 export function topRoomOwners(graph: Graph, now: number): string[] {
   if (!graph.rooms.has(KITSHN_ROOM_ID)) return [];
   const owners = new Set<string>();
@@ -290,35 +245,27 @@ export function topRoomOwners(graph: Graph, now: number): string[] {
 
 export function compareExports(before: StateExport, after: StateExport, now: number): TopRoomReport {
   const inputs = [graphInputOf(before), graphInputOf(after)] as const;
-  const [old, next] = [worldOfToday(inputs[0]), worldOfToday(inputs[1])];
-  const later = worldWithoutAdmin(inputs[1]);
+  const [old, next] = [buildGraph(inputs[0]), buildGraph(inputs[1])];
   const checks = checksOf(inputs);
-  const passkeyLeaves = new Set(
-    inputs[1].members.flatMap((member) =>
-      member.kind === "leaf" && canUsePasskey(member.verifier) ? [member.id] : [],
-    ),
-  );
   const verdicts: VerdictChange[] = [];
-  const withoutAdmin: VerdictChange[] = [];
   for (const check of checks) {
     const from = verdictOf(old, check, now);
     const to = verdictOf(next, check, now);
-    if (from !== to) verdicts.push({ check, from, to });
-    // A leaf or target that only the first export holds has no verdict to keep.
-    if (to === "absent") continue;
-    const after = verdictOf(later, check, now);
-    if (to !== after) withoutAdmin.push({ check, from: to, to: after });
+    if (from !== null && to !== null && from !== to) verdicts.push({ check, from, to });
   }
+  const targetKeys = (input: GraphInput) =>
+    new Set([
+      ...input.rooms.map((room) => targetKey(roomTarget(room.id))),
+      ...input.cards.map((card) => targetKey(cardTarget(card.id))),
+    ]);
+  const [oldKeys, nextKeys] = [targetKeys(inputs[0]), targetKeys(inputs[1])];
   return {
     checks: checks.length,
-    access: accessChanges(old.graph, next.graph, now),
+    access: accessChanges(old, next, now),
     verdicts,
-    withoutAdmin,
-    owners: topRoomOwners(next.graph, now),
-    losses: withoutAdmin.filter(
-      ({ check, from, to }) =>
-        check.op !== null && check.passkey === passkeyLeaves.has(check.caller) && RANK[to] < RANK[from],
-    ),
+    onlyBefore: [...oldKeys].filter((key) => !nextKeys.has(key)).sort(),
+    onlyAfter: [...nextKeys].filter((key) => !oldKeys.has(key)).sort(),
+    owners: topRoomOwners(next, now),
   };
 }
 
@@ -370,22 +317,16 @@ export function renderReport(report: TopRoomReport, after: StateExport): string 
       ]),
     ),
     ...section("Rule verdicts, first export → second export", verdictLines(report.verdicts, names)),
-    ...section(
-      "Rule verdicts of the second export, today → without the admin path",
-      verdictLines(report.withoutAdmin, names),
-    ),
+    ...section("Rooms and cards in one export only", [
+      ...report.onlyBefore.map((key) => `  - ${key}`),
+      ...report.onlyAfter.map((key) => `  + ${key}`),
+    ]),
     `Checked ${report.checks} calls.`,
     ...(report.owners.length === 0
       ? [
           `Not ready: no person holds a permanent control Wire with no ops and no asks on the Room ${KITSHN_ROOM_ID}.`,
         ]
       : []),
-    ...(report.losses.length === 0
-      ? []
-      : [
-          "Not ready: without the admin path these Members lose ops. Add their Wires to the Room kitshn first:",
-          ...verdictLines(report.losses, names),
-        ]),
     ...(isReady(report) ? [`Ready: ${report.owners.join(", ")} hold the Room ${KITSHN_ROOM_ID}.`] : []),
   ].join("\n");
 }

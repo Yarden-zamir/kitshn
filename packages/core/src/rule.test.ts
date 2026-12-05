@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess } from "./compile.ts";
-import { buildGraph, type Level, type Wire } from "./model.ts";
+import { KITSHN_ROOM_ID, buildGraph, type Level, type Wire } from "./model.ts";
 import {
   evaluateAnswer,
   evaluateRule,
@@ -203,7 +203,7 @@ describe("kernelRequirements", () => {
   const graph = buildGraph(
     world([
       wire("old", onCard("doc"), "alice", { level: "control" }),
-      wire("adminW", onCard("admin"), "alice", { level: "control" }),
+      wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" }),
     ]),
   );
   const targets = (requirements: readonly Requirement[]) =>
@@ -228,7 +228,7 @@ describe("kernelRequirements", () => {
     ).toEqual(["room:proj:control:room.move", "room:home:control:room.move"]);
   });
 
-  it("a new top-level Room needs control on admin; a new Folder needs control on its parent", () => {
+  it("a new top-level Room needs control on the top Room; a new Folder needs control on its parent", () => {
     expect(
       targets(
         kernelRequirements(graph, {
@@ -236,7 +236,7 @@ describe("kernelRequirements", () => {
           input: { name: "x", parentRoomId: null, public: false },
         }),
       ),
-    ).toEqual(["card:admin:control:room.create"]);
+    ).toEqual(["room:kitshn:control:room.create"]);
     expect(
       targets(
         kernelRequirements(graph, {
@@ -247,10 +247,10 @@ describe("kernelRequirements", () => {
     ).toEqual(["room:work:control:room.create"]);
     expect(
       targets(kernelRequirements(graph, { op: "room.turn_into_room", input: { roomId: R("proj") } })),
-    ).toEqual(["room:proj:control:room.turn_into_room", "card:admin:control:room.turn_into_room"]);
+    ).toEqual(["room:proj:control:room.turn_into_room", "room:kitshn:control:room.turn_into_room"]);
   });
 
-  it("card and Room edits need control on the target; the Private room needs control on admin", () => {
+  it("card and Room edits need control on the target; the Private room is a Room like the others", () => {
     const create = (roomId: string, placeId: string | null) =>
       targets(
         kernelRequirements(graph, {
@@ -259,7 +259,7 @@ describe("kernelRequirements", () => {
         }),
       );
     expect(create("work", null)).toEqual(["room:work:control:card.create"]);
-    expect(create("private", null)).toEqual(["card:admin:control:card.create"]);
+    expect(create("private", null)).toEqual(["room:private:control:card.create"]);
     expect(create("work", "box")).toEqual(["room:work:control:card.create", "card:box:control:card.create"]);
     expect(
       targets(
@@ -273,16 +273,16 @@ describe("kernelRequirements", () => {
       targets(
         kernelRequirements(graph, { op: "room.set_public", input: { roomId: R("private"), public: true } }),
       ),
-    ).toEqual(["card:admin:control:room.set_public"]);
+    ).toEqual(["room:private:control:room.set_public"]);
   });
 
-  it("room.delete and card.delete need control on the target; Private stands in as admin", () => {
+  it("room.delete and card.delete need control on the target; also in Private", () => {
     expect(targets(kernelRequirements(graph, { op: "room.delete", input: { roomId: R("proj") } }))).toEqual([
       "room:proj:control:room.delete",
     ]);
     expect(
       targets(kernelRequirements(graph, { op: "room.delete", input: { roomId: R("private") } })),
-    ).toEqual(["card:admin:control:room.delete"]);
+    ).toEqual(["room:private:control:room.delete"]);
     expect(targets(kernelRequirements(graph, { op: "card.delete", input: { cardId: C("doc") } }))).toEqual([
       "card:doc:control:card.delete",
     ]);
@@ -319,9 +319,9 @@ describe("kernelRequirements", () => {
     expect(() => kernelRequirements(graph, { op: "wire.delete", input: { wireId: W("ghost") } })).toThrow();
   });
 
-  it("member.set and pause.set need control on admin", () => {
+  it("member.set and pause.set need control on the top Room", () => {
     expect(targets(kernelRequirements(graph, { op: "pause.set", input: { paused: true } }))).toEqual([
-      "card:admin:control:pause.set",
+      "room:kitshn:control:pause.set",
     ]);
     expect(
       targets(
@@ -330,7 +330,7 @@ describe("kernelRequirements", () => {
           input: { memberId: null, name: "s", kind: "set", memberIds: [] },
         }),
       ),
-    ).toEqual(["card:admin:control:member.set"]);
+    ).toEqual(["room:kitshn:control:member.set"]);
   });
 
   it("an ops-scoped Wire on the op passes its gate", () => {
@@ -354,7 +354,7 @@ describe("kernelRequirements", () => {
     ).toBe("refuse");
   });
 
-  it("moving a card into Private only needs control on the card, and folders in Private need admin", () => {
+  it("moving a card into Private only needs control on the card, and Folders in Private need control on Private", () => {
     expect(
       targets(
         kernelRequirements(graph, { op: "card.move", input: { cardId: C("doc"), toRoomId: R("private") } }),
@@ -367,7 +367,7 @@ describe("kernelRequirements", () => {
           input: { name: "Vault", parentRoomId: R("private"), public: false },
         }),
       ),
-    ).toEqual(["card:admin:control:room.create"]);
+    ).toEqual(["room:private:control:room.create"]);
     expect(
       targets(
         kernelRequirements(graph, {
@@ -375,16 +375,17 @@ describe("kernelRequirements", () => {
           input: { roomId: R("sub"), toParentRoomId: R("private") },
         }),
       ),
-    ).toEqual(["room:sub:control:room.move", "card:admin:control:room.move"]);
+    ).toEqual(["room:sub:control:room.move", "room:private:control:room.move"]);
   });
 
-  it("lets an owner move, edit and wire cards in Private and unwired Rooms through full control on admin", () => {
+  it("lets an owner move, edit and wire cards in Private and unwired Rooms through control on the top Room", () => {
     const owned = buildGraph(
       world(
         [
-          wire("own", onCard("admin"), "alice", { level: "control" }),
+          wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" }),
           wire("bobWork", onRoom("work"), "bob", { level: "control" }),
-          wire("bobAdmin", onCard("admin"), "bob", { level: "control", ops: ["card.move"] }),
+          wire("ciTop", onRoom(KITSHN_ROOM_ID), "ci", { level: "control", ops: ["*"] }),
+          wire("ghTop", onRoom(KITSHN_ROOM_ID), "gh", { level: "control", ops: ["card.move"] }),
         ],
         { cards: [card("secret", "private")] },
       ),
@@ -396,24 +397,35 @@ describe("kernelRequirements", () => {
         0,
       ).verdict;
     const out: KernelCall = { op: "card.move", input: { cardId: C("secret"), toRoomId: R("work") } };
-    // Even with no Wire for alice on `work`, full control on admin covers both Private and `work`.
+    // Even with no Wire for alice on `work`, every Room inherits the Wire on the top Room.
     expect(run("alice", out)).toBe("run");
     expect(run("alice", { op: "card.set_data", input: { cardId: C("secret"), data: { title: "x" } } })).toBe(
       "run",
     );
     expect(run("alice", { op: "card.set_public", input: { cardId: C("secret"), public: true } })).toBe("run");
     expect(run("alice", { op: "room.rename", input: { roomId: R("work"), name: "Agents" } })).toBe("run");
-    // Access reads the audience alone, so alice still gets no visitor reach on `work` without a Wire.
-    expect(compileAccess(owned, C("app"), 0).allow.map((entry) => entry.leafId)).toEqual(["bob"]);
-    // An ops-scoped Wire on admin is not full control, so it does not cover Private or unwired Rooms.
+    // A full Wire on the top Room also opens every site. `ops: ["*"]` runs every op and opens none.
+    expect(compileAccess(owned, C("app"), 0).allow.map((entry) => entry.leafId)).toEqual(["alice", "bob"]);
+    const rename: KernelCall = { op: "room.rename", input: { roomId: R("work"), name: "Agents" } };
+    for (const call of [out, rename, { op: "pause.set", input: { paused: true } } as const])
+      expect(run("ci", call)).toBe("run");
+    const full = {
+      caller: M("ci"),
+      passkey: false,
+      requirements: [need(onRoom(KITSHN_ROOM_ID), "control", null)],
+    };
+    expect(evaluateRule(owned, full, 0).verdict).toBe("refuse");
+    // A Wire on the top Room that names one op covers that op everywhere, and no other op.
+    expect(run("gh", out)).toBe("run");
+    expect(run("gh", rename)).toBe("refuse");
     expect(run("bob", out)).toBe("refuse");
   });
 
-  it("keeps the passkey need of the admin Wire across Private and unwired Rooms", () => {
+  it("keeps the passkey need of the Wire on the top Room across Private and unwired Rooms", () => {
     const owned = buildGraph(
       world(
         [
-          wire("own", onCard("admin"), "alice", { level: "control", needsPasskey: true }),
+          wire("own", onRoom(KITSHN_ROOM_ID), "alice", { level: "control", needsPasskey: true }),
           wire("direct", onCard("secret"), "bob", { level: "use" }),
         ],
         { cards: [card("secret", "private")] },
@@ -429,7 +441,12 @@ describe("kernelRequirements", () => {
     expect(run("alice", true).verdict).toBe("run");
     expect(run("bob", false, [need(onCard("secret"), "use")]).verdict).toBe("run");
     expect(run("bob", false).verdict).toBe("refuse");
-    // Access reads the audience, so the owner gets no visitor reach into Private.
-    expect(compileAccess(owned, C("secret"), 0).allow.map((entry) => entry.leafId)).toEqual(["bob"]);
+    // The owner reaches the site of a Private card with a passkey login.
+    expect(
+      compileAccess(owned, C("secret"), 0).allow.map((entry) => [entry.leafId, entry.needsPasskey]),
+    ).toEqual([
+      ["alice", true],
+      ["bob", false],
+    ]);
   });
 });
