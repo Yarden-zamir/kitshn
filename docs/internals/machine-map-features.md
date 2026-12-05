@@ -5,7 +5,8 @@ kitshn replaces the machine map portal of the T3 Code fork (`apps/machine-map/SP
 ## Devices and clients
 
 - **K-1601** Phone and desktop app invites. An invite is a link `https://<KITSHN_HOST>/join/device#code=<code>` with a one-time code of 128 bits that expires after 15 minutes. Like join codes (K-602), it has no attempt limit. In v3, the op `device.invite` makes it and needs full control on admin, as `member.set`. The invite names a Member set: the set that the inviter names, else the one set that holds the inviter. The answer of `POST /join/device` names that set as `actor: { id, name }`.
-  - The code stays in the URL fragment, so it never reaches a server log. The page fills the app links in the browser.
+  - The code stays in the URL fragment, so it never reaches a server log. The page reads it in the browser and shows the link, the code and a QR code of the link. In v3 it names no app yet, until `register` carries client apps (K-720).
+  - Only `/join` is public in Access, so the v3 page is its own Vite build with base `/join/` (`packages/ui/vite.join.config.ts`). It never loads the map files below `/assets/`, which need a login.
   - kitshn keeps only the SHA-256 hash of the code, in `plugin_kv` (`device-invites`), with no schema change.
   - The app sends `POST /join/device` once. kitshn deletes the invite before it calls Cloudflare, makes a `kitshn device <name>` service token, and puts its `token` leaf in the set in one change. The Wires of the set reach the device, and the reconciler names the token in Access policies (K-402). kitshn stores the client id and the token id, never the secret. A failed Cloudflare call puts the code back.
   - kitshn makes the token at the exchange, not at the invite, so an invite that nobody uses leaves no token behind. The set of the invite places the device, so the owner does not wait for the app.

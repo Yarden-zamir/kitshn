@@ -1,0 +1,15 @@
+/* A QR code (QrCode.tsx): black on white in both themes, in an ink frame, so every camera reads it. */
+.qr-frame {
+  justify-self: center;
+  width: min(14rem, 100%);
+  padding: 6px;
+  background: #fff;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.qr {
+  display: block;
+  width: 100%;
+  height: auto;
+}

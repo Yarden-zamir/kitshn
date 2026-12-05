@@ -1096,6 +1096,38 @@
 .who-member .clip {
   flex: 1;
 }
+.member-revoke {
+  margin-right: auto;
+}
+.member-revoke-note {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 9px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.member-revoke-note p {
+  margin: 0;
+}
+.member-revoke-row {
+  display: flex;
+  gap: 6px;
+}
+.who-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 0 12px;
+  font-size: 0.72rem;
+  border-top: var(--bw) solid var(--hairline);
+}
+.who-foot + .who-hint {
+  border-top: 0;
+}
 .who-hint {
   margin: 0;
   padding: 6px 12px 9px;
@@ -2002,4 +2034,51 @@ button.chip:hover .chip-tag {
 .card-ops-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* The device invite dialog (DeviceInviteDialog.tsx). */
+.device-invite {
+  display: grid;
+  gap: 10px;
+}
+.device-invite-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.device-invite-ended {
+  padding: 0 6px;
+  border: var(--bw) solid var(--border);
+  background: var(--coral);
+  color: #19191b;
+  border-radius: var(--r-tag);
+}
+/* Long set names wrap inside their option, so the picker never overflows the dialog. */
+.device-sets button {
+  flex: 0 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.device-invite-help {
+  margin: 0;
+  font-size: 0.8rem;
+}
+.device-invite-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.device-invite-text {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  word-break: break-all;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
 }

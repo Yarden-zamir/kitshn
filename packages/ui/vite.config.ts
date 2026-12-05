@@ -7,16 +7,24 @@ import { bundleGuard } from "./bundle-guard.ts";
 
 const page = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
-/** In dev, serves `ask.html` for `/ask/<askId>`, as the Worker does in production. */
-function askRoute(): Plugin {
+/** The public path of the device invite page. It matches `DEVICE_JOIN_PATH` of packages/edge/src/v3/kernel/join.ts. */
+const JOIN_PAGE_PATH = "/join/device";
+
+/**
+ * In dev, serves `ask.html` for `/ask/<askId>` and `join.html` for a GET of `/join/device`, as the Worker does in
+ * production.
+ */
+function pageRoutes(): Plugin {
   return {
-    name: "kitshn-ask-route",
+    name: "kitshn-page-routes",
     configureServer(server) {
       server.middlewares.use((req, _res, next) => {
-        if (req.url?.startsWith("/ask/")) {
-          const query = req.url.indexOf("?");
-          req.url = `/ask.html${query === -1 ? "" : req.url.slice(query)}`;
-        }
+        const url = req.url ?? "";
+        const query = url.indexOf("?");
+        const path = query === -1 ? url : url.slice(0, query);
+        const search = query === -1 ? "" : url.slice(query);
+        if (path.startsWith("/ask/")) req.url = `/ask.html${search}`;
+        else if (path === JOIN_PAGE_PATH && req.method === "GET") req.url = `/join.html${search}`;
         next();
       });
     },
@@ -41,7 +49,7 @@ const compiler = {
 const WORKER = process.env.KITSHN_DEV_WORKER ?? "http://127.0.0.1:8787";
 
 export default defineConfig({
-  plugins: [react(), babel({ presets: [compiler] }), askRoute(), bundleGuard()],
+  plugins: [react(), babel({ presets: [compiler] }), pageRoutes(), bundleGuard()],
   appType: "mpa",
   // The kernel routes of packages/edge/src/v3/kernel/router.ts (`isKernelPath`). `/ask/<askId>` stays here.
   server: {

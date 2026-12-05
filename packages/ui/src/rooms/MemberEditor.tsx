@@ -1,5 +1,6 @@
 // The Member editor: makes or edits a leaf (person, token, repo, machine) or a set through `member.set`. A set
-// cannot take a Member that already holds it (a cycle), and every save passes the local K-105 check first.
+// cannot take a Member that already holds it (a cycle), and every save passes the local K-105 check first. A token
+// leaf goes through `device.revoke`, so kitshn also deletes the Access service token that a device invite made.
 import {
   VERIFIERS,
   type Graph,
@@ -16,6 +17,7 @@ import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { localRefusal } from "./apply.ts";
+import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 
@@ -57,10 +59,21 @@ export interface MemberEditorProps {
   /** null: a new Member. */
   readonly member: Member | null;
   readonly runCall: ReturnType<typeof useRooms>["runCall"];
+  readonly devices: DevicesSource;
+  /** Shows a map notice that stays after the editor closes. */
+  readonly onNotice: (text: string) => void;
   readonly onClose: () => void;
 }
 
-export function MemberEditor({ graph, snapshot, member, runCall, onClose }: MemberEditorProps) {
+export function MemberEditor({
+  graph,
+  snapshot,
+  member,
+  runCall,
+  devices,
+  onNotice,
+  onClose,
+}: MemberEditorProps) {
   const [kind, setKind] = useState<Kind>(
     member === null ? "person" : member.kind === "set" ? "set" : member.verifier,
   );
@@ -72,6 +85,12 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
   );
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  /**
+   * A token leaf: `Revoke…` opens a confirm row with its own buttons, so a double-click never confirms. Undo cannot
+   * bring the Access token back.
+   */
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const token = member?.kind === "leaf" && member.verifier === "token" ? member : null;
 
   const others = [...graph.members.values()]
     .filter((each) => each.id !== member?.id)
@@ -122,6 +141,25 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
     setSending(false);
   };
 
+  const sendRevoke = async () => {
+    if (token === null) return;
+    setSending(true);
+    try {
+      const { serviceTokenDeleted } = await devices.revoke(token.id);
+      // false: a token that no invite made, or Cloudflare kept the token. Access then still lets it in.
+      if (!serviceTokenDeleted)
+        onNotice(
+          `${token.name} is gone from kitshn, but its Access service token stays. Delete it in Cloudflare Zero Trust (Service Auth) unless something else uses it.`,
+        );
+      onClose();
+      return;
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error));
+    }
+    setConfirmRevoke(false);
+    setSending(false);
+  };
+
   return (
     <Dialog
       open
@@ -129,6 +167,16 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
       heading={member === null ? "New Member" : `Edit ${member.name}`}
       footer={
         <>
+          {token !== null && !confirmRevoke && (
+            <Button
+              variant="danger"
+              className="member-revoke"
+              disabled={sending}
+              onClick={() => setConfirmRevoke(true)}
+            >
+              Revoke…
+            </Button>
+          )}
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!ready || sending} onClick={() => void save()}>
             {member === null ? "Add Member" : "Save"}
@@ -202,6 +250,22 @@ export function MemberEditor({ graph, snapshot, member, runCall, onClose }: Memb
               />
             )}
           </>
+        )}
+        {token !== null && confirmRevoke && (
+          <div className="member-revoke-note" role="alert">
+            <p>
+              Revoke removes {token.name}, its Wires and its places in sets. kitshn also deletes its Access
+              service token when a device invite made it. Undo brings the Member back, but not that token.
+            </p>
+            <div className="member-revoke-row">
+              <Button size="sm" variant="danger" disabled={sending} onClick={() => void sendRevoke()}>
+                Revoke for good
+              </Button>
+              <Button size="sm" disabled={sending} onClick={() => setConfirmRevoke(false)}>
+                Keep
+              </Button>
+            </div>
+          </div>
         )}
         {alert !== null && (
           <p className="matrix-alert" role="alert">

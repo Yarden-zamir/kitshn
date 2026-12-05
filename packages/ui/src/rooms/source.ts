@@ -9,6 +9,7 @@ import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
+import { httpDevices, type DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
 import { cardLogs } from "./logs.ts";
@@ -80,6 +81,8 @@ export interface RoomsSource {
   readonly upload: (cardId: CardId, file: File) => Promise<void>;
   /** The metadata of each card's web address, cached for the page. */
   readonly siteMeta: SiteMetaStore;
+  /** Device invites and revokes (the `device` kernel plugin). */
+  readonly devices: DevicesSource;
 }
 
 const EVENT_TYPES = [
@@ -157,6 +160,7 @@ export const httpRoomsSource: RoomsSource = {
   apps: httpAppOps,
   stores: httpStores,
   siteMeta: httpSiteMeta,
+  devices: httpDevices,
   async upload(cardId, file) {
     const input = {
       cardId,

@@ -24,7 +24,7 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 
 - `packages/core`: the pure v3 core. It holds the model, `effectiveAudience`, the rule, the Access compiler, the K-105 guard and the `OpRegistry`. The `./client` export is type-only, so the UI bundle has no `effect`.
 - `packages/edge`: the Worker and its Durable Object. v3 code is in `src/v3/` (`kernel/`, `plugins/`, `reconcile/`, `db/`, `migrate/`). Tests run in workerd (`@cloudflare/vitest-plugin`) and sign Access tokens with a test key, so a route test goes through the real JWT check.
-- `packages/ui`: the React 19 + Vite UI, with two entries: the map (`index.html`) and the approval page (`ask.html`).
+- `packages/ui`: the React 19 + Vite UI, with three entries: the map (`index.html`), the approval page (`ask.html`) and the device invite page (`join.html`, its own build below `/join/`).
 - `packages/kitshn`: the recipe package and the app CLI. v3 code is in `src/v3/`.
 - `packages/daemon`: the Bun machine daemon. v3 code is in `src/v3/`. `node packages/daemon/scripts/build.ts --v3 [<platform>]` writes the binaries to `packages/daemon/dist/v3/`.
 - `packages/local` and `packages/contract`: the kitshn 2 provider schemas and contract tests. They test the kitshn 2 daemon, not daemon v3.

@@ -42,6 +42,7 @@ import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { GroupPanel, HoistCardWires, PromoteWires } from "../rooms/GroupPanel.tsx";
+import { DeviceInviteDialog } from "../rooms/DeviceInviteDialog.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
 import { MoveTo, roomLabel } from "../rooms/MoveTo.tsx";
@@ -135,6 +136,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [newRoom, setNewRoom] = useState(false);
   /** The Member editor: `member: null` makes a new Member. */
   const [memberEdit, setMemberEdit] = useState<{ readonly member: MemberId | null } | null>(null);
+  const [deviceInvite, setDeviceInvite] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [panel, setPanel] = useState<PanelName | null>(null);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
@@ -256,6 +258,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setInboxOpen(false);
   }, []);
   const editMember = useCallback((member: MemberId | null) => setMemberEdit({ member }), []);
+  const inviteDevice = useCallback(() => setDeviceInvite(true), []);
   const openInbox = () => {
     closePanel();
     setOpenCard(null);
@@ -477,6 +480,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             onOpenCard={openCardPanel}
             removedApps={removedApps}
             onEditMember={editMember}
+            onInviteDevice={inviteDevice}
             onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
             ref={map}
           />
@@ -582,8 +586,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           snapshot={snapshot}
           member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
           runCall={store.runCall}
+          devices={source.devices}
+          onNotice={store.setNotice}
           onClose={() => setMemberEdit(null)}
         />
+      )}
+      {ready && deviceInvite && (
+        <DeviceInviteDialog graph={ready} devices={source.devices} onClose={() => setDeviceInvite(false)} />
       )}
       {snapshot && pauseOpen && (
         <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />

@@ -34,6 +34,7 @@ import {
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
 import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
+import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
@@ -188,6 +189,8 @@ export function demoGraph(now: number): GraphInput {
       leaf("riffle-repo", "example/riffle", "repo"),
       set("family", "family", ["dana", "sam"]),
       set("agents", "agents", ["claude-laptop", "t3-studio"]),
+      // The set of the demo viewer, so `device.invite` with no set has one to pick, as on the Worker.
+      set("owners", "owners", ["you"]),
     ],
     wires: [
       wire("w-owner", "room:owner", "you", "control"),
@@ -442,6 +445,11 @@ const DEMO_PREVIEW_VALUES: Readonly<Record<string, Readonly<Record<string, strin
   config: { LOG_LEVEL: "debug" },
 };
 
+/** The Member of the demo viewer. */
+const DEMO_VIEWER = "you" as MemberId;
+/** `DEVICE_INVITE_TTL_MS` of the Worker: an invite code works 15 minutes. */
+export const DEVICE_INVITE_TTL_MS = 15 * 60 * 1000;
+
 export interface DemoOptions {
   readonly latencyMs?: number;
   /** false: no Ask or job arrives on its own (tests). */
@@ -468,16 +476,21 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
   const emit = (event: LiveEvent) => {
     for (const listener of listeners) listener(event);
   };
-  const commit = (next: RoomsSnapshot, call: Call): ChangeId => {
+  const record = (
+    next: RoomsSnapshot,
+    entry: Pick<DemoChange, "summary" | "memberName" | "cards">,
+    undoes: ChangeId | null,
+  ): ChangeId => {
     ids += 1;
     const changeId = `change-${ids}` as ChangeId;
     history.set(changeId, snapshot);
-    const undoes = call.name === "change.undo" ? call.input.changeId : null;
-    log.push({ ...describe(call), id: changeId, at: Date.now(), undoes });
+    log.push({ ...entry, id: changeId, at: Date.now(), undoes });
     snapshot = next;
     emit({ type: "graph.changed", changeId });
     return changeId;
   };
+  const commit = (next: RoomsSnapshot, call: Call): ChangeId =>
+    record(next, describe(call), call.name === "change.undo" ? call.input.changeId : null);
 
   const values = new Map(
     Object.entries(DEMO_VALUES).map(([id, rows]) => [id, new Map(Object.entries(rows))]),
@@ -532,6 +545,54 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
       const { rows, overrides } = storeRows(cardId);
       overrides.delete(key);
       if (!preview) rows.delete(key);
+    },
+  };
+
+  /** The `device` plugin with the Worker's checks and words (packages/edge/src/v3/kernel/devices.ts). */
+  const devices: DevicesSource = {
+    async invite(name, memberSetId) {
+      await wait();
+      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change the map.");
+      const { members } = snapshot.graph;
+      const set =
+        memberSetId === null
+          ? members.find((each) => each.kind === "set" && each.memberIds.includes(DEMO_VIEWER))
+          : members.find((each) => each.id === memberSetId);
+      if (set?.kind !== "set") throw new PluginOpRefused(`No Member set ${memberSetId ?? "holds you"}.`);
+      const code = [...crypto.getRandomValues(new Uint8Array(16))]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+      return {
+        code,
+        link: `${window.location.origin}/join/device#code=${code}`,
+        name,
+        memberSetId: set.id,
+        memberSetName: set.name,
+        expiresAt: Date.now() + DEVICE_INVITE_TTL_MS,
+      };
+    },
+    async revoke(memberId) {
+      await wait();
+      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change the map.");
+      const { graph } = snapshot;
+      const found = graph.members.find((each) => each.id === memberId);
+      if (found?.kind !== "leaf" || found.verifier !== "token")
+        throw new PluginOpRefused(`Member ${memberId} is no token.`);
+      const approves = graph.wires.filter((each) => each.asks === memberId);
+      if (approves.length > 0)
+        throw new PluginOpRefused(
+          `${found.name} approves the Wires ${approves.map((each) => each.id).join(", ")}. Change their approver first.`,
+        );
+      const members = graph.members
+        .filter((each) => each.id !== memberId)
+        .map((each) =>
+          each.kind === "set" ? { ...each, memberIds: each.memberIds.filter((id) => id !== memberId) } : each,
+        );
+      const wires = graph.wires.filter((each) => each.who !== memberId);
+      const next = { ...snapshot, graph: { ...graph, members, wires } };
+      const entry = { summary: `device.revoke ${found.name} ${memberId}`, memberName: "you", cards: [] };
+      // The demo has no Access, so it answers as for a token that an invite made and kitshn deleted.
+      return { changeId: record(next, entry, null), serviceTokenDeleted: true };
     },
   };
 
@@ -617,6 +678,7 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
     logs: (card) => (appKindOf(card.kind) === null ? null : demoLogs),
     apps: demoAppOps(wait, () => snapshot.graph),
     stores,
+    devices,
     siteMeta: createSiteMetaStore(
       demoFetchMeta((cardId) => {
         const found = snapshot.graph.cards.find((each) => each.id === cardId);
