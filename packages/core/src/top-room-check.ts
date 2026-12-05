@@ -182,8 +182,8 @@ export interface VerdictChange {
 export interface AccessChange {
   readonly cardId: CardId;
   readonly title: string;
-  /** null: the card is in one export only. */
-  readonly bypass: { readonly from: boolean | null; readonly to: boolean | null } | null;
+  /** null: the bypass stays the same. */
+  readonly bypass: { readonly from: boolean; readonly to: boolean } | null;
   readonly gained: readonly AccessAllow[];
   readonly lost: readonly AccessAllow[];
 }
@@ -201,8 +201,11 @@ export interface TopRoomReport {
   readonly owners: readonly string[];
 }
 
-/** K-105 holds on the second export: a person holds the top Room. */
-export const isReady = (report: TopRoomReport) => report.owners.length > 0;
+/**
+ * Ready: K-105 holds on the second export, and no leaf gets another verdict on a Room or card that both exports hold.
+ * Deleting the old admin card changes only a target that one export holds.
+ */
+export const isReady = (report: TopRoomReport) => report.owners.length > 0 && report.verdicts.length === 0;
 
 const allowKey = (entry: AccessAllow) => `${entry.leafId}\n${entry.needsPasskey}`;
 
@@ -213,14 +216,15 @@ function accessChanges(before: Graph, after: Graph, now: number): AccessChange[]
       titles.set(card.id, (card.body as { readonly title: string }).title);
   const changes: AccessChange[] = [];
   for (const [cardId, title] of titles) {
-    const from = before.cards.has(cardId) ? compileAccess(before, cardId, now) : null;
-    const to = after.cards.has(cardId) ? compileAccess(after, cardId, now) : null;
-    const old = new Set((from?.allow ?? []).map(allowKey));
-    const next = new Set((to?.allow ?? []).map(allowKey));
-    const gained = (to?.allow ?? []).filter((entry) => !old.has(allowKey(entry)));
-    const lost = (from?.allow ?? []).filter((entry) => !next.has(allowKey(entry)));
-    const bypass =
-      from?.bypass === to?.bypass ? null : { from: from?.bypass ?? null, to: to?.bypass ?? null };
+    // A card in one export only shows under "Rooms and cards in one export only".
+    if (!before.cards.has(cardId) || !after.cards.has(cardId)) continue;
+    const from = compileAccess(before, cardId, now);
+    const to = compileAccess(after, cardId, now);
+    const old = new Set(from.allow.map(allowKey));
+    const next = new Set(to.allow.map(allowKey));
+    const gained = to.allow.filter((entry) => !old.has(allowKey(entry)));
+    const lost = from.allow.filter((entry) => !next.has(allowKey(entry)));
+    const bypass = from.bypass === to.bypass ? null : { from: from.bypass, to: to.bypass };
     if (bypass !== null || gained.length > 0 || lost.length > 0)
       changes.push({ cardId, title, bypass, gained, lost });
   }
@@ -327,6 +331,9 @@ export function renderReport(report: TopRoomReport, after: StateExport): string 
           `Not ready: no person holds a permanent control Wire with no ops and no asks on the Room ${KITSHN_ROOM_ID}.`,
         ]
       : []),
+    ...(report.verdicts.length === 0
+      ? []
+      : [`Not ready: ${report.verdicts.length} rule verdicts change. A Member lost a Wire it still needs.`]),
     ...(isReady(report) ? [`Ready: ${report.owners.join(", ")} hold the Room ${KITSHN_ROOM_ID}.`] : []),
   ].join("\n");
 }

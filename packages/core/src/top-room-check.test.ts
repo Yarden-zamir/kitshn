@@ -36,9 +36,7 @@ describe("top-room-check", () => {
   it("shows no change when the old admin card goes, and names the card", () => {
     const report = compareExports(before, after, 0);
     expect(report.owners).toEqual(["person:alice"]);
-    expect(report.access).toEqual([
-      expect.objectContaining({ cardId: "old-admin", bypass: { from: false, to: null } }),
-    ]);
+    expect(report.access).toEqual([]);
     expect(report.verdicts).toEqual([]);
     expect(report.onlyBefore).toEqual(["card:old-admin"]);
     expect(report.onlyAfter).toEqual([]);
@@ -61,6 +59,8 @@ describe("top-room-check", () => {
     expect(new Set(report.verdicts.map((change) => change.check.caller))).toEqual(new Set(["ci"]));
     expect(report.verdicts.every((change) => change.from === "run" && change.to === "refuse")).toBe(true);
     expect(report.verdicts.some((change) => change.check.op === "card.move")).toBe(true);
+    expect(isReady(report)).toBe(false);
+    expect(renderReport(report, lost)).toContain("Not ready:");
   });
 
   it("is not ready while the top Room holds no owner Wire", () => {

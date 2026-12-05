@@ -9,6 +9,7 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  type RouteOpName,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -74,7 +75,7 @@ const reachableCards = ({ graph, viewer, now }: Pick<ParityContext, "graph" | "v
 export async function parityRoute(request: Request, path: string, context: ParityContext): Promise<Response> {
   const method = request.method;
   // An owner route is no op, so its check on the top Room names the route in the shape of an op name.
-  const ownerOnly = (name: string, run: () => Response | Promise<Response>) =>
+  const ownerOnly = (name: RouteOpName, run: () => Response | Promise<Response>) =>
     holdsTopRoom(context.graph, context.viewer, name, context.now)
       ? run()
       : error(403, "refused", `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`);

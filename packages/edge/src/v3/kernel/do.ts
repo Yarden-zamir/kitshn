@@ -13,6 +13,7 @@ import {
   type Graph,
   type MemberId,
   type OpError,
+  type RouteOpName,
   type Verifier,
 } from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
@@ -1001,7 +1002,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (machineRoute !== null) {
       if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
       // A machine join and a new key raise access, so they need what an owner op needs: a passkey where the Wire asks one.
-      const refused = topRoomRefusal(graph, memberId, `machine.${machineRoute.kind}`, caller.passkey, now);
+      const refused = topRoomRefusal(
+        graph,
+        memberId,
+        `machine.${machineRoute.kind}` satisfies RouteOpName,
+        caller.passkey,
+        now,
+      );
       if (refused !== null) return refused;
       return machineRoute.kind === "join"
         ? mintJoin(request, this.joinContext(graph, now), memberId)
@@ -1056,7 +1063,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
-      if (!holdsTopRoom(graph, memberId, "layout.set", now))
+      if (!holdsTopRoom(graph, memberId, "layout.set" satisfies RouteOpName, now))
         return error(
           403,
           "refused",

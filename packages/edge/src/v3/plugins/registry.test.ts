@@ -30,6 +30,7 @@ describe("createRegistry", () => {
   it.each([
     ["a duplicate plugin kind", [plugin("demo"), plugin("demo")]],
     ["a kernel op namespace", [plugin("card")]],
+    ["a namespace that a kernel route checks", [plugin("machine")]],
     ["a bad plugin kind", [plugin("Demo")]],
     ["a bad op name", [{ kind: "demo", ops: { "Go.now": noop } }]],
     ["a kernel card kind", [plugin("demo", { cards: [{ kind: "place", title: "A", icon: "a" }] })]],

@@ -263,6 +263,20 @@ export type OpResult<K extends OpName> =
 
 export const opNames = Object.keys(kernelOps) as OpName[];
 
+/**
+ * The names that kernel routes check on the top Room, in the shape of op names, though no op has them. No plugin may
+ * take their namespaces, so a Wire `ops` entry for a plugin never also grants a route.
+ */
+export const routeOpNames = [
+  "change.read",
+  "layout.set",
+  "machine.join",
+  "machine.read",
+  "machine.reset",
+  "session.sign_out_all",
+] as const;
+export type RouteOpName = (typeof routeOpNames)[number];
+
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 
 /** Decodes the input of a kernel op. Throws a `SchemaError` on input that does not match. */
