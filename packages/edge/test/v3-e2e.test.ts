@@ -59,7 +59,7 @@ import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { DAILY_BACKUP_DAY_KEY } from "../src/v3/kernel/backup.ts";
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
-import { serveHost } from "../src/v3/worker.ts";
+import { adminHosts, serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/v3/migrate/v2/migrations.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
@@ -3073,5 +3073,29 @@ describe("tunnel rules of placed cards (#348)", () => {
     expect(dnsPuts).toContainEqual({ key: "climbing.example.com", zoneId: "zone-1" });
     expect(dnsPuts).toContainEqual({ key: "onion-climbers.com", zoneId: "zone-oc" });
     expect(dnsPuts).toContainEqual({ key: "t3-vps.example.com", zoneId: "zone-1" });
+  });
+});
+
+describe("adminHosts (K-1209)", () => {
+  // It decides the hosts of the machine challenge, of host routing and of the GitHub OIDC audience.
+  const hosts = (old: string | undefined) =>
+    adminHosts({
+      KITSHN_HOST: "kitshn.example.com",
+      KITSHN_ZONE: "example.com",
+      ...(old === undefined ? {} : { KITSHN_OLD_HOST: old }),
+    });
+  it("adds the old host only while it is a real host of the zone", () => {
+    expect(hosts("kit.example.com")).toEqual(["kitshn.example.com", "kit.example.com"]);
+    expect(hosts(" KIT.example.com. ")).toEqual(["kitshn.example.com", "kit.example.com"]);
+    for (const old of [
+      undefined,
+      "",
+      "  ",
+      "none",
+      "kitshn.example.com",
+      "kit.evil.com",
+      "example.com.evil.com",
+    ])
+      expect(hosts(old), String(old)).toEqual(["kitshn.example.com"]);
   });
 });

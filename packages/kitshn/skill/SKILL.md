@@ -107,7 +107,7 @@ jobs:
     uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
     secrets: inherit
     # with:
-    #   server: https://kit.<zone>   # the default is https://kit.yarden-zamir.com
+    #   server: https://kitshn.<zone>   # the default is https://kitshn.yarden-zamir.com
 ```
 
 - The workflow signs in with the repo's GitHub Actions OIDC token, through `/deploy/op/*`. A pull request from a fork gets no token, so it does not deploy.

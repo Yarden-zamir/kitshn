@@ -30,7 +30,7 @@ const pullRequest = (actor: string, eventName = "pull_request") =>
 
 async function setup(config: Partial<GithubVerifyConfig> = {}) {
   const signer = await jwtSigner();
-  const verifier = githubVerifier({ audience: AUDIENCE, ownerIds: ["7"], keys: signer.keys, ...config });
+  const verifier = githubVerifier({ audiences: [AUDIENCE], ownerIds: ["7"], keys: signer.keys, ...config });
   const run = async (payload: JWTPayload, audience = AUDIENCE) =>
     verifier.verifyRun(
       new Request(`${AUDIENCE}/op/x`, {
@@ -205,6 +205,14 @@ describe("github OIDC verifier", () => {
     expect(await run(claims(), "https://other.example.com")).toMatchObject({ verdict: "invalid" });
     expect(await verifier.verifyRun(new Request(AUDIENCE))).toEqual({ verdict: "absent" });
   });
+
+  it("accepts the old host during a host move (K-1209)", async () => {
+    const old = "https://old.example.com";
+    const { run } = await setup({ audiences: [AUDIENCE, old] });
+    expect(await run(claims(), old)).toMatchObject({ verdict: "trusted" });
+    expect(await run(claims())).toMatchObject({ verdict: "trusted" });
+    expect(await run(claims(), "https://other.example.com")).toMatchObject({ verdict: "invalid" });
+  });
 });
 
 describe("github ops", () => {
@@ -215,7 +223,7 @@ describe("github ops", () => {
     const allowed: string[] = [];
     const { keys } = await jwtSigner();
     const github = githubPlugin({
-      verify: { audience: AUDIENCE, ownerIds: ["7"], keys },
+      verify: { audiences: [AUDIENCE], ownerIds: ["7"], keys },
       cards: cardsOf(repoCard),
       app: {
         mintToken: async (repo, permission) => {

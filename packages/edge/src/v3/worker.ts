@@ -147,7 +147,8 @@ function githubVerifyConfig(env: V3Env, deferPreviewGate = false): GithubVerifyC
   return owners.length === 0
     ? null
     : {
-        audience: `https://${env.KITSHN_HOST}`,
+        // A workflow asks for the origin of its `--server`, which stays the old host until its repo moves (K-1209).
+        audiences: adminHosts(env).map((host) => `https://${host}`),
         ownerIds: owners,
         previewTrust: parsePreviewTrustEnv(env.DEPLOY_PREVIEW_TRUST),
         trustedActors: parseTrustedActorsEnv(env.DEPLOY_TRUSTED_ACTORS),
