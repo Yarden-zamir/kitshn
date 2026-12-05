@@ -107,6 +107,15 @@ const decodeCached = Schema.decodeUnknownOption(Schema.fromJsonString(CachedMeta
 export const faviconBlobId = (cardId: CardId) => `favicon:${cardId}`;
 export const faviconPath = (cardId: CardId) => `/api/cards/${encodeURIComponent(cardId)}/favicon`;
 
+/**
+ * Deletes the cached metadata and favicon of a card that goes. The cache is not part of an Undo patch: a card that
+ * Undo brings back fetches its metadata again.
+ */
+export function deleteCardSiteMeta(sql: SqlStorage, cardId: string): void {
+  store.deletePluginKv(sql, SITE_META_KIND, cardId);
+  store.deleteBlob(sql, faviconBlobId(cardId as CardId));
+}
+
 /** The cached metadata of a card, or null when it is missing, expired or for another address. */
 export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now: number): SiteMeta | null {
   const blob = store.getPluginKv(sql, SITE_META_KIND, cardId);

@@ -5,6 +5,7 @@ import {
   PENDING_ASKS_PER_CALLER,
   addMemberEdge,
   cfObjectsOfKind,
+  getBlob,
   getCard,
   getMember,
   getPluginKv,
@@ -15,7 +16,10 @@ import {
   putCard,
   putJob,
   putMember,
+  putBlob,
   putMeta,
+  getMeta,
+  putPluginKv,
   putRoom,
   putWire,
   type Job,
@@ -25,10 +29,11 @@ import { PRIVATE_ROOM_ID, buildGraph, checkK105, opNames, validateGraph } from "
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "../src/core/machine.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
-import { generateVapidJwk } from "../src/v3/kernel/push.ts";
+import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
+import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { Diagnostics, PluginsList, StateSummary } from "../src/core/reads.ts";
@@ -173,6 +178,22 @@ async function op(
 
 const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
   runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+
+/** Writes a cached site metadata row and favicon for a card, as `GET /api/cards/<cardId>/meta` leaves them. */
+const putSiteCache = (object: string, cardId: string) =>
+  inDb(object, (sql) => {
+    putPluginKv(sql, SITE_META_KIND, cardId, new TextEncoder().encode("{}").buffer as ArrayBuffer);
+    putBlob(sql, {
+      id: faviconBlobId(cardId as never),
+      contentType: "image/png",
+      bytes: new Uint8Array([1]).buffer as ArrayBuffer,
+    });
+  });
+const siteCache = (object: string, cardId: string) =>
+  inDb(object, (sql) => [
+    getPluginKv(sql, SITE_META_KIND, cardId),
+    getBlob(sql, faviconBlobId(cardId as never)),
+  ]);
 
 const account = <R>(object: string, body: (fake: FakeAccount) => R) =>
   runInDurableObject(stub(object), (instance) => body(instance.account));
@@ -579,6 +600,31 @@ describe("room.delete and card.delete", () => {
     expect(await undo(object, deleted)).toBe(true);
     expect(await inDb(object, (sql) => getRoom(sql, folderId))).toMatchObject({ parentRoomId: "team" });
     expect(await inDb(object, (sql) => getWire(sql, "w-folder"))).toMatchObject({ who: "bob" });
+  });
+
+  it("drops the cached site metadata and favicon of a card that card.delete or the Undo of card.create removes", async () => {
+    const object = await seed();
+    await putSiteCache(object, "app");
+    expect((await siteCache(object, "app")).every((row) => row !== null)).toBe(true);
+    const deleted = await op(object, "ana", "card.delete", { cardId: "app" });
+    expect(deleted.body.ok).toBe(true);
+    expect(await siteCache(object, "app")).toEqual([null, null]);
+    // The cache is not part of the Undo patch: the card comes back and fetches its metadata again.
+    expect(await undo(object, deleted)).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "app"))).toMatchObject({ kind: "file" });
+    expect(await siteCache(object, "app")).toEqual([null, null]);
+
+    const created = await op(object, "ana", "card.create", {
+      kind: "file",
+      roomId: "team",
+      placeId: null,
+      body: { hostname: "new.example.com" },
+    });
+    const cardId = String(created.body.data?.cardId);
+    await putSiteCache(object, cardId);
+    expect(await undo(object, created)).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, cardId))).toBeNull();
+    expect(await siteCache(object, cardId)).toEqual([null, null]);
   });
 
   it("deletes a card with its Wires and undoes it; refuses admin, a busy place and a store with keys", async () => {
@@ -1413,14 +1459,30 @@ describe("parity routes", () => {
     ).toEqual(["job"]);
   });
 
+  it("GET /api/push keeps a VAPID key that the install already holds", async () => {
+    const object = await seed();
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => putMeta(sql, VAPID_META_KEY, jwk));
+    const { publicKey } = (await vapidKey(jwk)) ?? { publicKey: null };
+    const read = await getJson<{ vapidPublicKey: string }>(object, "ana", "/api/push");
+    expect(read.body.vapidPublicKey).toBe(publicKey);
+    expect(await inDb(object, (sql) => getMeta(sql, VAPID_META_KEY))).toBe(jwk);
+  });
+
   it("GET /api/push, POST /api/push/subscribe and DELETE /api/push/:id", async () => {
     const object = await seed();
     type Devices = { vapidPublicKey: string | null; devices: { id: string; endpoint: string }[] };
     const devices = async (who: Who = "ana") => (await getJson<Devices>(object, who, "/api/push")).body;
-    expect(await devices()).toEqual({ vapidPublicKey: null, devices: [] });
-    const jwk = await generateVapidJwk();
-    await inDb(object, (sql) => putMeta(sql, VAPID_META_KEY, jwk));
-    expect((await devices()).vapidPublicKey).toEqual(expect.any(String));
+    // A fresh install has no VAPID key: the first read makes one, and later reads keep it.
+    expect(await inDb(object, (sql) => getMeta(sql, VAPID_META_KEY))).toBeNull();
+    const first = await devices();
+    expect(first.devices).toEqual([]);
+    // The uncompressed P-256 point (65 bytes) in base64url is 87 characters.
+    expect(first.vapidPublicKey).toMatch(/^B[A-Za-z0-9_-]{86}$/);
+    const storedJwk = await inDb(object, (sql) => getMeta(sql, VAPID_META_KEY));
+    expect(await vapidKey(storedJwk ?? undefined)).toMatchObject({ publicKey: first.vapidPublicKey });
+    expect((await devices()).vapidPublicKey).toBe(first.vapidPublicKey);
+    expect(await inDb(object, (sql) => getMeta(sql, VAPID_META_KEY))).toBe(storedJwk);
 
     const subscription = {
       endpoint: "https://push.example.com/abc",
@@ -2175,10 +2237,12 @@ describe("deploy previews and OIDC isolation", () => {
     ).toBe(403);
     expect((await op(object, pr99, "deploy.preview_remove", { cardId: "app", pr: 42 })).status).toBe(403);
 
-    // Removing the preview deletes its Wire cleanly; subsequent /api/state (loadGraph) succeeds with 200.
+    // Removing the preview deletes its Wire and its cached site metadata cleanly; /api/state (loadGraph) gives 200.
+    await putSiteCache(object, "app-pr-42");
     const removed = await op(object, pr42, "deploy.preview_remove", { cardId: "app", pr: 42 });
     expect(removed.status).toBe(200);
     expect(removed.body).toEqual({ ok: true, data: { removed: true, cardId: "app-pr-42" } });
+    expect(await siteCache(object, "app-pr-42")).toEqual([null, null]);
     const state = await request(object, "ana", "/api/state");
     expect(state.status).toBe(200);
   });

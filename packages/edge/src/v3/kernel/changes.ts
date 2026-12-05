@@ -3,6 +3,7 @@
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
+import { deleteCardSiteMeta } from "./site-meta.ts";
 
 const Id = Schema.String;
 const RoomRow = Schema.Struct({
@@ -82,8 +83,10 @@ export class Writer {
 
   card(id: string, next: store.Card | null) {
     this.#record({ table: "cards", id, before: store.getCard(this.#sql, id) });
-    if (next === null) store.deleteCard(this.#sql, id);
-    else store.putCard(this.#sql, next);
+    if (next === null) {
+      store.deleteCard(this.#sql, id);
+      deleteCardSiteMeta(this.#sql, id);
+    } else store.putCard(this.#sql, next);
   }
 
   wire(id: string, next: store.Wire | null) {
