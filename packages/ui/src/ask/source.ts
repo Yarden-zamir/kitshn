@@ -111,6 +111,13 @@ async function readAsk(askId: AskId): Promise<KernelAsk | null> {
 /** The pending Asks of this viewer as UI views. */
 export const pendingAskViews = async (): Promise<readonly AskView[]> => (await readPending()).map(toAskView);
 
+/** The pending Asks that this viewer made, as UI views. */
+export async function myAskViews(): Promise<readonly AskView[]> {
+  const body = await getJson("/api/asks/mine");
+  if (!isRecord(body) || !Array.isArray(body.asks)) throw new Error("/api/asks/mine: no asks list");
+  return body.asks.map((ask) => toAskView(decodeAsk(ask)));
+}
+
 export const httpSource: AskSource = {
   /** The pending queue, with `askId` in front when it is not pending (answered, expired, or the viewer's own). */
   async load(askId) {

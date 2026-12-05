@@ -41,7 +41,15 @@ import {
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
 import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
-import { ASK_REASON_MAX_CHARS, answerableAsks, argsHash, askUrl, askView, type AskSpec } from "./asks.ts";
+import {
+  ASK_REASON_MAX_CHARS,
+  answerableAsks,
+  argsHash,
+  askUrl,
+  askView,
+  pendingAsks,
+  type AskSpec,
+} from "./asks.ts";
 import {
   accessAudiences,
   resolveContent,
@@ -1054,6 +1062,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path === "/api/asks/pending" && request.method === "GET") {
       const asks = answerableAsks(sql, graph, memberId, now);
+      const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
+      return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
+    }
+    if (path === "/api/asks/mine" && request.method === "GET") {
+      // The viewer's own pending Asks, so the map shows a change of theirs that waits for an approval.
+      const asks = pendingAsks(sql, now).filter((ask) => ask.caller === memberId);
       const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }

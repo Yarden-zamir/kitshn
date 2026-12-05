@@ -2201,3 +2201,170 @@ button.chip:hover .chip-tag {
 .move-to-row .impact-row {
   padding-left: 4px;
 }
+
+/* Pending moves (PendingMoves.tsx): a dimmed origin with a badge, a dashed ghost in the destination, and a dashed
+   connector. The marching dashes are the one continuous motion on the map: they say "waiting", and they stop under
+   reduced motion. */
+.tile.pending-out {
+  opacity: 0.55;
+  outline: 2px dashed var(--ink);
+  outline-offset: 2px;
+}
+.pending-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.pending-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16px;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.pending-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+  stroke-dasharray: 9 7;
+  animation: pending-march 900ms linear infinite;
+  pointer-events: none;
+}
+.pending-arrow {
+  fill: var(--ink);
+}
+.pending-link:hover .pending-line {
+  stroke-width: 3.5px;
+}
+@keyframes pending-march {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+.pending-ghost,
+.pending-badge {
+  position: absolute;
+  z-index: 4;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+.pending-ghost {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px;
+  text-align: left;
+  border: 2px dashed var(--ink);
+  border-radius: var(--r-card);
+  background: color-mix(in srgb, var(--accent) 28%, var(--surface));
+}
+.pending-ghost.mine {
+  background: color-mix(in srgb, var(--info) 24%, var(--surface));
+}
+.pending-ghost:hover,
+.pending-badge:hover {
+  translate: -1px -1px;
+  box-shadow: var(--shadow-sm);
+}
+.pending-ghost:focus-visible,
+.pending-badge:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.pending-ghost-title {
+  max-width: 100%;
+  font-weight: 800;
+  font-size: 0.86rem;
+}
+.pending-ghost-into,
+.pending-ghost-who {
+  max-width: 100%;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.pending-ghost .pending-tag {
+  max-width: 100%;
+  margin-top: auto;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.pending-ghost.mine .pending-tag {
+  background: var(--info);
+  color: #19191b;
+}
+.pending-badge {
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  background: var(--accent);
+  color: var(--accent-fg);
+  box-shadow: var(--shadow-sm);
+  white-space: nowrap;
+}
+.pending-badge.mine {
+  background: var(--info);
+  color: #19191b;
+}
+.pending-detail {
+  display: grid;
+  gap: 10px;
+}
+.pending-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.pending-reason {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--ink);
+  background: var(--raised);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pending-line {
+    animation: none;
+  }
+  .pending-ghost:hover,
+  .pending-badge:hover {
+    translate: none;
+  }
+}
+
+/* A direct Wire chip in a drag to another tier (AccessMatrix.tsx). */
+.wire-chip {
+  touch-action: none;
+  cursor: grab;
+}
+.wire-chip.dragging {
+  position: relative;
+  z-index: 3;
+  cursor: grabbing;
+  box-shadow: var(--shadow);
+  rotate: -2deg;
+  opacity: 0.9;
+}
+.matrix.wire-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+.tier-drop-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent-fg);
+}

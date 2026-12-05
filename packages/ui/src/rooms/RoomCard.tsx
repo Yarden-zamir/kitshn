@@ -241,6 +241,8 @@ export interface RoomCardProps extends TileProps {
   readonly lit: boolean;
   /** The card turned lit just now: a one-shot bloom. */
   readonly bloomed: boolean;
+  /** A move of this card waits for an approval: it shows dimmed where it still is. */
+  readonly pendingOut?: boolean;
   readonly selected: boolean;
   readonly lifted: boolean;
   readonly landed: boolean;
@@ -365,6 +367,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           props.target && "folder-target",
           props.lifted && "lifted",
           props.bloomed ? "bloomed" : props.landed && "landed",
+          props.pendingOut && "pending-out",
         )}
         style={style}
         onPointerDown={(event) => onPointerDown(card, rect, event)}

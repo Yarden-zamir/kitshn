@@ -196,6 +196,8 @@ export function layoutRoomsFrom(
   graph: Graph,
   roomsLayout: Layout["rooms"],
   slots: Layout["slots"],
+  /** The ghost cards that each top-level room shows below its grid (pending moves): its frame grows for them. */
+  ghosts?: ReadonlyMap<RoomId, number>,
 ): RoomBox[] {
   const rooms = [...graph.rooms.values()]
     .filter((room) => room.parentRoomId === null)
@@ -203,7 +205,14 @@ export function layoutRoomsFrom(
   const sized = rooms.map((room) => {
     const saved = roomsLayout[room.id];
     const packed = packRoomSlots(graph, room, slots, saved?.cols ?? null);
-    return { room, saved, ...packed, width: roomWidth(packed.cols), height: roomHeight(packed.rows) };
+    const ghostRows = Math.ceil((ghosts?.get(room.id) ?? 0) / Math.max(1, packed.cols));
+    return {
+      room,
+      saved,
+      ...packed,
+      width: roomWidth(packed.cols),
+      height: roomHeight(packed.rows + ghostRows),
+    };
   });
   const savedBottom = sized.reduce(
     (max, box) => (box.saved ? Math.max(max, box.saved.y + box.height + ROOM_GAP) : max),

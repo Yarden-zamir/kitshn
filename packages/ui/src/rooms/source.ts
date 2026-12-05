@@ -10,7 +10,7 @@ import type {
   PauseMode,
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
-import { httpSource, pendingAskViews, type AskSource } from "../ask/source.ts";
+import { httpSource, myAskViews, pendingAskViews, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeState, getJson, graphOf, isRecord, type KernelState } from "../lib/kernel.ts";
 import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
@@ -82,6 +82,8 @@ export interface RoomsSource {
   readonly panels: PanelsSource;
   /** The pending Asks that this viewer can answer. */
   readonly inbox: () => Promise<readonly AskView[]>;
+  /** The pending Asks that this viewer made, such as a move that waits for an approval. */
+  readonly mine: () => Promise<readonly AskView[]>;
   /**
    * The live log stream of a card, or null when its kind has no logs. Each call starts a new stream source.
    * `passkey` runs its ops through the passkey Access app (K-1723).
@@ -171,6 +173,7 @@ export const httpRoomsSource: RoomsSource = {
   asks: httpSource,
   panels: httpPanelsSource,
   inbox: pendingAskViews,
+  mine: myAskViews,
   logs: (card, opts) => cardLogs(card, undefined, opts),
   apps: httpAppOps,
   stores: httpStores,

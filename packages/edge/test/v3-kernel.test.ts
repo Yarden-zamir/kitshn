@@ -1340,6 +1340,11 @@ describe("rich askView", () => {
     });
     const pending = (await (await request(object, "ana", "/api/asks/pending")).json()) as { asks: AskView[] };
     expect(pending.asks.map((ask) => ask.callerName)).toEqual(["agent"]);
+    // `/api/asks/mine` lists the Asks of the caller only.
+    const ownBefore = (await (await request(object, "agent", "/api/asks/mine")).json()) as { asks: AskView[] };
+    expect(ownBefore.asks.map((ask) => ask.id)).toEqual([askId]);
+    const anaOwn = (await (await request(object, "ana", "/api/asks/mine")).json()) as { asks: AskView[] };
+    expect(anaOwn.asks).toEqual([]);
     const approve = { askId, answer: "approve", duration: "15m", targetScope: "card", opScope: "op" };
     expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(true);
     expect(await view("agent")).toMatchObject({
@@ -1348,6 +1353,11 @@ describe("rich askView", () => {
       answeredByName: "ana",
       chosenDuration: "15m",
     });
+
+    const mine = async (who: Who) =>
+      ((await (await request(object, who, "/api/asks/mine")).json()) as { asks: AskView[] }).asks;
+    // The approved Ask is no longer pending, so the caller's list is empty again.
+    expect(await mine("agent")).toEqual([]);
 
     const badDuration = await request(object, "agent", "/op/card.set_public", {
       method: "POST",

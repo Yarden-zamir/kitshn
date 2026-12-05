@@ -13,12 +13,14 @@ import {
   type OpOutput,
   type OpName,
   type OpResult,
+  type AskId,
   type Room,
   type RoomId,
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
 import { demoAsks, demoSource } from "../ask/demo.ts";
+import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { demoPanelsSource } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
@@ -38,6 +40,7 @@ import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
+import { moveInput } from "./pending-moves.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
@@ -47,6 +50,67 @@ const DAY = 24 * HOUR;
 const LATENCY_MS = 220;
 /** The demo announces one Ask this long after the map opens, to show the live toast. */
 export const DEMO_ASK_DELAY_MS = 2500;
+
+/** A pending move Ask, with the exact text that the kernel stores (askText of packages/edge/src/v3/kernel/asks.ts). */
+function moveAsk(
+  id: string,
+  caller: AskView["caller"],
+  approver: string,
+  cardRef: { readonly id: string; readonly name: string },
+  from: { readonly id: string; readonly name: string },
+  toRoomId: string,
+  reason: string | null,
+  expiresAt: number,
+): AskView {
+  return {
+    id: id as AskId,
+    caller,
+    approver,
+    card: { id: cardRef.id as CardId, name: cardRef.name },
+    room: { id: from.id as RoomId, name: from.name },
+    op: "card.move",
+    level: "control",
+    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId })}`,
+    reason,
+    requested: "once",
+    needsPasskey: false,
+    expiresAt,
+    state: { status: "pending" },
+    placeRunsOn: null,
+    choices: null,
+    chosenPlaceId: null,
+  };
+}
+
+/** The pending moves of the demo: one that an agent asks you to approve, and one of yours that waits for dana. */
+export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; readonly mine: AskView[] } {
+  return {
+    toAnswer: [
+      moveAsk(
+        "ask-move-docs",
+        { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" },
+        "you",
+        { id: "docs", name: "docs" },
+        { id: "sites", name: "Sites" },
+        "home-lab",
+        "Serve the docs next to riffle on the home lab.",
+        now + 40 * MINUTE,
+      ),
+    ],
+    mine: [
+      moveAsk(
+        "ask-move-minecraft",
+        { id: DEMO_VIEWER, name: "you", verifier: "person" },
+        "dana",
+        { id: "minecraft", name: "minecraft" },
+        { id: "games", name: "Games" },
+        "sites",
+        null,
+        now + 55 * MINUTE,
+      ),
+    ],
+  };
+}
 
 const room = (id: string, name: string, parent: string | null = null, isPublic = false): Room => ({
   id: id as RoomId,
@@ -456,9 +520,15 @@ export interface DemoOptions {
   readonly latencyMs?: number;
   /** false: no Ask or job arrives on its own (tests). */
   readonly live?: boolean;
+  /** Seed the pending move Asks that the map draws. Default: `live`, so tests opt in. */
+  readonly moves?: boolean;
 }
 
-export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOptions = {}): RoomsSource {
+export function demoRoomsSource({
+  latencyMs = LATENCY_MS,
+  live = true,
+  moves: withMoves = live,
+}: DemoOptions = {}): RoomsSource {
   // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
   let snapshot: RoomsSnapshot = {
     graph: demoGraph(Date.now()),
@@ -599,7 +669,21 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
     },
   };
 
+  /** The pending move Asks: an answer or a cancel takes one out, as on the Worker. */
+  const moves = withMoves ? demoMoveAsks(Date.now()) : { toAnswer: [], mine: [] };
+  const drop = (list: AskView[], askId: string) => {
+    const at = list.findIndex((ask) => ask.id === askId);
+    return at < 0 ? null : (list.splice(at, 1)[0] ?? null);
+  };
+  const askSource = demoSource();
+
   const run = (call: Call): OpResult<OpName> => {
+    if (call.name === "ask.cancel") {
+      if (drop(moves.mine, call.input.askId) === null)
+        return refuse("not-found", `No Ask ${call.input.askId}.`);
+      emit({ type: "ask.answered", askId: call.input.askId, state: "denied" });
+      return { ok: true, data: {} };
+    }
     if (call.name === "change.undo") {
       const before = history.get(call.input.changeId);
       if (!before) return refuse("not-found", `No change ${call.input.changeId}.`);
@@ -662,7 +746,25 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
         stopJob();
       };
     },
-    asks: demoSource(),
+    asks: {
+      ...askSource,
+      load: async (askId) => [...(await askSource.load(askId)), ...moves.toAnswer],
+      async answer(input, options) {
+        const answered = drop(moves.toAnswer, input.askId);
+        // The demo agent retries an approved move at once, as an agent does after `ask.read` says approved.
+        const move = answered === null ? null : moveInput(answered);
+        if (input.answer === "approve" && move?.kind === "card")
+          run({ name: "card.move", input: { cardId: move.id, toRoomId: move.to } });
+        const result = await askSource.answer(input, options);
+        if (answered !== null)
+          emit({
+            type: "ask.answered",
+            askId: input.askId,
+            state: input.answer === "approve" ? "approved" : "denied",
+          });
+        return result;
+      },
+    },
     panels: demoPanelsSource({
       wait,
       run,
@@ -676,7 +778,11 @@ export function demoRoomsSource({ latencyMs = LATENCY_MS, live = true }: DemoOpt
           }))
           .reverse(),
     }),
-    inbox: async () => demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
+    inbox: async () => [
+      ...demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
+      ...moves.toAnswer,
+    ],
+    mine: async () => [...moves.mine],
     // The demo plays one deploy log on each app card, as the Worker serves logs only there (K-1802).
     logs: (card) => (appKindOf(card.kind) === null ? null : demoLogs),
     apps: demoAppOps(wait, () => snapshot.graph),
