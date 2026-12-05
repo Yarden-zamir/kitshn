@@ -34,7 +34,7 @@
 }
 .cta.solo h2 {
   margin: 0;
-  font-size: 1.4rem;
+  font-size: 1.6rem;
 }
 .cta.solo .actions {
   margin: 0;
@@ -151,10 +151,10 @@
 .try-tag {
   display: inline-flex;
   align-items: center;
-  height: 18px;
+  height: 19px;
   padding: 0 5px;
   font-family: var(--mono);
-  font-size: 0.58rem;
+  font-size: 0.62rem;
   font-weight: 600;
   white-space: nowrap;
   color: #19191b;
@@ -262,11 +262,11 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 15px;
-  padding: 0 4px;
+  height: 18px;
+  padding: 0 5px;
   cursor: pointer;
   font-family: var(--mono);
-  font-size: 0.5rem;
+  font-size: 0.62rem;
   font-weight: 600;
   text-transform: uppercase;
   color: var(--muted);
