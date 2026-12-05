@@ -9,6 +9,7 @@ import type { CliIo, Fetch } from "kitshn/v3";
 import { CliError, errorText } from "kitshn/cli-error";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
+import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
 import type { Platform } from "../service.ts";
@@ -149,6 +150,7 @@ export const processIo = (version: string): MachineIo => ({
   out: (line) => console.log(line),
   err: (line) => console.error(line),
   write: (bytes) => void process.stdout.write(bytes),
+  stdin: () => text(process.stdin),
 });
 
 function isLocalStatus(value: unknown): value is LocalStatus {
