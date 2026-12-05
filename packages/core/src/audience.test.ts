@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { effectiveAudience } from "./audience.ts";
-import { buildGraph } from "./model.ts";
+import { buildGraph } from "./build.ts";
 import { card, onCard, onRoom, room, set, wire, world } from "./testkit.ts";
 
 const leavesIn = (audience: ReturnType<typeof effectiveAudience>) =>

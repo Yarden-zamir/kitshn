@@ -1,0 +1,134 @@
+// Builds and checks the graph. A module of its own, apart from model.ts: a browser page that only reads the nouns
+// (the `/ask` page) then loads no graph builder in its entry chunk (packages/ui/bundle-guard.ts).
+import {
+  GraphError,
+  KITSHN_ROOM_ID,
+  PLACE_KIND,
+  targetKey,
+  type Graph,
+  type GraphInput,
+  type GraphIssue,
+  type Member,
+  type MemberId,
+  type Noun,
+  type Wire,
+} from "./model.ts";
+
+function indexById<T extends { readonly id: string }>(noun: Noun, items: readonly T[], issues: GraphIssue[]) {
+  const map = new Map<T["id"], T>();
+  for (const item of items) {
+    if (map.has(item.id)) issues.push({ issue: "duplicate-id", noun, id: item.id });
+    map.set(item.id, item);
+  }
+  return map;
+}
+
+/** Every rule that the graph breaks. An empty list means that `buildGraph` accepts the input. */
+export function validateGraph(input: GraphInput): GraphIssue[] {
+  return build(input).issues;
+}
+
+/** The graph of `input`, or a `GraphError` with every issue. */
+export function buildGraph(input: GraphInput): Graph {
+  const { graph, issues } = build(input);
+  if (issues.length > 0) throw new GraphError(issues);
+  return graph;
+}
+
+function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
+  const issues: GraphIssue[] = [];
+  const rooms = indexById("room", input.rooms, issues);
+  const cards = indexById("card", input.cards, issues);
+  const wires = indexById("wire", input.wires, issues);
+  const members = indexById("member", input.members, issues);
+  const missing = (noun: Noun, id: string, field: string, ref: string) =>
+    issues.push({ issue: "missing-reference", noun, id, field, ref });
+
+  for (const room of rooms.values()) {
+    if (room.parentRoomId === null) continue;
+    const parent = rooms.get(room.parentRoomId);
+    if (!parent) missing("room", room.id, "parentRoomId", room.parentRoomId);
+    else if (parent.parentRoomId !== null || parent.id === room.id)
+      issues.push({ issue: "room-too-deep", roomId: room.id, parentRoomId: parent.id });
+  }
+
+  const top = rooms.get(KITSHN_ROOM_ID);
+  if (top) {
+    const reason =
+      top.parentRoomId !== null
+        ? "has-parent"
+        : top.public
+          ? "public"
+          : [...rooms.values()].some((room) => room.parentRoomId === top.id)
+            ? "holds-folder"
+            : [...cards.values()].some((card) => card.roomId === top.id)
+              ? "holds-card"
+              : null;
+    if (reason !== null) issues.push({ issue: "bad-top-room", reason });
+  }
+
+  for (const card of cards.values()) {
+    if (!rooms.has(card.roomId)) missing("card", card.id, "roomId", card.roomId);
+    if (card.placeId === null) continue;
+    const place = cards.get(card.placeId);
+    if (!place) missing("card", card.id, "placeId", card.placeId);
+    else if (place.kind !== PLACE_KIND)
+      issues.push({ issue: "place-not-a-place", cardId: card.id, placeId: place.id });
+  }
+
+  for (const member of members.values())
+    if (member.kind === "set")
+      for (const ref of member.memberIds)
+        if (!members.has(ref)) missing("member", member.id, "memberIds", ref);
+
+  const wiresOn = new Map<string, Wire[]>();
+  for (const wire of wires.values()) {
+    const targetExists = wire.targetKind === "room" ? rooms.has(wire.targetId) : cards.has(wire.targetId);
+    if (!targetExists) missing("wire", wire.id, "targetId", wire.targetId);
+    if (!members.has(wire.who)) missing("wire", wire.id, "who", wire.who);
+    if (wire.asks !== null && !members.has(wire.asks)) missing("wire", wire.id, "asks", wire.asks);
+    if (wire.ops !== null && wire.ops.length === 0) issues.push({ issue: "empty-ops", wireId: wire.id });
+    if (wire.endsAt !== null && !Number.isFinite(wire.endsAt))
+      issues.push({ issue: "bad-ends-at", wireId: wire.id });
+    const key = targetKey(wire);
+    wiresOn.set(key, [...(wiresOn.get(key) ?? []), wire]);
+  }
+
+  const { leavesOf, cycles } = expandMembers(members);
+  for (const path of cycles) issues.push({ issue: "member-cycle", path });
+
+  return { graph: { rooms, cards, wires, members, wiresOn, leavesOf }, issues };
+}
+
+/** Expands every set to its leaves with one depth-first walk, and reports each cycle once. */
+function expandMembers(members: ReadonlyMap<MemberId, Member>) {
+  const leavesOf = new Map<MemberId, ReadonlySet<MemberId>>();
+  const cycles: MemberId[][] = [];
+  const onPath: MemberId[] = [];
+
+  const visit = (id: MemberId): ReadonlySet<MemberId> => {
+    const done = leavesOf.get(id);
+    if (done) return done;
+    const member = members.get(id);
+    if (!member) return new Set();
+    if (member.kind === "leaf") {
+      const self = new Set([id]);
+      leavesOf.set(id, self);
+      return self;
+    }
+    const start = onPath.indexOf(id);
+    if (start !== -1) {
+      cycles.push([...onPath.slice(start), id]);
+      return new Set();
+    }
+    onPath.push(id);
+    const leaves = new Set<MemberId>();
+    for (const ref of member.memberIds) for (const leaf of visit(ref)) leaves.add(leaf);
+    onPath.pop();
+    leavesOf.set(id, leaves);
+    return leaves;
+  };
+
+  for (const id of members.keys()) visit(id);
+  return { leavesOf, cycles };
+}

@@ -3,10 +3,10 @@
 // leaf over every op and target. Delete this file and the script when no map holds an old admin card.
 import { effectiveAudience } from "./audience.ts";
 import { compileAccess, type AccessAllow } from "./compile.ts";
+import { buildGraph } from "./build.ts";
 import {
   KITSHN_ROOM_ID,
   LEVELS,
-  buildGraph,
   canUsePasskey,
   cardTarget,
   roomTarget,

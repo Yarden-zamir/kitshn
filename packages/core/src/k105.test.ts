@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { checkK105 } from "./k105.ts";
-import { KITSHN_ROOM_ID, buildGraph, type GraphInput, type Wire } from "./model.ts";
+import { buildGraph } from "./build.ts";
+import { KITSHN_ROOM_ID, type GraphInput, type Wire } from "./model.ts";
 import { onRoom, wire, world } from "./testkit.ts";
 
 const check = (wires: readonly Wire[], input: GraphInput = world(wires)) => checkK105(buildGraph(input), 0);
