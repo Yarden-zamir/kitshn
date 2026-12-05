@@ -515,6 +515,55 @@ describe("selection", () => {
     expect(call.mock.calls[0]?.[1]).toMatchObject({ targetKind: "room", targetId: "sites", who: "sam" });
   });
 
+  it("asks for a second click when a hoist gives control of the Room itself", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^minecraft/), { key: "Enter" });
+    const panel = screen.getByRole("dialog", { name: "minecraft" });
+    // minecraft is the only card in Games, so no other card changes. sam would still control Games.
+    await userEvent.click(within(panel).getByRole("button", { name: "Hoist sam CTRL to Games" }));
+    expect(within(panel).getByRole("status").textContent).toContain("sam gets control of Games itself");
+    expect(call).not.toHaveBeenCalled();
+    // The armed hoist stays when the pointer leaves the matrix: only a run, Cancel or Escape ends it.
+    await userEvent.unhover(within(panel).getByRole("dialog", { name: "Access for minecraft" }));
+    const anyway = within(panel).getByRole("button", { name: /^Hoist anyway/ });
+    fireEvent.keyDown(anyway, { key: "Escape" });
+    expect(within(panel).queryByRole("button", { name: /^Hoist anyway/ })).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("ends a hover preview of the floating matrix when the pointer leaves it, and on Escape", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.contextMenu(tile(/^minecraft/), { clientX: 40, clientY: 40 });
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Access Matrix" }));
+    const matrix = await screen.findByRole("dialog", { name: "Access for minecraft" });
+    const newRoom = within(matrix).getByRole("button", { name: NEW_ROOM });
+    await userEvent.hover(newRoom);
+    expect(await within(matrix).findByText("Preview · new Room")).toBeTruthy();
+    await userEvent.unhover(matrix);
+    expect(within(matrix).queryByText("Preview · new Room")).toBeNull();
+
+    await userEvent.hover(newRoom);
+    expect(await within(matrix).findByText("Preview · new Room")).toBeTruthy();
+    fireEvent.keyDown(newRoom, { key: "Escape" });
+    expect(within(matrix).queryByText("Preview · new Room")).toBeNull();
+  });
+
+  it("blocks Hoist and New Room while paused, as the kernel refuses their calls", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    await source.call("pause.set", { paused: true });
+    render(<App demo source={source} />);
+    await room("Games");
+    fireEvent.keyDown(tile(/^minecraft/), { key: "Enter" });
+    const panel = screen.getByRole("dialog", { name: "minecraft" });
+    for (const name of [/Hoist to Games/, NEW_ROOM, "New Room options"]) {
+      const button = within(panel).getByRole("button", { name });
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+    }
+    expect(within(panel).getAllByLabelText(/kitshn is paused\./).length).toBe(2);
+  });
+
   it("hoists direct Wires from a single card or multi-card selection to their parent Room, after a preview", async () => {
     const { call } = renderApp();
     await room("Sites");

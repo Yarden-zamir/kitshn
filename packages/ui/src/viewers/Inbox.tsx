@@ -15,10 +15,12 @@ export interface InboxPanelProps {
   readonly source: AskSource;
   /** The map, for the matrix diff of an Ask that moves a card or Folder. */
   readonly graph: Graph;
+  /** Whether `graph` is the whole map (`snapshot.admin`). */
+  readonly complete: boolean;
   readonly onClose: () => void;
 }
 
-export function InboxPanel({ asks, source, graph, onClose }: InboxPanelProps) {
+export function InboxPanel({ asks, source, graph, complete, onClose }: InboxPanelProps) {
   const first = asks[0];
   return (
     <OverlayPanel heading="Inbox" onClose={onClose}>
@@ -29,7 +31,7 @@ export function InboxPanel({ asks, source, graph, onClose }: InboxPanelProps) {
             source={source}
             moveOf={(ask, now) => {
               const move = moveOfAsk(graph, ask, false);
-              return move && <PendingMoveDiff graph={graph} move={move} now={now} />;
+              return move && <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />;
             }}
           />
         </div>

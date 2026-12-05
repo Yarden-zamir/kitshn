@@ -18,7 +18,9 @@ const fromPath = window.location.pathname.split("/")[2];
 /** Loaded only for an Ask that moves a card or Folder, with the map that its matrix diff needs. */
 const MoveDiff = lazy(() => import("./ask/MoveDiff.tsx"));
 const loadMap = async () =>
-  demo ? (await import("./rooms/demo.ts")).demoGraph(Date.now()) : (await import("./lib/map.ts")).readMap();
+  demo
+    ? { graph: (await import("./rooms/demo.ts")).demoGraph(Date.now()), complete: true }
+    : (await import("./lib/map.ts")).readMap();
 
 const start = async () => {
   const source: AskSource = demo ? (await import("./ask/demo.ts")).demoSource() : httpSource;

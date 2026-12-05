@@ -6,15 +6,19 @@ import {
   LEVELS,
   PRIVATE_ROOM_ID,
   asTarget,
+  canUsePasskey,
   cardTarget,
   covers,
   effectiveAudience,
   effectiveWires,
   evaluateRule,
+  getLeaf,
   inheritanceChain,
   isActive,
   isPublic,
   kernelRequirements,
+  leavesOf,
+  opPatternCovers,
   targetKey,
   type Card,
   type Graph,
@@ -60,7 +64,7 @@ export interface GateOptions {
    * evaluation becomes `ALLOW` so the control stays enabled and the kernel decides.
    */
   readonly complete?: boolean;
-  /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse widening moves, public-on, and new Asks. */
+  /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse every op that can raise access, and new Asks. */
   readonly pauseMode?: PauseMode;
 }
 
@@ -157,18 +161,21 @@ export function gateOf(
   return relax({ kind: "deny", reason: `Needs ${needs.join(", ")}.` });
 }
 
-/** Whether `call` widens access in a way that Pause and Lockdown refuse (kernel `op.ts`). */
+/**
+ * Whether Pause and Lockdown refuse `call`. It mirrors `allowedWhilePaused` of the kernel (packages/edge op.ts,
+ * K-1504): a pause runs only the ops that lower access, so it also refuses `wire.set` and `room.create`.
+ */
 function blockedByPause(call: KernelCall): boolean {
   switch (call.op) {
+    case "pause.set":
+    case "wire.delete":
+      return false;
+    case "card.set_public":
+      return call.input.public;
     case "card.move":
       return call.input.toRoomId !== PRIVATE_ROOM_ID;
-    case "room.move":
-      return call.input.toParentRoomId !== PRIVATE_ROOM_ID;
-    case "card.set_public":
-    case "room.set_public":
-      return call.input.public;
     default:
-      return false;
+      return true;
   }
 }
 
@@ -243,11 +250,12 @@ export const publicGate = (
   );
 
 /**
- * How a chip of the matrix diff reads. `same`: the Member keeps the tier. `gain` and `lose`: the change gives or
- * takes it. `rise`: the tier stays, and its Wire leaves the card for a Room (Hoist, New Room). `copy`: the tier stays
- * through a copy of the Wire on a new Room.
+ * How a chip of the matrix diff reads. `same`: the Member keeps the tier with the same grant. `gain` and `lose`: the
+ * change gives or takes the tier. `wider`: the tier stays with a weaker gate, more ops or a later end. `narrower`: it
+ * stays with a stronger gate, fewer ops or an earlier end. `rise`: the grant stays, and its Wire leaves the card for a
+ * Room (Hoist, New Room). `copy`: the grant stays through a copy of the Wire on a new Room.
  */
-export type DiffTone = "same" | "gain" | "lose" | "rise" | "copy";
+export type DiffTone = "same" | "gain" | "lose" | "wider" | "narrower" | "rise" | "copy";
 
 /** One Member on one tier of the matrix diff. */
 export interface DiffChip {
@@ -256,8 +264,10 @@ export interface DiffChip {
   /** null: Everyone (`public`). */
   readonly member: Member | null;
   readonly level: Level;
-  /** The Wire that holds the tier after the change, or before it for `lose`. null for Everyone. */
+  /** The widest Wire that holds the tier after the change, or before it for `lose`. null for Everyone. */
   readonly wire: Wire | null;
+  /** The widest Wire that held the tier before the change, for `wider` and `narrower`. */
+  readonly was: Wire | null;
   /** The Room that the Wire or `public` comes from. null: it sits on the card itself. */
   readonly via: string | null;
   /** The Wire sits on the top Room, which no move changes. */
@@ -273,19 +283,63 @@ export interface TierDiff {
   readonly tiers: Readonly<Record<Level, readonly DiffChip[]>>;
 }
 
-export const changesAccess = (diff: TierDiff) =>
-  LEVELS.some((level) => diff.tiers[level].some((chip) => chip.tone === "gain" || chip.tone === "lose"));
+const someChip = (diff: TierDiff, tones: readonly DiffTone[]) =>
+  LEVELS.some((level) => diff.tiers[level].some((chip) => tones.includes(chip.tone)));
+/** Whether the change gives anyone more: a new tier, a weaker gate, more ops or a later end. */
+export const diffWidens = (diff: TierDiff) => someChip(diff, ["gain", "wider"]);
+/** Whether the change takes anything from anyone: a tier, or a part of its grant. */
+export const diffNarrows = (diff: TierDiff) => someChip(diff, ["lose", "narrower"]);
 
 const onTop = (wire: Wire) => wire.targetKind === "room" && wire.targetId === KITSHN_ROOM_ID;
 const onCard = (wire: Wire) => wire.targetKind === "card";
 
-/** The active Wire that gives each Member each tier on a card, nearest first, without the Wires of the top Room. */
-function tierWires(graph: Graph, target: Target, now: number): Map<string, Wire> {
-  const held = new Map<string, Wire>();
+/** Whether the ops of one grant hold every op of another. `null` is the full level, which only `null` holds. */
+const opsHold = (ops: Wire["ops"], other: Wire["ops"]) =>
+  ops === null ||
+  (other !== null && other.every((op) => ops.some((pattern) => opPatternCovers(pattern, op))));
+
+/** Whether the grant of `wire` gives at least what the grant of `other` gives: ops, passkey, approver and end. */
+export const atLeastAsWide = (wire: Wire, other: Wire) =>
+  opsHold(wire.ops, other.ops) &&
+  (!wire.needsPasskey || other.needsPasskey) &&
+  (wire.asks === null || wire.asks === other.asks) &&
+  (wire.endsAt === null || (other.endsAt !== null && wire.endsAt >= other.endsAt));
+
+/** Whether the grants of `wires` together give at least what those of `others` give. */
+const holdAll = (wires: readonly Wire[], others: readonly Wire[]) =>
+  others.every((other) => wires.some((wire) => atLeastAsWide(wire, other)));
+
+/** The Wire with the widest grant, nearest first: the one that says what the Member can do on the tier. */
+function widest(wires: readonly Wire[]): Wire {
+  const best = wires.find(
+    (wire) => !wires.some((other) => atLeastAsWide(other, wire) && !atLeastAsWide(wire, other)),
+  );
+  const [first] = wires;
+  if (first === undefined) throw new Error("widest: no Wire");
+  return best ?? first;
+}
+
+/**
+ * Whether a Wire grants anything, by the rule of `effectiveAudience`: a passkey Wire reaches only a person.
+ * Limit: a Wire to a set with no leaf still counts, so the diff shows the same Wires as the editable matrix.
+ */
+const grantsAny = (graph: Graph, wire: Wire) =>
+  !wire.needsPasskey ||
+  [...leavesOf(graph, wire.who)].some((leaf) => canUsePasskey(getLeaf(graph, leaf).verifier));
+
+/**
+ * The active Wires that give each Member each tier on a card, nearest first, without the Wires of the top Room. The
+ * diff compares all of them, because a Member holds the widest grant of the tier and not that of the nearest Wire.
+ */
+function tierWires(graph: Graph, target: Target, now: number): Map<string, Wire[]> {
+  const held = new Map<string, Wire[]>();
   for (const wire of effectiveWires(graph, target)) {
-    if (onTop(wire) || !isActive(wire, now)) continue;
+    if (onTop(wire) || !isActive(wire, now) || !graph.members.has(wire.who) || !grantsAny(graph, wire))
+      continue;
     const key = `${wire.who} ${wire.level}`;
-    if (!held.has(key)) held.set(key, wire);
+    const wires = held.get(key);
+    if (wires) wires.push(wire);
+    else held.set(key, [wire]);
   }
   return held;
 }
@@ -302,37 +356,40 @@ function publicVia(graph: Graph, target: Target): string | null {
 
 /**
  * The matrix diff of `cards` between `graph` and `after`, the same graph with the change applied. Each Member shows
- * once per tier, with the Wire that holds it. The Wires of the top Room come last and never change: no move, hoist
- * or new Room touches them.
+ * once per tier, with the widest Wire that holds it. A tier that stays reads `wider` or `narrower` when its grants
+ * change; a change that is both reads `wider`, so nobody takes it for harmless. The Wires of the top Room come last
+ * and never change: no move, hoist or new Room touches them.
  */
 export function tierDiff(graph: Graph, after: Graph, cards: readonly Card[], now: number): TierDiff {
   const chips = new Map<string, DiffChip>();
-  const add = (chip: Omit<DiffChip, "key" | "count">, id: string) => {
+  const add = (chip: Omit<DiffChip, "key" | "count" | "was"> & { readonly was?: Wire }, id: string) => {
     const key = `${chip.tone} ${chip.level} ${id}`;
     const seen = chips.get(key);
-    chips.set(key, seen ? { ...seen, count: seen.count + 1 } : { ...chip, key, count: 1 });
+    chips.set(key, seen ? { ...seen, count: seen.count + 1 } : { was: null, ...chip, key, count: 1 });
   };
   for (const card of cards) {
     const target = cardTarget(card.id);
     const before = tierWires(graph, target, now);
     const next = tierWires(after, target, now);
-    for (const [key, was] of before) {
-      const is = next.get(key);
+    for (const [key, held] of before) {
+      const was = widest(held);
+      const holds = next.get(key);
       const member = graph.members.get(was.who);
       if (member === undefined) continue;
-      if (is === undefined) {
+      if (holds === undefined) {
         add({ tone: "lose", member, level: was.level, wire: was, via: viaOf(graph, was), top: false }, key);
         continue;
       }
-      const tone: DiffTone =
-        onCard(was) && !onCard(is)
-          ? "rise"
-          : is.targetKind === "room" && !graph.rooms.has(is.targetId)
-            ? "copy"
-            : "same";
-      add({ tone, member, level: is.level, wire: is, via: viaOf(after, is), top: false }, key);
+      const is = widest(holds);
+      const chip = { member, level: is.level, wire: is, via: viaOf(after, is), top: false };
+      if (!holdAll(held, holds)) add({ ...chip, tone: "wider", was }, key);
+      else if (!holdAll(holds, held)) add({ ...chip, tone: "narrower", was }, key);
+      else if (onCard(was) && !onCard(is)) add({ ...chip, tone: "rise" }, key);
+      else if (is.targetKind === "room" && !graph.rooms.has(is.targetId)) add({ ...chip, tone: "copy" }, key);
+      else add({ ...chip, tone: "same" }, key);
     }
-    for (const [key, is] of next) {
+    for (const [key, holds] of next) {
+      const is = widest(holds);
       const member = after.members.get(is.who);
       if (before.has(key) || member === undefined) continue;
       add({ tone: "gain", member, level: is.level, wire: is, via: viaOf(after, is), top: false }, key);

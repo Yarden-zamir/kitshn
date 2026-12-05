@@ -202,6 +202,8 @@ export function PendingMoveLayer({
 export interface PendingMoveDialogProps {
   readonly move: PendingMove;
   readonly graph: Graph;
+  /** Whether `graph` is the whole map (`snapshot.admin`). */
+  readonly complete: boolean;
   readonly viewer: MemberId;
   readonly now: number;
   readonly onApprove: (move: PendingMove) => Promise<void>;
@@ -216,20 +218,25 @@ export interface PendingMoveDialogProps {
 
 /**
  * What a pending move does: `[docs] · [Home lab] → [Sites]` and the mini matrix that the mover saw. The map dialog,
- * the Inbox and `/ask` show it, so the approver reads the same diff everywhere.
+ * the Inbox and `/ask` show it, so the approver reads the same diff everywhere. A viewer who does not read the whole
+ * map gets a note in place of the matrix: a diff of a partial map can hide a Wire that the move gives.
  */
 export function PendingMoveDiff({
   graph,
+  complete,
   move,
   now,
 }: {
   readonly graph: Graph;
+  /** Whether `graph` is the whole map. */
+  readonly complete: boolean;
   readonly move: PendingMove;
   readonly now: number;
 }) {
   const { subject } = move;
-  const diff =
-    subject.kind === "card"
+  const diff = !complete
+    ? null
+    : subject.kind === "card"
       ? moveDiff(graph, [subject.card], move.to.id, now)
       : folderMoveDiff(graph, subject.room, move.to.id, now);
   return (
@@ -241,14 +248,20 @@ export function PendingMoveDiff({
         from={move.from}
         to={move.to}
       />
-      <MatrixDiff graph={graph} diff={diff} now={now} mini />
+      {diff ? (
+        <MatrixDiff graph={graph} diff={diff} now={now} mini />
+      ) : (
+        <p className="matrix-diff-none" role="note">
+          You see a part of the map, so the access change does not show here.
+        </p>
+      )}
     </div>
   );
 }
 
 /** The move of an Ask, with its matrix diff and the answer that the viewer can give. */
 export function PendingMoveDialog(props: PendingMoveDialogProps) {
-  const { move, graph, now, onClose } = props;
+  const { move, graph, complete, now, onClose } = props;
   const [busy, setBusy] = useState(false);
   const { ask } = move;
   const act = (action: (move: PendingMove) => Promise<void>) => async () => {
@@ -302,7 +315,7 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
       }
     >
       <div className="pending-detail">
-        <PendingMoveDiff graph={graph} move={move} now={now} />
+        <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />
         <p className="pending-status">
           <span className={cx("tag", move.mine ? "info" : "accent")}>
             {move.mine ? "Yours" : "To answer"}

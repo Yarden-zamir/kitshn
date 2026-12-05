@@ -10,6 +10,7 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type KernelCall,
   type Room,
   type RoomId,
   type Target,
@@ -18,7 +19,15 @@ import {
 } from "@kitshn/core/client";
 import { applyCall, localRefusal, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
-import { tierDiff, type TierDiff } from "./impact.ts";
+import {
+  diffWidens,
+  kernelGate,
+  tierDiff,
+  worstGate,
+  type Gate,
+  type GateOptions,
+  type TierDiff,
+} from "./impact.ts";
 import {
   PRIVATE_ROOM_ID,
   cardsInside,
@@ -479,8 +488,12 @@ export interface CardHoist {
   readonly calls: readonly Call[];
   /** The matrix of the card after the hoist. */
   readonly diff: TierDiff;
-  /** The other cards in the Room that gain a hoisted Wire. Empty: the hoist keeps every access the same. */
+  /** The other cards in the Room that gain a hoisted Wire. */
   readonly widened: readonly Card[];
+  /** The hoisted Wires that give control of the Room itself, which a Wire on the card did not. */
+  readonly controls: readonly HoistOption[];
+  /** The hoist gives someone more than they hold: it runs on a second click. */
+  readonly widens: boolean;
 }
 
 /**
@@ -500,12 +513,17 @@ export function cardHoist(
   if (items.length === 0) return null;
   const calls = hoistOptionsCalls(graph, plan.room.id, items, now);
   const after = graphAfter(snapshot, calls, (index) => `preview-wire-${index}`);
+  const diff = tierDiff(graph, after, [card], now);
+  const widened = [...new Set(items.flatMap((item) => item.reached))];
+  const controls = items.filter((item) => !item.alreadyOnRoom && item.fields.level === "control");
   return {
     room: plan.room,
     items,
     calls,
-    diff: tierDiff(graph, after, [card], now),
-    widened: [...new Set(items.flatMap((item) => item.reached))],
+    diff,
+    widened,
+    controls,
+    widens: widened.length > 0 || controls.length > 0 || diffWidens(diff),
   };
 }
 
@@ -521,6 +539,8 @@ export interface CardRoom {
   readonly taken: readonly WireFields[];
   /** The new Room as the preview shows it. */
   readonly room: Room;
+  /** The calls in the order that they run: the Room, its Wires, the move, then the Wires that leave the card. */
+  readonly calls: readonly Call[];
   /** The matrix of the card after the new Room. */
   readonly diff: TierDiff;
 }
@@ -552,5 +572,26 @@ export function cardRoom(
     ),
   ];
   const after = graphAfter(snapshot, calls, (index) => (index === 0 ? room.id : `preview-wire-${index}`));
-  return { plan, takeable, taken, room, diff: tierDiff(graph, after, [card], now) };
+  return { plan, takeable, taken, room, calls, diff: tierDiff(graph, after, [card], now) };
+}
+
+/** The kernel form of a `Call`, for the gate of the one rule. */
+export const kernelCall = (call: Call) => ({ op: call.name, input: call.input }) as KernelCall;
+
+/**
+ * The gate of a new Room from one card: the worst gate of all its calls, so a run never stops halfway and leaves an
+ * empty Room. The calls after `room.create` are checked on the map that holds the new Room.
+ */
+export function cardRoomGate(
+  snapshot: RoomsSnapshot,
+  graph: Graph,
+  made: CardRoom,
+  now: number,
+  options?: GateOptions,
+): Gate {
+  const [create, ...rest] = made.calls;
+  if (create === undefined) throw new Error("cardRoomGate: a new Room with no call");
+  const withRoom = buildGraph(applyCall(snapshot, create, made.room.id).graph);
+  const gate = (on: Graph, call: Call) => kernelGate(on, snapshot.viewer, kernelCall(call), now, options);
+  return worstGate([gate(graph, create), ...rest.map((call) => gate(withRoom, call))]);
 }

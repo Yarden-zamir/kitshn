@@ -74,9 +74,43 @@ const TONE: Record<DiffTone, { readonly mark: string; readonly spoken: string }>
   same: { mark: "", spoken: "" },
   gain: { mark: "+", spoken: "gains: " },
   lose: { mark: "", spoken: "loses: " },
+  wider: { mark: "⚠", spoken: "wider: " },
+  narrower: { mark: "−", spoken: "narrower: " },
   rise: { mark: "↑", spoken: "moves up: " },
   copy: { mark: "⧉", spoken: "copied: " },
 };
+
+/**
+ * What changed in the grant of a tier that stays, in words: the tags of the chip show the grant after the change, so
+ * these name what it was before.
+ */
+export function grantChanges(graph: Graph, was: Wire, is: Wire): string[] {
+  const name = (id: Wire["who"]) => graph.members.get(id)?.name ?? id;
+  const changes: string[] = [];
+  if (was.asks !== is.asks)
+    changes.push(
+      was.asks === null
+        ? "new approval"
+        : is.asks === null
+          ? `no longer asks ${name(was.asks)}`
+          : `asked ${name(was.asks)} before`,
+    );
+  if (was.needsPasskey !== is.needsPasskey) changes.push(is.needsPasskey ? "new passkey" : "no passkey now");
+  if (was.endsAt !== is.endsAt)
+    changes.push(
+      is.endsAt === null
+        ? "no end now"
+        : was.endsAt === null
+          ? "new end"
+          : is.endsAt > was.endsAt
+            ? "ends later"
+            : "ends sooner",
+    );
+  if (JSON.stringify(was.ops) !== JSON.stringify(is.ops))
+    changes.push(is.ops === null ? "every op now" : was.ops === null ? "fewer ops" : "other ops");
+  // The widest Wires can be equal while another Wire of the tier comes or goes.
+  return changes.length > 0 ? changes : ["grant changes"];
+}
 
 export interface MatrixDiffProps {
   readonly graph: Graph;
@@ -134,6 +168,11 @@ export function MatrixDiff({ graph, diff, now, mini = false, onTake, tierEnd }: 
                   <WireTags graph={graph} wire={chip.wire} via={chip.via} now={now} />
                 ) : (
                   chip.via !== null && <span className="chip-tag">via {chip.via}</span>
+                )}
+                {chip.was !== null && chip.wire !== null && (
+                  <span className="chip-tag chip-change">
+                    {grantChanges(graph, chip.was, chip.wire).join(" · ")}
+                  </span>
                 )}
                 {chip.count < diff.total && (
                   <span className="chip-tag">

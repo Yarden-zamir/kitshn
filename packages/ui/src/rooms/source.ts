@@ -11,15 +11,8 @@ import type {
 } from "@kitshn/core/client";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
-import {
-  LAYOUT_SCOPE,
-  decodeAsk,
-  decodeState,
-  getJson,
-  graphOf,
-  isRecord,
-  type KernelState,
-} from "../lib/kernel.ts";
+import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
+import { decodeState, graphOf } from "../lib/state.ts";
 import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";

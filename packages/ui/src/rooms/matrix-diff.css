@@ -110,7 +110,8 @@
 .matrix-diff .tier:last-child {
   border-bottom: 0;
 }
-/* The diff chips: green gains, coral and struck loses, yellow keeps the tier through a Wire on another target. */
+/* The diff chips: green gains, coral and struck loses, orange keeps the tier with a wider grant, a coral edge keeps
+   it with a narrower one, yellow keeps the same grant through a Wire on another target. */
 .chip.diff-gain {
   border-style: solid;
   border-color: var(--border);
@@ -124,6 +125,19 @@
 .chip.diff-lose .clip {
   text-decoration: line-through;
   text-decoration-thickness: 1.5px;
+}
+.chip.diff-wider {
+  border-style: solid;
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--warning) 42%, var(--surface));
+}
+.chip.diff-narrower {
+  border-style: dashed;
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--coral) 22%, var(--surface));
+}
+.chip-change {
+  font-weight: 800;
 }
 .chip.diff-rise,
 .chip.diff-copy {

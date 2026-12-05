@@ -8,6 +8,8 @@ import { RequiresRow } from "./Impact.tsx";
 import { moveDiff, moveGate } from "./impact.ts";
 import { MatrixDiff } from "./MatrixDiff.tsx";
 import { MoveTo } from "./MoveTo.tsx";
+import { PendingMoveDiff } from "./PendingMoves.tsx";
+import type { PendingMove } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
 const graph = () => buildGraph(demoGraph(NOW));
@@ -51,12 +53,36 @@ describe("MoveTo", () => {
     const onMove = vi.fn();
     render(<MoveTo graph={g} cards={[riffle]} viewer={you} now={NOW} onMove={onMove} />);
     const sites = screen.getByRole("button", { name: "Sites" });
-    const tap = () => fireEvent(sites, new PointerEvent("click", { pointerType: "touch", bubbles: true }));
+    // The press tells that a finger made the click: on iOS Safari the click itself has no pointer type.
+    const tap = () => {
+      fireEvent.pointerDown(sites, { pointerType: "touch" });
+      fireEvent.click(sites);
+    };
     tap();
     expect(onMove).not.toHaveBeenCalled();
     expect(screen.getByRole("status").textContent).toContain("No gate");
     tap();
     expect(onMove).toHaveBeenCalledWith("sites");
+  });
+
+  it("names the gate that a move takes away in the diff of a pending move, and shows no diff of a partial map", () => {
+    const g = graph();
+    const minecraft = g.cards.get("minecraft" as CardId)!;
+    const move = {
+      subject: { kind: "card", card: minecraft },
+      from: g.rooms.get("games" as RoomId)!,
+      to: g.rooms.get("home-lab" as RoomId)!,
+    } as PendingMove;
+    const { rerender } = render(<PendingMoveDiff graph={g} complete move={move} now={NOW} />);
+    const chip = within(screen.getByRole("group", { name: "Access after the change" }))
+      .getByText("you")
+      .closest(".chip");
+    expect(chip?.className).toContain("diff-wider");
+    expect(chip?.textContent).toContain("no longer asks dana");
+
+    rerender(<PendingMoveDiff graph={g} complete={false} move={move} now={NOW} />);
+    expect(screen.queryByRole("group", { name: "Access after the change" })).toBeNull();
+    expect(screen.getByRole("note").textContent).toContain("You see a part of the map");
   });
 
   it("previews a Room that the rule blocks for the viewer, and does not move there", async () => {

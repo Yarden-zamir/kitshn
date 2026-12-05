@@ -9,10 +9,13 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
+import { cardRoom } from "./batch.ts";
+import { EMPTY_LAYOUT } from "./grid.ts";
 import { demoGraph } from "./demo.ts";
 import {
   cardOpGate,
-  changesAccess,
+  diffNarrows,
+  diffWidens,
   folderMoveDiff,
   kernelGate,
   moveDiff,
@@ -129,14 +132,73 @@ describe("matrix diffs", () => {
   it("shows each Member once per tier, with what a move gains and loses", () => {
     const g = graph();
     const diff = moveDiff(g, [card(g, "minecraft")], room("machines"), NOW);
-    // sam sits on the card, so the Wire moves with it. you keep control through the Wire on Machines.
+    // sam sits on the card, so the Wire moves with it. you keep control, but the Ask of dana becomes a passkey.
     expect(chips(diff)).toEqual([
       "same control sam",
-      "same control you via Machines",
+      "wider control you via Machines",
       "gain control t3 on studio via Machines",
       "lose use family via Games",
     ]);
-    expect(changesAccess(diff)).toBe(true);
+    expect(diffWidens(diff) && diffNarrows(diff)).toBe(true);
+  });
+
+  it("marks a tier that stays with a weaker gate or a later end as wider", () => {
+    const g = graph();
+    const diff = moveDiff(g, [card(g, "minecraft")], room("home-lab"), NOW);
+    // In Games, you ask dana and family ends in 3 hours. In Home lab, neither Wire has a gate or an end.
+    expect(chips(diff)).toEqual(
+      expect.arrayContaining(["wider control you via Home lab", "wider use family via Home lab"]),
+    );
+    expect(diff.tiers.control.find((chip) => chip.member?.name === "you")?.was?.asks).toBe("dana");
+    expect(diff.tiers.use.find((chip) => chip.member?.name === "family")?.was?.endsAt).toBe(
+      NOW + 3 * 60 * 60_000,
+    );
+    expect(diffWidens(diff)).toBe(true);
+  });
+
+  it("marks a tier that stays with a stronger gate as narrower", () => {
+    const input = demoGraph(NOW);
+    const use = { level: "use", ops: null, needsPasskey: false, endsAt: null } as const;
+    const dana = "dana" as MemberId;
+    const wires = [
+      ...input.wires,
+      // The card asks you, the Room does not: dana uses minecraft with no gate until the card leaves Games.
+      { ...use, id: "w-mc-dana" as WireId, targetKind: "card", targetId: "minecraft", who: dana, asks: you },
+      { ...use, id: "w-games-dana" as WireId, targetKind: "room", targetId: "games", who: dana, asks: null },
+    ] as typeof input.wires;
+    const snapshot = {
+      graph: { ...input, wires },
+      viewer: you,
+      pauseMode: "off" as const,
+      admin: true,
+      layout: EMPTY_LAYOUT,
+    };
+    const g = buildGraph(snapshot.graph);
+    const made = cardRoom(snapshot, g, card(g, "minecraft"), "minecraft", new Set(), NOW);
+    expect(made.diff.tiers.use.find((chip) => chip.member?.name === "dana")).toMatchObject({
+      tone: "narrower",
+      wire: { asks: "you" },
+      was: { id: "w-games-dana" },
+    });
+    expect(diffNarrows(made.diff)).toBe(true);
+  });
+
+  it("leaves out a passkey Wire to a Member that cannot use a passkey: it grants nothing", () => {
+    const input = demoGraph(NOW);
+    const bot = {
+      id: "w-sites-bot" as WireId,
+      targetKind: "room",
+      targetId: "sites",
+      who: "ops-bot" as MemberId,
+      level: "use",
+      ops: null,
+      needsPasskey: true,
+      asks: null,
+      endsAt: null,
+    } as (typeof input.wires)[number];
+    const g = buildGraph({ ...input, wires: [...input.wires, bot] });
+    const diff = moveDiff(g, [card(g, "minecraft")], room("sites"), NOW);
+    expect(chips(diff).filter((chip) => chip.includes("ops bot"))).toEqual([]);
   });
 
   it("keeps the Wires of the top Room last and unchanged", () => {
@@ -190,7 +252,8 @@ describe("matrix diffs", () => {
     expect(
       chips(folderMoveDiff(g, media, room("games"), NOW)).filter((chip) => chip.startsWith("lose")),
     ).toEqual(["lose use claude-laptop via Home lab"]);
-    expect(changesAccess(moveDiff(g, [card(g, "riffle")], room("home-lab"), NOW))).toBe(false);
+    const stays = moveDiff(g, [card(g, "riffle")], room("home-lab"), NOW);
+    expect(diffWidens(stays) || diffNarrows(stays)).toBe(false);
   });
 
   it("relaxes local deny when the graph is partial (non-admin visibleGraph), while still surfacing passkey/ask", () => {
@@ -224,6 +287,14 @@ describe("matrix diffs", () => {
       reason: "kitshn is paused.",
     });
     expect(publicGate(g, you, [trek], false, NOW, paused).kind).toBe("allow");
+    // The kernel runs only the ops that lower access while paused (K-1504).
+    const sam = g.wires.get("w-mc-sam" as WireId)!;
+    const gate = (call: Parameters<typeof kernelGate>[2]) => kernelGate(g, you, call, NOW, paused);
+    expect(gate({ op: "wire.set", input: { ...sam, wireId: null } })).toMatchObject({ label: "Paused" });
+    expect(
+      gate({ op: "room.create", input: { name: "Lab", parentRoomId: null, public: false } }),
+    ).toMatchObject({ label: "Paused" });
+    expect(gate({ op: "wire.delete", input: { wireId: sam.id } }).label).toBeUndefined();
     expect(cardOpGate(g, "claude-laptop" as MemberId, riffle, "use", "compose.logs", NOW, paused)).toEqual({
       kind: "deny",
       reason: "kitshn is paused (no new approvals).",

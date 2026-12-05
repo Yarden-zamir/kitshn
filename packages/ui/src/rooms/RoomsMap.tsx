@@ -3087,6 +3087,7 @@ export function RoomsMap(props: RoomsMapProps) {
         <PendingMoveDialog
           move={openMove}
           graph={graph}
+          complete={snapshot.admin}
           viewer={snapshot.viewer}
           now={now}
           onApprove={(move) => answerMove(move, true)}

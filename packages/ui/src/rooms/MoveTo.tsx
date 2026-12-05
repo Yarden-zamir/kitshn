@@ -2,7 +2,7 @@
 // move. A hover or keyboard focus previews the move, a click runs it. On touch the first tap previews and the second
 // tap moves. The preview is the gate line here and the matrix diff that the caller shows (MatrixDiff.tsx).
 import type { Card, Graph, MemberId, PauseMode, Room, RoomId } from "@kitshn/core/client";
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { GATE_GLYPH, GATE_LABEL } from "./ActionGate.tsx";
@@ -33,9 +33,27 @@ function keyboardFocus(element: Element): boolean {
   }
 }
 
-/** Whether a finger made the click. A click is a pointer event, and the keyboard gives it no pointer type. */
-export const byTouch = (event: MouseEvent<HTMLElement>) =>
-  (event.nativeEvent as Partial<PointerEvent>).pointerType === "touch";
+/**
+ * Whether a finger made the press that a click ends. The press tells it: on iOS Safari a `click` is a mouse event
+ * with no pointer type. A click from the keyboard has no press, so it reads as no touch.
+ */
+export function useTouchPress() {
+  const touch = useRef(false);
+  return {
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      touch.current = event.pointerType === "touch";
+    },
+    onPointerCancel: () => {
+      touch.current = false;
+    },
+    /** Reads the press of the click that runs now, once. */
+    take: () => {
+      const was = touch.current;
+      touch.current = false;
+      return was;
+    },
+  };
+}
 
 /** A move that the picker previews: where to, what it does to access, and the gate that it needs. */
 export interface MovePreview {
@@ -80,6 +98,7 @@ export function RoomPicker(props: RoomPickerProps) {
   const { graph, cards, viewer, now, admin = true, pauseMode = "off", preview, onPreview, onMove } = props;
   const shown = movePreview(props, preview);
   const froms = roomsOf(graph, cards);
+  const press = useTouchPress();
   return (
     <div className="room-picker">
       {/* The preview ends when the pointer leaves the group, not a pill: a preview that changes the height of a
@@ -88,6 +107,8 @@ export function RoomPicker(props: RoomPickerProps) {
         className="room-pills"
         role="group"
         aria-label="Move to"
+        onPointerDown={press.onPointerDown}
+        onPointerCancel={press.onPointerCancel}
         onPointerLeave={(event) => {
           if (event.pointerType !== "touch") onPreview(null);
         }}
@@ -112,9 +133,10 @@ export function RoomPicker(props: RoomPickerProps) {
                 if (!current && keyboardFocus(event.currentTarget)) onPreview(room.id);
               }}
               onBlur={() => onPreview(null)}
-              onClick={(event) => {
+              onClick={() => {
+                const touch = press.take();
                 if (current) return;
-                if (byTouch(event) && preview !== room.id) {
+                if (touch && preview !== room.id) {
                   onPreview(room.id);
                   return;
                 }

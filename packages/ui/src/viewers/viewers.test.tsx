@@ -205,14 +205,16 @@ describe("Inbox", () => {
   it("embeds the Approval card for the queue", async () => {
     const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId })];
     const { source } = fakeSource(asks);
-    render(<InboxPanel asks={asks} source={source} graph={EMPTY_GRAPH} onClose={() => {}} />);
+    render(<InboxPanel asks={asks} source={source} graph={EMPTY_GRAPH} complete onClose={() => {}} />);
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
     expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
   });
 
   it("says when no Ask waits", () => {
-    render(<InboxPanel asks={[]} source={fakeSource([]).source} graph={EMPTY_GRAPH} onClose={() => {}} />);
+    render(
+      <InboxPanel asks={[]} source={fakeSource([]).source} graph={EMPTY_GRAPH} complete onClose={() => {}} />,
+    );
     expect(screen.getByText("No asks wait for you.")).toBeTruthy();
   });
 });

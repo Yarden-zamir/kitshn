@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   cardHoist,
   cardRoom,
+  cardRoomGate,
   cardsInRect,
   commonRoom,
   fullRoomHoists,
@@ -19,12 +20,14 @@ import {
   hoistOptionsCalls,
   hoistToParentPlan,
   hoistable,
+  kernelCall,
   roomPlan,
   roomsInRect,
   sharedWires,
 } from "./batch.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
+import { diffNarrows, kernelGate } from "./impact.ts";
 import { layoutRooms } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -245,9 +248,12 @@ describe("one card: Hoist and New Room previews", () => {
   it("names the cards that a hoist widens, and none when the Room has one card", () => {
     const alone = snapshotOf();
     const g = buildGraph(alone.graph);
-    // minecraft is the only card in Games: sam goes up and nothing else changes.
+    // minecraft is the only card in Games: sam goes up and no other card changes. But the Wire is at control, so
+    // sam gets control of Games itself, and the hoist counts as one that widens.
     const hoist = cardHoist(alone, g, g.cards.get(card("minecraft"))!, null, NOW);
     expect(hoist?.widened).toEqual([]);
+    expect(hoist?.controls.map((item) => item.fields.who)).toEqual(["sam"]);
+    expect(hoist?.widens).toBe(true);
     expect(hoist?.diff.tiers.control.find((chip) => chip.member?.name === "sam")).toMatchObject({
       tone: "rise",
       via: "Games",
@@ -263,6 +269,11 @@ describe("one card: Hoist and New Room previews", () => {
     );
     expect(wide?.widened.map((each) => each.id)).toContain("config");
     expect(wide?.widened.map((each) => each.id)).not.toContain("docs");
+    expect(wide).toMatchObject({ controls: [], widens: true });
+    // Sites holds dana at view already: the hoist of an equal Wire only removes the copy on the card.
+    const held = snapshotOf([cardWire("w-docs-dana", "docs", "dana", "view")]);
+    const heldGraph = buildGraph(held.graph);
+    expect(cardHoist(held, heldGraph, heldGraph.cards.get(card("docs"))!, null, NOW)?.widens).toBe(false);
     expect(
       cardHoist(shared, sites, sites.cards.get(card("docs"))!, new Set(["no such grant"]), NOW),
     ).toBeNull();
@@ -285,5 +296,37 @@ describe("one card: Hoist and New Room previews", () => {
       "copy you via minecraft",
       "copy family via minecraft",
     ]);
+  });
+
+  it("still loses Everyone when the new Room takes every Wire of a public Room", () => {
+    const base = snapshotOf();
+    const snapshot = {
+      ...base,
+      graph: {
+        ...base.graph,
+        rooms: base.graph.rooms.map((each) => (each.id === "games" ? { ...each, public: true } : each)),
+      },
+    };
+    const g = buildGraph(snapshot.graph);
+    const minecraft = g.cards.get(card("minecraft"))!;
+    const all = cardRoom(snapshot, g, minecraft, "minecraft", new Set(), NOW).takeable.map((wire) => wire.id);
+    const made = cardRoom(snapshot, g, minecraft, "minecraft", new Set(all), NOW);
+    expect(made.diff.tiers.view.find((chip) => chip.member === null)?.tone).toBe("lose");
+    expect(diffNarrows(made.diff)).toBe(true);
+  });
+
+  it("gates a new Room by the worst gate of all its calls, so it never stops halfway", () => {
+    const snapshot = snapshotOf();
+    const g = buildGraph(snapshot.graph);
+    const made = (id: string) => cardRoom(snapshot, g, g.cards.get(card(id))!, id, new Set(), NOW);
+    const create = made("minecraft").calls[0]!;
+    // `room.create` alone needs the passkey of the top Room. The move of minecraft waits on an Ask of dana.
+    expect(kernelGate(g, snapshot.viewer, kernelCall(create), NOW).kind).toBe("passkey");
+    expect(cardRoomGate(snapshot, g, made("minecraft"), NOW).kind).toBe("ask");
+    expect(cardRoomGate(snapshot, g, made("trip-video"), NOW).kind).toBe("passkey");
+    expect(cardRoomGate(snapshot, g, made("trip-video"), NOW, { pauseMode: "pause" })).toMatchObject({
+      kind: "deny",
+      label: "Paused",
+    });
   });
 });

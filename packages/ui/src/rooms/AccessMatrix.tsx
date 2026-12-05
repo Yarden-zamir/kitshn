@@ -10,7 +10,6 @@ import {
   isPublic,
   type Card,
   type Graph,
-  type KernelCall,
   type Level,
   type MemberId,
   type Room,
@@ -25,6 +24,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type Ref,
@@ -37,10 +37,11 @@ import { resultNotice } from "../lib/op.ts";
 import { localRefusal, publicCall, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";
-import { kernelGate, worstGate, type Gate, type TierDiff } from "./impact.ts";
+import { diffNarrows, kernelGate, worstGate, type Gate, type TierDiff } from "./impact.ts";
 import {
   cardHoist,
   cardRoom,
+  cardRoomGate,
   extractToRoom,
   grantKey,
   hoistCalls,
@@ -48,6 +49,7 @@ import {
   hoistToParent,
   hoistToParentPlan,
   hoistable,
+  kernelCall,
   type Hoist,
 } from "./batch.ts";
 import { tierDrop } from "./drop.ts";
@@ -66,7 +68,7 @@ import {
   rollup,
   type WhoPick,
 } from "./model.ts";
-import { RoomLine, RoomPicker, byTouch, movePreview } from "./MoveTo.tsx";
+import { RoomLine, RoomPicker, movePreview, useTouchPress } from "./MoveTo.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
 import { WireEditor } from "./WireEditor.tsx";
@@ -119,9 +121,6 @@ export function wireLevelCall(wire: Wire, level: Level): Call {
   };
 }
 
-/** The kernel form of a `Call`, for the gate of the one rule. */
-const kernelCall = (call: Call) => ({ op: call.name, input: call.input }) as KernelCall;
-
 /** A direct Wire chip in a drag to another tier, or onto the Room chip (hoist). */
 interface WireDrag {
   readonly wireId: Wire["id"];
@@ -168,7 +167,8 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 
 /**
  * Hoist or New Room, previewed in the matrix before it runs. A hover or keyboard focus starts a preview that ends
- * when the pointer leaves. `sticky`: a tap, a click or a drop started it, so it stays until it runs or is cancelled.
+ * when the pointer leaves the matrix. `sticky`: a tap, a click, a drop or the menu started it, so it stays until it
+ * runs, or until Cancel or Escape.
  */
 type Action =
   | {
@@ -257,6 +257,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   const dragged = useRef(false);
   const dwell = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actions = useRef<HTMLDivElement | null>(null);
+  const press = useTouchPress();
   /** Where the footer was before a preview opened its strip, so the footer stays under the pointer. */
   const footTop = useRef<number | null>(null);
   useLayoutEffect(() => {
@@ -349,16 +350,17 @@ export const AccessMatrix = memo(function AccessMatrix({
     ? worstGate(hoistOptionsCalls(graph, canHoist.room.id, canHoist.items, now).map(gateOf))
     : null;
   const roomName = card ? cardFace(card).title.slice(0, MAX_ROOM_NAME) : "";
-  const roomGate =
+  /** The new Room as the footer would make it now: with the Wires that a preview took, else with none. */
+  const roomMade =
     card && store
-      ? gateOf({ name: "room.create", input: { name: roomName, parentRoomId: null, public: false } })
+      ? cardRoom(snapshot, graph, card, roomName, action?.kind === "room" ? action.taken : NO_WIRES, now)
       : null;
+  const roomGate = roomMade ? cardRoomGate(snapshot, graph, roomMade, now, gateOpts) : null;
   const hoisting =
     card && action?.kind === "hoist"
       ? cardHoist(snapshot, graph, card, action.keys === null ? null : new Set(action.keys), now)
       : null;
-  const making =
-    card && action?.kind === "room" ? cardRoom(snapshot, graph, card, roomName, action.taken, now) : null;
+  const making = action?.kind === "room" ? roomMade : null;
   const moving =
     card && onMove
       ? {
@@ -404,13 +406,19 @@ export const AccessMatrix = memo(function AccessMatrix({
     setAction(null);
     setMoveTo(null);
   };
+  /** Escape is Cancel: it ends every preview, a sticky one too. */
+  const onEscape = (event: ReactKeyboardEvent) => {
+    if (event.key !== "Escape" || (action === null && moveTo === null)) return;
+    event.stopPropagation();
+    cancel();
+  };
 
   /** Hoists the grants of `keys` (null: all). A hoist that widens access runs on the second click. */
   const runHoist = (keys: readonly string[] | null, confirmed: boolean) => {
     if (!card || !store) return;
     const plan = cardHoist(snapshot, graph, card, keys === null ? null : new Set(keys), now);
     if (plan === null) return;
-    if (plan.widened.length > 0 && !confirmed) {
+    if (plan.widens && !confirmed) {
       setAction({ kind: "hoist", keys, confirm: true, sticky: true });
       return;
     }
@@ -422,19 +430,18 @@ export const AccessMatrix = memo(function AccessMatrix({
     if (touch && armed === null) {
       // The first tap previews. On a hoist that widens access it also counts as the first click.
       const all = card ? cardHoist(snapshot, graph, card, null, now) : null;
-      setAction({ kind: "hoist", keys: null, confirm: (all?.widened.length ?? 0) > 0, sticky: true });
+      setAction({ kind: "hoist", keys: null, confirm: all?.widens ?? false, sticky: true });
       return;
     }
     runHoist(armed?.keys ?? null, armed?.confirm ?? false);
   };
   const clickRoom = (touch: boolean) => {
-    if (!card || !store) return;
-    const armed = action?.kind === "room" ? action : null;
-    if (touch && armed === null) {
+    if (!card || !store || !roomMade) return;
+    if (touch && action?.kind !== "room") {
       setAction({ kind: "room", taken: NO_WIRES, sticky: true });
       return;
     }
-    const plan = cardRoom(snapshot, graph, card, roomName, armed?.taken ?? NO_WIRES, now);
+    const plan = roomMade;
     setAction(null);
     void extractToRoom(store, graph, plan.plan, roomName, true, plan.taken);
   };
@@ -448,20 +455,33 @@ export const AccessMatrix = memo(function AccessMatrix({
       const gains = hoisting.items
         .filter((item) => !item.alreadyOnRoom)
         .map(({ fields }) => `${memberName(fields.who)} ${LEVEL_MARK[fields.level]}`);
-      const wide = hoisting.widened.length > 0;
+      const wide = hoisting.widens;
+      const others = hoisting.widened;
+      const controls = hoisting.controls.map(({ fields }) => memberName(fields.who));
       return {
         tag: "Preview · hoist",
         diff: hoisting.diff,
         tone: wide ? "widens" : "same",
         strip: wide ? (
           <>
-            <strong>
-              ⚠ {plural(hoisting.widened.length, "other card")} in {hoisting.room.name} also{" "}
-              {hoisting.widened.length === 1 ? "gets" : "get"} {wires.join(", ")}:
-            </strong>
-            {hoisting.widened.map((each) => (
-              <CardChip key={each.id} card={each} />
-            ))}
+            {others.length > 0 && (
+              <>
+                <strong>
+                  ⚠ {plural(others.length, "other card")} in {hoisting.room.name} also{" "}
+                  {others.length === 1 ? "gets" : "get"} {wires.join(", ")}:
+                </strong>
+                {others.map((each) => (
+                  <CardChip key={each.id} card={each} />
+                ))}
+              </>
+            )}
+            {controls.length > 0 && (
+              <strong>
+                ⚠ {controls.join(", ")} {controls.length === 1 ? "gets" : "get"} control of{" "}
+                {hoisting.room.name} itself
+              </strong>
+            )}
+            {others.length + controls.length === 0 && <strong>⚠ {name} gets wider access</strong>}
           </>
         ) : (
           <>
@@ -478,7 +498,10 @@ export const AccessMatrix = memo(function AccessMatrix({
     if (making && action?.kind === "room") {
       const lost = making.takeable.length - making.taken.length;
       const moved = making.plan.grants.map(({ fields }) => memberName(fields.who));
-      const leaves = LEVELS.some((level) => making.diff.tiers[level].some((chip) => chip.tone === "lose"));
+      const leaves = diffNarrows(making.diff);
+      const everyone = making.diff.tiers[EVERYONE_LEVEL].some(
+        (chip) => chip.member === null && chip.tone === "lose",
+      );
       const from = cardRoomNow?.name ?? "its Room";
       const taken = action.taken;
       return {
@@ -495,6 +518,7 @@ export const AccessMatrix = memo(function AccessMatrix({
               {lost > 0 && `· its ${plural(lost, "Wire")} ${lost === 1 ? "stops" : "stop"} reaching ${name} `}
               {moved.length > 0 &&
                 `· ${moved.length === 1 ? `${moved[0]} moves` : `${moved.length} Wires move`} to the new Room `}
+              {everyone && `· ${EVERYONE_LABEL} stops viewing `}
               {lost > 0 && "· ＋ take keeps one"}
             </span>
           </>
@@ -659,7 +683,7 @@ export const AccessMatrix = memo(function AccessMatrix({
         onFocus={(event) => {
           if (event.currentTarget.matches(":focus-visible")) preview(kindOf, false);
         }}
-        onClick={(event) => onClick(byTouch(event))}
+        onClick={() => onClick(press.take())}
       >
         {label}
         {gate.kind !== "allow" && (
@@ -681,6 +705,12 @@ export const AccessMatrix = memo(function AccessMatrix({
 
   const roomMenuItems = (taker: Card, from: Room | undefined): MenuItem[] => {
     const all = cardRoom(snapshot, graph, taker, roomName, NO_WIRES, now).takeable;
+    const takeAll = new Set(all.map((wire) => wire.id));
+    const withAll = cardRoom(snapshot, graph, taker, roomName, takeAll, now).diff;
+    // A copy of every Wire still loses what `public` of the old Room gave.
+    const stillLost = LEVELS.flatMap((level) => withAll.tiers[level])
+      .filter((chip) => chip.tone === "lose" || chip.tone === "narrower")
+      .map((chip) => chip.member?.name ?? EVERYONE_LABEL);
     return [
       {
         id: "own",
@@ -695,8 +725,12 @@ export const AccessMatrix = memo(function AccessMatrix({
         id: "take",
         label: `Take the ${from?.name ?? "Room"} Wires too`,
         disabled: all.length === 0,
-        hint: `${plural(all.length, "Wire")} copied. Same access.`,
-        onSelect: () => setAction({ kind: "room", taken: new Set(all.map((wire) => wire.id)), sticky: true }),
+        hint:
+          `${plural(all.length, "Wire")} copied. ` +
+          (stillLost.length === 0
+            ? "Same access."
+            : `${stillLost.join(", ")} still ${stillLost.length === 1 ? "loses" : "lose"} access.`),
+        onSelect: () => setAction({ kind: "room", taken: takeAll, sticky: true }),
       },
     ];
   };
@@ -713,6 +747,11 @@ export const AccessMatrix = memo(function AccessMatrix({
       aria-label={`Access for ${name}`}
       style={style}
       onPointerDown={(event) => event.stopPropagation()}
+      onPointerLeave={(event) => {
+        // A hover preview ends here, for the matrix of the card panel and for the floating one. A sticky one stays.
+        if (event.pointerType !== "touch" && roomMenu === null) endPreview();
+      }}
+      onKeyDown={onEscape}
     >
       <header className="matrix-head">
         <span className="tag plain">{kind}</span>
@@ -975,7 +1014,11 @@ export const AccessMatrix = memo(function AccessMatrix({
               {shown.strip}
             </div>
           )}
-          <footer className="matrix-footer">
+          <footer
+            className="matrix-footer"
+            onPointerDown={press.onPointerDown}
+            onPointerCancel={press.onPointerCancel}
+          >
             <span className="tag plain">
               {shown
                 ? LEVELS.reduce(
@@ -1049,19 +1092,7 @@ export const AccessMatrix = memo(function AccessMatrix({
 
   if (!card || !moving || !onMove) return matrix;
   return (
-    <div
-      ref={around}
-      className="card-access"
-      onPointerLeave={(event) => {
-        if (event.pointerType !== "touch" && roomMenu === null) cancel();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && (action !== null || moveTo !== null)) {
-          event.stopPropagation();
-          cancel();
-        }
-      }}
-    >
+    <div ref={around} className="card-access" onKeyDown={onEscape}>
       <RoomLine
         graph={graph}
         cards={moving.cards}
