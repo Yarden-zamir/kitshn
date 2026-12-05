@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "./demo.ts";
+import { CELL_H, CELL_W, GAP } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
 
 beforeEach(() => localStorage.clear());
@@ -15,6 +16,11 @@ function renderApp(source: RoomsSource = demoRoomsSource({ latencyMs: 0, live: f
   return { source, call };
 }
 
+/** The zoom of the map now, from the transform of its world layer. */
+const scale = () => {
+  const scaled = document.querySelector<HTMLElement>(".world")?.style.transform.split("scale(")[1];
+  return scaled === undefined ? 1 : Number.parseFloat(scaled);
+};
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
 const tile = (name: RegExp) => screen.getByRole("button", { name });
 
@@ -502,6 +508,54 @@ describe("Folders", () => {
     expect(moved.classList.contains("landed")).toBe(true);
     expect(document.querySelector(".ghost")).toBeNull();
     expect(call).not.toHaveBeenCalledWith("room.move", expect.anything());
+  });
+
+  it("resizes a Folder tile from its corner knob with a live preview, and saves the new slot", async () => {
+    const { source } = renderApp();
+    const save = vi.spyOn(source, "saveLayout");
+    const sites = await room("Sites");
+    const knob = folderTile(sites).querySelector(".knob") ?? fail("no knob");
+    const step = (CELL_W + GAP) * scale();
+
+    fireEvent.pointerDown(knob, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 10, clientY: 10 + (CELL_H + GAP) * scale() });
+    // A Folder takes a 1-wide tall footprint, which a card never does.
+    expect(folderTile(sites).classList.contains("s1x2")).toBe(true);
+    fireEvent.pointerMove(window, { clientX: 10 + step, clientY: 10 + (CELL_H + GAP) * scale() });
+    expect(folderTile(sites).classList.contains("s2x2")).toBe(true);
+    fireEvent.pointerUp(window, { clientX: 10 + step, clientY: 10 + (CELL_H + GAP) * scale() });
+
+    expect(folderTile(sites).classList.contains("s2x2")).toBe(true);
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          slots: expect.objectContaining({ "room:previews": expect.objectContaining({ w: 2, h: 2 }) }),
+        }),
+      ),
+    );
+  });
+
+  it("shows the cards of a larger Folder tile in slots: a click opens a card, a drag carries it out", async () => {
+    const { call } = renderApp();
+    const sites = await room("Sites");
+    const slots = () => [...folderTile(sites).querySelectorAll<HTMLElement>(".folder-slot")];
+    expect(slots()).toHaveLength(0);
+
+    fireEvent.contextMenu(folderTile(sites), { clientX: 20, clientY: 20 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Tile size…" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "2×2" }));
+    expect(slots().map((slot) => slot.dataset.folderCard)).toEqual(["pr-412", "pr-415"]);
+
+    fireEvent.pointerDown(slots()[0]!, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 10 });
+    expect(await screen.findByRole("group", { name: "Move to" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Folder Previews" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    drag(slots()[1]!, await room("Games"));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("card.move", { cardId: "pr-415", toRoomId: "games" }),
+    );
   });
 
   it("moves a Folder into another top-level Room through room.move, with a ghost on the way", async () => {

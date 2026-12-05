@@ -854,6 +854,84 @@
   color: var(--muted);
   background: var(--surface);
 }
+/* Larger than 1×1: its cards in `folderSlots` slots per axis over a title bar with the name, the marks and the count. */
+.folder-slots {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--fc), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--fr), minmax(0, 1fr));
+  padding: 4px;
+}
+.folder-slot {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 3px;
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+.folder-slot:hover {
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+.folder-slot.lifted {
+  opacity: 0;
+}
+.folder-slot .tile-icon {
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+}
+.folder-slot .dot {
+  position: absolute;
+  top: 3px;
+  left: calc(50% + 10px);
+}
+.folder-slot .folder-mini {
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  font-size: 10px;
+}
+.folder-slot-name {
+  max-width: 100%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink);
+}
+.folder-slot.more .folder-slot-name {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: var(--muted);
+}
+.folder-empty {
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  align-self: center;
+  justify-self: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tile.folder .tile-titlebar > .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+/* A 1-wide tall Folder gives the icon's room to its name. */
+.tile.folder.s1x2 .tile-titlebar > .icon,
+.tile.folder.s1x3 .tile-titlebar > .icon {
+  display: none;
+}
+.room.private .folder-slot .tile-icon,
+.ghost.priv .folder-slot .tile-icon {
+  filter: grayscale(1) opacity(0.75);
+}
 
 /* --- Folder window --------------------------------------------------------------------------------------- */
 .room.window {

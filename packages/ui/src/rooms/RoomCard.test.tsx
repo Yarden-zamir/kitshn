@@ -2,8 +2,9 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
-import { demoRoomsSource } from "./demo.ts";
-import { PUBLIC_TIP, RESIZE_TIP } from "./RoomCard.tsx";
+import { buildGraph, type RoomId } from "@kitshn/core/client";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
+import { FolderFace, PUBLIC_TIP, RESIZE_TIP, folderSlots } from "./RoomCard.tsx";
 
 beforeEach(() => localStorage.clear());
 
@@ -93,5 +94,29 @@ describe("card tile site display", () => {
     expect(tile(/^trek-site/).querySelector(".og-thumb")).not.toBeNull();
     expect(within(panel()).getByRole("region", { name: "Site of trek-site" })).toBeTruthy();
     expect(document.querySelectorAll("[title], select")).toHaveLength(0);
+  });
+});
+
+describe("Folder face", () => {
+  const g = buildGraph(demoGraph(Date.UTC(2026, 11, 1)));
+  const folder = g.rooms.get("previews" as RoomId)!;
+  const cards = [...g.cards.values()].slice(0, 5);
+
+  it("fills the density slots of its footprint, and the last slot counts the cards that do not fit", () => {
+    expect([1, 2, 3].map(folderSlots)).toEqual([1, 3, 4]);
+    const { container } = render(<FolderFace room={folder} cards={cards} w={2} h={1} />);
+    const slots = [...container.querySelectorAll<HTMLElement>(".folder-slot")];
+    expect(slots.map((slot) => slot.dataset.folderCard ?? slot.textContent)).toEqual([
+      cards[0]!.id,
+      cards[1]!.id,
+      "+3",
+    ]);
+  });
+
+  it("shows the 2×2 preview and the count at 1×1", () => {
+    const { container } = render(<FolderFace room={folder} cards={cards} w={1} h={1} />);
+    expect(container.querySelector(".folder-slots")).toBeNull();
+    expect(container.querySelector(".folder-mini")).toBeTruthy();
+    expect(container.querySelector(".folder-count")?.textContent).toBe("5");
   });
 });

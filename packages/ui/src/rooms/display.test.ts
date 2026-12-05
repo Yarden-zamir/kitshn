@@ -1,9 +1,9 @@
-import { buildGraph, cardTarget, targetKey, type CardId } from "@kitshn/core/client";
+import { buildGraph, cardTarget, roomTarget, targetKey, type CardId, type RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "../lib/prefs.ts";
 import { demoGraph } from "./demo.ts";
-import { cardSpan, resizeCard, setDisplay, tileLook } from "./display.ts";
-import { EMPTY_LAYOUT, type Span } from "./grid.ts";
+import { cardSpan, resizeCard, resizeTile, setDisplay, tileLook, tileSpan } from "./display.ts";
+import { EMPTY_LAYOUT, decodeLayout, type Layout, type Span } from "./grid.ts";
 import { packRoom } from "./model.ts";
 import type { SiteMeta } from "./site-meta.ts";
 
@@ -98,6 +98,16 @@ describe("tile look", () => {
 describe("display settings in ui_layout", () => {
   const graph = () => buildGraph(demoGraph(Date.UTC(2026, 11, 1)));
   const trek = () => graph().cards.get("trek-site" as CardId)!;
+  /** Two tiles of the Room share a cell. */
+  const overlapsIn = (g: ReturnType<typeof graph>, layout: Layout, roomId: RoomId) => {
+    const rects = packRoom(g, g.rooms.get(roomId)!, layout, null).items.map((item) => item.rect);
+    return rects.some((a) =>
+      rects.some(
+        (b) =>
+          a !== b && a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row,
+      ),
+    );
+  };
   const key = targetKey(cardTarget("trek-site" as CardId));
 
   it("stores only the fields that differ from Auto, and drops the entry when all are back on Auto", () => {
@@ -114,14 +124,20 @@ describe("display settings in ui_layout", () => {
     const resized = resizeCard(g, EMPTY_LAYOUT, card, { w: 3, h: 3 });
     expect(resized.slots[key]).toMatchObject({ w: 3, h: 3 });
     expect(cardSpan(g, resized, card)).toEqual({ w: 3, h: 3 });
-    const sites = g.rooms.get(card.roomId)!;
-    const rects = packRoom(g, sites, resized, null).items.map((item) => item.rect);
-    const overlaps = rects.some((a) =>
-      rects.some(
-        (b) =>
-          a !== b && a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row,
-      ),
-    );
-    expect(overlaps).toBe(false);
+    expect(overlapsIn(g, resized, card.roomId)).toBe(false);
+  });
+
+  it("resizes a Folder tile with a preset, 1-wide tall too, and the slot survives a save and reload", () => {
+    const g = graph();
+    const folder = g.rooms.get("previews" as RoomId)!;
+    const tile = { kind: "folder", folder } as const;
+    expect(tileSpan(g, EMPTY_LAYOUT, tile)).toEqual({ w: 1, h: 1 });
+    const tall = resizeTile(g, EMPTY_LAYOUT, tile, { w: 1, h: 2 });
+    expect(tall.slots[targetKey(roomTarget(folder.id))]).toMatchObject({ w: 1, h: 2 });
+    const reloaded = decodeLayout(JSON.parse(JSON.stringify(tall)));
+    expect(tileSpan(g, reloaded, tile)).toEqual({ w: 1, h: 2 });
+    const wide = resizeTile(g, reloaded, tile, { w: 3, h: 3 });
+    expect(tileSpan(g, wide, tile)).toEqual({ w: 3, h: 3 });
+    expect(overlapsIn(g, wide, folder.parentRoomId!)).toBe(false);
   });
 });

@@ -1,5 +1,12 @@
 import type { Card, CardId, Level, Room, RoomId } from "@kitshn/core/client";
-import { memo, useState, type PointerEvent, type ReactElement, type ReactNode } from "react";
+import {
+  memo,
+  useState,
+  type CSSProperties,
+  type PointerEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { useUiPrefs } from "../lib/prefs.ts";
 import { cx } from "../primitives/cx.ts";
 import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
@@ -28,6 +35,13 @@ import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./sit
 export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
 /** The machine card kind: its wide tile renders as a dark rack. */
 const MACHINE_KIND = "place";
+
+/** A press on the corner knob of a tile in the grid of `roomId`. */
+type ResizeStart = (roomId: RoomId, rect: GridRect, event: PointerEvent<HTMLElement>) => void;
+
+/** The corner knob that resizes a card or Folder tile. */
+const resizeKnob = (tips: boolean, onDown: (event: PointerEvent<HTMLElement>) => void) =>
+  tip(tips, RESIZE_TIP, <span className="knob" aria-hidden="true" onPointerDown={onDown} />);
 
 interface TileProps {
   readonly rect: GridRect;
@@ -286,12 +300,7 @@ export interface RoomCardProps extends TileProps {
   /** The job or upload that runs on this card now. */
   readonly activity: Activity | undefined;
   readonly onPointerDown: (card: Card, rect: GridRect, event: PointerEvent<HTMLElement>) => void;
-  readonly onResizeStart: (
-    card: Card,
-    roomId: RoomId,
-    rect: GridRect,
-    event: PointerEvent<HTMLElement>,
-  ) => void;
+  readonly onResizeStart: ResizeStart;
   /** Enter on the focused tile. A click opens it through `onPointerDown` (RoomsMap tells a click from a drag). */
   readonly onOpen: (cardId: CardId) => void;
   /** Opens the card menu at a viewport point: right-click, the context menu key, or `⋯`. */
@@ -438,15 +447,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
             </>
           }
         />
-        {tip(
-          tips,
-          RESIZE_TIP,
-          <span
-            className="knob"
-            aria-hidden="true"
-            onPointerDown={(event) => onResizeStart(card, roomId, rect, event)}
-          />,
-        )}
+        {resizeKnob(tips, (event) => onResizeStart(roomId, rect, event))}
       </div>
       {/* A sibling, not a child: a button inside the tile button would be a nested control. */}
       <button
@@ -465,18 +466,15 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   );
 });
 
-export interface FolderFaceProps {
-  readonly room: Room;
-  readonly cards: readonly Card[];
-  readonly w: number;
-  /** Tier and Wire marks. The drag ghost shows none. */
-  readonly marks?: ReactNode;
-}
+/** Card slots per cell on each axis of a Folder tile, as in the Florb launcher: n cells hold `floor(n × 1.5)` slots. */
+const FOLDER_DENSITY = 1.5;
+/** The card slots on an axis that spans `cells` cells: 1 → 1, 2 → 3, 3 → 4. */
+export const folderSlots = (cells: number) => Math.max(cells, Math.floor(cells * FOLDER_DENSITY));
 
-/** The inside of a Folder tile: a 2×2 preview of its cards and a count. The drag ghost shows the same face. */
-export function FolderFace({ room, cards, w, marks }: FolderFaceProps) {
+/** The 2×2 preview of the first cards of a Folder. */
+const folderMini = (cards: readonly Card[]) => {
   const icons = cards.slice(0, 4).map((card) => cardFace(card).icon);
-  const mini = (
+  return (
     <span className="folder-mini" aria-hidden="true">
       {[0, 1, 2, 3].map((index) => {
         const icon = icons[index];
@@ -484,31 +482,79 @@ export function FolderFace({ room, cards, w, marks }: FolderFaceProps) {
       })}
     </span>
   );
+};
+
+export interface FolderFaceProps {
+  readonly room: Room;
+  readonly cards: readonly Card[];
+  readonly w: number;
+  readonly h: number;
+  /** Tier and Wire marks. The drag ghost shows none. */
+  readonly marks?: ReactNode;
+  /** The card that drags out of this Folder now: its slot leaves a gap. */
+  readonly liftedCard?: CardId | null;
+  /** A press on the slot of a card. The drag ghost takes none. */
+  readonly onCardDown?: (card: Card, event: PointerEvent<HTMLElement>) => void;
+}
+
+/**
+ * The inside of a Folder tile, like a Florb launcher folder. At `1×1`: a 2×2 preview of its cards and a count. Larger:
+ * its cards in `folderSlots` slots on each axis over a title bar, and when they do not all fit, the last slot previews
+ * the rest and opens the Folder like the tile does. The drag ghost shows the same face.
+ */
+export function FolderFace({ room, cards, w, h, marks, liftedCard, onCardDown }: FolderFaceProps) {
+  const count = <span className="folder-count">{cards.length}</span>;
+  if (w === 1 && h === 1)
+    return (
+      <>
+        <span className="tile-badges start">{marks}</span>
+        <span className="tile-badges">{count}</span>
+        {folderMini(cards)}
+        <span className="tile-name">{room.name}</span>
+      </>
+    );
+  const columns = folderSlots(w);
+  const capacity = columns * folderSlots(h);
+  const shown = cards.length > capacity ? cards.slice(0, capacity - 1) : cards;
+  const rest = cards.slice(shown.length);
   return (
     <>
-      <span className="tile-badges start">{marks}</span>
-      <span className="tile-badges">
-        <span className="folder-count">{cards.length}</span>
-      </span>
-      {w === 1 ? (
-        <>
-          {mini}
-          <span className="tile-name">{room.name}</span>
-        </>
-      ) : (
-        <span className="tile-body">
-          {mini}
-          <span className="tile-text">
-            <span className="tile-name clip">{room.name}</span>
-            <span className="tile-sub">
-              {cards
-                .slice(0, 3)
-                .map((card) => cardFace(card).title)
-                .join(" · ")}
+      {/* Pointer only, like the pending sticker: a control inside the tile button would be a nested control. Enter
+          opens the Folder window, where every card is a focus stop. */}
+      <span
+        className="folder-slots"
+        style={{ "--fc": columns, "--fr": folderSlots(h) } as CSSProperties}
+        aria-hidden="true"
+      >
+        {shown.map((card) => {
+          const face = cardFace(card);
+          return (
+            <span
+              key={card.id}
+              className={cx("folder-slot", card.id === liftedCard && "lifted")}
+              data-folder-card={card.id}
+              onPointerDown={onCardDown && ((event) => onCardDown(card, event))}
+            >
+              <span className="tile-icon">{glyph(face.icon)}</span>
+              <Dot state={face.status} />
+              <span className="folder-slot-name clip">{face.title}</span>
             </span>
+          );
+        })}
+        {rest.length > 0 && (
+          <span className="folder-slot more">
+            {folderMini(rest)}
+            <span className="folder-slot-name">+{rest.length}</span>
           </span>
-        </span>
-      )}
+        )}
+        {cards.length === 0 && <span className="folder-empty">Empty folder</span>}
+      </span>
+      <span className="tile-titlebar">
+        <Icon name="folder" />
+        <span className="tile-name clip">{room.name}</span>
+        {marks}
+        {count}
+      </span>
     </>
   );
 }
@@ -517,18 +563,25 @@ type FolderItem = Extract<GridItem, { kind: "folder" }>;
 
 export interface FolderTileProps extends TileProps {
   readonly item: FolderItem;
+  /** The parent Room, whose grid shows the tile. */
+  readonly roomId: RoomId;
   readonly room: Room;
   readonly cards: readonly Card[];
   readonly open: boolean;
   readonly lifted: boolean;
   readonly landed: boolean;
+  /** The card that drags out of this Folder now. */
+  readonly liftedCard: CardId | null;
   readonly onPointerDown: (item: FolderItem, event: PointerEvent<HTMLElement>) => void;
+  /** A press on a card slot of a larger tile: a click opens the card, a drag carries it out of the Folder. */
+  readonly onCardPointerDown: (card: Card, event: PointerEvent<HTMLElement>) => void;
+  readonly onResizeStart: ResizeStart;
   readonly onOpen: (roomId: RoomId) => void;
 }
 
-/** A Folder (a child Room) in its parent's grid: a 2×2 preview of its cards, a count and its direct-Wire pill. */
+/** A Folder (a child Room) in its parent's grid: a preview of its cards, a count and its direct-Wire pill. */
 export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
-  const { item, room, cards, rect, onPointerDown, onOpen } = props;
+  const { item, room, cards, roomId, rect, onPointerDown, onResizeStart, onOpen } = props;
   const tips = useUiPrefs().tooltips;
   return (
     <div
@@ -561,6 +614,9 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         room={room}
         cards={cards}
         w={rect.w}
+        h={rect.h}
+        liftedCard={props.liftedCard}
+        onCardDown={props.onCardPointerDown}
         marks={
           <>
             {reachMark(props.reach)}
@@ -569,6 +625,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
           </>
         }
       />
+      {resizeKnob(tips, (event) => onResizeStart(roomId, rect, event))}
     </div>
   );
 });

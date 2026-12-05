@@ -95,6 +95,7 @@ import {
   type GridRect,
   type Layout,
   type Span,
+  type TileKind,
   type View,
   type WindowPlace,
 } from "./grid.ts";
@@ -120,7 +121,7 @@ import {
   type RoomBox,
   type WhoPick,
 } from "./model.ts";
-import { displayOf } from "./display.ts";
+import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from "./display.ts";
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
@@ -214,8 +215,9 @@ type DragKind =
     }
   | { readonly kind: "room-size"; readonly roomId: RoomId; readonly cols: number }
   | {
-      readonly kind: "card-size";
-      readonly card: Card;
+      /** A corner resize of a card or Folder tile: `rect.id` is its slot key. */
+      readonly kind: "tile-size";
+      readonly tile: TileKind;
       readonly roomId: RoomId;
       readonly rect: GridRect;
       readonly preview: SizePreview | null;
@@ -1442,7 +1444,7 @@ export function RoomsMap(props: RoomsMapProps) {
     (drag?.kind === "card" || drag?.kind === "folder") && drag.moved && drag.intent?.kind === "slot"
       ? drag.intent
       : null;
-  /** The slot preview of the active drop or card resize, computed once per intent change (not per Room). */
+  /** The slot preview of the active drop or tile resize, computed once per intent change (not per Room). */
   const activePreview = useMemo<{ readonly roomId: RoomId; readonly preview: RoomPreview } | null>(() => {
     if (dropSlot !== null) {
       const grid = grids.get(dropSlot.roomId);
@@ -1476,7 +1478,7 @@ export function RoomsMap(props: RoomsMapProps) {
         },
       };
     }
-    if (drag?.kind === "card-size" && drag.preview) {
+    if (drag?.kind === "tile-size" && drag.preview) {
       const grid = grids.get(drag.roomId);
       if (!grid) return null;
       const { slot, pushed } = drag.preview;
@@ -1695,10 +1697,10 @@ export function RoomsMap(props: RoomsMapProps) {
         });
         return;
       }
-      case "card-size": {
+      case "tile-size": {
         const grid = grids.get(current.roomId);
         if (!grid) return;
-        const span = snapSpan(dx, dy, toSpan(current.rect.w, current.rect.h), grid.cols);
+        const span = snapSpan(dx, dy, toSpan(current.rect.w, current.rect.h), grid.cols, current.tile);
         const push = computePushLayout(
           grid.items.map((item) => item.rect),
           grid.cols,
@@ -1822,7 +1824,7 @@ export function RoomsMap(props: RoomsMapProps) {
       case "who":
         if (current.over) wireWho(current.who, current.over);
         return;
-      case "card-size": {
+      case "tile-size": {
         const grid = grids.get(current.roomId);
         const preview = current.preview;
         if (grid && preview) onLayout((currentLayout) => commitSlots(currentLayout, grid.items, preview));
@@ -1934,7 +1936,12 @@ export function RoomsMap(props: RoomsMapProps) {
   /** Stable callbacks for memoized tile and drawer children; latest render closures stay in `tileActionsRef`. */
   const tileActionsRef = useRef({
     cardDown: (_card: Card, _rect: GridRect, _event: ReactPointerEvent<HTMLElement>) => {},
-    cardResize: (_card: Card, _roomId: RoomId, _rect: GridRect, _event: ReactPointerEvent<HTMLElement>) => {},
+    tileResize: (
+      _tile: TileKind,
+      _roomId: RoomId,
+      _rect: GridRect,
+      _event: ReactPointerEvent<HTMLElement>,
+    ) => {},
     folderDown: (_item: FolderItem, _event: ReactPointerEvent<HTMLElement>) => {},
     whoDown: (_pick: WhoPick, _event: ReactPointerEvent<HTMLElement>) => {},
   });
@@ -1952,8 +1959,8 @@ export function RoomsMap(props: RoomsMapProps) {
           group: groupOf(card),
         });
       },
-      cardResize(card, roomId, rect, event) {
-        press(event, { kind: "card-size", card, roomId, rect, preview: null });
+      tileResize(tile, roomId, rect, event) {
+        press(event, { kind: "tile-size", tile, roomId, rect, preview: null });
       },
       folderDown(item, event) {
         press(event, { kind: "folder", folder: item, tilt: -2, intent: null });
@@ -1969,8 +1976,23 @@ export function RoomsMap(props: RoomsMapProps) {
     [],
   );
   const onCardResizeStart = useCallback(
-    (card: Card, roomId: RoomId, rect: GridRect, event: ReactPointerEvent<HTMLElement>) =>
-      tileActionsRef.current.cardResize(card, roomId, rect, event),
+    (roomId: RoomId, rect: GridRect, event: ReactPointerEvent<HTMLElement>) =>
+      tileActionsRef.current.tileResize("card", roomId, rect, event),
+    [],
+  );
+  const onFolderResizeStart = useCallback(
+    (roomId: RoomId, rect: GridRect, event: ReactPointerEvent<HTMLElement>) =>
+      tileActionsRef.current.tileResize("folder", roomId, rect, event),
+    [],
+  );
+  /** A press on a card inside a Folder tile: a click opens the card, a drag carries it out like any card. */
+  const onFolderCardPointerDown = useCallback(
+    (card: Card, event: ReactPointerEvent<HTMLElement>) =>
+      tileActionsRef.current.cardDown(
+        card,
+        { id: targetKey(cardTarget(card.id)), col: 0, row: 0, w: 1, h: 1 },
+        event,
+      ),
     [],
   );
   const onCardMenu = useCallback((cardId: CardId, anchor: MenuAnchor) => setCardMenu({ cardId, anchor }), []);
@@ -2014,6 +2036,9 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const renderItem = (item: GridItem, roomId: RoomId, preview: RoomPreview | null) => {
     const pushedTo = preview?.pushed.get(item.rect.id);
+    /** The footprint that a corner resize of this tile previews. */
+    const sized =
+      drag?.kind === "tile-size" && drag.rect.id === item.rect.id && drag.preview ? drag.preview.slot : null;
     if (item.kind === "folder") {
       const inFolder = (id: CardId) => highlight?.cards.has(id) ?? false;
       return (
@@ -2022,8 +2047,9 @@ export function RoomsMap(props: RoomsMapProps) {
           item={item}
           room={item.room}
           cards={item.cards}
-          rect={item.rect}
-          pushedTo={pushedTo}
+          roomId={roomId}
+          rect={sized ?? item.rect}
+          pushedTo={sized ? undefined : pushedTo}
           dim={
             highlight !== null &&
             !highlight.rooms.has(item.room.id) &&
@@ -2041,14 +2067,17 @@ export function RoomsMap(props: RoomsMapProps) {
           onOpenMove={setOpenMoveId}
           lifted={drag?.kind === "folder" && drag.moved && drag.folder.room.id === item.room.id}
           landed={landed === item.rect.id}
+          liftedCard={
+            drag?.kind === "card" && drag.moved && drag.card.roomId === item.room.id ? drag.card.id : null
+          }
           onPointerDown={onFolderPointerDown}
+          onCardPointerDown={onFolderCardPointerDown}
+          onResizeStart={onFolderResizeStart}
           onOpen={onFolderOpen}
         />
       );
     }
     const { card } = item;
-    const sized =
-      drag?.kind === "card-size" && drag.card.id === card.id && drag.preview ? drag.preview.slot : null;
     return (
       <RoomCard
         key={item.rect.id}
@@ -2272,6 +2301,17 @@ export function RoomsMap(props: RoomsMapProps) {
           onSelect: () => void store.run("room.move", { roomId: folder.id, toParentRoomId: box.room.id }),
         };
       });
+  /** The tile sizes of a Folder in its parent Room, like the sizes that the card panel offers for a card. */
+  const folderSizeItems = (folder: Room): MenuItem[] => {
+    const tile = { kind: "folder", folder } as const;
+    const now = sizeKey(tileSpan(graph, layout, tile));
+    return FOLDER_SIZE_PRESETS.map((span) => ({
+      id: sizeKey(span),
+      label: `${span.w}×${span.h}`,
+      ...(sizeKey(span) === now && { disabled: true, hint: "Current size" }),
+      onSelect: () => onLayout((current) => resizeTile(graph, current, tile, span)),
+    }));
+  };
   /** The actions of a Folder: on its tile and on its open window. */
   const folderItems = (folder: Room, anchor: MenuAnchor): MenuItem[] => {
     const empty = ![...graph.cards.values()].some((card) => card.roomId === folder.id);
@@ -2288,6 +2328,12 @@ export function RoomsMap(props: RoomsMapProps) {
         label: "Move to…",
         onSelect: () =>
           setMapMenu({ label: `Move ${folder.name} to`, items: folderMoveItems(folder), anchor }),
+      },
+      {
+        id: "size",
+        label: "Tile size…",
+        onSelect: () =>
+          setMapMenu({ label: `Tile size of ${folder.name}`, items: folderSizeItems(folder), anchor }),
       },
       {
         id: "room",
@@ -2432,7 +2478,7 @@ export function RoomsMap(props: RoomsMapProps) {
             className={cx("tile ghost-card lead folder", `s${span.w}x${span.h}`)}
             style={{ width: spanPx(span.w, CELL_W), height: spanPx(span.h, CELL_H) }}
           >
-            <FolderFace room={room} cards={cards} w={rect.w} />
+            <FolderFace room={room} cards={cards} w={span.w} h={span.h} />
           </div>
         ),
         behind: [],
