@@ -28,6 +28,8 @@ license: MIT
 
 - Per-effect `chip-rights`, `All must match` circles, domain/IP rules, and label-conditioned actors do not carry over. Re-add scoped `ops`/`asks` Wires or Member Sets as needed.
 - First reconciler run drops legacy v2 circle policies on adopted Access apps; visitors sign in once.
+- v3 serves no v2 `/agent/*` route, and a v2 daemon gets only its `update` job (K-627): `kitshn state`, `kitshn status` and `kitshn logs` of a v2 CLI fail until its machine runs daemon v3.
+- Daemon v3 does not report the sites of a v2 `sites.json`. Their tunnel rules stay as kitshn 2 wrote them until a v3 deploy or `kitshn share` takes the hostname.
 - `site.static` cards upgrade in place to `cf-app` on their first v3 deploy and adopt existing `kitshn-*` Worker routes (Cloudflare `10020`).
 
 ## 3. App repo migration (`kitshn.config.ts` & workflow)
@@ -49,4 +51,4 @@ license: MIT
 
 - **Rollback:** Restore the Durable Object via 30-day PITR first (`importV2` renames `jobs` → `v2_jobs`, so a v2 bundle alone fails), then re-bootstrap the pre-cutover `edge-<version>`.
 - **Emergency reconciler stop:** Set `KITSHN_V3_RECONCILE=0` (`secret_text`).
-- **After all daemons and app repos move to v3:** Delete `.github/workflows/kitshn2-deploy.yml`, `agent-compat.ts`, `logs-bridge.ts`, `legacy-sites.ts`, and any remaining `p-*` cards.
+- **After all daemons and app repos move to v3:** Delete `.github/workflows/kitshn2-deploy.yml`, `logs-bridge.ts`, and any remaining `p-*` cards.

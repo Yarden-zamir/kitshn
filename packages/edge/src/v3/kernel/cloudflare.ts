@@ -406,7 +406,7 @@ async function reconcileFreshPasskey(
  * place card. A client id that both name with different ids resolves to null, so Access leaves it out (fails closed).
  * A machine resolves through its client id (K-107), so the same rule holds for it.
  */
-/** The Cloudflare account API: Worker log searches (agent-compat.ts) and machine provisioning (join.ts). */
+/** The Cloudflare account API: machine provisioning (join.ts). */
 export interface AccountApi {
   readonly accountId: string;
   readonly call: CloudflareApi["call"];

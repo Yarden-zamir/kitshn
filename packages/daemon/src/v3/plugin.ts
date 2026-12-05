@@ -50,8 +50,6 @@ export interface ExternalPlugin {
 
 export type HostChange = "plugins" | "exposures";
 
-export const LEGACY_EXPOSURE_PLUGIN = "legacy";
-
 export interface ExposureBucket {
   readonly plugin: string;
   readonly exposures: readonly Exposure[];
@@ -64,15 +62,9 @@ export class PluginHost {
     { plugin: ExternalPlugin; exposures: readonly Exposure[]; hasExposures: boolean }
   >();
   readonly #listeners = new Set<(change: HostChange) => void>();
-  readonly #legacy: (() => readonly Exposure[]) | null;
   #lastExposures = "[]";
 
-  /**
-   * `legacy` gives the exposures of kitshn 2 state on this machine (`legacy-sites.ts`). Each one yields to an exposure
-   * of a plugin with the same card or hostname, so a v3 deploy takes over its v2 site.
-   */
-  constructor(builtIns: readonly MachinePlugin[], legacy?: () => readonly Exposure[]) {
-    this.#legacy = legacy ?? null;
+  constructor(builtIns: readonly MachinePlugin[]) {
     for (const plugin of builtIns)
       for (const op of Object.keys(plugin.ops))
         if (pluginOf(op) !== plugin.name) throw new Error(`${plugin.name} declares ${op} of another plugin`);
@@ -119,7 +111,7 @@ export class PluginHost {
     this.#emit("plugins");
   }
 
-  /** Reads the exposures again, for a source that changes outside an op (`sites.json`). */
+  /** Reads the exposures again, for a source that changes outside an op (a Compose bundle deploy). */
   refreshExposures() {
     this.#exposuresMaybeChanged();
   }
@@ -162,35 +154,19 @@ export class PluginHost {
   }
 
   /**
-   * The current exposures grouped by owning plugin: built-in plugins that expose, external plugins that have called
-   * `expose`, and (when present) `"legacy"` for v2 `sites.json`.
+   * The current exposures grouped by owning plugin: built-in plugins that expose, and external plugins that have
+   * called `expose`.
    */
   exposureBuckets(): ExposureBucket[] {
     const buckets: ExposureBucket[] = [];
-    const own: Exposure[] = [];
     for (const plugin of this.#builtIns.values()) {
       if (plugin.exposures === undefined) continue;
       const list = plugin.exposures();
       buckets.push({ plugin: plugin.name, exposures: list });
-      own.push(...list);
     }
     for (const [name, entry] of this.#externals) {
       if (!entry.hasExposures) continue;
       buckets.push({ plugin: name, exposures: entry.exposures });
-      own.push(...entry.exposures);
-    }
-    if (this.#legacy !== null) {
-      const cards = new Set(own.map((exposure) => exposure.cardId));
-      const hosts = new Set(
-        own.flatMap((exposure) => (exposure.kind === "tunnel" ? [exposure.hostname] : [])),
-      );
-      buckets.push({
-        plugin: LEGACY_EXPOSURE_PLUGIN,
-        exposures: this.#legacy().filter(
-          (exposure) =>
-            !cards.has(exposure.cardId) && !(exposure.kind === "tunnel" && hosts.has(exposure.hostname)),
-        ),
-      });
     }
     return buckets;
   }

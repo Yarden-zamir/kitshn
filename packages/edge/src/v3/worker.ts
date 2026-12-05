@@ -6,7 +6,6 @@ import { contentSecurityPolicy } from "../core/library.ts";
 import { escapeHtml } from "../core/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
-import { AGENT_PREFIX, routeAgent } from "./kernel/agent-compat.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
@@ -664,8 +663,6 @@ export default {
     // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;
-    // Temporary cutover bridge: the v2 `/agent/*` routes of v2 daemons and agent keys (agent-compat.ts).
-    if (url.pathname.startsWith(AGENT_PREFIX)) return routeAgent(request, stub, verify);
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
     return serveAssets(request, env.ASSETS);

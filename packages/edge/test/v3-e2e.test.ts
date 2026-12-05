@@ -1,11 +1,10 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "../src/core/attest.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/core/machine.ts";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import {
-  addMemberEdge,
   getCard,
   getJob,
   getMember,
@@ -54,7 +53,6 @@ import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { DAILY_BACKUP_DAY_KEY } from "../src/v3/kernel/backup.ts";
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
-import { routeAgent } from "../src/v3/kernel/agent-compat.ts";
 import { serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/worker/migrations.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
@@ -582,15 +580,17 @@ const updatesSent = () =>
       .map((socket) => (socket.deserializeAttachment() as { updateSent: boolean | string }).updateSent),
   );
 
-/** Asks `state` as a v2 daemon does (K-1710). The answer comes after every message that the Worker sent before it. */
-async function askState(daemon: Awaited<ReturnType<typeof connect>>, action = "state") {
-  const seen = daemon.messages.length;
-  const requestId = crypto.randomUUID();
-  daemon.send({ type: "ask", requestId, ask: { action, target: "" } });
-  const answer = await daemon.next("askAnswer", seen);
-  expect(answer["requestId"]).toBe(requestId);
-  return answer;
-}
+/** Waits until the Worker kept the `status` of a legacy daemon that reports `version`. */
+const statusKept = (version: string) =>
+  vi.waitFor(async () =>
+    expect(
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+        durable
+          .getWebSockets(DAEMON_TAG)
+          .map((socket) => (socket.deserializeAttachment() as { version: string | null }).version),
+      ),
+    ).toEqual([version]),
+  );
 
 /** The connect config that the production Worker builds from its env. */
 const connectConfig = (overrides: Partial<V3Env>) =>
@@ -629,8 +629,8 @@ describe("K-627 legacy daemon update", () => {
     await daemon.next("job");
     expect(await updatesSent()).toEqual([v3Env.KITSHN_VERSION]);
 
-    daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
-    await askState(daemon);
+    daemon.send({ type: "status", status: { version: "2.9.1", os: "linux" } });
+    await statusKept("2.9.1");
     expect(daemon.messages.filter((message) => message.type === "job")).toHaveLength(1);
 
     // The attachment shape of a socket that hibernated before this change.
@@ -658,10 +658,27 @@ describe("K-627 legacy daemon update", () => {
       const daemon = await connect();
       await answer(daemon, key);
       daemon.send({ type: "status", status: { version: "2.9.0", os: "linux" } });
-      await askState(daemon);
+      await statusKept("2.9.0");
       expect(daemon.messages.some((message) => message.type === "job")).toBe(false);
       expect(await updatesSent()).toEqual([false]);
       daemon.socket.close();
+    });
+  });
+
+  it("closes v2 sockets with no v3 tag when the object starts, so their daemons connect again", async () => {
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+      // The client ends stay unaccepted, so no close answer comes back into this object.
+      const open = (tags?: string[]) => {
+        const [, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+        durable.acceptWebSocket(server, tags);
+        return server;
+      };
+      const v2 = open();
+      const tab = open([TAB_TAG, "owner"]);
+      new ProductionKitshnV3(durable, v3Env);
+      expect(v2.readyState).toBe(WebSocket.CLOSING);
+      expect(tab.readyState).toBe(WebSocket.OPEN);
+      tab.close(1000, "done");
     });
   });
 });
@@ -825,267 +842,6 @@ describe("K-627 v3 daemon update", () => {
       expect(jobsOf(daemon)).toHaveLength(1);
     });
     daemon.socket.close();
-  });
-});
-
-describe("v2 /agent bridge (cutover)", () => {
-  const AGENT_CLIENT_ID = "groceries-agent.access";
-
-  /** A request on `/agent/*` with an Access token of the `/agent` app, as a v2 agent key or forwarding daemon sends. */
-  const agent = async (
-    token: { aud: string; claims: { email: string } | { common_name: string } } | null,
-    path: string,
-    init: RequestInit = {},
-  ) => {
-    const headers = new Headers(init.headers);
-    if (token !== null) headers.set("cf-access-jwt-assertion", await accessToken(token.aud, token.claims));
-    const response = await worker.fetch(new Request(`https://${HOST}${path}`, { ...init, headers }), v3Env);
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
-  };
-  const machineToken = { aud: "agent-aud", claims: { common_name: MACHINE_CLIENT_ID } };
-  const agentToken = { aud: "agent-aud", claims: { common_name: AGENT_CLIENT_ID } };
-  const logs = (token: typeof machineToken, card: string) =>
-    agent(token, "/agent/logs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ card, tab: "app", text: "", from: Date.now() - 3_600_000, to: Date.now() }),
-    });
-
-  /** A v2 Worker card in Family, which the machine `vps-1` uses through a card Wire. */
-  async function seedWorkerCard() {
-    const key = await seedWithMachine();
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
-      const sql = durable.storage.sql;
-      putCard(sql, {
-        id: "api",
-        kind: "site.worker",
-        placeId: null,
-        roomId: "family",
-        public: true,
-        body: { name: "api", title: "api", status: "online", address: "api.example.com" },
-      });
-      putWire(sql, {
-        id: "w-vps-api",
-        targetKind: "card",
-        targetId: "api",
-        who: "vps-1",
-        level: "use",
-        ops: null,
-        needsPasskey: false,
-        asks: null,
-        endsAt: null,
-      });
-    });
-    return key;
-  }
-
-  it("answers the state of a machine token, and only with the cards that its Wires give", async () => {
-    await seedWorkerCard();
-    const machine = await agent(machineToken, "/agent/state");
-    expect(machine).toEqual({
-      status: 200,
-      body: {
-        rights: [],
-        circles: [],
-        cards: [
-          {
-            id: "api",
-            kind: "site.worker",
-            name: "api",
-            addresses: ["api.example.com"],
-            status: "online",
-            endsAt: null,
-            circles: [
-              { id: "family", name: "Family" },
-              { id: "everyone", name: "Everyone" },
-            ],
-          },
-        ],
-      },
-    });
-
-    // An agent key with a Room Wire that asks: it sees the Room and its cards.
-    const key = await agent(agentToken, "/agent/state");
-    expect(key.status).toBe(200);
-    expect(key.body["circles"]).toEqual([{ id: "family", name: "Family", level: "control" }]);
-    expect((key.body["cards"] as { id: string }[]).map((card) => card.id).sort()).toEqual([
-      "api",
-      "groceries",
-      "photos",
-    ]);
-
-    expect((await agent(machineToken, "/agent/ops")).body["ops"]).toContain("card.set_public");
-  });
-
-  it("answers the state ask of a legacy daemon socket, and refuses every other ask at once", async () => {
-    const key = await seedWorkerCard();
-    const daemon = await connect();
-    await answer(daemon, key);
-    const state = await askState(daemon);
-    expect(state["outcome"]).toBe("done");
-    expect((state["result"] as { cards: { id: string }[] }).cards.map((card) => card.id)).toEqual(["api"]);
-    expect(await askState(daemon, "job")).toMatchObject({ outcome: "refused" });
-    daemon.socket.close();
-  });
-
-  it("searches logs only of a card that the token uses, with no Ask on its Wire", async () => {
-    await seedWorkerCard();
-    // The test Worker has no Cloudflare token, so the search answers why it has no lines.
-    expect(await logs(machineToken, "api")).toEqual({
-      status: 200,
-      body: {
-        answer: { state: "error", error: "This kitshn has no Cloudflare token, so it reads no Worker logs." },
-      },
-    });
-    // No Wire of the machine gives `groceries`; the agent's Wire on Family asks first. A missing card answers the same.
-    expect((await logs(machineToken, "groceries")).status).toBe(403);
-    expect((await logs(agentToken, "groceries")).status).toBe(403);
-    expect((await logs(machineToken, "nothing")).status).toBe(403);
-  });
-
-  /**
-   * Cards as `importV2` writes them before top-level faces: only the `v2` copy, the v2 Agents circle as a set that
-   * holds the agent key, and card Wires clamped to `view`, the only level of every v2 `site.*` kind.
-   */
-  async function seedImportedCards() {
-    const key = await seedWithMachine();
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
-      const sql = durable.storage.sql;
-      // The tests of this file share one store, so a second seed keeps the set as it is.
-      if (getMember(sql, "circle:agents") === null) {
-        putMember(sql, { id: "circle:agents", kind: "set", body: { name: "Agents" } });
-        addMemberEdge(sql, "circle:agents", "groceries-agent");
-      }
-      const v2Card = (id: string, kind: string, isPublic: boolean, v2: Json) =>
-        putCard(sql, {
-          id,
-          kind,
-          placeId: kind === "site.compose" ? "vps-1" : null,
-          roomId: PRIVATE_ROOM_ID,
-          public: isPublic,
-          body: { name: id, v2 },
-        });
-      const agentsWire = (cardId: string) =>
-        putWire(sql, {
-          id: `w:${cardId}:agents`,
-          targetKind: "card",
-          targetId: cardId,
-          who: "circle:agents",
-          level: "view",
-          ops: null,
-          needsPasskey: false,
-          asks: null,
-          endsAt: null,
-        });
-      v2Card("v2-api", "site.worker", true, { status: "running", addresses: ["v2-api.example.com"] });
-      agentsWire("v2-api");
-      v2Card("v2-app", "site.compose", false, { status: "stopped", addresses: [] });
-      agentsWire("v2-app");
-      // Public, with no Wire for the agent: anyone views it, but no grant of the agent gives it.
-      v2Card("v2-open", "site.compose", true, { status: "running", addresses: [] });
-    });
-    return key;
-  }
-
-  it("reads imported v2 cards: their v2 face and every circle set of their card Wires", async () => {
-    await seedImportedCards();
-    const cards = (await agent(agentToken, "/agent/state")).body["cards"] as { id: string }[];
-    expect(cards.find((card) => card.id === "v2-api")).toEqual({
-      id: "v2-api",
-      kind: "site.worker",
-      name: "v2-api",
-      addresses: ["v2-api.example.com"],
-      status: "online",
-      endsAt: null,
-      circles: [
-        { id: "circle:agents", name: "Agents" },
-        { id: "everyone", name: "Everyone" },
-      ],
-    });
-    expect(cards.find((card) => card.id === "v2-app")).toMatchObject({
-      status: "stopped",
-      circles: [{ id: "circle:agents", name: "Agents" }],
-    });
-  });
-
-  it("searches the logs of imported v2 cards at their clamped level, and never through a public card alone", async () => {
-    await seedImportedCards();
-    expect((await logs(agentToken, "v2-api")).body["answer"]).toEqual({
-      state: "error",
-      error: "This kitshn has no Cloudflare token, so it reads no Worker logs.",
-    });
-    expect((await logs(agentToken, "v2-open")).status).toBe(403);
-    expect((await logs(machineToken, "v2-app")).status).toBe(403);
-  });
-
-  it("searches Compose logs through the legacy daemon of the card's machine (K-1804)", async () => {
-    const key = await seedImportedCards();
-    expect((await logs(agentToken, "v2-app")).body["answer"]).toEqual({
-      state: "error",
-      error: "The machine vps-1 is offline, so kitshn cannot read the logs of its apps.",
-    });
-
-    const daemon = await connect();
-    await answer(daemon, key);
-    const lines = {
-      state: "lines",
-      lines: [{ at: 1, source: "web-1", text: "hello" }],
-      matched: 1,
-      cut: false,
-    };
-    daemon.socket.addEventListener("message", (event) => {
-      const message = JSON.parse(String(event.data)) as Message;
-      if (message.type === "logs") daemon.send({ type: "logs", id: message["id"], answer: lines });
-    });
-    expect(await logs(agentToken, "v2-app")).toEqual({ status: 200, body: { answer: lines } });
-    expect(daemon.messages.find((message) => message.type === "logs")).toMatchObject({
-      project: "v2-app",
-      search: { text: "" },
-    });
-    daemon.socket.close();
-  });
-
-  it("closes v2 sockets with no v3 tag when the object starts, so their daemons connect again", async () => {
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
-      // The client ends stay unaccepted, so no close answer comes back into this object.
-      const open = (tags?: string[]) => {
-        const [, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-        durable.acceptWebSocket(server, tags);
-        return server;
-      };
-      const v2 = open();
-      const tab = open([TAB_TAG, "owner"]);
-      new ProductionKitshnV3(durable, v3Env);
-      expect(v2.readyState).toBe(WebSocket.CLOSING);
-      expect(tab.readyState).toBe(WebSocket.OPEN);
-      tab.close(1000, "done");
-    });
-  });
-
-  it("fails closed: no token, a person, an unknown token, an unknown route, and the Pause mode", async () => {
-    await seedWorkerCard();
-    expect((await agent(null, "/agent/state")).status).toBe(401);
-    const person = await agent({ aud: "admin-aud", claims: { email: "owner@example.com" } }, "/agent/state");
-    expect(person).toEqual({ status: 403, body: { error: "The agent path takes a service token only." } });
-    const stranger = await agent(
-      { aud: "agent-aud", claims: { common_name: "stranger.access" } },
-      "/agent/state",
-    );
-    expect(stranger.status).toBe(403);
-    // A v2 route that v3 does not serve says so in the v2 error shape.
-    const library = await agent(machineToken, "/agent/library", { method: "POST", body: "{}" });
-    expect(library.status).toBe(404);
-    expect(typeof library.body["error"]).toBe("string");
-
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
-      putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"),
-    );
-    expect((await agent(machineToken, "/agent/state")).status).toBe(423);
-    expect((await logs(machineToken, "api")).status).toBe(423);
-    // The tests of this file share one store.
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
-      putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off"),
-    );
   });
 });
 
@@ -1777,42 +1533,7 @@ describe("production cutover", () => {
     await runInDurableObject(object, (_, durable) => durable.abort("restart")).catch(() => undefined);
     const restarted = v3Env.KITSHN.get(object.id);
 
-    // The next start upgrades the store; the agent key reads the logs of both apps at the level of Agents.
-    const logs = async (card: string) => {
-      const headers = new Headers({ "content-type": "application/json" });
-      headers.set(
-        "cf-access-jwt-assertion",
-        await accessToken("agent-aud", { common_name: AGENT_CLIENT_ID }),
-      );
-      const body = JSON.stringify({
-        card,
-        tab: "app",
-        text: "",
-        from: Date.now() - 3_600_000,
-        to: Date.now(),
-      });
-      const response = await routeAgent(
-        new Request(`https://${HOST}/agent/logs`, { method: "POST", headers, body }),
-        restarted,
-        v3Verifier(v3Env),
-      );
-      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
-    };
-    expect(await logs("app")).toEqual({
-      status: 200,
-      body: {
-        answer: {
-          state: "error",
-          error: "The machine m1 is offline, so kitshn cannot read the logs of its apps.",
-        },
-      },
-    });
-    expect(await logs("api")).toEqual({
-      status: 200,
-      body: {
-        answer: { state: "error", error: "This kitshn has no Cloudflare token, so it reads no Worker logs." },
-      },
-    });
+    // The next start upgrades the store.
     await runInDurableObject(restarted, (_, durable) => {
       const sql = durable.storage.sql;
       expect(getMeta(sql, NATIVE_UPGRADE_KEY)).not.toBeNull();
@@ -2174,9 +1895,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await refused("machine", `${forgedBody}.${signature}`)).toContain("signature");
     expect(await refused("machine", await attest(key, "agents", { placeId: "other" }))).toContain("other");
     expect(await refused("owner", valid)).toContain("service token");
-    // The v2 bridge never runs an attested call as the machine.
-    const bridge = await send("machine", "/agent/state", { headers: { "x-kitshn-attest": valid } });
-    expect(bridge.status).toBe(403);
   });
 
   it("puts the attested labels and the reason on an Ask", async () => {
@@ -2347,7 +2065,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       await pluginCall(await newMachineKey(), "t3"),
     );
     expect(bare.status).toBe(403);
-    expect((await send("machine", "/agent/state")).status).toBe(403);
   });
 
   it("pushes access, reach and the places of machine grants on accept", async () => {

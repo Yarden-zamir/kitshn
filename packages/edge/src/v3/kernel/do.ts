@@ -7,7 +7,6 @@ import {
   PLACE_KIND,
   isOpName,
   leavesOf,
-  opNames,
   type AskId,
   type CardId,
   type Graph,
@@ -41,7 +40,6 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
-import { AGENT_PREFIX, agentRoute } from "./agent-compat.ts";
 import {
   ASK_REASON_MAX_CHARS,
   answerableAsks,
@@ -321,7 +319,8 @@ export function startStorage(storage: DurableObjectStorage, now: number): void {
 /**
  * Cutover: a v2 Hibernatable WebSocket that was open before the v3 code start carries neither `DAEMON_TAG` nor
  * `TAB_TAG`. The auto response answers its pings without waking the object, so it would stay open, and its daemon
- * offline, for good. 1012 makes the daemon connect again at once, onto v3. Remove with agent-compat.ts.
+ * offline, for good. 1012 makes the daemon connect again at once, onto v3, where it takes its update (K-627).
+ * It goes with the v2 importer.
  */
 export function closeUntagged(ctx: DurableObjectState): void {
   for (const socket of ctx.getWebSockets()) {
@@ -450,8 +449,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The Cloudflare account API: Worker logs of the v2 `/agent/logs` bridge, and the service token and tunnel of a
-   * joining machine (K-602). null: no Worker logs, and no machine joins.
+   * The Cloudflare account API: the service token and the tunnel of a joining machine (K-602). null: no machine
+   * joins.
    */
   protected accountApi(): AccountApi | null {
     return null;
@@ -932,30 +931,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Only a machine's service token can connect.");
       return bridge.open(request, graph, forwarded.value.externalId);
     }
-    const { verifier, externalId } = forwarded.value;
-    // An attested call never falls back to the machine, so the v2 bridge refuses it.
-    if (
-      url.pathname.startsWith(AGENT_PREFIX) &&
-      (request.headers.has(ATTEST_HEADER) || request.headers.has(PLUGIN_HEADER))
-    )
-      return error(403, "refused", `${ATTEST_HEADER} and ${PLUGIN_HEADER} work only on /op and /mcp.`);
-    if (url.pathname.startsWith(AGENT_PREFIX))
-      return agentRoute(request, url.pathname, {
-        sql,
-        graph,
-        // K-1714: a machine's token acts as its place leaf; an agent key's token is its own leaf.
-        caller:
-          verifier === "token"
-            ? (findLeaf(graph, verifier, externalId) ?? machineMember(graph, externalId))
-            : null,
-        now: Date.now(),
-        machineStatus: (placeId) => this.machineStatus(placeId),
-        opNames: () => [...opNames, ...this.registry().ops.keys()],
-        logs: this.accountApi(),
-        composeLogs: (placeId, project, search) =>
-          this.bridge()?.legacyLogs(placeId, project, search) ??
-          Promise.resolve({ state: "error", error: "This kitshn takes no daemon connections." }),
-      });
     // `@kitshn/ui` reads an Ask at `/asks/<askId>`, and GitHub OIDC calls ops at `/deploy/op/<name>`.
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
@@ -1164,7 +1139,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * The leaf of a kernel request. On `/op`, `/mcp` and an Ask read, a machine's Access service token acts as its place
    * leaf (K-1714), or, with `ATTEST_HEADER`, as the attested subject alone: never as the place leaf, so the subject
-   * gets only its own grants. A token leaf of the same client id wins over the machine, as on `/agent`.
+   * gets only its own grants. A token leaf of the same client id wins over the machine.
    * `PLUGIN_HEADER` works on `/op` and `/mcp` only.
    */
   private async callerOf(

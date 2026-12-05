@@ -37,7 +37,6 @@ import {
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
-import { legacySites } from "./legacy-sites.ts";
 import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
 import { execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
@@ -422,15 +421,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   });
   const localhost = localhostPlugin({ data });
   const machine = new MachineInfo(identity.machineId);
-  const host = new PluginHost(
-    [
-      composePlugin({ data, runner, access }),
-      localhost,
-      portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
-      execPlugin({ runner, machineId: identity.machineId }),
-    ],
-    legacySites({ data, machineId: identity.machineId, zone: () => machine.get().zone, log }),
-  );
+  const host = new PluginHost([
+    composePlugin({ data, runner, access }),
+    localhost,
+    portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
+    execPlugin({ runner, machineId: identity.machineId }),
+  ]);
   const env: BackupEnv = {
     runner,
     data,
@@ -491,8 +487,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
-    // `sites.json` changes outside the ops of plugins.
-    host.refreshExposures();
     void localhost.statuses().then((statuses) => {
       for (const { cardId, status } of statuses) {
         if (lastStatus.get(cardId) === status) continue;

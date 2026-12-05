@@ -327,7 +327,7 @@ export const DaemonV3Message = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("exposures"),
     /**
-     * The plugin that owns these exposures (`"legacy"` for v2 `sites.json`). Present on every report from this daemon
+     * The plugin that owns these exposures. Present on every report from this daemon
      * so the Worker replaces only that plugin's bucket; omitted only by older daemons sending a flat list.
      */
     plugin: Schema.optionalKey(PluginName),

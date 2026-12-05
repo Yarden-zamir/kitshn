@@ -285,7 +285,6 @@ export class Connection {
       if (this.#phase !== "answered")
         return this.#refuse("the Worker accepted a connection that did not answer");
       this.#phase = "accepted";
-      // First, so the first exposures know the zone of the hostnames of v2 sites (legacy-sites.ts).
       this.deps.onAccepted?.({ machineName: message.machineName ?? null, zone: message.zone ?? null });
       this.#sendStatus();
       this.#sendExposures(true);
