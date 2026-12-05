@@ -254,7 +254,15 @@ describe("the bootstrap on a new account (K-1201)", () => {
     expect(plain.get("ACCESS_PASSKEY_AUD")).toBe(aud(`${HOST}/op/passkey`));
   });
 
-  it("makes no application for v2 paths", () => {
+  it("puts the device application on /device, for service tokens (K-1601)", () => {
+    expect(createdOn(`${HOST}/device`)).toMatchObject({
+      session_duration: "24h",
+      policies: [{ id: policyId("kitshn machines"), precedence: 1 }],
+    });
+    expect(plain.get("ACCESS_DEVICE_AUD")).toBe(aud(`${HOST}/device`));
+  });
+
+  it("makes the v3 applications and none for dead v2 paths", () => {
     expect(created.map(({ domain }) => domain).sort()).toEqual(
       [
         HOST,
@@ -263,6 +271,7 @@ describe("the bootstrap on a new account (K-1201)", () => {
         `${HOST}/deploy`,
         `${HOST}/connect`,
         `${HOST}/agent`,
+        `${HOST}/device`,
         `${HOST}/op/passkey`,
         "pages.example.com/login",
         "pages.example.com/login/passkey",
@@ -278,7 +287,7 @@ describe("the bootstrap on a new account (K-1201)", () => {
     expect(plain.has("KITSHN_V3_DAEMON_UPGRADE")).toBe(false);
     expect(metadata.bindings).toContainEqual({ type: "r2_bucket", name: "BUCKET", bucket_name: "kitshn" });
     const names = (metadata.bindings ?? []).map(({ name }) => name);
-    expect([...DEAD_V2_BINDINGS, "ACCESS_DEVICE_AUD"].filter((name) => names.includes(name))).toEqual([]);
+    expect(DEAD_V2_BINDINGS.filter((name) => names.includes(name))).toEqual([]);
   });
 
   it("stores a new stores key as a secret and never prints it", () => {

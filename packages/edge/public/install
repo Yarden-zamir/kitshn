@@ -416,10 +416,9 @@ app "$KITSHN_HOST/deploy" "kitshn deploy (public)" 24h "$public_policy" >/dev/nu
 CONNECT_AUD=$(with_old "$(app "$KITSHN_HOST/connect" "kitshn connect" 24h "$machines_policy" "$(page login)")" /connect)
 # K-718: agent keys reach /agent with their service token; the Worker decides what each key may do.
 AGENT_AUD=$(with_old "$(app "$KITSHN_HOST/agent" "kitshn agent keys" 24h "$machines_policy" "$(page login)")" /agent)
-# K-1601: the v2 path of phones and desktop apps. v3 has no /device route, so only an account that has the
-# application keeps its tag; a new install makes none.
-DEVICE_AUD=$(printf '%s' "$APPS" | jq -r --arg d "$KITSHN_HOST/device" 'map(select(.domain == $d and (.name | startswith("kitshn")))) | .[0].aud // empty')
-[ -z "$DEVICE_AUD" ] || DEVICE_AUD=$(with_old "$DEVICE_AUD" /device)
+# K-1601: phones and desktop apps read their machines on /device/machines with their service token (pairing runs on the
+# public /join/device route); the Worker decides what each token opens. An application of a kitshn 2 run stays as it is.
+DEVICE_AUD=$(with_old "$(app "$KITSHN_HOST/device" "kitshn devices" 24h "$machines_policy" "$(page login)")" /device)
 # K-1504, K-1723: the passkey ops (Resume, answers, join codes) post to /op/passkey and need a fresh passkey: a 10-minute
 # application and MFA session for the owner emails. It has no machines policy, because only people prove a passkey.
 # Its cookie stays on its path, so the admin application's cookie of the whole host does not replace it.
@@ -603,6 +602,7 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
       {type: "plain_text", name: "ACCESS_ADMIN_AUD", text: $admin_aud},
       {type: "plain_text", name: "ACCESS_CONNECT_AUD", text: $connect_aud},
       {type: "plain_text", name: "ACCESS_AGENT_AUD", text: $agent_aud},
+      {type: "plain_text", name: "ACCESS_DEVICE_AUD", text: $device_aud},
       {type: "plain_text", name: "OWNER_EMAILS", text: $owners},
       {type: "plain_text", name: "CLOUDFLARE_ACCOUNT_ID", text: $account},
       {type: "plain_text", name: "CLOUDFLARE_ZONE_ID", text: $zone},
@@ -615,7 +615,6 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
       {type: "plain_text", name: "FILES_LOGIN_AUD", text: $files_login},
       {type: "plain_text", name: "FILES_PASSKEY_AUD", text: $files_passkey}
     ] + $plain
-      + (if $device_aud == "" then [] else [{type: "plain_text", name: "ACCESS_DEVICE_AUD", text: $device_aud}] end)
       + (if $old_host == "" then [] else [{type: "plain_text", name: "KITSHN_OLD_HOST", text: $old_host}] end)
       + (if $r2 == "" then [] else [{type: "r2_bucket", name: "BUCKET", bucket_name: $r2}] end),
     keep_bindings: ["secret_text"]
