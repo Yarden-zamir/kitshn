@@ -29,7 +29,7 @@ import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type Socket, createServer } from "node:net";
-import type { Connection, MachineIdentity, PluginStates } from "./connect.ts";
+import type { Connection, MachineIdentity, MachineInfo, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import { logsBridgeProblem } from "./logs-bridge.ts";
@@ -75,6 +75,8 @@ export interface SocketDeps {
   readonly access: AccessTable;
   readonly reach: ReachTable;
   readonly states: PluginStates;
+  /** The machine name and the zone that `register` answers with. */
+  readonly machine: MachineInfo;
   /** The current `/connect` connection, or null while the daemon is offline. */
   readonly worker: () => Connection | null;
   /** The socket or pipe of the link proxy (link.ts). */
@@ -358,15 +360,14 @@ class PluginSession {
         if (plugin === name && state) this.#send({ type: "state", ...state, scope });
       }),
       this.deps.reach.onChange((peers) => this.#send({ type: "reach-changed", peers })),
+      this.deps.machine.onChange((facts) => this.#send({ type: "machine-changed", ...facts })),
     );
-    const { machineId, machineName, zone } = this.deps.status();
     const registered: Registered = {
       protocol: V3_PROTOCOL,
       linkSocket: this.deps.linkSocket,
       peers: this.deps.reach.list(),
-      machineId,
-      machineName,
-      zone,
+      machineId: this.deps.identity.machineId,
+      ...this.deps.machine.get(),
     };
     this.#reply(message.id, { ok: true, data: registered });
     for (const scope of ["machine", "shared"] as const) {

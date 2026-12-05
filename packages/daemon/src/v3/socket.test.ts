@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { PluginStates, type Connection } from "./connect.ts";
+import { MachineInfo, PluginStates, type Connection } from "./connect.ts";
 import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
@@ -57,6 +57,8 @@ async function setup(
     answer?: Answer;
     access?: SocketAccess;
     respond?: () => Response;
+    /** The machine facts; by default those of a daemon that kitshn accepted. */
+    machine?: MachineInfo;
   } = {},
 ) {
   const folder = tempFolder();
@@ -71,8 +73,11 @@ async function setup(
   }) as typeof fetch;
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256" }] });
+  const machine = options.machine ?? new MachineInfo("m1");
+  if (options.machine === undefined) machine.accept({ machineName: "Kitchen Mac", zone: "example.com" });
   const deps = {
     host: new PluginHost([]),
+    machine,
     grants: new GrantTable(),
     access: new AccessTable(),
     reach: new ReachTable(),
@@ -85,8 +90,7 @@ async function setup(
       protocol: V3_PROTOCOL,
       connected: worker !== null,
       machineId: "m1",
-      machineName: "Kitchen Mac",
-      zone: "example.com",
+      ...machine.get(),
       server: "https://kit.example",
       plugins: [],
       grantsCount: 0,
@@ -538,6 +542,32 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
       machineName: "Kitchen Mac",
       zone: "example.com",
     });
+  });
+
+  it("pushes the zone and the name of the first accept to a plugin that registered before it", async () => {
+    const machine = new MachineInfo("m1");
+    const { path } = await setup(null, { machine });
+    const early = pluginClient(path);
+    early.send(t3);
+    expect((await early.reply("1"))["data"]).toMatchObject({ machineName: "m1", zone: null });
+    machine.accept({ machineName: "Kitchen Mac", zone: "example.com" });
+    expect(await early.next("machine-changed")).toEqual({
+      type: "machine-changed",
+      machineName: "Kitchen Mac",
+      zone: "example.com",
+    });
+    // A reconnect with the same answer, or with one of a Worker that names neither, changes nothing.
+    machine.accept({ machineName: "Kitchen Mac", zone: "example.com" });
+    machine.accept({ machineName: null, zone: null });
+    machine.accept({ machineName: "Pantry Mac", zone: null });
+    await until(
+      () => early.received.some((message) => message["machineName"] === "Pantry Mac"),
+      "the rename",
+    );
+    expect(early.received.filter((message) => message["type"] === "machine-changed")).toEqual([
+      { type: "machine-changed", machineName: "Kitchen Mac", zone: "example.com" },
+      { type: "machine-changed", machineName: "Pantry Mac", zone: "example.com" },
+    ]);
   });
 
   it("signs the group of a subject into its attestation, and drops a plugin that sends a bad group", async () => {

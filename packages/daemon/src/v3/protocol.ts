@@ -499,7 +499,7 @@ export interface Registered {
   /** The peer cards that this machine reaches now; `reach-changed` brings each new list. */
   readonly peers: readonly Peer[];
   readonly machineId: string;
-  /** As in `LocalStatus`. */
+  /** As in `LocalStatus`. `machine-changed` brings each new value of `machineName` and `zone`. */
   readonly machineName: string;
   readonly zone: string | null;
 }
@@ -554,6 +554,11 @@ export type DaemonToPlugin =
     }
   /** Path A: the new list of peer cards, each time the Worker pushes `reach`. */
   | { readonly type: "reach-changed"; readonly peers: readonly Peer[] }
+  /**
+   * A new `machineName` or `zone` of `Registered`, when an `accepted` of the Worker changes one. A plugin that
+   * registers before the first `accepted` gets its zone this way.
+   */
+  | { readonly type: "machine-changed"; readonly machineName: string; readonly zone: string | null }
   | {
       readonly type: "op";
       readonly id: string;

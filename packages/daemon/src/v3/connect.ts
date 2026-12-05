@@ -63,6 +63,49 @@ export class PluginStates {
   }
 }
 
+/** What a machine knows of itself from `accepted`. */
+export interface MachineFacts {
+  /** The title of the place card; the machine id before the first `accepted` that names one. */
+  readonly machineName: string;
+  /** The DNS zone of tunnel exposures; null before the first `accepted` that names one. */
+  readonly zone: string | null;
+}
+
+/**
+ * The machine name and the zone of the last `accepted`. A plugin can register before the first `accepted`, so the
+ * plugin socket pushes each change (`machine-changed`). Known limit: the facts live in memory only, so a plugin that
+ * registers while the daemon is offline after a restart waits for the next `accepted`; revisit if a plugin needs the
+ * zone with no connection to kitshn.
+ */
+export class MachineInfo {
+  #facts: MachineFacts;
+  readonly #listeners = new Set<(facts: MachineFacts) => void>();
+
+  constructor(machineId: string) {
+    this.#facts = { machineName: machineId, zone: null };
+  }
+
+  get(): MachineFacts {
+    return this.#facts;
+  }
+
+  /** Takes the fields of an `accepted`. A null field keeps its last value: an old Worker sends none. */
+  accept(accepted: { readonly machineName: string | null; readonly zone: string | null }) {
+    const next: MachineFacts = {
+      machineName: accepted.machineName ?? this.#facts.machineName,
+      zone: accepted.zone ?? this.#facts.zone,
+    };
+    if (next.machineName === this.#facts.machineName && next.zone === this.#facts.zone) return;
+    this.#facts = next;
+    for (const listener of this.#listeners) listener(next);
+  }
+
+  onChange(listener: (facts: MachineFacts) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+}
+
 export interface ConnectionDeps {
   readonly identity: MachineIdentity;
   readonly version: string;

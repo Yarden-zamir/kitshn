@@ -29,6 +29,7 @@ import {
   type Connection,
   type JobRunner,
   type MachineIdentity,
+  MachineInfo,
   PluginStates,
   connectLoop,
 } from "./connect.ts";
@@ -414,9 +415,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const reach = new ReachTable();
   const states = new PluginStates();
   const localhost = localhostPlugin({ data });
-  /** The title of the place card and the zone from the last `accepted`. */
-  let machineName = identity.machineId;
-  let zone: string | null = null;
+  const machine = new MachineInfo(identity.machineId);
   const host = new PluginHost(
     [
       composePlugin({ data, runner, access }),
@@ -424,7 +423,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
       execPlugin({ runner, machineId: identity.machineId }),
     ],
-    legacySites({ data, machineId: identity.machineId, zone: () => zone, log }),
+    legacySites({ data, machineId: identity.machineId, zone: () => machine.get().zone, log }),
   );
   const env: BackupEnv = {
     runner,
@@ -459,6 +458,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         access,
         reach,
         states,
+        machine,
         worker: () => current,
         linkSocket,
         identity,
@@ -469,8 +469,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
           protocol: V3_PROTOCOL,
           connected: accepted,
           machineId: identity.machineId,
-          machineName,
-          zone,
+          ...machine.get(),
           server: identity.server,
           plugins: host.report(),
           grantsCount: grants.size,
@@ -511,8 +510,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       log,
       onAccepted: (handshake) => {
         accepted = true;
-        machineName = handshake.machineName ?? machineName;
-        zone = handshake.zone ?? zone;
+        machine.accept(handshake);
         options.onAccepted?.();
       },
     },
