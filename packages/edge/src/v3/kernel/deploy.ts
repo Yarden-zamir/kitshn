@@ -587,6 +587,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               wires.push(wire);
             }
           }
+          if (
+            room !== null &&
+            "roomId" in room &&
+            room.roomId !== KITSHN_ROOM_ID &&
+            !current.rooms.has(room.roomId)
+          )
+            throw new PluginError(
+              "invalid",
+              `The approved Room ${room.roomId} was deleted meanwhile. Run the deploy again.`,
+            );
           if (placeId !== null && current.cards.get(placeId)?.kind !== PLACE_KIND)
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
           config.validateHostnames?.(cardId, hostnames);

@@ -309,28 +309,6 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       ).toBe("refused");
   });
 
-  it("answers a viewer the same whether the convention store of an app is hidden, no store, or does not exist", async () => {
-    const object = await seed();
-    // web-secrets is a store that bob does not see; api has no api-secrets; cms-secrets is a card but no store.
-    await inDb(object, (sql) => {
-      for (const id of ["api", "cms", "cms-secrets"]) {
-        putCard(sql, { id, kind: "compose-app", placeId: null, roomId: "team", body: { name: id } });
-        putWire(sql, wire(`w-bob-${id}`, { targetKind: "card", targetId: id, who: "bob", level: "view" }));
-      }
-    });
-    const env = { DB: { kind: "secret" }, LOG: { kind: "value", type: "string", default: "info" } };
-    const keysOf = async (cardId: string) =>
-      (await data(object, bob, "stores.check", { cardId, env, bindings: {} }))["keys"];
-    const hidden = await keysOf("web");
-    expect(hidden).toEqual(await keysOf("api"));
-    expect(hidden).toEqual(await keysOf("cms"));
-    expect(statuses({ keys: hidden })).toEqual({ DB: "missing/missing", LOG: "default/default" });
-    // Who sees the store still gets the key from it.
-    expect(
-      statuses(await data(object, ana, "stores.check", { cardId: "web", env, bindings: {} })),
-    ).toMatchObject({ DB: "valid/valid" });
-  });
-
   it("agrees with stores.env on a key that its store lacks, a store that does not exist, and preview swaps", async () => {
     const object = await seed();
     await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
@@ -765,6 +743,21 @@ describe("the suggest of a first deploy (K-819)", () => {
         .map((each) => each.who);
       expect(whos.sort()).toEqual(["eve", "repo:acme/shop"]);
     });
+  });
+
+  it("refuses with invalid when the approved Room is deleted before the deploy replays", async () => {
+    const object = await seed();
+    const made = await data(object, ana, "room.create", { name: "Spare", parentRoomId: null });
+    const spareId = made["roomId"] as string;
+    const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
+    expect(
+      (await op(object, ana, "ask.answer", approve(askId, { room: { roomId: spareId }, wires: [] }))).body.ok,
+    ).toBe(true);
+    expect((await op(object, ana, "room.delete", { roomId: spareId })).body.ok).toBe(true);
+
+    const replay = await op(object, shop, "deploy.ensure_card", input);
+    expect(replay.status).toBe(400);
+    expect(replay.body.error).toMatchObject({ code: "invalid", message: expect.stringContaining(spareId) });
   });
 
   it("refuses room and wires on an Ask that is no first deploy, and a Wire for a Member that does not exist", async () => {

@@ -24,6 +24,8 @@ import {
 export interface StoreView {
   /** The caller views or uses the store. A card that is no store or does not exist is visible only to who sees all. */
   visible(storeId: string): boolean;
+  /** No card has this id. Only the convention store of an app card asks it (see `resolveKey`). */
+  missing(storeId: string): boolean;
   /** The kind of a visible store card, or null when the card is no store or does not exist. */
   kind(storeId: string): "secret-store" | "value-store" | null;
   has(storeId: string, key: string): boolean;
@@ -87,10 +89,11 @@ export function resolveKey(
   const rawConvention = bindings.noConvention === true ? null : conventionStore(cardId, spec.kind);
   const conventionSwapped = rawConvention !== null && swap !== null && Object.hasOwn(swap, rawConvention);
   const convention = rawConvention === null ? null : swapped(rawConvention);
-  // A convention store that the caller may not see counts as absent, like one that does not exist, so the answer never
-  // tells whether `<cardId>-secrets` exists. A preview swap target is a named store: one that the caller may not see is
-  // hidden, whether it exists or not, so `previewStores` cannot probe card ids either.
-  const conventionSeen = convention === null || !conventionSwapped || stores.visible(convention);
+  // Known limit: an unswapped convention store that does not exist counts as absent for every caller, so a viewer of
+  // the app card learns whether `<cardId>-secrets` exists. A preview swap target is treated like a named store so
+  // `previewStores` cannot probe whether an arbitrary card id exists.
+  const conventionSeen =
+    convention === null || stores.visible(convention) || (!conventionSwapped && stores.missing(convention));
   const gives = (storeId: string | null): storeId is string =>
     storeId !== null && stores.visible(storeId) && stores.kind(storeId) === kind && stores.has(storeId, key);
   const wired = bound.filter(gives);

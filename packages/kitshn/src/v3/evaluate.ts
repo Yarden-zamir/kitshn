@@ -118,7 +118,11 @@ export function evaluateRecipe(
     writeFileSync(runtimeFile, runtime.source);
     return runChild(file, dir, inputs, env, runtime.format, runtimeFile, outputFile);
   } finally {
-    rmSync(temp, { recursive: true, force: true });
+    try {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Transient Windows file locks on cleanup must not mask the evaluation result or error.
+    }
   }
 }
 
