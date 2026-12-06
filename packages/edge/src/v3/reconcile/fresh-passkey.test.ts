@@ -31,13 +31,12 @@ function world(ownerIds: readonly string[], wires: readonly Wire[] = []): Graph 
     kind,
     placeId: null,
     roomId: "work" as RoomId,
-    public: false,
     body: null,
   });
   return buildGraph({
     rooms: [
-      { id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn", public: false },
-      { id: "work" as RoomId, parentRoomId: null, name: "work", public: false },
+      { id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn" },
+      { id: "work" as RoomId, parentRoomId: null, name: "work" },
     ],
     cards: [card("site", "compose-app")],
     members: [
@@ -93,7 +92,7 @@ describe("freshPasskeyPolicy", () => {
 
   it("reads control on the top Room through nested sets, and deduplicates email case", () => {
     const graph = buildGraph({
-      rooms: [{ id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn", public: false }],
+      rooms: [{ id: KITSHN_ROOM_ID, parentRoomId: null, name: "kitshn" }],
       cards: [],
       members: [
         {

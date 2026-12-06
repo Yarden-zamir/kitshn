@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CardId } from "@kitshn/core/client";
 import {
   ACCESS_NAME_PREFIX,
+  PUBLIC_OP_KEY,
   SESSIONS_APP_KEY,
   SESSION_STEP_MS,
   planDesired,
@@ -10,6 +11,7 @@ import {
   type PlacedTunnel,
 } from "./plan.ts";
 import { EDGE_SCRIPT, HOUR, T0, ZONE, exposure, plan, wire, world } from "./testkit.ts";
+import type { PauseMode } from "@kitshn/core/client";
 
 const ofKind = <K extends DesiredCfObject["kind"]>(objects: readonly DesiredCfObject[], kind: K) =>
   objects.filter((object): object is Extract<DesiredCfObject, { kind: K }> => object.kind === kind);
@@ -495,5 +497,40 @@ describe("planDesired kept hostnames", () => {
         ]),
       }),
     ).toThrow(/x\.example\.com/);
+  });
+});
+
+describe("the /public/op path of the admin host", () => {
+  const HOST = "kit.example.com";
+  /** The objects of the /public/op path, as `<key> <decision or domain>`. */
+  const admin = (wires: Parameters<typeof world>[0], pauseMode: PauseMode = "off", now = T0) =>
+    plan(world(wires), [], now, pauseMode, { adminHost: HOST }).objects.flatMap((object) =>
+      object.kind === "access_app"
+        ? [`${object.key} ${object.body.domain}`]
+        : object.kind === "access_policy"
+          ? [`${object.key} ${object.body.decision}`]
+          : [],
+    );
+  const opened = [`${PUBLIC_OP_KEY}:bypass bypass`, `${PUBLIC_OP_KEY} ${HOST}/public/op`];
+
+  it("opens nothing on a private kitshn, for a view of everyone, for asks: everyone, or for a passkey Wire", () => {
+    expect(admin([wire("a", { room: "work" }, "alice", { level: "control", asks: "bob" })])).toEqual([]);
+    expect(admin([wire("e", { card: "site" }, "everyone")])).toEqual([]);
+    expect(admin([wire("a", { card: "site" }, "ci", { level: "use", asks: "everyone" })])).toEqual([]);
+    expect(admin([wire("e", { card: "site" }, "everyone", { level: "use", needsPasskey: true })])).toEqual(
+      [],
+    );
+  });
+
+  it("opens /public/op, and never /op or /ask, for an everyone Wire above view or with an ops list", () => {
+    expect(admin([wire("e", { card: "site" }, "everyone", { level: "use" })])).toEqual(opened);
+    expect(admin([wire("e", { room: "work" }, "everyone", { ops: ["files.read"] })])).toEqual(opened);
+  });
+
+  it("closes it at the end of a timed Wire and in lockdown, but not in a plain pause", () => {
+    const wires = [wire("e", { card: "site" }, "everyone", { level: "use", endsAt: T0 + HOUR })];
+    expect(admin(wires, "pause")).toEqual(opened);
+    expect(admin(wires, "lockdown")).toEqual([]);
+    expect(admin(wires, "off", T0 + HOUR)).toEqual([]);
   });
 });

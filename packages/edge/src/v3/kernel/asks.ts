@@ -2,7 +2,9 @@
 // text that the approver sees, and the reads that the store does not have.
 import {
   ASK_DURATIONS,
+  EVERYONE_MEMBER_ID,
   LEVELS,
+  canUsePasskey,
   cardTarget,
   evaluateRule,
   leavesOf,
@@ -267,8 +269,37 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
 /** What `GET /api/asks/<askId>` and each entry of `GET /api/asks/pending` hold. */
 export type AskView = ReturnType<typeof askView>;
 
+/**
+ * Whether `viewer` reads and may answer `ask`: a leaf of its approver Member. When the approver holds `everyone`, a
+ * signed-in leaf whose Wires run the call at once also does (Guardrail 2: only such a leaf can answer), so the Ask
+ * reaches only those who can answer it. `everyone` itself, a visitor with no login, never reads or answers an Ask.
+ */
+export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
+  const leaf = graph.members.get(viewer);
+  if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
+  const approvers = leavesOf(graph, ask.approver as MemberId);
+  if (approvers.has(viewer)) return true;
+  if (!approvers.has(EVERYONE_MEMBER_ID)) return false;
+  const { requirements } = decodeSpec(ask.spec);
+  const request = { caller: viewer, passkey: canUsePasskey(leaf.verifier), requirements };
+  return evaluateRule(graph, request, now).verdict === "run";
+}
+
+/** Who hears of an Ask: its caller and every leaf that `answersAsk`. Never `everyone`, which has no tab. */
+export function askAudience(graph: Graph, ask: store.Ask, now: number): MemberId[] {
+  const approvers = leavesOf(graph, ask.approver as MemberId);
+  const candidates = approvers.has(EVERYONE_MEMBER_ID) ? graph.members.keys() : approvers;
+  const leaves = [...candidates].filter((id) => answersAsk(graph, ask, id, now));
+  return [...new Set([...leaves, ask.caller as MemberId])].filter((id) => id !== EVERYONE_MEMBER_ID);
+}
+
 /** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
 export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>
-  pendingAsks(sql, now).filter(
-    (ask) => ask.caller !== viewer && leavesOf(graph, ask.approver as MemberId).has(viewer),
-  );
+  pendingAsks(sql, now).filter((ask) => ask.caller !== viewer && answersAsk(graph, ask, viewer, now));
+
+/**
+ * The viewer's own pending Asks, for `/api/asks/mine` and `state.read`. Every visitor with no login shares
+ * `everyone`, so none of them owns the Asks of `everyone`.
+ */
+export const callerAsks = (sql: SqlStorage, viewer: MemberId, now: number): store.Ask[] =>
+  viewer === EVERYONE_MEMBER_ID ? [] : pendingAsks(sql, now).filter((ask) => ask.caller === viewer);

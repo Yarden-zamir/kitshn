@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effectiveAudience } from "./audience.ts";
+import { effectiveAudience, everyoneViews } from "./audience.ts";
 import { buildGraph } from "./build.ts";
 import { card, onCard, onRoom, room, set, wire, world } from "./testkit.ts";
 
@@ -16,7 +16,7 @@ describe("effectiveAudience", () => {
       verifier: "person",
       source: { wireId: "w", who: "team", on: { targetKind: "room", targetId: "work" } },
     });
-    expect(audience.publicView).toBe(false);
+    expect(everyoneViews(audience)).toBe(false);
   });
 
   it("drops a timed Wire at its end", () => {
@@ -34,8 +34,18 @@ describe("effectiveAudience", () => {
     expect(leavesIn(effectiveAudience(graph, onCard("doc"), 0))).toEqual(["alice"]);
   });
 
-  it("reports public view from any Room above", () => {
-    const graph = buildGraph(world([], { rooms: [room("pub", null, true)], cards: [card("p", "pub")] }));
-    expect(effectiveAudience(graph, onCard("p"), 0).publicView).toBe(true);
+  it("lets everyone view through a full-level everyone Wire on any Room above, but not a scoped one", () => {
+    const graph = buildGraph(
+      world(
+        [wire("pub", onRoom("pub"), "everyone"), wire("ops", onCard("doc"), "everyone", { ops: ["a.x"] })],
+        {
+          rooms: [room("pub"), room("pubFolder", "pub")],
+          cards: [card("p", "pubFolder")],
+        },
+      ),
+    );
+    expect(everyoneViews(effectiveAudience(graph, onCard("p"), 0))).toBe(true);
+    expect(everyoneViews(effectiveAudience(graph, onRoom("pubFolder"), 0))).toBe(true);
+    expect(everyoneViews(effectiveAudience(graph, onCard("doc"), 0))).toBe(false);
   });
 });

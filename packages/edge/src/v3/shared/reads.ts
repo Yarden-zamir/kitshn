@@ -93,8 +93,7 @@ export const CardView = Schema.Struct({
   title: Schema.String,
   roomId: Schema.String,
   placeId: Schema.NullOr(Schema.String),
-  public: Schema.Boolean,
-  /** Anyone gets `view`, from the card or a Room above it. */
+  /** Anyone gets `view`: a full-level `everyone` Wire on the card or a Room above it. */
   publicView: Schema.Boolean,
   body: Schema.Unknown,
   status: Schema.NullOr(CardStatusView),
@@ -106,7 +105,6 @@ export const RoomView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   parentRoomId: Schema.NullOr(Schema.String),
-  public: Schema.Boolean,
   wires: Schema.Array(WireView),
 });
 const MemberView = Schema.Struct({

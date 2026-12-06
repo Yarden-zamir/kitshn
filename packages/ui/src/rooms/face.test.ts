@@ -16,7 +16,6 @@ describe("card address", () => {
     kind: "site",
     roomId: "r" as RoomId,
     placeId: null,
-    public: false,
     body,
   });
   const address = (body: unknown) => cardFace(card(body)).address;

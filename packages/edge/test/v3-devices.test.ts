@@ -51,17 +51,16 @@ async function seed() {
   const name = crypto.randomUUID();
   await inDb(name, (sql) => {
     for (const id of ["owner", "team", "lab", "scoped-room"])
-      putRoom(sql, { id, parentRoomId: null, name: id, public: false });
+      putRoom(sql, { id, parentRoomId: null, name: id });
     putCard(sql, {
       id: "mac",
       kind: "place",
       placeId: null,
       roomId: "private",
-      public: false,
       body: { name: "Mac" },
     });
     const placed = (id: string, roomId: string, body: Record<string, string>) =>
-      putCard(sql, { id, kind: "t3", placeId: "mac", roomId, public: false, body });
+      putCard(sql, { id, kind: "t3", placeId: "mac", roomId, body });
     placed("t3-a", "team", { hostname: "t3-a.example.com" });
     placed("t3-b", "lab", { hostname: "t3-b.example.com" });
     placed("no-address", "team", {});
@@ -71,7 +70,6 @@ async function seed() {
       kind: "file",
       placeId: null,
       roomId: "team",
-      public: false,
       body: { hostname: "file.example.com" },
     });
     for (const [id, who] of [

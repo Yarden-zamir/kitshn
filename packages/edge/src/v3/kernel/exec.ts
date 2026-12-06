@@ -4,6 +4,7 @@
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.
 import {
   ACTION_NAME,
+  EVERYONE_MEMBER_ID,
   JOB_OUTPUT_MAX_BYTES,
   PLACE_KIND,
   WAIT_OUTPUT_MAX_BYTES,
@@ -534,7 +535,8 @@ function planOf(
       if (job.placeId === null) throw invalid(`The Job ${job.id} runs on no machine.`);
       const placeId = job.placeId as CardId;
       const jobId = job.id as JobId;
-      const own = job.caller === caller.memberId;
+      // Every visitor with no login is `everyone`, so none of them owns a Job that `everyone` started.
+      const own = job.caller === caller.memberId && caller.memberId !== EVERYONE_MEMBER_ID;
       // The caller of a Job reads and stops it with no Wire (a detached Job outlives its Wire). An attach opens a
       // Session, so its caller still needs what started the Job, and a revoked Wire blocks it (plan section 9).
       const requirements: readonly Requirement[] = !own

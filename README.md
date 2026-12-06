@@ -6,7 +6,7 @@ kitshn deploys apps from GitHub to Cloudflare and to your own machines. It runs 
 
 - Each app is a **Card** in a **Room**. A Room can hold child Rooms (Folders).
 - A **Wire** on a Room or a Card gives a **Member** `view`, `use` or `control`. A Member is a person, a token, a repo or a named set of Members.
-- `public: true` on a Card or a Room opens it to everyone for `view`.
+- The built-in **Everyone** Member is a normal leaf: wire it to a Room or a Card for `view` (public access) or scoped ops.
 - An action that needs approval sends the approver a link to `/ask/<askId>`. The approver allows it once or adds a Wire, timed or permanent.
 - An app repo describes its apps in `kitshn.config.ts` with no card ids. The first deploy asks the owner to create the card.
 

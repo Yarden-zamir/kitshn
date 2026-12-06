@@ -1,6 +1,13 @@
 // The map tools of issue #416: pending move overlays, Wire chips dragged across tiers, right-click menus on Rooms,
 // Folders and the canvas, and the gates on the Everyone chip and the Ports switch.
-import { buildGraph, roomTarget, type CardId, type RoomId } from "@kitshn/core/client";
+import {
+  EVERYONE_MEMBER_ID,
+  buildGraph,
+  roomTarget,
+  type CardId,
+  type RoomId,
+  type WireId,
+} from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -208,15 +215,27 @@ describe("right-click menus", () => {
   });
 });
 
-describe("gates on public switches", () => {
+describe("the Wires of everyone in the Access Matrix", () => {
   const now = Date.UTC(2026, 11, 1, 12, 0, 0);
 
-  it("tags the Everyone chip of a public Room with the gate of turning it off", () => {
+  it("warns when anyone on the internet holds more than a view", () => {
     const input = demoGraph(now);
     const games = "games" as RoomId;
     const graphInput = {
       ...input,
-      rooms: input.rooms.map((each) => (each.id === games ? { ...each, public: true } : each)),
+      wires: [
+        ...input.wires,
+        {
+          id: "w-games-everyone" as WireId,
+          ...roomTarget(games),
+          who: EVERYONE_MEMBER_ID,
+          level: "use" as const,
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
     };
     render(
       <AccessMatrix
@@ -235,9 +254,14 @@ describe("gates on public switches", () => {
         highlight={null}
       />,
     );
-    const view = document.querySelector<HTMLElement>(".tier-view");
-    if (!view) throw new Error("no VIEW tier");
-    expect(within(view).getByLabelText(/^Approval: Asks dana/)).toBeTruthy();
+    const use = document.querySelector<HTMLElement>(".tier-use");
+    if (!use) throw new Error("no USE tier");
+    expect(
+      within(use)
+        .getByRole("button", { name: /^Everyone/ })
+        .classList.contains("everyone"),
+    ).toBe(true);
+    expect(screen.getByRole("note").textContent).toBe("Anyone on the internet can use Games.");
   });
 
   it("tags the Ports door switch with its gate, and a block turns the switch off", () => {

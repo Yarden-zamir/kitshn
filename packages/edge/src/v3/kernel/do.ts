@@ -1,15 +1,17 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   ASK_DURATIONS,
   INTENT_HEADER,
   INTENT_MAX_CHARS,
+  callerLeaves,
   cardTarget,
   effectiveAudience,
+  everyoneViews,
   evaluateRule,
   PLACE_KIND,
   isOpName,
-  leavesOf,
   type AskId,
   type CardId,
   type Graph,
@@ -44,7 +46,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
-import { answerableAsks, askUrl, askView, pendingAsks, sha256Hex, type AskSpec } from "./asks.ts";
+import { answerableAsks, answersAsk, askUrl, askView, callerAsks, sha256Hex, type AskSpec } from "./asks.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
@@ -141,6 +143,7 @@ import {
   CONNECT_PATH,
   DEPLOY_OP_PREFIX,
   DEVICE_MACHINES_PATH,
+  PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
   PASSKEY_PREFIX,
@@ -287,6 +290,19 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
 };
 
 const answer = (outcome: OpOutcome) => Response.json(outcome.result, { status: statusOf(outcome.result) });
+
+/**
+ * The answer of an op that a visitor with no login called on `/public/op` as `everyone`. A refusal names no Room,
+ * Wire or Member, so a probe learns nothing about the map, and says where a signed-in caller goes instead.
+ */
+const anonymousAnswer = (outcome: OpOutcome) =>
+  !outcome.result.ok &&
+  !("askId" in outcome.result) &&
+  (outcome.result.error.code === "refused" ||
+    outcome.result.error.code === "passkey" ||
+    outcome.result.error.code === "not-found")
+    ? error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.")
+    : answer(outcome);
 
 const count = (sql: SqlStorage, query: string, ...bindings: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...bindings).one().n;
@@ -1139,12 +1155,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Only a machine's service token can connect.");
       return bridge.open(request, graph, forwarded.value.externalId);
     }
-    // `@kitshn/ui` reads an Ask at `/asks/<askId>`, and GitHub OIDC calls ops at `/deploy/op/<name>`.
+    // `everyone` calls only on `/public/op`, and nobody else does: the Worker sets the caller of each path so.
+    const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
+    if (publicOp !== (forwarded.value.verifier === "everyone"))
+      return publicOp
+        ? error(403, "refused", "Only a visitor with no login calls /public/op.")
+        : error(401, "refused", "Sign in first.");
+    // K-1504: Lockdown closes `/public/op` here too, before the reconciler drops its Access Bypass.
+    if (publicOp && pauseModeOf(sql) === "lockdown")
+      return error(423, "paused", "kitshn is in lockdown, so it takes no call from a visitor with no login.");
+    // `@kitshn/ui` reads an Ask at `/asks/<askId>`, GitHub OIDC calls ops at `/deploy/op/<name>`, and a visitor with no
+    // login at `/public/op/<name>`.
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
       : url.pathname.startsWith(DEPLOY_OP_PREFIX)
         ? "/op/" + url.pathname.slice(DEPLOY_OP_PREFIX.length)
-        : url.pathname;
+        : publicOp
+          ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
+          : url.pathname;
     const opPath = path.startsWith("/op/") || path === "/mcp";
     // A machine, or a plugin subject of it, reads the Asks that its calls made (`ask-status` of the plugin socket).
     const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX) && path !== "/api/asks/pending";
@@ -1219,11 +1247,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // R2 needs the length of a streamed upload.
         if (request.body === null || request.headers.get("content-length") === null)
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
-        return answer(await this.op(caller, name, input.value, request.body));
+        const outcome = await this.op(caller, name, input.value, request.body);
+        return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
       }
       const body = await readJson(request);
       if (Option.isNone(body)) return error(400, "invalid", "The body is not JSON.");
-      return answer(await this.op(caller, name, body.value));
+      const outcome = await this.op(caller, name, body.value);
+      return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
     }
     if (path === "/mcp") {
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
@@ -1265,8 +1295,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
     if (path === "/api/asks/mine" && request.method === "GET") {
-      // The viewer's own pending Asks, so the map shows a change of theirs that waits for an approval.
-      const asks = pendingAsks(sql, now).filter((ask) => ask.caller === memberId);
+      const asks = callerAsks(sql, memberId, now);
       const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
@@ -1275,7 +1304,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // An Ask that the viewer neither made nor can answer reads as missing, so its existence does not leak.
       if (
         ask === null ||
-        (ask.caller !== memberId && !leavesOf(graph, ask.approver as MemberId).has(memberId))
+        memberId === EVERYONE_MEMBER_ID ||
+        (ask.caller !== memberId && !answersAsk(graph, ask, memberId, now))
       )
         return error(404, "not-found", "No such Ask.");
       return Response.json(
@@ -1553,8 +1583,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const card = graph.cards.get(route.cardId as CardId);
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
     const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
-    const mine = audience?.grants.filter((grant) => grant.leafId === viewer) ?? [];
-    if (card === undefined || audience === null || !(admin || audience.publicView || mine.length > 0))
+    const mine = audience?.grants.filter((grant) => callerLeaves(viewer).has(grant.leafId)) ?? [];
+    if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
     const address = cardAddress(card);
     if (typeof address === "string") return error(404, "not-found", address);

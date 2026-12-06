@@ -1,11 +1,11 @@
 // Property test: on random graphs, the rule, the Access compiler, the daemon grant tables, the doors and K-105 agree
 // with each other and with a naive oracle that reads the raw Wires without the audience engine.
 import { describe, expect, it } from "vitest";
-import { effectiveAudience } from "./audience.ts";
 import { compileAccess, daemonGrants, doorProjection } from "./compile.ts";
 import { checkK105 } from "./k105.ts";
 import { buildGraph } from "./build.ts";
 import {
+  EVERYONE_MEMBER_ID,
   LEVELS,
   PLACE_KIND,
   KITSHN_ROOM_ID,
@@ -55,26 +55,31 @@ function oracle(input: GraphInput) {
     return member?.kind === "leaf" ? member.verifier : null;
   };
   const isPerson = (leaf: MemberId) => verifierOf(leaf) === "person";
-  const covering = (leaf: MemberId, need: Requirement, passkey: boolean, now: number) =>
+  /**
+   * A Wire reaches a caller through its own leaf, or through `everyone` unless `ownOnly`. Only a person proves a
+   * passkey, and `everyone` is no person.
+   */
+  const covering = (leaf: MemberId, need: Requirement, passkey: boolean, now: number, ownOnly: boolean) =>
     input.wires.filter(
       (w: Wire) =>
         chain(need).includes(`${w.targetKind}:${w.targetId}`) &&
         (w.endsAt === null || now < w.endsAt) &&
-        leaves(w.who).includes(leaf) &&
+        ((leaves(w.who).includes(leaf) && (!w.needsPasskey || (passkey && isPerson(leaf)))) ||
+          (!ownOnly && leaves(w.who).includes(EVERYONE_MEMBER_ID) && !w.needsPasskey)) &&
         atLeast(w.level, need.level) &&
-        (need.op === null
-          ? w.ops === null
-          : w.ops === null || w.ops.some((p) => patternCovers(p, need.op))) &&
-        (!w.needsPasskey || (passkey && isPerson(leaf))),
+        (need.op === null ? w.ops === null : w.ops === null || w.ops.some((p) => patternCovers(p, need.op))),
     );
   /** What the Wires alone give: Access, grant tables and doors follow this. */
-  const audienceVerdict = (leaf: MemberId, need: Requirement, passkey: boolean, now: number) => {
-    const wires = covering(leaf, need, passkey, now);
+  const audienceVerdict = (
+    leaf: MemberId,
+    need: Requirement,
+    passkey: boolean,
+    now: number,
+    ownOnly = false,
+  ) => {
+    const wires = covering(leaf, need, passkey, now, ownOnly);
     if (wires.some((w) => w.asks === null)) return "run";
-    const askable = wires.some(
-      (w) => w.asks !== null && leaves(w.asks).some((approver) => approver !== leaf),
-    );
-    return askable ? "ask" : "refuse";
+    return wires.some((w) => w.asks !== null && leaves(w.asks).length > 0) ? "ask" : "refuse";
   };
   const inPrivate = (target: Target) =>
     target.targetKind === "room"
@@ -141,16 +146,22 @@ describe("property: every consumer of the audience agrees", () => {
                 }
 
         for (const card of input.cards) {
-          const runs = (leaf: MemberId, level: Level, passkey: boolean) =>
-            truth.audienceVerdict(leaf, { ...cardTarget(card.id), level, op: null }, passkey, now) === "run";
+          const runs = (leaf: MemberId, level: Level, passkey: boolean, ownOnly = false) =>
+            truth.audienceVerdict(
+              leaf,
+              { ...cardTarget(card.id), level, op: null },
+              passkey,
+              now,
+              ownOnly,
+            ) === "run";
           const access = compileAccess(graph, card.id, now);
           const daemon = daemonGrants(graph, card.id, now);
           const doors = doorProjection(graph, card.id, now);
-          const publicView = effectiveAudience(graph, cardTarget(card.id), now).publicView;
+          const publicView = runs(EVERYONE_MEMBER_ID, "view", false);
           seen.bypass += Number(access.bypass);
           seen.access += access.allow.length;
 
-          // 2. Public view is one fact in every projection.
+          // 2. Everyone viewing is one fact in every projection: a full-level `everyone` Wire.
           same(
             [access.bypass, daemon.public, doors.openToAll],
             [publicView, publicView, publicView],
@@ -158,20 +169,26 @@ describe("property: every consumer of the audience agrees", () => {
           );
 
           for (const leaf of leafIds) {
-            // 3. Access holds a leaf exactly when the rule runs the full level for it.
+            // 3. Access holds a leaf exactly when its own Wires run the full level, and lets it in (an entry or
+            // the Bypass) exactly when the rule does.
             const plain = access.allow.some((e) => e.leafId === leaf && !e.needsPasskey);
             const any = access.allow.some((e) => e.leafId === leaf);
-            same(plain, truth.isReach(leaf) && runs(leaf, "view", false), `${at} access ${leaf}`);
-            same(any, truth.isReach(leaf) && runs(leaf, "view", true), `${at} access+passkey ${leaf}`);
+            same(plain, truth.isReach(leaf) && runs(leaf, "view", false, true), `${at} access ${leaf}`);
+            same(any, truth.isReach(leaf) && runs(leaf, "view", true, true), `${at} access+passkey ${leaf}`);
+            if (truth.isReach(leaf)) {
+              same(access.bypass || plain, runs(leaf, "view", false), `${at} reach ${leaf}`);
+              same(access.bypass || any, runs(leaf, "view", true), `${at} reach+passkey ${leaf}`);
+            }
 
-            // 4. The daemon level is the highest level that the rule runs without and with a passkey.
+            // 4. The daemon level is the highest level that the leaf's own Wires run without and with a passkey;
+            // `public` adds `view` for anyone.
             const rowLevel = (passkey: boolean) =>
               daemon.rows
                 .filter((r) => r.leafId === leaf && (passkey || !r.needsPasskey))
                 .map((r) => r.level)
                 .reduce<Level | null>((best, l) => (best === null || atLeast(l, best) ? l : best), null);
             for (const passkey of [false, true]) {
-              const ruleLevel = LEVELS.toReversed().find((level) => runs(leaf, level, passkey)) ?? null;
+              const ruleLevel = LEVELS.toReversed().find((level) => runs(leaf, level, passkey, true)) ?? null;
               same(
                 rowLevel(passkey),
                 truth.isDaemonReach(leaf) ? ruleLevel : null,
@@ -189,20 +206,19 @@ describe("property: every consumer of the audience agrees", () => {
           }
         }
 
-        // 6. K-105 passes exactly when a person still runs `control` on the top Room after every timed Wire ended.
+        // 6. K-105 passes exactly when a person's own Wires still run `control` on the top Room after every timed
+        // Wire ended. A Wire of `everyone` keeps nobody in: it is no person's.
         const k105 = checkK105(graph, now);
         const owners = leafIds.filter(
           (leaf) =>
             truth.isPerson(leaf) &&
-            evaluateRule(
-              graph,
-              {
-                caller: leaf,
-                passkey: true,
-                requirements: [{ ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null }],
-              },
+            truth.audienceVerdict(
+              leaf,
+              { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: null },
+              true,
               NEVER,
-            ).verdict === "run",
+              true,
+            ) === "run",
         );
         same(
           k105,

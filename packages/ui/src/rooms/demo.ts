@@ -37,7 +37,7 @@ import { demoFetchMeta } from "./demo-meta.ts";
 import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
-import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
+import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { moveInput } from "./pending-moves.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -49,11 +49,10 @@ const LATENCY_MS = 220;
 /** The demo announces one Ask this long after the map opens, to show the live toast. */
 export const DEMO_ASK_DELAY_MS = 2500;
 
-const room = (id: string, name: string, parent: string | null = null, isPublic = false): Room => ({
+const room = (id: string, name: string, parent: string | null = null): Room => ({
   id: id as RoomId,
   parentRoomId: parent as RoomId | null,
   name,
-  public: isPublic,
 });
 
 const card = (
@@ -61,12 +60,11 @@ const card = (
   kind: string,
   roomId: string,
   body: Record<string, unknown>,
-  extra: Partial<Pick<Card, "public" | "placeId">> = {},
+  extra: Partial<Pick<Card, "placeId">> = {},
 ): Card => ({
   id: id as CardId,
   kind,
   roomId: roomId as RoomId,
-  public: extra.public ?? false,
   placeId: extra.placeId ?? null,
   body,
 });
@@ -157,13 +155,11 @@ export function demoGraph(now: number): GraphInput {
         { title: "photos", status: "stopped" },
         { placeId: "pi" as CardId },
       ),
-      card(
-        "trek-site",
-        "site",
-        "sites",
-        { title: "trek-site", status: "online", address: "trek.example.com" },
-        { public: true },
-      ),
+      card("trek-site", "site", "sites", {
+        title: "trek-site",
+        status: "online",
+        address: "trek.example.com",
+      }),
       card("docs", "cf-app", "sites", { title: "docs", status: "online", address: "docs.example.com" }),
       card("config", "value-store", "sites", { title: "config" }),
       card("riffle-gh", "repo", "sites", { title: "example/riffle", repo: "example/riffle", repoId: "101" }),
@@ -181,6 +177,14 @@ export function demoGraph(now: number): GraphInput {
       card("trip-video", "file", PRIVATE_ROOM_ID, { title: "trip.mp4", status: "online" }),
     ],
     members: [
+      // The built-in Member that the Worker seeds in every map (schema 4).
+      {
+        kind: "leaf",
+        id: EVERYONE_MEMBER_ID,
+        name: "Everyone",
+        verifier: "everyone",
+        externalId: "everyone",
+      },
       person("you", "you"),
       person("dana", "dana"),
       person("sam", "sam"),
@@ -216,6 +220,8 @@ export function demoGraph(now: number): GraphInput {
         endsAt: now + 50 * MINUTE,
       }),
       wire("w-video-dana", "card:trip-video", "dana", "view", { endsAt: now + 24 * 60 * MINUTE }),
+      // A public site: anyone, signed in or not, views it.
+      wire("w-trek-everyone", "card:trek-site", EVERYONE_MEMBER_ID, "view"),
       // The top Room: the ops bot runs every op on every card and opens no site.
       wire("w-top-bot", `room:${KITSHN_ROOM_ID}`, "ops-bot", "control", { ops: ["*"] }),
     ],
@@ -362,7 +368,7 @@ const seedLog = (now: number): DemoChange[] => [
     id: "change-seed-2",
     at: now - 2 * HOUR,
     memberName: "you",
-    summary: "card.set_public trek-site true",
+    summary: "wire.set w-trek-everyone on card:trek-site",
     undoes: null,
     cards: ["trek-site"],
   },

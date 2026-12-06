@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
 import { buildGraph } from "./build.ts";
 import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
-import { C, card, leaf, onCard, onRoom, room, wire, world } from "./testkit.ts";
+import { C, card, leaf, onCard, onRoom, room, wire, world, type WireOptions } from "./testkit.ts";
 
 const graphOf = (wires: readonly Wire[]) => buildGraph(world(wires));
 
@@ -77,15 +77,30 @@ describe("compileAccess", () => {
     expect(compileAccess(graphOf(timed), C("doc"), 30).allow).toEqual([]);
   });
 
-  it("compiles public to a Bypass", () => {
-    const graph = buildGraph(world([], { rooms: [room("pub", null, true)], cards: [card("p", "pub")] }));
+  it("compiles a full-level everyone Wire to a Bypass, and nothing else of everyone", () => {
+    const graph = buildGraph(
+      world([wire("e", onRoom("pub"), "everyone", { level: "use" })], {
+        rooms: [room("pub")],
+        cards: [card("p", "pub")],
+      }),
+    );
     expect(compileAccess(graph, C("p"), 0)).toEqual({ cardId: "p", bypass: true, allow: [] });
+    const scoped = (options: WireOptions) =>
+      compileAccess(buildGraph(world([wire("e", onCard("doc"), "everyone", options)])), C("doc"), 0).bypass;
+    expect(scoped({ ops: ["a.x"] })).toBe(false);
+    expect(scoped({ asks: "alice" })).toBe(false);
+    expect(scoped({ needsPasskey: true })).toBe(false);
+    expect(scoped({ endsAt: 1 })).toBe(true);
+    expect(
+      compileAccess(buildGraph(world([wire("e", onCard("doc"), "everyone", { endsAt: 1 })])), C("doc"), 1)
+        .bypass,
+    ).toBe(false);
   });
 
   it("drops the Bypass in lockdown and keeps the Wires, but not in a plain pause", () => {
     const graph = buildGraph(
-      world([wire("a", onCard("p"), "alice")], {
-        rooms: [room("pub", null, true)],
+      world([wire("a", onCard("p"), "alice"), wire("e", onRoom("pub"), "everyone")], {
+        rooms: [room("pub")],
         cards: [card("p", "pub")],
       }),
     );
@@ -138,8 +153,8 @@ describe("doors", () => {
     });
   });
 
-  it("needs no door on a public card", () => {
-    const graph = buildGraph(world([], { cards: [card("p", "home", { public: true })] }));
+  it("needs no door on a card that everyone views", () => {
+    const graph = buildGraph(world([wire("e", onCard("p"), "everyone")], { cards: [card("p", "home")] }));
     expect(doorProjection(graph, C("p"), 0)).toEqual({ cardId: "p", openToAll: true });
   });
 });

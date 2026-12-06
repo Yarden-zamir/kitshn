@@ -1,5 +1,6 @@
 // Fakes for the reconciler tests: a graph builder, an in-memory `cf_objects` store and a recording Cloudflare client.
 import {
+  EVERYONE_MEMBER_ID,
   buildGraph,
   type Card,
   type CardId,
@@ -29,12 +30,7 @@ export const EDGE_SCRIPT = "kitshn";
 export const T0 = 1_000_000_000_000;
 export const HOUR = 60 * 60 * 1000;
 
-const room = (id: string, isPublic = false): Room => ({
-  id: id as RoomId,
-  parentRoomId: null,
-  name: id,
-  public: isPublic,
-});
+const room = (id: string): Room => ({ id: id as RoomId, parentRoomId: null, name: id });
 const person = (id: string): Member => ({
   kind: "leaf",
   id: id as MemberId,
@@ -63,7 +59,8 @@ export const wire = (
 
 /**
  * Room `work` holds card `site` and the place card `mac`; `alice`, `bob` and `carol` are people, `ci` is a token, `mac`
- * is the machine of the place `mac`, and `mac-web` is an attested sub-identity of it.
+ * is the machine of the place `mac`, and `mac-web` is an attested sub-identity of it. `publicSite` and a `public`
+ * card get a full-level `view` Wire of `everyone`.
  */
 export function world(
   wires: readonly Wire[],
@@ -78,22 +75,31 @@ export function world(
     kind: "compose-app",
     placeId: null,
     roomId: "work" as RoomId,
-    public: options.publicSite ?? false,
     body: null,
   };
-  const mac: Card = { ...site, id: "mac" as CardId, kind: "place", public: false };
+  const mac: Card = { ...site, id: "mac" as CardId, kind: "place" };
   const more = (options.cards ?? []).map((card): Card => ({
     ...site,
     id: card.id as CardId,
     kind: card.kind,
     placeId: "mac" as CardId,
-    public: card.public ?? false,
   }));
+  const publicIds = [
+    ...(options.publicSite === true ? ["site"] : []),
+    ...(options.cards ?? []).flatMap((card) => (card.public === true ? [card.id] : [])),
+  ];
   return buildGraph({
     rooms: [room("work")],
     cards: [site, mac, ...more],
-    wires,
+    wires: [...wires, ...publicIds.map((id) => wire(`everyone-${id}`, { card: id }, EVERYONE_MEMBER_ID))],
     members: [
+      {
+        kind: "leaf",
+        id: EVERYONE_MEMBER_ID,
+        name: "Everyone",
+        verifier: "everyone",
+        externalId: "everyone",
+      },
       person("alice"),
       person("bob"),
       person("carol"),
@@ -125,7 +131,7 @@ export const plan = (
   exposures: readonly Exposure[],
   now = T0,
   pauseMode: PauseMode = "off",
-  more: Partial<Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions">> = {},
+  more: Partial<Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost">> = {},
 ) =>
   planDesired({
     teamName: "team",

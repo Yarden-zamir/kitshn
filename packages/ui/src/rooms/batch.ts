@@ -10,14 +10,13 @@ import {
   type Card,
   type CardId,
   type Graph,
-  type KernelCall,
   type Room,
   type RoomId,
   type Target,
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { applyCall, localRefusal, wireSetInput } from "./apply.ts";
+import { applyCall, kernelCall, localRefusal, publicCalls, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
 import {
   diffWidens,
@@ -345,7 +344,7 @@ export async function extractToRoom(
   withWires: boolean,
   taken: readonly WireFields[] = [],
 ): Promise<RoomId | null> {
-  const created = await store.run("room.create", { name, parentRoomId: null, public: false });
+  const created = await store.run("room.create", { name, parentRoomId: null });
   if (!created.ok) return null;
   const roomId = created.data.roomId;
   const grants = withWires ? plan.grants : [];
@@ -456,7 +455,7 @@ export async function groupIntoFolder(
 ): Promise<RoomId | null> {
   const room = commonRoom(graph, cards);
   if (room === null) throw new Error("groupIntoFolder: the cards are not in one top-level Room");
-  const created = await store.run("room.create", { name, parentRoomId: room.id, public: false });
+  const created = await store.run("room.create", { name, parentRoomId: room.id });
   if (!created.ok) return null;
   const folderId = created.data.roomId;
   if ((await moveCards(store, graph, cards, folderId)).ok)
@@ -464,14 +463,10 @@ export async function groupIntoFolder(
   return folderId;
 }
 
-/** Turns `public` on or off for each card that is not so yet. */
-export async function setPublicAll(store: RoomsStore, cards: readonly Card[], on: boolean) {
-  for (const card of cards) {
-    if (card.public === on) continue;
-    const set = await store.run("card.set_public", { cardId: card.id, public: on });
-    if (!set.ok) return false;
-  }
-  return true;
+/** "Make public" or "Turn public off" (`publicCalls`) on each card, in one batch. */
+export async function setPublicAll(store: RoomsStore, graph: Graph, cards: readonly Card[], on: boolean) {
+  const calls = cards.flatMap((card) => publicCalls(graph, cardTarget(card.id), on));
+  return (await store.runBatch(calls)).every((result) => result.ok);
 }
 
 // --- one card: what Hoist and New Room do, for the preview in its Access Matrix -----------------------------------
@@ -559,9 +554,9 @@ export function cardRoom(
     (wire) => wire.targetKind === "room" && isActive(wire, now),
   );
   const taken = takeable.filter((wire) => takenIds.has(wire.id)).map(fieldsOf);
-  const room: Room = { id: PREVIEW_ROOM, parentRoomId: null, name, public: false };
+  const room: Room = { id: PREVIEW_ROOM, parentRoomId: null, name };
   const calls: Call[] = [
-    { name: "room.create", input: { name, parentRoomId: null, public: false } },
+    { name: "room.create", input: { name, parentRoomId: null } },
     ...newRoomWires(plan.grants, taken).map((fields): Call => ({
       name: "wire.set",
       input: wireSetInput(roomTarget(room.id), null, fields),
@@ -576,7 +571,6 @@ export function cardRoom(
 }
 
 /** The kernel form of a `Call`, for the gate of the one rule. */
-export const kernelCall = (call: Call) => ({ op: call.name, input: call.input }) as KernelCall;
 
 /**
  * The gate of a new Room from one card: the worst gate of all its calls, so a run never stops halfway and leaves an

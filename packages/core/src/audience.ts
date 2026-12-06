@@ -1,11 +1,12 @@
 // The one audience engine (pillar 2). The rule, the Access compiler, the daemon grant tables, the doors and K-105
 // all read `effectiveAudience`, so they cannot disagree on who holds what.
 import {
+  EVERYONE_MEMBER_ID,
   asTarget,
+  atLeast,
   canUsePasskey,
   effectiveWires,
   getLeaf,
-  isPublic,
   leavesOf,
   type Graph,
   type Level,
@@ -31,8 +32,6 @@ export interface Grant {
 
 export interface Audience {
   readonly target: Target;
-  /** Anyone gets `view`. Compiles to a Cloudflare Access Bypass. */
-  readonly publicView: boolean;
   readonly grants: readonly Grant[];
 }
 
@@ -64,5 +63,13 @@ export function effectiveAudience(graph: Graph, target: Target, now: number): Au
       });
     }
   }
-  return { target, publicView: isPublic(graph, target), grants };
+  return { target, grants };
 }
+
+/** A grant that leaves the `/op` middleware: the full level with no ask. */
+export const isFullGrant = (grant: Grant) =>
+  grant.ops === null && grant.asks === null && atLeast(grant.level, "view");
+
+/** Anyone, signed in or not, views the target: `everyone` holds a full-level grant. Compiles to an Access Bypass. */
+export const everyoneViews = (audience: Audience) =>
+  audience.grants.some((grant) => grant.leafId === EVERYONE_MEMBER_ID && isFullGrant(grant));

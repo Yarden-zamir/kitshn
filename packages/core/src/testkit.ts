@@ -1,5 +1,6 @@
 // Builders and a seeded random graph for the tests. Not exported from the package.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   LEVELS,
   PLACE_KIND,
@@ -29,23 +30,17 @@ export const M = (id: string) => id as MemberId;
 export const onRoom = (id: string) => roomTarget(R(id));
 export const onCard = (id: string) => cardTarget(C(id));
 
-export const room = (id: string, parent: string | null = null, isPublic = false): Room => ({
+export const room = (id: string, parent: string | null = null): Room => ({
   id: R(id),
   parentRoomId: parent === null ? null : R(parent),
   name: id,
-  public: isPublic,
 });
 
-export const card = (
-  id: string,
-  roomId: string,
-  more: { kind?: string; placeId?: string; public?: boolean } = {},
-): Card => ({
+export const card = (id: string, roomId: string, more: { kind?: string; placeId?: string } = {}): Card => ({
   id: C(id),
   kind: more.kind ?? "file",
   placeId: more.placeId === undefined ? null : C(more.placeId),
   roomId: R(roomId),
-  public: more.public ?? false,
   body: null,
 });
 
@@ -56,6 +51,9 @@ export const leaf = (id: string, verifier: Verifier, externalId = `${verifier}:$
   verifier,
   externalId,
 });
+
+/** The built-in `everyone` Member, as the kernel seeds it. */
+export const everyone: LeafMember = leaf(EVERYONE_MEMBER_ID, "everyone", "everyone");
 
 export const set = (id: string, ...memberIds: string[]): SetMember => ({
   kind: "set",
@@ -81,7 +79,7 @@ export const wire = (id: string, target: Target, who: string, options: WireOptio
 
 /**
  * A small world: the top Room `kitshn`, a top-level Room `home`, a Room `work` with the Folder `proj`, an empty
- * `private` Room, and the leaves alice and bob (persons), ci (token), gh (repo) and box (place). A `more.rooms`
+ * `private` Room, the leaves alice and bob (persons), ci (token), gh (repo), box (place) and `everyone`. A `more.rooms`
  * entry with the id of the top Room replaces it.
  */
 export function world(wires: readonly Wire[] = [], more: Partial<GraphInput> = {}): GraphInput {
@@ -108,6 +106,7 @@ export function world(wires: readonly Wire[] = [], more: Partial<GraphInput> = {
       leaf("gh", "repo"),
       // A machine's place leaf names its place card.
       leaf("box", "place", "box"),
+      everyone,
       set("team", "alice", "bob"),
       ...(more.members ?? []),
     ],
@@ -140,23 +139,22 @@ export const RANDOM_OPS = ["a.x", "a.y", "b.z"] as const;
 const RANDOM_OP_PATTERNS = [...RANDOM_OPS, "a.*", "*"] as const;
 export const RANDOM_NOW = 1_000_000;
 
-/** A valid random graph: Folders, sometimes the top Room, nested acyclic sets, public flags, timed, scoped, passkey and ask Wires. */
+/** A valid random graph: Folders, sometimes the top Room, nested acyclic sets, `everyone`, timed, scoped, passkey and ask Wires. */
 export function randomGraph(seed: number): GraphInput {
   const rng = random(seed);
   const rooms: Room[] = [];
   const topCount = rng.int(1, 3);
-  for (let i = 0; i < topCount; i++) rooms.push(room(`r${i}`, null, rng.chance(0.1)));
+  for (let i = 0; i < topCount; i++) rooms.push(room(`r${i}`));
   const folderCount = rng.int(0, 3);
-  for (let i = 0; i < folderCount; i++)
-    rooms.push(room(`f${i}`, `r${rng.int(0, topCount - 1)}`, rng.chance(0.1)));
-  // The kernel keeps the Private room top-level, not public and without Wires of its own.
+  for (let i = 0; i < folderCount; i++) rooms.push(room(`f${i}`, `r${rng.int(0, topCount - 1)}`));
+  // The kernel keeps the Private room top-level and without Wires of its own.
   if (rng.chance(0.5)) rooms.push(room(PRIVATE_ROOM_ID));
 
   const placeCount = rng.int(0, 2);
-  const members: Member[] = [];
+  const members: Member[] = [everyone];
   const leafCount = rng.int(1, 6);
   for (let i = 0; i < leafCount; i++) {
-    const verifier = rng.pick(VERIFIERS);
+    const verifier = rng.pick(VERIFIERS.filter((each) => each !== "everyone"));
     // A place leaf is a machine when it names a place card, else an attested sub-identity of one.
     const machine = verifier === "place" && placeCount > 0 && rng.chance(0.5);
     members.push(leaf(`l${i}`, verifier, machine ? `p${rng.int(0, placeCount - 1)}` : undefined));
@@ -176,10 +174,11 @@ export function randomGraph(seed: number): GraphInput {
   const cardCount = rng.int(1, 5);
   for (let i = 0; i < cardCount; i++)
     cards.push(
-      card(`c${i}`, rng.pick(roomIds), {
-        public: rng.chance(0.1),
-        ...(placeCount > 0 && rng.chance(0.5) ? { placeId: `p${rng.int(0, placeCount - 1)}` } : {}),
-      }),
+      card(
+        `c${i}`,
+        rng.pick(roomIds),
+        placeCount > 0 && rng.chance(0.5) ? { placeId: `p${rng.int(0, placeCount - 1)}` } : {},
+      ),
     );
 
   const targets: Target[] = [

@@ -6,6 +6,7 @@ import {
   KITSHN_ROOM_ID,
   cardTarget,
   effectiveAudience,
+  everyoneViews,
   higherLevel,
   type CardId,
   type ChangeId,
@@ -412,7 +413,7 @@ export function deviceMachines(
       .filter((grant) => grant.leafId === leaf && grant.ops === null && grant.asks === null)
       .reduce<Level | null>(
         (best, grant) => (best === null ? grant.level : higherLevel(best, grant.level)),
-        audience.publicView && !lockdown ? "view" : null,
+        everyoneViews(audience) && !lockdown ? "view" : null,
       );
     if (level === null) continue;
     machines.push({

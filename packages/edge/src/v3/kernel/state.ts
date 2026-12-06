@@ -1,6 +1,7 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import {
   KITSHN_ROOM_ID,
+  callerLeaves,
   cardTarget,
   covers,
   effectiveAudience,
@@ -49,7 +50,7 @@ export interface V3State {
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
 }
 
-/** The map is for people. Tokens, repos and places call ops through `/op` and `/mcp`. */
+/** The map is for people. Tokens, repos, places and `everyone` call ops through `/op`, `/mcp` and `/public/op`. */
 export const canReadState = (graph: Graph, memberId: MemberId) => {
   const member = graph.members.get(memberId);
   return member?.kind === "leaf" && member.verifier === "person";
@@ -70,8 +71,9 @@ export const onTopRoom = (op: string): Requirement => ({
  */
 export function topRoomGrants(graph: Graph, viewer: MemberId, op: string, now: number) {
   const need = onTopRoom(op);
+  const leaves = callerLeaves(viewer);
   return effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.filter(
-    (grant) => grant.leafId === viewer && grant.asks === null && covers(grant, need, true),
+    (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, need, true),
   );
 }
 
@@ -83,20 +85,21 @@ export const READ_MAP = "state.read";
 
 /**
  * The part of the graph that a viewer who does not read the whole map reaches, from `effectiveAudience` (pillar 2):
- * - cards and Rooms that are public or that a Wire gives the viewer, with the Room (and parent Room) of each such card;
- * - the Wires that give the viewer something, and the Wires on what the viewer controls in full;
+ * - cards and Rooms that a Wire gives the viewer or `everyone`, with the Room (and parent Room) of each such card;
+ * - the Wires that give the viewer or `everyone` something, and the Wires on what the viewer controls in full;
  * - the viewer, and the Members that those Wires name.
  * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
  * Access Matrix of such a viewer needs them.
  */
 export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   const controlled = new Set<string>();
+  const leaves = callerLeaves(viewer);
   const reach = (target: Target) => {
     const audience = effectiveAudience(graph, target, now);
-    const mine = audience.grants.filter((grant) => grant.leafId === viewer);
+    const mine = audience.grants.filter((grant) => leaves.has(grant.leafId));
     if (mine.some((grant) => grant.level === "control" && grant.ops === null && grant.asks === null))
       controlled.add(targetKey(target));
-    return audience.publicView || mine.length > 0;
+    return mine.length > 0;
   };
   const cards = [...graph.cards.values()].filter((card) => reach(cardTarget(card.id)));
   const roomIds = new Set(cards.map((card) => card.roomId));
@@ -114,7 +117,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   const wires = [...graph.wires.values()].filter(
     (wire) =>
       shownTargets.has(targetKey(wire)) &&
-      (leavesOf(graph, wire.who).has(viewer) || controlled.has(targetKey(wire))),
+      ([...leaves].some((leaf) => leavesOf(graph, wire.who).has(leaf)) || controlled.has(targetKey(wire))),
   );
   const memberIds = new Set<MemberId>([viewer]);
   for (const wire of wires) {

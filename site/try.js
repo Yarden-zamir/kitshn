@@ -1,7 +1,7 @@
 // The try-it map on the home page and on /enterprise/: a small picture of kitshn v3 sharing, in plain script like the
 // rest of the site. It shares no code with the product and talks to nothing. Each card lives in exactly one Room. A
-// Room holds Wires, and each Wire gives a group of people a level. Private is the flush Room with no Wire. Public is a
-// separate switch on each card: it opens the card to anyone with the address, in whichever Room the card lives.
+// Room holds Wires, and each Wire gives a group of people a level. Private is the flush Room with no Wire. The Public
+// switch on each card gives it a view Wire for Everyone: anyone with the address, in whichever Room the card lives.
 // The opening shows the whole way: add a site, which starts in Private, then drag it into the first Room.
 (() => {
   const root = document.getElementById("try");
@@ -270,7 +270,7 @@
     toastTimer = setTimeout(() => toast.classList.remove("on"), TOAST_MS);
   }
 
-  /** One line for a card that changed Room. Public stays as it is: it does not depend on the Room. */
+  /** One line for a card that changed Room. The Wire of Everyone on the card moves with it. */
   function moved(card, from) {
     if (card.roomId === from) return;
     const room = roomOf(card);
@@ -296,7 +296,7 @@
     box.innerHTML = `<div class="try-ask-box" role="alertdialog" aria-modal="true"><p></p><div><button type="button" class="btn">Cancel</button><button type="button" class="btn primary">Make it public</button></div></div>`;
     const text = box.querySelector("p");
     text.id = `try-ask-${card.id}`;
-    text.textContent = `Make ${card.name} public? Anyone with the address can view it. It stays in ${roomOf(card).name}, and its Wires stay as they are.`;
+    text.textContent = `Make ${card.name} public? Everyone gets a view Wire: anyone with the address can view it. It stays in ${roomOf(card).name}, and its other Wires stay as they are.`;
     box.firstElementChild.setAttribute("aria-labelledby", text.id);
     const [no, yes] = box.querySelectorAll("button");
     root.append(box);
@@ -332,8 +332,8 @@
     const room = roomOf(card).name;
     announce([
       card.public
-        ? `${card.name} is public and stays in ${room}. Anyone with the address can view it`
-        : `${card.name} is not public any more. ${sentence(reach(card))}`,
+        ? `${card.name} is public and stays in ${room}. Everyone can view it: anyone with the address`
+        : `${card.name} is not public any more: its Wire for Everyone is gone. ${sentence(reach(card))}`,
     ]);
   }
 

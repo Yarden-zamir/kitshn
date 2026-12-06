@@ -1,10 +1,9 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
 // the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons, tokens and machines,
 // and of attested place sub-identities in the grant tables only. The `/op` middleware alone enforces `ops` and `asks`.
-import { effectiveAudience, type Grant } from "./audience.ts";
+import { effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
   PLACE_KIND,
-  atLeast,
   cardTarget,
   higherLevel,
   ownerPlace,
@@ -28,11 +27,8 @@ export type DaemonVerifier = (typeof DAEMON_VERIFIERS)[number];
 
 type DaemonGrant = Grant & { readonly verifier: DaemonVerifier };
 
-/** A grant of the full level with no ask: only these leave the `/op` middleware. */
-const isFull = (grant: Grant) => grant.ops === null && grant.asks === null && atLeast(grant.level, "view");
-
 const isDaemonGrant = (grant: Grant): grant is DaemonGrant =>
-  isFull(grant) && (DAEMON_VERIFIERS as readonly string[]).includes(grant.verifier);
+  isFullGrant(grant) && (DAEMON_VERIFIERS as readonly string[]).includes(grant.verifier);
 
 /**
  * K-107: the place leaf of a machine names its place card, and Access knows the machine by its service token. An
@@ -43,11 +39,14 @@ const isAccessGrant = (graph: Graph, grant: Grant): grant is DaemonGrant =>
   isDaemonGrant(grant) &&
   (grant.verifier !== "place" || graph.cards.get(grant.externalId as CardId)?.kind === PLACE_KIND);
 
-/** The grants of a card that may compile into Access and doors: of persons, tokens and machines. */
+/**
+ * The grants of a card that may compile into Access and doors: of persons, tokens and machines. `publicView`: anyone
+ * views the card, because `everyone` holds a full-level grant on it.
+ */
 export function reachGrants(graph: Graph, cardId: CardId, now: number) {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
   return {
-    publicView: audience.publicView,
+    publicView: everyoneViews(audience),
     grants: audience.grants.filter((grant) => isAccessGrant(graph, grant)),
   };
 }
@@ -72,12 +71,12 @@ export interface AccessAllow {
 
 export interface AccessPolicy {
   readonly cardId: CardId;
-  /** `public: true` compiles to an Access Bypass. */
+  /** A full-level `everyone` grant compiles to an Access Bypass. */
   readonly bypass: boolean;
   readonly allow: readonly AccessAllow[];
 }
 
-/** `off` and `pause` leave Access as the graph says. `lockdown` also closes public cards (K-1504). */
+/** `off` and `pause` leave Access as the graph says. `lockdown` also drops every Bypass (K-1504). */
 export const PAUSE_MODES = ["off", "pause", "lockdown"] as const;
 export type PauseMode = (typeof PAUSE_MODES)[number];
 
@@ -130,7 +129,11 @@ export interface DaemonGrants {
    * older than this field sends none; the daemon then refuses every exposure of an external plugin.
    */
   readonly kind?: string;
-  /** Anyone gets `view`. */
+  /**
+   * Anyone gets `view`: `everyone` holds a full-level grant. Limit: an `everyone` grant above `view` reaches the daemon
+   * as `view` only; the `/op` middleware enforces the rest. Revisit when a daemon plugin checks `use` for visitors
+   * that hold no Wire of their own.
+   */
   readonly public: boolean;
   /** One row per leaf and passkey need, with the highest level. */
   readonly rows: readonly GrantRow[];
@@ -138,7 +141,7 @@ export interface DaemonGrants {
 
 export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonGrants {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
-  const publicView = audience.publicView;
+  const publicView = everyoneViews(audience);
   const grants = audience.grants.filter(isDaemonGrant);
   const rows = new Map<string, GrantRow>();
   for (const grant of grants) {

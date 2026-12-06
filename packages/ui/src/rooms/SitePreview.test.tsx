@@ -105,7 +105,6 @@ const card = (id: string, address: string, kind = "site"): Card => ({
   kind,
   roomId: "sites" as RoomId,
   placeId: null,
-  public: false,
   body: { title: id, address },
 });
 

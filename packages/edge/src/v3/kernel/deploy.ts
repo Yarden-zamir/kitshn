@@ -8,6 +8,7 @@ import {
   PLACE_KIND,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
+  callerLeaves,
   cardTarget,
   effectiveAudience,
   evaluateRule,
@@ -253,8 +254,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     op: ENSURE_OP,
   });
 
-  /** The Room of a new app card: the asked Room, else everyone for a public app, else Deployments, owner, Private. */
-  function targetRoom(graph: Graph, room: string | null | undefined, isPublic: boolean): RoomId {
+  /** The Room of a new app card: the asked Room, else a Room named Deployments, else Private. */
+  function targetRoom(graph: Graph, room: string | null | undefined): RoomId {
     // The top Room holds no cards, so a recipe `room` never names it, even when it reads `kitshn`.
     const rooms = [...graph.rooms.values()].filter((each) => each.id !== KITSHN_ROOM_ID);
     if (room !== undefined && room !== null) {
@@ -264,12 +265,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       if (found === undefined) throw new PluginError("invalid", `No Room ${room}.`);
       return found.id;
     }
-    const everyone = "circle:everyone" as RoomId;
-    if (isPublic && graph.rooms.has(everyone)) return everyone;
-    const deployments = rooms.find((each) => each.name === "Deployments");
-    if (deployments !== undefined) return deployments.id;
-    const owner = "circle:owner" as RoomId;
-    return graph.rooms.has(owner) ? owner : PRIVATE_ROOM_ID;
+    return rooms.find((each) => each.name === "Deployments")?.id ?? PRIVATE_ROOM_ID;
   }
 
   return {
@@ -285,7 +281,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           runsOn: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
           room: Schema.optionalKey(Schema.NullOr(Text)),
-          public: Schema.optionalKey(Schema.Boolean),
         }),
         output: Schema.Struct({
           cardId: CardIdSchema,
@@ -346,8 +341,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           refusePaused();
           config.validateHostnames?.(cardId, input.hostnames);
-          const isPublic = input.public === true;
-          const roomId = targetRoom(graph, input.room, isPublic);
+          const roomId = targetRoom(graph, input.room);
           const roomNeed = control(roomTarget(roomId));
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
@@ -356,13 +350,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...new Set((input.runsOn ?? ["docker"]).map((label) => label.toLowerCase())),
           ].sort();
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
-          // exactly this card and a call with other hostnames, visibility or Room makes a new Ask.
+          // exactly this card and a call with other hostnames or Room makes a new Ask.
           const what = input.kind === CF_APP_KIND ? "Worker app" : "Compose app";
           const where =
             input.kind === CF_APP_KIND ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
           const text =
             `${ENSURE_OP} ${cardId}: create ${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
-            `${isPublic ? "public" : "not public"}, hostnames: ${hostnames.toSorted().join(", ") || "none"}`;
+            `hostnames: ${hostnames.toSorted().join(", ") || "none"}`;
           let placeId: CardId | null = null;
           if (input.kind === CF_APP_KIND) {
             await gateDeployEnsure(storage, caller.memberId, {
@@ -415,7 +409,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const current = loadGraph(sql);
           if (current.cards.has(cardId))
             throw new PluginError("invalid", `Card ${cardId} was made meanwhile. Run the deploy again.`);
-          if (targetRoom(current, input.room, isPublic) !== roomId)
+          if (targetRoom(current, input.room) !== roomId)
             throw new PluginError(
               "invalid",
               `The Room of ${cardId} changed meanwhile. Run the deploy again.`,
@@ -442,7 +436,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               kind: input.kind,
               placeId,
               roomId,
-              public: isPublic,
               body,
             });
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.
@@ -469,7 +462,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           cardId: CardIdSchema,
           pr: PrNumber,
           hostname: Hostname,
-          public: Schema.Boolean,
           roomId: Schema.optionalKey(Schema.NullOr(RoomIdSchema)),
         }),
         output: Schema.Struct({ cardId: CardIdSchema }),
@@ -494,20 +486,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             `${DEPLOY_PLUGIN}.preview_ensure`,
             context.now,
           );
-          const parentRoom = graph.rooms.get(parent.roomId as RoomId);
-          const parentIsPublic = parent.public || parentRoom?.public === true;
-          if (input.public && !parentIsPublic && !isAdmin)
-            throw new PluginError(
-              "refused",
-              `Cannot make preview ${previewId} public because ${input.cardId} is not public.`,
-            );
           config.validateHostnames?.(previewId, [input.hostname]);
           const hasRoom = (id: string) => store.getRoom(sql, id) !== null;
           let targetRoomId: RoomId;
           if (existing !== null) {
             targetRoomId = existing.roomId as RoomId;
-          } else if (input.public) {
-            targetRoomId = hasRoom("circle:everyone") ? ("circle:everyone" as RoomId) : PRIVATE_ROOM_ID;
           } else if (input.roomId && hasRoom(input.roomId)) {
             const requested = input.roomId as RoomId;
             if (requested === KITSHN_ROOM_ID)
@@ -515,11 +498,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const allowedRoom =
               requested === (parent.roomId as RoomId) ||
               requested === PRIVATE_ROOM_ID ||
-              requested === ("circle:owner" as RoomId) ||
               isAdmin ||
               effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
                 (grant) =>
-                  grant.leafId === context.caller.memberId &&
+                  callerLeaves(context.caller.memberId).has(grant.leafId) &&
                   grant.level === "control" &&
                   grant.ops === null &&
                   grant.asks === null,
@@ -531,7 +513,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               );
             targetRoomId = requested;
           } else {
-            targetRoomId = hasRoom("circle:owner") ? ("circle:owner" as RoomId) : PRIVATE_ROOM_ID;
+            targetRoomId = PRIVATE_ROOM_ID;
           }
           const parentCard = graph.cards.get(input.cardId);
           const parentName = parentCard ? cardTitle(parentCard) : input.cardId;
@@ -555,7 +537,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             kind,
             placeId: parent.placeId,
             roomId: targetRoomId,
-            public: input.public,
             body,
           });
           // Ensure the calling member holds `control` on the preview card so subsequent deploy/teardown ops pass the one rule.
@@ -563,7 +544,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const audience = effectiveAudience(after, cardTarget(previewId), context.now);
           const alreadyControls = audience.grants.some(
             (grant) =>
-              grant.leafId === context.caller.memberId &&
+              callerLeaves(context.caller.memberId).has(grant.leafId) &&
               grant.level === "control" &&
               grant.ops === null &&
               grant.asks === null,

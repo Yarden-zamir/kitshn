@@ -21,7 +21,9 @@ import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 
-type Kind = Verifier | "set";
+/** The kinds a Member can take here. Only the built-in `everyone` Member has the `everyone` verifier. */
+type EditableVerifier = Exclude<Verifier, "everyone">;
+type Kind = EditableVerifier | "set";
 
 const KIND_LABEL: Record<Kind, string> = {
   person: "Person",
@@ -30,10 +32,20 @@ const KIND_LABEL: Record<Kind, string> = {
   place: "Machine",
   set: "Set",
 };
-const KIND_OPTIONS = [...VERIFIERS, "set" as const].map((value) => ({ value, label: KIND_LABEL[value] }));
+const KIND_OPTIONS = [
+  ...VERIFIERS.filter((verifier): verifier is EditableVerifier => verifier !== "everyone"),
+  "set" as const,
+].map((value) => ({ value, label: KIND_LABEL[value] }));
+
+function kindOf(member: Member | null): Kind {
+  if (member === null) return "person";
+  if (member.kind === "set") return "set";
+  if (member.verifier === "everyone") throw new Error("The built-in everyone Member has no editor");
+  return member.verifier;
+}
 
 /** What the verifier proves, as the label of `externalId`. */
-const EXTERNAL_LABEL: Record<Verifier, string> = {
+const EXTERNAL_LABEL: Record<EditableVerifier, string> = {
   person: "Email",
   token: "Service token client id",
   repo: "Repository (owner/name)",
@@ -74,9 +86,7 @@ export function MemberEditor({
   onNotice,
   onClose,
 }: MemberEditorProps) {
-  const [kind, setKind] = useState<Kind>(
-    member === null ? "person" : member.kind === "set" ? "set" : member.verifier,
-  );
+  const [kind, setKind] = useState<Kind>(() => kindOf(member));
   const [name, setName] = useState(member?.name ?? "");
   const [externalId, setExternalId] = useState(member?.kind === "leaf" ? member.externalId : "");
   const [serviceTokenId, setServiceTokenId] = useState("");

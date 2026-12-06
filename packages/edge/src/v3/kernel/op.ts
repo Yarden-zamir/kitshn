@@ -3,6 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import {
+  EVERYONE_MEMBER_ID,
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
@@ -11,6 +12,7 @@ import {
   PAUSE_MODES,
   PLACE_KIND,
   asTarget,
+  callerLeaves,
   cardTarget,
   checkK105,
   covers,
@@ -24,7 +26,6 @@ import {
   isOpName,
   kernelOps,
   kernelRequirements,
-  leavesOf,
   roomTarget,
   targetKey,
   validateGraph,
@@ -62,6 +63,8 @@ import { PluginError, checksCallerItself, type OpContext, type PluginOp } from "
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
+  answersAsk,
+  askAudience,
   askState,
   askUrl,
   decodeSpec,
@@ -155,9 +158,6 @@ export function pluginCardRefusal(
       if (!owns(kind)) return refuse(`creates only cards of the kind ${name} or ${name}-<name>.`);
       if (call.input.placeId !== placeId) return refuse(`creates cards only on its own machine ${placeId}.`);
       if (roomId !== PRIVATE_ROOM_ID) return refuse(`creates cards only in ${PRIVATE_ROOM_ID}.`);
-      // `card.create` takes no `public`: a card starts private. A caller that asks for more is refused, not ignored.
-      if (isRecord(rawInput) && rawInput["public"] !== undefined && rawInput["public"] !== false)
-        return refuse("creates only cards that are not public.");
       const taken = takenHost(call.input.body, null);
       return taken === undefined ? null : refuse(`cannot name ${taken}: another card holds it.`);
     }
@@ -251,7 +251,6 @@ const allowedWhilePaused = (call: AnyCall) =>
   call.op === "wire.delete" ||
   call.op === "ask.cancel" ||
   (call.op === "ask.answer" && call.input.answer === "deny") ||
-  (call.op === "card.set_public" && !call.input.public) ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 function toOpError(error: unknown): OpError {
@@ -328,7 +327,7 @@ async function run(
     if (refused !== null) throw refused;
   }
   if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
-  if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
+  if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId, now);
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
   const requirements =
@@ -446,6 +445,8 @@ export function gate(
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
   // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
+  // Known limit: when `caller` is `everyone`, a "once" approval matches the next anonymous visitor sending that exact
+  // call hash (shared identity). Revisit if anonymous callers get per-request approval tokens.
   const approval = unusedApproval(
     storage.sql,
     { caller: caller.memberId, op: call.op, argsHash: call.hash },
@@ -627,8 +628,8 @@ function pluginAskText(
 
 function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
   if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
-  const audience = effectiveAudience(graph, target, now);
-  return audience.publicView || audience.grants.some((grant) => grant.leafId === viewer);
+  const leaves = callerLeaves(viewer);
+  return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
@@ -670,7 +671,9 @@ function needsPasskey(graph: Graph, caller: Caller, requirement: Requirement, no
   return effectiveAudience(graph, asTarget(requirement), now)
     .grants.filter(
       (grant) =>
-        grant.leafId === caller.memberId && grant.asks !== null && covers(grant, requirement, caller.passkey),
+        callerLeaves(caller.memberId).has(grant.leafId) &&
+        grant.asks !== null &&
+        covers(grant, requirement, caller.passkey),
     )
     .every((grant) => grant.needsPasskey);
 }
@@ -736,7 +739,7 @@ function createAsk(
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
-      ? [{ event: { type: "ask.created", askId }, to: [...leavesOf(graph, approver), caller.memberId] }]
+      ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
   return { result: { ok: false, askId }, events };
 }
@@ -846,6 +849,8 @@ async function answer(
   now: number,
   plugins: PluginRun,
 ): Promise<OpOutcome> {
+  // A visitor with no login never answers an Ask: refuse before reading so decided vs missing ids never leak.
+  if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("not-found", `No Ask ${input.askId}.`);
   const sql = storage.sql;
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
@@ -853,11 +858,11 @@ async function answer(
   const approverId = ask.approver as MemberId;
   const notify = (state: "approved" | "denied"): Broadcast => ({
     event: { type: "ask.answered", askId, state },
-    to: [...leavesOf(graph, approverId), askCaller],
+    to: askAudience(graph, ask, now),
   });
 
   if (input.answer === "deny") {
-    if (!leavesOf(graph, approverId).has(caller.memberId))
+    if (!answersAsk(graph, ask, caller.memberId, now))
       throw new OpFailure("refused", "Refused: not-approver.");
     if (caller.memberId === askCaller)
       throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
@@ -1016,14 +1021,16 @@ async function answer(
   return { result: { ok: true, data: { wireId: wireIds[0] ?? null } }, events };
 }
 
-function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId): OpOutcome {
+function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
   if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
-  if (ask.caller !== caller.memberId) throw new OpFailure("refused", "Only the caller cancels an Ask.");
+  // Every visitor with no login is `everyone`, so none of them owns an Ask that `everyone` made.
+  if (ask.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
+    throw new OpFailure("refused", "Only the caller cancels an Ask.");
   if (store.decideAsk(sql, askId, "denied") === null)
     throw new OpFailure("invalid", "The Ask is no longer pending.");
-  const to = [...leavesOf(graph, ask.approver as MemberId), caller.memberId];
+  const to = askAudience(graph, ask, now);
   return {
     result: { ok: true, data: {} },
     events: [{ event: { type: "ask.answered", askId, state: "denied" }, to }],
@@ -1068,8 +1075,9 @@ function readAsk(
   const ask = store.getAsk(sql, askId);
   const reads =
     ask !== null &&
+    caller.memberId !== EVERYONE_MEMBER_ID &&
     (ask.caller === caller.memberId ||
-      leavesOf(graph, ask.approver as MemberId).has(caller.memberId) ||
+      answersAsk(graph, ask, caller.memberId, now) ||
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);
@@ -1243,7 +1251,6 @@ function changesTopRoom(call: AnyCall): boolean {
   switch (call.op) {
     case "card.create":
     case "room.rename":
-    case "room.set_public":
     case "room.delete":
       return call.input.roomId === KITSHN_ROOM_ID;
     case "card.move":
@@ -1275,14 +1282,6 @@ function execute(
         for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
       return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
     }
-    case "card.set_public": {
-      const { cardId } = call.input;
-      writer.card(cardId, {
-        ...found(store.getCard(sql, cardId), "card", cardId),
-        public: call.input.public,
-      });
-      return { changeId: done(`card.set_public ${cardId} ${call.input.public}`) };
-    }
     case "card.create": {
       const { kind, roomId, placeId, body } = call.input;
       // A place card names the service token that `/connect` trusts: it comes from the kernel, never from an op.
@@ -1291,7 +1290,7 @@ function execute(
       if (placeId !== null && getCard(graph, placeId).kind !== PLACE_KIND)
         throw invalid(`Card ${placeId} is not a place.`);
       const cardId = crypto.randomUUID() as CardId;
-      writer.card(cardId, { id: cardId, kind, placeId, roomId, public: false, body });
+      writer.card(cardId, { id: cardId, kind, placeId, roomId, body });
       return { cardId, changeId: done(`card.create ${kind} ${cardId} in ${roomId}`) };
     }
     case "card.delete": {
@@ -1341,15 +1340,6 @@ function execute(
       writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), name });
       return { changeId: done(`room.rename ${roomId}`) };
     }
-    case "room.set_public": {
-      const { roomId } = call.input;
-      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays private.");
-      writer.room(roomId, {
-        ...found(store.getRoom(sql, roomId), "room", roomId),
-        public: call.input.public,
-      });
-      return { changeId: done(`room.set_public ${roomId} ${call.input.public}`) };
-    }
     case "room.delete": {
       const { roomId } = call.input;
       if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays.");
@@ -1367,7 +1357,7 @@ function execute(
       const { name, parentRoomId } = call.input;
       if (parentRoomId !== null) topLevelRoom(graph, parentRoomId);
       const roomId = crypto.randomUUID() as RoomId;
-      writer.room(roomId, { id: roomId, parentRoomId, name, public: call.input.public });
+      writer.room(roomId, { id: roomId, parentRoomId, name });
       return { roomId, changeId: done(`room.create ${name}`) };
     }
     case "room.move": {
@@ -1440,6 +1430,9 @@ function memberSet(
   done: (summary: string) => ChangeId,
 ): OpOutput<"member.set"> {
   const memberId = input.memberId ?? (crypto.randomUUID() as MemberId);
+  if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member does not change.");
+  if (input.kind === "leaf" && input.verifier === "everyone")
+    throw invalid("Only the built-in everyone Member has the everyone verifier.");
   const existing = graph.members.get(memberId);
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);

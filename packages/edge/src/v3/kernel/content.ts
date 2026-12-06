@@ -1,7 +1,7 @@
 // Cutover: the R2 objects that answer a request on a host that is not the admin host. A `file` or `site` card owns its
 // own hostname. The v2 pages and files of `pages.<zone>` and `files.<zone>` keep their addresses (K-1003), so no
 // published link breaks at the cutover.
-import { cardTarget, effectiveAudience, isPublic, type CardId } from "@kitshn/core";
+import { cardTarget, effectiveAudience, everyoneViews, type CardId } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
@@ -54,7 +54,7 @@ export interface ContentViewer {
 }
 
 /**
- * A public card answers anyone, except in `lockdown`. A private card answers a person who holds it in full (no op list,
+ * A card that everyone views answers anyone, except in `lockdown`. A private card answers a person who holds it in full (no op list,
  * no Ask) while the Pause mode is off. A Wire that needs a passkey opens only to a login of the passkey app.
  */
 function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "public" | "private" | false {
@@ -62,12 +62,13 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "publ
   const id = cardId as CardId;
   if (!graph.cards.has(id)) return false;
   const pauseMode = pauseModeOf(sql);
-  if (isPublic(graph, cardTarget(id)) && pauseMode !== "lockdown") return "public";
+  const audience = effectiveAudience(graph, cardTarget(id), viewer.now);
+  if (everyoneViews(audience) && pauseMode !== "lockdown") return "public";
   const { login } = viewer;
   if (login === null || pauseMode !== "off") return false;
   if (login.issuedAt * 1000 < signedOutAt(sql)) return false;
   const email = login.email.toLowerCase();
-  const holds = effectiveAudience(graph, cardTarget(id), viewer.now).grants.some(
+  const holds = audience.grants.some(
     (grant) =>
       grant.verifier === "person" &&
       grant.externalId === email &&

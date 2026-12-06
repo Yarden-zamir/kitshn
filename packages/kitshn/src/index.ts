@@ -34,9 +34,7 @@ export interface V3StoreRef {
 export interface V3Previews {
   /** Preview hostname pattern containing `{pr}`, e.g. `app-pr-{pr}.example.com`. */
   readonly hostname?: string;
-  /** Open previews to everyone (`view`); default false. */
-  readonly public?: boolean;
-  /** Optional Room id for non-public previews. */
+  /** The Room id of new previews; default Private. An `everyone` Wire on it opens them to everyone. */
   readonly room?: string;
   /** Swap a store for another store card in previews, or `null` to omit it. */
   readonly stores?: { readonly [cardId: string]: string | null };
@@ -75,10 +73,11 @@ interface V3AppCommon<Key extends string> {
    * the Owner to create the card. Other apps deploy to the card with the app key as id.
    */
   readonly card?: string;
-  /** The Room (name or id) of a new card. Only a first deploy reads it; the map decides after that. */
+  /**
+   * The Room (name or id) of a new card. Only a first deploy reads it; the map decides after that. A Room with an
+   * `everyone` Wire, such as one named Everyone, opens the card to everyone.
+   */
   readonly room?: string;
-  /** True to open a new card to everyone. Only a first deploy reads it; the map decides after that. */
-  readonly public?: boolean;
   /** Branch filter for `push` deploys (defaults to the repository default branch). */
   readonly branch?: string;
   readonly needs?: Needs<Key>;

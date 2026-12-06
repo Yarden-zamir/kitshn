@@ -329,10 +329,6 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
         return ["Moved ", cardPart(parts[1]!), " to ", roomPart(parts[3]!)];
       if (parts.length === 3) return ["Moved ", cardPart(parts[1]!), " to ", roomPart(parts[2]!)];
       break;
-    case "card.set_public":
-      if (parts.length === 3)
-        return ["Made ", cardPart(parts[1]!), parts[2] === "true" ? " public" : " private"];
-      break;
     case "card.create":
       if (parts.length === 5 && parts[3] === "in")
         return ["Created ", cardPart(parts[2]!), " in ", roomPart(parts[4]!)];
@@ -363,10 +359,6 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "room.rename":
       if (parts.length >= 2) return ["Renamed ", roomPart(parts[1]!)];
-      break;
-    case "room.set_public":
-      if (parts.length === 3)
-        return ["Made ", roomPart(parts[1]!), parts[2] === "true" ? " public" : " private"];
       break;
     case "room.delete":
       if (parts.length >= 3) return [`Deleted Room ${parts.slice(1, -1).join(" ")}`];

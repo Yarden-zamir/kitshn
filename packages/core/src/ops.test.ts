@@ -14,14 +14,12 @@ import {
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
 const samples = {
   "card.move": { cardId: "c1", toRoomId: "r1" },
-  "card.set_public": { cardId: "c1", public: true },
   "card.create": { kind: "secret-store", roomId: "r1", placeId: null, body: { name: "Keys" } },
   "card.set_data": { cardId: "c1", data: { allowInPreviews: false } },
   "card.delete": { cardId: "c1" },
   "room.rename": { roomId: "r1", name: "Games" },
-  "room.set_public": { roomId: "r1", public: true },
   "room.delete": { roomId: "r1" },
-  "room.create": { name: "Games", parentRoomId: null, public: false },
+  "room.create": { name: "Games", parentRoomId: null },
   "room.move": { roomId: "f1", toParentRoomId: "r2" },
   "room.turn_into_room": { roomId: "f1" },
   "wire.set": {

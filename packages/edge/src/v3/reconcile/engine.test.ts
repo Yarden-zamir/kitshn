@@ -27,6 +27,34 @@ function setup(store = new MemoryStore()) {
 const applied = (store: MemoryStore, kind: string, key: string) =>
   store.get(kind, key)?.applied as { id: string; aud: string; revoke?: boolean } | undefined;
 
+describe("reconcile: the admin paths that everyone reaches", () => {
+  it("makes the Bypass app of /public/op for a public op, and deletes it in a lockdown and when the Wire goes", async () => {
+    const store = new MemoryStore();
+    const cf = new FakeCloudflare();
+    const run = (wires: Parameters<typeof world>[0], pauseMode: "off" | "lockdown" = "off") =>
+      reconcile({
+        desired: plan(world(wires), [], T0, pauseMode, { adminHost: "kit.example.com" }).objects,
+        store,
+        client: cf,
+        now: T0,
+      });
+    const publicOp = [wire("e", { card: "site" }, "everyone", { level: "use" })];
+    await run([]);
+    expect(cf.take()).toEqual([]);
+    await run(publicOp);
+    expect(cf.take()).toEqual(["put access_policy", "put access_app"]);
+    expect(store.get("access_app", ":public-op")?.desired).toMatchObject({
+      domain: "kit.example.com/public/op",
+    });
+    await run(publicOp, "lockdown");
+    expect(cf.take()).toEqual(["remove access_app", "remove access_policy"]);
+    await run(publicOp);
+    expect(cf.take()).toHaveLength(2);
+    await run([]);
+    expect(cf.take()).toEqual(["remove access_app", "remove access_policy"]);
+  });
+});
+
 describe("reconcile", () => {
   it("creates objects in dependency order, then makes no call and no write when nothing changed", async () => {
     const { store, cf, run } = setup();

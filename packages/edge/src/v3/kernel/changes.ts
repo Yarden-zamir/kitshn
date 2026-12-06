@@ -10,14 +10,12 @@ const RoomRow = Schema.Struct({
   id: Id,
   parentRoomId: Schema.NullOr(Id),
   name: Schema.String,
-  public: Schema.Boolean,
 });
 const CardRow = Schema.Struct({
   id: Id,
   kind: Schema.String,
   placeId: Schema.NullOr(Id),
   roomId: Id,
-  public: Schema.Boolean,
   body: Schema.Json,
 });
 const WireRow = Schema.Struct({

@@ -1,4 +1,6 @@
+import { kernelCall } from "./apply.ts";
 import {
+  EVERYONE_MEMBER_ID,
   buildGraph,
   type CardId,
   type GraphInput,
@@ -20,14 +22,13 @@ import {
   hoistOptionsCalls,
   hoistToParentPlan,
   hoistable,
-  kernelCall,
   roomPlan,
   roomsInRect,
   sharedWires,
 } from "./batch.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
-import { diffNarrows, kernelGate } from "./impact.ts";
+import { kernelGate } from "./impact.ts";
 import { layoutRooms } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -287,7 +288,7 @@ describe("one card: Hoist and New Room previews", () => {
       const plan = cardRoom(snapshot, g, minecraft, "minecraft", new Set(taken as WireId[]), NOW);
       return [...plan.diff.tiers.control, ...plan.diff.tiers.use]
         .filter((chip) => !chip.top)
-        .map((chip) => `${chip.tone} ${chip.member?.name} via ${chip.via}`);
+        .map((chip) => `${chip.tone} ${chip.member.name} via ${chip.via}`);
     };
     expect(tones([])).toEqual(["rise sam via minecraft", "lose you via Games", "lose family via Games"]);
     const all = cardRoom(snapshot, g, minecraft, "minecraft", new Set(), NOW).takeable.map((wire) => wire.id);
@@ -298,21 +299,37 @@ describe("one card: Hoist and New Room previews", () => {
     ]);
   });
 
-  it("still loses Everyone when the new Room takes every Wire of a public Room", () => {
+  it("treats the Wire of everyone on a Room like any other: lost by default, kept as a copy when taken", () => {
     const base = snapshotOf();
     const snapshot = {
       ...base,
       graph: {
         ...base.graph,
-        rooms: base.graph.rooms.map((each) => (each.id === "games" ? { ...each, public: true } : each)),
+        wires: [
+          ...base.graph.wires,
+          {
+            id: "w-games-everyone" as WireId,
+            targetKind: "room" as const,
+            targetId: "games" as RoomId,
+            who: EVERYONE_MEMBER_ID,
+            level: "view" as const,
+            ops: null,
+            needsPasskey: false,
+            asks: null,
+            endsAt: null,
+          },
+        ],
       },
     };
     const g = buildGraph(snapshot.graph);
     const minecraft = g.cards.get(card("minecraft"))!;
+    const everyone = (taken: ReadonlySet<WireId>) =>
+      cardRoom(snapshot, g, minecraft, "minecraft", taken, NOW).diff.tiers.view.find(
+        (chip) => chip.member.id === EVERYONE_MEMBER_ID,
+      )?.tone;
+    expect(everyone(new Set())).toBe("lose");
     const all = cardRoom(snapshot, g, minecraft, "minecraft", new Set(), NOW).takeable.map((wire) => wire.id);
-    const made = cardRoom(snapshot, g, minecraft, "minecraft", new Set(all), NOW);
-    expect(made.diff.tiers.view.find((chip) => chip.member === null)?.tone).toBe("lose");
-    expect(diffNarrows(made.diff)).toBe(true);
+    expect(everyone(new Set(all))).toBe("copy");
   });
 
   it("gates a new Room by the worst gate of all its calls, so it never stops halfway", () => {

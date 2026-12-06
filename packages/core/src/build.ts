@@ -1,6 +1,7 @@
 // Builds and checks the graph. A module of its own, apart from model.ts: a browser page that only reads the nouns
 // (the `/ask` page) then loads no graph builder in its entry chunk (packages/ui/bundle-guard.ts).
 import {
+  EVERYONE_MEMBER_ID,
   GraphError,
   KITSHN_ROOM_ID,
   PLACE_KIND,
@@ -57,13 +58,11 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     const reason =
       top.parentRoomId !== null
         ? "has-parent"
-        : top.public
-          ? "public"
-          : [...rooms.values()].some((room) => room.parentRoomId === top.id)
-            ? "holds-folder"
-            : [...cards.values()].some((card) => card.roomId === top.id)
-              ? "holds-card"
-              : null;
+        : [...rooms.values()].some((room) => room.parentRoomId === top.id)
+          ? "holds-folder"
+          : [...cards.values()].some((card) => card.roomId === top.id)
+            ? "holds-card"
+            : null;
     if (reason !== null) issues.push({ issue: "bad-top-room", reason });
   }
 
@@ -76,6 +75,11 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
       issues.push({ issue: "place-not-a-place", cardId: card.id, placeId: place.id });
   }
 
+  for (const member of members.values()) {
+    const everyoneLeaf = member.kind === "leaf" && member.verifier === "everyone";
+    if (everyoneLeaf !== (member.id === EVERYONE_MEMBER_ID))
+      issues.push({ issue: "bad-everyone", memberId: member.id });
+  }
   for (const member of members.values())
     if (member.kind === "set")
       for (const ref of member.memberIds)

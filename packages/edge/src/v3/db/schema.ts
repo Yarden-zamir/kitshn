@@ -1,6 +1,7 @@
 import {
   ACTIVE_JOB_STATES,
   ASK_STATES,
+  EVERYONE_MEMBER_ID,
   JOB_KINDS,
   JOB_STATES,
   KITSHN_ROOM_ID,
@@ -16,7 +17,7 @@ import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
  * SQLite itself keeps the graph invariants: foreign keys, Room depth <= 1, cycle-free Member sets,
- * Wire targets that exist, and a Private room without Wires. The kernel checks them first in `src/core`;
+ * Wire targets that exist, and a Private room without Wires. The kernel checks them first in `packages/core`;
  * these constraints are the backstop that makes a bug crash instead of storing a bad graph.
  */
 
@@ -58,18 +59,17 @@ const jobsTable = (name: string) => `CREATE TABLE ${name} (
 export const TABLES = {
   // The same shape as the v2 `meta`, so both schemas can share it during the in-place import.
   meta: "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  // Schema 4 dropped the `public` column of `rooms` and `cards`: an `everyone` Wire took its place.
   rooms: `CREATE TABLE rooms (
     id TEXT PRIMARY KEY,
     parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
-    name TEXT NOT NULL,
-    ${bool("public")}
+    name TEXT NOT NULL
   ) STRICT`,
   cards: `CREATE TABLE cards (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     place_id TEXT REFERENCES cards (id) ON DELETE RESTRICT,
     room_id TEXT NOT NULL DEFAULT '${PRIVATE_ROOM_ID}' REFERENCES rooms (id) ON DELETE RESTRICT,
-    ${bool("public")},
     ${json("body")}
   ) STRICT`,
   members: `CREATE TABLE members (
@@ -248,6 +248,53 @@ const INDEXES = [
 /** The tables that a later version than 1 makes (`meta` comes before every version). */
 const LATER_TABLES: ReadonlySet<string> = new Set(["meta", "passes", "secrets"] satisfies TableName[]);
 
+/** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
+const V1_TABLES: Partial<Record<TableName, string>> = {
+  rooms: `CREATE TABLE rooms (
+    id TEXT PRIMARY KEY,
+    parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
+    name TEXT NOT NULL,
+    ${bool("public")}
+  ) STRICT`,
+  cards: `CREATE TABLE cards (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    place_id TEXT REFERENCES cards (id) ON DELETE RESTRICT,
+    room_id TEXT NOT NULL DEFAULT '${PRIVATE_ROOM_ID}' REFERENCES rooms (id) ON DELETE RESTRICT,
+    ${bool("public")},
+    ${json("body")}
+  ) STRICT`,
+};
+
+/**
+ * The full-level `view` Wire of `everyone` that schema 4 writes for each Room or card of `table` that had
+ * `public = 1`. Its id is fixed, so the migration test can find it. The Private room holds no Wire (and held no
+ * `public`); a card in Private may hold both.
+ */
+const everyoneWireFor = (table: "rooms" | "cards", targetKind: TargetKind) =>
+  `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+   SELECT 'everyone:${targetKind}:' || t.id, '${targetKind}', t.id, '${EVERYONE_MEMBER_ID}', 'view', NULL, 0, NULL, NULL
+   FROM ${table} t
+   WHERE t.public = 1 ${targetKind === "room" ? `AND t.id != '${PRIVATE_ROOM_ID}'` : ""} AND NOT EXISTS (
+     SELECT 1 FROM wires w WHERE w.target_kind = '${targetKind}' AND w.target_id = t.id
+       AND w.who = '${EVERYONE_MEMBER_ID}' AND w.level = 'view' AND w.ops IS NULL AND w.needs_passkey = 0
+       AND w.asks IS NULL AND w.ends_at IS NULL)`;
+
+/** The built-in `everyone` Member stays: no delete and no edit (`member.set` refuses it first). */
+const EVERYONE_TRIGGERS = [
+  `CREATE TRIGGER members_everyone_delete BEFORE DELETE ON members WHEN OLD.id = '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("the everyone member stays")}; END`,
+  `CREATE TRIGGER members_everyone_update BEFORE UPDATE ON members WHEN OLD.id = '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("the everyone member does not change")}; END`,
+  // Only the built-in Member has the `everyone` verifier. A set may hold `everyone` like any other Member.
+  `CREATE TRIGGER members_everyone_verifier BEFORE INSERT ON members
+   WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
+  `CREATE TRIGGER members_everyone_verifier_update BEFORE UPDATE OF verifier ON members
+   WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
+];
+
 /**
  * Each schema version as its statements. Append a version; never edit a shipped one.
  * The key `v3_schema_version` differs from the v2 `schema_version`, so the in-place importer (WP1.4) can run
@@ -257,7 +304,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
   [
     ...Object.entries(TABLES)
       .filter(([name]) => !LATER_TABLES.has(name))
-      .map(([, statement]) => statement),
+      .map(([name, statement]) => V1_TABLES[name as TableName] ?? statement),
     ...TRIGGERS,
     ...INDEXES,
     `INSERT INTO rooms (id, parent_room_id, name, public) VALUES ('${PRIVATE_ROOM_ID}', NULL, 'Private', 0)`,
@@ -285,6 +332,17 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
     // B12: `reason` became `intent`. A row that has `intent` stays as it is.
     `UPDATE asks SET spec = json_set(json_remove(spec, '$.reason'), '$.intent', json_extract(spec, '$.reason'))
      WHERE json_type(spec, '$.intent') IS NULL`,
+  ],
+  // The built-in `everyone` Member replaces `public` (#446). It rolls forward only: an older Worker reads the dropped
+  // `public` column. A plain INSERT: a row that already holds the id `everyone` fails the migration loudly.
+  [
+    `INSERT INTO members (id, kind, verifier, external_id, body)
+     VALUES ('${EVERYONE_MEMBER_ID}', 'leaf', 'everyone', 'everyone', '{"name":"Everyone"}')`,
+    ...EVERYONE_TRIGGERS,
+    everyoneWireFor("rooms", "room"),
+    everyoneWireFor("cards", "card"),
+    "ALTER TABLE rooms DROP COLUMN public",
+    "ALTER TABLE cards DROP COLUMN public",
   ],
 ];
 

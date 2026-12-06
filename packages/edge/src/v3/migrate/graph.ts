@@ -45,7 +45,6 @@ export function readV3GraphInput(sql: SqlStorage): GraphInput {
         kind: string;
         place_id: string | null;
         room_id: string;
-        public: number;
         body: string;
       }>("SELECT * FROM cards ORDER BY id")
       .toArray()
@@ -54,7 +53,6 @@ export function readV3GraphInput(sql: SqlStorage): GraphInput {
         kind: row.kind,
         placeId: row.place_id as CardId | null,
         roomId: row.room_id as RoomId,
-        public: row.public === 1,
         body: JSON.parse(row.body) as unknown,
       })),
     members: sql

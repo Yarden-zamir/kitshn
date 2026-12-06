@@ -27,6 +27,7 @@ import { cardFace } from "./face.ts";
 import { LEVEL_MARK, opsLabel } from "./model.ts";
 import { MoveTo, RoomLine, roomLabel } from "./MoveTo.tsx";
 import { ActionGate } from "./ActionGate.tsx";
+import { publicCalls } from "./apply.ts";
 import { publicGate } from "./impact.ts";
 import { glyph, PUBLIC_TIP } from "./RoomCard.tsx";
 import type { RoomsSnapshot } from "./source.ts";
@@ -266,8 +267,9 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
   const shared = sharedWires(graph, ids, now);
   const home = commonRoom(graph, cards);
   const first = cards[0];
-  const allPublic = cards.every((card) => card.public);
-  const nonePublic = cards.every((card) => !card.public);
+  /** "Make all public" adds nothing to a card with an `everyone` Wire; "Turn public off" deletes only those. */
+  const allPublic = cards.every((card) => publicCalls(graph, cardTarget(card.id), true).length === 0);
+  const nonePublic = cards.every((card) => publicCalls(graph, cardTarget(card.id), false).length === 0);
 
   return (
     <OverlayPanel heading={`${cards.length} cards selected`} onClose={onClose}>
@@ -335,8 +337,6 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
             level="view"
             now={now}
             memberIcon={(id) => memberIcon(getMember(graph, id))}
-            // Everyone is `public`: the Public buttons below set it for the selection.
-            canEveryone={false}
             onSend={(call) => {
               if (call.name !== "wire.set") throw new Error(`GroupPanel: the Wire editor sent ${call.name}`);
               const { who, level, ops, needsPasskey, asks, endsAt } = call.input;
@@ -397,7 +397,7 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
               complete: snapshot.admin,
               pauseMode: snapshot.pauseMode,
             })}
-            onRun={() => void setPublicAll(store, cards, true)}
+            onRun={() => void setPublicAll(store, graph, cards, true)}
           >
             Make all public
           </ActionGate>
@@ -408,7 +408,7 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
               complete: snapshot.admin,
               pauseMode: snapshot.pauseMode,
             })}
-            onRun={() => void setPublicAll(store, cards, false)}
+            onRun={() => void setPublicAll(store, graph, cards, false)}
           >
             Turn public off
           </ActionGate>

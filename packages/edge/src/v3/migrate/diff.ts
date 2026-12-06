@@ -2,6 +2,7 @@
 // Access compile) with what the v3 graph gives (`effectiveAudience` and `compileAccess` of @kitshn/core). It checks
 // each time at which an end changes the audience, so timed shares and Wires must end at the same moment too.
 import {
+  EVERYONE_MEMBER_ID,
   type CardId,
   type Graph,
   type Level,
@@ -12,6 +13,7 @@ import {
   cardTarget,
   compileAccess,
   effectiveAudience,
+  everyoneViews,
 } from "@kitshn/core/client";
 import { type Rule, circlePolicies } from "./v2/access.ts";
 import { type Resource, type State, activeShares } from "./v2/model.ts";
@@ -146,8 +148,10 @@ function v3Audience(graph: Graph, cardId: string, at: number): Holds {
   const holds: Holds = new Map();
   if (!graph.cards.has(cardId as CardId)) return holds;
   const audience = effectiveAudience(graph, cardTarget(cardId as CardId), at);
-  if (audience.publicView) holds.set(rulePrincipal.public, "view");
+  if (everyoneViews(audience)) holds.set(rulePrincipal.public, "view");
   for (const grant of audience.grants) {
+    // `everyone` shows as `public` above; the importer gives it nothing else.
+    if (grant.leafId === EVERYONE_MEMBER_ID) continue;
     // The importer makes neither; any of them is a diff that v2 cannot show.
     const scope = `${grant.ops === null ? "" : ` ops:${grant.ops.join(",")}`}${grant.asks === null ? "" : ` asks:${grant.asks}`}`;
     raise(holds, key(principalOf(grant), grant.needsPasskey) + scope, grant.level);

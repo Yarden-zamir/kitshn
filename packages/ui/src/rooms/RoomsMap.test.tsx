@@ -178,7 +178,6 @@ describe("Rooms map", () => {
     const created = await source.call("room.create", {
       name: "Ephemeral",
       parentRoomId: null,
-      public: false,
     });
     if (!created.ok) throw new Error("failed to create Ephemeral room");
     const ephemeralId = created.data.roomId;
@@ -368,34 +367,46 @@ describe("Access Matrix", () => {
     }
   });
 
-  it("adds Everyone on VIEW through room.set_public, shows it inherited below, and revokes it", async () => {
+  it("wires Everyone like any Member: green, inherited below, with a warning above VIEW, and revoked", async () => {
     const { call } = renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
     const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
-    // Everyone holds VIEW only: from the USE tier the editor offers it disabled.
+    // Everyone may hold any level; above VIEW the editor warns that it reaches anyone on the internet.
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at USE" }));
-    const offUse = within(matrix).getByRole("button", { name: "Everyone · VIEW only" }) as HTMLButtonElement;
-    expect(offUse.disabled).toBe(true);
+    await userEvent.click(
+      within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
+    );
+    expect(within(matrix).getByText(/Anyone on the internet, signed in or not, gets USE/)).toBeTruthy();
+    expect(within(matrix).getByRole("group", { name: "Expiry" })).toBeTruthy();
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at VIEW" }));
-    await userEvent.click(within(matrix).getByRole("button", { name: "Everyone" }));
-    // No expiry, ops, Asks or passkey for Everyone, and the level stays VIEW.
-    expect(within(matrix).queryByRole("group", { name: "Expiry" })).toBeNull();
-    expect(within(matrix).queryByRole("group", { name: "Asks" })).toBeNull();
-    expect(within(matrix).queryByLabelText("Add an op")).toBeNull();
-    expect((within(matrix).getByRole("button", { name: "CTRL" }) as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.click(within(matrix).getByRole("button", { name: "Make public" }));
-    expect(call).toHaveBeenCalledWith("room.set_public", { roomId: "home-lab", public: true });
-    const revoke = await within(tier(matrix, "view")).findByRole("button", { name: "Revoke Everyone" });
+    await userEvent.click(
+      within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
+    );
+    expect(within(matrix).queryByText(/Anyone on the internet/)).toBeNull();
+    await userEvent.click(within(matrix).getByRole("button", { name: "Add Wire" }));
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ targetKind: "room", targetId: "home-lab", who: "everyone", level: "view" }),
+    );
+    const chip = await within(tier(matrix, "view")).findByRole("button", { name: /^Everyone/ });
+    expect(chip.classList.contains("everyone")).toBe(true);
 
-    // A Folder of the public Room shows Everyone inherited, with no revoke.
+    // A card of the Room shows Everyone inherited, in green.
     fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
     const card = screen.getByRole("dialog", { name: "Access for riffle" });
-    expect(within(tier(card, "view")).getByText("via Home lab")).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: "Revoke Everyone" })).toBeNull();
+    const inherited = within(tier(card, "view")).getByText("Everyone").closest(".chip") as HTMLElement;
+    expect(inherited.classList.contains("inherited") && inherited.classList.contains("everyone")).toBe(true);
+    expect(within(inherited).getByText("via Home lab")).toBeTruthy();
 
-    await userEvent.click(revoke);
-    expect(call).toHaveBeenCalledWith("room.set_public", { roomId: "home-lab", public: false });
-    await waitFor(() => expect(within(matrix).queryByRole("button", { name: "Revoke Everyone" })).toBeNull());
+    // The public site of the demo: its Wire of everyone revokes like any Wire.
+    fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
+    const site = screen.getByRole("dialog", { name: "Access for trek-site" });
+    await userEvent.click(within(tier(site, "view")).getByRole("button", { name: /^Everyone/ }));
+    await userEvent.click(within(site).getByRole("button", { name: "Revoke" }));
+    expect(call).toHaveBeenCalledWith("wire.delete", { wireId: "w-trek-everyone" });
+    await waitFor(() =>
+      expect(within(tier(site, "view")).queryByRole("button", { name: /^Everyone/ })).toBeNull(),
+    );
   });
 
   it("extends a timed Wire and makes a card public through Everyone", async () => {
@@ -410,9 +421,14 @@ describe("Access Matrix", () => {
       expect.objectContaining({ wireId: "w-mc-sam", who: "sam" }),
     );
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at VIEW" }));
-    await userEvent.click(within(matrix).getByRole("button", { name: "Everyone" }));
-    await userEvent.click(within(matrix).getByRole("button", { name: "Make public" }));
-    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "minecraft", public: true });
+    await userEvent.click(
+      within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
+    );
+    await userEvent.click(within(matrix).getByRole("button", { name: "Add Wire" }));
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ targetKind: "card", targetId: "minecraft", who: "everyone", level: "view" }),
+    );
     expect(await within(await room("Games")).findByText("PUBLIC")).toBeTruthy();
   });
 });
@@ -448,32 +464,24 @@ describe("Who drawer", () => {
     expect((await room("Games")).classList.contains("dim")).toBe(true);
   });
 
-  it("drags Everyone onto VIEW to make a card public, and blocks USE, CTRL and the Private room", async () => {
+  it("drags Everyone onto a tier like any Member, and never onto the Private room", async () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.contextMenu(tile(/^minecraft/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Access Matrix" }));
     const matrix = screen.getByRole("dialog", { name: "Access for minecraft" });
     const everyone = within(await openWho()).getByRole("button", { name: /Everyone/ });
-
-    for (const level of ["use", "control"]) {
-      hold(everyone, tier(matrix, level));
-      expect(tier(matrix, level).classList.contains("blocked")).toBe(true);
-      expect(within(tier(matrix, level)).getByRole("alert").textContent).toBe(
-        "Everyone can only view. Drop it on VIEW.",
-      );
-      release();
-    }
     drag(everyone, await room("Private"));
-    expect(await screen.findByText("The Private room stays private.")).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("card.set_public", expect.anything());
-    expect(call).not.toHaveBeenCalledWith("room.set_public", expect.anything());
-
+    expect(await screen.findByText("The Private room holds no Wires. Drop on a card instead.")).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
     hold(everyone, tier(matrix, "view"));
     expect(tier(matrix, "view").classList.contains("over")).toBe(true);
     release();
-    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "minecraft", public: true });
-    expect(await within(tier(matrix, "view")).findByRole("button", { name: "Revoke Everyone" })).toBeTruthy();
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ targetKind: "card", targetId: "minecraft", who: "everyone", level: "view" }),
+    );
+    expect(await within(tier(matrix, "view")).findByRole("button", { name: /^Everyone/ })).toBeTruthy();
   });
 
   it("highlights search matches the same way", async () => {

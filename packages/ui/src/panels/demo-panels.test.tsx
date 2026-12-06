@@ -36,8 +36,10 @@ describe("History", () => {
       within(list)
         .getAllByRole("listitem")
         .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["Made trek-site public"]);
-    await userEvent.click(within(panel).getByRole("button", { name: "Undo Made trek-site public" }));
+    ).toEqual(["Granted Everyone VIEW on trek-site"]);
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
+    );
     expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
     await userEvent.clear(within(panel).getByRole("searchbox", { name: "Search History" }));
     expect(await within(panel).findByText("Undid a change")).toBeTruthy();
@@ -211,14 +213,17 @@ describe("Library", () => {
 });
 
 describe("Ports & repos", () => {
-  it("opens a port door through card.set_public and allows a waiting preview run", async () => {
+  it("opens a port door with a Wire of everyone and allows a waiting preview run", async () => {
     const { call } = renderApp();
     const panel = await openPanel("Ports & repos");
     const minecraft = within(panel).getByRole("listitem", { name: "minecraft" });
     const door = within(minecraft).getByRole("switch", { name: "Door open" }) as HTMLInputElement;
     expect(door.checked).toBe(false);
     await userEvent.click(door);
-    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "minecraft", public: true });
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ targetKind: "card", targetId: "minecraft", who: "everyone", level: "view" }),
+    );
     await waitFor(() => expect(door.checked).toBe(true));
 
     const repo = within(panel).getByRole("generic", { name: "Repo example/riffle" });

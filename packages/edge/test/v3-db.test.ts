@@ -1,7 +1,17 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import {
+  EVERYONE_MEMBER_ID,
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  cardTarget,
+  compileAccess,
+  effectiveAudience,
+  everyoneViews,
+  type CardId,
+} from "@kitshn/core/client";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
   CHANGES_KEPT_COUNT,
@@ -52,20 +62,36 @@ const withDb = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) 
     return body(state.storage.sql, state.storage);
   });
 
+/**
+ * Turns a migrated store back into the shape of schema 3: no `everyone` Member and its triggers, and the `public`
+ * column of `rooms` and `cards`. The tests of older versions start from it.
+ */
+function asSchema3(sql: SqlStorage) {
+  for (const trigger of [
+    "members_everyone_delete",
+    "members_everyone_update",
+    "members_everyone_verifier",
+    "members_everyone_verifier_update",
+  ])
+    sql.exec(`DROP TRIGGER ${trigger}`);
+  sql.exec("DELETE FROM members WHERE id = ?", EVERYONE_MEMBER_ID);
+  for (const table of ["rooms", "cards"])
+    sql.exec(`ALTER TABLE ${table} ADD COLUMN public INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1))`);
+  sql.exec("UPDATE meta SET value = '3' WHERE key = 'v3_schema_version'");
+}
+
 const leaf = (id: string): Member => ({ id, kind: "leaf", verifier: "cf-access", externalId: id, body: {} });
 const set = (id: string): Member => ({ id, kind: "set", body: {} });
 const room = (id: string, parentRoomId: string | null = null) => ({
   id,
   parentRoomId,
   name: id,
-  public: false,
 });
 const card = (id: string, roomId: string) => ({
   id,
   kind: "compose-app",
   placeId: null,
   roomId,
-  public: false,
   body: {},
 });
 const wire = (id: string, overrides: Partial<Wire> = {}): Wire => ({
@@ -109,6 +135,7 @@ describe("migrateV3", () => {
   it("adds the top Room to an object from before it and leaves its rows as they are", () =>
     withDb((sql, storage) => {
       // The store as schema version 1 left it.
+      asSchema3(sql);
       sql.exec("DROP TABLE passes");
       sql.exec("DROP TABLE secrets");
       sql.exec("DROP TRIGGER rooms_top_delete");
@@ -118,8 +145,12 @@ describe("migrateV3", () => {
       putRoom(sql, room("team"));
       putCard(sql, card("app", "team"));
       putWire(sql, wire("w-ana"));
-      const rows = () =>
-        ["cards", "wires", "members"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray());
+      // Schema 4 drops `public` and adds the `everyone` Member, so the rows compare without them.
+      const rows = () => [
+        sql.exec("SELECT id, kind, place_id, room_id, body FROM cards").toArray(),
+        sql.exec("SELECT * FROM wires").toArray(),
+        sql.exec("SELECT * FROM members WHERE id != ?", EVERYONE_MEMBER_ID).toArray(),
+      ];
       const before = rows();
 
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
@@ -127,7 +158,6 @@ describe("migrateV3", () => {
         id: KITSHN_ROOM_ID,
         parentRoomId: null,
         name: "kitshn",
-        public: false,
       });
       expect(rows()).toEqual(before);
       expect(
@@ -143,6 +173,7 @@ describe("migrateV3", () => {
     withDb((sql, storage) => {
       // The store as schema version 2 left it: the jobs table of migration 1, no passes or secrets, and Asks that hold
       // `reason`.
+      asSchema3(sql);
       sql.exec("DROP TABLE passes");
       sql.exec("DROP TABLE secrets");
       sql.exec("DROP TABLE jobs");
@@ -240,6 +271,169 @@ describe("migrateV3", () => {
       // A second start does nothing.
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
       expect(getJob(sql, "j2")?.state).toBe("lost");
+    }));
+
+  it("takes a version 3 store to version 4: each public Room and card keeps its Bypass as an everyone Wire", () =>
+    withDb((sql, storage) => {
+      asSchema3(sql);
+      putMember(sql, {
+        id: "ana",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "ana@example.com",
+        body: {},
+      });
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, level: "control" }));
+      // A public Room with a Folder, a public Folder in a private Room, and public cards in Rooms of each kind.
+      for (const [id, parent] of [
+        ["open", null],
+        ["openFolder", "open"],
+        ["closed", null],
+        ["closedFolder", "closed"],
+      ] as const)
+        putRoom(sql, room(id, parent));
+      for (const [id, roomId] of [
+        ["inOpen", "open"],
+        ["inOpenFolder", "openFolder"],
+        ["inClosedFolder", "closedFolder"],
+        ["publicCard", "closed"],
+        ["privateCard", "closed"],
+        ["publicInPrivate", PRIVATE_ROOM_ID],
+        ["privateInPrivate", PRIVATE_ROOM_ID],
+        // A card whose id equals the id of the Private room is a card like any other.
+        [PRIVATE_ROOM_ID, "closed"],
+      ] as const)
+        putCard(sql, card(id, roomId));
+      sql.exec("UPDATE rooms SET public = 1 WHERE id IN ('open', 'closedFolder')");
+      sql.exec("UPDATE cards SET public = 1 WHERE id IN ('publicCard', 'publicInPrivate', 'private')");
+      // A plain Wire stays as it is.
+      putWire(sql, wire("w-plain", { targetKind: "card", targetId: "privateCard", level: "view" }));
+      // What kitshn 3 compiled to a Bypass: a public card, or a card below a public Room or Folder.
+      const bypassedBefore = sql
+        .exec<{ id: string }>(
+          `SELECT c.id FROM cards c JOIN rooms r ON r.id = c.room_id LEFT JOIN rooms p ON p.id = r.parent_room_id
+           WHERE c.public = 1 OR r.public = 1 OR p.public = 1 ORDER BY c.id`,
+        )
+        .toArray()
+        .map((row) => row.id);
+      expect(bypassedBefore).toEqual([
+        "inClosedFolder",
+        "inOpen",
+        "inOpenFolder",
+        "private",
+        "publicCard",
+        "publicInPrivate",
+      ]);
+
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      const graph = loadGraph(sql);
+      const now = Date.now();
+      const bypassedAfter = [...graph.cards.keys()]
+        .filter((id) => compileAccess(graph, id, now).bypass)
+        .sort();
+      expect(bypassedAfter).toEqual(bypassedBefore);
+      // The same cards stay closed in a lockdown, as before.
+      expect(
+        [...graph.cards.keys()].filter((id) => compileAccess(graph, id, now, "lockdown").bypass),
+      ).toEqual([]);
+      expect(everyoneViews(effectiveAudience(graph, cardTarget("privateCard" as CardId), now))).toBe(false);
+      expect(
+        sql
+          .exec(
+            "SELECT id, target_kind, target_id, level, ops, needs_passkey, asks, ends_at FROM wires WHERE who = ? ORDER BY id",
+            EVERYONE_MEMBER_ID,
+          )
+          .toArray(),
+      ).toEqual([
+        {
+          id: "everyone:card:private",
+          target_kind: "card",
+          target_id: PRIVATE_ROOM_ID,
+          level: "view",
+          ops: null,
+          needs_passkey: 0,
+          asks: null,
+          ends_at: null,
+        },
+        {
+          id: "everyone:card:publicCard",
+          target_kind: "card",
+          target_id: "publicCard",
+          level: "view",
+          ops: null,
+          needs_passkey: 0,
+          asks: null,
+          ends_at: null,
+        },
+        {
+          id: "everyone:card:publicInPrivate",
+          target_kind: "card",
+          target_id: "publicInPrivate",
+          level: "view",
+          ops: null,
+          needs_passkey: 0,
+          asks: null,
+          ends_at: null,
+        },
+        {
+          id: "everyone:room:closedFolder",
+          target_kind: "room",
+          target_id: "closedFolder",
+          level: "view",
+          ops: null,
+          needs_passkey: 0,
+          asks: null,
+          ends_at: null,
+        },
+        {
+          id: "everyone:room:open",
+          target_kind: "room",
+          target_id: "open",
+          level: "view",
+          ops: null,
+          needs_passkey: 0,
+          asks: null,
+          ends_at: null,
+        },
+      ]);
+      expect(getWire(sql, "w-plain")).toMatchObject({ who: "ana", targetId: "privateCard" });
+      for (const table of ["rooms", "cards"])
+        expect(
+          sql
+            .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+            .toArray()
+            .map((column) => column.name),
+        ).not.toContain("public");
+      expect(getMember(sql, EVERYONE_MEMBER_ID)).toEqual({
+        id: EVERYONE_MEMBER_ID,
+        kind: "leaf",
+        verifier: "everyone",
+        externalId: "everyone",
+        body: { name: "Everyone" },
+      });
+      // The built-in Member stays: no delete, no edit, and no second Member with its verifier.
+      expect(() => deleteMember(sql, EVERYONE_MEMBER_ID)).toThrow("the everyone member stays");
+      expect(() => putMember(sql, { ...leaf(EVERYONE_MEMBER_ID), body: { name: "x" } })).toThrow(
+        "the everyone member does not change",
+      );
+      expect(() =>
+        putMember(sql, { id: "anon", kind: "leaf", verifier: "everyone", externalId: "anon", body: {} }),
+      ).toThrow("only the everyone member has the everyone verifier");
+      putMember(sql, {
+        id: "bea",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "bea@example.com",
+        body: {},
+      });
+      expect(() => sql.exec("UPDATE members SET verifier = 'everyone' WHERE id = 'bea'")).toThrow(
+        "only the everyone member has the everyone verifier",
+      );
+      // A second start does nothing.
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(sql.exec("SELECT count(*) AS n FROM wires WHERE who = ?", EVERYONE_MEMBER_ID).one()).toEqual({
+        n: 5,
+      });
     }));
 
   it("refuses a schema version newer than the code", () =>

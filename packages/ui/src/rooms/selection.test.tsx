@@ -342,14 +342,16 @@ describe("selection", () => {
     await room("Sites");
     const group = await selectTwo(/^docs/, /^config/);
     await userEvent.click(within(group).getByRole("button", { name: "Make all public" }));
-    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "docs", public: true });
-    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "config", public: true });
+    for (const cardId of ["docs", "config"])
+      expect(call).toHaveBeenCalledWith(
+        "wire.set",
+        expect.objectContaining({ targetKind: "card", targetId: cardId, who: "everyone", level: "view" }),
+      );
 
     await userEvent.click(within(group).getByRole("button", { name: "Group into Folder" }));
     expect(call).toHaveBeenCalledWith("room.create", {
       name: "New folder",
       parentRoomId: "sites",
-      public: false,
     });
     expect(
       await within(await room("Sites")).findByRole("button", { name: /^Folder New folder, 2 cards/ }),
@@ -464,7 +466,7 @@ describe("selection", () => {
 
     await userEvent.click(newRoom);
     await waitFor(() => expect(names(call)).toEqual(["room.create", "wire.set", "card.move", "wire.delete"]));
-    expect(call.mock.calls[0]?.[1]).toEqual({ name: "trip.mp4", parentRoomId: null, public: false });
+    expect(call.mock.calls[0]?.[1]).toEqual({ name: "trip.mp4", parentRoomId: null });
     expect(call.mock.calls[1]?.[1]).toMatchObject({ targetKind: "room", who: "dana", level: "view" });
     expect(call.mock.calls[3]?.[1]).toEqual({ wireId: "w-video-dana" });
     expect(await within(await room("trip.mp4")).findByRole("button", { name: /^trip\.mp4,/ })).toBeTruthy();

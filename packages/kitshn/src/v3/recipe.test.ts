@@ -17,7 +17,6 @@ const valid = defineApps({
       runsOn: ["docker", "os:linux", "arch:arm64"],
     },
     room: "Games",
-    public: false,
     stores: {
       "web-secrets": { kind: "secret-store", keys: ["DB_PASSWORD"] },
       flags: { kind: "value-store" },
@@ -124,7 +123,7 @@ describe("validateRecipe", () => {
     expect(issuesOf({ a: valid.web, b: valid.web })).toEqual([]);
   });
 
-  it("checks runsOn labels, and takes room and public only where a first deploy creates the card", () => {
+  it("checks runsOn labels, takes room only where a first deploy creates the card, and no public", () => {
     const compose = { file: "compose.yaml", hostname: "web.example.com" };
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: [] } }))).toEqual(["app.compose.runsOn"]);
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: ["Docker"] } }))).toEqual([
@@ -133,10 +132,10 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: ["docker", "docker"] } }))).toEqual([
       "app.compose.runsOn",
     ]);
-    expect(issuesOf(withApp({ compose, public: "yes" }))).toEqual(["app.public"]);
+    expect(issuesOf(withApp({ compose, public: true }))).toEqual(["app.public"]);
     expect(issuesOf(withApp({ compose, room: "" }))).toEqual(["app.room"]);
     expect(issuesOf(withApp({ ...valid.docs, room: "Games" }))).toEqual(["app"]);
-    expect(issuesOf(withApp({ compose, card: "web", public: true }))).toEqual(["app"]);
+    expect(issuesOf(withApp({ compose, card: "web", room: "Games" }))).toEqual(["app"]);
   });
 });
 

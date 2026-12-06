@@ -48,7 +48,6 @@ describe("EntityText and ChangeSummary", () => {
     const onFocusRoom = vi.fn();
 
     expect(formatChangeText("card.move riffle to games", g)).toBe("Moved riffle to Games");
-    expect(formatChangeText("card.set_public trek-site true", g)).toBe("Made trek-site public");
     expect(formatChangeText("wire.set w-mc-sam on card:minecraft", g)).toBe(
       "Granted sam CONTROL on minecraft",
     );

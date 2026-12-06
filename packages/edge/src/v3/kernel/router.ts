@@ -1,6 +1,6 @@
 // The Worker side of the kernel: it verifies the caller, applies the passkey route (K-1723), and forwards the
 // request to the one Durable Object with the verified identity in a header that it alone sets.
-import { VERIFIERS, type OpError, type Verifier } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, VERIFIERS, type OpError, type Verifier } from "@kitshn/core";
 import { Schema } from "effect";
 import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
 import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
@@ -13,6 +13,12 @@ export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
 export const PASSKEY_CHANNEL = "kitshn-passkey";
 /** GitHub Actions OIDC bypass path (Access has a public policy on `/deploy`, verified here by `githubVerifier`). */
 export const DEPLOY_OP_PREFIX = "/deploy/op/";
+/**
+ * The ops of a visitor with no login. Every call here runs as `everyone`, whatever token it carries, so a signed-in
+ * person never loses their identity on `/op`. The reconciler gives this path an Access Bypass while an `everyone`
+ * Wire holds more than `view` or names `ops` (reconcile/plan.ts, K-413).
+ */
+export const PUBLIC_OP_PREFIX = "/public/op/";
 
 /** What an identity verifier proved (plugin capability 8). */
 export interface Identity {
@@ -143,6 +149,7 @@ export const isKernelPath = (path: string) =>
   path.startsWith("/op/") ||
   path === DEVICE_MACHINES_PATH ||
   path.startsWith(DEPLOY_OP_PREFIX) ||
+  path.startsWith(PUBLIC_OP_PREFIX) ||
   path === "/mcp" ||
   path === "/ws" ||
   path === CONNECT_PATH ||
@@ -177,6 +184,14 @@ try {
 window.close();
 </script></body></html>`;
 
+/** The identity of every call on `PUBLIC_OP_PREFIX`: the built-in `everyone` Member. */
+export const EVERYONE_IDENTITY: VerifiedIdentity = {
+  verifier: "everyone",
+  externalId: EVERYONE_MEMBER_ID,
+  passkeyApp: false,
+  preview: false,
+};
+
 /** Forwards a kernel request to `stub`, or returns null for a path the kernel does not own. */
 export async function routeKernel(
   request: Request,
@@ -186,6 +201,11 @@ export async function routeKernel(
   const url = new URL(request.url);
   const path = url.pathname;
   if (!isKernelPath(path)) return null;
+  if (path.startsWith(PUBLIC_OP_PREFIX)) {
+    if (path.startsWith(`${PUBLIC_OP_PREFIX}passkey/`))
+      return refuse(403, "passkey", "Passkey ops cannot run through /public/op.");
+    return forwardCaller(request, stub, toForwardedCaller(EVERYONE_IDENTITY, false));
+  }
   const identity = await verify(request);
   if (identity === null) return refuse(401, "refused", "Sign in first.");
   if (path.startsWith(`${DEPLOY_OP_PREFIX}passkey/`))

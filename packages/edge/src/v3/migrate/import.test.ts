@@ -50,7 +50,7 @@ const pageWires = (state: State) =>
 describe("planImport", () => {
   it("shares a card by the geometry of `places` when the v2 database has no `memberships`", () => {
     // Owner gives `control`, above the top level of a page, so the page stays in Private with a card Wire.
-    expect(cardOf(v2State())).toMatchObject({ roomId: PRIVATE_ROOM_ID, public: false });
+    expect(cardOf(v2State())).toMatchObject({ roomId: PRIVATE_ROOM_ID });
     expect(pageWires(v2State())).toEqual([roomIdOf(OWNER_CIRCLE_ID)]);
   });
 
@@ -59,7 +59,7 @@ describe("planImport", () => {
     expect(cardOf(everyone)).toMatchObject({ roomId: roomIdOf(EVERYONE_CIRCLE_ID) });
     expect(pageWires(everyone)).toEqual([]);
     // A card with no membership row is in no circle, wherever it sits.
-    expect(cardOf(v2State(new Map()))).toMatchObject({ roomId: PRIVATE_ROOM_ID, public: false });
+    expect(cardOf(v2State(new Map()))).toMatchObject({ roomId: PRIVATE_ROOM_ID });
     expect(pageWires(v2State(new Map()))).toEqual([]);
   });
 

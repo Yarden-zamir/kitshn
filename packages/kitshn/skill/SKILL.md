@@ -6,7 +6,7 @@ license: MIT
 
 # kitshn
 
-kitshn deploys apps from a repo to the Cloudflare edge and to the owner's machines. Each app is a **card** in a **room**. **Wires** on a room or a card give a member `view`, `use` or `control`. A card or room with `public: true` is open to everyone for `view`.
+kitshn deploys apps from a repo to the Cloudflare edge and to the owner's machines. Each app is a **card** in a **room**. **Wires** on a room or a card give a member `view`, `use` or `control`. The built-in member `everyone` stands for anyone, signed in or not: a `view` Wire for `everyone` opens a card or room to the world.
 
 The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/v3/architecture.md). Run `kitshn` with no arguments to print CLI usage.
 
@@ -34,7 +34,6 @@ export default defineApps({
     room: "Games",
     previews: {
       hostname: "web-pr-{pr}.example.com",
-      public: true,
       stores: { "web-secrets": "web-preview-secrets", flags: null },
     },
     stores: {
@@ -64,7 +63,7 @@ export default defineApps({
 - One app: `export default defineApp({ ... })`; its key is `app`. Several: `defineApps`, up to 10 apps.
 - Write no card ids for the apps. In GitHub Actions, a `compose` or `"cf-app"` app without `card` finds its card by repo and app key (`deploy.ensure_card`). The first deploy of a new app asks the Owner to create the card: see [Approvals](#approvals-askaskid-and-exit-code-3).
 - `card` (optional escape hatch): the card id that the app deploys to. Set it to deploy onto a named card, or to deploy a `compose` or `"cf-app"` app from outside GitHub Actions. Other apps (`site`, `file`, `ports`, `plugin`) deploy to the card with the app key as id when `card` is missing.
-- `room` and `public` (`compose` and `"cf-app"` without `card` only): the Room (name or id) and the visibility of the card that a first deploy creates. kitshn reads them only then; after that, the map decides.
+- `room` (`compose` and `"cf-app"` without `card` only): the Room (name or id) of the card that a first deploy creates, Private without it. kitshn reads it only then; after that, the map decides. To open the card to everyone, pick a Room with an `everyone` Wire or wire `everyone` on the map.
 - `branch`: optional push branch filter in GitHub Actions (defaults to the repository's default branch).
 - `compose: { file, hostname, port?, build?, runsOn? }`:
   - `runsOn`: the labels that a machine needs to run a new card, such as `["docker", "os:linux", "arch:arm64"]`. Default `["docker"]`. Labels are lowercase letters, digits, `.`, `_`, `:` and `-`.
@@ -77,8 +76,7 @@ export default defineApps({
   - Supports `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` from an earlier build job.
 - `previews`:
   - `hostname`: pattern containing `{pr}` (e.g. `app-pr-{pr}.example.com`). Pull requests create an ephemeral preview card (`<base>-pr-<pr>`) on the same machine as the prod card, and closing the PR tears it down (including Compose volumes). The prod card must exist first: deploy the default branch once. Same-repo PR previews are trusted by default (`DEPLOY_PREVIEW_TRUST=same-repo`), and per-repo `repo` cards can override trust mode or allow/block actors in Ports & repos.
-  - `public`: `true` opens the preview card to everyone (`view`). It works only when the prod card or its Room is public.
-  - `room`: the Room **id** (not a name, see `kitshn state`) of a preview that is not public. Without it, the preview goes to the Owner room. The repo needs `control` on that Room, unless it is the Room of the prod card, Private or Owner. kitshn reads `public` and `room` only when it creates the preview card.
+  - `room`: the Room **id** (not a name, see `kitshn state`) of the preview. Without it, the preview goes to Private. The repo needs `control` on that Room, unless it is the Room of the prod card or Private. kitshn reads `room` only when it creates the preview card.
   - `stores`: swap a store card for previews, or set `null` to leave it out.
 - Secrets and variables:
   - `KITSHN_<NAME>` GitHub secrets and variables reach the app as `<NAME>`.

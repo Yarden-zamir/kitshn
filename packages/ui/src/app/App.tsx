@@ -50,6 +50,7 @@ import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { pendingMoves } from "../rooms/pending-moves.ts";
+import { publicCalls } from "../rooms/apply.ts";
 import { publicGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
@@ -567,7 +568,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 source={source.panels}
                 graph={ready}
                 nav={entityNav}
-                setPublic={(cardId, open) => store.run("card.set_public", { cardId, public: open })}
+                setPublic={async (card, open) =>
+                  (await store.runBatch(publicCalls(ready, cardTarget(card.id), open))).find(
+                    (result) => !result.ok,
+                  ) ?? null
+                }
                 gateOf={(card, open) =>
                   publicGate(ready, snapshot.viewer, [card], open, now, {
                     complete: snapshot.admin,

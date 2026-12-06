@@ -105,6 +105,19 @@ const op = async (who: Who, name: string, input: unknown) => {
   return { status: response.status, body: (await response.json()) as { ok: boolean; data?: unknown } };
 };
 
+/** The full-level `view` Wire of `everyone` on a card: what made it public before. */
+const shareWire = (cardId: string) => ({
+  id: `everyone:card:${cardId}`,
+  targetKind: "card" as const,
+  targetId: cardId,
+  who: "everyone",
+  level: "view" as const,
+  ops: null,
+  needsPasskey: false,
+  asks: null,
+  endsAt: null,
+});
+
 const state = async (who: Who) => {
   const response = await send(who, "/api/state");
   expect(response.status).toBe(200);
@@ -194,7 +207,6 @@ async function addSecondMachine() {
       kind: "place",
       placeId: null,
       roomId: "prod",
-      public: false,
       body: {
         name: "vps-2",
         machine: { clientId: MACHINE2_CLIENT_ID, key: { kind: "public", publicKey: key.x, fingerprint } },
@@ -286,7 +298,8 @@ describe("/connect", () => {
     expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft", "vps-1"]);
 
     const seen = daemon.messages.length;
-    expect((await op("owner", "card.set_public", { cardId: "minecraft", public: true })).status).toBe(200);
+    const { id: _, ...share } = shareWire("minecraft");
+    expect((await op("owner", "wire.set", { ...share, wireId: null })).status).toBe(200);
     const pushed = await daemon.next("grants", seen);
     expect(pushed["hash"]).not.toBe(grants["hash"]);
     expect((pushed["tables"] as typeof tables).find((table) => table.cardId === "minecraft")?.public).toBe(
@@ -442,7 +455,6 @@ describe("/connect", () => {
         kind: "t3-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       }),
     );
@@ -1152,7 +1164,7 @@ describe("first-owner bootstrap", () => {
     // A fresh install has no admin card.
     expect(owner.cards).toEqual([]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
-    expect(emails.sort()).toEqual(["owner@example.com", "second@example.com"]);
+    expect(emails.sort()).toEqual(["everyone", "owner@example.com", "second@example.com"]);
     expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
     expect(owner.wires).toMatchObject([
       {
@@ -1168,7 +1180,7 @@ describe("first-owner bootstrap", () => {
     // The owner acts at once, and nobody else gets in.
     const created = await call("owner", "/op/room.create", {
       method: "POST",
-      body: JSON.stringify({ name: "Home", parentRoomId: null, public: false }),
+      body: JSON.stringify({ name: "Home", parentRoomId: null }),
     });
     expect(created.status).toBe(200);
     expect((await call("partner", "/api/state")).status).toBe(403);
@@ -1349,9 +1361,9 @@ describe("production cutover", () => {
         kind: "site",
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        public: true,
         body: { hostname: "docs.example.com" },
       });
+      putWire(sql, shareWire("docs"));
     });
 
     const bucket = v3Env.BUCKET!;
@@ -1401,16 +1413,16 @@ describe("production cutover", () => {
     await state("dev");
     const object = v3Env.KITSHN.getByName("kitshn");
     const site = (id: string, hostname: string, isPublic: boolean) =>
-      runInDurableObject(object, (_, durable) =>
+      runInDurableObject(object, (_, durable) => {
         putCard(durable.storage.sql, {
           id,
           kind: "site",
           placeId: null,
           roomId: "family",
-          public: isPublic,
           body: { hostname },
-        }),
-      );
+        });
+        if (isPublic) putWire(durable.storage.sql, shareWire(id));
+      });
     await site("family-notes", "family-notes.example.com", false);
     await site("family-open", "family-open.example.com", true);
     const bucket = v3Env.BUCKET!;
@@ -1946,7 +1958,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "t3-app",
         placeId: "vps-2",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       }),
     );
@@ -1966,7 +1977,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       kind: "t3-app",
       placeId: "vps-1",
       roomId: PRIVATE_ROOM_ID,
-      public: false,
     });
     const refused = async (name: string, input: unknown) => {
       const answer = await call("machine", name, input, bare);
@@ -1974,7 +1984,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       return answer.body.error?.message ?? "";
     };
     expect(await refused("card.create", create({ roomId: "dev" }))).toContain("only in private");
-    expect(await refused("card.create", create({ public: true }))).toContain("not public");
     expect(await refused("card.create", create({ placeId: null }))).toContain("own machine");
     expect(await refused("card.create", create({ placeId: "vps-2" }))).toContain("own machine");
     expect(await refused("card.create", create({ kind: "compose-app" }))).toContain("t3-<name>");
@@ -1983,7 +1992,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await refused("card.set_data", { cardId: "t3-other", data: { a: 1 } })).toContain("own cards");
     expect(await refused("card.delete", { cardId: "t3-other" })).toContain("own cards");
     expect(await refused("room.rename", { roomId: "dev", name: "no" })).toContain("without a subject");
-    expect(await refused("card.set_public", { cardId, public: true })).toContain("without a subject");
+    expect(await refused("card.move", { cardId, toRoomId: "dev" })).toContain("without a subject");
     const missing = await call("machine", "card.set_data", { cardId: "t3-gone", data: { a: 1 } }, bare);
     expect(missing).toMatchObject({ status: 404, body: { ok: false, error: { code: "not-found" } } });
     expect((await call("machine", "card.set_data", { cardId, data: { title: "Thread" } }, bare)).status).toBe(
@@ -2076,7 +2085,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "place",
         placeId: null,
         roomId: "prod",
-        public: false,
         body: { name: "vps-2", machine: { clientId: "vps-2.access" } },
       });
       putMember(sql, {
@@ -2091,7 +2099,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "compose-app",
         placeId: "vps-2",
         roomId: "dev",
-        public: false,
         body: { hostname: "peer.example.com" },
       });
       putCard(sql, {
@@ -2099,7 +2106,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "t3-app",
         placeId: "vps-2",
         roomId: "dev",
-        public: false,
         body: {},
       });
       // The link proxy sends the machine's credentials to the address, so none of these may become one.
@@ -2114,7 +2120,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
           kind: "t3-app",
           placeId: "vps-2",
           roomId: "dev",
-          public: false,
           body: { address },
         });
       const tunnel = { cardId: "peer-t3", hostname: "t3.example.com", service: { kind: "port", port: 3773 } };
@@ -2165,7 +2170,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     ]);
     // A graph change that leaves them alone sends no second access or reach push.
     const seen = daemon.messages.length;
-    expect((await op("owner", "card.set_public", { cardId: "minecraft", public: false })).status).toBe(200);
+    expect((await op("owner", "card.set_data", { cardId: "minecraft", data: { note: "x" } })).status).toBe(
+      200,
+    );
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(daemon.messages.slice(seen).filter((message) => message.type !== "grants")).toEqual([]);
     daemon.socket.close();
@@ -2320,7 +2327,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "t3-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       });
       putCard(sql, {
@@ -2328,7 +2334,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "t3-app",
         placeId: "vps-2",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       });
       // The tunnel of vps-1 serves the placed card groceries, which no daemon reports, so the plan keeps its rule (#348).
@@ -2482,7 +2487,6 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "t3-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       });
     });
@@ -2554,7 +2558,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         ["t3-app", "vps-1"],
         ["t3-far", "vps-2"],
       ] as const)
-        putCard(sql, { id, kind: "t3-app", placeId, roomId: PRIVATE_ROOM_ID, public: false, body: {} });
+        putCard(sql, { id, kind: "t3-app", placeId, roomId: PRIVATE_ROOM_ID, body: {} });
     });
     const tunnel = (cardId: string, hostname: string) => ({
       kind: "tunnel",
@@ -2630,7 +2634,7 @@ describe("tunnel rules of placed cards (#348)", () => {
   it("reads the hostnames of placed cards of any kind, and the rules of kitshn 2 that the reconciler did not write", async () => {
     const sites = await inDurable((sql) => {
       const card = (id: string, kind: string, placeId: string | null, body: Json) =>
-        putCard(sql, { id, kind, placeId, roomId: PRIVATE_ROOM_ID, public: false, body });
+        putCard(sql, { id, kind, placeId, roomId: PRIVATE_ROOM_ID, body });
       card("vps-1", "place", null, {});
       card("vps-2", "place", null, {});
       card("money", "compose-app", "vps-1", {
@@ -2758,7 +2762,6 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "place",
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: { machine: { clientId: "vps-1.access" } },
       });
       return reconcileCloudflare({
@@ -2786,7 +2789,6 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "place",
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       });
       putCard(sql, {
@@ -2794,7 +2796,6 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "compose-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: { address: "money.example.com" },
       });
       return reconcileCloudflare({
@@ -2821,7 +2822,6 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "place",
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       });
       // Earlier card in graph order owns taken.onion-climbers.com, so climbing cannot hijack it via extra hostnames.
@@ -2830,7 +2830,6 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "compose-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: { address: "taken.onion-climbers.com" },
       });
       putCard(sql, {
@@ -2838,12 +2837,12 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "compose-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: true,
         body: {
           address: "climbing.example.com",
           v2: { addresses: ["climbing.example.com", "onion-climbers.com", "taken.onion-climbers.com"] },
         },
       });
+      putWire(sql, shareWire("climbing"));
       putCfObject(sql, {
         kind: "tunnel_ingress",
         key: "tun-1",
@@ -2865,7 +2864,6 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "t3-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: { title: "T3" },
       });
       const writeBucket = (scope: string, list: unknown[]) =>
@@ -3267,7 +3265,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         kind: "t3-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       }),
     );
@@ -3928,7 +3925,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         kind: "secret-store",
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       });
       putWire(sql, {
@@ -4135,7 +4131,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         kind: "t3-app",
         placeId: "vps-1",
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: { actions: { restart } },
       });
       putCard(sql, {
@@ -4143,7 +4138,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         kind: "secret-store",
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {},
       });
     });

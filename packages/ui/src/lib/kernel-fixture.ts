@@ -3,14 +3,13 @@
 
 /** `GET /api/state`. The set `family` names `bo`, whom this viewer does not see, so `memberEdges` leaves `bo` out. */
 export const stateBody = () => ({
-  rooms: [{ id: "home-lab", parentRoomId: null, name: "Home lab", public: false }],
+  rooms: [{ id: "home-lab", parentRoomId: null, name: "Home lab" }],
   cards: [
     {
       id: "riffle",
       kind: "compose-app",
       placeId: null,
       roomId: "home-lab",
-      public: false,
       body: { title: "Riffle" },
     },
   ],

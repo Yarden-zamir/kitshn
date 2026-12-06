@@ -43,7 +43,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
-import { newWireCall, publicCall } from "./apply.ts";
+import { kernelCall, newWireCall, publicCalls } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import { useArrivals } from "./arrivals.ts";
@@ -67,7 +67,7 @@ import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
 import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
 import { MoveHeadline, cardsSubject, memberIcon } from "./MatrixDiff.tsx";
-import { folderMoveDiff, kernelGate, moveDiff, moveGate, publicGate } from "./impact.ts";
+import { folderMoveDiff, kernelGate, moveDiff, moveGate, worstGate } from "./impact.ts";
 import { GATE_GLYPH, gateSentence } from "./ActionGate.tsx";
 import {
   CELL_H,
@@ -102,16 +102,13 @@ import {
 } from "./grid.ts";
 import {
   DEFAULT_WINDOW,
-  EVERYONE_LABEL,
   PRIVATE_ROOM_ID,
   cardDeleteBlock,
-  everyoneRefusal,
   foldersOf,
-  publicReach,
-  sameWho,
   directWires,
   layoutRoomsFrom,
   litCardIds,
+  publicCardIds,
   roomColors,
   memberReach,
   packRoomSlots,
@@ -122,7 +119,6 @@ import {
   type GridItem,
   type Highlight,
   type RoomBox,
-  type WhoPick,
 } from "./model.ts";
 import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from "./display.ts";
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
@@ -201,7 +197,7 @@ type DragKind =
       /** A Folder lands only in a slot of a top-level Room: Folders hold no Folders. */
       readonly intent: SlotIntent | null;
     }
-  | { readonly kind: "who"; readonly who: WhoPick; readonly over: string | null }
+  | { readonly kind: "who"; readonly who: MemberId; readonly over: string | null }
   | {
       readonly kind: "room";
       readonly roomId: RoomId;
@@ -234,7 +230,6 @@ interface Ghost {
   readonly tilt: number;
   /** The room that the drop lands in, or the room that the tile leaves while no drop shows. */
   readonly roomId: RoomId;
-  readonly isPublic: boolean;
   readonly tone: "sum" | "group" | null;
   /** The tile under the pointer, on top of the stack. */
   readonly lead: ReactNode;
@@ -547,7 +542,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const [fileOver, setFileOver] = useState<RoomId | null>(null);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [whoOpen, setWhoOpen] = useState(false);
-  const [who, setWho] = useState<WhoPick | null>(null);
+  const [who, setWho] = useState<MemberId | null>(null);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
@@ -635,18 +630,17 @@ export function RoomsMap(props: RoomsMapProps) {
   const bornRooms = useArrivals(boxRoomIds, LAND_MS);
   const litCards = useMemo(() => litCardIds(graph, now), [graph, now]);
   const litIds = useMemo(() => [...litCards], [litCards]);
+  const publicCards = useMemo(() => publicCardIds(graph, now), [graph, now]);
   const bloomed = useArrivals(litIds, BLOOM_MS);
   const highlight = useMemo<Highlight | null>(
     () =>
-      who?.kind === "everyone"
-        ? publicReach(graph)
-        : who?.kind === "member" && graph.members.has(who.memberId)
-          ? memberReach(graph, who.memberId, now)
-          : spotlight != null && graph.cards.has(spotlight)
-            ? { label: spotlight, cards: new Map([[spotlight, null]]), rooms: new Set<RoomId>() }
-            : search.trim() !== ""
-              ? searchReach(graph, search)
-              : null,
+      who !== null && graph.members.has(who)
+        ? memberReach(graph, who, now)
+        : spotlight != null && graph.cards.has(spotlight)
+          ? { label: spotlight, cards: new Map([[spotlight, null]]), rooms: new Set<RoomId>() }
+          : search.trim() !== ""
+            ? searchReach(graph, search)
+            : null,
     [who, graph, now, spotlight, search],
   );
 
@@ -948,7 +942,7 @@ export function RoomsMap(props: RoomsMapProps) {
       focusRoom(box);
       if (room.parentRoomId !== null) setOpenFolder(room.id);
     },
-    highlight: (memberId) => setWho({ kind: "member", memberId }),
+    highlight: (memberId) => setWho(memberId),
   }));
 
   // Two fingers on a trackpad pan; a pinch on it (a wheel with ctrlKey) zooms toward the pointer.
@@ -1027,8 +1021,7 @@ export function RoomsMap(props: RoomsMapProps) {
     const from = card.roomId;
     const wires = sumWires(graph, from, to, Date.now());
     const name = `${roomName(from)} + ${roomName(to)}`.slice(0, 80);
-    const isPublic = Boolean(graph.rooms.get(from)?.public || graph.rooms.get(to)?.public);
-    const created = await store.run("room.create", { name, parentRoomId: null, public: isPublic });
+    const created = await store.run("room.create", { name, parentRoomId: null });
     if (!created.ok) return;
     const roomId = created.data.roomId;
     for (const wire of wires) {
@@ -1048,7 +1041,6 @@ export function RoomsMap(props: RoomsMapProps) {
     const created = await store.run("room.create", {
       name: "New folder",
       parentRoomId: intent.roomId,
-      public: false,
     });
     if (!created.ok) return;
     const folderId = created.data.roomId;
@@ -1147,22 +1139,13 @@ export function RoomsMap(props: RoomsMapProps) {
     void store.run("room.move", { roomId: folder.id, toParentRoomId: intent.roomId });
   };
 
-  /** A drop of a Who chip: a Wire for a Member, or `public: true` for Everyone (VIEW only, never on Private). */
-  const wireWho = (who: WhoPick, value: string) => {
+  /** A drop of a Who chip: a full Wire for the Member, `everyone` too, never on the Private room. */
+  const wireWho = (who: MemberId, value: string) => {
     const spot = parseDrop(value);
-    const at = (target: Target, level: Level) => {
-      if (who.kind === "member") {
-        void store.runCall(newWireCall(target, who.memberId, level));
-        return;
-      }
-      const refusal = everyoneRefusal(target, level);
-      if (refusal !== null) store.setNotice(refusal);
-      else void store.runCall(publicCall(target, true));
-    };
+    const at = (target: Target, level: Level) => void store.runCall(newWireCall(target, who, level));
     switch (spot.kind) {
       case "room":
-        // Everyone on Private gets its own refusal from `everyoneRefusal`.
-        if (who.kind === "member" && spot.roomId === PRIVATE_ROOM_ID)
+        if (spot.roomId === PRIVATE_ROOM_ID)
           store.setNotice("The Private room holds no Wires. Drop on a card instead.");
         else at(roomTarget(spot.roomId), "view");
         return;
@@ -1769,7 +1752,7 @@ export function RoomsMap(props: RoomsMapProps) {
         const folderId = current.folder.room.id;
         setOpenFolder((id) => (id === folderId ? null : folderId));
       }
-      if (current.kind === "who") setWho((picked) => (sameWho(picked, current.who) ? null : current.who));
+      if (current.kind === "who") setWho((picked) => (picked === current.who ? null : current.who));
       return;
     }
     switch (current.kind) {
@@ -1936,7 +1919,7 @@ export function RoomsMap(props: RoomsMapProps) {
     ) => {},
     folderDown: (_item: FolderItem, _event: ReactPointerEvent<HTMLElement>) => {},
     folderCardDown: (_card: Card, _event: ReactPointerEvent<HTMLElement>) => {},
-    whoDown: (_pick: WhoPick, _event: ReactPointerEvent<HTMLElement>) => {},
+    whoDown: (_pick: MemberId, _event: ReactPointerEvent<HTMLElement>) => {},
   });
   useLayoutEffect(() => {
     tileActionsRef.current = {
@@ -2019,14 +2002,14 @@ export function RoomsMap(props: RoomsMapProps) {
     () => ({
       onOpenCard: (cardId: CardId) => onOpenCardRef.current(cardId),
       onFocusRoom: (roomId: RoomId) => focusRoomByIdRef.current(roomId),
-      onHighlightMember: (memberId: MemberId) => setWho({ kind: "member", memberId }),
+      onHighlightMember: (memberId: MemberId) => setWho(memberId),
     }),
     [],
   );
 
   const toggleWho = useCallback(() => setWhoOpen((open) => !open), []);
   const pressWho = useCallback(
-    (pick: WhoPick, event: ReactPointerEvent<HTMLElement>) => tileActionsRef.current.whoDown(pick, event),
+    (pick: MemberId, event: ReactPointerEvent<HTMLElement>) => tileActionsRef.current.whoDown(pick, event),
     [],
   );
 
@@ -2088,6 +2071,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         directWires={directWires(graph, cardTarget(card.id)).length}
         lit={litCards.has(card.id)}
+        everyone={publicCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}
         onOpenMove={setOpenMoveId}
@@ -2198,15 +2182,20 @@ export function RoomsMap(props: RoomsMapProps) {
   };
   /** Make public / Turn public off, with its gate: a passkey or an approval shows under the label. */
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
-  const publicItem = (card: Card): MenuItem => {
-    const gate = publicGate(graph, snapshot.viewer, [card], !card.public, now, gateOpts);
-    const text = card.public ? "Turn public off" : "Make public";
+  /** A shortcut for the `everyone` Wire of a card or Room: on adds a full-level `view` Wire, off deletes its own. */
+  const publicItem = (target: Target): MenuItem => {
+    const on = publicCalls(graph, target, false).length === 0;
+    const calls = publicCalls(graph, target, on);
+    const gate = worstGate(
+      calls.map((call) => kernelGate(graph, snapshot.viewer, kernelCall(call), now, gateOpts)),
+    );
+    const text = on ? "Make public" : "Turn public off";
     return {
       id: "public",
       label: gate.kind === "allow" ? text : `${text} ${GATE_GLYPH[gate.kind]}`,
       disabled: gate.kind === "deny",
       ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
-      onSelect: () => void store.run("card.set_public", { cardId: card.id, public: !card.public }),
+      onSelect: () => void store.runBatch(calls),
     };
   };
   const cardItems = (card: Card): MenuItem[] => {
@@ -2215,7 +2204,7 @@ export function RoomsMap(props: RoomsMapProps) {
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
-      publicItem(card),
+      publicItem(cardTarget(card.id)),
       {
         id: "copy",
         label: "Copy address",
@@ -2236,19 +2225,6 @@ export function RoomsMap(props: RoomsMapProps) {
         },
       },
     ];
-  };
-  /** `Make public` / `Turn public off` of a Room or Folder, with its gate under the label. */
-  const roomPublicItem = (room: Room): MenuItem => {
-    const call: KernelCall = { op: "room.set_public", input: { roomId: room.id, public: !room.public } };
-    const gate = kernelGate(graph, snapshot.viewer, call, now, gateOpts);
-    const text = room.public ? "Turn public off" : "Make public";
-    return {
-      id: "public",
-      label: gate.kind === "allow" ? text : `${text} ${GATE_GLYPH[gate.kind]}`,
-      disabled: gate.kind === "deny",
-      ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
-      onSelect: () => void store.run("room.set_public", { roomId: room.id, public: !room.public }),
-    };
   };
   const deleteItem = (room: Room, label: string, isPrivate: boolean, empty: boolean): MenuItem => ({
     id: "delete",
@@ -2273,10 +2249,9 @@ export function RoomsMap(props: RoomsMapProps) {
     {
       id: "folder",
       label: "New folder",
-      onSelect: () =>
-        void store.run("room.create", { name: "New folder", parentRoomId: box.room.id, public: false }),
+      onSelect: () => void store.run("room.create", { name: "New folder", parentRoomId: box.room.id }),
     },
-    ...(box.isPrivate ? [] : [roomPublicItem(box.room)]),
+    ...(box.isPrivate ? [] : [publicItem(roomTarget(box.room.id))]),
     deleteItem(box.room, "Delete room", box.isPrivate, box.items.length === 0),
   ];
   /** The Rooms that a Folder can move into, with the gate of each move under its name. */
@@ -2339,7 +2314,7 @@ export function RoomsMap(props: RoomsMapProps) {
           void store.run("room.turn_into_room", { roomId: folder.id });
         },
       },
-      roomPublicItem(folder),
+      publicItem(roomTarget(folder.id)),
       deleteItem(folder, "Delete folder", false, empty),
     ];
   };
@@ -2441,7 +2416,6 @@ export function RoomsMap(props: RoomsMapProps) {
         span,
         tilt: drag.tilt,
         roomId: intent && "roomId" in intent ? intent.roomId : card.roomId,
-        isPublic: card.public,
         tone: sums ? "sum" : intent?.kind === "folder-new" ? "group" : null,
         lead: (
           <GhostTile
@@ -2467,7 +2441,6 @@ export function RoomsMap(props: RoomsMapProps) {
         span,
         tilt: drag.tilt,
         roomId: drag.intent?.roomId ?? parent,
-        isPublic: room.public,
         tone: null,
         lead: (
           <div
@@ -2776,7 +2749,7 @@ export function RoomsMap(props: RoomsMapProps) {
                       pressed={matrixRoomId === box.room.id}
                       onClick={() => toggleMatrix(box.room.id)}
                     >
-                      {tierCounts(direct, box.room.public)}
+                      {tierCounts(direct)}
                     </Button>
                   )}
                   <Button size="sm" icon aria-label={`Focus ${box.room.name}`} onClick={() => focusRoom(box)}>
@@ -2878,7 +2851,6 @@ export function RoomsMap(props: RoomsMapProps) {
           store={store}
           dropTier={dropTier(matrix)}
           highlight={who}
-          dragEveryone={drag?.kind === "who" && drag.moved && drag.who.kind === "everyone"}
           nav={matrixNav}
           onClose={closeMatrix}
         />
@@ -2959,7 +2931,7 @@ export function RoomsMap(props: RoomsMapProps) {
           className={cx(
             "ghost",
             // The live bloom: grayscale over Private (which clears direct Wires), full color over a Room.
-            ghost.roomId === PRIVATE_ROOM_ID && !ghost.isPublic && "priv",
+            ghost.roomId === PRIVATE_ROOM_ID && "priv",
             ghost.tone,
           )}
           style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px`, ...accentStyle(ghost.roomId) }}
@@ -3013,18 +2985,11 @@ export function RoomsMap(props: RoomsMapProps) {
           aria-hidden="true"
         >
           {(() => {
-            if (drag.who.kind === "everyone")
-              return (
-                <span className="ghost-pill">
-                  <Icon name="globe" />
-                  {`${EVERYONE_LABEL}: drop on a Room, card or VIEW tier`}
-                </span>
-              );
-            const member = graph.members.get(drag.who.memberId);
+            const member = graph.members.get(drag.who);
             return (
               <span className="ghost-pill">
                 {member && <Icon name={memberIcon(member)} />}
-                {member ? `${member.name}: drop on a Room, card or tier` : drag.who.memberId}
+                {member ? `${member.name}: drop on a Room, card or tier` : drag.who}
               </span>
             );
           })()}
