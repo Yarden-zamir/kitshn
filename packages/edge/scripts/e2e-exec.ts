@@ -17,11 +17,12 @@
 //   ws:// to that proxy instead of wss:// to `kitshn-s-<placeId>.<zone>`.
 // - Three Cloudflare API calls of a join: the service token, the tunnel and its token.
 // - The person logins: tokens that the CLI reads from an in-memory store instead of `kitshn login`.
-// Not covered: the Worker relay for browsers (it needs the reconciler's service token), sshd behind `exec.ssh`, and Windows.
+// Not covered: the Worker relay for browsers (it needs the reconciler's service token), sshd behind `exec.ssh`,
+// `ports.connect`, `cp`, Actions, `--secrets`, `session` ops of plugins (`compose.logs_live`), MCP, and Windows.
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
-import { connect as netConnect, type Socket } from "node:net";
+import { connect as netConnect, createServer as createTcpServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
@@ -336,12 +337,18 @@ interface Ran {
   readonly err: string[];
 }
 
+/** A local Ctrl-C that a check sends to a running command. */
+interface Interrupt {
+  send: () => void;
+}
+
 /** One `kitshn` command of the app CLI as a person, with `stdin` as its input. */
 async function cli(
   email: string,
   args: string[],
   stdin: Uint8Array | null = null,
   onOut?: (text: string) => void,
+  interrupt?: Interrupt,
 ): Promise<Ran> {
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
@@ -373,6 +380,10 @@ async function cli(
       write: async () => "e2e",
     },
     openSocket: sessionSocket,
+    onSignal: (handler) => {
+      if (interrupt !== undefined) interrupt.send = () => handler("INT");
+      return () => {};
+    },
   };
   const code = await runCli(args, io);
   return { code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), out, err };
@@ -692,6 +703,52 @@ async function main() {
     const said = ran.err.join("\n");
     if (ran.code === 0 || !said.includes("4403")) throw new Error(`code ${ran.code}: ${said}`);
     return said;
+  });
+
+  await check("exec.forward: two TCP connections through one Session, byte-exact", async () => {
+    // An echo server on the loopback of the machine (this host).
+    const echo = createTcpServer((socket) => socket.pipe(socket));
+    const remote = await new Promise<number>((resolve) =>
+      echo.listen(0, "127.0.0.1", () => resolve((echo.address() as { port: number }).port)),
+    );
+    const free = createTcpServer();
+    const local = await new Promise<number>((resolve) =>
+      free.listen(0, "127.0.0.1", () => resolve((free.address() as { port: number }).port)),
+    );
+    await new Promise((resolve) => free.close(resolve));
+    const interrupt: Interrupt = { send: () => {} };
+    let listening = false;
+    const forwarding = cli(OWNER, ["forward", placeId, `${remote}:${local}`], null, undefined, interrupt);
+    await until("the local port", async () => {
+      listening = await new Promise<boolean>((resolve) => {
+        const probe = netConnect(local, "127.0.0.1");
+        probe.on("connect", () => (probe.destroy(), resolve(true)));
+        probe.on("error", () => resolve(false));
+      });
+      return listening ? true : null;
+    });
+    // Known limit of the CLI (`bridgeDial`): a client that half-closes loses the rest of the answer, so each client
+    // writes, reads the whole echo, then closes.
+    const roundTrip = (size: number) =>
+      new Promise<boolean>((resolve, reject) => {
+        const bytes = Buffer.from(Array.from({ length: size }, (_, i) => (i * 31 + size) & 0xff));
+        const got: Buffer[] = [];
+        let length = 0;
+        const socket = netConnect(local, "127.0.0.1", () => socket.write(bytes));
+        socket.on("data", (chunk: Buffer) => {
+          got.push(chunk);
+          length += chunk.length;
+          if (length >= size) socket.destroy();
+        });
+        socket.on("error", reject);
+        socket.on("close", () => resolve(Buffer.concat(got).equals(bytes)));
+      });
+    const [a, b] = await Promise.all([roundTrip(150_000), roundTrip(90_000)]);
+    interrupt.send();
+    const ran = await forwarding;
+    echo.close();
+    expectEqual([a, b, ran.code], [true, true, 0], "echo a, echo b, exit code");
+    return `ports ${remote} via localhost:${local}`;
   });
 
   await check("exec.ssh signs a certificate for the daemon's OS user only", async () => {
