@@ -1,158 +1,525 @@
 /**
- * The public face of a recipe (K-801). It has no imports, so its `.d.ts` stands alone for the editor of an
- * app repository.
+ * The `kitshn` module of `kitshn.recipe.ts` (K-801): the recipe constructors and their types. It has no imports, so
+ * the CLI serves it as one in-memory module when it runs a recipe (K-803), and its `.d.ts` stands alone in the
+ * `kitshn-env.d.ts` that `kitshn types` writes. The CLI checks the compiled JSON again with the schema of
+ * `src/v3/recipe.ts`, so this file shapes values and leaves the rules to that schema.
  */
 
-/** K-820, K-808: what an app needs. `vars` and `secrets` join `apps` with K-808. */
-interface Needs<Key extends string> {
-  /**
-   * Keys of other apps of this repo. They deploy first, and when one of them did not deploy, this app does not deploy
-   * either. An app with nothing to do for the event counts as deployed. In `defineApps`, a key that no app of the file
-   * has is a type error; kitshn checks it again when it reads the recipe.
-   */
-  readonly apps?: ReadonlyArray<Key>;
-}
+// ── Inputs and the facts of a kitshn ─────────────────────────────────────────
 
-/** v3 backup hook for machine apps (`compose`, `ports`, `plugin`). */
-export interface V3Backup {
-  readonly paths: ReadonlyArray<string>;
-  readonly dump?: ReadonlyArray<string>;
-  readonly quiesce?: ReadonlyArray<string>;
-  readonly resume?: ReadonlyArray<string>;
-  readonly stop?: ReadonlyArray<string>;
-  readonly start?: ReadonlyArray<string>;
-  readonly service?: string;
-}
-
-/** v3 store reference (`secret-store` or `value-store` card). */
-export interface V3StoreRef {
-  readonly kind: "secret-store" | "value-store";
-  readonly keys?: ReadonlyArray<string>;
-}
-
-/** v3 pull request preview settings. */
-export interface V3Previews {
-  /** Preview hostname pattern containing `{pr}`, e.g. `app-pr-{pr}.example.com`. */
-  readonly hostname?: string;
-  /** The Room id of new previews; default Private. An `everyone` Wire on it opens them to everyone. */
-  readonly room?: string;
-  /** Swap a store for another store card in previews, or `null` to omit it. */
-  readonly stores?: { readonly [cardId: string]: string | null };
-}
-
-/** v3 Docker Compose app on a placed machine card. */
-export interface V3ComposeApp {
-  readonly file: string;
-  readonly hostname: string | ReadonlyArray<string>;
-  readonly port?: number;
-  readonly build?: boolean;
-  /** The labels that a machine needs to run a new card, such as `["docker", "arch:arm64"]`. Default `["docker"]`. */
-  readonly runsOn?: ReadonlyArray<string>;
-}
-
-/** v3 Cloudflare Worker or Workers Static Assets site. Set `main`, `assets`, or both. */
-export interface V3CfApp {
-  readonly main?: string;
-  readonly compatibilityDate?: string;
-  readonly compatibilityFlags?: ReadonlyArray<string>;
-  readonly build?: string;
-  readonly assets?: {
-    readonly folder: string;
-    readonly runWorkerFirst?: boolean | ReadonlyArray<string>;
+/** What kitshn passes to a recipe function: where the app lives. The recipe declares what the app is. */
+export interface Inputs {
+  /** The main zone of this kitshn, such as `example.com`. `kitshn try` passes `localhost`. */
+  readonly zone: Lowercase<string>;
+  /** The main zone, then the further zones that an app address may use (K-817). */
+  readonly zones: readonly Lowercase<string>[];
+  readonly repo: {
+    readonly owner: string;
+    /** The GitHub spelling, which may hold capitals. */
+    readonly name: string;
+    /** `name` as one DNS label: lowercase, other characters as `-`. */
+    readonly slug: Lowercase<string>;
   };
-  readonly kv?: ReadonlyArray<string>;
-  readonly durableObjects?: { readonly [binding: string]: string };
-  readonly crons?: ReadonlyArray<string>;
-  readonly vars?: { readonly [name: string]: string };
-  readonly hostname?: string | ReadonlyArray<string>;
 }
 
-interface V3AppCommon<Key extends string> {
-  /**
-   * The card id. Leave it out: a `compose` or `cf-app` app then finds its card on deploy, and its first deploy asks
-   * the Owner to create the card. Other apps deploy to the card with the app key as id.
-   */
+/**
+ * The facts of one kitshn, which `kitshn types --server` adds to `kitshn-env.d.ts`: its Room and Member names, the
+ * keys of its stores, its plugin configs and the services of the local `compose.yaml`. Empty, every name is a string.
+ */
+export interface KitshnFacts {}
+
+type Fact<K extends string, Fallback> = KitshnFacts extends { readonly [P in K]: infer T } ? T : Fallback;
+/** A Room name of this kitshn; any other name asks the Owner to create that Room. */
+export type RoomName = Fact<"rooms", never> | (string & {});
+/** A named Member of this kitshn; an unknown name is skipped on the first deploy. */
+export type MemberName = Fact<"members", never> | (string & {});
+type SecretStores = Fact<"secretStores", { readonly [store: string]: string }>;
+type ValueStores = Fact<"valueStores", { readonly [store: string]: string }>;
+type PluginConfigs = Fact<"plugins", {}>;
+/** A service of `compose.yaml`. */
+export type ComposeService = Fact<"services", string>;
+
+/** `name` of a GitHub repo as one DNS label. */
+export const repoSlug = (name: string): Lowercase<string> =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "") as Lowercase<string>;
+
+// ── env: secrets, values and constants ───────────────────────────────────────
+
+const ENV = Symbol("kitshn.env");
+interface EnvCommon<Store extends string, Key extends string> {
+  readonly description?: string;
+  /** The app deploys without it. */
+  readonly optional?: boolean;
+  /** A store card that gives the key, instead of the stores that the map binds to the app. */
+  readonly from?: Store;
+  /** The key in that store, when it differs from the env key. */
+  readonly key?: Key;
+}
+/** A key of the env of an app: made by `secret.*` or `value.*`. */
+export interface EnvEntry {
+  readonly [ENV]: Readonly<Record<string, unknown>>;
+}
+const entry = (spec: Record<string, unknown>): EnvEntry => ({
+  [ENV]: Object.fromEntries(Object.entries(spec).filter(([, value]) => value !== undefined)),
+});
+
+type StoreKey<Stores, S> = S extends keyof Stores ? Stores[S] & string : string;
+
+/** Encrypted secrets of a `secret-store`. A secret has no default and no preview value, so none lands in a recipe. */
+export const secret = {
+  string: <S extends keyof SecretStores & string = never>(
+    options: EnvCommon<S, StoreKey<SecretStores, S>> & {
+      readonly minLength?: number;
+      readonly pattern?: string;
+      /** `false`: previews never get it. `"override"`: previews get only its `preview:<KEY>` value. */
+      readonly preview?: boolean | "override";
+    } = {},
+  ): EnvEntry =>
+    entry({
+      kind: "secret",
+      ...options,
+      preview: options.preview === false ? "block" : options.preview === "override" ? "override" : undefined,
+    }),
+};
+
+type ValueOptions<T, S extends string> = EnvCommon<S, StoreKey<ValueStores, S>> & {
+  readonly default?: T;
+  /** `false`: previews never get it. A value: previews get that value. */
+  readonly preview?: boolean | T;
+};
+const valueEntry = (type: string, options: object, extra: Record<string, unknown> = {}) => {
+  const { default: fallback, preview, ...rest } = options as { default?: unknown; preview?: unknown };
+  return entry({
+    kind: "value",
+    type,
+    ...rest,
+    ...extra,
+    default: fallback === undefined ? undefined : String(fallback),
+    // A bool value takes a boolean preview as its preview value; the other types read it as on or off.
+    preview:
+      preview === undefined || (preview === true && type !== "bool")
+        ? undefined
+        : preview === false && type !== "bool"
+          ? "block"
+          : { value: String(preview) },
+  });
+};
+
+/** Typed config values of a `value-store`, with a default and a preview value. */
+export const value = {
+  string: <S extends keyof ValueStores & string = never>(
+    options: ValueOptions<string, S> & {
+      readonly pattern?: string;
+      readonly minLength?: number;
+      readonly maxLength?: number;
+    } = {},
+  ): EnvEntry => valueEntry("string", options),
+  int: <S extends keyof ValueStores & string = never>(
+    options: ValueOptions<number, S> & { readonly min?: number; readonly max?: number } = {},
+  ): EnvEntry => valueEntry("int", options),
+  bool: <S extends keyof ValueStores & string = never>(options: ValueOptions<boolean, S> = {}): EnvEntry =>
+    valueEntry("bool", options),
+  oneOf: <const V extends readonly [string, ...string[]], S extends keyof ValueStores & string = never>(
+    values: V,
+    options: ValueOptions<V[number], S> = {},
+  ): EnvEntry => valueEntry("oneOf", options, { values: [...values] }),
+  url: <S extends keyof ValueStores & string = never>(options: ValueOptions<string, S> = {}): EnvEntry =>
+    valueEntry("url", options),
+};
+
+/** The env of an app: secrets, values, and plain strings, which go to the app as constants. */
+export type Env = { readonly [key: string]: EnvEntry | string };
+
+// ── Actions (K-1781) ─────────────────────────────────────────────────────────
+
+/**
+ * A param of an Action inside `run`. It turns into `{name}` in a string, and the type refuses math and comparisons on
+ * it: kitshn fills the value when a caller runs the Action, never when the recipe runs.
+ */
+export interface Slot<T> {
+  readonly [Symbol.toPrimitive]: (hint: string) => string;
+  toString(): string;
+  /** Only the type uses it. */
+  readonly __value?: T;
+}
+const PARAM = Symbol("kitshn.param");
+export interface Param<T> {
+  readonly [PARAM]: Readonly<Record<string, unknown>>;
+  readonly __value?: T;
+}
+const paramOf = <T>(spec: Record<string, unknown>): Param<T> => ({ [PARAM]: spec });
+
+/** The params of an Action, which a caller fills. */
+export const param = {
+  /** An integer from `min` to `max`. */
+  int: (options: { readonly min: number; readonly max: number }): Param<number> =>
+    paramOf({ type: "int", min: options.min, max: options.max }),
+  /** One of a list of words. */
+  oneOf: <const V extends readonly [string, ...string[]]>(values: V): Param<V[number]> =>
+    paramOf({ type: "enum", values: [...values] }),
+  /** A text that matches `pattern` in full and never starts with `-`. `maxLength` defaults to 256. */
+  string: (options: { readonly pattern: string; readonly maxLength?: number }): Param<string> =>
+    paramOf({ type: "string", pattern: options.pattern, ...(options.maxLength === undefined ? {} : { maxLength: options.maxLength }) }),
+};
+
+const ACTION = Symbol("kitshn.action");
+export interface Action {
+  readonly [ACTION]: Readonly<Record<string, unknown>>;
+}
+type Slots<P> = { readonly [K in keyof P]: P[K] extends Param<infer T> ? Slot<T> : never };
+
+/**
+ * A named command of a Compose card, which callers run with `kitshn do` (`action.<name>`). `run` gets a slot per
+ * param and returns the argv.
+ */
+export function action<const P extends { readonly [name: string]: Param<unknown> } = {}>(options: {
+  readonly title: string;
+  readonly level: "use" | "control";
+  /** The Compose service that runs it; without it, it runs on the host of the machine. */
+  readonly service?: ComposeService;
+  readonly params?: P;
+  readonly run: (params: Slots<P>) => readonly string[];
+}): Action {
+  const params = options.params ?? ({} as P);
+  const slots = Object.fromEntries(
+    Object.keys(params).map((name) => {
+      const text = `{${name}}`;
+      return [name, Object.freeze({ [Symbol.toPrimitive]: () => text, toString: () => text })];
+    }),
+  ) as unknown as Slots<P>;
+  const run = options.run(slots).map((part) => String(part));
+  return {
+    [ACTION]: {
+      title: options.title,
+      level: options.level,
+      run,
+      ...(options.service === undefined ? {} : { service: options.service }),
+      ...(Object.keys(params).length === 0
+        ? {}
+        : { params: Object.fromEntries(Object.entries(params).map(([name, each]) => [name, each[PARAM]])) }),
+    },
+  };
+}
+
+// ── Placement: suggest ───────────────────────────────────────────────────────
+
+/** Who a suggested Wire is for. */
+export type Who =
+  | "everyone"
+  | MemberName
+  | { readonly email: string }
+  | { readonly machine: string | { readonly labels: readonly string[] } }
+  | { readonly repo: string };
+
+export interface SuggestedWire {
+  readonly who: Who;
+  readonly level: "view" | "use" | "control";
+  /** Only these ops: an op name, `<plugin>.*` or `*`. */
+  readonly ops?: readonly string[];
+  readonly needsPasskey?: boolean;
+  /** Ask this Member first. */
+  readonly asks?: MemberName;
+  /** Such as `15m`, `1h`, `24h` or `7d`. */
+  readonly expiresIn?: string;
+}
+
+/**
+ * Where the first deploy puts a new card and who reaches it. The Owner approves, changes or drops each part in the
+ * Ask of the first deploy; after that the map owns placement and access.
+ */
+export interface Suggest {
+  /** A Room that does not exist yet becomes the Owner's default choice to create. */
+  readonly room?: RoomName;
+  readonly wires?: readonly SuggestedWire[];
+}
+
+// ── Apps ─────────────────────────────────────────────────────────────────────
+
+const APP = Symbol("kitshn.app");
+/** One app of a recipe, made by a constructor. Pass it to `defineApp`, or to `needs` of another app. */
+export interface AppSpec {
+  readonly [APP]: { readonly field: string; readonly options: Readonly<Record<string, unknown>> };
+}
+
+/** A label such as `brew` becomes `brew.<zone>`; a name with a dot stays as it is. */
+export type Hostname = string;
+
+interface Previews {
+  /** A label or a hostname with `{pr}`; default `<repo slug>[-<key>]-pr-{pr}.<zone>`. */
+  readonly hostname?: string;
+  readonly suggest?: Suggest;
+  /** Swap a store card for another one in previews, or `null` to leave it out. */
+  readonly stores?: { readonly [storeId: string]: string | null };
+}
+
+interface AppCommon {
+  /** The card id. Leave it out: kitshn then finds or creates the card of this repo and key. */
   readonly card?: string;
-  /**
-   * The Room (name or id) of a new card. Only a first deploy reads it; the map decides after that. A Room with an
-   * `everyone` Wire, such as one named Everyone, opens the card to everyone.
-   */
-  readonly room?: string;
-  /** Branch filter for `push` deploys (defaults to the repository default branch). */
+  /** The branch of `push` deploys; default the default branch of the repo. */
   readonly branch?: string;
-  readonly needs?: Needs<Key>;
-  readonly stores?: { readonly [cardId: string]: V3StoreRef };
-  readonly previews?: V3Previews;
-  readonly backup?: V3Backup;
+  /** Apps of this recipe that deploy first (K-820). */
+  readonly needs?: readonly AppSpec[];
+}
+interface WithEnv {
+  readonly env?: Env;
+  /** Every key of these store cards, besides `env`. */
+  readonly stores?: readonly string[];
+}
+interface Placed {
+  readonly suggest?: Suggest;
+  /** `true`: pull request previews at the default address. */
+  readonly previews?: true | Previews;
 }
 
-/** One app in a v3 `kitshn.config.ts`: set exactly one plugin field. */
-export type V3App<Key extends string = string> = V3AppCommon<Key> &
-  (
-    | {
-        readonly compose: V3ComposeApp;
-        readonly "cf-app"?: never;
-        readonly site?: never;
-        readonly file?: never;
-        readonly ports?: never;
-        readonly plugin?: never;
-      }
-    | {
-        readonly "cf-app": V3CfApp;
-        readonly compose?: never;
-        readonly site?: never;
-        readonly file?: never;
-        readonly ports?: never;
-        readonly plugin?: never;
-      }
-    | {
-        readonly site: { readonly output: string };
-        readonly compose?: never;
-        readonly "cf-app"?: never;
-        readonly file?: never;
-        readonly ports?: never;
-        readonly plugin?: never;
-      }
-    | {
-        readonly file: { readonly path: string };
-        readonly compose?: never;
-        readonly "cf-app"?: never;
-        readonly site?: never;
-        readonly ports?: never;
-        readonly plugin?: never;
-      }
-    | {
-        readonly ports: {
-          readonly hostname: string;
-          readonly port: number;
-          readonly protocol: "tcp" | "udp";
-          readonly srv?: string;
+const app = (field: string, options: object): AppSpec => ({ [APP]: { field, options: { ...options } } });
+
+/** A Docker Compose app on a machine with the labels `deploy` and every `runsOn` label. */
+export const compose = (
+  options: AppCommon &
+    WithEnv &
+    Placed & {
+      /** Default `compose.yaml`, else `compose.yml`. */
+      readonly file?: string;
+      /** Default `<repo slug>`, or `<repo slug>-<key>` for an app other than `app`. */
+      readonly hostname?: Hostname | readonly Hostname[];
+      /** The port that the app listens on; without it, the socket `$KITSHN_DEFAULT_SOCKET`. */
+      readonly port?: number;
+      readonly build?: boolean;
+      /** Default `["docker"]`. */
+      readonly runsOn?: readonly string[];
+      /** A dump command that runs in `service` before each backup; kitshn backs up every named volume. */
+      readonly backup?: { readonly service: ComposeService; readonly dump: readonly string[] };
+      readonly actions?: { readonly [name: string]: Action };
+    } = {},
+): AppSpec => app("compose", options);
+
+interface CfAssets {
+  readonly folder: string;
+  readonly runWorkerFirst?: boolean | readonly string[];
+}
+interface CfCommon extends AppCommon, Placed {
+  /** Omitted: no address (a cron Worker). `true`: `<repo slug>[-<key>]`. */
+  readonly hostname?: true | Hostname | readonly Hostname[];
+  readonly build?: string;
+}
+/** A Worker on the Cloudflare edge, with optional static assets. */
+export interface CfWorker extends CfCommon, WithEnv {
+  readonly main: string;
+  readonly compatibilityDate: string;
+  readonly compatibilityFlags?: readonly string[];
+  readonly assets?: string | CfAssets;
+  readonly kv?: readonly string[];
+  readonly durableObjects?: { readonly [binding: string]: string };
+  readonly crons?: readonly string[];
+}
+/** A static site served by Workers Static Assets, with no Worker code. */
+export interface CfStatic extends CfCommon {
+  readonly assets: string | CfAssets;
+  readonly main?: never;
+  readonly compatibilityDate?: never;
+  readonly env?: never;
+  readonly stores?: never;
+}
+export const cfApp = (options: CfWorker | CfStatic): AppSpec => app("cf-app", options);
+
+/** Every file under `output`, except dot files, to a `site` card. */
+export const site = (options: AppCommon & { readonly output: string }): AppSpec => app("site", options);
+/** One file to a `file` card. */
+export const file = (options: AppCommon & { readonly path: string }): AppSpec => app("file", options);
+/** A game port: DNS records, doors and a relay. */
+export const ports = (
+  options: AppCommon & {
+    readonly hostname: Hostname;
+    readonly port: number;
+    readonly protocol: "tcp" | "udp";
+    readonly srv?: string;
+    /** One world folder, with the commands around its backup. */
+    readonly backup?: {
+      readonly paths: readonly [string];
+      readonly dump?: readonly string[];
+      readonly quiesce?: readonly string[];
+      readonly resume?: readonly string[];
+      readonly stop?: readonly string[];
+      readonly start?: readonly string[];
+    };
+  },
+): AppSpec => app("ports", options);
+
+/** A custom plugin: kitshn passes `config` to `<kind>.deploy`. The app options go in `options`. */
+export const plugin = <const K extends string>(
+  kind: K,
+  config: K extends keyof PluginConfigs ? PluginConfigs[K] : unknown,
+  options: AppCommon &
+    WithEnv & {
+      readonly backup?: {
+        readonly paths: readonly string[];
+        readonly dump?: readonly string[];
+        readonly quiesce?: readonly string[];
+        readonly resume?: readonly string[];
+        readonly stop?: readonly string[];
+        readonly start?: readonly string[];
+      };
+    } = {},
+): AppSpec => app("plugin", { ...options, kind, config });
+
+// ── Recipes ──────────────────────────────────────────────────────────────────
+
+const RECIPE = Symbol.for("kitshn.recipe");
+/** The default export of `kitshn.recipe.ts`. */
+export interface Recipe {
+  readonly [RECIPE]: (inputs: Inputs, files: { readonly exists: (path: string) => boolean }) => unknown;
+}
+
+/** The recipe of a repo with one app (key `app`). */
+export const defineApp = (spec: AppSpec | ((inputs: Inputs) => AppSpec)): Recipe => ({
+  [RECIPE]: (inputs, files) => {
+    const one = typeof spec === "function" ? spec(inputs) : spec;
+    return compileApps({ app: one }, inputs, files, true);
+  },
+});
+
+/** The recipe of a repo with up to 10 apps, by key (a lowercase letter, then lowercase letters or digits). */
+export const defineApps = <const K extends string>(
+  specs: { readonly [P in K]: AppSpec } | ((inputs: Inputs) => { readonly [P in K]: AppSpec }),
+): Recipe => ({
+  [RECIPE]: (inputs, files) => compileApps(typeof specs === "function" ? specs(inputs) : specs, inputs, files, false),
+});
+
+class RecipeFailure extends Error {
+  override readonly name = "RecipeError";
+}
+const refuse = (text: string): never => {
+  throw new RecipeFailure(text);
+};
+
+function compileApps(
+  specs: { readonly [key: string]: AppSpec },
+  inputs: Inputs,
+  files: { readonly exists: (path: string) => boolean },
+  single: boolean,
+): Record<string, unknown> {
+  if (typeof specs !== "object" || specs === null) return refuse("The recipe returned no apps.");
+  const keys = new Map<AppSpec, string>();
+  for (const [key, spec] of Object.entries(specs)) {
+    if (typeof spec !== "object" || spec === null || !(APP in spec))
+      refuse(`${key} is not an app: make it with compose, cfApp, site, file, ports or plugin.`);
+    if (keys.has(spec)) refuse(`${keys.get(spec)} and ${key} are the same app; make each app once.`);
+    keys.set(spec, key);
+  }
+  const host = (label: string) => (label.includes(".") ? label : `${label}.${inputs.zone}`).toLowerCase();
+  const hosts = (value: unknown) =>
+    Array.isArray(value) ? value.map((each) => host(String(each))) : host(String(value));
+  const compiled: Record<string, unknown> = {};
+  for (const [key, spec] of Object.entries(specs)) {
+    const { field, options } = spec[APP];
+    const label = key === "app" ? inputs.repo.slug : `${inputs.repo.slug}-${key}`;
+    const { card, branch, needs, env, stores, suggest, previews, backup, actions, ...config } = options as Record<
+      string,
+      unknown
+    >;
+    const out: Record<string, unknown> = {};
+    switch (field) {
+      case "compose": {
+        const fileName =
+          config["file"] ?? (files.exists("compose.yaml") ? "compose.yaml" : files.exists("compose.yml") ? "compose.yml" : undefined);
+        if (fileName === undefined) refuse(`${key}: the repo has no compose.yaml or compose.yml; set file.`);
+        out["compose"] = {
+          ...config,
+          file: fileName,
+          hostname: hosts(config["hostname"] ?? label),
         };
-        readonly compose?: never;
-        readonly "cf-app"?: never;
-        readonly site?: never;
-        readonly file?: never;
-        readonly plugin?: never;
+        if (backup !== undefined) out["backup"] = { paths: [], ...(backup as object) };
+        break;
       }
-    | {
-        readonly plugin: { readonly kind: string; readonly config: unknown };
-        readonly compose?: never;
-        readonly "cf-app"?: never;
-        readonly site?: never;
-        readonly file?: never;
-        readonly ports?: never;
+      case "cf-app": {
+        const { hostname, assets, ...rest } = config;
+        out["cf-app"] = {
+          ...rest,
+          ...(assets === undefined ? {} : { assets: typeof assets === "string" ? { folder: assets } : assets }),
+          ...(hostname === undefined ? {} : { hostname: hostname === true ? hosts(label) : hosts(hostname) }),
+        };
+        break;
       }
-  );
+      case "ports":
+        out["ports"] = { ...config, hostname: host(String(config["hostname"])) };
+        if (backup !== undefined) out["backup"] = backup;
+        break;
+      case "plugin": {
+        const { kind, config: pluginConfig } = config;
+        out["plugin"] = { kind, config: pluginConfig ?? null };
+        if (backup !== undefined) out["backup"] = backup;
+        break;
+      }
+      default:
+        out[field] = config;
+    }
+    if (card !== undefined) out["card"] = card;
+    if (branch !== undefined) out["branch"] = branch;
+    if (needs !== undefined) {
+      if (!Array.isArray(needs)) refuse(`${key}.needs is a list of apps.`);
+      if (single && (needs as unknown[]).length > 0) refuse("defineApp has one app, so needs names no other app.");
+      out["needs"] = {
+        apps: (needs as AppSpec[]).map(
+          (other) => keys.get(other) ?? refuse(`${key}.needs names an app that is not in this recipe.`),
+        ),
+      };
+    }
+    if (env !== undefined) {
+      out["env"] = Object.fromEntries(
+        Object.entries(env as Env).map(([name, each]) => [
+          name,
+          typeof each === "string"
+            ? { kind: "literal", value: each }
+            : typeof each === "object" && each !== null && ENV in each
+              ? each[ENV]
+              : refuse(`${key}.env.${name} is no string, secret.* or value.*.`),
+        ]),
+      );
+    }
+    if (stores !== undefined) out["stores"] = stores;
+    if (suggest !== undefined) out["suggest"] = compileSuggest(suggest as Suggest);
+    if (previews !== undefined) {
+      const options: Previews = previews === true ? {} : (previews as Previews);
+      out["previews"] = {
+        hostname: host(options.hostname ?? `${label}-pr-{pr}`),
+        ...(options.suggest === undefined ? {} : { suggest: compileSuggest(options.suggest) }),
+        ...(options.stores === undefined ? {} : { stores: options.stores }),
+      };
+    }
+    if (actions !== undefined)
+      out["actions"] = Object.fromEntries(
+        Object.entries(actions as Record<string, Action>).map(([name, each]) => [
+          name,
+          typeof each === "object" && each !== null && ACTION in each
+            ? each[ACTION]
+            : refuse(`${key}.actions.${name} is not made with action().`),
+        ]),
+      );
+    compiled[key] = out;
+  }
+  return compiled;
+}
 
-export type V3Apps = { readonly [key: string]: V3App };
-
-/** The apps of a repo by key. */
-export type Apps = V3Apps;
-
-/** The one export of `kitshn.config.ts` for a repo with one app (key `app`). */
-export const defineApp = <const T extends V3App<never>>(app: T): T => app;
-
-/** The one export of `kitshn.config.ts` for a repo with several apps. */
-export const defineApps = <const Key extends string>(apps: {
-  readonly [K in Key]: V3App<NoInfer<Key>>;
-}): V3Apps => apps;
+function compileSuggest(suggest: Suggest): unknown {
+  const who = (each: Who) =>
+    each === "everyone"
+      ? { kind: "everyone" }
+      : typeof each === "string"
+        ? { kind: "member", name: each }
+        : "email" in each
+          ? { kind: "email", email: each.email }
+          : "repo" in each
+            ? { kind: "repo", repo: each.repo }
+            : typeof each.machine === "string"
+              ? { kind: "machine", name: each.machine }
+              : { kind: "machine", labels: [...each.machine.labels] };
+  return {
+    ...(suggest.room === undefined ? {} : { room: suggest.room }),
+    ...(suggest.wires === undefined
+      ? {}
+      : { wires: suggest.wires.map((wire) => ({ ...wire, who: who(wire.who) })) }),
+  };
+}

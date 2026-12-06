@@ -1,0 +1,296 @@
+// The recipe commands of the CLI: loading `kitshn.recipe.ts` (K-803), `kitshn check`, `kitshn types` and the warning
+// before the CLI runs the code of a repo whose owner this kitshn does not trust (K-811).
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { jsonSchemaProblem, jsonSchemaToTs, validateJsonSchema, type JsonSchema } from "@kitshn/core/client";
+import { Schema } from "effect";
+import { fail } from "../cli-error.ts";
+import type { Inputs } from "../index.ts";
+import type { OpClient } from "./client.ts";
+import { callData, type CliIo } from "./common.ts";
+import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
+import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, repoOf } from "./evaluate.ts";
+import { cardOf, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
+
+/** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
+declare const KITSHN_RECIPE_DTS: string;
+
+/** The file that `kitshn types` writes next to the recipe. */
+export const TYPES_FILE = "kitshn-env.d.ts";
+
+export interface LoadedRecipe {
+  readonly apps: Apps;
+  readonly inputs: Inputs;
+  /** The SHA-256 of `kitshn.recipe.ts`, which the stored recipe names. */
+  readonly sha256: string;
+}
+
+/**
+ * Runs and checks the recipe of `dir`. `secrets` are the values that the compiled JSON must not hold (the params
+ * secrets of a deploy); the environment adds its own credentials.
+ */
+export function loadRecipe(
+  dir: string,
+  io: Pick<CliIo, "env">,
+  zones: readonly string[],
+  secrets: Readonly<Record<string, string>> = {},
+): LoadedRecipe {
+  const inputs = inputsFor(dir, io.env, zones);
+  const apps = evaluateRecipe(dir, inputs, io.env);
+  const leaks = leakedSecrets(JSON.stringify(apps) ?? "", { secrets }, io.env);
+  if (leaks.length > 0)
+    return fail(`${RECIPE_FILE} put the value of ${leaks.join(", ")} into the recipe; kitshn sends no recipe with a secret.`);
+  const issues = validateRecipe(apps);
+  if (issues.length > 0)
+    return fail(
+      `${RECIPE_FILE} has ${issues.length} issue(s):\n${issues.map((issue) => `  ${issue.path || "(recipe)"}: ${issue.message}`).join("\n")}`,
+    );
+  const sha256 = createHash("sha256").update(readFileSync(join(dir, RECIPE_FILE))).digest("hex");
+  return { apps: apps as Apps, inputs, sha256 };
+}
+
+/** The zones of a run with no server: `KITSHN_ZONE` and `KITSHN_ZONES`, else `example.com`. */
+export const offlineZones = (env: Readonly<Record<string, string | undefined>>): string[] => [
+  env["KITSHN_ZONE"] || "example.com",
+  ...(env["KITSHN_ZONES"] ?? "")
+    .split(",")
+    .map((zone) => zone.trim())
+    .filter((zone) => zone !== ""),
+];
+
+export async function deployContext(client: OpClient): Promise<DeployContext> {
+  const data = await callData(client, "deploy.context", {});
+  try {
+    return Schema.decodeUnknownSync(DeployContext)(data);
+  } catch {
+    return fail("deploy.context answered in a shape this CLI does not know; use the CLI of the server's release.");
+  }
+}
+
+export const contextZones = (context: DeployContext, io: Pick<CliIo, "env">): string[] =>
+  context.zones.length > 0 ? [...context.zones] : offlineZones(io.env);
+
+/**
+ * K-811: before the CLI runs the code of a repo, warn when its owner is not one that the server trusts. The owner id
+ * comes from `GITHUB_REPOSITORY_OWNER_ID` in Actions, else from the public GitHub API. It never blocks, and a failed
+ * lookup says nothing.
+ */
+export async function warnUntrusted(dir: string, io: CliIo, context: DeployContext): Promise<void> {
+  const repo = repoOf(dir, io.env);
+  if (repo === null) return;
+  let ownerId = io.env["GITHUB_REPOSITORY_OWNER_ID"] ?? null;
+  if (ownerId === null) {
+    try {
+      const response = await (io.fetch ?? fetch)(new URL(`https://api.github.com/users/${encodeURIComponent(repo.owner)}`), {
+        headers: { accept: "application/vnd.github+json", "user-agent": "kitshn-cli" },
+        signal: AbortSignal.timeout(3000),
+      });
+      const body = response.ok ? ((await response.json()) as { id?: unknown }) : null;
+      ownerId = typeof body?.id === "number" ? String(body.id) : null;
+    } catch {
+      return;
+    }
+  }
+  if (ownerId !== null && !context.trustedOwners.includes(ownerId))
+    io.err(
+      `kitshn: warning: ${repo.owner} is not a GitHub owner that this kitshn trusts, so it will refuse its deploys. ` +
+        `${RECIPE_FILE} runs on this machine now: read it first if you do not know this repo.`,
+    );
+}
+
+// ── check ────────────────────────────────────────────────────────────────────
+
+/** Each line of a JSON diff, `+`/`-` for lines that differ, with up to 3 lines of context. */
+export function jsonDiff(before: unknown, after: unknown): string[] {
+  const a = JSON.stringify(before, null, 2).split("\n");
+  const b = JSON.stringify(after, null, 2).split("\n");
+  // Longest common subsequence: recipes are small, so O(n·m) is fine.
+  const table = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      table[i]![j] = a[i] === b[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
+  const lines: { mark: " " | "+" | "-"; text: string }[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) lines.push({ mark: " ", text: a[i++]! }), j++;
+    else if (j < b.length && (i === a.length || table[i]![j + 1]! >= table[i + 1]![j]!))
+      lines.push({ mark: "+", text: b[j++]! });
+    else lines.push({ mark: "-", text: a[i++]! });
+  }
+  const near = lines.map((_, index) =>
+    lines.slice(Math.max(0, index - 3), index + 4).some((line) => line.mark !== " "),
+  );
+  return lines.flatMap((line, index) => (near[index] ? [`${line.mark} ${line.text}`] : []));
+}
+
+/** `kitshn check`: the apps, and with a server their plugin configs, env values and the diff to the stored recipe. */
+export async function check(dir: string, io: CliIo, client: OpClient | null): Promise<boolean> {
+  const context = client === null ? null : await deployContext(client);
+  if (context !== null) await warnUntrusted(dir, io, context);
+  const loaded = loadRecipe(dir, io, context === null ? offlineZones(io.env) : contextZones(context, io));
+  let ok = true;
+  for (const [key, app] of Object.entries(loaded.apps))
+    io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app) ?? "(found or created on deploy)"}`);
+  if (client === null || context === null) return ok;
+
+  for (const [key, app] of Object.entries(loaded.apps)) {
+    if (app.plugin === undefined) continue;
+    const declared = context.plugins[app.plugin.kind];
+    if (declared === undefined || declared.schema === null || jsonSchemaProblem(declared.schema) !== null) continue;
+    for (const issue of validateJsonSchema(declared.schema as JsonSchema, app.plugin.config)) {
+      ok = false;
+      io.err(`kitshn: ${key}.plugin.config${issue.path === "" ? "" : `.${issue.path}`}: ${issue.message}`);
+    }
+  }
+
+  const repo = repoOf(dir, io.env);
+  const answer =
+    repo === null ? null : await client.call("deploy.recipe_read", { repo: `${repo.owner}/${repo.name}` });
+  const stored = answer?.ok === true ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : null;
+  const current = stored !== null && stored._tag === "Some" ? stored.value.current : null;
+  for (const [key, app] of Object.entries(loaded.apps)) {
+    const cardId = cardOf(key, app) ?? current?.cards[key] ?? null;
+    if (cardId === null || app.env === undefined) continue;
+    const checked = await client.call("stores.check", { cardId, env: app.env });
+    if (!checked.ok) {
+      io.err(`kitshn: ${key}: stores.check: ${"error" in checked ? checked.error.message : "waits for approval"}`);
+      continue;
+    }
+    const result = Schema.decodeUnknownSync(AppEnvCheck)(checked.data);
+    for (const each of result.keys) {
+      const where = each.source === null ? "" : ` (${each.source.storeId}.${each.source.storeKey}, ${each.source.via})`;
+      const preview = each.previewStatus === each.status ? "" : `; previews: ${each.previewStatus}`;
+      io.out(`${key}.env.${each.key}: ${each.status}${where}${each.message === null ? "" : ` – ${each.message}`}${preview}`);
+    }
+    if (result.keys.some((each) => blocks(each.status))) ok = false;
+  }
+  if (current !== null) {
+    const diff = jsonDiff(current.apps, loaded.apps);
+    io.out(diff.length === 0 ? "The recipe is the same as the stored one." : ["Changes to the stored recipe:", ...diff].join("\n"));
+  } else if (repo !== null) io.out("No stored recipe yet: the first production deploy stores it.");
+  return ok;
+}
+
+/** The snapshot that a production deploy stores (`deploy.recipe_save`). */
+export function snapshotOf(
+  loaded: LoadedRecipe,
+  cards: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, string | undefined>>,
+): Omit<RecipeSnapshot, "at"> {
+  return {
+    source: { commit: env["GITHUB_SHA"] ?? null, sha256: loaded.sha256 },
+    inputs: { zone: loaded.inputs.zone, zones: [...loaded.inputs.zones], repo: { ...loaded.inputs.repo } },
+    apps: loaded.apps,
+    cards: { ...cards },
+  };
+}
+
+// ── types ────────────────────────────────────────────────────────────────────
+
+/** The declarations of the `kitshn` module: from the release, else built from the source with tsc. */
+function recipeDeclarations(): string {
+  if (typeof KITSHN_RECIPE_DTS === "string") return KITSHN_RECIPE_DTS;
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const out = mkdtempSync(join(tmpdir(), "kitshn-dts-"));
+  try {
+    execFileSync(join(root, "node_modules/.bin/tsc"), ["-p", "tsconfig.build.json", "--outDir", out, "--emitDeclarationOnly"], {
+      cwd: root,
+      stdio: "pipe",
+    });
+    return readFileSync(join(out, "index.d.ts"), "utf8");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The services of a Compose file, by its top-level `services:` block. Known limit: it reads the block style only, not
+ * a flow map such as `services: { app: ... }`; revisit when a repo writes its services that way.
+ */
+export function composeServices(text: string): string[] {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.trimEnd() === "services:");
+  if (start < 0) return [];
+  const services: string[] = [];
+  let indent: number | null = null;
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+    const depth = line.length - line.trimStart().length;
+    if (depth === 0) break;
+    indent ??= depth;
+    if (depth !== indent) continue;
+    const name = line.trim().split(":")[0]!.replaceAll('"', "").replaceAll("'", "");
+    if (name !== "") services.push(name);
+  }
+  return services;
+}
+
+const union = (names: readonly string[]) =>
+  names.length === 0 ? "never" : [...new Set(names)].sort().map((name) => JSON.stringify(name)).join(" | ");
+
+/** The text of `kitshn-env.d.ts`: the `kitshn` module, with the facts of this repo and, with a server, of its kitshn. */
+export function typesText(declarations: string, services: readonly string[], context: DeployContext | null): string {
+  const body = declarations
+    .replaceAll("export declare ", "export ")
+    .replaceAll("\ndeclare ", "\n")
+    .split("\n")
+    .map((line) => (line === "" ? line : `  ${line}`))
+    .join("\n");
+  const facts: string[] = [];
+  if (services.length > 0) facts.push(`readonly services: ${union(services)};`);
+  if (context !== null) {
+    facts.push(`readonly rooms: ${union(context.rooms.map((room) => room.name))};`);
+    facts.push(`readonly members: ${union(context.members.map((member) => member.name))};`);
+    for (const [field, kind] of [
+      ["secretStores", "secret-store"],
+      ["valueStores", "value-store"],
+    ] as const) {
+      const stores = Object.entries(context.stores).filter(([, store]) => store.kind === kind);
+      facts.push(
+        `readonly ${field}: {${stores.map(([id, store]) => `\n      readonly ${JSON.stringify(id)}: ${union(store.keys)};`).join("")}\n    };`,
+      );
+    }
+    const plugins = Object.entries(context.plugins).filter(
+      ([, plugin]) => plugin.schema !== null && jsonSchemaProblem(plugin.schema) === null,
+    );
+    facts.push(
+      `readonly plugins: {${plugins.map(([kind, plugin]) => `\n      readonly ${JSON.stringify(kind)}: ${jsonSchemaToTs(plugin.schema as JsonSchema, "      ")};`).join("")}\n    };`,
+    );
+  }
+  return [
+    `// Written by \`kitshn types\`${context === null ? "" : " from a kitshn server"}. Run it again after a change; do not edit it.`,
+    "// It holds names only, never a secret or a value. Keep it out of a public repo if its names are private.",
+    'declare module "kitshn" {',
+    body.trimEnd(),
+    `  interface KitshnFacts {${facts.map((fact) => `\n    ${fact}`).join("")}\n  }`,
+    "}",
+    "",
+  ].join("\n");
+}
+
+/** `kitshn types`: writes `kitshn-env.d.ts` in `dir`. */
+export async function types(dir: string, io: CliIo, client: OpClient | null): Promise<void> {
+  const context = client === null ? null : await deployContext(client);
+  const compose = ["compose.yaml", "compose.yml"].map((name) => join(dir, name)).find((path) => existsSync(path));
+  const services = compose === undefined ? [] : composeServices(readFileSync(compose, "utf8"));
+  const file = join(dir, TYPES_FILE);
+  writeFileSync(file, typesText(recipeDeclarations(), services, context));
+  io.out(file);
+  io.err(
+    `kitshn: wrote ${TYPES_FILE}. An editor without a tsconfig.json that includes it needs /// <reference path="./${TYPES_FILE}" /> at the top of ${RECIPE_FILE}.`,
+  );
+}
+
+/** A short line per env key of an app, for the Ask of its first deploy. */
+export const envSummary = (app: Apps[string]) =>
+  Object.entries(app.env ?? {}).map(([key, spec]) => ({
+    key,
+    kind: spec.kind,
+    optional: spec.kind === "literal" ? false : spec.optional === true,
+  }));
+

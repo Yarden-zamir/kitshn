@@ -1,6 +1,6 @@
-// The v3 recipe (docs/v3/architecture.md section 1.2, capabilities 6 and 7). Each app has exactly one plugin field: a
-// typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one. The CLI reads `kitshn.config.ts`
-// without running it, as in kitshn 2 (K-802), so a recipe holds values only.
+// The compiled v3 recipe (docs/v3/architecture.md section 1.2, capabilities 6 and 7; K-801 to K-804): the JSON that
+// `kitshn.recipe.ts` compiles to, which the CLI checks before a deploy and the Worker stores. Each app has exactly one
+// plugin field: a typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one.
 import {
   ACTION_NAME,
   UnknownPlaceholder,
@@ -11,11 +11,11 @@ import {
   placeholdersOf,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { AppKey, deployOrder, workerBindingNames } from "../recipe.ts";
+import { AppKey, deployOrder } from "../recipe.ts";
+import { EnvSchema, envSchemaIssues } from "./env.ts";
 
 /** The card ids of the kernel, so a recipe and the Worker never disagree on what an id is. */
 const CardId = kernelOps["card.move"].input.fields.cardId;
-const RoomId = kernelOps["card.move"].input.fields.toRoomId;
 /** The machine labels of the kernel (`place.set_labels`), so `runsOn` names only labels that a machine can carry. */
 const MachineLabels = kernelOps["place.set_labels"].input.fields.labels.check(Schema.isMinLength(1));
 
@@ -45,8 +45,6 @@ const RepoPath = Text.check(
     path.startsWith("/") || path.split("/").includes("..") ? "the path must be inside the repo" : undefined,
   ),
 );
-/** A store key is an environment variable name, because `stores.inject` hands keys to workloads as variables. */
-const StoreKey = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/));
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
 /** A plugin kind: the same rule as the plugin registry of the Worker. */
 export const PLUGIN_KIND = /^[a-z][a-z0-9-]{0,63}$/;
@@ -254,11 +252,6 @@ const pluginFields = {
     crons: Schema.optionalKey(
       Schema.Array(Schema.String.check(Schema.isPattern(/^\S+( \S+){4,5}$/))).check(Schema.isMaxLength(3)),
     ),
-    vars: Schema.optionalKey(
-      Schema.Record(Identifier, Schema.String.check(Schema.isMaxLength(5000))).check(
-        Schema.isMaxProperties(50),
-      ),
-    ),
     hostname: Schema.optionalKey(Hostnames),
   }),
   /** Every file under `output`, except dot files (K-805), to a `site` card of the `files` plugin. */
@@ -291,11 +284,48 @@ export const FIELD_TARGETS: Record<
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true },
 };
 
-/** A reference to a `secret-store` or `value-store` card. Without `keys`, the app takes every key. */
-const StoreRef = Schema.Struct({
-  kind: Schema.Literals(["secret-store", "value-store"]),
-  keys: Schema.optionalKey(Schema.Array(StoreKey).check(Schema.isMinLength(1), Schema.isUnique())),
+/** How long a suggested Wire lasts, such as `15m`, `1h` or `7d`. */
+export const EXPIRES_IN = /^([1-9][0-9]{0,3})([mhd])$/;
+/** Who a suggested Wire is for (`suggest.wires[].who`). */
+const Who = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("everyone") }),
+  Schema.Struct({ kind: Schema.Literal("member"), name: Text.check(Schema.isMaxLength(80)) }),
+  Schema.Struct({
+    kind: Schema.Literal("email"),
+    email: Schema.String.check(Schema.isPattern(/^[^\s@]{1,64}@[^\s@]{1,253}$/)),
+  }),
+  Schema.Struct({ kind: Schema.Literal("machine"), name: Text.check(Schema.isMaxLength(80)) }),
+  Schema.Struct({ kind: Schema.Literal("machine"), labels: MachineLabels }),
+  Schema.Struct({
+    kind: Schema.Literal("repo"),
+    repo: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/)),
+  }),
+]);
+export type Who = typeof Who.Type;
+/** A Wire that a first deploy suggests on the new card; the Owner keeps, changes or drops it in the Ask. */
+export const SuggestedWire = Schema.Struct({
+  who: Who,
+  level: Schema.Literals(["view", "use", "control"]),
+  ops: Schema.optionalKey(Schema.Array(Text.check(Schema.isMaxLength(120))).check(Schema.isMinLength(1), Schema.isMaxLength(20))),
+  needsPasskey: Schema.optionalKey(Schema.Boolean),
+  asks: Schema.optionalKey(Text.check(Schema.isMaxLength(80))),
+  expiresIn: Schema.optionalKey(Schema.String.check(Schema.isPattern(EXPIRES_IN))),
 });
+export type SuggestedWire = typeof SuggestedWire.Type;
+/** Where a first deploy puts a new card (`room`, a name or id) and its first Wires. Only a first deploy reads it. */
+export const Suggest = Schema.Struct({
+  room: Schema.optionalKey(Text.check(Schema.isMaxLength(80))),
+  wires: Schema.optionalKey(Schema.Array(SuggestedWire).check(Schema.isMaxLength(20))),
+});
+export type Suggest = typeof Suggest.Type;
+
+/** The milliseconds of an `expiresIn`. */
+export function expiresInMs(text: string): number {
+  const match = EXPIRES_IN.exec(text);
+  if (match === null) throw new Error(`${text} is no duration such as 15m, 1h or 7d.`);
+  const unit = { m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "m" | "h" | "d"];
+  return Number(match[1]) * unit;
+}
 
 const optionalPluginFields = Object.fromEntries(
   PLUGIN_FIELDS.map((field) => [field, Schema.optionalKey(pluginFields[field])]),
@@ -308,26 +338,28 @@ const App = Schema.Struct({
    * (`deploy.ensure_card`), and every other app deploys to the card with the app key as id.
    */
   card: Schema.optionalKey(CardId),
-  /** The Room (name or id) of a new card. kitshn reads it only when a first deploy creates the card. */
-  room: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
+  /** The Room and Wires of a new card. kitshn reads it only when a first deploy creates the card. */
+  suggest: Schema.optionalKey(Suggest),
   /** Branch that `push` deploys from (defaults to the repo's default branch in GitHub Actions). */
   branch: Schema.optionalKey(Text),
   /** K-820: the apps that deploy first. */
   needs: Schema.optionalKey(
     Schema.Struct({ apps: Schema.optionalKey(Schema.Array(AppKey).check(Schema.isMaxLength(9))) }),
   ),
-  /** The stores that the app takes values from, by store card id. */
-  stores: Schema.optionalKey(Schema.Record(CardId, StoreRef)),
+  /** The typed env of the app: secrets, values and constants (K-808). */
+  env: Schema.optionalKey(EnvSchema),
+  /** Store cards whose every key the app takes, besides `env`. */
+  stores: Schema.optionalKey(Schema.Array(CardId).check(Schema.isMaxLength(20), Schema.isUnique())),
   /**
    * Pull request previews:
    * - `hostname`: preview address pattern with `{pr}` (e.g. `app-pr-{pr}.example.com`). Enables ephemeral PR cards.
-   * - `room`: the Room id of new previews; default Private.
+   * - `suggest`: the Room and Wires of a new preview card; default Private.
    * - `stores`: swap a store for another store card, or `null` to leave it out.
    */
   previews: Schema.optionalKey(
     Schema.Struct({
       hostname: Schema.optionalKey(PreviewHostname),
-      room: Schema.optionalKey(RoomId),
+      suggest: Schema.optionalKey(Suggest),
       stores: Schema.optionalKey(Schema.Record(CardId, Schema.NullOr(CardId))),
     }),
   ),
@@ -341,10 +373,6 @@ export type Apps = { readonly [key: string]: App };
 
 const AppsSchema = Schema.Record(AppKey, App).check(Schema.isMinProperties(1), Schema.isMaxProperties(10));
 
-/** The recipe of a repo with one app; its key is `app` (K-804). */
-export const defineApp = <const T extends App>(app: T): T => app;
-/** The recipe of a repo with several apps, by key. */
-export const defineApps = <const T extends Apps>(apps: T): T => apps;
 
 export interface RecipeIssue {
   /** Dot path, such as `web.compose.file`. Empty for the whole recipe. */
@@ -439,29 +467,42 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   // Docker takes only lowercase project names, and the daemon names the project after the card.
   if (field === "compose" && app.card !== undefined && !COMPOSE_PROJECT.test(app.card))
     issue("card", `A Compose card id is lowercase letters, digits, - and _; ${app.card} is not.`);
-  if (app.room !== undefined && cardOf(key, app) !== null)
+  if (app.suggest !== undefined && cardOf(key, app) !== null)
     issue(
-      "",
-      "Set room only on a compose or cf-app app without card: it sets up the card that a first deploy creates.",
+      "suggest",
+      "Set suggest only on a compose or cf-app app without card: it sets up the card that a first deploy creates.",
     );
   if (field === "cf-app") {
     const cf = app["cf-app"]!;
     if (cf.main === undefined && cf.assets === undefined) issue("cf-app", "Set main, assets, or both.");
     if (cf.main !== undefined && cf.compatibilityDate === undefined)
       issue("cf-app.compatibilityDate", "A Worker with main needs compatibilityDate.");
-    const names = workerBindingNames(cf);
+    const names = [
+      ...(cf.assets === undefined ? [] : ["ASSETS"]),
+      ...(cf.kv ?? []),
+      ...Object.keys(cf.durableObjects ?? {}),
+      ...Object.keys(app.env ?? {}),
+    ];
     const twice = names.find((name, index) => names.indexOf(name) !== index);
     if (twice !== undefined) issue("cf-app", `The binding name ${twice} is used twice.`);
   }
+  for (const { key: name, message } of envSchemaIssues(app.env ?? {})) issue(`env.${name}`, message);
+  if (app.previews !== undefined && !isEnsuredField(field))
+    issue("previews", "Only a compose or cf-app app has previews.");
   if (app.plugin !== undefined && TAKEN_KINDS.has(app.plugin.kind))
     issue("plugin.kind", `"${app.plugin.kind}" is a built-in kind: use its typed field.`);
 
-  const stores = app.stores ?? {};
-  if (Object.keys(stores).length > 0 && !target.env) issue("stores", `A ${field} app takes no store values.`);
-  if (field === "cf-app" && app["cf-app"]?.main === undefined && Object.keys(stores).length > 0)
-    issue("stores", "A static cf-app without main takes no store values.");
+  const stores = app.stores ?? [];
+  const takesEnv = stores.length > 0 || Object.keys(app.env ?? {}).length > 0;
+  if (takesEnv && !target.env) issue("env", `A ${field} app takes no env or store values.`);
+  if (field === "cf-app" && app["cf-app"]?.main === undefined && takesEnv)
+    issue("env", "A static cf-app without main takes no env or store values.");
+  const swappable = new Set([
+    ...stores,
+    ...Object.values(app.env ?? {}).flatMap((spec) => (spec.kind !== "literal" && spec.from !== undefined ? [spec.from] : [])),
+  ]);
   for (const [store, replacement] of Object.entries(app.previews?.stores ?? {})) {
-    if (!Object.hasOwn(stores, store))
+    if (!swappable.has(store))
       issue(`previews.stores.${store}`, `${store} is not one of the stores of this app.`);
     else if (replacement === store)
       issue(`previews.stores.${store}`, "A preview store must differ from the store it replaces.");

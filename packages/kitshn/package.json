@@ -36,7 +36,6 @@
     "build": "rm -rf dist && node scripts/build.ts && tsc -p tsconfig.build.json"
   },
   "devDependencies": {
-    "@babel/parser": "8.1.5",
     "@kitshn/core": "workspace:*",
     "@types/node": "24.19.4",
     "effect": "4.2.0",

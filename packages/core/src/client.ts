@@ -9,6 +9,7 @@ export * from "./ask.ts";
 export * from "./jobs.ts";
 export * from "./base64.ts";
 export * from "./session.ts";
+export * from "./json-schema.ts";
 export type {
   ActionOpInput,
   ExecOpInput,
