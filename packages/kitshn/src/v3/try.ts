@@ -140,7 +140,9 @@ export function localEnv(
     else out[name] = local.value;
   }
   if (problems.length > 0)
-    fail(`the env of ${key} is not ready: ${problems.join("; ")}. Set the keys in ${LOCAL_ENV_FILE} or with --env.`);
+    fail(
+      `the env of ${key} is not ready: ${problems.join("; ")}. Set the keys in ${LOCAL_ENV_FILE} or with --env.`,
+    );
   return out;
 }
 

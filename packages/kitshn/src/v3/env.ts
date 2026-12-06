@@ -134,7 +134,9 @@ export function envConstraint(spec: EnvSpec): string {
   if (spec.kind === "value") {
     if (spec.type === "oneOf") parts.push(`oneOf ${(spec.values ?? []).join("|")}`);
     else if (spec.type === "int")
-      parts.push(spec.min !== undefined || spec.max !== undefined ? `${spec.min ?? ""}..${spec.max ?? ""}` : "int");
+      parts.push(
+        spec.min !== undefined || spec.max !== undefined ? `${spec.min ?? ""}..${spec.max ?? ""}` : "int",
+      );
     else parts.push(spec.type);
     if (spec.maxLength !== undefined) parts.push(`max ${spec.maxLength}`);
   }
@@ -176,7 +178,8 @@ export function localEnvValue(
 ): { readonly value: string | null } | { readonly problem: string } {
   if (spec.kind === "literal") return { value: spec.value };
   if (preview && spec.preview === "block") return { value: null };
-  if (preview && spec.kind === "value" && typeof spec.preview === "object") return { value: spec.preview.value };
+  if (preview && spec.kind === "value" && typeof spec.preview === "object")
+    return { value: spec.preview.value };
   const value = given ?? (spec.kind === "value" ? spec.default : undefined);
   if (value === undefined) return spec.optional === true ? { value: null } : { problem: "is missing" };
   const problem = envValueProblem(spec, value);

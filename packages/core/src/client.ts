@@ -20,4 +20,13 @@ export type {
   RunOutput,
   SessionGrant,
 } from "./exec-ops.ts";
-export type { AskDuration, OpError, OpInput, OpName, OpOutput, OpResult } from "./ops.ts";
+export type {
+  ApprovedRoom,
+  ApprovedWire,
+  AskDuration,
+  OpError,
+  OpInput,
+  OpName,
+  OpOutput,
+  OpResult,
+} from "./ops.ts";

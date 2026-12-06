@@ -43,13 +43,17 @@ export function loadRecipe(
   const apps = evaluateRecipe(dir, inputs, io.env);
   const leaks = leakedSecrets(JSON.stringify(apps) ?? "", { secrets }, io.env);
   if (leaks.length > 0)
-    return fail(`${RECIPE_FILE} put the value of ${leaks.join(", ")} into the recipe; kitshn sends no recipe with a secret.`);
+    return fail(
+      `${RECIPE_FILE} put the value of ${leaks.join(", ")} into the recipe; kitshn sends no recipe with a secret.`,
+    );
   const issues = validateRecipe(apps);
   if (issues.length > 0)
     return fail(
       `${RECIPE_FILE} has ${issues.length} issue(s):\n${issues.map((issue) => `  ${issue.path || "(recipe)"}: ${issue.message}`).join("\n")}`,
     );
-  const sha256 = createHash("sha256").update(readFileSync(join(dir, RECIPE_FILE))).digest("hex");
+  const sha256 = createHash("sha256")
+    .update(readFileSync(join(dir, RECIPE_FILE)))
+    .digest("hex");
   return { apps: apps as Apps, inputs, sha256 };
 }
 
@@ -67,7 +71,9 @@ export async function deployContext(client: OpClient): Promise<DeployContext> {
   try {
     return Schema.decodeUnknownSync(DeployContext)(data);
   } catch {
-    return fail("deploy.context answered in a shape this CLI does not know; use the CLI of the server's release.");
+    return fail(
+      "deploy.context answered in a shape this CLI does not know; use the CLI of the server's release.",
+    );
   }
 }
 
@@ -85,10 +91,13 @@ export async function warnUntrusted(dir: string, io: CliIo, context: DeployConte
   let ownerId = io.env["GITHUB_REPOSITORY_OWNER_ID"] ?? null;
   if (ownerId === null) {
     try {
-      const response = await (io.fetch ?? fetch)(new URL(`https://api.github.com/users/${encodeURIComponent(repo.owner)}`), {
-        headers: { accept: "application/vnd.github+json", "user-agent": "kitshn-cli" },
-        signal: AbortSignal.timeout(3000),
-      });
+      const response = await (io.fetch ?? fetch)(
+        new URL(`https://api.github.com/users/${encodeURIComponent(repo.owner)}`),
+        {
+          headers: { accept: "application/vnd.github+json", "user-agent": "kitshn-cli" },
+          signal: AbortSignal.timeout(3000),
+        },
+      );
       const body = response.ok ? ((await response.json()) as { id?: unknown }) : null;
       ownerId = typeof body?.id === "number" ? String(body.id) : null;
     } catch {
@@ -109,16 +118,19 @@ export function jsonDiff(before: unknown, after: unknown): string[] {
   const a = JSON.stringify(before, null, 2).split("\n");
   const b = JSON.stringify(after, null, 2).split("\n");
   // Longest common subsequence: recipes are small, so O(n·m) is fine.
-  const table = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  const table = Array.from({ length: a.length + 1 }, () => Array.from({ length: b.length + 1 }, () => 0));
   for (let i = a.length - 1; i >= 0; i--)
     for (let j = b.length - 1; j >= 0; j--)
-      table[i]![j] = a[i] === b[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
+      table[i]![j] =
+        a[i] === b[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
   const lines: { mark: " " | "+" | "-"; text: string }[] = [];
   let i = 0;
   let j = 0;
   while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) lines.push({ mark: " ", text: a[i++]! }), j++;
-    else if (j < b.length && (i === a.length || table[i]![j + 1]! >= table[i + 1]![j]!))
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      lines.push({ mark: " ", text: a[i++]! });
+      j++;
+    } else if (j < b.length && (i === a.length || table[i]![j + 1]! >= table[i + 1]![j]!))
       lines.push({ mark: "+", text: b[j++]! });
     else lines.push({ mark: "-", text: a[i++]! });
   }
@@ -141,7 +153,8 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   for (const [key, app] of Object.entries(loaded.apps)) {
     if (app.plugin === undefined) continue;
     const declared = context.plugins[app.plugin.kind];
-    if (declared === undefined || declared.schema === null || jsonSchemaProblem(declared.schema) !== null) continue;
+    if (declared === undefined || declared.schema === null || jsonSchemaProblem(declared.schema) !== null)
+      continue;
     for (const issue of validateJsonSchema(declared.schema as JsonSchema, app.plugin.config)) {
       ok = false;
       io.err(`kitshn: ${key}.plugin.config${issue.path === "" ? "" : `.${issue.path}`}: ${issue.message}`);
@@ -158,20 +171,29 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
     if (cardId === null || app.env === undefined) continue;
     const checked = await client.call("stores.check", { cardId, env: app.env });
     if (!checked.ok) {
-      io.err(`kitshn: ${key}: stores.check: ${"error" in checked ? checked.error.message : "waits for approval"}`);
+      io.err(
+        `kitshn: ${key}: stores.check: ${"error" in checked ? checked.error.message : "waits for approval"}`,
+      );
       continue;
     }
     const result = Schema.decodeUnknownSync(AppEnvCheck)(checked.data);
     for (const each of result.keys) {
-      const where = each.source === null ? "" : ` (${each.source.storeId}.${each.source.storeKey}, ${each.source.via})`;
+      const where =
+        each.source === null ? "" : ` (${each.source.storeId}.${each.source.storeKey}, ${each.source.via})`;
       const preview = each.previewStatus === each.status ? "" : `; previews: ${each.previewStatus}`;
-      io.out(`${key}.env.${each.key}: ${each.status}${where}${each.message === null ? "" : ` – ${each.message}`}${preview}`);
+      io.out(
+        `${key}.env.${each.key}: ${each.status}${where}${each.message === null ? "" : ` – ${each.message}`}${preview}`,
+      );
     }
     if (result.keys.some((each) => blocks(each.status))) ok = false;
   }
   if (current !== null) {
     const diff = jsonDiff(current.apps, loaded.apps);
-    io.out(diff.length === 0 ? "The recipe is the same as the stored one." : ["Changes to the stored recipe:", ...diff].join("\n"));
+    io.out(
+      diff.length === 0
+        ? "The recipe is the same as the stored one."
+        : ["Changes to the stored recipe:", ...diff].join("\n"),
+    );
   } else if (repo !== null) io.out("No stored recipe yet: the first production deploy stores it.");
   return ok;
 }
@@ -198,10 +220,14 @@ function recipeDeclarations(): string {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const out = mkdtempSync(join(tmpdir(), "kitshn-dts-"));
   try {
-    execFileSync(join(root, "node_modules/.bin/tsc"), ["-p", "tsconfig.build.json", "--outDir", out, "--emitDeclarationOnly"], {
-      cwd: root,
-      stdio: "pipe",
-    });
+    execFileSync(
+      join(root, "node_modules/.bin/tsc"),
+      ["-p", "tsconfig.build.json", "--outDir", out, "--emitDeclarationOnly"],
+      {
+        cwd: root,
+        stdio: "pipe",
+      },
+    );
     return readFileSync(join(out, "index.d.ts"), "utf8");
   } finally {
     rmSync(out, { recursive: true, force: true });
@@ -231,10 +257,19 @@ export function composeServices(text: string): string[] {
 }
 
 const union = (names: readonly string[]) =>
-  names.length === 0 ? "never" : [...new Set(names)].sort().map((name) => JSON.stringify(name)).join(" | ");
+  names.length === 0
+    ? "never"
+    : [...new Set(names)]
+        .sort()
+        .map((name) => JSON.stringify(name))
+        .join(" | ");
 
 /** The text of `kitshn-env.d.ts`: the `kitshn` module, with the facts of this repo and, with a server, of its kitshn. */
-export function typesText(declarations: string, services: readonly string[], context: DeployContext | null): string {
+export function typesText(
+  declarations: string,
+  services: readonly string[],
+  context: DeployContext | null,
+): string {
   const body = declarations
     .replaceAll("export declare ", "export ")
     .replaceAll("\ndeclare ", "\n")
@@ -267,7 +302,7 @@ export function typesText(declarations: string, services: readonly string[], con
     "// It holds names only, never a secret or a value. Keep it out of a public repo if its names are private.",
     'declare module "kitshn" {',
     body.trimEnd(),
-    `  interface KitshnFacts {${facts.map((fact) => `\n    ${fact}`).join("")}\n  }`,
+    `  export interface KitshnFacts {${facts.map((fact) => `\n    ${fact}`).join("")}\n  }`,
     "}",
     "",
   ].join("\n");
@@ -276,7 +311,9 @@ export function typesText(declarations: string, services: readonly string[], con
 /** `kitshn types`: writes `kitshn-env.d.ts` in `dir`. */
 export async function types(dir: string, io: CliIo, client: OpClient | null): Promise<void> {
   const context = client === null ? null : await deployContext(client);
-  const compose = ["compose.yaml", "compose.yml"].map((name) => join(dir, name)).find((path) => existsSync(path));
+  const compose = ["compose.yaml", "compose.yml"]
+    .map((name) => join(dir, name))
+    .find((path) => existsSync(path));
   const services = compose === undefined ? [] : composeServices(readFileSync(compose, "utf8"));
   const file = join(dir, TYPES_FILE);
   writeFileSync(file, typesText(recipeDeclarations(), services, context));
@@ -293,4 +330,3 @@ export const envSummary = (app: Apps[string]) =>
     kind: spec.kind,
     optional: spec.kind === "literal" ? false : spec.optional === true,
   }));
-

@@ -5,9 +5,13 @@
 // - `deploy.compose_start` / `deploy.job_status`: asynchronous Compose source-bundle deploys on the target machine
 //   daemon over `/connect`, avoiding Cloudflare's 100s proxy timeout on long Docker/Rust builds.
 import {
+  EVERYONE_MEMBER_ID,
   PLACE_KIND,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
+  jsonSchemaProblem,
+  type ApprovedRoom,
+  type ApprovedWire,
   callerLeaves,
   cardTarget,
   effectiveAudience,
@@ -21,9 +25,28 @@ import {
   type RoomId,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
-import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
-import { RecipeActions, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import {
+  CF_APP_KIND,
+  COMPOSE_APP_KIND,
+  SECRET_STORE,
+  VALUE_STORE,
+  pluginNameProblem,
+} from "../shared/kinds.ts";
+import type { JobCommand, PluginReport } from "../../../../daemon/src/v3/protocol.ts";
+import {
+  RecipeActions,
+  Suggest,
+  validateRecipe,
+  type RecipeAction,
+} from "../../../../kitshn/src/v3/recipe.ts";
+import { DeployContext, RecipeSnapshot, StoredRecipe } from "../../../../kitshn/src/v3/context.ts";
+import { opNames, routeOpNames } from "@kitshn/core";
+import { sqlValues } from "../plugins/sql.ts";
+import { Writer } from "./changes.ts";
+import { commit } from "./op.ts";
+import { recipeByCard, recipeByRepo, recipeByRepoId, saveRecipe, RECIPE_KIND } from "./recipes.ts";
+import { cardRooms, defaultWires, resolveSuggest, writeRoom, writeWires } from "./suggest.ts";
+import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { holdsTopRoom } from "./state.ts";
@@ -74,7 +97,6 @@ const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 const PrNumber = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(9_999_999));
 /** The key of one app of a repo, as `AppKey` of the kitshn recipe (packages/kitshn/src/v3/recipe.ts). */
 const AppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/));
-const RoomIdSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/));
 
 const newJobNumber = () => Number(crypto.getRandomValues(new BigUint64Array(1))[0]! >> 11n);
 
@@ -228,7 +250,29 @@ export interface DeployPluginConfig {
   readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[]) => void;
   /** Deletes an R2 bundle when a compose job fails to dispatch. */
   readonly onBundleDone?: (bundleId: string) => void;
+  /** The zones and the trusted GitHub owners of this kitshn, for `deploy.context`. */
+  readonly context?: () => {
+    readonly zone: string | null;
+    readonly zones: readonly string[];
+    readonly trustedOwners: readonly string[];
+  };
+  /** The plugins that a connected machine reports, for the external plugin schemas of `deploy.context`. */
+  readonly machinePlugins?: (placeId: CardId) => readonly PluginReport[];
 }
+
+/** The namespaces of the kernel ops, which no external plugin takes as its name. */
+const KERNEL_NAMESPACES: ReadonlySet<string> = new Set(
+  [...opNames, ...routeOpNames].map((name) => name.split(".")[0]!),
+);
+/** A stored recipe holds at most this much JSON. */
+const RECIPE_MAX_BYTES = 256 * 1024;
+const EnvSummary = Schema.Array(
+  Schema.Struct({
+    key: Schema.String,
+    kind: Schema.Literals(["secret", "value", "literal"]),
+    optional: Schema.Boolean,
+  }),
+).check(Schema.isMaxLength(100));
 
 export function deployPlugin(config: DeployPluginConfig): Plugin {
   const { sql, storage, bridge, publish } = config;
@@ -254,19 +298,39 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     op: ENSURE_OP,
   });
 
-  /** The Room of a new app card: the asked Room, else a Room named Deployments, else Private. */
-  function targetRoom(graph: Graph, room: string | null | undefined): RoomId {
-    // The top Room holds no cards, so a recipe `room` never names it, even when it reads `kitshn`.
-    const rooms = [...graph.rooms.values()].filter((each) => each.id !== KITSHN_ROOM_ID);
-    if (room !== undefined && room !== null) {
-      const wanted = room.toLowerCase();
-      const found =
-        rooms.find((each) => each.id === room) ?? rooms.find((each) => each.name.toLowerCase() === wanted);
-      if (found === undefined) throw new PluginError("invalid", `No Room ${room}.`);
-      return found.id;
-    }
-    return rooms.find((each) => each.name === "Deployments")?.id ?? PRIVATE_ROOM_ID;
-  }
+  /** The Room of a new app card when the recipe suggests none, or one that does not exist: Deployments, else Private. */
+  const defaultRoom = (graph: Graph): RoomId =>
+    cardRooms(graph).find((each) => each.name === "Deployments")?.id ?? PRIVATE_ROOM_ID;
+  const sees = (
+    graph: Graph,
+    memberId: MemberId,
+    target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>,
+    now: number,
+  ) =>
+    evaluateRule(
+      graph,
+      {
+        caller: memberId,
+        passkey: false,
+        requirements: [{ ...target, level: "view", op: "deploy.context" }],
+      },
+      now,
+    ).verdict === "run";
+  /** Whether the caller may read a stored recipe: it sees one of its cards. */
+  const readsRecipe = (graph: Graph, memberId: MemberId, stored: StoredRecipe, now: number) =>
+    Object.values(stored.current.cards).some(
+      (cardId) =>
+        graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now),
+    );
+  /** Whether everyone reaches a target, at any level and with no Ask. */
+  const reachesEveryone = (
+    graph: Graph,
+    target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>,
+    now: number,
+  ) =>
+    effectiveAudience(graph, target, now).grants.some(
+      (grant) => grant.leafId === EVERYONE_MEMBER_ID && grant.asks === null,
+    );
 
   return {
     kind: DEPLOY_PLUGIN,
@@ -280,12 +344,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           runsOn: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
-          room: Schema.optionalKey(Schema.NullOr(Text)),
+          /** The Room and Wires that the recipe suggests for a new card; only a first deploy reads it. */
+          suggest: Schema.optionalKey(Schema.NullOr(Suggest)),
+          /** The env keys of the app, which the Ask of a first deploy lists. */
+          envSummary: Schema.optionalKey(EnvSummary),
         }),
         output: Schema.Struct({
           cardId: CardIdSchema,
           created: Schema.Boolean,
           placeId: Schema.NullOr(CardIdSchema),
+          /** The Room of a new card; null for a card that existed. */
+          roomId: Schema.NullOr(Schema.String),
+          /** The parts of the suggestion that kitshn did not make, and why. */
+          skipped: Schema.Array(Schema.String),
         }),
         level: "control",
         // The handler gates itself with `gateDeployEnsure`: what it needs depends on whether the card exists yet.
@@ -326,7 +397,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 now,
               });
             }
-            return { cardId, created: false, placeId: (existing.placeId as CardId | null) ?? null };
+            return {
+              cardId,
+              created: false,
+              placeId: (existing.placeId as CardId | null) ?? null,
+              roomId: null,
+              skipped: [],
+            };
           }
 
           // Case B: the first deploy creates the card.
@@ -341,9 +418,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           refusePaused();
           config.validateHostnames?.(cardId, input.hostnames);
-          const roomId = targetRoom(graph, input.room);
+          // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
+          // runs on the default Room meanwhile.
+          const suggestion = resolveSuggest(graph, input.suggest);
+          const roomId = suggestion.roomId ?? defaultRoom(graph);
           const roomNeed = control(roomTarget(roomId));
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
+          const deploy: NonNullable<AskSpec["deploy"]> = {
+            roomId,
+            missingRoom: suggestion.missingRoom,
+            wires: suggestion.wires,
+            envSummary: input.envSummary ?? [],
+          };
+          // The approval binds the whole suggestion, so a recipe that suggests something else asks again.
+          const bind = { suggest: input.suggest ?? null };
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
           const runsOn = [
@@ -354,19 +442,27 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const what = input.kind === CF_APP_KIND ? "Worker app" : "Compose app";
           const where =
             input.kind === CF_APP_KIND ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
+          const suggested =
+            suggestion.missingRoom === null && suggestion.wires.length === 0
+              ? ""
+              : `; suggests${suggestion.missingRoom === null ? "" : ` the new Room "${suggestion.missingRoom}"`}${suggestion.wires.length === 0 ? "" : ` ${suggestion.wires.length} Wire(s)`}`;
           const text =
             `${ENSURE_OP} ${cardId}: create ${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
-            `hostnames: ${hostnames.toSorted().join(", ") || "none"}`;
+            `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}`;
           let placeId: CardId | null = null;
+          let answer: AskSpec["answer"] = null;
           if (input.kind === CF_APP_KIND) {
-            await gateDeployEnsure(storage, caller.memberId, {
+            const gated = await gateDeployEnsure(storage, caller.memberId, {
               askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
               requirements: [roomNeed],
               ...(repoRun === undefined ? {} : { repoRun }),
+              deploy,
+              bind,
               now,
             });
+            answer = gated.answer;
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
             const verdictOn = (place: PlaceCandidate) =>
@@ -394,8 +490,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               requirements,
               placeCriteria: { runsOn },
               ...(repoRun === undefined ? {} : { repoRun }),
+              deploy,
+              bind,
               now,
             });
+            answer = gated.answer;
             placeId = gated.chosenPlaceId ?? direct?.id ?? askedPlace?.id ?? null;
             if (placeId === null)
               throw new PluginError(
@@ -409,11 +508,48 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const current = loadGraph(sql);
           if (current.cards.has(cardId))
             throw new PluginError("invalid", `Card ${cardId} was made meanwhile. Run the deploy again.`);
-          if (targetRoom(current, input.room) !== roomId)
+          if (
+            answer?.room === undefined &&
+            (resolveSuggest(current, input.suggest).roomId ?? defaultRoom(current)) !== roomId
+          )
             throw new PluginError(
               "invalid",
               `The Room of ${cardId} changed meanwhile. Run the deploy again.`,
             );
+          // What the approver picked wins. With no Ask, the caller makes what it may: a new Room or Member only with
+          // `control` on the Room `kitshn`, and every Wire on its own new card.
+          const skipped = suggestion.wires.flatMap((wire) =>
+            wire.skipped === null ? [] : [`the Wire for ${wire.label}: ${wire.skipped}`],
+          );
+          let room: ApprovedRoom | null;
+          let wires: ApprovedWire[];
+          if (answer !== null) {
+            room = answer.room ?? null;
+            wires = answer.wires === undefined ? defaultWires(suggestion.wires) : [...answer.wires];
+          } else {
+            const holdsTop = holdsTopRoom(current, caller.memberId, ENSURE_OP, now);
+            room = suggestion.missingRoom !== null && holdsTop ? { create: suggestion.missingRoom } : null;
+            if (suggestion.missingRoom !== null && !holdsTop)
+              skipped.push(
+                `the new Room "${suggestion.missingRoom}": it needs control on kitshn, so the card went to ${roomName}`,
+              );
+            wires = defaultWires(suggestion.wires);
+            for (const wire of suggestion.wires) {
+              if (wire.skipped !== null || wire.create === null) continue;
+              if (!holdsTop) {
+                skipped.push(`the Wire for ${wire.label}: a new Member needs control on kitshn`);
+                continue;
+              }
+              wires.push({
+                who: { create: wire.create },
+                level: wire.level,
+                ops: wire.ops,
+                needsPasskey: wire.needsPasskey,
+                asks: wire.asks as MemberId | null,
+                expiresIn: wire.expiresIn,
+              });
+            }
+          }
           if (placeId !== null && current.cards.get(placeId)?.kind !== PLACE_KIND)
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
           config.validateHostnames?.(cardId, hostnames);
@@ -430,17 +566,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
             ...(input.kind === CF_APP_KIND ? { script: defaultScriptName(cardId) } : { project: cardId }),
           } as store.Json;
-          storage.transactionSync(() => {
-            store.putCard(sql, {
-              id: cardId,
-              kind: input.kind,
-              placeId,
-              roomId,
-              body,
-            });
+          // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
+          const finalRoomId = storage.transactionSync(() => {
+            const writer = new Writer(sql);
+            const placed = writeRoom(writer, current, room, roomId);
+            writer.card(cardId, { id: cardId, kind: input.kind, placeId, roomId: placed, body });
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.
-            store.putWire(sql, {
-              id: previewWireId(cardId, caller.memberId),
+            const deployerWire = previewWireId(cardId, caller.memberId);
+            writer.wire(deployerWire, {
+              id: deployerWire,
               targetKind: "card",
               targetId: cardId,
               who: caller.memberId,
@@ -450,10 +584,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               asks: null,
               endsAt: null,
             });
+            writeWires(sql, writer, current, { cardId, wires, now });
+            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, now, null);
+            return placed;
           });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
-          return { cardId, created: true, placeId };
+          return { cardId, created: true, placeId, roomId: finalRoomId, skipped };
         },
       }),
       preview_ensure: callOp({
@@ -462,9 +599,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           cardId: CardIdSchema,
           pr: PrNumber,
           hostname: Hostname,
-          roomId: Schema.optionalKey(Schema.NullOr(RoomIdSchema)),
+          /** The Room (name or id) and Wires of a new preview card; default Private. */
+          suggest: Schema.optionalKey(Schema.NullOr(Suggest)),
         }),
-        output: Schema.Struct({ cardId: CardIdSchema }),
+        output: Schema.Struct({ cardId: CardIdSchema, skipped: Schema.Array(Schema.String) }),
         ...onCard("control"),
         async run(context, input) {
           checkPrMatch(input.pr, context.caller);
@@ -487,14 +625,26 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             context.now,
           );
           config.validateHostnames?.(previewId, [input.hostname]);
-          const hasRoom = (id: string) => store.getRoom(sql, id) !== null;
+          // Preview guard: a preview opens to everyone only when its app does, or when an admin deploys it.
+          const opens = isAdmin || reachesEveryone(graph, cardTarget(input.cardId), context.now);
+          const skipped: string[] = [];
+          const suggestion = existing === null ? resolveSuggest(graph, input.suggest) : null;
+          const requested = suggestion?.roomId ?? null;
+          if (suggestion?.missingRoom != null)
+            skipped.push(`the Room "${suggestion.missingRoom}": a preview creates no Room`);
           let targetRoomId: RoomId;
           if (existing !== null) {
             targetRoomId = existing.roomId as RoomId;
-          } else if (input.roomId && hasRoom(input.roomId)) {
-            const requested = input.roomId as RoomId;
-            if (requested === KITSHN_ROOM_ID)
-              throw new PluginError("invalid", "The kitshn Room holds no cards.");
+          } else if (
+            requested !== null &&
+            !opens &&
+            reachesEveryone(graph, roomTarget(requested), context.now)
+          ) {
+            skipped.push(
+              `the Room ${graph.rooms.get(requested)?.name ?? requested}: it opens to everyone, and the app does not`,
+            );
+            targetRoomId = PRIVATE_ROOM_ID;
+          } else if (requested !== null) {
             const allowedRoom =
               requested === (parent.roomId as RoomId) ||
               requested === PRIVATE_ROOM_ID ||
@@ -562,9 +712,33 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               endsAt: null,
             });
           }
+          // The Wires of a new preview: only for Members that exist, and to everyone only past the preview guard.
+          if (existing === null && suggestion !== null) {
+            const wires = defaultWires(suggestion.wires).filter((wire) => {
+              const everyone = "memberId" in wire.who && wire.who.memberId === EVERYONE_MEMBER_ID;
+              if (everyone && !opens)
+                skipped.push("the Wire for everyone: the app does not open to everyone");
+              return !everyone || opens;
+            });
+            for (const wire of suggestion.wires)
+              if (wire.skipped !== null || wire.create !== null)
+                skipped.push(`the Wire for ${wire.label}: ${wire.skipped ?? "a preview creates no Member"}`);
+            if (wires.length > 0) {
+              const writer = new Writer(sql);
+              writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now });
+              commit(
+                sql,
+                writer,
+                context.caller.memberId,
+                `deploy.preview_ensure ${previewId}`,
+                context.now,
+                null,
+              );
+            }
+          }
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
-          return { cardId: previewId };
+          return { cardId: previewId, skipped };
         },
       }),
       preview_remove: callOp({
@@ -747,6 +921,172 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             output: since >= summary.length ? "" : summary.slice(since),
             offset: summary.length,
           };
+        },
+      }),
+      context: callOp({
+        description:
+          "Read what a recipe may use on this kitshn: its zones, the Rooms, Member sets and store keys that the caller sees, external plugin schemas, and the trusted GitHub owners. Never a value.",
+        input: Schema.Struct({}),
+        output: DeployContext,
+        level: "view",
+        read: "caller",
+        requires: () => [],
+        async run(context) {
+          const graph = loadGraph(sql);
+          const memberId = context.caller.memberId;
+          const facts = config.context?.() ?? { zone: null, zones: [], trustedOwners: [] };
+          const rooms = cardRooms(graph)
+            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now))
+            .map((room) => ({ id: room.id, name: room.name }));
+          // The names of the Member sets are part of the map, so a caller that does not see the Room kitshn gets
+          // only everyone.
+          const members = [
+            { id: EVERYONE_MEMBER_ID, name: "everyone" },
+            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now)
+              ? [...graph.members.values()]
+                  .filter((member) => member.kind === "set")
+                  .map((member) => ({ id: member.id, name: member.name ?? member.id }))
+              : []),
+          ];
+          const values = sqlValues(sql);
+          const stores: Record<
+            string,
+            { kind: "secret-store" | "value-store"; title: string; keys: string[] }
+          > = {};
+          const plugins: Record<string, { schema: unknown; env: boolean; backup: boolean }> = {};
+          for (const card of graph.cards.values()) {
+            if (!sees(graph, memberId, cardTarget(card.id), context.now)) continue;
+            if (card.kind === SECRET_STORE || card.kind === VALUE_STORE)
+              stores[card.id] = {
+                kind: card.kind,
+                title: cardTitle(card),
+                keys: values.keys(card.id).filter((key) => !key.startsWith("preview:")),
+              };
+            if (card.kind !== PLACE_KIND) continue;
+            for (const report of config.machinePlugins?.(card.id) ?? []) {
+              if (!report.external || report.recipe === undefined) continue;
+              if (pluginNameProblem(report.plugin, KERNEL_NAMESPACES) !== null) continue;
+              const schema = report.recipe.schema ?? null;
+              if (schema !== null && jsonSchemaProblem(schema) !== null) continue;
+              plugins[report.plugin] ??= {
+                schema,
+                env: report.recipe.env ?? false,
+                backup: report.recipe.backup ?? false,
+              };
+            }
+          }
+          return {
+            zone: facts.zone,
+            zones: [...facts.zones],
+            rooms,
+            members,
+            stores,
+            plugins,
+            trustedOwners: [...facts.trustedOwners],
+          };
+        },
+      }),
+      recipe_save: callOp({
+        description:
+          "Store the compiled recipe of a production deploy for its GitHub repo, so the map and agents read it without running repo code.",
+        input: Schema.Struct({
+          source: RecipeSnapshot.fields.source,
+          inputs: RecipeSnapshot.fields.inputs,
+          apps: RecipeSnapshot.fields.apps,
+          cards: Schema.Record(Schema.String, CardIdSchema).check(
+            Schema.isMinProperties(1),
+            Schema.isMaxProperties(10),
+          ),
+        }),
+        output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
+        level: "control",
+        requires: (input) =>
+          Object.values(input.cards).map((cardId) => ({ ...cardTarget(cardId), level: "control" as const })),
+        async run(context, input) {
+          // A preview runs code of a pull request, so it never replaces what production declares.
+          if (context.caller.preview)
+            throw new PluginError("refused", "A pull request preview does not store its recipe.");
+          const repoId = context.caller.oidcRepoId ?? null;
+          const repo = callerRepo(loadGraph(sql), context.caller.memberId);
+          if (repoId === null || repo === null)
+            throw new PluginError("invalid", "Only a GitHub Actions deploy of a repo stores its recipe.");
+          const issues = validateRecipe(input.apps);
+          if (issues.length > 0)
+            throw new PluginError(
+              "invalid",
+              `The recipe has issues: ${issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
+            );
+          if (new TextEncoder().encode(JSON.stringify(input)).byteLength > RECIPE_MAX_BYTES)
+            throw new PluginError("invalid", `A stored recipe holds at most ${RECIPE_MAX_BYTES} bytes.`);
+          const replaced = recipeByRepoId(sql, repoId) !== null;
+          saveRecipe(sql, repoId, repo, { ...input, at: context.now });
+          return { repoId, replaced };
+        },
+      }),
+      recipe_read: callOp({
+        description:
+          "Read the compiled recipe that the last production deploy stored, with the one before it, by card, GitHub repo id or owner/name.",
+        input: Schema.Union([
+          Schema.Struct({ cardId: CardIdSchema }),
+          Schema.Struct({ repoId: Schema.String.check(Schema.isPattern(/^[0-9]{1,20}$/)) }),
+          Schema.Struct({ repo: Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(140)) }),
+        ]),
+        output: StoredRecipe,
+        level: "view",
+        read: "caller",
+        requires: () => [],
+        async run(context, input) {
+          const graph = loadGraph(sql);
+          const stored =
+            "cardId" in input
+              ? recipeByCard(sql, input.cardId)
+              : "repoId" in input
+                ? recipeByRepoId(sql, input.repoId)
+                : recipeByRepo(sql, input.repo);
+          // A recipe that the caller may not read answers as one that does not exist.
+          if (stored === null || !readsRecipe(graph, context.caller.memberId, stored, context.now))
+            throw new PluginError("not-found", "No stored recipe.");
+          return stored;
+        },
+      }),
+      recipe_list: callOp({
+        description: "List the stored compiled recipes whose cards the caller sees.",
+        input: Schema.Struct({}),
+        output: Schema.Struct({
+          recipes: Schema.Array(
+            Schema.Struct({
+              repoId: Schema.String,
+              repo: Schema.String,
+              cards: Schema.Record(Schema.String, Schema.String),
+              commit: Schema.NullOr(Schema.String),
+              sha256: Schema.String,
+              at: Schema.Number,
+            }),
+          ),
+        }),
+        level: "view",
+        read: "caller",
+        requires: () => [],
+        async run(context) {
+          const graph = loadGraph(sql);
+          const recipes = sql
+            .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", RECIPE_KIND)
+            .toArray()
+            .flatMap((row) => {
+              const stored = recipeByRepoId(sql, row.scope_key);
+              return stored !== null && readsRecipe(graph, context.caller.memberId, stored, context.now)
+                ? [stored]
+                : [];
+            })
+            .map((stored) => ({
+              repoId: stored.repoId,
+              repo: stored.repo,
+              cards: stored.current.cards,
+              commit: stored.current.source.commit,
+              sha256: stored.current.source.sha256,
+              at: stored.current.at,
+            }));
+          return { recipes };
         },
       }),
     },

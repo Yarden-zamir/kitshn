@@ -28,7 +28,13 @@ const valid = {
     },
     env: {
       DB_PASSWORD: { kind: "secret", minLength: 16, from: "web-secrets" },
-      LOG_LEVEL: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info", preview: { value: "debug" } },
+      LOG_LEVEL: {
+        kind: "value",
+        type: "oneOf",
+        values: ["debug", "info"],
+        default: "info",
+        preview: { value: "debug" },
+      },
       BUILT_AT: { kind: "literal", value: "2026-12-06" },
     },
     stores: ["flags"],
@@ -99,9 +105,11 @@ describe("validateRecipe", () => {
       "app.previews.stores.flags",
     ]);
     expect(issuesOf(withApp({ ...valid.docs, stores: valid.web.stores }))).toEqual(["app.env"]);
-    expect(issuesOf(withApp({ "cf-app": { assets: { folder: "s" } }, env: { A: { kind: "literal", value: "1" } } }))).toEqual([
-      "app.env",
-    ]);
+    expect(
+      issuesOf(
+        withApp({ "cf-app": { assets: { folder: "s" } }, env: { A: { kind: "literal", value: "1" } } }),
+      ),
+    ).toEqual(["app.env"]);
     expect(issuesOf(withApp({ ...valid.docs, previews: { hostname: "d-pr-{pr}.example.com" } }))).toEqual([
       "app.previews",
     ]);
@@ -124,7 +132,12 @@ describe("validateRecipe", () => {
     ).toEqual(["app.env.A", "app.env.B", "app.env.C", "app.env.D"]);
     // A secret takes no default, so no secret value lands in a recipe.
     expect(
-      issuesOf(withApp({ compose, env: { E: { kind: "secret", pattern: "(" }, F: { kind: "secret", default: "leak" } } })),
+      issuesOf(
+        withApp({
+          compose,
+          env: { E: { kind: "secret", pattern: "(" }, F: { kind: "secret", default: "leak" } },
+        }),
+      ),
     ).toEqual(["app.env.E.pattern", "app.env.F.default"]);
     expect(
       issuesOf(
@@ -139,9 +152,14 @@ describe("validateRecipe", () => {
   it("reads expiresIn of a suggested Wire", () => {
     expect(expiresInMs("15m")).toBe(900_000);
     expect(expiresInMs("7d")).toBe(604_800_000);
-    expect(issuesOf(withApp({ ...valid.web, suggest: { wires: [{ who: { kind: "everyone" }, level: "view", expiresIn: "1w" }] } }))).toEqual([
-      "app.suggest.wires.0.expiresIn",
-    ]);
+    expect(
+      issuesOf(
+        withApp({
+          ...valid.web,
+          suggest: { wires: [{ who: { kind: "everyone" }, level: "view", expiresIn: "1w" }] },
+        }),
+      ),
+    ).toEqual(["app.suggest.wires.0.expiresIn"]);
   });
 
   it("checks backup hooks against what each plugin's deploy op takes", () => {

@@ -78,7 +78,10 @@ writeSync(3, JSON.stringify(apps));
 /** The source and module format of the `kitshn` module: the bundle in a release, else the TypeScript source. */
 function runtimeModule(): { readonly source: string; readonly format: "module" | "module-typescript" } {
   if (typeof KITSHN_RECIPE_RUNTIME === "string") return { source: KITSHN_RECIPE_RUNTIME, format: "module" };
-  return { source: readFileSync(new URL("../index.ts", import.meta.url), "utf8"), format: "module-typescript" };
+  return {
+    source: readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
+    format: "module-typescript",
+  };
 }
 
 /** The Node binary for the child: this one, unless the CLI runs on Bun, which has no `registerHooks`. */
@@ -198,6 +201,9 @@ export function inputsFor(
   zones: readonly string[],
 ): Inputs {
   const [zone = "example.com", ...rest] = zones.map((each) => each.toLowerCase() as Lowercase<string>);
-  const repo = repoOf(dir, env) ?? { owner: "local", name: dir.split(/[\\/]/).filter(Boolean).pop() ?? "app" };
+  const repo = repoOf(dir, env) ?? {
+    owner: "local",
+    name: dir.split(/[\\/]/).filter(Boolean).pop() ?? "app",
+  };
   return { zone, zones: [zone, ...rest], repo: { ...repo, slug: repoSlug(repo.name) } };
 }

@@ -209,7 +209,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               runs,
             }),
       env.KITSHN_STORES_KEY
-        ? storesPlugin({ masterKey: env.KITSHN_STORES_KEY, cards, rows: sqlValues(sql) })
+        ? storesPlugin({
+            masterKey: env.KITSHN_STORES_KEY,
+            cards,
+            rows: sqlValues(sql),
+            apps: this.storeApps(sql),
+          })
         : off("stores", "KITSHN_STORES_KEY"),
       env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID
         ? cfAppPlugin({

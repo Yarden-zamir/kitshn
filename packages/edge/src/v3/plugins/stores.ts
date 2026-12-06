@@ -2,8 +2,17 @@
 // outside the Durable Object) and `value-store` cards (plain). `view` lists, `use` reads and injects, `control` writes.
 // A pull request preview (section 2.4) gets a key only when its store allows previews, or its preview override value.
 import { SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
-import type { CardId } from "@kitshn/core";
+import { cardTarget, evaluateRule, type CardId, type Graph } from "@kitshn/core";
 import { Schema } from "effect";
+import { AppEnvCheck, KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/context.ts";
+import {
+  EnvBindings,
+  EnvSchema,
+  envConstraint,
+  storeKindOf,
+  type EnvBindings as EnvBindingsType,
+} from "../../../../kitshn/src/v3/env.ts";
+import { checkAppEnv, envValues, resolveKey, type StoreView } from "./store-env.ts";
 import type { StoreValue } from "../db/store.ts";
 import {
   CardIdSchema,
@@ -94,12 +103,61 @@ export async function open(key: CryptoKey, cardId: string, rowKey: string, seale
 
 // ── the plugin ───────────────────────────────────────────────────────────────
 
+/**
+ * What the env ops read and write of the app cards (K-808): the graph for the one rule on each store, the
+ * `envBindings` of an app card body, and the env of its stored recipe. The kernel backs it with the Durable Object.
+ */
+export interface StoreApps {
+  graph(): Graph;
+  /** The `envBindings` of a card body; null for a card that does not exist. */
+  bindings(cardId: CardId): EnvBindingsType | null;
+  setBindings(cardId: CardId, bindings: EnvBindingsType): void;
+  envOf(cardId: CardId): {
+    readonly appKey: string;
+    readonly env: EnvSchema;
+    readonly previewStores: Readonly<Record<string, string | null>>;
+  } | null;
+  /** Every app card with a stored recipe. */
+  appCards(): readonly CardId[];
+}
+
 export interface StoresConfig {
   /** A Worker secret: never stored in the Durable Object or its exports. */
   readonly masterKey: string;
   readonly cards: CardReader;
   readonly rows: ValueRows;
+  /** Turns on `check`, `env`, `set_bindings` and `consumers`. */
+  readonly apps?: StoreApps;
 }
+
+const KeyStatus = Schema.Literals(KEY_STATUSES);
+const Consumers = Schema.Struct({
+  consumers: Schema.Array(
+    Schema.Struct({
+      cardId: Schema.String,
+      appKey: Schema.NullOr(Schema.String),
+      envKey: Schema.String,
+      storeKey: Schema.String,
+      kind: Schema.Literals(["secret", "value"]),
+      constraint: Schema.String,
+      via: Schema.Literals(KEY_VIA),
+      status: KeyStatus,
+      previewStatus: KeyStatus,
+      message: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** Keys that an app wants from this store: it is wired to the app or is its convention store, and lacks the key. */
+  wanted: Schema.Array(
+    Schema.Struct({
+      cardId: Schema.String,
+      appKey: Schema.NullOr(Schema.String),
+      envKey: Schema.String,
+      kind: Schema.Literals(["secret", "value"]),
+      constraint: Schema.String,
+    }),
+  ),
+});
+const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });
 
 const allowsPreview = (data: StoreData, key: string) =>
   data.keys?.[key]?.allowInPreviews ?? data.allowInPreviews ?? true;
@@ -150,6 +208,222 @@ export function storesPlugin(config: StoresConfig): Plugin {
       throw new PluginError("refused", "A pull request preview cannot change a store.");
   };
 
+  /** The stores as the caller of an env op sees them: it opens a value only of a store that the caller may use. */
+  function viewFor(context: OpContext, graph: Graph): StoreView {
+    const kind = (storeId: string) => {
+      const card = cards.get(storeId as CardId);
+      return card !== null && (card.kind === SECRET_STORE || card.kind === VALUE_STORE) ? card.kind : null;
+    };
+    return {
+      kind,
+      has: (storeId, key) => kind(storeId) !== null && rows.get(storeId, key) !== null,
+      allowsPreview: (storeId, key) => allowsPreview(storeOf(storeId as CardId).data, key),
+      hasPreviewValue: (storeId, key) => rows.get(storeId, overrideKey(key)) !== null,
+      usable: (storeId) =>
+        evaluateRule(
+          graph,
+          {
+            caller: context.caller.memberId,
+            passkey: context.caller.passkey ?? false,
+            requirements: [{ ...cardTarget(storeId as CardId), level: "use", op: "stores.inject" }],
+          },
+          context.now,
+        ).verdict === "run",
+      value: (storeId, key, preview) =>
+        plain(storeId as CardId, kind(storeId) === SECRET_STORE, preview ? overrideKey(key) : key),
+    };
+  }
+
+  const appsOrOff = (): StoreApps => {
+    if (config.apps === undefined) throw new PluginError("offline", "The env ops need the kernel.");
+    return config.apps;
+  };
+
+  const envOps =
+    config.apps === undefined
+      ? {}
+      : {
+          /**
+           * `view` on the app card: each env key in production and in previews, with its store, without a value. With
+           * `env` it checks that env instead of the stored one, with `bindings` it tries other bindings, and with
+           * `candidate` a value that is not saved yet.
+           */
+          check: callOp({
+            description:
+              "Check every env key of an app card against its stores, for production and for previews, without returning any value.",
+            input: Schema.Struct({
+              cardId: CardIdSchema,
+              env: Schema.optionalKey(EnvSchema),
+              bindings: Schema.optionalKey(EnvBindings),
+              candidate: Schema.optionalKey(Candidate),
+            }),
+            output: AppEnvCheck,
+            ...onCard("view"),
+            read: "rule",
+            async run(context, input) {
+              const apps = appsOrOff();
+              const bindings = apps.bindings(input.cardId);
+              if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
+              const stored = apps.envOf(input.cardId);
+              const env = input.env ?? stored?.env;
+              if (env === undefined)
+                throw new PluginError("not-found", `${input.cardId} has no stored recipe yet; pass env.`);
+              return checkAppEnv(
+                {
+                  cardId: input.cardId,
+                  appKey: stored?.appKey ?? null,
+                  env,
+                  bindings: input.bindings ?? bindings,
+                  previewSwap: stored?.previewStores ?? {},
+                  candidate: input.candidate ?? null,
+                },
+                viewFor(context, apps.graph()),
+              );
+            },
+          }),
+          /** `use` on the app card: the values that a deploy gives it, from the stores that the caller may use. */
+          env: callOp({
+            description:
+              "Read the env values that a deploy gives an app card from its stores; missing keys come back by name for the KITSHN_<KEY> fallback.",
+            input: Schema.Struct({
+              cardId: CardIdSchema,
+              env: EnvSchema,
+              previewStores: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
+            }),
+            output: Schema.Struct({
+              values: Schema.Record(Schema.String, Schema.String),
+              missing: Schema.Array(Schema.String),
+              problems: Schema.Array(Schema.Struct({ key: Schema.String, message: Schema.String })),
+            }),
+            ...onCard("use"),
+            read: "rule",
+            async run(context, input) {
+              const apps = appsOrOff();
+              const card = input.cardId;
+              const bindings = apps.bindings(card);
+              if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
+              return envValues(
+                { cardId: card, env: input.env, bindings, previewSwap: input.previewStores ?? {} },
+                viewFor(context, apps.graph()),
+                context.caller.preview,
+              );
+            },
+          }),
+          /** `control` on the app card: the store cards wired to it, its pins, aliases and convention opt-out. */
+          set_bindings: callOp({
+            description:
+              "Set the env bindings of an app card: wired store cards, pins for keys that two stores give, key aliases, and whether the convention stores count.",
+            input: Schema.Struct({ cardId: CardIdSchema, bindings: EnvBindings }),
+            output: Schema.Struct({}),
+            ...onCard("control"),
+            async run(context, input) {
+              refusePreviewWrite(context);
+              const apps = appsOrOff();
+              if (apps.bindings(input.cardId) === null)
+                throw new PluginError("not-found", `No card ${input.cardId}.`);
+              const named = [
+                ...(input.bindings.stores ?? []),
+                ...Object.values(input.bindings.pins ?? {}),
+                ...Object.values(input.bindings.aliases ?? {}).map((alias) => alias.storeId),
+              ];
+              for (const storeId of new Set(named)) {
+                const card = cards.get(storeId as CardId);
+                if (card === null || !STORE_KINDS.includes(card.kind))
+                  throw new PluginError("invalid", `${storeId} is no secret-store or value-store card.`);
+              }
+              apps.setBindings(input.cardId, input.bindings);
+              return {};
+            },
+          }),
+          /**
+           * `view` on the store: the app cards that take a key from it, and the keys that apps want from it. With
+           * `candidate`, each consumer is checked as if the key held that value (null: as if it were deleted).
+           */
+          consumers: callOp({
+            description:
+              "List the app cards that take keys from a store, with their rules and state, and the keys that apps want from it.",
+            input: Schema.Struct({
+              cardId: CardIdSchema,
+              candidate: Schema.optionalKey(Schema.Struct({ key: Key, value: Schema.NullOr(Value) })),
+            }),
+            output: Consumers,
+            ...onCard("view"),
+            read: "rule",
+            async run(context, input) {
+              const apps = appsOrOff();
+              const { secret } = storeOf(input.cardId);
+              const graph = apps.graph();
+              const stores = viewFor(context, graph);
+              const consumers: (typeof Consumers.Type)["consumers"][number][] = [];
+              const wanted: (typeof Consumers.Type)["wanted"][number][] = [];
+              for (const appCard of apps.appCards()) {
+                const visible =
+                  evaluateRule(
+                    graph,
+                    {
+                      caller: context.caller.memberId,
+                      passkey: context.caller.passkey ?? false,
+                      requirements: [{ ...cardTarget(appCard), level: "view", op: "stores.consumers" }],
+                    },
+                    context.now,
+                  ).verdict === "run";
+                const stored = apps.envOf(appCard);
+                const bindings = apps.bindings(appCard);
+                if (!visible || stored === null || bindings === null) continue;
+                const checked = await checkAppEnv(
+                  {
+                    cardId: appCard,
+                    appKey: stored.appKey,
+                    env: stored.env,
+                    bindings,
+                    previewSwap: stored.previewStores,
+                    candidate:
+                      input.candidate === undefined
+                        ? null
+                        : { storeId: input.cardId, key: input.candidate.key, value: input.candidate.value },
+                  },
+                  stores,
+                );
+                for (const each of checked.keys) {
+                  const spec = stored.env[each.key];
+                  if (spec === undefined || spec.kind === "literal") continue;
+                  if (storeKindOf(spec.kind) !== (secret ? SECRET_STORE : VALUE_STORE)) continue;
+                  // A candidate that a resolver no longer finds still names this store as the source it had.
+                  const source =
+                    each.source ?? resolveKey(appCard, each.key, spec, bindings, stores, null).source;
+                  if (source?.storeId === input.cardId)
+                    consumers.push({
+                      cardId: appCard,
+                      appKey: stored.appKey,
+                      envKey: each.key,
+                      storeKey: source.storeKey,
+                      kind: spec.kind,
+                      constraint: each.constraint,
+                      via: source.via,
+                      status: each.status,
+                      previewStatus: each.previewStatus,
+                      message: each.message,
+                    });
+                  else if (
+                    each.status === "missing" &&
+                    ((bindings.stores ?? []).includes(input.cardId) ||
+                      (bindings.noConvention !== true &&
+                        `${appCard}-${secret ? "secrets" : "values"}` === input.cardId))
+                  )
+                    wanted.push({
+                      cardId: appCard,
+                      appKey: stored.appKey,
+                      envKey: each.key,
+                      kind: spec.kind,
+                      constraint: envConstraint(spec),
+                    });
+                }
+              }
+              return { consumers, wanted };
+            },
+          }),
+        };
+
   return {
     kind: "stores",
     cards: [
@@ -157,6 +431,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
       { kind: VALUE_STORE, title: "Values", icon: "list" },
     ],
     ops: {
+      ...envOps,
       /** `view`: key names of a secret store; keys and values of a value store. */
       list: callOp({
         description: "List the key names of a secret store, or the keys and values of a value store.",

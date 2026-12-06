@@ -84,6 +84,7 @@ import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { approvedWireProblem, createsMembers } from "./suggest.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -691,6 +692,7 @@ function createAsk(
     placeCriteria?: { readonly runsOn: readonly string[] };
     repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     run?: ApprovedRun;
+    deploy?: AskSpec["deploy"];
   },
   now: number,
 ): OpOutcome {
@@ -711,6 +713,7 @@ function createAsk(
     ...(ask.placeCriteria === undefined ? {} : { placeCriteria: { runsOn: [...ask.placeCriteria.runsOn] } }),
     ...(ask.repoRun === undefined ? {} : { repoRun: ask.repoRun }),
     ...(ask.run === undefined ? {} : { run: ask.run }),
+    ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
   const [firstPending] = spec.pending;
@@ -794,10 +797,14 @@ export async function gateDeployEnsure(
     readonly requirements: readonly Requirement[];
     readonly placeCriteria?: { readonly runsOn: readonly string[] };
     readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
+    /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
+    readonly deploy?: AskSpec["deploy"];
+    /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
+    readonly bind?: Readonly<Record<string, unknown>>;
     readonly now: number;
   },
-): Promise<{ readonly chosenPlaceId: CardId | null }> {
-  const hash = await askBinding(options.askKey, options.text, {});
+): Promise<{ readonly chosenPlaceId: CardId | null; readonly answer: AskSpec["answer"] }> {
+  const hash = await askBinding(options.askKey, options.text, options.bind ?? {});
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -819,9 +826,9 @@ export async function gateDeployEnsure(
     const spec = decodeSpec(approval.spec);
     storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
     const choice = spec.answer?.choice ?? null;
-    return { chosenPlaceId: choice === null ? null : (choice as CardId) };
+    return { chosenPlaceId: choice === null ? null : (choice as CardId), answer: spec.answer };
   }
-  if (verdict.verdict === "run") return { chosenPlaceId: null };
+  if (verdict.verdict === "run") return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   const outcome = createAsk(
     storage,
@@ -835,6 +842,7 @@ export async function gateDeployEnsure(
       pending: verdict.pending,
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
       ...(options.repoRun === undefined ? {} : { repoRun: options.repoRun }),
+      ...(options.deploy === undefined ? {} : { deploy: options.deploy }),
     },
     options.now,
   );
@@ -905,25 +913,56 @@ async function answer(
     }
     chosenRequirement = { ...cardTarget(chosenPlaceId), level: "control", op: spec.op };
   }
-  // The machine that the approver chooses replaces any machine that the Ask named when it was made.
+  // A first deploy: the approver may put the card in another Room, a new one included, and pick its exact Wires. A new
+  // Room and a new Member each need `control` on the Room `kitshn`, as `room.create` and `member.set` do.
+  if ((input.room !== undefined || input.wires !== undefined) && spec.deploy === undefined)
+    throw new OpFailure("invalid", "Only the Ask of a first deploy takes room and wires.");
+  let roomRequirement: Requirement | null = null;
+  if (input.room !== undefined) {
+    if ("create" in input.room) {
+      if (input.duration !== "once")
+        throw new OpFailure("invalid", "A new Room exists only after the approval: approve it once.");
+      roomRequirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: spec.op };
+    } else {
+      const { roomId } = input.room;
+      if (roomId === KITSHN_ROOM_ID || !graph.rooms.has(roomId))
+        throw new OpFailure("invalid", `No Room ${roomId} that holds cards.`);
+      roomRequirement = { ...roomTarget(roomId), level: "control", op: spec.op };
+    }
+  }
+  for (const wire of input.wires ?? []) {
+    const problem = approvedWireProblem(graph, wire);
+    if (problem !== null) throw new OpFailure("invalid", problem);
+  }
+  const memberRequirement: Requirement | null = createsMembers(input.wires)
+    ? { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: spec.op }
+    : null;
+  // The machine that the approver chooses replaces any machine that the Ask named when it was made, and so does a Room.
   const isPlace = (requirement: Requirement) =>
     requirement.targetKind === "card" && graph.cards.get(requirement.targetId)?.kind === PLACE_KIND;
-  const allRequirements: readonly Requirement[] =
-    chosenRequirement === null
-      ? spec.requirements
-      : [...spec.requirements.filter((requirement) => !isPlace(requirement)), chosenRequirement];
+  const isRoom = (requirement: Requirement) => roomRequirement !== null && requirement.targetKind === "room";
+  const allRequirements: readonly Requirement[] = [
+    ...spec.requirements.filter(
+      (requirement) => !(chosenRequirement !== null && isPlace(requirement)) && !isRoom(requirement),
+    ),
+    ...(chosenRequirement === null ? [] : [chosenRequirement]),
+    ...(roomRequirement === null ? [] : [roomRequirement]),
+    ...(memberRequirement === null ? [] : [memberRequirement]),
+  ];
   const window = input.duration === "once" ? null : DURATIONS[input.duration];
   const endsAt = window === null ? null : now + window;
-  const pendingWithChoice =
-    chosenRequirement === null
-      ? spec.pending
-      : [
-          ...spec.pending.filter((entry) => !isPlace(entry.requirement)),
-          {
-            requirement: chosenRequirement,
-            needsPasskey: spec.pending.some((entry) => entry.needsPasskey),
-          },
-        ];
+  const pendingNeedsPasskey = spec.pending.some((entry) => entry.needsPasskey);
+  const pendingWithChoice = [
+    ...spec.pending.filter(
+      (entry) => !(chosenRequirement !== null && isPlace(entry.requirement)) && !isRoom(entry.requirement),
+    ),
+    ...(chosenRequirement === null
+      ? []
+      : [{ requirement: chosenRequirement, needsPasskey: pendingNeedsPasskey }]),
+    ...(roomRequirement !== null && spec.pending.some((entry) => entry.requirement.targetKind === "room")
+      ? [{ requirement: roomRequirement, needsPasskey: pendingNeedsPasskey }]
+      : []),
+  ];
   const grants =
     input.duration === "once"
       ? []
@@ -980,6 +1019,8 @@ async function answer(
       by: caller.memberId,
       duration: input.duration,
       ...(chosenPlaceId === null ? {} : { choice: chosenPlaceId }),
+      ...(input.room === undefined ? {} : { room: input.room }),
+      ...(input.wires === undefined ? {} : { wires: input.wires }),
     });
     if (grants.length === 0) return [];
     const writer = new Writer(sql);

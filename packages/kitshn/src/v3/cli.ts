@@ -50,9 +50,7 @@ import {
   hostnamesOf,
   pluginFieldOf,
   pluginKindOf,
-  validateRecipe,
   type App,
-  type Apps,
 } from "./recipe.ts";
 import { nodeTryDeps, tryApp } from "./try.ts";
 
@@ -96,7 +94,6 @@ Every command but check, types and try needs --server or KITSHN_SERVER, and KITS
 Actions OIDC token or kitshn login. Each --intent tells the approver why. An op that waits for approval prints its
 /ask link and exits 3: run it again once approved. run, ssh and cp exit with the remote code, and 255 for a failure
 of kitshn itself.`;
-
 
 // ── deploy ───────────────────────────────────────────────────────────────────
 
@@ -219,8 +216,12 @@ async function appEnv(
     cardId,
     env,
     previewStores: app.previews?.stores ?? {},
-  })) as { values?: Record<string, string>; missing?: string[]; problems?: { key: string; message: string }[] };
-  const values: Record<string, string> = { ...params, ...bags, ...(data.values ?? {}) };
+  })) as {
+    values?: Record<string, string>;
+    missing?: string[];
+    problems?: { key: string; message: string }[];
+  };
+  const values: Record<string, string> = { ...params, ...bags, ...data.values };
   const problems = (data.problems ?? []).map((each) => `${each.key} ${each.message}`);
   for (const key of data.missing ?? []) {
     const spec = env[key];
@@ -233,7 +234,9 @@ async function appEnv(
     return fail(
       `the env of ${cardId} is not ready: ${problems.join("; ")}. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.`,
     );
-  const secretKeys = new Set(Object.entries(env).flatMap(([key, spec]) => (spec.kind === "secret" ? [key] : [])));
+  const secretKeys = new Set(
+    Object.entries(env).flatMap(([key, spec]) => (spec.kind === "secret" ? [key] : [])),
+  );
   return { values, secretKeys };
 }
 
@@ -754,7 +757,8 @@ async function deploy(client: OpClient, io: CliIo, dir: string, only: string | n
       results.set(key, "failed");
     }
   }
-  if (gh.eventName !== "pull_request" && Object.keys(cards).length > 0) await saveRecipe(client, io, loaded, cards);
+  if (gh.eventName !== "pull_request" && Object.keys(cards).length > 0)
+    await saveRecipe(client, io, loaded, cards);
   if (failed) return EXIT.failed;
   return [...results.values()].every((result) => result === "done") ? EXIT.ok : EXIT.asked;
 }
@@ -998,7 +1002,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (values.server === undefined) return null;
       if (!URL.canParse(values.server)) return usage("--server takes the address of a kitshn.");
       const fetcher = io.fetch ?? fetch;
-      return opClient(values.server, io.credentials ?? credentials(values.server, io.env, fetcher, io.login ?? systemStore(io.env)), fetcher);
+      return opClient(
+        values.server,
+        io.credentials ?? credentials(values.server, io.env, fetcher, io.login ?? systemStore(io.env)),
+        fetcher,
+      );
     };
     if (command === "check") return (await check(dir, io, localClient())) ? EXIT.ok : EXIT.failed;
     if (command === "types") {

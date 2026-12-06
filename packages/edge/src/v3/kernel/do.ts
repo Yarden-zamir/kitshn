@@ -64,6 +64,9 @@ import {
 import { backups, dailyBackupCards, nextDailyBackupAt, type Backups, type BucketLister } from "./backup.ts";
 import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
+import { envOfCard, recipeCards } from "./recipes.ts";
+import type { StoreApps } from "../plugins/stores.ts";
+import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   reconcileCloudflare,
   relayServiceToken,
@@ -867,6 +870,42 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
+  /**
+   * What the env ops of the `stores` plugin read and write of app cards (K-808): the `envBindings` of a card body and
+   * the env of its stored recipe. A write publishes the change, so the map redraws its store connectors.
+   */
+  protected storeApps(sql: SqlStorage): StoreApps {
+    const bodyOf = (cardId: CardId) => {
+      const card = store.getCard(sql, cardId);
+      if (card === null) return null;
+      const body =
+        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body)
+          ? (card.body as Record<string, store.Json>)
+          : {};
+      return { card, body };
+    };
+    return {
+      graph: () => loadGraph(sql),
+      bindings: (cardId) => {
+        const found = bodyOf(cardId);
+        if (found === null) return null;
+        const decoded = Schema.decodeUnknownOption(EnvBindings)(found.body["envBindings"] ?? {});
+        return decoded._tag === "Some" ? decoded.value : {};
+      },
+      setBindings: (cardId, bindings: EnvBindingsType) => {
+        const found = bodyOf(cardId);
+        if (found === null) return;
+        store.putCard(sql, {
+          ...found.card,
+          body: { ...found.body, envBindings: Schema.encodeSync(EnvBindings)(bindings) as store.Json },
+        });
+        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      },
+      envOf: (cardId) => envOfCard(sql, cardId),
+      appCards: () => recipeCards(sql).filter((cardId) => store.getCard(sql, cardId) !== null),
+    };
+  }
+
   /** Updates a `cf-app` or legacy `site.static` card after a deploy and schedules Cloudflare reconciliation. */
   protected deployCardUpdated(
     cardId: CardId,
@@ -926,6 +965,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       scheduleReconcile: () => this.reconcileSoon(),
       validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
       onBundleDone: (bundleId) => this.onBundleDone(bundleId),
+      context: () => {
+        const zone = this.deployment()?.zone ?? null;
+        const extra = (this.cloudflare()?.extraZones ?? []).map((each) => each.name);
+        return {
+          zone,
+          zones: zone === null ? extra : [zone, ...extra.filter((each) => each !== zone)],
+          trustedOwners: this.previewGateConfig()?.ownerIds ?? [],
+        };
+      },
+      machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
     });
     const device = devicePlugin({
       storage: this.ctx.storage,

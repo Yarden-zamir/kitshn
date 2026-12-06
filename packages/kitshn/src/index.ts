@@ -162,7 +162,11 @@ export const param = {
     paramOf({ type: "enum", values: [...values] }),
   /** A text that matches `pattern` in full and never starts with `-`. `maxLength` defaults to 256. */
   string: (options: { readonly pattern: string; readonly maxLength?: number }): Param<string> =>
-    paramOf({ type: "string", pattern: options.pattern, ...(options.maxLength === undefined ? {} : { maxLength: options.maxLength }) }),
+    paramOf({
+      type: "string",
+      pattern: options.pattern,
+      ...(options.maxLength === undefined ? {} : { maxLength: options.maxLength }),
+    }),
 };
 
 const ACTION = Symbol("kitshn.action");
@@ -385,7 +389,8 @@ export const defineApp = (spec: AppSpec | ((inputs: Inputs) => AppSpec)): Recipe
 export const defineApps = <const K extends string>(
   specs: { readonly [P in K]: AppSpec } | ((inputs: Inputs) => { readonly [P in K]: AppSpec }),
 ): Recipe => ({
-  [RECIPE]: (inputs, files) => compileApps(typeof specs === "function" ? specs(inputs) : specs, inputs, files, false),
+  [RECIPE]: (inputs, files) =>
+    compileApps(typeof specs === "function" ? specs(inputs) : specs, inputs, files, false),
 });
 
 class RecipeFailure extends Error {
@@ -416,15 +421,18 @@ function compileApps(
   for (const [key, spec] of Object.entries(specs)) {
     const { field, options } = spec[APP];
     const label = key === "app" ? inputs.repo.slug : `${inputs.repo.slug}-${key}`;
-    const { card, branch, needs, env, stores, suggest, previews, backup, actions, ...config } = options as Record<
-      string,
-      unknown
-    >;
+    const { card, branch, needs, env, stores, suggest, previews, backup, actions, ...config } =
+      options as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     switch (field) {
       case "compose": {
         const fileName =
-          config["file"] ?? (files.exists("compose.yaml") ? "compose.yaml" : files.exists("compose.yml") ? "compose.yml" : undefined);
+          config["file"] ??
+          (files.exists("compose.yaml")
+            ? "compose.yaml"
+            : files.exists("compose.yml")
+              ? "compose.yml"
+              : undefined);
         if (fileName === undefined) refuse(`${key}: the repo has no compose.yaml or compose.yml; set file.`);
         out["compose"] = {
           ...config,
@@ -438,7 +446,9 @@ function compileApps(
         const { hostname, assets, ...rest } = config;
         out["cf-app"] = {
           ...rest,
-          ...(assets === undefined ? {} : { assets: typeof assets === "string" ? { folder: assets } : assets }),
+          ...(assets === undefined
+            ? {}
+            : { assets: typeof assets === "string" ? { folder: assets } : assets }),
           ...(hostname === undefined ? {} : { hostname: hostname === true ? hosts(label) : hosts(hostname) }),
         };
         break;
@@ -460,7 +470,8 @@ function compileApps(
     if (branch !== undefined) out["branch"] = branch;
     if (needs !== undefined) {
       if (!Array.isArray(needs)) refuse(`${key}.needs is a list of apps.`);
-      if (single && (needs as unknown[]).length > 0) refuse("defineApp has one app, so needs names no other app.");
+      if (single && (needs as unknown[]).length > 0)
+        refuse("defineApp has one app, so needs names no other app.");
       out["needs"] = {
         apps: (needs as AppSpec[]).map(
           (other) => keys.get(other) ?? refuse(`${key}.needs names an app that is not in this recipe.`),

@@ -1,0 +1,280 @@
+// Where each typed env key of an app finds its value (docs/internals/deploys.md K-808), for `stores.check`,
+// `stores.env` and `stores.consumers`: an explicit `from`, a map alias, a pin, the store cards wired to the app card,
+// then the convention stores `<cardId>-secrets` and `<cardId>-values`. A key that none of them gives falls back to the
+// `KITSHN_<KEY>` params of the deploy, then to its default. The answers name stores and keys, never a value.
+import type { CardId } from "@kitshn/core";
+import {
+  blocks,
+  type AppEnvCheck,
+  type KeyCheck,
+  type KeySource,
+  type KeyStatus,
+} from "../../../../kitshn/src/v3/context.ts";
+import {
+  conventionStore,
+  envConstraint,
+  envValueProblem,
+  storeKindOf,
+  type EnvBindings,
+  type EnvSchema,
+  type EnvSpec,
+} from "../../../../kitshn/src/v3/env.ts";
+
+/** What the resolver reads of the stores. `value` opens a secret, so it runs only where the caller may use the store. */
+export interface StoreView {
+  /** The kind of a store card, or null when the card is no store or does not exist. */
+  kind(storeId: string): "secret-store" | "value-store" | null;
+  has(storeId: string, key: string): boolean;
+  /** Whether previews get the key from the store itself (`allowInPreviews`). */
+  allowsPreview(storeId: string, key: string): boolean;
+  hasPreviewValue(storeId: string, key: string): boolean;
+  /** The caller may use the store (`stores.inject`), so kitshn may open its values for the checks. */
+  usable(storeId: string): boolean;
+  value(storeId: string, key: string, preview: boolean): Promise<string | null>;
+}
+
+export interface Resolved {
+  readonly source: KeySource | null;
+  readonly candidates: readonly string[];
+  /** Why the key has no usable source although a binding names one. */
+  readonly trouble: {
+    readonly status: "ambiguous" | "wrong-kind" | "missing";
+    readonly message: string;
+  } | null;
+}
+
+/** The store and key that give `key`, before any value check. `swap` replaces stores in previews (`previews.stores`). */
+export function resolveKey(
+  cardId: CardId,
+  key: string,
+  spec: Exclude<EnvSpec, { kind: "literal" }>,
+  bindings: EnvBindings,
+  stores: StoreView,
+  swap: Readonly<Record<string, string | null>> | null,
+): Resolved {
+  const kind = storeKindOf(spec.kind);
+  const swapped = (storeId: string) =>
+    swap !== null && Object.hasOwn(swap, storeId) ? swap[storeId]! : storeId;
+  const named = (storeId: string, storeKey: string, via: KeySource["via"]): Resolved => {
+    const target = swapped(storeId);
+    if (target === null) return { source: null, candidates: [], trouble: null };
+    const found = stores.kind(target);
+    if (found === null)
+      return {
+        source: null,
+        candidates: [],
+        trouble: { status: "missing", message: `the store ${target} does not exist` },
+      };
+    if (found !== kind)
+      return {
+        source: null,
+        candidates: [],
+        trouble: { status: "wrong-kind", message: `${target} is a ${found}, and ${key} needs a ${kind}` },
+      };
+    return { source: { storeId: target, storeKey, via }, candidates: [target], trouble: null };
+  };
+  if (spec.from !== undefined) return named(spec.from, spec.key ?? key, "from");
+  const alias = bindings.aliases?.[key];
+  if (alias !== undefined) return named(alias.storeId, alias.key, "alias");
+
+  const gives = (storeId: string | null): storeId is string =>
+    storeId !== null && stores.kind(storeId) === kind && stores.has(storeId, key);
+  const wired = (bindings.stores ?? []).map(swapped).filter(gives);
+  const convention = bindings.noConvention === true ? null : swapped(conventionStore(cardId, spec.kind));
+  const fallback = gives(convention) ? convention : null;
+  const candidates = [...new Set([...wired, ...(fallback === null ? [] : [fallback])])];
+  const pin = bindings.pins?.[key];
+  if (pin !== undefined && candidates.includes(swapped(pin) ?? "")) {
+    return { source: { storeId: swapped(pin)!, storeKey: key, via: "pin" }, candidates, trouble: null };
+  }
+  if (wired.length > 1)
+    return {
+      source: null,
+      candidates,
+      trouble: { status: "ambiguous", message: `the stores ${wired.join(" and ")} both give it; pin one` },
+    };
+  if (wired.length === 1)
+    return { source: { storeId: wired[0]!, storeKey: key, via: "wired" }, candidates, trouble: null };
+  if (fallback !== null)
+    return { source: { storeId: fallback, storeKey: key, via: "convention" }, candidates, trouble: null };
+  return { source: null, candidates, trouble: null };
+}
+
+interface ModeResult {
+  readonly status: KeyStatus;
+  readonly message: string | null;
+  /** The value for the app; null when it gets none. Only `stores.env` reads it. */
+  readonly value: string | null;
+}
+
+async function checkMode(
+  spec: Exclude<EnvSpec, { kind: "literal" }>,
+  resolved: Resolved,
+  stores: StoreView,
+  preview: boolean,
+  candidate: { readonly storeId: string; readonly key: string; readonly value: string | null } | null,
+): Promise<ModeResult> {
+  const optionalOr = (status: KeyStatus, message: string): ModeResult =>
+    spec.optional === true
+      ? { status: "optional", message: null, value: null }
+      : { status, message, value: null };
+  if (preview && spec.preview === "block")
+    return { status: "preview-off", message: "the recipe keeps it out of previews", value: null };
+  if (preview && spec.kind === "value" && typeof spec.preview === "object")
+    return { status: "valid", message: null, value: spec.preview.value };
+  if (resolved.trouble !== null)
+    return { status: resolved.trouble.status, message: resolved.trouble.message, value: null };
+  const source = resolved.source;
+  if (source === null) {
+    if (spec.kind === "value" && spec.default !== undefined)
+      return { status: "default", message: null, value: spec.default };
+    return optionalOr("missing", "no store gives it");
+  }
+  const isCandidate =
+    candidate !== null && candidate.storeId === source.storeId && candidate.key === source.storeKey;
+  if (isCandidate && candidate.value === null)
+    return optionalOr("missing", `${source.storeId} would no longer give it`);
+  if (!isCandidate && !stores.has(source.storeId, source.storeKey))
+    return optionalOr("missing", `${source.storeId} has no key ${source.storeKey}`);
+  let usePreviewValue = false;
+  if (preview) {
+    const override = stores.hasPreviewValue(source.storeId, source.storeKey);
+    if (spec.kind === "secret" && spec.preview === "override") {
+      if (!override)
+        return {
+          status: "preview-off",
+          message: `needs preview:${source.storeKey} in ${source.storeId}`,
+          value: null,
+        };
+      usePreviewValue = true;
+    } else if (!stores.allowsPreview(source.storeId, source.storeKey)) {
+      if (!override)
+        return {
+          status: "preview-off",
+          message: `${source.storeId} keeps it out of previews and has no preview value`,
+          value: null,
+        };
+      usePreviewValue = true;
+    }
+  }
+  if (!stores.usable(source.storeId)) return { status: "hidden", message: null, value: null };
+  const value =
+    isCandidate && !usePreviewValue
+      ? candidate.value
+      : await stores.value(source.storeId, source.storeKey, usePreviewValue);
+  if (value === null) return optionalOr("missing", `${source.storeId} has no key ${source.storeKey}`);
+  const problem = envValueProblem(spec, value);
+  return problem === null
+    ? { status: "valid", message: null, value }
+    : { status: "invalid", message: problem, value: null };
+}
+
+/** A preview loses a key it needs: the store or the recipe keeps it out, and the app does not run without it. */
+const breaksPreview = (spec: EnvSpec, status: KeyStatus) =>
+  blocks(status) ||
+  (status === "preview-off" && spec.kind !== "literal" && spec.preview !== "block" && spec.optional !== true);
+
+export interface EnvCheckInput {
+  readonly cardId: CardId;
+  readonly appKey: string | null;
+  readonly env: EnvSchema;
+  readonly bindings: EnvBindings;
+  readonly previewSwap: Readonly<Record<string, string | null>>;
+  readonly candidate: {
+    readonly storeId: string;
+    readonly key: string;
+    readonly value: string | null;
+  } | null;
+}
+
+/** Every key of an app in both modes, as `stores.check` answers it. */
+export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Promise<AppEnvCheck> {
+  const keys: KeyCheck[] = [];
+  for (const [key, spec] of Object.entries(input.env)) {
+    if (spec.kind === "literal") {
+      keys.push({
+        key,
+        kind: "literal",
+        constraint: envConstraint(spec),
+        status: "constant",
+        previewStatus: "constant",
+        message: null,
+        previewMessage: null,
+        source: null,
+        candidates: [],
+      });
+      continue;
+    }
+    const prod = resolveKey(input.cardId, key, spec, input.bindings, stores, null);
+    const previewResolved = resolveKey(input.cardId, key, spec, input.bindings, stores, input.previewSwap);
+    const now = await checkMode(spec, prod, stores, false, input.candidate);
+    const later = await checkMode(spec, previewResolved, stores, true, input.candidate);
+    keys.push({
+      key,
+      kind: spec.kind,
+      constraint: envConstraint(spec),
+      status: now.status,
+      previewStatus: later.status,
+      message: now.message,
+      previewMessage: later.message,
+      source: prod.source,
+      candidates: [...prod.candidates],
+    });
+  }
+  const specOf = (key: string) => input.env[key]!;
+  return {
+    cardId: input.cardId,
+    appKey: input.appKey,
+    bindings: input.bindings,
+    keys,
+    blocksDeploy: keys.filter((each) => blocks(each.status)).map((each) => each.key),
+    breaksPreviews: keys
+      .filter((each) => breaksPreview(specOf(each.key), each.previewStatus))
+      .map((each) => each.key),
+  };
+}
+
+/**
+ * The values that a deploy gives an app (`stores.env`): every key that a store gives, checked; `missing` for the CLI's
+ * `KITSHN_<KEY>` fallback and the defaults; `problems` for every key that stops the deploy.
+ */
+export async function envValues(
+  input: Omit<EnvCheckInput, "candidate" | "appKey">,
+  stores: StoreView,
+  preview: boolean,
+): Promise<{
+  readonly values: Record<string, string>;
+  readonly missing: string[];
+  readonly problems: { readonly key: string; readonly message: string }[];
+}> {
+  const values: Record<string, string> = {};
+  const missing: string[] = [];
+  const problems: { key: string; message: string }[] = [];
+  for (const [key, spec] of Object.entries(input.env)) {
+    if (spec.kind === "literal") {
+      values[key] = spec.value;
+      continue;
+    }
+    const resolved = resolveKey(
+      input.cardId,
+      key,
+      spec,
+      input.bindings,
+      stores,
+      preview ? input.previewSwap : null,
+    );
+    if (resolved.source !== null && !stores.usable(resolved.source.storeId)) {
+      problems.push({ key, message: `comes from ${resolved.source.storeId}, which this deploy may not use` });
+      continue;
+    }
+    const result = await checkMode(spec, resolved, stores, preview, null);
+    if (result.value !== null && result.status !== "default") values[key] = result.value;
+    else if (result.status === "missing" || result.status === "default" || result.status === "optional")
+      missing.push(key);
+    else if (result.status === "preview-off") {
+      if (breaksPreview(spec, result.status))
+        problems.push({ key, message: result.message ?? "is not for previews" });
+    } else if (blocks(result.status)) problems.push({ key, message: result.message ?? result.status });
+  }
+  return { values, missing, problems };
+}

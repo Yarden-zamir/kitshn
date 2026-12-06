@@ -13,7 +13,12 @@ export type JsonSchema =
       readonly description?: string;
       readonly enum?: never;
     }
-  | { readonly type: "array"; readonly items?: JsonSchema; readonly description?: string; readonly enum?: never }
+  | {
+      readonly type: "array";
+      readonly items?: JsonSchema;
+      readonly description?: string;
+      readonly enum?: never;
+    }
   | {
       readonly type: "string" | "number" | "integer" | "boolean";
       readonly enum?: readonly (string | number | boolean)[];

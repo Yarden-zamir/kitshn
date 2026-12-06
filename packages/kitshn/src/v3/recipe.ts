@@ -306,7 +306,9 @@ export type Who = typeof Who.Type;
 export const SuggestedWire = Schema.Struct({
   who: Who,
   level: Schema.Literals(["view", "use", "control"]),
-  ops: Schema.optionalKey(Schema.Array(Text.check(Schema.isMaxLength(120))).check(Schema.isMinLength(1), Schema.isMaxLength(20))),
+  ops: Schema.optionalKey(
+    Schema.Array(Text.check(Schema.isMaxLength(120))).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ),
   needsPasskey: Schema.optionalKey(Schema.Boolean),
   asks: Schema.optionalKey(Text.check(Schema.isMaxLength(80))),
   expiresIn: Schema.optionalKey(Schema.String.check(Schema.isPattern(EXPIRES_IN))),
@@ -372,7 +374,6 @@ export type App = typeof App.Encoded;
 export type Apps = { readonly [key: string]: App };
 
 const AppsSchema = Schema.Record(AppKey, App).check(Schema.isMinProperties(1), Schema.isMaxProperties(10));
-
 
 export interface RecipeIssue {
   /** Dot path, such as `web.compose.file`. Empty for the whole recipe. */
@@ -499,7 +500,9 @@ function appIssues(key: string, app: App): RecipeIssue[] {
     issue("env", "A static cf-app without main takes no env or store values.");
   const swappable = new Set([
     ...stores,
-    ...Object.values(app.env ?? {}).flatMap((spec) => (spec.kind !== "literal" && spec.from !== undefined ? [spec.from] : [])),
+    ...Object.values(app.env ?? {}).flatMap((spec) =>
+      spec.kind !== "literal" && spec.from !== undefined ? [spec.from] : [],
+    ),
   ]);
   for (const [store, replacement] of Object.entries(app.previews?.stores ?? {})) {
     if (!swappable.has(store))

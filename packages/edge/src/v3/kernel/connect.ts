@@ -49,7 +49,15 @@ import {
 import { pluginOwnsKind } from "../shared/attest.ts";
 import { connectText, newChallenge, verifyForHosts } from "../shared/machine.ts";
 import type { JobKind } from "../db/schema.ts";
-import { SESSION_HOST_PREFIX, sessionHostname } from "@kitshn/core";
+import {
+  SESSION_HOST_PREFIX,
+  jsonSchemaProblem,
+  sessionHostname,
+  validateJsonSchema,
+  type JsonSchema,
+} from "@kitshn/core";
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
@@ -1184,13 +1192,24 @@ export class ConnectBridge {
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
     };
     const { job: _job, lowersAccess: _lowersAccess, ...sessionBase } = base;
+    // Capability 6: an external plugin that declares a recipe schema gets only a `config` that fits it on deploy.
+    const schema = plugin.external && short === "deploy" ? plugin.recipe?.schema : undefined;
+    const configIssues =
+      schema === undefined || jsonSchemaProblem(schema) !== null
+        ? []
+        : validateJsonSchema(schema as JsonSchema, isRecord(rawInput) ? rawInput["config"] : undefined);
     const op =
       spec.mode === "call"
         ? callOp({
             ...base,
             output: Schema.Unknown,
-            run: (context) =>
-              !plugin.external && name === COMPOSE_DEPLOY_OP
+            run: async (context) => {
+              if (configIssues.length > 0)
+                throw new PluginError(
+                  "invalid",
+                  `The config of ${kind} does not fit its schema: ${configIssues.map((issue) => `${issue.path || "config"} ${issue.message}`).join("; ")}.`,
+                );
+              return !plugin.external && name === COMPOSE_DEPLOY_OP
                 ? this.composeDeploy(
                     placeId,
                     cardId,
@@ -1198,7 +1217,8 @@ export class ConnectBridge {
                     { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
                     () => this.call(placeId, message(context.caller.memberId)),
                   )
-                : this.call(placeId, message(context.caller.memberId)),
+                : this.call(placeId, message(context.caller.memberId));
+            },
           })
         : callOp({
             // A `session` op answers a Pass and is never sent: the daemon gets it in the spec of the redeem. It writes

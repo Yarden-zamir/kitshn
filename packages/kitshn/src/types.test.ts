@@ -55,14 +55,22 @@ describe("recipe constructors (K-801, K-804)", () => {
         previews: { hostname: "homebrew-tap-cv-pr-{pr}.example.com", suggest: { room: "Previews" } },
       },
       cron: { "cf-app": { main: "w.ts", compatibilityDate: "2026-11-01" } },
-      api: { "cf-app": { main: "w.ts", compatibilityDate: "2026-11-01", hostname: "homebrew-tap-api.example.com" } },
+      api: {
+        "cf-app": { main: "w.ts", compatibilityDate: "2026-11-01", hostname: "homebrew-tap-api.example.com" },
+      },
     });
   });
 
   it("compiles env, needs, suggest, backup, Actions and a custom plugin with its card", () => {
     const recipe = defineApps(({ repo }) => {
       const web = compose({
-        suggest: { room: "Apps", wires: [{ who: "everyone", level: "view" }, { who: { machine: { labels: ["gpu"] } }, level: "use" }] },
+        suggest: {
+          room: "Apps",
+          wires: [
+            { who: "everyone", level: "view" },
+            { who: { machine: { labels: ["gpu"] } }, level: "use" },
+          ],
+        },
         env: {
           DB: secret.string({ minLength: 16, preview: "override" }),
           STRIPE: secret.string({ optional: true, preview: false }),
@@ -83,14 +91,24 @@ describe("recipe constructors (K-801, K-804)", () => {
         },
       });
       const edge = cfApp({ main: "w.ts", compatibilityDate: "2026-11-01", needs: [web], env: { A: "1" } });
-      const proxy = plugin("claude-proxy", { release: "latest" }, { card: "0b6f3a3e-1c1f-4a52-9c1b-1d1b3c3e9f00" });
+      const proxy = plugin(
+        "claude-proxy",
+        { release: "latest" },
+        { card: "0b6f3a3e-1c1f-4a52-9c1b-1d1b3c3e9f00" },
+      );
       return { web, edge, proxy };
     });
     const apps = compile(recipe) as Record<string, Record<string, unknown>>;
     expect(apps["web"]!["env"]).toEqual({
       DB: { kind: "secret", minLength: 16, preview: "override" },
       STRIPE: { kind: "secret", optional: true, preview: "block" },
-      LOG: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info", preview: { value: "debug" } },
+      LOG: {
+        kind: "value",
+        type: "oneOf",
+        values: ["debug", "info"],
+        default: "info",
+        preview: { value: "debug" },
+      },
       AI: { kind: "value", type: "bool", default: "false", preview: { value: "true" } },
       MAX: { kind: "value", type: "int", min: 1, max: 100, default: "10", preview: "block" },
       BUILT: { kind: "literal", value: "homebrew-tap@1" },
@@ -109,7 +127,10 @@ describe("recipe constructors (K-801, K-804)", () => {
         level: "control",
         service: "app",
         run: ["bin/migrate", "--to={version}", "{mode}"],
-        params: { version: { type: "int", min: 1, max: 999 }, mode: { type: "enum", values: ["up", "down"] } },
+        params: {
+          version: { type: "int", min: 1, max: 999 },
+          mode: { type: "enum", values: ["up", "down"] },
+        },
       },
     });
     expect(apps["edge"]!["needs"]).toEqual({ apps: ["web"] });
@@ -121,10 +142,14 @@ describe("recipe constructors (K-801, K-804)", () => {
 
   it("refuses a needs of another recipe, the same app twice, and needs in defineApp", () => {
     const other = site({ output: "x" });
-    expect(() => compile(defineApps({ a: site({ output: "d", needs: [other] }) }))).toThrow("not in this recipe");
+    expect(() => compile(defineApps({ a: site({ output: "d", needs: [other] }) }))).toThrow(
+      "not in this recipe",
+    );
     const same = site({ output: "d" });
     expect(() => compile(defineApps({ a: same, b: same }))).toThrow("same app");
-    expect(() => compile(defineApp(site({ output: "d", needs: [same] })))).toThrow("needs names no other app");
+    expect(() => compile(defineApp(site({ output: "d", needs: [same] })))).toThrow(
+      "needs names no other app",
+    );
   });
 
   it("checks types: one plugin per constructor, static sites without env, and slots without math", () => {

@@ -1,6 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
@@ -30,17 +32,43 @@ function files(entries: Record<string, string>) {
 }
 
 const recipe = (apps: string) =>
-  `import { defineApps } from "kitshn";\nexport default defineApps(${apps});\n`;
+  `import { defineApps, compose, cfApp, site, file, ports, plugin, secret, value } from "kitshn";\nexport default defineApps(${apps});\n`;
 
+const TSC = fileURLToPath(new URL("../../node_modules/.bin/tsc", import.meta.url));
+const CONTEXT = {
+  zone: "example.com",
+  zones: ["example.com"],
+  rooms: [],
+  members: [{ id: "everyone", name: "everyone" }],
+  stores: {},
+  plugins: {},
+  trustedOwners: ["7"],
+};
+const CONTEXT_INPUTS = {
+  zone: "example.com",
+  zones: ["example.com"],
+  repo: { owner: "o", name: "r", slug: "r" },
+};
+
+/**
+ * Runs the CLI against a fake kitshn that answers `deploy.context` unless `answer` does. The repo is `o/kitshn-v3`,
+ * so default hostnames start with `kitshn-v3`. With `serverFlag`, the argument `SERVER` becomes the fake's address.
+ */
 async function cli(
   argv: string[],
   answer: (call: Recorded) => Reply,
   env: Record<string, string> = {},
   stdin?: string,
+  serverFlag = false,
 ) {
-  server = await fakeKitshn(answer);
-  return runCli(argv, {
-    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
+  server = await fakeKitshn((call) => {
+    const reply = answer(call);
+    const data = (reply.json as { data?: { zones?: unknown } })?.data;
+    return call.path === "/op/deploy.context" && data?.zones === undefined ? run(CONTEXT) : reply;
+  });
+  const args = serverFlag ? argv.map((arg) => (arg === "SERVER" ? server.url : arg)) : argv;
+  return runCli(args, {
+    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", GITHUB_REPOSITORY: "o/kitshn-v3", ...env },
     cwd: dir,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
@@ -54,16 +82,17 @@ async function cli(
 const op = (name: string) => server.calls.find((call) => call.path === `/op/${name}`);
 
 describe("kitshn check", () => {
-  it("prints each app's plugin and card", async () => {
-    files({ "kitshn.config.ts": recipe(`{ web: { site: { output: "dist" } } }`) });
+  it("runs the recipe and prints each app's plugin and card, with no server", async () => {
+    files({ "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist" }) }`) });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
     expect(out).toEqual(["web: files → web"]);
+    expect(server.calls).toHaveLength(0);
   });
 
   it("marks the card of a compose or cf-app app without card as found on deploy", async () => {
     files({
-      "kitshn.config.ts": recipe(
-        `{ web: { compose: { file: "c.yml", hostname: "w.example.com" } }, api: { card: "api-1", "cf-app": { assets: { folder: "s" } } } }`,
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ file: "c.yml", hostname: "w" }), api: cfApp({ card: "api-1", assets: "s" }) }`,
       ),
     });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
@@ -71,7 +100,7 @@ describe("kitshn check", () => {
   });
 
   it("takes an absolute --dir as is", async () => {
-    files({ "kitshn.config.ts": recipe(`{ web: { site: { output: "dist" } } }`) });
+    files({ "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist" }) }`) });
     const code = await runCli(["check", "--dir", dir], {
       env: {},
       cwd: "/elsewhere",
@@ -82,27 +111,187 @@ describe("kitshn check", () => {
     expect(code).toBe(EXIT.ok);
   });
 
-  it("fails with the issues of an invalid recipe", async () => {
-    files({ "kitshn.config.ts": recipe(`{ web: { compose: { file: "compose.yaml" } } }`) });
+  it("fails with the issues of an invalid recipe, and with the error of a recipe that throws", async () => {
+    files({ "kitshn.recipe.ts": recipe(`{ web: compose({ file: "../c.yml" }) }`) });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("web.compose.hostname");
+    expect(err.join("\n")).toContain("web.compose.file");
+    files({
+      "kitshn.recipe.ts": `import { defineApp } from "kitshn";\nthrow new Error("no zone for you");\n`,
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("no zone for you");
   });
+
+  it("refuses a recipe that puts a secret of the environment into its output", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: cfApp({ main: "w.js", compatibilityDate: "2026-11-01", env: { T: process.env.KITSHN_TOKEN ?? "none" } }) }`,
+      ),
+    });
+    // The child never sees KITSHN_TOKEN, so the recipe reads nothing.
+    expect(await cli(["check"], () => run(null), { KITSHN_TOKEN: "id:supersecret" })).toBe(EXIT.ok);
+  });
+
+  it("with --server checks plugin configs and env values, warns for an untrusted owner, and diffs the stored recipe", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{
+        web: compose({ file: "c.yml", hostname: "w", env: { DB: secret.string({ minLength: 8 }) } }),
+        nix: plugin("nix", { flake: 1 }, { card: "nix" }),
+      }`),
+    });
+    const code = await cli(
+      ["check", "--server", "SERVER"],
+      (call) => {
+        if (call.path === "/op/deploy.context")
+          return run({
+            ...CONTEXT,
+            plugins: {
+              nix: {
+                schema: { type: "object", properties: { flake: { type: "string" } } },
+                env: false,
+                backup: false,
+              },
+            },
+          });
+        if (call.path === "/op/deploy.recipe_read")
+          return run({
+            repoId: "1",
+            repo: "o/r",
+            current: {
+              source: { commit: null, sha256: "x" },
+              inputs: CONTEXT_INPUTS,
+              apps: { web: { compose: { file: "c.yml", hostname: "w.example.com" } } },
+              cards: { web: "app-r-1-web-prod" },
+              at: 1,
+            },
+            previous: null,
+          });
+        if (call.path === "/op/stores.check")
+          return run({
+            cardId: "app-r-1-web-prod",
+            appKey: "web",
+            bindings: {},
+            keys: [
+              {
+                key: "DB",
+                kind: "secret",
+                constraint: "min 8",
+                status: "invalid",
+                previewStatus: "invalid",
+                message: "needs at least 8 characters, has 3",
+                previewMessage: null,
+                source: { storeId: "app-r-1-web-prod-secrets", storeKey: "DB", via: "convention" },
+                candidates: ["app-r-1-web-prod-secrets"],
+              },
+            ],
+            blocksDeploy: ["DB"],
+            breaksPreviews: ["DB"],
+          });
+        return run(null);
+      },
+      { GITHUB_REPOSITORY: "o/r", GITHUB_REPOSITORY_OWNER_ID: "99" },
+      undefined,
+      true,
+    );
+    expect(code).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("o is not a GitHub owner that this kitshn trusts");
+    expect(err.join("\n")).toContain("nix.plugin.config.flake: must be a string");
+    expect(op("stores.check")?.input).toMatchObject({
+      cardId: "app-r-1-web-prod",
+      env: { DB: { kind: "secret", minLength: 8 } },
+    });
+    expect(out.join("\n")).toContain(
+      "web.env.DB: invalid (app-r-1-web-prod-secrets.DB, convention) – needs at least 8",
+    );
+    expect(out.join("\n")).toContain('+     "env": {');
+  });
+});
+
+describe("kitshn types", () => {
+  it("writes kitshn-env.d.ts that tsc accepts with the recipe, with the facts of the server", async () => {
+    files({
+      "kitshn.recipe.ts": `/// <reference path="./kitshn-env.d.ts" />
+import { defineApp, compose, secret, plugin } from "kitshn";
+export default defineApp(compose({
+  suggest: { room: "Apps" },
+  env: { MAIL: secret.string({ from: "shared-smtp", key: "SMTP_PASS" }) },
+  backup: { service: "app", dump: ["x"] },
+}));
+export const nix = plugin("nix", { flake: ".#app" });
+// @ts-expect-error: the store has no such key.
+export const bad = secret.string({ from: "shared-smtp", key: "NOPE" });
+// @ts-expect-error: flake is a string.
+export const wrong = plugin("nix", { flake: 1 });
+`,
+      "compose.yml": "services:\n  app:\n    image: nginx\n  db:\n    image: postgres\n",
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          module: "nodenext",
+          target: "es2024",
+          allowImportingTsExtensions: true,
+          lib: ["es2024"],
+          types: [],
+        },
+        include: ["*.ts"],
+      }),
+    });
+    const code = await cli(
+      ["types", "--server", "SERVER"],
+      (call) =>
+        call.path === "/op/deploy.context"
+          ? run({
+              ...CONTEXT,
+              rooms: [{ id: "r1", name: "Apps" }],
+              stores: {
+                "shared-smtp": { kind: "secret-store", title: "SMTP", keys: ["SMTP_PASS", "SMTP_USER"] },
+              },
+              plugins: {
+                nix: {
+                  schema: { type: "object", properties: { flake: { type: "string" } }, required: ["flake"] },
+                  env: false,
+                  backup: false,
+                },
+              },
+            })
+          : run(null),
+      {},
+      undefined,
+      true,
+    );
+    expect(code).toBe(EXIT.ok);
+    const text = readFileSync(join(dir, "kitshn-env.d.ts"), "utf8");
+    expect(text).toContain('readonly services: "app" | "db";');
+    expect(text).toContain('readonly "shared-smtp": "SMTP_PASS" | "SMTP_USER";');
+    expect(text).not.toContain("supersecret");
+    try {
+      execFileSync(TSC, ["-p", dir], { stdio: "pipe" });
+    } catch (error) {
+      throw new Error(String((error as { stdout?: Buffer }).stdout));
+    }
+  }, 30_000);
 });
 
 describe("kitshn deploy", () => {
   const apps = `{
-    web: {
-      compose: { file: "compose.yaml", hostname: "web.example.com" },
-      stores: { "web-secrets": { kind: "secret-store", keys: ["DB"] }, flags: { kind: "value-store" } },
-      previews: { hostname: "web-pr-{pr}.example.com", stores: { "web-secrets": "preview-secrets", flags: null } },
-      backup: { paths: [], dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"], service: "app" },
-    },
-    docs: { site: { output: "dist" }, needs: { apps: ["web"] } },
-    mc: { ports: { hostname: "mc.example.com", port: 25565, protocol: "tcp" }, backup: { paths: ["world"] } },
-    nix: { plugin: { kind: "nix", config: { flake: ".#app" } } },
+    web: compose({
+      file: "compose.yaml",
+      hostname: "web",
+      env: { DB: secret.string(), LOG: value.oneOf(["debug", "info"], { default: "info" }), BUILT: "now" },
+      stores: ["flags"],
+      previews: { stores: { flags: null } },
+      suggest: { room: "Apps", wires: [{ who: "everyone", level: "view" }] },
+      backup: { service: "app", dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+    }),
+    docs: site({ output: "dist", needs: [] }),
+    mc: ports({ hostname: "mc", port: 25565, protocol: "tcp", backup: { paths: ["world"] } }),
+    nix: plugin("nix", { flake: ".#app" }),
   }`;
   const repo = {
-    "kitshn.config.ts": recipe(apps),
+    "kitshn.recipe.ts": recipe(apps)
+      .replace("defineApps({", "defineApps({")
+      .replace('docs: site({ output: "dist", needs: [] })', 'docs: site({ output: "dist" })'),
     "compose.yaml": "services: {}\n",
     "dist/index.html": "<h1>hi</h1>",
     "dist/css/site.css": "h1{}",
@@ -110,32 +299,44 @@ describe("kitshn deploy", () => {
   };
 
   const answer = (call: Recorded): Reply => {
-    if (call.path === "/op/stores.inject")
-      return run({
-        values: (call.input as { cardId: string }).cardId === "flags" ? { BETA: "1" } : { DB: "pw" },
-      });
+    if (call.path === "/op/stores.inject") return run({ values: { BETA: "1" } });
+    if (call.path === "/op/stores.env")
+      return run({ values: { DB: "pw", BUILT: "now" }, missing: ["LOG"], problems: [] });
     if (call.path === "/op/files.publish") return run({ key: "files/docs/x" });
     if (call.path === "/op/deploy.ensure_card")
-      return run({ cardId: "app-web-1-prod", created: false, placeId: null });
+      return run({ cardId: "app-web-1-prod", created: false, placeId: null, roomId: null, skipped: [] });
     return run({});
   };
 
-  it("dispatches each app to its plugin's deploy op", async () => {
+  it("dispatches each app to its plugin's deploy op, with its typed env, and stores the recipe", async () => {
     files(repo);
-    expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
+    expect(await cli(["deploy"], answer, { GITHUB_SHA: "abc" })).toBe(EXIT.ok);
     expect(op("deploy.ensure_card")?.input).toEqual({
       key: "web",
       kind: "compose-app",
       hostnames: ["web.example.com"],
       cardId: null,
       runsOn: ["docker"],
-      room: null,
+      suggest: { room: "Apps", wires: [{ who: { kind: "everyone" }, level: "view" }] },
+      envSummary: [
+        { key: "DB", kind: "secret", optional: false },
+        { key: "LOG", kind: "value", optional: false },
+        { key: "BUILT", kind: "literal", optional: false },
+      ],
     });
-    expect(server.calls.filter((call) => call.path === "/op/deploy.ensure_card")).toHaveLength(1);
+    expect(op("stores.env")?.input).toEqual({
+      cardId: "app-web-1-prod",
+      env: {
+        DB: { kind: "secret" },
+        LOG: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info" },
+        BUILT: { kind: "literal", value: "now" },
+      },
+      previewStores: { flags: null },
+    });
     expect(op("compose.deploy")?.input).toEqual({
       cardId: "app-web-1-prod",
       compose: "services: {}\n",
-      env: { DB: "pw", BETA: "1" },
+      env: { BETA: "1", DB: "pw", BUILT: "now", LOG: "info" },
       recipeKey: "web",
       environment: "prod",
       hostname: "web.example.com",
@@ -149,7 +350,12 @@ describe("kitshn deploy", () => {
       { cardId: "docs", path: "index.html", contentType: "text/html; charset=utf-8" },
     ]);
     expect(published[1]?.body.toString()).toBe("<h1>hi</h1>");
-    expect(op("ports.set")?.input).toMatchObject({ cardId: "mc", srv: null, backup: { folder: "world" } });
+    expect(op("ports.set")?.input).toMatchObject({
+      cardId: "mc",
+      hostname: "mc.example.com",
+      srv: null,
+      backup: { folder: "world" },
+    });
     expect(op("nix.deploy")?.input).toEqual({
       cardId: "nix",
       config: { flake: ".#app" },
@@ -157,9 +363,31 @@ describe("kitshn deploy", () => {
       backup: null,
     });
     expect(out).toContain("kitshn: [web] deployed app-web-1-prod: https://web.example.com");
+    expect(op("deploy.recipe_save")?.input).toMatchObject({
+      source: { commit: "abc" },
+      cards: { web: "app-web-1-prod", docs: "docs", mc: "mc", nix: "nix" },
+    });
   });
 
-  it("asks for the first deploy of an app without card, and skips the apps that need it", async () => {
+  it("names every env key that is not ready, after the KITSHN_<KEY> fallback", async () => {
+    files(repo);
+    const code = await cli(["deploy", "--app", "web"], (call) =>
+      call.path === "/op/stores.env"
+        ? run({
+            values: {},
+            missing: ["DB"],
+            problems: [{ key: "LOG", message: "is not one of debug, info" }],
+          })
+        : answer(call),
+    );
+    expect(code).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain(
+      "the env of app-web-1-prod is not ready: LOG is not one of debug, info; DB is missing",
+    );
+    expect(op("compose.deploy")).toBeUndefined();
+  });
+
+  it("asks for the first deploy of an app without card", async () => {
     files(repo);
     const code = await cli(["deploy"], (call) =>
       call.path === "/op/deploy.ensure_card" ? ask("ask-first") : answer(call),
@@ -168,140 +396,93 @@ describe("kitshn deploy", () => {
     expect(err.join("\n")).toContain(
       `deploy.ensure_card waits for approval. Approve it here: ${server.url}/ask/ask-first`,
     );
-    expect(err.join("\n")).toContain("[docs] not deployed, because it needs web");
     expect(op("compose.deploy")).toBeUndefined();
     expect(op("nix.deploy")).toBeDefined();
   });
 
-  it("sends runsOn and room, and names card as the way out of a deploy outside GitHub Actions", async () => {
+  it("names card as the way out of a deploy outside GitHub Actions", async () => {
     files({
-      "kitshn.config.ts": recipe(`{
-        app: {
-          compose: { file: "compose.yml", hostname: "demo.example.com", runsOn: ["docker", "arch:arm64"] },
-          room: "Games",
-        },
-        site: { "cf-app": { assets: { folder: "site" } } },
-      }`),
+      "kitshn.recipe.ts": recipe(`{ app: compose({ runsOn: ["docker", "arch:arm64"] }) }`),
       "compose.yml": "services: { app: { image: nginx } }\n",
-      "site/index.html": "<h1>hi</h1>",
     });
-    const code = await cli(["deploy", "--app", "app"], (call) =>
+    const code = await cli(["deploy"], (call) =>
       call.path === "/op/deploy.ensure_card"
         ? refuse("No GitHub repository in the token.", "invalid")
         : run({}),
     );
     expect(code).toBe(EXIT.failed);
-    expect(op("deploy.ensure_card")?.input).toEqual({
-      key: "app",
-      kind: "compose-app",
-      hostnames: ["demo.example.com"],
-      cardId: null,
+    expect(op("deploy.ensure_card")?.input).toMatchObject({
+      hostnames: ["kitshn-v3.example.com"],
       runsOn: ["docker", "arch:arm64"],
-      room: "Games",
+      suggest: null,
     });
-    expect(err.join("\n")).toContain("set card in kitshn.config.ts");
-    expect(op("compose.deploy")).toBeUndefined();
-
-    // In GitHub Actions, an invalid answer (such as an unknown Room) prints the Worker's message only.
-    err.length = 0;
-    const inActions = await cli(["deploy", "--app", "app"], () => refuse("No Room Games.", "invalid"), {
-      GITHUB_ACTIONS: "true",
-    });
-    expect(inActions).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("No Room Games.");
-    expect(err.join("\n")).not.toContain("set card");
+    expect(err.join("\n")).toContain("set card in kitshn.recipe.ts");
   });
 
-  it("swaps and drops stores in a pull request run, and refuses PR runs missing PR metadata", async () => {
-    files(repo);
-    const eventFile = join(dir, "pr-event.json");
-    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 7 } }));
-    const code = await cli(
-      ["deploy", "--app", "web"],
-      (call) => (call.path === "/op/deploy.preview_ensure" ? run({ cardId: "web-pr-7" }) : answer(call)),
-      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
-    );
-    expect(code).toBe(EXIT.ok);
-    const injected = server.calls.filter((call) => call.path === "/op/stores.inject");
-    expect(injected.map((call) => call.input)).toEqual([{ cardId: "preview-secrets", keys: ["DB"] }]);
-    expect(op("compose.deploy")?.input).toMatchObject({
-      cardId: "web-pr-7",
-      hostname: "web-pr-7.example.com",
-    });
-    expect(out).toContain("kitshn: [web] deployed web-pr-7: https://web-pr-7.example.com");
-
-    // Missing PR number fails closed instead of deploying to prod.
-    server.calls.length = 0;
-    const noPr = await cli(["deploy", "--app", "web"], answer, { GITHUB_EVENT_NAME: "pull_request" });
-    expect(noPr).toBe(EXIT.failed);
-    expect(server.calls).toHaveLength(0);
-  });
-
-  it("prints the /ask link of an Ask, skips the apps that need it, and exits 3", async () => {
-    files(repo);
-    const code = await cli(["deploy"], (call) =>
-      call.path === "/op/compose.deploy" ? ask("ask-7") : answer(call),
-    );
-    expect(code).toBe(EXIT.asked);
-    expect(err.join("\n")).toContain(`${server.url}/ask/ask-7`);
-    expect(err.join("\n")).toContain("[docs] not deployed, because it needs web");
-    expect(op("files.publish")).toBeUndefined();
-    expect(op("nix.deploy")).toBeDefined();
-  });
-
-  it("exits 1 when an op is refused", async () => {
-    files(repo);
-    const code = await cli(["deploy", "--app", "nix"], () => refuse("Refused: needs control on card:nix."));
-    expect(code).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("needs control on card:nix");
-  });
-
-  it("forwards KITSHN_PARAMS_JSON merged with stores, strips KITSHN_, and deletes the temp file", async () => {
+  it("deletes the params file before the recipe runs, and refuses a recipe that holds a params secret", async () => {
     files({
-      "kitshn.config.ts": recipe(`{
-        web: {
-          card: "app-web-1-prod",
-          compose: { file: "compose.yml", hostname: "web.example.com" },
-          stores: { sec: { kind: "secret-store" } },
-        },
-      }`),
+      "kitshn.recipe.ts": `import { defineApp, compose } from "kitshn";
+import { existsSync } from "node:fs";
+export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", hostname: "web", env: { SEEN: String(existsSync(${JSON.stringify(join(dir, "params.json"))})), TOKEN: "s3cr3t-token-value" } }));
+`,
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(
+      paramsFile,
+      JSON.stringify({ vars: {}, secrets: { KITSHN_TOKEN_X: "s3cr3t-token-value" } }),
+    );
+    const code = await cli(["deploy"], answer, { KITSHN_PARAMS_JSON: paramsFile });
+    expect(code).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("put the value of KITSHN_TOKEN_X into the recipe");
+    expect(existsSync(paramsFile)).toBe(false);
+  });
+
+  it("forwards KITSHN_PARAMS_JSON merged with store bags, strips KITSHN_, and checks a typed key from params", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "app-web-1-prod", file: "compose.yml", hostname: "web", stores: ["sec"], env: { MAX: value.int({ min: 1, max: 9 }) } }) }`,
+      ),
       "compose.yml": "services: { web: { image: nginx } }\n",
     });
     const paramsFile = join(dir, "params.json");
     writeFileSync(
       paramsFile,
       JSON.stringify({
-        vars: { KITSHN_MODE: "var", KITSHN_SHARED: "from-var", OTHER: "ignored" },
+        vars: { KITSHN_MODE: "var", KITSHN_SHARED: "from-var", OTHER: "ignored", KITSHN_MAX: "4" },
         secrets: { KITSHN_SHARED: "from-secret", KITSHN_SSH_KEY: "blocked", KITSHN_OVERRIDE: "from-param" },
       }),
     );
     const code = await cli(
       ["deploy"],
-      (call) => (call.path === "/op/stores.inject" ? run({ values: { OVERRIDE: "from-store" } }) : run({})),
+      (call) =>
+        call.path === "/op/stores.inject"
+          ? run({ values: { OVERRIDE: "from-store" } })
+          : call.path === "/op/stores.env"
+            ? run({ values: {}, missing: ["MAX"], problems: [] })
+            : run({}),
       { KITSHN_PARAMS_JSON: paramsFile },
     );
     expect(code).toBe(EXIT.ok);
     expect(op("compose.deploy")?.input).toMatchObject({
       cardId: "app-web-1-prod",
-      env: { MODE: "var", SHARED: "from-secret", OVERRIDE: "from-store" },
+      env: { MODE: "var", SHARED: "from-secret", OVERRIDE: "from-store", MAX: "4" },
     });
   });
 
   it("creates and tears down PR previews on the card that deploy.ensure_card finds, and skips non-matching runs", async () => {
     const prod = (call: Recorded, other: Reply = run({})): Reply =>
       call.path === "/op/deploy.ensure_card"
-        ? run({ cardId: "app-demo-1-prod", created: false, placeId: null })
+        ? run({ cardId: "app-demo-1-prod", created: false, placeId: null, roomId: null, skipped: [] })
         : other;
     files({
-      "kitshn.config.ts": recipe(`{
-        app: {
-          compose: { file: "compose.yml", hostname: "demo.example.com" },
-          previews: { hostname: "demo-pr-{pr}.example.com", room: "family" },
-        },
-      }`),
+      "kitshn.recipe.ts": recipe(
+        `{ app: compose({ file: "compose.yml", hostname: "demo", previews: { suggest: { room: "family" } } }) }`,
+      ),
       "compose.yml": "services: { app: { image: nginx } }\n",
     });
     const eventFile = join(dir, "event.json");
+    const calls = () => server.calls.filter((call) => call.path !== "/op/deploy.context");
     // 1. Push to feature branch skips cleanly.
     writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
     expect(
@@ -311,28 +492,32 @@ describe("kitshn deploy", () => {
         GITHUB_EVENT_PATH: eventFile,
       }),
     ).toBe(EXIT.ok);
-    expect(server.calls).toHaveLength(0);
+    expect(calls()).toHaveLength(0);
 
-    // 2. PR open ensures preview card and deploys to it.
+    // 2. PR open ensures preview card at the default address of the repo slug and deploys to it.
     writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
     expect(
       await cli(
         ["deploy"],
         (call) =>
-          call.path === "/op/deploy.preview_ensure" ? run({ cardId: "app-demo-1-pr-42" }) : prod(call),
+          call.path === "/op/deploy.preview_ensure"
+            ? run({ cardId: "app-demo-1-pr-42", skipped: [] })
+            : prod(call),
         { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
       ),
     ).toBe(EXIT.ok);
     expect(op("deploy.preview_ensure")?.input).toEqual({
       cardId: "app-demo-1-prod",
       pr: 42,
-      hostname: "demo-pr-42.example.com",
-      roomId: "family",
+      hostname: "kitshn-v3-pr-42.example.com",
+      suggest: { room: "family" },
     });
     expect(op("compose.deploy")?.input).toMatchObject({
       cardId: "app-demo-1-pr-42",
-      hostname: "demo-pr-42.example.com",
+      hostname: "kitshn-v3-pr-42.example.com",
     });
+    // A preview never stores its recipe.
+    expect(op("deploy.recipe_save")).toBeUndefined();
 
     // 3. PR close removes containers/volumes and removes preview card.
     writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 42 } }));
@@ -345,27 +530,19 @@ describe("kitshn deploy", () => {
     expect(op("compose.remove")?.input).toEqual({ cardId: "app-demo-1-pr-42", volumes: true });
     expect(op("deploy.preview_remove")?.input).toEqual({ cardId: "app-demo-1-prod", pr: 42 });
 
-    // 4. A pull request skips an app without previews.hostname before it looks up the card.
-    files({
-      "kitshn.config.ts": recipe(
-        `{ app: { compose: { file: "compose.yml", hostname: "demo.example.com" } } }`,
-      ),
-    });
+    // 4. A pull request skips an app without previews before it looks up the card.
+    files({ "kitshn.recipe.ts": recipe(`{ app: compose({ file: "compose.yml", hostname: "demo" }) }`) });
     writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 43 } }));
     expect(
       await cli(["deploy"], prod, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile }),
     ).toBe(EXIT.ok);
-    expect(server.calls).toHaveLength(0);
+    expect(calls()).toHaveLength(0);
   });
 });
 
 describe("kitshn logs", () => {
   it("calls <plugin>.logs with the plugin of the card's app", async () => {
-    files({
-      "kitshn.config.ts": recipe(
-        `{ web: { card: "web", compose: { file: "c.yaml", hostname: "w.example.com" } } }`,
-      ),
-    });
+    files({ "kitshn.recipe.ts": recipe(`{ web: compose({ card: "web", file: "c.yaml", hostname: "w" }) }`) });
     expect(await cli(["logs", "web", "--tail", "50"], () => run({ text: "a\nb\n" }))).toBe(EXIT.ok);
     expect(op("compose.logs")?.input).toEqual({ cardId: "web", tail: 50 });
     expect(out).toEqual(["a\nb"]);

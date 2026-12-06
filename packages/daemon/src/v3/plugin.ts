@@ -3,7 +3,14 @@
 // plugin part of its name.
 import type { CardId, Level } from "@kitshn/core/client";
 import type { BackupHook } from "./backup.ts";
-import { type Caller, type Exposure, type OpSpec, type PluginReport, pluginOf } from "./protocol.ts";
+import {
+  type Caller,
+  type Exposure,
+  type OpSpec,
+  type PluginRecipe,
+  type PluginReport,
+  pluginOf,
+} from "./protocol.ts";
 
 export interface OpContext {
   /** The target card of the op; null for an op on the machine itself. */
@@ -75,6 +82,7 @@ export interface ExternalPlugin {
   readonly name: string;
   readonly version: string;
   readonly ops: readonly OpSpec[];
+  readonly recipe?: PluginRecipe;
   call(op: string, context: OpContext): Promise<unknown>;
   openSession(op: string, context: OpContext, peer: ExternalSessionPeer): ExternalSession;
 }
@@ -186,6 +194,7 @@ export class PluginHost {
       version: plugin.version,
       external: true,
       ops: [...plugin.ops],
+      ...(plugin.recipe === undefined ? {} : { recipe: plugin.recipe }),
     }));
     return [...builtIns, ...externals];
   }

@@ -47,3 +47,40 @@ export const BUILT_IN_CARD_KINDS: ReadonlySet<string> = new Set([
  */
 export const isReservedPluginName = (name: string) =>
   [...BUILT_IN_CARD_KINDS].some((kind) => pluginOwnsKind(name, kind));
+
+/**
+ * The names that no external plugin takes, because a recipe or the kernel already uses them: the fields of an app,
+ * the built-in plugins and their deploy namespaces. The daemon refuses them in `register`, so `plugin("<kind>", ...)`
+ * and `<kind>.deploy` never mean two things. The caller adds the namespaces of the kernel ops.
+ */
+export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([
+  "card",
+  "branch",
+  "needs",
+  "env",
+  "stores",
+  "backup",
+  "previews",
+  "suggest",
+  "actions",
+  "compose",
+  "cf-app",
+  "site",
+  "file",
+  "files",
+  "ports",
+  "plugin",
+  "deploy",
+  "exec",
+  "localhost",
+  "github",
+  "cf-access",
+]);
+
+/** Why an external plugin cannot take this name, or null. `kernelNamespaces`: the namespaces of the kernel ops. */
+export function pluginNameProblem(name: string, kernelNamespaces: ReadonlySet<string>): string | null {
+  if (RECIPE_RESERVED_NAMES.has(name)) return `${name} is a field of a recipe or a built-in plugin`;
+  if (kernelNamespaces.has(name)) return `${name} is a namespace of the kernel ops`;
+  if (isReservedPluginName(name)) return `${name} owns a card kind of kitshn itself`;
+  return null;
+}
