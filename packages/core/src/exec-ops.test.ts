@@ -36,9 +36,13 @@ describe("exec op contracts", () => {
   it("fills the run defaults, so the Ask names every field that it binds", () => {
     const input = decodeExecOpInput("exec.run", samples["exec.run"]);
     expect(input).toEqual({ ...samples["exec.run"], cwd: null, env: {}, secrets: [], stdin: false });
-    expect(renderAsk(execOps["exec.run"].ask!, { ...input, env: { TOKEN: "x" } }, context("exec.run"))).toBe(
-      'run ls -la in (none) on "Pi" (box), with the stores (none), stdin false',
+    const run = execOps["exec.run"].ask!;
+    expect(renderAsk(run, { ...input, env: { TOKEN: "x" } }, context("exec.run"))).toBe(
+      'run ls -la on "Pi" (box)',
     );
+    expect(
+      renderAsk(run, { ...input, cwd: "/srv", secrets: ["db", "s3"], stdin: true }, context("exec.run")),
+    ).toBe('run ls -la in /srv on "Pi" (box), with the stores db s3, with stdin');
   });
 
   it("refuses inputs that break a contract", () => {

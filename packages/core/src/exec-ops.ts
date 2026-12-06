@@ -1,6 +1,6 @@
 // The op contracts of remote execution (docs/v3/architecture.md sections 3 and 4, plan #401): `exec.*`, Actions,
 // `ports.connect` and `jobs.*`. All are `call` ops. An op that moves bytes answers a Pass (`SessionGrant`), and the
-// client opens a Session with it (`@kitshn/edge/session`). The Worker decodes the input with these schemas, the MCP
+// client opens a Session with it (`session.ts` of `@kitshn/core`). The Worker decodes the input with these schemas, the MCP
 // server lists them as static tools, and the CLI and the UI import the types through `@kitshn/core/client`.
 import { Effect, Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
@@ -12,7 +12,7 @@ const JobId = IdSchema.pipe(Schema.brand("JobId"));
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 const Base64Url32 = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/));
-/** The RFC 7638 thumbprint of the client's Session key (`jwkThumbprint` of `@kitshn/edge/session`). */
+/** The RFC 7638 thumbprint of the client's Session key (`jwkThumbprint` of `session.ts` of `@kitshn/core`). */
 const KeyThumbprint = Base64Url32;
 /** The id of a Pass: 32 random bytes in base64url. It is a bearer secret until its key proof, so it never logs. */
 const PassId = Base64Url32;
@@ -162,10 +162,12 @@ const defineExecOp = <I extends Schema.Top, O extends Schema.Top>(def: ExecOpDef
 
 const actionRunInput = Schema.Struct({ cardId: CardId, params: defaultTo(ActionParams, {}), ...runOptions });
 const RUN_ASK = {
-  text: "run {argv} in {cwd} on {card}, with the stores {secrets}, stdin {stdin}",
+  text: "run {argv}[ in {cwd}] on {card}[, with the stores {secrets}][, with stdin{stdin}]",
   secret: ["env"],
 } as const satisfies AskTemplate;
-const ACTION_ASK = { text: "run the Action {action} ({argv}) with {params} on {card}" } satisfies AskTemplate;
+const ACTION_ASK = {
+  text: "run the Action {action} ({argv})[ with {params}][ in {cwd}] on {card}[, with the stores {secrets}][, with stdin{stdin}]",
+} satisfies AskTemplate;
 
 export const execOps = {
   "exec.run": defineExecOp({

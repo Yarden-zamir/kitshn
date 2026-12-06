@@ -30,6 +30,24 @@ describe("renderAsk", () => {
     expect(() => renderAsk({ text: "run {argv} on {card}" }, { argv: ["ls"] })).toThrow(UnknownPlaceholder);
   });
 
+  it("leaves out an optional segment whose placeholder is empty or false, but never a secret one", () => {
+    const template = {
+      text: "run {argv}[ in {cwd}][ with {env}][, with stdin{stdin}][ ({note})]",
+      secret: ["env"],
+    };
+    expect(renderAsk(template, { argv: ["ls"], cwd: null, env: {}, stdin: false })).toBe(
+      `run ls with ${HIDDEN}`,
+    );
+    expect(renderAsk(template, { argv: ["ls"], cwd: "", env: {}, stdin: true, note: [] })).toBe(
+      `run ls with ${HIDDEN}, with stdin`,
+    );
+    expect(renderAsk(template, { argv: ["ls"], cwd: "/srv", env: {}, stdin: false, note: { a: 1 } })).toBe(
+      `run ls in /srv with ${HIDDEN} ({"a":1})`,
+    );
+    expect(() => renderAsk({ text: "[a {x}] {y}" }, {})).toThrow(UnknownPlaceholder);
+    expect(renderAsk({ text: "a [b c" }, {})).toBe("a [b c");
+  });
+
   it("takes a context value before an input field of the same name", () => {
     expect(renderAsk({ text: "on {card}" }, { card: "fake" }, { card: '"Pi" (box)' })).toBe('on "Pi" (box)');
   });

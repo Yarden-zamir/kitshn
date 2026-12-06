@@ -96,9 +96,40 @@ export function showValue(value: unknown): string {
 }
 
 /**
+ * The parts of an Ask template: plain text, and the optional segments in `[` and `]`. Known limit: segments do not
+ * nest, and a literal `[` before a `]` cannot be written; revisit when an Ask text needs one.
+ */
+function segments(template: string): Array<{ readonly optional: boolean; readonly text: string }> {
+  const result: Array<{ readonly optional: boolean; readonly text: string }> = [];
+  let rest = template;
+  for (;;) {
+    const open = rest.indexOf("[");
+    const close = open < 0 ? -1 : rest.indexOf("]", open);
+    if (close < 0) {
+      if (rest !== "") result.push({ optional: false, text: rest });
+      return result;
+    }
+    if (open > 0) result.push({ optional: false, text: rest.slice(0, open) });
+    result.push({ optional: true, text: rest.slice(open + 1, close) });
+    rest = rest.slice(close + 1);
+  }
+}
+
+/** A value that an optional segment leaves out: missing, null, false, or an empty text, list or object. */
+const isEmpty = (value: unknown) =>
+  value === undefined ||
+  value === null ||
+  value === false ||
+  value === "" ||
+  (typeof value === "object" && Object.keys(value).length === 0);
+
+/**
  * The Ask text of one call. A placeholder takes a `context` value first (names that the Worker knows, such as `card`
  * for the title of the target card), else the input field of that name. A secret field shows `HIDDEN`. A name that
- * neither holds throws `UnknownPlaceholder`, so a template names only required input fields.
+ * neither holds throws `UnknownPlaceholder`, so a template names only required input fields, outside an optional
+ * segment. An optional segment, `[, with the stores {secrets}]`, drops out when a placeholder in it is empty or false
+ * (a secret field never is), and a `true` in it shows as nothing: the words of the segment say it, as in
+ * `[, with stdin{stdin}]`. The approval binds the whole input either way (`askBinding`).
  */
 export function renderAsk(
   template: AskTemplate,
@@ -106,11 +137,19 @@ export function renderAsk(
   context: Readonly<Record<string, string>> = {},
 ): string {
   const secret = new Set(template.secret ?? []);
-  return fillPlaceholders(template.text, (name) => {
-    if (Object.hasOwn(context, name)) return context[name]!;
-    if (!Object.hasOwn(input, name)) throw new UnknownPlaceholder(name);
-    return secret.has(name) ? HIDDEN : showValue(input[name]);
-  });
+  const valueOf = (name: string): unknown => (Object.hasOwn(context, name) ? context[name] : input[name]);
+  return segments(template.text)
+    .map(({ optional, text }) => {
+      if (optional && placeholdersOf(text).some((name) => !secret.has(name) && isEmpty(valueOf(name))))
+        return "";
+      return fillPlaceholders(text, (name) => {
+        if (Object.hasOwn(context, name)) return context[name]!;
+        if (!Object.hasOwn(input, name)) throw new UnknownPlaceholder(name);
+        if (secret.has(name)) return HIDDEN;
+        return optional && input[name] === true ? "" : showValue(input[name]);
+      });
+    })
+    .join("");
 }
 
 /** The shortest key of `askBinding`: 256 bits. */

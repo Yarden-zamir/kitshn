@@ -3175,7 +3175,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ).json()) as {
         text: string;
       };
-      expect(view.text).toBe("run ls -la in /srv on vps-1, with the stores (none), stdin false");
+      expect(view.text).toBe("run ls -la in /srv on vps-1");
       expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
       for (const changed of [
         { argv: ["ls", "-l"] },
