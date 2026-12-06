@@ -289,7 +289,9 @@ export async function runJobShim(folder: string): Promise<void> {
   /**
    * After the program ended, a program that it left in the background can hold its pipes, so a read that waits longer
    * than `PIPE_GRACE_MS` from then on ends its pump. A send that waits for a slow client never does: the output that
-   * is in the pipes goes out whole.
+   * is in the pipes goes out whole. Known limit: a program in the background that writes at least once per grace keeps
+   * the Job running until it stops writing; revisit with a cap on the time after the end if Jobs stay running long
+   * after their program ended.
    */
   let exited = false;
   /** The pumps that wait for a read, each with the start of its grace. */
