@@ -1,7 +1,7 @@
 // The operational panels in `?demo=1`, opened from the topbar Panels menu and the ⌘K palette of the whole app.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { RoomsSource } from "../rooms/source.ts";
@@ -25,6 +25,16 @@ async function openPanel(label: string) {
 }
 
 describe("History", () => {
+  // The demo's newest entry is 5 minutes old, so near local midnight it falls on yesterday. Only `Date` is faked:
+  // the demo latency and userEvent keep their real timers.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const midday = new Date();
+    midday.setHours(12, 0, 0, 0);
+    vi.setSystemTime(midday);
+  });
+  afterEach(() => vi.useRealTimers());
+
   const rows = (panel: HTMLElement) =>
     within(within(panel).getByRole("list", { name: "History" }))
       .getAllByRole("listitem")
