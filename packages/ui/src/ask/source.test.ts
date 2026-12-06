@@ -107,6 +107,22 @@ describe("toAskView", () => {
     });
   });
 
+  it("carries the first-deploy part of an Ask, and refuses one that is not a deploy view", () => {
+    const deploy = {
+      roomId: "private",
+      roomName: "Private",
+      missingRoom: "Homelab",
+      wires: [],
+      envSummary: [{ key: "DB_PASSWORD", kind: "secret", optional: false }],
+      approvedRoom: null,
+      rooms: [{ id: "private", name: "Private", canPlace: true }],
+      members: [],
+    };
+    expect(view(askBody({ deploy })).deploy).toEqual(deploy);
+    expect(view(askBody()).deploy).toBeNull();
+    expect(() => view(askBody({ deploy: { roomId: "private" } }))).toThrow(/deploy view/);
+  });
+
   it("refuses a body that is not an enriched kernel Ask", () => {
     expect(() => view(askBody({ state: "maybe" }))).toThrow(/not a kernel Ask/);
     expect(() => view(askBody({ requestedDuration: "2h" }))).toThrow(/not a kernel Ask/);

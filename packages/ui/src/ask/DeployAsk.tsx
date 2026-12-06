@@ -381,7 +381,7 @@ export default function DeployAsk(props: DeployAskProps) {
               onChange={(event) => setRoom({ kind: "create", name: event.target.value })}
             />
           )}
-          <p className="ask-hint">
+          <p className="deploy-hint">
             {room.kind === "create"
               ? room.name === deploy.missingRoom
                 ? `Not on this kitshn yet: Approve creates it with the card, with no Wires.`
@@ -412,7 +412,7 @@ export default function DeployAsk(props: DeployAskProps) {
               Add wire
             </Button>
           </div>
-          <ul className="deploy-wires">
+          <ul className="deploy-wires" aria-label="Wires of the new card">
             {wires.map((wire) => (
               <li
                 key={wire.key}
@@ -580,7 +580,7 @@ export default function DeployAsk(props: DeployAskProps) {
                 </span>
               ))}
             </span>
-            <span className="ask-hint">The deploy starts once the stores give these keys.</span>
+            <span className="deploy-hint">The deploy starts once the stores give these keys.</span>
           </section>
         )}
       </div>

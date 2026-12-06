@@ -1,0 +1,107 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { demoGraph } from "../rooms/demo.ts";
+import { ApprovalCard } from "./ApprovalCard.tsx";
+import DeployAsk from "./DeployAsk.tsx";
+import { demoDeployAsks } from "./demo-deploy.ts";
+import { NOW } from "./fixture.ts";
+import type { AskView } from "./model.ts";
+
+function renderDeploy(ask: AskView) {
+  const onAnswer = vi.fn();
+  render(
+    <ApprovalCard
+      ask={ask}
+      position={0}
+      total={1}
+      now={NOW}
+      busy={false}
+      onAnswer={onAnswer}
+      onRevoke={() => {}}
+      onGo={() => {}}
+      deployOf={(props) => (
+        <DeployAsk {...props} loadMap={async () => ({ graph: demoGraph(NOW), complete: true })} />
+      )}
+    />,
+  );
+  return onAnswer;
+}
+
+const [missingRoom, existingRoom] = demoDeployAsks(NOW) as [AskView, AskView];
+const summary = () => screen.getByTestId("deploy-summary").textContent;
+const wire = (label: string) =>
+  within(screen.getByRole("list", { name: "Wires of the new card" }))
+    .getByText(label)
+    .closest("li")!;
+
+describe("first-deploy Ask", () => {
+  it("defaults a missing suggested Room to Create, keeps each Wire apart, and has no Duration strip", async () => {
+    renderDeploy(missingRoom);
+    expect(screen.getByRole("button", { name: "Room: Create new Room Homelab" })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Duration" })).toBeNull();
+    expect(summary()).toBe("pantry → new Room Homelab · studio · 4 Wires · 2 new Members");
+    expect(within(wire("ops-team")).getByText("skipped")).toBeTruthy();
+    expect((within(wire("ops-team")).getByRole("switch") as HTMLInputElement).disabled).toBe(true);
+    // The access diff of the new card: the kept Wires gain access.
+    const diff = await screen.findByRole("group", { name: "Access after the change" });
+    expect(within(diff).getByText("alice@example.com")).toBeTruthy();
+  });
+
+  it("sends the Room, the exact Wires and the machine that the approver picked", async () => {
+    const onAnswer = renderDeploy(missingRoom);
+    await userEvent.click(within(wire("everyone")).getByRole("switch"));
+    await userEvent.click(within(wire("alice@example.com")).getByRole("button", { name: "✓ Create Member" }));
+    await userEvent.click(
+      within(wire("t3 on studio")).getByRole("button", { name: "Level for t3 on studio: use" }),
+    );
+    await userEvent.click(screen.getByRole("menuitem", { name: "control" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add wire" }));
+    const adding = screen.getByRole("group", { name: "New Wire" });
+    await userEvent.click(within(adding).getByRole("button", { name: "email" }));
+    await userEvent.type(within(adding).getByLabelText(/Email/), "bob@example.com");
+    await userEvent.click(within(adding).getByRole("button", { name: "Add Wire" }));
+    expect(summary()).toBe("pantry → new Room Homelab · studio · 3 Wires · 2 new Members");
+    await userEvent.click(screen.getByRole("button", { name: /^Approve/ }));
+    const common = { ops: null, needsPasskey: false, asks: null, expiresIn: null };
+    expect(onAnswer).toHaveBeenCalledWith({
+      askId: "ask-first-deploy",
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+      choice: "studio",
+      room: { create: "Homelab" },
+      wires: [
+        { ...common, who: { memberId: "t3-studio" }, level: "control" },
+        {
+          ...common,
+          who: { create: { verifier: "repo", externalId: "example/other-app" } },
+          level: "use",
+          ops: ["action.migrate"],
+        },
+        { ...common, who: { create: { verifier: "person", externalId: "bob@example.com" } }, level: "view" },
+      ],
+    });
+  });
+
+  it("places the card in an existing Room, or a new Room with another name", async () => {
+    const onAnswer = renderDeploy(missingRoom);
+    await userEvent.click(screen.getByRole("button", { name: /^Room:/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "New Room with another name…" }));
+    const approve = screen.getByRole("button", { name: /^Approve/ }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    await userEvent.type(screen.getByLabelText("Name of the new Room"), "Kitchen");
+    await userEvent.click(screen.getByRole("button", { name: /^Room:/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Sites" }));
+    await userEvent.click(approve);
+    expect(onAnswer.mock.lastCall?.[0]).toMatchObject({ room: { roomId: "sites" } });
+  });
+
+  it("starts at the existing suggested Room and warns when everyone gets more than a view", async () => {
+    renderDeploy(existingRoom);
+    expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();
+    expect(await screen.findByText(/Anyone on the internet gets USE/)).toBeTruthy();
+    expect(summary()).toBe("riffle-api → Sites · 2 Wires");
+  });
+});
