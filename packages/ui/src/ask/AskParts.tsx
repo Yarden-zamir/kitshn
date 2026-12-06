@@ -34,7 +34,10 @@ export function AskSays({ ask }: { readonly ask: AskView }) {
       {ask.intent === null ? (
         <p className="muted ask-intent-none">No Why given.</p>
       ) : (
-        <blockquote className="ask-intent">“{ask.intent}”</blockquote>
+        // A long Why scrolls (ask.css), so a keyboard can reach it to scroll.
+        <blockquote className="ask-intent" tabIndex={0}>
+          “{ask.intent}”
+        </blockquote>
       )}
     </section>
   );

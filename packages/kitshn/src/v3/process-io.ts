@@ -3,13 +3,25 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import { CliError, errorText } from "../cli-error.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
 
 const SIGNALS: readonly LocalSignal[] = ["INT", "TERM", "HUP"];
 
-/** Resolves when `bytes` left the process, so a Session grants their credit only then. */
-const writeTo = (stream: NodeJS.WriteStream) => (bytes: Uint8Array) =>
-  new Promise<void>((done, failed) => stream.write(bytes, (error) => (error ? failed(error) : done())));
+/**
+ * Resolves when `bytes` left the process, so a Session grants their credit only then. A reader that went away, such as
+ * `| head` (EPIPE), fails the command with a `CliError`: the write callback says it, and the `error` event of the
+ * stream, which would end the process, is left to it.
+ */
+export function writeTo(stream: NodeJS.WritableStream): (bytes: Uint8Array) => Promise<void> {
+  stream.on("error", () => {});
+  return (bytes) =>
+    new Promise<void>((done, failed) =>
+      stream.write(bytes, (error) =>
+        error ? failed(new CliError(`the local output closed: ${errorText(error)}`)) : done(),
+      ),
+    );
+}
 
 export function processIo(): CliIo & { readonly close: () => void } {
   let readsStdin = false;

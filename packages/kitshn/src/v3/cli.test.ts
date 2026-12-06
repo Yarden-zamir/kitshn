@@ -397,6 +397,15 @@ describe("kitshn share", () => {
     expect(out).toEqual(["https://clip.example.com/clip.mp4"]);
   });
 
+  it("sends the --intent and --passkey of the command with its op, as every command does", async () => {
+    const argv = ["share", "localhost:3000", "--card", "c", "--hostname", "h.example.com"];
+    expect(await cli([...argv, "--intent", "a demo", "--passkey"], () => run({ online: true }))).toBe(
+      EXIT.ok,
+    );
+    expect(server.calls[0]?.path).toBe("/op/passkey/localhost.share");
+    expect(server.calls[0]?.headers["x-kitshn-intent"]).toBe(encodeURIComponent("a demo"));
+  });
+
   it("shares a local port and prints its address", async () => {
     const code = await cli(
       ["share", "localhost:3000", "--card", "dev", "--hostname", "dev.example.com"],

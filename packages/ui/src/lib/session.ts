@@ -30,11 +30,17 @@ let pageKey: Promise<PageKey> | null = null;
  * call the same when the caller sends it again after an approval, so the approval still binds it.
  */
 export function sessionKey(): Promise<PageKey> {
-  pageKey ??= (async () => {
+  if (pageKey !== null) return pageKey;
+  const made = (async () => {
     const key = await newSessionKey();
     return { key, thumbprint: await jwkThumbprint(await exportSessionJwk(key.publicKey)) };
   })();
-  return pageKey;
+  // A failure is not kept: the next Session tries again, so one bad moment does not break the page for good.
+  made.catch(() => {
+    if (pageKey === made) pageKey = null;
+  });
+  pageKey = made;
+  return made;
 }
 
 /** The Worker proxy of a Session on the origin of the page. The Pass names the machine, never the browser. */
@@ -125,8 +131,8 @@ export function openSession(
   };
   const broken = (why: string) =>
     finish({ kind: "closed", ...closeReason(SESSION_CLOSE.protocol, why) }, SESSION_CLOSE.protocol);
-  const send = (bytes: Uint8Array<ArrayBuffer>) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(bytes);
+  const send = (data: string | Uint8Array<ArrayBuffer>) => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(data);
   };
 
   const onText = async (text: string) => {
@@ -134,14 +140,20 @@ export function openSession(
       const hello = parseHandshake(text, "nonce");
       if (hello === null) return broken("The session endpoint sent no nonce.");
       phase = "proving";
-      const { key } = await (options.key ?? sessionKey)();
-      const proof = await proveSession(key, {
-        passId: grant.pass,
-        jobId: grant.jobId,
-        placeId: grant.placeId,
-        nonce: hello.nonce,
-      });
-      if (phase === "proving") socket.send(JSON.stringify(proof));
+      try {
+        const { key } = await (options.key ?? sessionKey)();
+        const proof = await proveSession(key, {
+          passId: grant.pass,
+          jobId: grant.jobId,
+          placeId: grant.placeId,
+          nonce: hello.nonce,
+        });
+        if (phase === "proving") send(JSON.stringify(proof));
+      } catch (error) {
+        broken(
+          `The page could not sign with its Session key: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       return;
     }
     if (phase === "proving" && parseHandshake(text, "ready") !== null) {

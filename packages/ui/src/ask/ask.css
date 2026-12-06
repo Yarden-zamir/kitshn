@@ -58,6 +58,9 @@ body {
   overflow-wrap: anywhere;
   border-left: 3px dashed var(--muted);
   background: var(--raised);
+  /* A Why of up to 500 characters scrolls in its box, so the approve bar stays on one phone screen. */
+  max-height: 7.5rem;
+  overflow: auto;
 }
 .ask-intent-none {
   margin: 0;

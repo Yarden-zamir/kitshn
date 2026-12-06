@@ -111,8 +111,10 @@ export class SessionFrameError extends Error {}
 export const FRAME_HEADER_BYTES = 5;
 const U32_MAX = 0xffff_ffff;
 
-const text = new TextEncoder();
-const json = (value: unknown) => text.encode(JSON.stringify(value));
+// A function, not a module-level encoder: the module stays free of side effects, so a bundle that imports
+// `@kitshn/core/client` for other names drops it (`sideEffects: false`, the /ask budget).
+const utf8 = (value: string) => new TextEncoder().encode(value);
+const json = (value: unknown) => utf8(JSON.stringify(value));
 
 function payloadOf(frame: SessionFrame): Uint8Array {
   switch (frame.channel) {
@@ -252,9 +254,9 @@ const sha256 = (data: Uint8Array) => crypto.subtle.digest("SHA-256", new Uint8Ar
 /** A new Pass id: 32 random bytes in base64url. */
 export const newPassId = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 /** The hash of a Pass id, in hex. The Durable Object keys its Passes by it, and the proof signs it. */
-export const passHash = async (passId: string) => hex(await sha256(text.encode(passId)));
+export const passHash = async (passId: string) => hex(await sha256(utf8(passId)));
 /** The hash of a job spec, in hex: SHA-256 of its canonical JSON. */
-export const jobSpecHash = async (spec: unknown) => hex(await sha256(text.encode(canonicalJson(spec))));
+export const jobSpecHash = async (spec: unknown) => hex(await sha256(utf8(canonicalJson(spec))));
 /** A new nonce of the session endpoint: 32 random bytes in base64url. */
 export const newNonce = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 
@@ -318,9 +320,7 @@ export async function exportSessionJwk(publicKey: CryptoKey): Promise<SessionJwk
 
 /** RFC 7638: the SHA-256 thumbprint of the key, in base64url. A Pass names the key by it. */
 export const jwkThumbprint = async (jwk: SessionJwk) =>
-  base64url(
-    new Uint8Array(await sha256(text.encode(`{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}`))),
-  );
+  base64url(new Uint8Array(await sha256(utf8(`{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}`))));
 
 /** The client's answer to `nonce`: its key and its signature of the transcript of this Pass. */
 export async function proveSession(
@@ -333,7 +333,7 @@ export async function proveSession(
   },
 ): Promise<SessionProof> {
   const transcript = sessionTranscript({ ...bound, passHash: await passHash(bound.passId) });
-  const signature = await crypto.subtle.sign(SIGN, key.privateKey, text.encode(transcript));
+  const signature = await crypto.subtle.sign(SIGN, key.privateKey, utf8(transcript));
   return {
     type: "proof",
     signature: base64url(new Uint8Array(signature)),
@@ -356,7 +356,7 @@ export async function verifySessionProof(
   try {
     const key = await crypto.subtle.importKey("jwk", { ...jwk, ext: true }, P256, false, ["verify"]);
     const transcript = sessionTranscript({ ...claims, nonce });
-    return await crypto.subtle.verify(SIGN, key, unbase64url(proof.signature), text.encode(transcript));
+    return await crypto.subtle.verify(SIGN, key, unbase64url(proof.signature), utf8(transcript));
   } catch {
     return false;
   }

@@ -32,6 +32,7 @@ export interface JobsSource {
     cardId: CardId,
     jobId: JobId,
     from: { readonly out: number; readonly err: number },
+    opts?: Options,
   ) => Promise<ExecOpResult<"jobs.output">>;
   readonly attach: (
     cardId: CardId,
@@ -45,7 +46,7 @@ export interface JobsSource {
 
 export const httpJobs: JobsSource = {
   list: (cardId) => callExecOp("jobs.list", { cardId }),
-  output: (cardId, jobId, from) => callExecOp("jobs.output", { cardId, jobId, from }),
+  output: (cardId, jobId, from, opts) => callExecOp("jobs.output", { cardId, jobId, from }, opts),
   attach: (cardId, jobId, key, opts) => callExecOp("jobs.attach", { cardId, jobId, key }, opts),
   stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, opts),
   sessions: httpSessions,
@@ -81,16 +82,19 @@ export function exitText(job: Pick<JobView, "exitCode" | "signal">): string | nu
 /** What a `lost` Job means for people. */
 export const LOST_TEXT = "Its machine restarted and found the process gone, so the exit code is unknown.";
 
+/** The op that shows the output of a Job: a Session of a running one, the spool of an ended one. */
+export const outputOp = (job: Pick<JobView, "state">) => (isActiveJob(job) ? "jobs.attach" : "jobs.output");
+
 /**
- * The gate of attaching to or stopping a Job: none for its caller (`jobCaller` of the core ops), else `control` on
- * the card for that op.
+ * The gate of an op on a Job: none for its caller (`jobCaller` of the core ops), else `control` on the card for that
+ * op.
  */
 export function jobGate(
   graph: Graph,
   viewer: MemberId,
   card: Card,
   job: Pick<JobView, "caller">,
-  op: "jobs.attach" | "jobs.stop",
+  op: "jobs.attach" | "jobs.output" | "jobs.stop",
   now: number,
   options?: GateOptions,
 ): Gate {
@@ -115,6 +119,7 @@ export function spoolStream(
   source: JobsSource,
   cardId: CardId,
   job: Pick<JobView, "jobId" | "state" | "exitCode" | "signal">,
+  opts: Options = {},
   now: () => number = Date.now,
 ): StreamSource {
   return ({ onLive, onLine, onEnd }) => {
@@ -125,7 +130,7 @@ export function spoolStream(
       let from = { out: 0, err: 0 };
       try {
         for (;;) {
-          const page = await source.output(cardId, job.jobId, from);
+          const page = await source.output(cardId, job.jobId, from, opts);
           if (stopped) return;
           if (!page.ok) return onEnd(refusalEnd(page, "The output"));
           if (from.out === 0 && from.err === 0) onLive();

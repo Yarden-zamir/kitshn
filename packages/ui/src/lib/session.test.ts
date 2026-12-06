@@ -14,7 +14,14 @@ import {
   verifySessionProof,
 } from "@kitshn/core/client";
 import { describe, expect, it, vi } from "vitest";
-import { closeReason, openSession, relayUrl, type SessionEnd } from "./session.ts";
+import {
+  closeReason,
+  openSession,
+  relayUrl,
+  sessionKey,
+  type SessionEnd,
+  type SessionOptions,
+} from "./session.ts";
 
 class FakeSocket {
   readyState: number = WebSocket.OPEN;
@@ -46,7 +53,7 @@ const GRANT = { pass: "a".repeat(43), jobId: "job-1" as JobId, placeId: "studio"
 const out = (text: string, channel: "stdout" | "stderr" = "stdout") =>
   encodeFrame({ channel, stream: 0, bytes: new TextEncoder().encode(text) });
 
-async function opened() {
+async function opened(pageKey?: SessionOptions["key"]) {
   const key = await newSessionKey();
   const thumbprint = await jwkThumbprint(await exportSessionJwk(key.publicKey));
   let socket: FakeSocket | null = null;
@@ -58,7 +65,7 @@ async function opened() {
     { onReady, onOutput: (channel, text) => output.push([channel, text]), onEnd: (end) => ends.push(end) },
     {
       socket: (url) => (socket = new FakeSocket(url)) as unknown as WebSocket,
-      key: async () => ({ key, thumbprint }),
+      key: pageKey ?? (async () => ({ key, thumbprint })),
       location: { protocol: "https:", host: "kitshn.example.com" },
     },
   );
@@ -134,6 +141,33 @@ describe("openSession", () => {
     left.socket.onclose!({ code: 1000, reason: "" });
     expect(left.ends).toEqual([]);
     expect(left.socket.closes).toEqual([SESSION_CLOSE.ended]);
+  });
+});
+
+describe("openSession without a key", () => {
+  it("closes with the protocol code when the page cannot sign its proof, so the viewer never hangs", async () => {
+    const { socket, ends } = await opened(async () => {
+      throw new Error("WebCrypto is off");
+    });
+    socket.text({ type: "nonce", nonce: "n-1" });
+    await vi.waitFor(() => expect(ends).toHaveLength(1));
+    expect(ends[0]).toMatchObject({ kind: "closed", why: "protocol" });
+    expect(ends[0]!.kind === "closed" && ends[0]!.text).toMatch(/WebCrypto is off/);
+    expect(socket.sent).toEqual([]);
+    expect(socket.closes).toEqual([SESSION_CLOSE.protocol]);
+  });
+});
+
+describe("sessionKey", () => {
+  it("makes a new key after a failure, instead of keeping the failure for the life of the page", async () => {
+    const generate = vi
+      .spyOn(crypto.subtle, "generateKey")
+      .mockRejectedValueOnce(new Error("WebCrypto is busy"));
+    await expect(sessionKey()).rejects.toThrow("WebCrypto is busy");
+    const made = await sessionKey();
+    expect(made.thumbprint).toMatch(/^[\w-]{43}$/);
+    expect(await sessionKey()).toBe(made);
+    generate.mockRestore();
   });
 });
 
