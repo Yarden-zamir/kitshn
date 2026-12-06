@@ -1,4 +1,4 @@
-// The job-shim (docs/v3/architecture.md section 4, plan #401): one detached process per Job, which the daemon binary
+// The job-shim (docs/v3/architecture.md section 4, K-639): one detached process per Job, which the daemon binary
 // starts in its `job-shim <folder>` mode. It owns the process of the Job and outlives the daemon, so a Job survives a
 // daemon restart and an update. The daemon talks to it over `shimSocket`.
 // 1. It reads `ShimSpec` as JSON on stdin, starts the program as the leader of its own process group, writes

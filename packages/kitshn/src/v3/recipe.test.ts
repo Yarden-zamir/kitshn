@@ -222,6 +222,13 @@ describe("Actions", () => {
       "app.actions.restart.run",
     ]);
     expect(issuesOf(withApp({ compose, actions: { Restart: restart } }))).toHaveLength(1);
+    // A service that starts with "-" would be an option of `docker compose exec`.
+    expect(
+      issuesOf(withApp({ compose, actions: { restart: { ...restart, service: "--privileged" } } })),
+    ).toHaveLength(1);
+    expect(
+      validateRecipe(withApp({ compose, actions: { restart: { ...restart, service: "web" } } })),
+    ).toEqual([]);
     expect(issuesOf(withApp({ compose, actions: { restart: { ...restart, level: "view" } } }))).toHaveLength(
       1,
     );

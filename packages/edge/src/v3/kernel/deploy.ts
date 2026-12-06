@@ -645,7 +645,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
           ),
           /**
-           * The Actions of the recipe (plan #401, section 5), which the deploy writes to the `actions` key of the card
+           * The Actions of the recipe (K-1781), which the deploy writes to the `actions` key of the card
            * body; `{}` removes them. Missing: the card keeps the Actions that it has.
            */
           actions: Schema.optionalKey(RecipeActions),

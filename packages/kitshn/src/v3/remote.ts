@@ -1,4 +1,4 @@
-// The remote commands of the CLI (plan #401 section 8): `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
+// The remote commands of the CLI: `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
 // `asks`, `login` and the Session of `logs --live`. Each calls one op, and a Pass in its answer opens a Session
 // (session.ts). A machine name resolves to its place card through `state.read`.
 import { ACTION_NAME } from "@kitshn/core";

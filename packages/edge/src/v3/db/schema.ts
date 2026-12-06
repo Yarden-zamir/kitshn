@@ -149,7 +149,7 @@ export const TABLES = {
     content_type TEXT NOT NULL CHECK (content_type IN (${sqlList(ICON_TYPES)})),
     bytes BLOB NOT NULL CHECK (length(bytes) <= ${ICON_LIMIT})
   ) STRICT`,
-  // A Pass (plan #401): one Session of one Job for 60 s, keyed by the hash of its id, so the bearer id is never
+  // A Pass (K-1779): one Session of one Job for 60 s, keyed by the hash of its id, so the bearer id is never
   // stored. `spec` is the job spec with store references and no store values; it can hold the caller's own `env`, so
   // the table stays out of the state export. `context`: what the redeem checks again. `used_nonce`: the nonce of the
   // redeem that used it, so the same redeem gets its answer again when the first answer was lost.

@@ -1,4 +1,4 @@
-// `kitshn-ssh`: an ssh for `GIT_SSH_COMMAND` and `rsync -e` (plan #401 section 8). `kitshn-ssh [options] [user@]host
+// `kitshn-ssh`: an ssh for `GIT_SSH_COMMAND` and `rsync -e`. `kitshn-ssh [options] [user@]host
 // command...` runs the command as `exec.run` with stdin and the real exit code, through `kitshn run`.
 // `kitshn-ssh --kitshn-proxy <machine>` is the ProxyCommand of `kitshn ssh`: it joins ssh to the Session of its parent.
 import { connect } from "node:net";

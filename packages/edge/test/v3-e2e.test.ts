@@ -3865,7 +3865,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("marks the dial Sessions of a daemon lost when it comes back with a new bootId, and leaves Jobs with a shim (A5)", async () => {
+  it("marks the dial Sessions of a daemon lost when it comes back with a new bootId, and leaves Jobs with a shim", async () => {
     const status = (bootId: string) => ({
       type: "status",
       version: "3.0.0",
@@ -3906,7 +3906,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("closes on reconnect the Sessions whose Wire went while the daemon was away, once, and counts a deleted store as a revoke (A6)", async () => {
+  it("closes on reconnect the Sessions whose Wire went while the daemon was away, once, and counts a deleted store as a revoke", async () => {
     let daemon = await execDaemon();
     await partnerRuns();
     await inObject((sql) => {
@@ -4211,7 +4211,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("checks exec.ssh before it asks or writes: never root, and only a key that kitshn can sign (A8)", async () => {
+  it("checks exec.ssh before it asks or writes: never root, and only a key that kitshn can sign", async () => {
     const rootDaemon = await execDaemon([], "root");
     await askingWires(["exec.ssh"]);
     const jobs = () => inObject((sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM jobs").one().n);

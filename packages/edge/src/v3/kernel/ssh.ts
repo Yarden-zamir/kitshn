@@ -1,4 +1,4 @@
-// The SSH user CA of `exec.ssh` (plan #401, section 2): an Ed25519 key that the kernel makes once and keeps sealed in
+// The SSH user CA of `exec.ssh` (K-638): an Ed25519 key that the kernel makes once and keeps sealed in
 // its `secrets` table, and the OpenSSH user certificates that it signs (PROTOCOL.certkeys of OpenSSH). The daemon writes
 // the public line to the file that sshd reads as `TrustedUserCAKeys`. WebCrypto only, so workerd and Node both run it.
 

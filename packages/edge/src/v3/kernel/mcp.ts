@@ -79,7 +79,7 @@ export const kernelTools: readonly McpTool[] = opNames.map((name) => {
 });
 
 /**
- * The exec ops that an agent runs with no Session (plan #401): `exec.run` (with `wait` or `detach`), `action.run` (the
+ * The exec ops that an agent runs with no Session (section 3): `exec.run` (with `wait` or `detach`), `action.run` (the
  * rule checks `action.<name>`) and `jobs.*`. `exec.ssh`, `exec.forward`, `ports.connect` and `jobs.attach` answer a
  * Pass for a Session, which a tool call cannot open, so the CLI runs them.
  */

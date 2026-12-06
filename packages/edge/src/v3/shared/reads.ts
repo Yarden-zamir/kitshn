@@ -9,7 +9,7 @@ const OpListing = Schema.Struct({
   name: Schema.String,
   /** null: the kernel gates the op by a record outside the graph (an Ask). */
   level: Schema.NullOr(Level),
-  /** `session`: a machine op that answers a Pass for a Session (plan #401). No op streams through the Worker. */
+  /** `session`: a machine op that answers a Pass for a Session (section 3). No op streams through the Worker. */
   mode: Schema.Literals(["call", "session"]),
 });
 export const EdgePlugin = Schema.Struct({

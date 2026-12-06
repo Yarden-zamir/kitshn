@@ -1,4 +1,4 @@
-// The Actions of a card (plan #401, section 5): named commands that a recipe deploy writes to the `actions` key of the
+// The Actions of a card (K-1781): named commands that a recipe deploy writes to the `actions` key of the
 // card body. A caller runs one with `action.<name>` and typed params; the argv stays in the body, so the map never
 // sends one. Each Action runs detached, so an approval of its Ask starts it with no second click.
 import type { Card, CardId, Graph, MemberId, Requirement } from "@kitshn/core/client";

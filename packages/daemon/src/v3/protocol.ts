@@ -238,7 +238,7 @@ export type ComposeDeployCommand = typeof ComposeDeployCommand.Type;
 export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand, ComposeDeployCommand]);
 export type JobCommand = typeof JobCommand.Type;
 
-// ---- Jobs and Sessions (plan #401) ----
+// ---- Jobs and Sessions (section 3) ----
 
 /** An environment for a process. Store values that `secrets` named arrive here, never on disk. */
 const Env = Schema.Record(Schema.String, Schema.String);
@@ -306,7 +306,7 @@ const HOST_ENV = {
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * Why an Action may not set the variable `name` (decision A2 of plan #401), or null when it may. An Action gets its
+ * Why an Action may not set the variable `name` (K-1781), or null when it may. An Action gets its
  * variables only from its `--secrets` stores, and the Worker checks them at redeem time; the daemon checks them again
  * before it starts anything. `exec.run` has no such check: its caller already has full power on the machine. The
  * check ignores case, because Windows reads `Path` as `PATH` and many programs read `http_proxy` as `HTTP_PROXY`.

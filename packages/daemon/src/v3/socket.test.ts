@@ -1085,7 +1085,7 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
   });
 });
 
-describe("plugin socket: Sessions of a session op (plan #401)", () => {
+describe("plugin socket: Sessions of a session op", () => {
   it("passes whole frames both ways, refuses a broken one, and ends the Session when the plugin leaves", async () => {
     const { path, host } = await setup();
     const plugin = pluginClient(path);

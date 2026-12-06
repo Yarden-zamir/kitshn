@@ -103,16 +103,19 @@ const ActionParam = Schema.Union([
 export type ActionParam = typeof ActionParam.Type;
 
 /**
- * A named command of a card (plan #401, section 5). `run` is the argv; each `{param}` in it takes the value of that
+ * A named command of a card (K-1781). `run` is the argv; each `{param}` in it takes the value of that
  * param, inside its one element. `level`: what a caller needs on the card (`action.<name>` at that level). `service`:
- * the Compose service that runs it in its container; without it, it runs on the host, which also needs `control` on
- * the machine.
+ * the Compose service that runs it in its container; without it, it runs on the host, which needs `exec.run` or full
+ * `control` on the machine at deploy time. A service name cannot start with `-`, so `docker compose exec` never reads
+ * it as an option.
  */
 export const RecipeAction = Schema.Struct({
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
   level: Schema.Literals(["use", "control"]),
   run: Command,
-  service: Schema.optionalKey(Text),
+  service: Schema.optionalKey(
+    Text.check(Schema.makeFilter((name) => !name.startsWith("-") || "starts with -")),
+  ),
   params: Schema.optionalKey(
     Schema.Record(Schema.String, ActionParam).check(
       Schema.isMaxProperties(20),

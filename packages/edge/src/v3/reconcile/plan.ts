@@ -69,7 +69,7 @@ export interface PlanInput {
 }
 
 /**
- * The one Access application of every session host (plan #401, section 3). Access proves "a known kitshn member";
+ * The one Access application of every session host (section 3, K-637). Access proves "a known kitshn member";
  * the Pass decides. It admits each person leaf and the service token of each device, token and machine, and the
  * service token of the Worker's own relay. The reconciler builds it from the place cards and is its only writer.
  */

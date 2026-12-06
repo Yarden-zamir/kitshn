@@ -1,4 +1,4 @@
-// Why direct Sessions to this machine do not work (`status.sessionProblem`, plan #401 section 3). There is no relay
+// Why direct Sessions to this machine do not work (`status.sessionProblem`, section 3). There is no relay
 // through the Durable Object, so `kitshn status` and the map say why: no session host, a tunnel with no connection to
 // Cloudflare (often port 7844 blocked), a session host that kitshn did not accept, or an sshd that does not trust kitshn.
 import { readFileSync } from "node:fs";

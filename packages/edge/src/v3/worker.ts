@@ -647,7 +647,7 @@ const UPGRADE_HEADERS = [
 ];
 
 /**
- * The session relay (plan #401, section 3): a browser opens `wss://<admin host>/session?pass=<pass>`, and the Worker
+ * The session relay (section 3): a browser opens `wss://<admin host>/session?pass=<pass>`, and the Worker
  * passes the WebSocket on to the session host of the machine that the stored Pass names, with the relay's own Access
  * service token. The Worker never reads the frames: the client proves its key to the daemon, which redeems the Pass.
  */

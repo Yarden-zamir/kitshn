@@ -182,7 +182,7 @@ export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBa
 }
 
 /**
- * D8 (plan #401): every op is a `call`. An op that moves bytes answers a Pass, and the client opens a Session with it;
+ * Every op is a `call` (section 1.2). An op that moves bytes answers a Pass, and the client opens a Session with it;
  * no op streams through the Worker.
  */
 export type PluginOp = CallOp<Schema.Top, Schema.Top>;

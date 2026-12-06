@@ -1,4 +1,4 @@
-// Sessions (docs/v3/architecture.md section 3, plan #401): the wire that the Worker, the daemon, the CLI and the UI
+// Sessions (docs/v3/architecture.md section 3): the wire that the Worker, the daemon, the CLI and the UI
 // share. A Session is one WebSocket from a client to the session endpoint of a machine (`direct`), or through the
 // Worker proxy (`relay`). It opens with a Pass, which a `call` op answers, and a proof that the client holds the key
 // that the Pass names (DPoP style). Then binary frames flow, in the layout of Kubernetes `v5.channel.k8s.io` with a

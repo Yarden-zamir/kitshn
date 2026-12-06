@@ -1,4 +1,4 @@
-// The Jobs of this machine (docs/v3/architecture.md section 4, plan #401). A Job that runs a process lives in a
+// The Jobs of this machine (docs/v3/architecture.md section 4, K-639). A Job that runs a process lives in a
 // job-shim (job-shim.ts); the daemon holds one connection to each running shim, so it hears every end, and a Session
 // attaches to that connection. A Job folder in `<data>/jobs/` holds the spool and the end, so `jobs.output` reads it
 // after the process ended and a restarted daemon finds its shims again. A Session with no process (`ssh`, `forward`,

@@ -195,7 +195,7 @@ export interface ConnectionDeps {
   readonly identity: MachineIdentity;
   readonly version: string;
   /**
-   * A random id of this daemon process, which `status` sends (decision A5 of plan #401): a new id after a reconnect
+   * A random id of this daemon process, which `status` sends (K-639): a new id after a reconnect
    * tells kitshn that the daemon restarted, so its Sessions with no job-shim are gone.
    */
   readonly bootId: string;

@@ -174,6 +174,8 @@ async function setup(
   let connection: Parameters<NonNullable<Parameters<typeof connect>[1]>>[0] | null = null;
   const closed = connect(deps, (opened) => (connection = opened));
   await until(worker.open, "the WebSocket");
+  // The fake Worker sees the socket open before the daemon's own `open` event runs, so wait for that too.
+  await until(() => connection !== null, "the daemon side of the WebSocket");
   return { worker, key, grants, states, closed, connection: () => connection! };
 }
 
@@ -197,7 +199,7 @@ describe("/connect handshake (K-1704)", () => {
     const status = await worker.next("status");
     // K-638: the Worker signs `exec.ssh` certificates for this user only.
     expect(status.user).toBe("kitshn");
-    // A5 of plan #401: the Worker tells a restart of the daemon from a reconnect by this id.
+    // The Worker tells a restart of the daemon from a reconnect by this id.
     expect(status.bootId).toBe("boot-1");
     expect(status.plugins).toEqual([
       {
@@ -598,7 +600,7 @@ describe("/connect after accepted", () => {
   });
 });
 
-describe("/connect keepalive (plan #401 section 13)", () => {
+describe("/connect keepalive", () => {
   it("pings a Worker of protocol 4, and drops a link whose ping gets no answer", async () => {
     const health = new LinkHealth();
     const { worker, closed } = await setup({ extra: { health, keepaliveMs: 40 } });

@@ -1,4 +1,4 @@
-// The exec ops (docs/v3/architecture.md sections 3 and 4, plan #401): `exec.run`, `exec.ssh`, `exec.forward`,
+// The exec ops (docs/v3/architecture.md sections 3 and 4): `exec.run`, `exec.ssh`, `exec.forward`,
 // `action.<name>` (and its MCP form `action.run`), `ports.connect` and `jobs.*`. They are `call` ops of the kernel
 // itself, declared in `@kitshn/core` (exec-ops.ts), and they pass the same rule, Pause and Ask lifecycle as every op.
 // An op that moves bytes answers a Pass (passes.ts): the daemon runs a Job only from a spec that the Worker stored.

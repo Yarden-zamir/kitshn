@@ -1,4 +1,4 @@
-// `kitshn login` (plan #401 section 7): the Cloudflare Access login of a person, for the CLI. cloudflared does the
+// `kitshn login`: the Cloudflare Access login of a person, for the CLI. cloudflared does the
 // browser login and its token exchange; kitshn keeps the tokens of three Access apps in the OS keychain, or in a 0600
 // file: the kitshn host (`/op`), the passkey route (`/op/passkey`, K-1723) and `kitshn sessions` (the session hosts).
 // Known limit: cloudflared keeps its own copy of each token in ~/.cloudflared (0600). Revisit with a native Access

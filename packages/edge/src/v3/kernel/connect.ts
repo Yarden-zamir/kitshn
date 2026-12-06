@@ -186,7 +186,7 @@ export function acceptExposures(
   rules: ExposureRules,
   plugin?: string,
 ): { readonly accepted: DaemonTunnel[]; readonly dropped: DroppedExposure[] } {
-  // The session host of the machine (plan #401, section 3): only the daemon's own bucket claims it, for its own place
+  // The session host of the machine (K-637): only the daemon's own bucket claims it, for its own place
   // card. No card body and no other exposure can hold it, so no claim stands in its way.
   const sessionHost =
     plugin === SESSION_EXPOSURE_PLUGIN && rules.zone !== null ? sessionHostname(placeId, rules.zone) : null;
@@ -405,7 +405,7 @@ interface PendingCall {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
-/** What the bridge asks of the Durable Object for Sessions (plan #401). */
+/** What the bridge asks of the Durable Object for Sessions (section 3). */
 export interface SessionHooks {
   /** `session-redeem` (passes.ts `redeemPass`). */
   readonly redeem: (
@@ -972,7 +972,7 @@ export class ConnectBridge {
 
   /**
    * `sessions-close` for the Jobs whose Session the rule refuses now; in a lockdown, for every Session. With `placeId`,
-   * only for the daemon of that place, which just connected (A6). A Job drops its revoked gates once its daemon got the
+   * only for the daemon of that place, which just connected. A Job drops its revoked gates once its daemon got the
    * close, so a daemon that was away gets it on its reconnect, and a connected one gets it once.
    */
   closeSessions(graph: Graph, now: number, placeId?: CardId): void {
@@ -1282,7 +1282,7 @@ export class ConnectBridge {
   }
 
   /**
-   * `compose.deploy` with the Actions of its recipe (plan #401, section 5): the Worker checks who may define them before
+   * `compose.deploy` with the Actions of its recipe (K-1781): the Worker checks who may define them before
    * the daemon deploys, and writes them to the card body after it deployed. The daemon cannot write a card of a
    * built-in kind.
    */

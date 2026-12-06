@@ -136,7 +136,7 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
     }
     return desired.flatMap(({ hostname, target }): Exposure[] => {
       const lower = hostname.toLowerCase();
-      // Only the daemon of a machine holds its session host (plan #401).
+      // Only the daemon of a machine holds its session host (K-637).
       if (isSessionHost(lower)) return [];
       if (target.kind === "worker" || target.kind === "tunnel") {
         if (config.reservedHosts.has(lower)) return [];
@@ -478,7 +478,7 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
 }
 
 /**
- * Who the `kitshn sessions` app admits (plan #401): every person leaf, the service token of every token leaf and of
+ * Who the `kitshn sessions` app admits (section 2.2): every person leaf, the service token of every token leaf and of
  * every machine, and the relay token of the Worker. Its hosts are the session hosts of the machines. null without a
  * zone. A leaf with no service token id stays out, as in `policiesOf`.
  */

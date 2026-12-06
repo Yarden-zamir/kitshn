@@ -3,7 +3,7 @@
 // A request to `/<cardId>/<path>` goes to `https://<address of the card>/<path>`, only for a card in the reach list
 // that the Worker pushed. HTTP streams both ways; a WebSocket upgrade becomes a byte tunnel. Ported from the K-1609
 // proxy of kitshn 2, with the card id in place of `<provider>/<machine id>`.
-// A Session (plan #401) goes through it too: `/<placeId>/session?pass=<id>` reaches the session host of that machine,
+// A Session (section 3) goes through it too: `/<placeId>/session?pass=<id>` reaches the session host of that machine,
 // so an agent with no machine token opens Sessions. Access sees this machine; the Pass decides.
 import type { CardId } from "@kitshn/core/client";
 import { SESSION_PATH, sessionHostname } from "@kitshn/core/client";

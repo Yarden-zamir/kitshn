@@ -1,4 +1,4 @@
-// The session endpoint of this machine (docs/v3/architecture.md section 3, plan #401). Clients open Sessions here:
+// The session endpoint of this machine (docs/v3/architecture.md section 3). Clients open Sessions here:
 // directly through the tunnel on the session host (`kitshn-s-<placeId>.<zone>`), or through the Worker proxy.
 // 1. The request names a Pass. Without one, the endpoint answers 401 and opens nothing.
 // 2. The endpoint sends `nonce`, the client answers `proof`, and the daemon redeems the Pass over `/connect`. The
@@ -436,7 +436,7 @@ interface DialStream {
 
 /**
  * TCP streams to loopback ports: each `dial` opens one to a port of the spec, and nothing else. A stream half-closes
- * (decision A3 of plan #401): a `close` says that its sender finished writing, so the receiver ends that direction and
+ * (section 3): a `close` says that its sender finished writing, so the receiver ends that direction and
  * keeps the other one, as TCP does. The stream ends when both sides sent `close`, or on an error of either side: the
  * side that failed sends `exit` with the error and `close`, and the daemon drops the TCP connection. A refused `dial`
  * gets the same `exit` and `close`.
@@ -536,7 +536,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           return;
         }
         case "exit": {
-          // The local socket of the client failed (A3): it sends `exit` with the error, then `close`. Only that
+          // The local socket of the client failed: it sends `exit` with the error, then `close`. Only that
           // stream ends: its TCP connection goes, and nothing more goes back on it.
           if (frame.stream === 0)
             return session.close(SESSION_CLOSE.protocol, "a stream Session takes no exit on stream 0");

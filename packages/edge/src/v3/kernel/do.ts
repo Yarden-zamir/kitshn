@@ -459,7 +459,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The service token of the session relay (plan #401, section 3), made once through the API token, so the Worker
+   * The service token of the session relay (section 3), made once through the API token, so the Worker
    * reaches session hosts behind the `kitshn sessions` app. It lives sealed in `secrets`, never in the state export.
    * The reconciler calls it before each run. A failure is logged, and the relay stays off until a later run.
    */
@@ -661,7 +661,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const claimed = claimedHostnames(sql, loadGraph(sql));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      // Only the daemon of a machine holds its session host (plan #401), also where the reconciler is off.
+      // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
       if (isSessionHost(host))
         throw new PluginError("refused", `Hostname ${host} is a session host of a machine (kitshn-s-*).`);
       if (cf !== null) {
