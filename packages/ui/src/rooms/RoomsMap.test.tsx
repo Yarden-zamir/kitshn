@@ -398,11 +398,14 @@ describe("Access Matrix", () => {
     expect(inherited.classList.contains("inherited") && inherited.classList.contains("everyone")).toBe(true);
     expect(within(inherited).getByText("via Home lab")).toBeTruthy();
 
-    await userEvent.click(chip);
-    await userEvent.click(within(matrix).getByRole("button", { name: "Revoke" }));
-    expect(call).toHaveBeenCalledWith("wire.delete", { wireId: expect.any(String) });
+    // The public site of the demo: its Wire of everyone revokes like any Wire.
+    fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
+    const site = screen.getByRole("dialog", { name: "Access for trek-site" });
+    await userEvent.click(within(tier(site, "view")).getByRole("button", { name: /^Everyone/ }));
+    await userEvent.click(within(site).getByRole("button", { name: "Revoke" }));
+    expect(call).toHaveBeenCalledWith("wire.delete", { wireId: "w-trek-everyone" });
     await waitFor(() =>
-      expect(within(tier(matrix, "view")).queryByRole("button", { name: /^Everyone/ })).toBeNull(),
+      expect(within(tier(site, "view")).queryByRole("button", { name: /^Everyone/ })).toBeNull(),
     );
   });
 
