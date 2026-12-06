@@ -8,13 +8,13 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { constants, tmpdir, userInfo } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { hasOidc, opClient, serviceToken, type Fetch, type OpClient } from "./client.ts";
 import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
-import { ACCESS_TOKEN_HEADER, jwtClaims, liveToken, type LoginStore } from "./login.ts";
+import { ACCESS_TOKEN_HEADER, configDir, jwtClaims, liveToken, type LoginStore } from "./login.ts";
 import {
   Session,
   SessionError,
@@ -358,7 +358,7 @@ export const SSH_SOCKET_ENV = "KITSHN_SSH_SOCKET";
  */
 export const SSH_PROXY_FLAG = "--kitshn-proxy";
 
-/** ssh expands `%h` and its kin in ProxyCommand, CertificateFile and `-i`, so a literal `%` is `%%`. */
+/** ssh expands `%h` and its kin in ProxyCommand, CertificateFile, UserKnownHostsFile and `-i`, so a literal `%` is `%%`. */
 const sshPercent = (word: string) => word.replaceAll("%", "%%");
 
 /** One word for a Windows command line, as the C runtime reads it: a backslash before a quote doubles. */
@@ -392,11 +392,23 @@ function optionPath(path: string, platform: NodeJS.Platform): string {
   return `"${sshPercent(plain).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-/** The arguments of the system `ssh` for `kitshn ssh`: the short-lived key and certificate, and the ProxyCommand. */
+/**
+ * The known host keys of `kitshn ssh`, in the config folder of the CLI. The first `kitshn ssh` to a machine keeps its
+ * key (trust on first use): the path to its sshd is already authenticated by Access, the Pass, and the daemon that
+ * dials the loopback of that machine.
+ */
+const sshKnownHosts = (env: Readonly<Record<string, string | undefined>>) =>
+  join(configDir(env), "known_hosts");
+
+/**
+ * The arguments of the system `ssh` for `kitshn ssh`: the short-lived key and certificate, the ProxyCommand, and the
+ * host key of the machine in the known hosts of kitshn.
+ */
 export function sshArgs(options: {
   readonly dir: string;
   readonly placeId: string;
   readonly user: string;
+  readonly knownHosts: string;
   readonly sshCommand: readonly string[];
   readonly command: readonly string[];
   readonly platform?: NodeJS.Platform;
@@ -412,9 +424,13 @@ export function sshArgs(options: {
     "IdentitiesOnly=yes",
     "-o",
     `ProxyCommand=${proxy.join(" ")}`,
-    // The host key of the machine, under a name that no other host shares.
+    // The host key of the machine, under a name that no other host shares, in a file of kitshn alone.
     "-o",
     `HostKeyAlias=kitshn-${placeId}`,
+    "-o",
+    `UserKnownHostsFile=${optionPath(options.knownHosts, platform)}`,
+    "-o",
+    "StrictHostKeyChecking=accept-new",
     "-l",
     options.user,
     placeId,
@@ -462,11 +478,11 @@ class Interrupted extends Error {
  * `kitshn ssh [user@]<machine> [-- command...]`: a short-lived key, `exec.ssh` for its certificate and a Pass, then the
  * system `ssh` with `kitshn-ssh --kitshn-proxy` as ProxyCommand. The proxy reaches this process on a private socket,
  * and each of its connections becomes a `dial` stream to sshd. A local signal before ssh starts stops the command, and
- * after that goes to ssh.
+ * after that goes to ssh. With no user, ssh logs in as the user that `exec.ssh` answers: the daemon's (K-638).
  */
 export async function ssh(remote: Remote, target: string, user: string | null, command: readonly string[]) {
   const at = target.lastIndexOf("@");
-  const login = user ?? (at > 0 ? target.slice(0, at) : userInfo().username);
+  const login = user ?? (at > 0 ? target.slice(0, at) : null);
   const placeId = await placeOf(remote.client, at > 0 ? target.slice(at + 1) : target);
   const route = await sessionRoute(remote);
   const dir = mkdtempSync(join(tmpdir(), "kitshn-ssh-"));
@@ -490,23 +506,28 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     const data = await step(
       callData(remote.client, "exec.ssh", {
         cardId: placeId,
-        user: login,
+        ...(login === null ? {} : { user: login }),
         sshPublicKey,
         key: key.thumbprint,
       }),
     );
     const cert = isRecord(data) ? data["cert"] : undefined;
     if (typeof cert !== "string" || cert === "") return fail("exec.ssh answered no certificate.");
+    const answered = isRecord(data) ? data["user"] : undefined;
+    if (typeof answered !== "string" || answered === "") return fail("exec.ssh answered no user.");
     writeFileSync(join(dir, "id-cert.pub"), `${cert.trim()}\n`, { mode: 0o600 });
     opening = openSession(remote, grantOf("exec.ssh", data), key, route);
     dials = dialServer(await step(opening), SSH_PORT, remote.io.err);
     const socket =
       process.platform === "win32" ? `\\\\.\\pipe\\kitshn-ssh-${randomUUID()}` : join(dir, "proxy.sock");
     await step(listen(dials.server, socket));
+    const knownHosts = sshKnownHosts(remote.io.env);
+    mkdirSync(dirname(knownHosts), { recursive: true, mode: 0o700 });
     const args = sshArgs({
       dir,
       placeId,
-      user: login,
+      user: answered,
+      knownHosts,
       sshCommand: remote.io.sshCommand ?? ["kitshn-ssh"],
       command,
     });

@@ -165,6 +165,15 @@ const osKeychain = (): Keychain | null =>
 /** When the kitshn token of a login ends, as the order of two logins. */
 const endOf = (token: string) => jwtClaims(token).exp ?? 0;
 
+/** The config folder of the CLI, `<config>/kitshn`: the file store of the login, and the known hosts of `kitshn ssh`. */
+export function configDir(env: Readonly<Record<string, string | undefined>>): string {
+  const config =
+    env["XDG_CONFIG_HOME"] ??
+    (process.platform === "win32" ? (env["APPDATA"] ?? join(homedir(), "AppData", "Roaming")) : null) ??
+    join(homedir(), ".config");
+  return join(config, "kitshn");
+}
+
 /**
  * The keychain of the OS when it works, else the file. A login that the keychain refused goes to the file and leaves
  * the keychain with the tokens of an older login, so a read takes the newer of the two.
@@ -173,11 +182,7 @@ export function systemStore(
   env: Readonly<Record<string, string | undefined>>,
   keychain: Keychain | null = osKeychain(),
 ): LoginStore {
-  const config =
-    env["XDG_CONFIG_HOME"] ??
-    (process.platform === "win32" ? (env["APPDATA"] ?? join(homedir(), "AppData", "Roaming")) : null) ??
-    join(homedir(), ".config");
-  const file = fileStore(join(config, "kitshn", "login.json"));
+  const file = fileStore(join(configDir(env), "login.json"));
   return {
     async read(origin) {
       const saved = await file.read(origin);

@@ -6,7 +6,7 @@ const key = "a".repeat(43);
 /** One input per op, with only what a client must send. A new op fails to compile here until it has a sample. */
 const samples = {
   "exec.run": { cardId: "box", argv: ["ls", "-la"] },
-  "exec.ssh": { cardId: "box", user: "yarden", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
+  "exec.ssh": { cardId: "box", sshPublicKey: "ssh-ed25519 AAAAC3Nz me@laptop", key },
   "exec.forward": { cardId: "box", port: 5432, key },
   "action.run": { cardId: "app", action: "restart" },
   "ports.connect": { cardId: "mc", key },
@@ -17,9 +17,10 @@ const samples = {
   "jobs.stop": { cardId: "box", jobId: "j1" },
 } satisfies { [K in ExecOpName]: ExecOpRequest<K> };
 
-/** What the Worker fills besides the input: the card, and for an Action its name and argv. */
+/** What the Worker fills besides the input: the card, for `exec.ssh` the daemon's user, for an Action its name and argv. */
 const context = (name: ExecOpName): Record<string, string> => ({
   card: '"Pi" (box)',
+  ...(name === "exec.ssh" ? { user: "kitshn" } : {}),
   ...(name === "action.run" ? { action: "restart", argv: "docker compose restart web" } : {}),
 });
 
