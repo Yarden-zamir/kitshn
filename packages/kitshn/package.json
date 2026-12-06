@@ -27,7 +27,8 @@
     "skill/SKILL.md"
   ],
   "bin": {
-    "kitshn": "./dist/kitshn.mjs"
+    "kitshn": "./dist/kitshn.mjs",
+    "kitshn-ssh": "./dist/kitshn-ssh.mjs"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
