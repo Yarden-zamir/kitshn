@@ -1,6 +1,7 @@
 // The argv that starts this binary again, for a job-shim and for `kitshn ssh-shim`. It has a module of its own: the entry
-// (main.ts) awaits the daemon modules at its top level, and in a compiled binary a module that imports a value of the
-// entry waits for the entry, which waits for it, so the daemon never starts. Import only types from main.ts.
+// (main.ts) loads the daemon modules while it runs, and in a compiled binary a module that imports a value of the entry
+// can wait for the entry, which waits for it, so the daemon never starts. Import only types from main.ts; a value that
+// main.ts and a module both need goes in cli-shared.ts.
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 

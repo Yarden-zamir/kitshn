@@ -13,7 +13,8 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
 import type { Platform } from "../service.ts";
-import { type Command, type DaemonConfig, USAGE, defaultPluginSocket } from "./main.ts";
+import { USAGE, defaultPluginSocket } from "./cli-shared.ts";
+import type { Command, DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
 import type { LocalStatus } from "./protocol.ts";
 
