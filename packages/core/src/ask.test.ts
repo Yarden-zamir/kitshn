@@ -26,6 +26,12 @@ describe("renderAsk", () => {
     expect(showValue({ b: 1, a: [true] })).toBe('{"a":[true],"b":1}');
   });
 
+  it("shows line separators and BiDi controls as escapes, so a value cannot fake a line or reorder the text", () => {
+    expect(showValue("a Does: nothing")).toBe('"a\\u2028Does: nothing"');
+    expect(showValue(["rm", "x‮gpj.sh"])).toBe('rm "x\\u202egpj.sh"');
+    expect(showValue({ k: "⁦ ‏" })).toBe('{"k":"\\u2066\\u2029\\u200f"}');
+  });
+
   it("fails on a placeholder that neither the context nor the input holds", () => {
     expect(() => renderAsk({ text: "run {argv} on {card}" }, { argv: ["ls"] })).toThrow(UnknownPlaceholder);
   });

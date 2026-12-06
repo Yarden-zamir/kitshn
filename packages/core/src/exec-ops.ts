@@ -77,7 +77,6 @@ export const JOB_OUTPUT_MAX_BYTES = 256 * 1024;
  */
 const runOptions = {
   cwd: defaultTo(Schema.NullOr(Text), null),
-  env: defaultTo(Env, {}),
   secrets: defaultTo(Stores, []),
   stdin: defaultTo(Schema.Boolean, false),
   wait: Schema.optionalKey(Schema.Boolean),
@@ -149,8 +148,9 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly target: "place" | "app" | "port" | "any";
   readonly description: string;
   /**
-   * The Ask text. Besides the input fields, the Worker fills `{card}` (the title and id of the target card) and, for
-   * an Action, `{action}` and `{argv}` (the argv that the Action builds).
+   * The Ask text. Besides the input fields, the Worker fills `{card}` (the title and id of the target card), for
+   * `exec.run` `{envNames}` (the variable names, never their values), and for an Action `{action}` and `{argv}` (the
+   * argv that the Action builds).
    */
   readonly ask?: AskTemplate;
   readonly read?: true;
@@ -160,9 +160,11 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
 
 const defineExecOp = <I extends Schema.Top, O extends Schema.Top>(def: ExecOpDef<I, O>) => def;
 
+/** An Action takes no variables from its caller: it gets them only from its stores (`actionEnvProblem` of jobs.ts). */
 const actionRunInput = Schema.Struct({ cardId: CardId, params: defaultTo(ActionParams, {}), ...runOptions });
+/** `{envNames}`: the names of the variables, which the Worker fills; their values never show. */
 const RUN_ASK = {
-  text: "run {argv}[ in {cwd}] on {card}[, with the stores {secrets}][, with stdin{stdin}]",
+  text: "run {argv}[ in {cwd}] on {card}[, with the variables {envNames}][, with the stores {secrets}][, with stdin{stdin}]",
   secret: ["env"],
 } as const satisfies AskTemplate;
 const ACTION_ASK = {
@@ -171,7 +173,7 @@ const ACTION_ASK = {
 
 export const execOps = {
   "exec.run": defineExecOp({
-    input: Schema.Struct({ cardId: CardId, argv: Argv, ...runOptions }),
+    input: Schema.Struct({ cardId: CardId, argv: Argv, env: defaultTo(Env, {}), ...runOptions }),
     output: RunOutput,
     level: "control",
     target: "place",

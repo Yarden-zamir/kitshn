@@ -37,12 +37,23 @@ describe("exec op contracts", () => {
     const input = decodeExecOpInput("exec.run", samples["exec.run"]);
     expect(input).toEqual({ ...samples["exec.run"], cwd: null, env: {}, secrets: [], stdin: false });
     const run = execOps["exec.run"].ask!;
-    expect(renderAsk(run, { ...input, env: { TOKEN: "x" } }, context("exec.run"))).toBe(
-      'run ls -la on "Pi" (box)',
-    );
+    // The Worker names the variables, never their values.
     expect(
-      renderAsk(run, { ...input, cwd: "/srv", secrets: ["db", "s3"], stdin: true }, context("exec.run")),
+      renderAsk(run, { ...input, env: { TOKEN: "s3cret" } }, { ...context("exec.run"), envNames: "TOKEN" }),
+    ).toBe('run ls -la on "Pi" (box), with the variables TOKEN');
+    expect(
+      renderAsk(
+        run,
+        { ...input, cwd: "/srv", secrets: ["db", "s3"], stdin: true },
+        { ...context("exec.run"), envNames: "" },
+      ),
     ).toBe('run ls -la in /srv on "Pi" (box), with the stores db s3, with stdin');
+  });
+
+  it("takes no caller variables for an Action: it gets them only from its stores", () => {
+    expect(
+      decodeExecOpInput("action.run", { ...samples["action.run"], env: { A: "1" } } as never),
+    ).not.toHaveProperty("env");
   });
 
   it("refuses inputs that break a contract", () => {

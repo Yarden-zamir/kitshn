@@ -86,13 +86,29 @@ const sortKeys = (value: unknown): unknown =>
 /** A word that reads the same in a shell; anything else shows as a JSON string, so a newline cannot fake a line. */
 const PLAIN_WORD = /^[A-Za-z0-9@%+=:,./_-]+$/;
 
+/**
+ * The characters that JSON leaves as they are but that change how a text reads: the line and paragraph separators,
+ * which break a line, and the BiDi marks, embeddings, overrides and isolates, which reorder it.
+ */
+const INVISIBLE = new Set([
+  0x061c, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068,
+  0x2069,
+]);
+
+/** JSON text with each `INVISIBLE` character as its `\uXXXX` escape, so the approver sees it. */
+const visible = (json: string) =>
+  Array.from(json, (char) => {
+    const code = char.codePointAt(0)!;
+    return INVISIBLE.has(code) ? `\\u${code.toString(16).padStart(4, "0")}` : char;
+  }).join("");
+
 /** One value as the approver reads it: a list as words, a plain word bare, any other text quoted. */
 export function showValue(value: unknown): string {
   if (value === null || value === undefined) return NONE;
-  if (typeof value === "string") return PLAIN_WORD.test(value) ? value : JSON.stringify(value);
+  if (typeof value === "string") return PLAIN_WORD.test(value) ? value : visible(JSON.stringify(value));
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return value.length === 0 ? NONE : value.map(showValue).join(" ");
-  return canonicalJson(value);
+  return visible(canonicalJson(value));
 }
 
 /**
