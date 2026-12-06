@@ -96,6 +96,7 @@ const pastAsk = (
   at,
   askId: id,
   canceled: false,
+  readable: true,
   approverId: "you",
   approverName: "you",
   answeredBy: null,

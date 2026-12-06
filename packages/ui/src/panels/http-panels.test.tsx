@@ -203,6 +203,45 @@ describe("over the Worker", () => {
     expect(screen.getByRole("button", { name: "Access & Wires" })).toBeTruthy();
   });
 
+  it("History links the Approval page of an Ask only for a viewer who can open it", async () => {
+    const ask = (id: string, readable: boolean) => ({
+      kind: "ask",
+      key: `ask:${id}`,
+      at: NOW,
+      actorId: "claude-laptop",
+      actorName: "claude-laptop",
+      cardId: "riffle",
+      roomId: "home-lab",
+      askId: id,
+      state: "pending",
+      canceled: false,
+      readable,
+      op: `op.${id}`,
+      text: "compose.deploy riffle",
+      intent: null,
+      approverId: "dana",
+      approverName: "dana",
+      answeredBy: null,
+      answeredByName: null,
+      requestedDuration: "once",
+      chosenDuration: null,
+      expiresAt: NOW + 60_000,
+    });
+    worker({
+      "GET /api/history?limit=50": {
+        items: [ask("mine", true), ask("theirs", false)],
+        next: null,
+        includeChanges: true,
+        counts: { running: 2, failed: 0 },
+      },
+    });
+    render(<HistoryPanel {...historyProps} />);
+    const mine = await screen.findByRole("listitem", { name: "Asked to run op.mine on riffle" });
+    expect(within(mine).getByRole("link", { name: "Review ↗" })).toBeTruthy();
+    const theirs = screen.getByRole("listitem", { name: "Asked to run op.theirs on riffle" });
+    expect(within(theirs).queryByRole("link", { name: "Review ↗" })).toBeNull();
+  });
+
   it("History asks the Worker with the deep-link card and a waited search", async () => {
     const http = worker({});
     render(<HistoryPanel {...historyProps} initialFilter={{ cardId: "riffle" as never }} />);

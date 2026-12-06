@@ -1,9 +1,16 @@
 // The pure rules of the History panel: day groups, durations, the categories shared with the Worker, and the access
 // diff of one change that MatrixDiff shows.
 import { buildGraph, type Card, type CardId, type Wire, type WireId } from "@kitshn/core/client";
-import { categoriesOf, hasStatus, type ChangeDetail, type HistoryItem } from "@kitshn/edge/history";
+import {
+  CHANGE_WORDS,
+  categoriesOf,
+  hasStatus,
+  type ChangeDetail,
+  type HistoryItem,
+} from "@kitshn/edge/history";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
+import { formatChangeText } from "../rooms/EntityText.tsx";
 import { changeDiff, dayLabel, duration, groupByDay } from "./history.ts";
 
 const NOW = new Date(2026, 11, 6, 0, 30).getTime();
@@ -89,6 +96,7 @@ describe("categories", () => {
       askId: "a",
       state: "denied",
       canceled: true,
+      readable: true,
       op: "compose.deploy",
       text: "",
       intent: null,
@@ -145,5 +153,33 @@ describe("changeDiff", () => {
     expect(
       changeDiff(graph, detail([{ table: "cards", id: riffle.id, before: riffle, after: edited }])),
     ).toBeNull();
+  });
+});
+
+describe("CHANGE_WORDS", () => {
+  it("holds the first word of the text that the panel shows for each change op", () => {
+    const samples: Readonly<Record<string, string>> = {
+      "card.move": "card.move riffle to games",
+      "card.create": "card.create file notes in home-lab",
+      "card.delete": "card.delete file notes",
+      "card.set_data": "card.set_data riffle note",
+      "place.set_labels": "place.set_labels studio deploy",
+      "room.create": "room.create Games",
+      "room.rename": "room.rename games",
+      "room.delete": "room.delete Old games",
+      "room.move": "room.move media into sites",
+      "room.turn_into_room": "room.turn_into_room media",
+      "wire.set": "wire.set w-mc-sam on card:minecraft",
+      "wire.delete": "wire.delete w-mc-sam",
+      "member.set": "member.set sam",
+      "pause.set": "pause.set off",
+      "ask.answer": "ask.answer a1 1h",
+      "change.undo": "change.undo 4",
+    };
+    expect(Object.keys(samples).sort()).toEqual(Object.keys(CHANGE_WORDS).sort());
+    for (const [op, summary] of Object.entries(samples)) {
+      const first = formatChangeText(summary, graph).split(" ")[0] ?? "";
+      expect(CHANGE_WORDS[op]?.split(" "), op).toContain(first);
+    }
   });
 });

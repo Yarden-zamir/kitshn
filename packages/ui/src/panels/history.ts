@@ -206,6 +206,8 @@ export function touchesAccess(detail: ChangeDetail): boolean {
   return detail.entries.some(
     (entry) =>
       entry.table === "wires" ||
+      // A set that gains or loses a Member moves the access of every card that a Wire of the set reaches.
+      entry.table === "members" ||
       (entry.table === "cards" && entry.before?.roomId !== entry.after?.roomId) ||
       (entry.table === "rooms" && entry.before?.parentRoomId !== entry.after?.parentRoomId),
   );
@@ -221,6 +223,9 @@ function affectedCards(graph: Graph, detail: ChangeDetail): Card[] {
     if (entry.table === "wires")
       for (const wire of [entry.before, entry.after])
         if (wire !== null) (wire.targetKind === "card" ? cards : rooms).add(wire.targetId);
+    if (entry.table === "members")
+      for (const wire of graph.wires.values())
+        if (wire.who === entry.id) (wire.targetKind === "card" ? cards : rooms).add(wire.targetId);
   }
   for (const room of graph.rooms.values())
     if (room.parentRoomId !== null && rooms.has(room.parentRoomId)) rooms.add(room.id);
@@ -241,6 +246,7 @@ export function changeDiff(
   graph: Graph,
   detail: ChangeDetail,
   direction: "do" | "undo" = "do",
+  now: number = detail.at,
 ): ChangeAccessDiff | null {
   if (!touchesAccess(detail)) return null;
   const sides = direction === "do" ? (["before", "after"] as const) : (["after", "before"] as const);
@@ -249,7 +255,7 @@ export function changeDiff(
   if (before === null || after === null) return null;
   const cards = affectedCards(after, detail).filter((card) => before.cards.has(card.id));
   if (cards.length === 0) return null;
-  return { after, diff: tierDiff(before, after, cards, detail.at) };
+  return { after, diff: tierDiff(before, after, cards, now) };
 }
 
 /** One changed field of a row: its name and the text of its value before and after. */

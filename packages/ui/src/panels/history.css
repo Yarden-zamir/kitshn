@@ -464,6 +464,10 @@
 
 /* A phone: the panel is a bottom sheet; row metadata stacks under the headline. */
 @media (max-width: 720px) {
+  /* The bottom sheet keeps the full width; the 33rem default above is for a desktop. */
+  .overlay.overlay-history:not(.enlarged) {
+    width: auto;
+  }
   .history-row {
     grid-template-columns: 24px minmax(0, 1fr);
   }

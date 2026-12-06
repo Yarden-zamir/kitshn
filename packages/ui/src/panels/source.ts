@@ -229,7 +229,16 @@ const HISTORY_ITEM: Readonly<Record<HistoryItem["kind"], Readonly<Record<string,
     undoable: bool,
   },
   job: { job: (value) => isRecord(value) && str(value.jobId) && str(value.kind) && str(value.state) },
-  ask: { askId: str, state: str, canceled: bool, op: str, text: str, intent: orNull(str), expiresAt: num },
+  ask: {
+    askId: str,
+    state: str,
+    canceled: bool,
+    readable: bool,
+    op: str,
+    text: str,
+    intent: orNull(str),
+    expiresAt: num,
+  },
 };
 
 /** Checks the frame of `GET /api/history` and the fields of each entry that the panel reads. */
@@ -256,9 +265,8 @@ export function decodeHistory(body: unknown): HistoryResponse {
   if (
     !orNull(str)(frame.next) ||
     !bool(frame.includeChanges) ||
-    !isRecord(counts) ||
-    !num(counts.running) ||
-    !num(counts.failed)
+    // A later page carries no counts.
+    (counts !== null && (!isRecord(counts) || !num(counts.running) || !num(counts.failed)))
   )
     throw new Error(`${path}: bad next, includeChanges or counts`);
   return body as HistoryResponse;

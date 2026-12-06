@@ -11,6 +11,7 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import {
+  CHANGE_WORDS,
   HISTORY_CATEGORIES,
   HISTORY_QUERY_MAX,
   HISTORY_STATUSES,
@@ -46,8 +47,10 @@ export interface HistoryContext {
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly now: number;
-  /** The viewer holds `change.read` on the top Room: it reads changes, every job and every Ask. */
+  /** The viewer holds `change.read` on the top Room: it reads changes and every Ask. */
   readonly includeChanges: boolean;
+  /** The viewer holds `state.read` on the top Room: it reads every card, so every job (the rule of `GET /api/jobs`). */
+  readonly readsMap: boolean;
   readonly reach: readonly CardId[];
 }
 
@@ -163,13 +166,18 @@ interface Touches {
   readonly words: string;
 }
 
+/**
+ * The cards and Rooms of an entry, and their names. `sees` keeps the cards that the viewer reaches, so a hidden card
+ * gives neither its title nor its Room to the answer, the search or the Room filter.
+ */
 function touchesOf(
   graph: Graph,
   cardIds: Iterable<string>,
   roomIds: Iterable<string>,
   extra: string[],
+  sees: (cardId: string) => boolean = () => true,
 ): Touches {
-  const cards = new Set(cardIds);
+  const cards = new Set([...cardIds].filter(sees));
   const rooms = new Set(roomIds);
   const words = [...extra];
   for (const id of cards) {
@@ -209,6 +217,8 @@ const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,
 function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
   const cards: string[] = [];
   const rooms: string[] = [];
+  /** Who a Wire names and its level, as the panel shows a grant: `Granted sam CONTROL on minecraft`. */
+  const words: string[] = [];
   for (const entry of patch) {
     switch (entry.table) {
       case "cards":
@@ -220,13 +230,16 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
         break;
       case "wires":
         for (const wire of [entry.before, graph.wires.get(entry.id as never) ?? null])
-          if (wire !== null) (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
+          if (wire !== null) {
+            (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
+            words.push(nameOf(graph, wire.who), wire.level);
+          }
         break;
       case "members":
         break;
     }
   }
-  return { cards, rooms };
+  return { cards, rooms, words };
 }
 
 /**
@@ -245,10 +258,23 @@ function laterTouches(sql: SqlStorage) {
       low,
       low,
     ))
-      for (const entry of decodePatch(row.patch)) keys.add(rowKey(entry));
+      for (const entry of safely(() => decodePatch(row.patch), [], "a later change")) keys.add(rowKey(entry));
     low = change.id;
     return change.patch.some((entry) => keys.has(rowKey(entry)));
   };
+}
+
+/**
+ * One stored row that does not decode (an old shape) logs and reads as `fallback`, so it never breaks the whole
+ * feed. The change detail still throws on it, where one row is all that the reader asked for.
+ */
+function safely<T>(read: () => T, fallback: T, what: string): T {
+  try {
+    return read();
+  } catch (failure) {
+    console.error(`History skips a bad row of ${what}`, failure);
+    return fallback;
+  }
 }
 
 function linkedAskOf(sql: SqlStorage, graph: Graph, summary: string): LinkedAsk | null {
@@ -256,7 +282,8 @@ function linkedAskOf(sql: SqlStorage, graph: Graph, summary: string): LinkedAsk 
   if (askId === undefined || duration === undefined) return null;
   const ask = store.getAsk(sql, askId);
   if (ask === null) return null;
-  const spec = decodeSpec(ask.spec);
+  const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${askId}`);
+  if (spec === null) return null;
   return {
     askId,
     op: spec.op,
@@ -290,12 +317,18 @@ function changeItems(
         .toArray();
     },
     (row): HistoryChangeItem | null => {
-      const patch = decodePatch(row.patch);
-      const { cards, rooms } = patchTouches(graph, patch);
+      const patch = safely(() => decodePatch(row.patch), [], `change ${row.id}`);
+      const { cards, rooms, words } = patchTouches(graph, patch);
       const actorName = nameOf(graph, row.member);
       const op = changeOp(row.summary);
       const linkedAsk = op === "ask.answer" ? linkedAskOf(sql, graph, row.summary) : null;
-      const touches = touchesOf(graph, cards, rooms, [linkedAsk?.text ?? "", linkedAsk?.callerName ?? ""]);
+      const touches = touchesOf(graph, cards, rooms, [
+        ...words,
+        CHANGE_WORDS[op] ?? "",
+        row.undone_by === null ? "" : "undone",
+        linkedAsk?.text ?? "",
+        linkedAsk?.callerName ?? "",
+      ]);
       if (!inScope(scope, row.member, touches, `${row.summary} ${actorName}`)) return null;
       return {
         kind: "change",
@@ -330,8 +363,10 @@ function jobItems(
   cursor: Cursor | null,
   states: readonly JobState[] = JOB_STATES,
 ) {
-  const { sql, graph, viewer, includeChanges } = context;
+  const { sql, graph, viewer, readsMap } = context;
   const reach = JSON.stringify(context.reach);
+  const reachSet = new Set<string>(context.reach);
+  const sees = (cardId: string) => readsMap || reachSet.has(cardId);
   return scan<{ id: string; at: number }>(
     (bound) => {
       const [where, args] = boundSql("created_at", "id", bound);
@@ -344,7 +379,7 @@ function jobItems(
              AND state IN (SELECT value FROM json_each(?))
              AND ${where}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
-          includeChanges ? 1 : 0,
+          readsMap ? 1 : 0,
           reach,
           reach,
           viewer,
@@ -358,14 +393,18 @@ function jobItems(
       const job = store.getJob(sql, row.id);
       if (job === null) return null;
       const callerName = nameOf(graph, job.caller);
+      const exit =
+        job.exitCode != null ? `exit ${job.exitCode}` : job.signal != null ? `signal ${job.signal}` : "";
       const touches = touchesOf(
         graph,
         [job.cardId, job.placeId].filter((id) => id !== null),
         [],
-        [],
+        [job.state, exit],
+        sees,
       );
       if (!inScope(scope, job.caller, touches, `${job.kind} ${job.summary ?? ""} ${callerName}`)) return null;
-      const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
+      const card =
+        job.cardId === null || !sees(job.cardId) ? undefined : graph.cards.get(job.cardId as CardId);
       const progress = job.progress;
       return {
         kind: "job",
@@ -441,20 +480,24 @@ function askItems(
       if (ask === null) return null;
       // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
       const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
-      if (!includeChanges && !own && !answersAsk(graph, ask, viewer, now)) return null;
-      const spec = decodeSpec(ask.spec);
+      const readable = own || answersAsk(graph, ask, viewer, now);
+      if (!includeChanges && !readable) return null;
+      const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${ask.id}`);
+      if (spec === null) return null;
       const [main] =
         spec.pending.length > 0 ? spec.pending.map((entry) => entry.requirement) : spec.requirements;
       const cardId = main?.targetKind === "card" ? main.targetId : null;
       const roomId = main?.targetKind === "room" ? main.targetId : null;
       const callerName = nameOf(graph, ask.caller);
       const approverName = nameOf(graph, ask.approver);
+      const state = askState(ask, now);
+      const canceled = state === "denied" && spec.answer === null;
       const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
         approverName,
+        canceled ? "canceled" : state,
       ]);
       if (!inScope(scope, ask.caller, touches, `${spec.op} ${spec.text} ${spec.intent ?? ""} ${callerName}`))
         return null;
-      const state = askState(ask, now);
       return {
         kind: "ask",
         key: `ask:${ask.id}`,
@@ -465,7 +508,8 @@ function askItems(
         roomId: roomId ?? (cardId === null ? null : (graph.cards.get(cardId)?.roomId ?? null)),
         askId: ask.id,
         state,
-        canceled: state === "denied" && spec.answer === null,
+        canceled,
+        readable,
         op: spec.op,
         text: spec.text,
         intent: spec.intent,
@@ -537,18 +581,23 @@ export function history(request: Request, context: HistoryContext): Response {
     items,
     next: merged.length > limit && last !== undefined ? cursorOf(last) : null,
     includeChanges: context.includeChanges,
-    counts: {
-      running:
-        jobItems(context, scope, all, Infinity, null, ["queued", "running"]).length +
-        askItems(context, scope, (item) => hasStatus(item, "running"), Infinity, null, ["pending"]).length,
-      failed:
-        jobItems(context, scope, all, Infinity, null, ["failed", "lost"]).length +
-        askItems(context, scope, (item) => hasStatus(item, "failed"), Infinity, null, [
-          "pending",
-          "denied",
-          "expired",
-        ]).length,
-    },
+    // The counts cover the whole scope, so a later page (`before`) leaves them to the first page.
+    counts:
+      cursor !== null
+        ? null
+        : {
+            running:
+              jobItems(context, scope, all, Infinity, null, ["queued", "running"]).length +
+              askItems(context, scope, (item) => hasStatus(item, "running"), Infinity, null, ["pending"])
+                .length,
+            failed:
+              jobItems(context, scope, all, Infinity, null, ["failed", "lost"]).length +
+              askItems(context, scope, (item) => hasStatus(item, "failed"), Infinity, null, [
+                "pending",
+                "denied",
+                "expired",
+              ]).length,
+          },
   };
   return Response.json(answer);
 }

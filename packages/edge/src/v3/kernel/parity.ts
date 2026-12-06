@@ -86,13 +86,15 @@ export async function parityRoute(request: Request, path: string, context: Parit
   if (path === "/api/changes" && method === "GET")
     return ownerOnly("change.read", () => changes(request, context));
   if (path.startsWith(CHANGE_PREFIX) && method === "GET")
-    return ownerOnly("change.read", () =>
-      changeDetail(context, decodeURIComponent(path.slice(CHANGE_PREFIX.length))),
-    );
+    return ownerOnly("change.read", () => {
+      const id = safeDecode(path.slice(CHANGE_PREFIX.length));
+      return id === null ? error(400, "invalid", "Invalid change id.") : changeDetail(context, id);
+    });
   if (path === "/api/history" && method === "GET")
     return history(request, {
       ...context,
       includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
+      readsMap: holdsTopRoom(context.graph, context.viewer, READ_MAP, context.now),
       reach: reachableCards(context).map((card) => card.id),
     });
   if (path === "/api/jobs" && method === "GET") return jobs(request, context);
@@ -112,6 +114,15 @@ export async function parityRoute(request: Request, path: string, context: Parit
 // ── History ─────────────────────────────────────────────────────────────────
 
 const CHANGE_PREFIX = "/api/changes/";
+
+/** A path part with its percent-encoding undone; null when the encoding is broken. */
+function safeDecode(part: string): string | null {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return null;
+  }
+}
 
 /** History: `changeRows` with the query values `limit`, `before` and `cardId`, and the cursor of the next page. */
 function changes(request: Request, context: ParityContext): Response {

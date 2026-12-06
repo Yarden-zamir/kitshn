@@ -93,6 +93,10 @@ describe("History", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Actor: All ▾" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "dana" }));
     await waitFor(() => expect(rows(panel)).toEqual(["Granted sam CONTROL on minecraft"]));
+    // A card chip inside History opens the card panel.
+    const grant = within(panel).getByRole("listitem", { name: "Granted sam CONTROL on minecraft" });
+    await userEvent.click(within(grant).getByRole("button", { name: "minecraft" }));
+    expect(await screen.findByRole("dialog", { name: "minecraft" })).toBeTruthy();
   });
 
   it("shows the access diff of a change, and undoes it after a preview of what the Undo gives back", async () => {
@@ -162,6 +166,9 @@ describe("History", () => {
       "Details of Asked to run compose.deploy on riffle",
     );
     await userEvent.keyboard("k");
+    expect(document.activeElement).toBe(first);
+    // ⌘K belongs to the app: it does not move the row.
+    await userEvent.keyboard("{Meta>}j{/Meta}");
     expect(document.activeElement).toBe(first);
     await userEvent.keyboard("{Enter}");
     expect(first.getAttribute("aria-expanded")).toBe("true");

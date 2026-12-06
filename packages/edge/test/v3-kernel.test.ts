@@ -1770,7 +1770,7 @@ describe("parity routes", () => {
     }[];
     next: string | null;
     includeChanges: boolean;
-    counts: { running: number; failed: number };
+    counts: { running: number; failed: number } | null;
   };
   const historyOf = async (object: string, who: Who, query = "") =>
     (await getJson<HistoryAnswer>(object, who, `/api/history${query}`)).body;
@@ -1917,6 +1917,40 @@ describe("parity routes", () => {
       [`change:${first}`, false],
     ]);
     expect((await request(object, "ana", "/api/changes/999")).status).toBe(404);
+  });
+
+  it("GET /api/history: a job on a hidden card names neither its card nor its Room to a viewer", async () => {
+    const object = await seed();
+    // bob reaches only `site` in `lab`; the job runs the hidden card `app` (Room `team`) on the place `site`.
+    await inDb(object, (sql) => putJob(sql, { ...job("j-hidden", "app", "failed"), placeId: "site" }));
+    const [entry] = (
+      await getJson<{ items: { key: string; roomId: string | null }[] }>(object, "bob", "/api/history")
+    ).body.items;
+    expect(entry).toMatchObject({ key: "job:j-hidden", roomId: null });
+    for (const query of ["?q=app.txt", "?q=team", "?roomId=team"])
+      expect(await keysOf(object, "bob", query), query).toEqual([]);
+    // The place is in reach, so its name matches; an admin also finds the machine by name.
+    expect(await keysOf(object, "bob", "?q=site.txt")).toEqual(["job:j-hidden"]);
+    expect(await keysOf(object, "ana", "?q=site.txt")).toEqual(["job:j-hidden"]);
+  });
+
+  it("GET /api/history: the search matches the words that the panel shows", async () => {
+    const { object, askId } = await seedHistory();
+    const granted = await op(object, "ana", "wire.set", share("app"));
+    const grant = `change:${String(granted.body.data?.changeId)}`;
+    expect(await keysOf(object, "ana", "?q=granted")).toEqual([grant]);
+    expect(await keysOf(object, "ana", "?q=Everyone")).toEqual([grant]);
+    expect(await keysOf(object, "ana", "?q=failed")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "ana", "?q=pending")).toEqual([`ask:${askId}`]);
+    // A later page leaves the counts to the first page.
+    const first = await historyOf(object, "ana", "?limit=1");
+    const second = await historyOf(
+      object,
+      "ana",
+      `?limit=1&before=${encodeURIComponent(String(first.next))}`,
+    );
+    expect([first.counts === null, second.counts]).toEqual([false, null]);
+    expect((await request(object, "ana", "/api/changes/%E0%A4%A")).status).toBe(400);
   });
 
   it("GET /api/notifications and POST /api/notifications/mute", async () => {

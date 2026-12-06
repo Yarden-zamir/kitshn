@@ -172,7 +172,13 @@ function ChangeView(props: HistoryDetailProps & { item: HistoryChangeItem }) {
         </div>
       )}
       {load.status === "ready" && (
-        <ChangeBody detail={load.detail} graph={graph} nav={nav} direction={confirming ? "undo" : "do"} />
+        <ChangeBody
+          detail={load.detail}
+          graph={graph}
+          nav={nav}
+          now={props.now}
+          direction={confirming ? "undo" : "do"}
+        />
       )}
       <div className="history-links">
         {item.undoes !== null && (
@@ -222,13 +228,17 @@ function ChangeBody({
   graph,
   nav,
   direction,
+  now,
 }: {
   detail: ChangeDetail;
+  now: number;
   graph: Graph;
   nav?: EntityNav | undefined;
   direction: "do" | "undo";
 }) {
-  const access = changeDiff(graph, detail, direction);
+  // An Undo happens now, so its diff reads the Wires as they are now: a timed Wire that ended counts as gone.
+  const at = direction === "undo" ? now : detail.at;
+  const access = changeDiff(graph, detail, direction, at);
   const rows = fieldChanges(detail).filter((row) => row.fields.length > 0);
   return (
     <>
@@ -239,7 +249,7 @@ function ChangeBody({
               ? "Who gains and loses access if you undo it"
               : "Who gained and lost access"}
           </span>
-          <MatrixDiff graph={access.after} diff={access.diff} now={detail.at} />
+          <MatrixDiff graph={access.after} diff={access.diff} now={at} />
           {!detail.isLatestForRows && (
             <p className="muted history-note">
               Access diff evaluated against surrounding Room Wires as of now.
@@ -469,7 +479,7 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <Fact label="Created">{fullTime(item.at)}</Fact>
         <Fact label={item.state === "pending" ? "Expires" : "Expiry"}>{fullTime(item.expiresAt)}</Fact>
       </dl>
-      {item.state === "pending" && (
+      {item.state === "pending" && item.readable && (
         <div className="history-actions">
           <a
             className="btn sm primary"

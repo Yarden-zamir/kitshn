@@ -55,6 +55,29 @@ const RUNNING_JOB_STATES: ReadonlySet<JobState> = new Set(["queued", "running"])
 /** A denied or expired Ask. One that its caller canceled is stored as denied too, but nobody refused it. */
 const askFailed = (item: HistoryAskItem) => FAILED_ASK_STATES.has(item.state) && !item.canceled;
 
+/**
+ * The words that start the text a reader sees for each change op (`parseChangeSummary` of the UI), so the Worker's
+ * search finds what the panel shows. A UI test checks that each text starts with one of them.
+ */
+export const CHANGE_WORDS: Readonly<Record<string, string>> = {
+  "card.move": "Moved",
+  "card.create": "Created",
+  "card.delete": "Deleted",
+  "card.set_data": "Updated",
+  "place.set_labels": "Set labels Cleared labels",
+  "room.create": "Created Room",
+  "room.rename": "Renamed",
+  "room.delete": "Deleted Room",
+  "room.move": "Moved",
+  "room.turn_into_room": "Turned into a top-level Room",
+  "wire.set": "Granted Updated access",
+  "wire.delete": "Removed access grant Revoked",
+  "member.set": "Updated Member",
+  "pause.set": "Changed pause state",
+  "ask.answer": "Approved a request",
+  "change.undo": "Undid a change",
+};
+
 /** The op of a change: the first word of its summary, such as `card.move`. */
 export const changeOp = (summary: string) => summary.split(" ", 1)[0] ?? summary;
 
@@ -127,8 +150,11 @@ export interface HistoryResponse {
   readonly next: string | null;
   /** False for a viewer who does not read changes: the UI hides `Map & Cards` and `Undoable`. */
   readonly includeChanges: boolean;
-  /** Running and failed entries in the scope (card, Room, actor, search), whatever the category and status. */
-  readonly counts: { readonly running: number; readonly failed: number };
+  /**
+   * Running and failed entries in the scope (card, Room, actor, search), whatever the category and status. null on a
+   * later page (`before`): the first page holds them.
+   */
+  readonly counts: { readonly running: number; readonly failed: number } | null;
 }
 
 export type HistoryItem = HistoryChangeItem | HistoryJobItem | HistoryAskItem;
@@ -182,6 +208,8 @@ export interface HistoryAskItem extends HistoryBase {
   readonly state: AskState;
   /** The caller withdrew it: `denied` with no answer. */
   readonly canceled: boolean;
+  /** The viewer made the Ask or answers it, so its Approval page (`/ask/<askId>`) opens for them. */
+  readonly readable: boolean;
   readonly op: string;
   readonly text: string;
   readonly intent: string | null;

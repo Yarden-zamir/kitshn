@@ -11,6 +11,7 @@ import {
 } from "@kitshn/core/client";
 import {
   HISTORY_CATEGORIES,
+  categoriesOf,
   type ChangeDetail,
   type HistoryCategory,
   type HistoryChangeItem,
@@ -71,6 +72,8 @@ export interface HistoryPanelProps {
   /** The live state of jobs by id (`job.updated`), shown over the loaded state. */
   readonly activities?: ReadonlyMap<string, Activity>;
   readonly initialFilter?: HistoryFilterInit | undefined;
+  /** The viewer reads the whole map (`snapshot.admin`): shows the change filters until the first page answers. */
+  readonly admin?: boolean;
   readonly onClose: () => void;
 }
 
@@ -157,7 +160,18 @@ function useSplitQuery(): boolean {
 }
 
 export function HistoryPanel(props: HistoryPanelProps) {
-  const { source, graph, undo, onShowCard, nav, liveTick = 0, activities, initialFilter, onClose } = props;
+  const {
+    source,
+    graph,
+    undo,
+    onShowCard,
+    nav,
+    liveTick = 0,
+    activities,
+    initialFilter,
+    admin = true,
+    onClose,
+  } = props;
   const [filter, setFilter] = useState<Filter>({
     category: "all",
     status: "all",
@@ -205,19 +219,22 @@ export function HistoryPanel(props: HistoryPanelProps) {
   };
   const queryKey = JSON.stringify(baseQuery);
 
+  /** The number of the newest first-page read: an answer of an older read (another filter) is dropped. */
+  const reads = useRef(0);
   useEffect(() => {
-    let current = true;
+    const read = ++reads.current;
     setFeed((before) => (before.status === "ready" ? before : { status: "loading" }));
     source.history(baseQuery).then(
       (page) => {
-        if (!current) return;
+        if (read !== reads.current) return;
         setFeed({ status: "ready", page, more: "idle" });
         setStale(false);
       },
-      (error: unknown) => current && setFeed({ status: "failed", message: messageOf(error) }),
+      (error: unknown) => read === reads.current && setFeed({ status: "failed", message: messageOf(error) }),
     );
     return () => {
-      current = false;
+      // A filter change or an unmount makes this read stale.
+      if (read === reads.current) reads.current += 1;
     };
     // `baseQuery` is a new object each render; its JSON is the key.
   }, [queryKey, version, source]);
@@ -240,15 +257,20 @@ export function HistoryPanel(props: HistoryPanelProps) {
 
   const loadMore = async (page: HistoryResponse) => {
     if (page.next === null) return;
+    const read = reads.current;
     setFeed({ status: "ready", page, more: "loading" });
     try {
       const next = await source.history({ ...baseQuery, before: page.next });
+      // The filter changed while the page loaded: the new first page wins.
+      if (read !== reads.current) return;
       setFeed({
         status: "ready",
-        page: { ...next, items: [...page.items, ...next.items] },
+        // A later page carries no counts: the first page's stay.
+        page: { ...next, counts: page.counts, items: [...page.items, ...next.items] },
         more: "idle",
       });
     } catch (error) {
+      if (read !== reads.current) return;
       setFeed({ status: "ready", page, more: "idle" });
       setNotice(`Could not load more: ${messageOf(error)}`);
     }
@@ -280,11 +302,14 @@ export function HistoryPanel(props: HistoryPanelProps) {
   };
 
   const page = feed.status === "ready" ? feed.page : null;
-  const includeChanges = page?.includeChanges ?? true;
+  const includeChanges = page?.includeChanges ?? admin;
   const needle = query.trim().toLowerCase();
+  // The Worker already searched this page for `serverQuery`, with words the map may not hold (a machine, an
+  // approver). Only text typed since then filters the loaded entries.
+  const searched = needle === serverQuery.toLowerCase();
   const shown = (page?.items ?? [])
     .map((item) => withLive(item, activities))
-    .filter((item) => matches(item, graph, needle));
+    .filter((item) => searched || matches(item, graph, needle));
   const openItem = shown.find((item) => item.key === openKey) ?? null;
   const filtered =
     needle !== "" ||
@@ -329,8 +354,15 @@ export function HistoryPanel(props: HistoryPanelProps) {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // A shortcut with a modifier (⌘K) belongs to the app.
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const typing = isTyping(event.target);
     const inSearch = event.target === search.current;
+    // The status and category controls and the detail keep their own arrow keys.
+    const ownArrows =
+      event.target instanceof Element &&
+      event.target.closest(".seg, .history-cats, .history-detail") !== null;
+    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && ownArrows) return;
     if (event.key === "/" && !typing) {
       event.preventDefault();
       search.current?.focus();
@@ -386,7 +418,12 @@ export function HistoryPanel(props: HistoryPanelProps) {
   const scopeCard = filter.cardId === null ? undefined : graph.cards.get(filter.cardId);
   const scopeRoom = filter.roomId === null ? undefined : graph.rooms.get(filter.roomId);
   const scopeActor = filter.actor === null ? undefined : graph.members.get(filter.actor);
-  const targetLabel = scopeCard ? cardFace(scopeCard).title : scopeRoom ? scopeRoom.name : "All";
+  // A card or Room that is gone shows its id.
+  const targetLabel = scopeCard
+    ? cardFace(scopeCard).title
+    : scopeRoom
+      ? scopeRoom.name
+      : (filter.cardId ?? filter.roomId ?? "All");
   const categories = HISTORY_CATEGORIES.filter((category) => category !== "map" || includeChanges);
   const counts = page?.counts ?? { running: 0, failed: 0 };
 
@@ -704,7 +741,8 @@ function HistoryRow(props: HistoryRowProps) {
   const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
   const ran = jobDuration(item, now);
   const inlineId = useId();
-  const failed = tag?.tone === "coral";
+  // Every entry of the Failures facet (a lost job, an expired Ask too) has the failed edge.
+  const failed = categoriesOf(item).has("failures");
   const running = tag?.tone === "info";
   return (
     <li
@@ -810,7 +848,7 @@ function QuickAction({ item, label, graph, viewer, now, gateOptions, onToggle }:
       </Button>
     ) : null;
   if (item.kind === "ask")
-    return item.state === "pending" ? (
+    return item.state === "pending" && item.readable ? (
       <a className="btn sm" href={`/ask/${encodeURIComponent(item.askId)}`} target="_blank" rel="noreferrer">
         Review ↗
       </a>
