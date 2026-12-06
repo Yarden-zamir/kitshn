@@ -451,8 +451,10 @@ function listen(server: Server, at: string | { readonly host: string; readonly p
 
 /** A local signal that came before the system ssh started. */
 class Interrupted extends Error {
-  constructor(readonly signal: LocalSignal) {
+  readonly signal: LocalSignal;
+  constructor(signal: LocalSignal) {
     super(`SIG${signal}`);
+    this.signal = signal;
   }
 }
 
