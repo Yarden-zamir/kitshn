@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { type Socket, connect } from "node:net";
 import { join } from "node:path";
-import type { SignalName } from "@kitshn/edge/session";
+import { LEASE_MS, type SignalName } from "@kitshn/edge/session";
 import {
   JOB_FILES,
   type ShimExit,
@@ -39,6 +39,11 @@ export type JobEvent = Extract<DaemonV3Message, { type: "job-report" }>["event"]
 
 /** A new shim answers this fast, or its Job fails to start. */
 const SHIM_START_MS = 15_000;
+/**
+ * An end sent this long before a connection dropped can be lost with it: the daemon notices a dead link only at a
+ * missed ping (two `KEEPALIVE_MS`), so the next accepted connection gets the ends of this window again.
+ */
+const RESEND_MS = LEASE_MS;
 /** The folder of a Job that ended and that kitshn heard stays this long, so `jobs.output` can read its spool. */
 export const JOB_KEEP_MS = 7 * 24 * 3600_000;
 
@@ -342,9 +347,12 @@ export class Jobs {
     });
   }
 
-  /** Sends the end of a Job that kitshn has not heard yet; it waits on disk when the daemon has no connection. */
-  #report(jobId: JobId, folder: string) {
-    if (existsSync(join(folder, JOB_FILES.reported))) return;
+  /**
+   * Sends the end of a Job that kitshn has not heard yet; it waits on disk when the daemon has no connection. `again`
+   * sends an end that went out already.
+   */
+  #report(jobId: JobId, folder: string, again = false) {
+    if (!again && existsSync(join(folder, JOB_FILES.reported))) return;
     const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
     if (exit === null) return;
     if (this.options.report(jobId, statusOf(exit))) writeFileSync(join(folder, JOB_FILES.reported), "");
@@ -447,16 +455,25 @@ export class Jobs {
     this.prune();
   }
 
-  /** Sends each end that kitshn has not heard yet: after a connection is accepted. */
+  /**
+   * After a connection is accepted: sends each end that kitshn has not heard yet, and again each end sent in the last
+   * `RESEND_MS`. A link that died half-open takes the messages of its last moments with it, and the daemon learns of
+   * that only at the next missed ping. The Worker takes the end of a Job once (`endJob`), so a second copy changes
+   * nothing.
+   */
   flushReports() {
     if (!existsSync(this.#root)) return;
+    const since = this.#now() - RESEND_MS;
     for (const name of readdirSync(this.#root)) {
       const folder = join(this.#root, name);
-      if (existsSync(join(folder, JOB_FILES.reported)) || !existsSync(join(folder, JOB_FILES.exit))) continue;
+      if (!existsSync(join(folder, JOB_FILES.exit))) continue;
+      const reported = join(folder, JOB_FILES.reported);
+      const again = existsSync(reported);
+      if (again && statSync(reported).mtimeMs < since) continue;
       const jobId =
         readJson<ShimInfo>(join(folder, JOB_FILES.info))?.jobId ??
         readJson<{ jobId: string }>(join(folder, JOB_FILES.session))?.jobId;
-      if (jobId !== undefined) this.#report(jobId as JobId, folder);
+      if (jobId !== undefined) this.#report(jobId as JobId, folder, again);
     }
   }
 
