@@ -43,7 +43,7 @@ export const JOB_FILES = {
 export const SPOOL_MAX_BYTES = 16 * 1024 * 1024;
 /** No frame on the shim socket is longer: the shim reads at most 64 KiB of a pipe at a time. */
 const WIRE_MAX_BYTES = 1024 * 1024;
-/** After the program ends, a program that it left in the background can hold its pipes; the shim waits this long. */
+/** After the program ends, a program that it left in the background can hold its pipes: a read waits this long. */
 const PIPE_GRACE_MS = 1000;
 /** A daemon that went away before it connected leaves the shim to spool on its own after this time. */
 const FIRST_CONNECTION_MS = 5000;
@@ -67,10 +67,12 @@ export interface ShimInfo {
 }
 
 /**
- * `exit.json`: the end of a Job. `error`: the program did not start. `lost`: the daemon found the shim gone with no
- * end, so the exit code is unknown.
+ * `exit.json`: the end of a Job. `jobId` names the Job when no `shim.json` or `session.json` does (a program that did
+ * not start). `error`: the program did not start. `lost`: the daemon found the shim gone with no end, so the exit code
+ * is unknown.
  */
 export interface ShimExit {
+  readonly jobId: string;
   readonly code: number | null;
   readonly signal: string | null;
   readonly error?: string;
@@ -184,7 +186,13 @@ export async function runJobShim(folder: string): Promise<void> {
       windowsHide: true,
     });
   } catch (error) {
-    const exit: ShimExit = { code: null, signal: null, error: errorText(error), endedAt: Date.now() };
+    const exit: ShimExit = {
+      jobId: spec.jobId,
+      code: null,
+      signal: null,
+      error: errorText(error),
+      endedAt: Date.now(),
+    };
     writeJsonFile(join(folder, JOB_FILES.exit), exit);
     answer({ error: exit.error });
     return;
@@ -278,26 +286,50 @@ export async function runJobShim(folder: string): Promise<void> {
   answer({ ready: true });
 
   const kept = { out: 0, err: 0 };
+  /**
+   * After the program ended, a program that it left in the background can hold its pipes, so a read that waits longer
+   * than `PIPE_GRACE_MS` from then on ends its pump. A send that waits for a slow client never does: the output that
+   * is in the pipes goes out whole.
+   */
+  let exited = false;
+  /** The pumps that wait for a read, each with the start of its grace. */
+  const reading = new Set<() => void>();
   const pump = async (stream: ReadableStream<Uint8Array>, file: "out" | "err") => {
     const channel = file === "out" ? "stdout" : "stderr";
+    const reader = stream.getReader();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const grace = () => {
+      timer = setTimeout(() => void reader.cancel().catch(() => {}), PIPE_GRACE_MS);
+    };
     try {
-      for await (const chunk of stream) {
+      for (;;) {
+        if (exited) grace();
+        else reading.add(grace);
+        const read = await reader.read();
+        reading.delete(grace);
+        clearTimeout(timer);
+        if (read.done) return;
+        const chunk = read.value;
         const room = SPOOL_MAX_BYTES - kept[file];
         if (room > 0) kept[file] += writeSync(spool[file], chunk, 0, Math.min(room, chunk.byteLength));
         await send({ channel, stream: 0, bytes: chunk });
       }
     } catch {
-      // The grace below cancelled the read.
+      // The pipe broke.
     }
   };
   await connected;
   const pumps = Promise.all([pump(child.stdout, "out"), pump(child.stderr, "err")]);
   await child.exited;
-  await Promise.race([pumps, new Promise((resolve) => setTimeout(resolve, PIPE_GRACE_MS))]);
+  exited = true;
+  for (const grace of reading) grace();
+  reading.clear();
+  await pumps;
   clearTimeout(killTimer);
   for (const fd of Object.values(spool)) closeSync(fd);
   const signal = child.signalCode === null ? null : String(child.signalCode);
   ended = {
+    jobId: spec.jobId,
     code: signal === null ? child.exitCode : null,
     signal: signal?.startsWith("SIG") ? signal.slice(3) : signal,
     endedAt: Date.now(),
