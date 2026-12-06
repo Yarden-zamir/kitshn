@@ -35,6 +35,7 @@ describe("toAskView", () => {
       placeRunsOn: null,
       choices: null,
       chosenPlaceId: null,
+      deploy: null,
     });
   });
 

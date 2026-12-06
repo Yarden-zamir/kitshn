@@ -19,7 +19,7 @@ import {
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoAsks, demoMoveAsks, demoSource } from "../ask/demo.ts";
 import type { AskView } from "../ask/model.ts";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused, resultNotice } from "../lib/op.ts";
 import { demoPanelsSource } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
 import {
@@ -34,6 +34,15 @@ import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
 import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
 import { RIFFLE_ACTIONS, demoJobs, demoLogs } from "./demo-exec.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
+import {
+  DEMO_ENV_CARDS,
+  DEMO_ENV_PREVIEW_VALUES,
+  DEMO_ENV_ROOMS,
+  DEMO_ENV_VALUES,
+  DEMO_ENV_WIRES,
+  demoEnvOps,
+  demoRecipes,
+} from "./demo-env.ts";
 import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
@@ -124,6 +133,7 @@ export function demoGraph(now: number): GraphInput {
       room("previews", "Previews", "sites"),
       room("games", "Games"),
       room("machines", "Machines"),
+      ...DEMO_ENV_ROOMS,
     ],
     cards: [
       card("studio", "place", "machines", {
@@ -172,9 +182,10 @@ export function demoGraph(now: number): GraphInput {
         { title: "minecraft", status: "online", address: "mc.example.com:25565" },
         { placeId: "studio" as CardId },
       ),
-      card("notes", "file", PRIVATE_ROOM_ID, { title: "notes.html", status: "online" }),
+      card("notes-page", "file", PRIVATE_ROOM_ID, { title: "notes.html", status: "online" }),
       card("vite", "local-port", PRIVATE_ROOM_ID, { title: "localhost:5173", status: "offline" }),
       card("trip-video", "file", PRIVATE_ROOM_ID, { title: "trip.mp4", status: "online" }),
+      ...DEMO_ENV_CARDS,
     ],
     members: [
       // The built-in Member that the Worker seeds in every map (schema 4).
@@ -224,6 +235,7 @@ export function demoGraph(now: number): GraphInput {
       wire("w-trek-everyone", "card:trek-site", EVERYONE_MEMBER_ID, "view"),
       // The top Room: the ops bot runs every op on every card and opens no site.
       wire("w-top-bot", `room:${KITSHN_ROOM_ID}`, "ops-bot", "control", { ops: ["*"] }),
+      ...DEMO_ENV_WIRES,
     ],
   };
 }
@@ -428,9 +440,11 @@ function demoJob(emit: (event: LiveEvent) => void): () => void {
 const DEMO_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   secrets: { DATABASE_URL: "postgres://riffle:hunter2@db:5432/riffle", SESSION_KEY: "s3cr3t-session-key" },
   config: { FEED_LIMIT: "200", LOG_LEVEL: "info" },
+  ...DEMO_ENV_VALUES,
 };
 const DEMO_PREVIEW_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   config: { LOG_LEVEL: "debug" },
+  ...DEMO_ENV_PREVIEW_VALUES,
 };
 
 /** The Member of the demo viewer. */
@@ -540,6 +554,19 @@ export function demoRoomsSource({
       overrides.delete(key);
       if (!preview) rows.delete(key);
     },
+    ...demoEnvOps({
+      wait,
+      graph: () => snapshot.graph,
+      rows: (storeId) => {
+        const rows = values.get(storeId);
+        return rows === undefined ? null : { rows, overrides: previews.get(storeId) ?? new Map() };
+      },
+      async run(call) {
+        await wait();
+        const notice = resultNotice(run(call));
+        if (notice !== null) throw new PluginOpRefused(notice);
+      },
+    }),
   };
 
   /** The `device` plugin with the Worker's checks and words (packages/edge/src/v3/kernel/devices.ts). */
@@ -711,6 +738,7 @@ export function demoRoomsSource({
     jobs,
     runAction: jobs.run,
     stores,
+    recipes: demoRecipes(wait),
     devices,
     siteMeta: createSiteMetaStore(
       demoFetchMeta((cardId) => {
