@@ -3602,7 +3602,16 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect((await deploy("partner", { restart, reboot })).status).toBe(200);
       await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-store'"));
       expect((await deploy("partner", { restart })).status).toBe(200);
+      const future = Date.now() + 3_600_000;
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+        durable.storage.setAlarm(future),
+      );
       expect((await deploy("owner", { restart, reboot })).status).toBe(200);
+      // `deploy.compose_start` writes hostnames directly and must move a future alarm forward to reconcile them.
+      const alarmAfterDeploy = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+        durable.storage.getAlarm(),
+      );
+      expect(alarmAfterDeploy === null || alarmAfterDeploy < future).toBe(true);
       expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
         actions: { restart, reboot },
       });

@@ -36,6 +36,7 @@ import {
   opNames,
   validateGraph,
   type CardId,
+  type MemberId,
 } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "../src/v3/shared/machine.ts";
@@ -44,6 +45,9 @@ import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
+import { NO_ASK_HINT, type Caller } from "../src/v3/kernel/op.ts";
+import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
   MACHINE_OFFLINE_GRACE_MS,
   OFFLINE_SINCE_KEY,
@@ -1057,6 +1061,136 @@ describe("alarm", () => {
     await until(async () => (await cfCalls(object)).includes("revoke"));
     await until(async () => ((await alarmAt(object)) ?? 0) > before + 30_000);
     expect(await inDb(object, (sql) => getWire(sql, pastId))).not.toBeNull();
+  });
+});
+
+describe("alarm after an op that asks for the reconciler", () => {
+  const ana: Caller = {
+    memberId: "ana" as MemberId,
+    passkey: false,
+    preview: false,
+    ask: NO_ASK_HINT,
+    plugin: null,
+  };
+  const exposures = (...hosts: (readonly [string, string])[]) =>
+    new TextEncoder().encode(
+      JSON.stringify(
+        hosts.map(([cardId, hostname]) => ({ cardId, hostname, service: { kind: "port", port: 80 } })),
+      ),
+    ).buffer as ArrayBuffer;
+
+  /**
+   * A map whose alarm waits for a timed Wire an hour away. The place `box` has a tunnel and runs the compose apps
+   * `shop` and `dev`. Its daemon reports tunnel exposures of both and of the preview `shop-pr-42`, which the
+   * reconciler leaves out while no such card runs on `box`.
+   */
+  async function timedMap() {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.tunnels.set("box", "tun-box");
+      const sql = state.storage.sql;
+      putCard(sql, { id: "box", kind: "place", placeId: null, roomId: "team", body: {} });
+      for (const id of ["shop", "dev"])
+        putCard(sql, { id, kind: "compose-app", placeId: "box", roomId: "team", body: { project: id } });
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "box",
+        exposures(
+          ["shop", "shop.example.com"],
+          ["dev", "dev.example.com"],
+          ["shop-pr-42", "shop-pr-42.example.com"],
+        ),
+      );
+    });
+    const endsAt = Date.now() + HOUR;
+    expect((await op(object, "ana", "wire.set", timedWire(endsAt))).body.ok).toBe(true);
+    await until(async () => (await alarmAt(object)) === endsAt);
+    return { object, endsAt };
+  }
+
+  /** Runs an op as `/op` does and reads the alarm right after it, before the alarm can run. */
+  const opThenAlarm = (object: string, name: string, input: unknown) =>
+    runInDurableObject(stub(object), async (instance, state) => {
+      const outcome = await instance.op(ana, name, input);
+      return { ok: outcome.result.ok, alarm: await state.storage.getAlarm() };
+    });
+
+  /** The kinds of the applied Cloudflare objects of `cardId` and of its hostname. */
+  const objectsOf = (object: string, cardId: string, hostname: string) =>
+    inDb(object, (sql) =>
+      CF_KINDS.flatMap((kind) => cfObjectsOfKind(sql, kind))
+        .filter((row) => row.applied !== null && (row.key === hostname || row.key.startsWith(`${cardId}:`)))
+        .map((row) => row.kind)
+        .sort(),
+    );
+
+  /** The hostnames of the ingress of the tunnel of `box` that the reconciler applied. */
+  const ingressHosts = (object: string) =>
+    inDb(object, (sql) => {
+      const row = cfObjectsOfKind(sql, "tunnel_ingress").find((each) => each.key === "tun-box");
+      expect(row?.error).toBeNull();
+      const body = row?.desired as { ingress: { hostname?: string }[] };
+      return body.ingress.flatMap((rule) => rule.hostname ?? []);
+    });
+
+  it("keeps the alarm of preview_ensure and preview_remove due, so a removed preview loses its Cloudflare objects", async () => {
+    const { object, endsAt } = await timedMap();
+    expect(await ingressHosts(object)).toEqual(["dev.example.com", "shop.example.com"]);
+    for (const [cardId, hostname, kinds] of [
+      ["shop", "shop-pr-42.example.com", ["access_app", "access_policy", "dns"]],
+      ["worker", "worker-pr-42.example.com", ["access_app", "access_policy", "dns", "worker_route"]],
+    ] as const) {
+      const previewId = `${cardId}-pr-42`;
+      const ensured = await opThenAlarm(object, "deploy.preview_ensure", {
+        cardId,
+        pr: 42,
+        hostname,
+        roomId: "team",
+      });
+      // The bug: the op ended with no event, so its own alarm update moved the due run to the timed Wire.
+      expect([ensured.ok, (ensured.alarm ?? Infinity) <= Date.now()]).toEqual([true, true]);
+      await until(async () => (await objectsOf(object, previewId, hostname)).length === kinds.length);
+      expect(await objectsOf(object, previewId, hostname)).toEqual(kinds);
+      if (cardId === "shop") expect(await ingressHosts(object)).toContain(hostname);
+      await until(async () => (await alarmAt(object)) === endsAt);
+      await cfTake(object);
+
+      const removed = await opThenAlarm(object, "deploy.preview_remove", { cardId, pr: 42 });
+      expect([removed.ok, (removed.alarm ?? Infinity) <= Date.now()]).toEqual([true, true]);
+      await until(async () => (await objectsOf(object, previewId, hostname)).length === 0);
+      expect(await cfTake(object)).toEqual(expect.arrayContaining(kinds.map((kind) => `remove ${kind}`)));
+      await until(async () => (await alarmAt(object)) === endsAt);
+    }
+    // The daemon still reports the tunnel exposure of the removed preview; it stays out of the ingress.
+    expect(await ingressHosts(object)).toEqual(["dev.example.com", "shop.example.com"]);
+  });
+
+  it("removes the Cloudflare objects of a card that card.delete removes", async () => {
+    const { object, endsAt } = await timedMap();
+    const deleted = await opThenAlarm(object, "card.delete", { cardId: "shop" });
+    expect([deleted.ok, (deleted.alarm ?? Infinity) <= Date.now()]).toEqual([true, true]);
+    await until(async () => (await objectsOf(object, "shop", "shop.example.com")).length === 0);
+    expect(await ingressHosts(object)).toEqual(["dev.example.com"]);
+    await until(async () => (await alarmAt(object)) === endsAt);
+  });
+
+  it("keeps the run of new daemon exposures due when an op with no graph change ends after them", async () => {
+    const { object, endsAt } = await timedMap();
+    expect(await objectsOf(object, "dev", "dev.example.com")).toEqual(["access_app", "access_policy", "dns"]);
+    // As `compose.remove`: the daemon reports its exposures without `dev` while the op still runs, and the op ends
+    // with no event.
+    const after = await runInDurableObject(stub(object), async (instance, state) => {
+      putPluginKv(state.storage.sql, DAEMON_EXPOSURES_KIND, "box", exposures(["shop", "shop.example.com"]));
+      await (instance as unknown as { exposuresChanged(): Promise<void> }).exposuresChanged();
+      const outcome = await instance.op(ana, "plugins.list", {});
+      expect([outcome.result.ok, outcome.events]).toEqual([true, []]);
+      return state.storage.getAlarm();
+    });
+    expect(after ?? Infinity).toBeLessThanOrEqual(Date.now());
+    await until(async () => (await objectsOf(object, "dev", "dev.example.com")).length === 0);
+    expect(await ingressHosts(object)).toEqual(["shop.example.com"]);
+    await until(async () => (await alarmAt(object)) === endsAt);
   });
 });
 
