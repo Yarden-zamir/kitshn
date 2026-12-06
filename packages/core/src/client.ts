@@ -5,4 +5,18 @@ export * from "./audience.ts";
 export * from "./rule.ts";
 export * from "./compile.ts";
 export * from "./k105.ts";
+export * from "./ask.ts";
+export * from "./jobs.ts";
+export * from "./base64.ts";
+export * from "./session.ts";
+export type {
+  ActionOpInput,
+  ExecOpInput,
+  ExecOpName,
+  ExecOpOutput,
+  ExecOpRequest,
+  JobView,
+  RunOutput,
+  SessionGrant,
+} from "./exec-ops.ts";
 export type { AskDuration, OpError, OpInput, OpName, OpOutput, OpResult } from "./ops.ts";

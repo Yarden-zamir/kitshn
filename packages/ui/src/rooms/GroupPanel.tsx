@@ -305,7 +305,7 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
             now={now}
             admin={snapshot.admin}
             pauseMode={snapshot.pauseMode}
-            onMove={(toRoomId) => void moveCards(store, graph, cards, toRoomId)}
+            onMove={(toRoomId, intent) => void moveCards(store, graph, cards, toRoomId, { intent })}
           />
         )}
 

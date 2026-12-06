@@ -1,5 +1,6 @@
 // The machine wire that the Worker and the daemon share: the machine key and its signatures, the join secrets, and
 // the handshake, status and update messages that both protocols use (`LegacyWorkerMessage` of the daemon).
+import { base64, base64url, unbase64, unbase64url } from "@kitshn/core/client";
 import type { BackupReport } from "./backups.ts";
 /** A joined machine (K-602). Its resource card has the same id and the kind `machine`. */
 export interface Machine {
@@ -131,10 +132,6 @@ export type ServerToDaemon =
 
 const ED25519 = { name: "Ed25519" } as const;
 
-const base64url = (data: Uint8Array) =>
-  base64(data).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-const unbase64url = (text: string) => unbase64(text.replaceAll("-", "+").replaceAll("_", "/"));
-
 /** K-822: what an app needs to check kitshn's Access logins itself. */
 export interface AppAccess {
   readonly teamDomain: string;
@@ -233,8 +230,6 @@ export interface JoinSecrets {
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text);
-const base64 = (data: Uint8Array) => btoa(String.fromCharCode(...data));
-const unbase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
 const joinKey = async (code: string) =>
   crypto.subtle.importKey(
     "raw",

@@ -10,22 +10,30 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
+  type Connection,
   type ConnectionDeps,
+  type ExecPort,
   type JobRunner,
   type MachineIdentity,
+  DEAD_LINK,
   ExposureOutcomes,
+  LinkClosedError,
+  LinkHealth,
   PluginStates,
   PROTOCOL_ERROR,
   connect,
+  redeemOverLink,
+  wsTransport,
 } from "./connect.ts";
 import { readIdentity } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import {
+  CONNECT_PING,
+  CONNECT_PONG,
   V3_PROTOCOL,
   decodeDaemonMessage,
-  decodeFrame,
   type DaemonV3Message,
   type JobCommand,
 } from "./protocol.ts";
@@ -34,8 +42,11 @@ import { C, owner, tempFolder, until } from "./testkit.ts";
 /** A Worker that records what the daemon sends and lets the test send to it. */
 function fakeWorker() {
   const texts: DaemonV3Message[] = [];
-  const frames: Array<{ stream: number; text: string }> = [];
+  /** Binary messages: protocol 4 sends none on `/connect`. */
+  let binary = 0;
   const seen: { headers: Headers | null; closed: number | null } = { headers: null, closed: null };
+  /** Whether the Worker answers `CONNECT_PING`, as the auto-response of the Durable Object does. */
+  const pongs = { answer: true, pings: 0 };
   let socket: ServerWebSocket<unknown> | null = null;
   const server = Bun.serve({
     port: 0,
@@ -48,12 +59,14 @@ function fakeWorker() {
       open(ws) {
         socket = ws;
       },
-      message(_ws, message) {
-        if (typeof message === "string") texts.push(decodeDaemonMessage(JSON.parse(message)));
-        else {
-          const { stream, bytes } = decodeFrame(new Uint8Array(message));
-          frames.push({ stream, text: new TextDecoder().decode(bytes) });
+      message(ws, message) {
+        if (message === CONNECT_PING) {
+          pongs.pings += 1;
+          if (pongs.answer) ws.send(CONNECT_PONG);
+          return;
         }
+        if (typeof message === "string") texts.push(decodeDaemonMessage(JSON.parse(message)));
+        else binary += 1;
       },
       close(_ws, code) {
         seen.closed = code;
@@ -64,8 +77,9 @@ function fakeWorker() {
   return {
     server: `http://127.0.0.1:${server.port}`,
     texts,
-    frames,
+    binary: () => binary,
     seen,
+    pongs,
     send: (message: unknown) => socket!.send(JSON.stringify(message)),
     open: () => socket !== null,
     async next<T extends DaemonV3Message["type"]>(
@@ -115,16 +129,6 @@ const demo: MachinePlugin = {
         throw new Error("it broke");
       },
     },
-    "demo.tail": {
-      mode: "stream",
-      level: "use",
-      async run(context, sink) {
-        sink.write(new TextEncoder().encode("one\n"));
-        sink.write(new TextEncoder().encode("two\n"));
-        if ((context.input as { follow: boolean }).follow)
-          await new Promise((resolve) => sink.signal.addEventListener("abort", resolve));
-      },
-    },
   },
 };
 
@@ -136,6 +140,7 @@ async function setup(
     onAccepted?: ConnectionDeps["onAccepted"];
     host?: PluginHost;
     exposures?: ExposureOutcomes;
+    extra?: Partial<ConnectionDeps>;
   } = {},
 ) {
   const worker = fakeWorker();
@@ -152,7 +157,9 @@ async function setup(
       clientSecret: "secret",
     },
     version: "3.0.0-test",
+    bootId: "boot-1",
     os: "test",
+    user: "kitshn",
     host: options.host ?? new PluginHost([demo]),
     grants,
     access: new AccessTable(),
@@ -162,10 +169,13 @@ async function setup(
     log: () => {},
     ...(options.onAccepted === undefined ? {} : { onAccepted: options.onAccepted }),
     ...(options.exposures === undefined ? {} : { exposures: options.exposures }),
+    ...options.extra,
   };
   let connection: Parameters<NonNullable<Parameters<typeof connect>[1]>>[0] | null = null;
   const closed = connect(deps, (opened) => (connection = opened));
   await until(worker.open, "the WebSocket");
+  // The fake Worker sees the socket open before the daemon's own `open` event runs, so wait for that too.
+  await until(() => connection !== null, "the daemon side of the WebSocket");
   return { worker, key, grants, states, closed, connection: () => connection! };
 }
 
@@ -187,6 +197,10 @@ describe("/connect handshake (K-1704)", () => {
     expect(answer.protocol).toBe(V3_PROTOCOL);
     expect(await verifyText(key!.x, connectText(worker.server, "m1", "c-123"), answer.signature)).toBe(true);
     const status = await worker.next("status");
+    // K-638: the Worker signs `exec.ssh` certificates for this user only.
+    expect(status.user).toBe("kitshn");
+    // The Worker tells a restart of the daemon from a reconnect by this id.
+    expect(status.bootId).toBe("boot-1");
     expect(status.plugins).toEqual([
       {
         plugin: "demo",
@@ -196,11 +210,28 @@ describe("/connect handshake (K-1704)", () => {
           { name: "demo.echo", mode: "call", level: "use" },
           { name: "demo.wait", mode: "call", level: "use" },
           { name: "demo.fail", mode: "call", level: "use" },
-          { name: "demo.tail", mode: "stream", level: "use" },
         ],
       },
     ]);
     expect((await worker.next("exposures")).exposures).toHaveLength(1);
+  });
+
+  it("drops a socket whose handshake does not finish in time, and keeps one that kitshn knows has no key", async () => {
+    // A socket that went half-open before the challenge: nothing ever comes.
+    const silent = await setup({ extra: { handshakeMs: 50 } });
+    expect(await silent.closed).toBe(DEAD_LINK);
+    const keyless = await setup({ key: null, extra: { handshakeMs: 50 } });
+    keyless.worker.send({ type: "challenge", challenge: "c", fingerprint: null });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(keyless.worker.seen.closed).toBeNull();
+  });
+
+  it("sends nothing on a socket that is not open yet, instead of throwing", async () => {
+    const worker = fakeWorker();
+    const ws = new WebSocket(worker.server.replace("http", "ws"));
+    onTestFinished(() => ws.close());
+    expect(ws.readyState).toBe(WebSocket.CONNECTING);
+    expect(() => wsTransport(ws).send("early")).not.toThrow();
   });
 
   it("gives status only without a key, and closes on a message before accepted", async () => {
@@ -296,7 +327,7 @@ describe("/connect after accepted", () => {
     const accepted: unknown[] = [];
     const { worker } = await setup({ onAccepted: (handshake) => accepted.push(handshake) });
     await handshake(worker, { machineName: "Kitchen Mac", zone: "example.com" });
-    expect(accepted).toEqual([{ machineName: "Kitchen Mac", zone: "example.com" }]);
+    expect(accepted).toEqual([{ machineName: "Kitchen Mac", zone: "example.com", sshCaPublicKey: null }]);
   });
 
   it("keeps external plugin buckets on disconnect and clears only on explicit expose([])", async () => {
@@ -308,7 +339,9 @@ describe("/connect after accepted", () => {
       version: "1.0.0",
       ops: [],
       call: async () => null,
-      stream: async () => {},
+      openSession: () => {
+        throw new Error("no Sessions");
+      },
     };
     host.registerExternal(external);
     // Registering without calling expose sends no empty bucket that would wipe stored Worker routes.
@@ -352,7 +385,9 @@ describe("/connect after accepted", () => {
       version: "1.0.0",
       ops: [],
       call: async () => null,
-      stream: async () => {},
+      openSession: () => {
+        throw new Error("no Sessions");
+      },
     });
     host.setExternalExposures("t3", [
       {
@@ -398,7 +433,9 @@ describe("/connect after accepted", () => {
       version: "1.0.0",
       ops: [],
       call: async () => null,
-      stream: async () => {},
+      openSession: () => {
+        throw new Error("no Sessions");
+      },
     };
     const route = {
       kind: "tunnel" as const,
@@ -505,39 +542,6 @@ describe("/connect after accepted", () => {
     await until(() => waits.aborted.includes("waiting"), "the op to stop");
   });
 
-  it("multiplexes streams as binary frames, ends them, and stops a stream that the Worker closes", async () => {
-    const { worker } = await setup();
-    await handshake(worker);
-    worker.send({
-      type: "stream-open",
-      stream: 7,
-      op: "demo.tail",
-      cardId: "app",
-      caller: owner,
-      input: { follow: false },
-    });
-    worker.send({
-      type: "stream-open",
-      stream: 8,
-      op: "demo.tail",
-      cardId: "app",
-      caller: owner,
-      input: { follow: true },
-    });
-    const end = await worker.next("stream-end");
-    expect(end).toEqual({ type: "stream-end", stream: 7, error: null });
-    await until(() => worker.frames.filter((frame) => frame.stream === 8).length === 2);
-    expect(worker.frames.filter((frame) => frame.stream === 7).map((frame) => frame.text)).toEqual([
-      "one\n",
-      "two\n",
-    ]);
-    worker.send({ type: "stream-close", stream: 8 });
-    worker.send({ type: "op", id: "after", op: "demo.echo", cardId: null, caller: owner, input: null });
-    await until(() => worker.texts.some((message) => message.type === "result"));
-    // A stream that the Worker closed gets no end.
-    expect(worker.texts.filter((message) => message.type === "stream-end")).toHaveLength(1);
-  });
-
   it("runs jobs one after another and reports each result", async () => {
     const order: string[] = [];
     const jobs: JobRunner = {
@@ -593,5 +597,134 @@ describe("/connect after accepted", () => {
     const second = await worker.next("state-set", from);
     worker.send({ type: "request-answer", requestId: second.requestId, error: "too big" });
     await expect(refused).rejects.toThrow("too big");
+  });
+});
+
+describe("/connect keepalive", () => {
+  it("pings a Worker of protocol 4, and drops a link whose ping gets no answer", async () => {
+    const health = new LinkHealth();
+    const { worker, closed } = await setup({ extra: { health, keepaliveMs: 40 } });
+    await handshake(worker);
+    expect(health.pings).toBe(true);
+    await until(() => worker.pongs.pings >= 3, "three pings");
+    expect(worker.seen.closed).toBeNull();
+    const heard = health.lastHeardAt!;
+    // A half-open socket after a Worker deploy: the bytes go out, nothing comes back.
+    worker.pongs.answer = false;
+    expect(await closed).toBe(DEAD_LINK);
+    expect(health.lastHeardAt).toBeGreaterThanOrEqual(heard);
+  });
+
+  it("does not ping a Worker of protocol 3, which answers no ping", async () => {
+    const { worker } = await setup({ extra: { keepaliveMs: 20 } });
+    worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
+    await worker.next("answer");
+    worker.send({ type: "accepted", fingerprint: "fp", protocol: "3.1.0" });
+    await worker.next("exposures");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(worker.pongs.pings).toBe(0);
+    expect(worker.seen.closed).toBeNull();
+  });
+
+  it("measures a ping for kitshn status, and answers null when kitshn is silent", async () => {
+    const { worker, connection } = await setup();
+    await handshake(worker);
+    expect(await connection().ping(1000)).toBeGreaterThanOrEqual(0);
+    worker.pongs.answer = false;
+    expect(await connection().ping(50)).toBeNull();
+  });
+});
+
+describe("/connect Jobs and Sessions", () => {
+  function fakeExec() {
+    const calls: unknown[] = [];
+    const exec: ExecPort = {
+      start: async (jobId, spec, wait) => {
+        calls.push({ start: jobId, kind: spec.kind, wait });
+        if (spec.kind !== "run") throw new Error("no process");
+        return wait === null ? {} : { code: 0, signal: null, stdout: "x", stderr: "", truncated: false };
+      },
+      stop: async (jobId, signal) => void calls.push({ stop: jobId, signal }),
+      output: (jobId) => {
+        calls.push({ output: jobId });
+        return { out: "o", err: "", next: { out: 1, err: 0 }, done: true };
+      },
+      closeSessions: (jobIds, reason) => void calls.push({ close: jobIds, reason }),
+      accepted: () => void calls.push("accepted"),
+    };
+    return { exec, calls };
+  }
+
+  it("answers job-start, job-stop and job-output with result, and passes sessions-close on", async () => {
+    const { exec, calls } = fakeExec();
+    const { worker } = await setup({ extra: { exec } });
+    await handshake(worker);
+    const spec = { kind: "run", argv: ["true"], cwd: null, env: {}, tty: false, stdin: false };
+    worker.send({ type: "job-start", id: "a", jobId: "j1", spec, wait: null });
+    worker.send({ type: "job-start", id: "b", jobId: "j2", spec, wait: { timeoutMs: 10, maxBytes: 5 } });
+    worker.send({
+      type: "job-start",
+      id: "c",
+      jobId: "j3",
+      spec: { kind: "attach", jobId: "j1" },
+      wait: null,
+    });
+    worker.send({ type: "job-stop", id: "d", jobId: "j1", signal: "TERM" });
+    worker.send({ type: "job-output", id: "e", jobId: "j1", from: { out: 0, err: 0 }, maxBytes: 10 });
+    worker.send({ type: "sessions-close", jobIds: ["j1"], reason: "revoked" });
+    await until(
+      () => worker.texts.filter((message) => message.type === "result").length === 5,
+      "five results",
+    );
+    const results = Object.fromEntries(
+      worker.texts.flatMap((message) => (message.type === "result" ? [[message.id, message]] : [])),
+    );
+    expect(results["a"]).toEqual({ type: "result", id: "a", ok: true, data: {} });
+    expect(results["b"]).toMatchObject({ ok: true, data: { code: 0, stdout: "x" } });
+    expect(results["c"]).toEqual({ type: "result", id: "c", ok: false, error: "no process" });
+    expect(results["d"]).toEqual({ type: "result", id: "d", ok: true, data: {} });
+    expect(results["e"]).toMatchObject({ ok: true, data: { out: "o", done: true } });
+    expect(calls).toContain("accepted");
+    expect(calls).toContainEqual({ close: ["j1"], reason: "revoked" });
+  });
+
+  it("redeems a Pass over /connect, and reports Jobs only on an accepted connection", async () => {
+    const { worker, connection } = await setup();
+    expect(connection().reportJob("j1" as never, { kind: "start" })).toBe(false);
+    await handshake(worker);
+    const request = { passId: "p".repeat(43), nonce: "n", proof: { signature: "s", jwk: { kty: "EC" } } };
+    const redeemed = connection().redeem(request);
+    const sent = await worker.next("session-redeem");
+    expect(sent).toMatchObject(request);
+    const job = { jobId: "j1", spec: { kind: "forward", ports: [22] } };
+    worker.send({ type: "session-redeemed", requestId: sent.requestId, ok: true, job });
+    expect(await redeemed).toEqual(job);
+    const from = worker.texts.length;
+    const refused = connection().redeem(request);
+    const second = await worker.next("session-redeem", from);
+    worker.send({ type: "session-redeemed", requestId: second.requestId, ok: false, error: "used" });
+    await expect(refused).rejects.toThrow("used");
+    expect(connection().reportJob("j1" as never, { kind: "exit", code: 0, signal: null })).toBe(true);
+    expect(await worker.next("job-report")).toEqual({
+      type: "job-report",
+      jobId: "j1",
+      event: { kind: "exit", code: 0, signal: null },
+    });
+  });
+
+  it("waits for the next connection during a deploy, and gives up after the wait", async () => {
+    const job = { jobId: "j1", spec: { kind: "forward", ports: [22] } } as never;
+    const closing = { accepted: true, redeem: async () => Promise.reject(new LinkClosedError()) };
+    const answering = { accepted: true, redeem: async () => job };
+    const links = [closing, answering];
+    let polls = 0;
+    const link = () => links[Math.min(polls++, links.length - 1)] as unknown as Connection | null;
+    const request = { passId: "p", nonce: "n", proof: { signature: "s", jwk: {} } };
+    expect(await redeemOverLink(link, request, 5000)).toBe(job);
+    await expect(redeemOverLink(() => null, request, 10)).rejects.toThrow("no connection to kitshn");
+    const broken = { accepted: true, redeem: async () => Promise.reject(new Error("bad proof")) };
+    await expect(redeemOverLink(() => broken as unknown as Connection, request, 5000)).rejects.toThrow(
+      "bad proof",
+    );
   });
 });

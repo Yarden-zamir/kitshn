@@ -1,6 +1,16 @@
-import { ASK_STATES, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type AskState } from "@kitshn/core/client";
+import {
+  ACTIVE_JOB_STATES,
+  ASK_STATES,
+  JOB_KINDS,
+  JOB_STATES,
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  type AskState,
+  type JobKind,
+  type JobState,
+} from "@kitshn/core/client";
 
-export { ASK_STATES, type AskState };
+export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 
 /**
@@ -13,21 +23,36 @@ import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 export const LEVELS = ["view", "use", "control"] as const;
 export const TARGET_KINDS = ["room", "card"] as const;
 export const MEMBER_KINDS = ["leaf", "set"] as const;
-export const JOB_KINDS = ["deploy", "backup", "restore", "exec.run", "teardown"] as const;
-export const JOB_STATES = ["queued", "running", "succeeded", "failed", "canceled"] as const;
-export const ACTIVE_JOB_STATES = ["queued", "running"] as const satisfies ReadonlyArray<JobState>;
 
 export type Level = (typeof LEVELS)[number];
 export type TargetKind = (typeof TARGET_KINDS)[number];
 export type MemberKind = (typeof MEMBER_KINDS)[number];
-export type JobKind = (typeof JOB_KINDS)[number];
-export type JobState = (typeof JOB_STATES)[number];
 
 /** A SQL list of constant strings, for `IN (...)` checks. The values are our own constants, never input. */
 export const sqlList = (values: ReadonlyArray<string>) => values.map((value) => `'${value}'`).join(", ");
 
 const bool = (column: string) => `${column} INTEGER NOT NULL DEFAULT 0 CHECK (${column} IN (0, 1))`;
 const json = (column: string) => `${column} TEXT NOT NULL CHECK (json_valid(${column}))`;
+
+/**
+ * The `jobs` table under `name`, so the schema 3 migration can rebuild it with the current CHECK lists. `exit_code` and
+ * `signal`: how its process ended (`exit_code` is null when a signal ended it). `notify`: push the caller at its end.
+ */
+const jobsTable = (name: string) => `CREATE TABLE ${name} (
+    id TEXT PRIMARY KEY,
+    place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+    card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN (${sqlList(JOB_KINDS)})),
+    caller TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (${sqlList(JOB_STATES)})),
+    progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    exit_code INTEGER,
+    signal TEXT,
+    ended_at INTEGER,
+    ${bool("notify")}
+  ) STRICT`;
 
 /** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
 export const TABLES = {
@@ -84,17 +109,7 @@ export const TABLES = {
     ${json("patch")},
     undoes INTEGER REFERENCES changes (id) ON DELETE SET NULL
   ) STRICT`,
-  jobs: `CREATE TABLE jobs (
-    id TEXT PRIMARY KEY,
-    place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-    card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
-    kind TEXT NOT NULL CHECK (kind IN (${sqlList(JOB_KINDS)})),
-    caller TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN (${sqlList(JOB_STATES)})),
-    progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
-    summary TEXT,
-    created_at INTEGER NOT NULL
-  ) STRICT`,
+  jobs: jobsTable("jobs"),
   asks: `CREATE TABLE asks (
     id TEXT PRIMARY KEY,
     caller TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
@@ -134,6 +149,26 @@ export const TABLES = {
     content_type TEXT NOT NULL CHECK (content_type IN (${sqlList(ICON_TYPES)})),
     bytes BLOB NOT NULL CHECK (length(bytes) <= ${ICON_LIMIT})
   ) STRICT`,
+  // A Pass (K-1779): one Session of one Job for 60 s, keyed by the hash of its id, so the bearer id is never
+  // stored. `spec` is the job spec with store references and no store values; it can hold the caller's own `env`, so
+  // the table stays out of the state export. `context`: what the redeem checks again. `used_nonce`: the nonce of the
+  // redeem that used it, so the same redeem gets its answer again when the first answer was lost.
+  passes: `CREATE TABLE passes (
+    hash TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    place_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    caller TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
+    op TEXT NOT NULL,
+    key_thumbprint TEXT NOT NULL,
+    ${json("spec")},
+    spec_hash TEXT NOT NULL,
+    ${json("context")},
+    expires_at INTEGER NOT NULL,
+    used_nonce TEXT
+  ) STRICT`,
+  // The secrets of the kernel itself (the SSH CA key, the service token of the session proxy), sealed with a key from
+  // the Worker secret KITSHN_STORES_KEY. Out of the state export, as `values` is.
+  secrets: "CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
 } as const satisfies Record<string, string>;
 
 export type TableName = keyof typeof TABLES;
@@ -210,6 +245,9 @@ const INDEXES = [
   "CREATE UNIQUE INDEX asks_pending_dedupe ON asks (caller, target, shape, args_hash) WHERE state = 'pending'",
 ];
 
+/** The tables that a later version than 1 makes (`meta` comes before every version). */
+const LATER_TABLES: ReadonlySet<string> = new Set(["meta", "passes", "secrets"] satisfies TableName[]);
+
 /**
  * Each schema version as its statements. Append a version; never edit a shipped one.
  * The key `v3_schema_version` differs from the v2 `schema_version`, so the in-place importer (WP1.4) can run
@@ -218,7 +256,7 @@ const INDEXES = [
 const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
   [
     ...Object.entries(TABLES)
-      .filter(([name]) => name !== "meta")
+      .filter(([name]) => !LATER_TABLES.has(name))
       .map(([, statement]) => statement),
     ...TRIGGERS,
     ...INDEXES,
@@ -230,6 +268,23 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
      ON CONFLICT (id) DO NOTHING`,
     `CREATE TRIGGER rooms_top_delete BEFORE DELETE ON rooms WHEN OLD.id = '${KITSHN_ROOM_ID}'
      BEGIN ${fail("the kitshn room stays")}; END`,
+  ],
+  // The exec redesign (#401). It rolls forward only: an older Worker cannot read the new job kinds or `intent`.
+  [
+    // `jobs` takes the Session kinds, `lost`, and the end of a process. SQLite cannot change a CHECK: it is rebuilt.
+    jobsTable("jobs_next"),
+    `INSERT INTO jobs_next (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
+     SELECT id, place_id, card_id, kind, caller, state, progress, summary, created_at FROM jobs`,
+    "DROP TABLE jobs",
+    "ALTER TABLE jobs_next RENAME TO jobs",
+    "CREATE INDEX jobs_place_state ON jobs (place_id, state)",
+    "CREATE INDEX jobs_created_at ON jobs (created_at)",
+    TABLES.passes,
+    "CREATE INDEX passes_expires ON passes (expires_at)",
+    TABLES.secrets,
+    // B12: `reason` became `intent`. A row that has `intent` stays as it is.
+    `UPDATE asks SET spec = json_set(json_remove(spec, '$.reason'), '$.intent', json_extract(spec, '$.reason'))
+     WHERE json_type(spec, '$.intent') IS NULL`,
   ],
 ];
 

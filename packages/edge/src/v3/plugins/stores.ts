@@ -233,6 +233,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema, key: Key, value: Value, preview: Schema.Boolean }),
         output: Schema.Struct({}),
         ...onCard("control"),
+        ask: { text: "set the key {key} of {card} (preview value: {preview})", secret: ["value"] },
         async run(context, input) {
           refusePreviewWrite(context);
           const { secret } = storeOf(input.cardId);
@@ -251,6 +252,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema, key: Key, preview: Schema.Boolean }),
         output: Schema.Struct({}),
         ...onCard("control"),
+        ask: { text: "delete the key {key} of {card} (only its preview value: {preview})" },
         async run(context, input) {
           refusePreviewWrite(context);
           storeOf(input.cardId);

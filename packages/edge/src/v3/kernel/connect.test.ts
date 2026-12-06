@@ -1,15 +1,17 @@
-import type { CardId, Graph } from "@kitshn/core";
-import { describe, expect, it } from "vitest";
-import type { Exposure } from "../../../../daemon/src/v3/protocol.ts";
-import { acceptExposures } from "./connect.ts";
+import type { CardId, Graph, JobId } from "@kitshn/core";
+import { describe, expect, it, vi } from "vitest";
+import { SESSION_EXPOSURE_PLUGIN, type Exposure } from "../../../../daemon/src/v3/protocol.ts";
+import { ConnectBridge, acceptExposures, type ConnectConfig } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 
 const id = (text: string) => text as CardId;
-/** `acceptExposures` reads only the place of each card. */
+/** `acceptExposures` reads only the id, kind and place of each card. */
 const graph = {
   cards: new Map([
-    ["app", { placeId: "vps" }],
-    ["web", { placeId: "vps" }],
+    ["app", { id: "app", kind: "compose-app", placeId: "vps" }],
+    ["web", { id: "web", kind: "compose-app", placeId: "vps" }],
+    ["vps", { id: "vps", kind: "place", placeId: null }],
+    ["far", { id: "far", kind: "place", placeId: null }],
   ]),
 } as unknown as Graph;
 const tunnel = (cardId: string, hostname: string): Exposure => ({
@@ -50,6 +52,41 @@ describe("acceptExposures", () => {
         reason: "taken.example.com belongs to the card other",
       },
       { cardId: "app", hostname: "kit.example.com", reason: "kit.example.com is a host of kitshn itself" },
+    ]);
+  });
+
+  it("takes the Session host of the machine's own place card from its exec bucket only", () => {
+    const sessions = acceptExposures(
+      graph,
+      id("vps"),
+      [
+        tunnel("vps", "kitshn-s-vps.example.com"),
+        tunnel("far", "kitshn-s-far.example.com"),
+        tunnel("vps", "kitshn-s-far.example.com"),
+      ],
+      // A card body that names the Session host does not hold it.
+      { ...rules, claimed: new Map([["kitshn-s-vps.example.com", id("app")]]) },
+      SESSION_EXPOSURE_PLUGIN,
+    );
+    expect(sessions.accepted.map((each) => `${each.cardId} ${each.hostname}`)).toEqual([
+      "vps kitshn-s-vps.example.com",
+    ]);
+    expect(sessions.dropped.map((each) => each.reason)).toEqual([
+      "the card far does not run on vps",
+      "kitshn-s-far.example.com is a session host of a machine (kitshn-s-*)",
+    ]);
+    // No other plugin and no app card claims a name with the Session prefix.
+    const other = acceptExposures(
+      graph,
+      id("vps"),
+      [tunnel("vps", "kitshn-s-vps.example.com"), tunnel("app", "kitshn-s-app.example.com")],
+      rules,
+      "compose",
+    );
+    expect(other.accepted).toEqual([]);
+    expect(other.dropped.map((each) => each.reason)).toEqual([
+      "kitshn-s-vps.example.com is a session host of a machine (kitshn-s-*)",
+      "kitshn-s-app.example.com is a session host of a machine (kitshn-s-*)",
     ]);
   });
 
@@ -100,5 +137,26 @@ describe("parseExtraZones and zoneIdForHost", () => {
     expect(zoneIdForHost("onion-climbers.com", "z-main", extra)).toBe("z-oc");
     expect(zoneIdForHost("sub.eu.onion-climbers.com", "z-main", extra)).toBe("z-oc-eu");
     expect(zoneIdForHost("app.example.com", "z-main", extra)).toBe("z-main");
+  });
+});
+
+describe("ConnectBridge requests", () => {
+  it("leaves no timer and no waiting call behind when the send to the daemon throws", async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = {
+        readyState: WebSocket.OPEN,
+        deserializeAttachment: () => ({ placeId: "vps", phase: "v3" }),
+        send: () => {
+          throw new Error("Can't call WebSocket send() after close().");
+        },
+      };
+      const ctx = { getWebSockets: () => [socket] } as unknown as DurableObjectState;
+      const bridge = new ConnectBridge(ctx, { hosts: [] } as unknown as ConnectConfig, () => {});
+      await expect(bridge.stopJob(id("vps"), "job-1" as JobId)).rejects.toThrow("not connected");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,0 +1,157 @@
+// The Jobs of a card (docs/v3/architecture.md section 4): `jobs.list` for the rows, and for one Job its output. A
+// running Job streams over a Session of `jobs.attach`; an ended one reads its spool on the machine (`jobs.output`).
+// The caller of a Job may attach and stop it with no Wire; anyone else needs `control` on the card.
+import {
+  ACTIVE_JOB_STATES,
+  type Card,
+  type CardId,
+  type Graph,
+  type JobId,
+  type JobKind,
+  type JobState,
+  type JobView,
+  type MemberId,
+} from "@kitshn/core/client";
+import { callExecOp, type CallOpOptions, type ExecOpResult } from "../lib/op.ts";
+import {
+  httpSessions,
+  lineSplitter,
+  message,
+  refusalEnd,
+  sessionStream,
+  type SessionTransport,
+  type StreamSource,
+} from "../lib/stream.ts";
+import { ALLOW, cardOpGate, type Gate, type GateOptions } from "./impact.ts";
+
+type Options = Pick<CallOpOptions, "passkey" | "intent">;
+
+export interface JobsSource {
+  readonly list: (cardId: CardId) => Promise<ExecOpResult<"jobs.list">>;
+  readonly output: (
+    cardId: CardId,
+    jobId: JobId,
+    from: { readonly out: number; readonly err: number },
+    opts?: Options,
+  ) => Promise<ExecOpResult<"jobs.output">>;
+  readonly attach: (
+    cardId: CardId,
+    jobId: JobId,
+    key: string,
+    opts?: Options,
+  ) => Promise<ExecOpResult<"jobs.attach">>;
+  readonly stop: (cardId: CardId, jobId: JobId, opts?: Options) => Promise<ExecOpResult<"jobs.stop">>;
+  readonly sessions: SessionTransport;
+}
+
+export const httpJobs: JobsSource = {
+  list: (cardId) => callExecOp("jobs.list", { cardId }),
+  output: (cardId, jobId, from, opts) => callExecOp("jobs.output", { cardId, jobId, from }, opts),
+  attach: (cardId, jobId, key, opts) => callExecOp("jobs.attach", { cardId, jobId, key }, opts),
+  stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, opts),
+  sessions: httpSessions,
+};
+
+/**
+ * The kinds whose Job is a process with a spool on its machine: attach streams its output, `jobs.output` reads it
+ * later. The other kinds carry TCP streams (`exec.ssh`, `exec.forward`, `ports.connect`), a plugin Session, or run in
+ * the kernel (deploys, backups).
+ */
+const OUTPUT_KINDS: ReadonlySet<JobKind> = new Set(["exec.run", "action"]);
+/** The kinds that `jobs.stop` ends. Deploys, backups, restores and teardowns end on their own. */
+const STOP_KINDS: ReadonlySet<JobKind> = new Set([
+  "exec.run",
+  "exec.ssh",
+  "exec.forward",
+  "action",
+  "ports.connect",
+  "session",
+]);
+
+const ACTIVE: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
+export const isActiveJob = (job: Pick<JobView, "state">) => ACTIVE.has(job.state);
+export const hasOutput = (job: Pick<JobView, "kind">) => OUTPUT_KINDS.has(job.kind);
+export const canStop = (job: Pick<JobView, "kind" | "state">) => isActiveJob(job) && STOP_KINDS.has(job.kind);
+
+/** `exit 0`, `signal TERM`, or null while it runs or when nothing reported an end. */
+export function exitText(job: Pick<JobView, "exitCode" | "signal">): string | null {
+  if (job.exitCode !== null) return `exit ${job.exitCode}`;
+  return job.signal === null ? null : `signal ${job.signal}`;
+}
+
+/** What a `lost` Job means for people. */
+export const LOST_TEXT = "Its machine restarted and found the process gone, so the exit code is unknown.";
+
+/** The op that shows the output of a Job: a Session of a running one, the spool of an ended one. */
+export const outputOp = (job: Pick<JobView, "state">) => (isActiveJob(job) ? "jobs.attach" : "jobs.output");
+
+/**
+ * The gate of an op on a Job: none for its caller (`jobCaller` of the core ops), else `control` on the card for that
+ * op.
+ */
+export function jobGate(
+  graph: Graph,
+  viewer: MemberId,
+  card: Card,
+  job: Pick<JobView, "caller">,
+  op: "jobs.attach" | "jobs.output" | "jobs.stop",
+  now: number,
+  options?: GateOptions,
+): Gate {
+  return job.caller === viewer ? ALLOW : cardOpGate(graph, viewer, card, "control", op, now, options);
+}
+
+/** The live output of a running Job: a Session of `jobs.attach`, which a dropped connection opens again. */
+export const attachStream = (
+  source: JobsSource,
+  cardId: CardId,
+  jobId: JobId,
+  opts: Options = {},
+): StreamSource =>
+  sessionStream({
+    what: "The output",
+    start: (key) => source.attach(cardId, jobId, key, opts),
+    transport: source.sessions,
+  });
+
+/** The output of an ended Job from its spool, page by page, then how it ended. */
+export function spoolStream(
+  source: JobsSource,
+  cardId: CardId,
+  job: Pick<JobView, "jobId" | "state" | "exitCode" | "signal">,
+  opts: Options = {},
+  now: () => number = Date.now,
+): StreamSource {
+  return ({ onLive, onLine, onEnd }) => {
+    let stopped = false;
+    void (async () => {
+      const out = lineSplitter((text) => onLine({ at: now(), channel: "stdout", text }));
+      const err = lineSplitter((text) => onLine({ at: now(), channel: "stderr", text }));
+      let from = { out: 0, err: 0 };
+      try {
+        for (;;) {
+          const page = await source.output(cardId, job.jobId, from, opts);
+          if (stopped) return;
+          if (!page.ok) return onEnd(refusalEnd(page, "The output"));
+          if (from.out === 0 && from.err === 0) onLive();
+          out.push(page.data.out);
+          err.push(page.data.err);
+          const moved = page.data.next.out !== from.out || page.data.next.err !== from.err;
+          from = page.data.next;
+          if (page.data.done || !moved) break;
+        }
+        out.flush();
+        err.flush();
+        if (job.state === "lost") return onEnd({ kind: "done", text: LOST_TEXT });
+        if (job.exitCode === null && job.signal === null)
+          return onEnd({ kind: "done", text: "This is all the output that the machine kept." });
+        onEnd({ kind: "exit", code: job.exitCode, signal: job.signal, error: null });
+      } catch (error) {
+        if (!stopped) onEnd({ kind: "failed", text: `The output broke: ${message(error)}` });
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  };
+}

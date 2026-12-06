@@ -23,11 +23,12 @@ export interface Runner {
   run(argv: Argv, options?: RunOptions): Promise<Ran>;
   /**
    * Runs a program and passes each chunk of its stdout and stderr on; never keeps the bytes. `options.stdin` is
-   * written to the program, then its stdin closes. Returns the exit code.
+   * written to the program, then its stdin closes. Returns the exit code. When `onChunk` returns a promise, the next
+   * chunk of that output waits for it, so a slow reader slows the program down instead of filling memory.
    */
   stream(
     argv: Argv,
-    onChunk: (bytes: Uint8Array, output: Output) => void,
+    onChunk: (bytes: Uint8Array, output: Output) => void | Promise<void>,
     signal: AbortSignal,
     options?: RunOptions,
   ): Promise<number | null>;
@@ -102,7 +103,7 @@ export const bunRunner: Runner = {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) return;
-          onChunk(value, output);
+          await onChunk(value, output);
         }
       } catch {
         // A stop cancelled the reader.

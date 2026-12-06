@@ -1,0 +1,5 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2024"], "types": ["node"] },
+  "include": ["e2e-exec.ts", "../../core/src/webcrypto.d.ts"]
+}

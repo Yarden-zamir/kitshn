@@ -1,45 +1,77 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { fakeSource, makeAsk } from "../ask/fixture.ts";
 import { buildGraph, type AskId } from "@kitshn/core/client";
+import type { StreamEnd, StreamHandlers, StreamLine, StreamSource } from "../lib/stream.ts";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
 import { InboxPanel } from "./Inbox.tsx";
-import { LiveStreamViewer, type StreamLine, type StreamSource } from "./LiveStreamViewer.tsx";
+import { SessionViewer } from "./SessionViewer.tsx";
 
+/** A source that the test drives, and how often it started. */
 function controlled() {
-  let push: (line: StreamLine) => void = () => {};
-  let end: (state: "done" | "failed") => void = () => {};
+  let handlers: StreamHandlers | null = null;
   const stop = vi.fn();
-  const source: StreamSource = (onLine, onEnd) => {
-    push = onLine;
-    end = onEnd;
+  const starts = vi.fn();
+  const source: StreamSource = (next) => {
+    starts();
+    handlers = next;
     return stop;
+  };
+  const drive = () => {
+    if (handlers === null) throw new Error("the source did not start");
+    return handlers;
   };
   return {
     source,
     stop,
-    line: (text: string, tone: StreamLine["tone"] = "plain") => act(() => push({ at: 0, text, tone })),
-    end: (state: "done" | "failed") => act(() => end(state)),
+    starts,
+    live: () => act(() => drive().onLive()),
+    line: (text: string, channel: StreamLine["channel"] = "stdout") =>
+      act(() => drive().onLine({ at: 0, text, channel })),
+    end: (end: StreamEnd) => act(() => drive().onEnd(end)),
   };
 }
 
-describe("LiveStreamViewer", () => {
-  it("shows lines as they arrive, then the end state as text", () => {
+describe("SessionViewer", () => {
+  it("shows stdout and stderr apart in their order, then the exit code of the Job", async () => {
     const stream = controlled();
-    render(<LiveStreamViewer source={stream.source} label="Logs" />);
+    render(<SessionViewer source={stream.source} label="Logs" />);
+    expect(screen.getByText("CONNECTING")).toBeTruthy();
+    stream.live();
     expect(screen.getByText("LIVE")).toBeTruthy();
     stream.line("pull image");
-    stream.line("env changed", "warn");
-    expect(screen.getByRole("log").textContent).toContain("pull image");
-    expect(screen.getByText("env changed").closest(".stream-line")?.classList.contains("warn")).toBe(true);
-    stream.end("failed");
-    expect(screen.getByText("FAILED")).toBeTruthy();
+    stream.line("layer cache missed", "stderr");
+    stream.line("done");
+    const log = screen.getByRole("log");
+    expect([...log.querySelectorAll(".stream-line")].map((line) => line.className)).toEqual([
+      "stream-line stdout",
+      "stream-line stderr",
+      "stream-line stdout",
+    ]);
+    expect(screen.getByText("3 lines · 1 err")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "stderr" }));
+    expect(log.textContent).toContain("layer cache missed");
+    expect(log.textContent).not.toContain("pull image");
+    stream.end({ kind: "exit", code: 3, signal: null, error: null });
+    expect(screen.getByText("EXIT 3")).toBeTruthy();
+  });
+
+  it("says why a command never started, and that a signal ended one", () => {
+    const first = controlled();
+    const { rerender } = render(<SessionViewer source={first.source} label="Run" />);
+    first.end({ kind: "exit", code: null, signal: null, error: "no such file: ./manage.py" });
+    expect(screen.getByText("DID NOT START")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("no such file: ./manage.py");
+    const second = controlled();
+    rerender(<SessionViewer source={second.source} label="Run" />);
+    second.end({ kind: "exit", code: null, signal: "KILL", error: null });
+    expect(screen.getByText("SIGNAL KILL")).toBeTruthy();
   });
 
   it("filters by search and counts the matches", async () => {
     const stream = controlled();
-    render(<LiveStreamViewer source={stream.source} label="Logs" />);
+    render(<SessionViewer source={stream.source} label="Logs" />);
     stream.line("layer 1 done");
     stream.line("start web");
     stream.line("layer 2 done");
@@ -50,7 +82,7 @@ describe("LiveStreamViewer", () => {
 
   it("turns Follow off when the reader scrolls up, and stops the stream on unmount", async () => {
     const stream = controlled();
-    const { unmount } = render(<LiveStreamViewer source={stream.source} label="Logs" />);
+    const { unmount } = render(<SessionViewer source={stream.source} label="Logs" />);
     const follow = screen.getByRole("switch", { name: "Follow" }) as HTMLInputElement;
     expect(follow.checked).toBe(true);
     const log = screen.getByRole("log");
@@ -65,82 +97,101 @@ describe("LiveStreamViewer", () => {
     expect(stream.stop).toHaveBeenCalledOnce();
   });
 
-  it("shows why a stream ended with its Ask link, and Restart starts the source again with no old lines", async () => {
-    const starts = vi.fn();
-    let push: (line: StreamLine) => void = () => {};
-    let end: Parameters<StreamSource>[1] = () => {};
-    const source: StreamSource = (onLine, onEnd) => {
-      starts();
-      push = onLine;
-      end = onEnd;
-      return () => {};
-    };
-    render(<LiveStreamViewer source={source} label="Logs" />);
-    act(() => push({ at: 0, text: "old line", tone: "plain" }));
-    act(() => end("asked", { text: "Live logs wait for an approval.", askId: "ask 1" }));
-    expect(screen.getByText("WAITS FOR ASK")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("Live logs wait for an approval.");
-    expect(screen.getByRole("link", { name: "Open the Ask ↗" }).getAttribute("href")).toBe("/ask/ask%201");
-
-    await userEvent.click(screen.getByRole("button", { name: "Restart" }));
-    expect(starts).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("LIVE")).toBeTruthy();
+  it("shows why a Session closed, and Reconnect starts the source again with no old lines", async () => {
+    const stream = controlled();
+    render(<SessionViewer source={stream.source} label="Logs" />);
+    stream.line("old line");
+    stream.end({ kind: "closed", why: "revoked", text: "Access went away." });
+    expect(screen.getByText("CLOSED")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Access went away.");
+    await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(stream.starts).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByRole("log").textContent).not.toContain("old line");
+  });
+
+  it("links the Ask that a stream waits on, and offers no restart after the exit of a Job's output", () => {
+    const asked = controlled();
+    const { rerender } = render(<SessionViewer source={asked.source} label="Logs" />);
+    asked.end({ kind: "asked", text: "Live logs wait for an approval.", askId: "ask 1" });
+    expect(screen.getByText("WAITS FOR ASK")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open the Ask ↗" }).getAttribute("href")).toBe("/ask/ask%201");
+    expect(screen.getByRole("button", { name: "Restart" })).toBeTruthy();
+    const output = controlled();
+    rerender(<SessionViewer source={output.source} label="Output" againLabel={null} />);
+    output.end({ kind: "exit", code: 0, signal: null, error: null });
+    expect(screen.getByText("EXIT 0")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Restart|Reconnect/ })).toBeNull();
   });
 
   it("waits on a passkey gate, then starts the passkey stream from the gated button", async () => {
     const plain = controlled();
     const passkey = controlled();
-    const started = vi.fn(passkey.source);
     const gate = { kind: "passkey", reason: "Requires passkey via Owner → control Wire on Owner." } as const;
     render(
-      <LiveStreamViewer
+      <SessionViewer
         source={plain.source}
-        passkeySource={started}
+        passkeySource={passkey.source}
         gate={gate}
         label="Logs of riffle"
         startLabel="Open live logs"
       />,
     );
     expect(screen.getByText("NOT STARTED")).toBeTruthy();
-    expect(
-      screen.getByText("🔑 Requires passkey via Owner → control Wire on Owner.", {
-        selector: ".muted",
-      }),
-    ).toBeTruthy();
-    expect(started).not.toHaveBeenCalled();
+    expect(passkey.starts).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Open live logs Passkey" }));
-    expect(started).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("LIVE")).toBeTruthy();
+    expect(passkey.starts).toHaveBeenCalledTimes(1);
+    expect(plain.starts).not.toHaveBeenCalled();
     passkey.line("web-1 | up");
     expect(screen.getByRole("log").textContent).toContain("web-1 | up");
   });
 
-  it("turns a passkey refusal at run time into the gated button, not a raw refusal", async () => {
-    let end: (state: "passkey", note: { text: string; askId: null }) => void = () => {};
-    const source: StreamSource = (_onLine, onEnd) => {
-      end = onEnd;
-      return () => {};
-    };
-    const passkey = controlled();
-    const started = vi.fn(passkey.source);
+  it("starts an Ask-gated stream after the Why step, with the Why", async () => {
+    const plain = controlled();
+    const asked = controlled();
+    const askSource = vi.fn((_intent: string) => asked.source);
+    const gate = { kind: "ask", approverName: "dana", reason: "Asks dana." } as const;
     render(
-      <LiveStreamViewer source={source} passkeySource={started} label="Logs" startLabel="Open live logs" />,
+      <SessionViewer
+        source={plain.source}
+        askSource={askSource}
+        gate={gate}
+        label="Logs"
+        startLabel="Open live logs"
+      />,
     );
-    act(() => end("passkey", { text: "Live logs need a passkey. Confirm it to start them.", askId: null }));
+    await userEvent.click(screen.getByRole("button", { name: "Open live logs Approval" }));
+    const why = await screen.findByRole("dialog", { name: "Ask dana" });
+    await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "  Debug the 503s ");
+    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    expect(askSource).toHaveBeenCalledWith("Debug the 503s");
+    expect(asked.starts).toHaveBeenCalledTimes(1);
+    expect(plain.starts).not.toHaveBeenCalled();
+  });
+
+  it("turns a passkey refusal at run time into the gated button, not a raw refusal", async () => {
+    const plain = controlled();
+    const passkey = controlled();
+    render(
+      <SessionViewer
+        source={plain.source}
+        passkeySource={passkey.source}
+        label="Logs"
+        startLabel="Open live logs"
+      />,
+    );
+    plain.end({ kind: "passkey", text: "Live logs need a passkey. Confirm it to start." });
     expect(screen.getByText("NEEDS PASSKEY")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Open live logs Passkey" }));
-    expect(started).toHaveBeenCalledTimes(1);
+    expect(passkey.starts).toHaveBeenCalledTimes(1);
   });
 
   it("blocks a denied stream with a disabled button and never starts it", () => {
     const plain = controlled();
-    const started = vi.fn(plain.source);
     render(
-      <LiveStreamViewer
-        source={started}
+      <SessionViewer
+        source={plain.source}
         gate={{ kind: "deny", reason: "Needs use on riffle." }}
         label="Logs"
       />,
@@ -148,7 +199,7 @@ describe("LiveStreamViewer", () => {
     expect((screen.getByRole("button", { name: "Open logs Blocked" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    expect(started).not.toHaveBeenCalled();
+    expect(plain.starts).not.toHaveBeenCalled();
   });
 });
 

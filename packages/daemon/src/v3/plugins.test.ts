@@ -2,10 +2,9 @@ import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
-import { PluginHost, type StreamSink } from "./plugin.ts";
+import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
 import { composePlugin, deployComposeBundle, validateTarGz } from "./plugins/compose.ts";
-import { CALL_OUTPUT_MAX_BYTES, STDIN_MAX_BYTES, execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
 import type { Caller } from "./protocol.ts";
@@ -18,16 +17,6 @@ const at = (cardId: string | null, input: unknown, caller: Caller = owner) => ({
   caller,
   input,
 });
-
-function collect() {
-  const chunks: string[] = [];
-  const controller = new AbortController();
-  const sink: StreamSink = {
-    write: (bytes) => chunks.push(new TextDecoder().decode(bytes)),
-    signal: controller.signal,
-  };
-  return { chunks, sink, controller };
-}
 
 /** What `docker compose config --format json` gives: one service sets values of its own, one sets none. */
 const CONFIG = {
@@ -203,7 +192,7 @@ describe("compose plugin", () => {
     ).rejects.toThrow();
   });
 
-  it("reads logs, streams live logs and removes the app", async () => {
+  it("reads logs and removes the app", async () => {
     const data = tempFolder();
     const { runner, commands } = composeRunner((command) =>
       command.includes(" logs ") ? { stdout: "web | ready\n" } : undefined,
@@ -212,12 +201,31 @@ describe("compose plugin", () => {
     await host.call("compose.deploy", at("shop", { ...deployInput, port: 8080 }));
     expect(host.exposures()[0]).toMatchObject({ service: { kind: "port", port: 8080 } });
     expect(await host.call("compose.logs", at("shop", { tail: 50 }))).toEqual({ text: "web | ready\n" });
-    const { chunks, sink } = collect();
-    await host.stream("compose.logs_live", at("shop", null), sink);
-    expect(chunks).toEqual(["web | ready\n"]);
     await host.call("compose.remove", at("shop", { volumes: false }));
     expect(commands()).toContain("docker compose -p shop down --remove-orphans");
     expect(host.exposures()).toEqual([]);
+  });
+
+  it("follows the logs of an app in a Session (compose.logs_live)", async () => {
+    const { runner, commands } = composeRunner((command) =>
+      command.includes(" logs ") ? { stdout: "web | up\n" } : undefined,
+    );
+    const host = new PluginHost([composePlugin({ data: tempFolder(), runner })]);
+    const route = host.session("compose.logs_live");
+    if (route.kind !== "builtIn") throw new Error("compose is built in");
+    const written: string[] = [];
+    const io = {
+      write: async (bytes: Uint8Array, output: "stdout" | "stderr") =>
+        void written.push(`${output}:${new TextDecoder().decode(bytes)}`),
+      signal: new AbortController().signal,
+    };
+    expect(await route.open(at("shop", {}), io)).toEqual({ code: 0, signal: null });
+    expect(written).toEqual(["stdout:web | up\n"]);
+    expect(commands()).toEqual(["docker compose -p shop logs --no-color --follow --tail 100"]);
+    // A call of the Session op is refused: its bytes go only through a Session.
+    await expect(host.call("compose.logs_live", at("shop", {}))).rejects.toThrow(
+      "is a session op, not a call op",
+    );
   });
 
   it("exposes all hostnames of a multi-hostname compose app and passes KITSHN_DEFAULT_SOCKET", async () => {
@@ -469,128 +477,6 @@ describe("ports plugin (K-2005)", () => {
     expect(host.exposures()).toEqual([]);
     expect(lastScript()).not.toContain("25565");
     await expect(host.call("ports.remove", at("mc", null))).rejects.toThrow("not a port card");
-  });
-});
-
-describe("exec plugin (Path B)", () => {
-  it("streams the bytes of a run and fails on a non-zero exit", async () => {
-    const { runner, calls } = fakeRunner((command) =>
-      command === "false" ? { code: 3 } : { stdout: "hi\n" },
-    );
-    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
-    const { chunks, sink } = collect();
-    await host.stream("exec.run", at("mac", { argv: ["echo", "hi"], cwd: "/tmp", env: { A: "1" } }), sink);
-    expect(chunks).toEqual(["hi\n"]);
-    expect(calls[0]?.options).toEqual({ cwd: "/tmp", env: { A: "1" } });
-    await expect(
-      host.stream("exec.run", at("mac", { argv: ["false"], cwd: null, env: {} }), sink),
-    ).rejects.toThrow("exited with 3");
-    await expect(host.call("exec.run", at("mac", {}))).rejects.toThrow("is a stream op");
-  });
-
-  it("passes stdin to exec.run", async () => {
-    const { runner, calls } = fakeRunner();
-    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
-    const { sink } = collect();
-    await host.stream("exec.run", at("mac", { argv: ["cat"], cwd: null, env: {}, stdin: "hello" }), sink);
-    expect(calls[0]?.options).toEqual({ env: {}, stdin: "hello" });
-  });
-
-  it("refuses a stdin above STDIN_MAX_BYTES of UTF-8 in both exec ops, and runs nothing", async () => {
-    const { runner, calls } = fakeRunner(() => ({ code: 0, stdout: "" }));
-    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
-    const input = (stdin: string) => at("mac", { argv: ["cat"], cwd: null, env: {}, stdin });
-    // "é" is 2 bytes: the limit counts bytes, not characters.
-    for (const stdin of ["a".repeat(STDIN_MAX_BYTES + 1), "é".repeat(STDIN_MAX_BYTES / 2 + 1)]) {
-      await expect(host.call("exec.call", input(stdin))).rejects.toThrow(`${STDIN_MAX_BYTES} bytes`);
-      await expect(host.stream("exec.run", input(stdin), collect().sink)).rejects.toThrow(
-        `${STDIN_MAX_BYTES} bytes`,
-      );
-    }
-    expect(calls).toHaveLength(0);
-    await host.call("exec.call", input("é".repeat(STDIN_MAX_BYTES / 2)));
-    expect(calls).toHaveLength(1);
-  });
-
-  it("answers exec.call with the exit code, stdout and stderr, and keeps at most 256 KiB", async () => {
-    const big = "x".repeat(CALL_OUTPUT_MAX_BYTES);
-    const { runner, calls } = fakeRunner((command) =>
-      command === "big" ? { stdout: big, stderr: "late" } : { stdout: "out", stderr: "err", code: 3 },
-    );
-    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
-    const input = { argv: ["tool"], cwd: "/srv", env: { A: "1" }, stdin: "in" };
-    expect(await host.call("exec.call", at("mac", input))).toEqual({
-      exitCode: 3,
-      stdout: "out",
-      stderr: "err",
-      truncated: false,
-    });
-    expect(calls[0]?.options).toEqual({ cwd: "/srv", env: { A: "1" }, stdin: "in" });
-    expect(await host.call("exec.call", at("mac", { argv: ["big"], cwd: null, env: {} }))).toEqual({
-      exitCode: 0,
-      stdout: big,
-      stderr: "",
-      truncated: true,
-    });
-    await expect(host.call("exec.call", at("mac", { argv: [], cwd: null, env: {} }))).rejects.toThrow();
-    await expect(host.stream("exec.call", at("mac", input), collect().sink)).rejects.toThrow("is a call op");
-  });
-
-  it("runs exec.call for real: stdin in, exit code and both outputs out, and stops at its timeout", async () => {
-    const { bunRunner } = await import("./run.ts");
-    const host = new PluginHost([execPlugin({ runner: bunRunner, machineId: "mac" })]);
-    const script = "cat; printf ' err' >&2; exit 7";
-    expect(
-      await host.call(
-        "exec.call",
-        at("mac", { argv: ["sh", "-c", script], cwd: null, env: {}, stdin: "hi" }),
-      ),
-    ).toEqual({ exitCode: 7, stdout: "hi", stderr: " err", truncated: false });
-    await expect(
-      host.call("exec.call", at("mac", { argv: ["sleep", "5"], cwd: null, env: {}, timeoutMs: 50 })),
-    ).rejects.toThrow("longer than 50 ms");
-  });
-
-  it("runs exec ops only on the place card of this machine", async () => {
-    const { runner, calls } = fakeRunner();
-    const host = new PluginHost([execPlugin({ runner, machineId: "mac" })]);
-    const input = { argv: ["id"], cwd: null, env: {} };
-    await expect(host.call("exec.call", at("app-on-mac", input))).rejects.toThrow(
-      "only on the place card mac",
-    );
-    await expect(host.call("exec.call", at(null, input))).rejects.toThrow("only on the place card mac");
-    await expect(host.stream("exec.run", at("app-on-mac", input), collect().sink)).rejects.toThrow(
-      "only on the place card mac",
-    );
-    expect(calls).toEqual([]);
-  });
-
-  it("ends exec.call at its timeout even when a grandchild keeps the output open", async () => {
-    const { bunRunner } = await import("./run.ts");
-    const host = new PluginHost([execPlugin({ runner: bunRunner, machineId: "mac" })]);
-    const started = Date.now();
-    await expect(
-      host.call(
-        "exec.call",
-        at("mac", { argv: ["sh", "-c", "sleep 5 & printf hi; wait"], cwd: null, env: {}, timeoutMs: 100 }),
-      ),
-    ).rejects.toThrow("longer than 100 ms");
-    expect(Date.now() - started).toBeLessThan(3000);
-  });
-
-  it("runs a real command with the Bun runner", async () => {
-    const { bunRunner } = await import("./run.ts");
-    const host = new PluginHost([execPlugin({ runner: bunRunner, machineId: "mac" })]);
-    const { chunks, sink } = collect();
-    await host.stream(
-      "exec.run",
-      at("mac", { argv: ["sh", "-c", "printf out; printf err >&2"], cwd: null, env: {} }),
-      sink,
-    );
-    // stdout and stderr interleave in any order; both arrive, and nothing else.
-    const output = chunks.join("");
-    expect(output).toHaveLength(6);
-    expect(output.replace("out", "").replace("err", "")).toBe("");
   });
 });
 

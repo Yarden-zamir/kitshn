@@ -1,11 +1,12 @@
 // The Move picker: one pill per Room or Folder that cards can move to (`card.move`), with the gate glyph of the
 // move. A hover or keyboard focus previews the move, a click runs it. On touch the first tap previews and the second
-// tap moves. The preview is the gate line here and the matrix diff that the caller shows (MatrixDiff.tsx).
+// tap moves. The preview is the gate line here and the matrix diff that the caller shows (MatrixDiff.tsx). A move that
+// the preview gates with an Ask goes through the "Why?" step first.
 import type { Card, Graph, MemberId, PauseMode, Room, RoomId } from "@kitshn/core/client";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
-import { GATE_GLYPH, GATE_LABEL } from "./ActionGate.tsx";
+import { AskWhyDialog, GATE_GLYPH, GATE_LABEL } from "./ActionGate.tsx";
 import { RoomChip, RoomSwatch, type EntityNav } from "./EntityText.tsx";
 import { RequiresRow } from "./Impact.tsx";
 import { cardFace } from "./face.ts";
@@ -86,11 +87,14 @@ export function movePreview(context: MoveContext, toRoomId: RoomId | null): Move
   };
 }
 
+/** Moves the cards. `intent`: the Why of the Ask that the move makes, when the preview gated it with one. */
+export type OnMove = (toRoomId: RoomId, intent?: string) => void;
+
 export interface RoomPickerProps extends MoveContext {
   /** The Room whose move shows as the preview. */
   readonly preview: RoomId | null;
   readonly onPreview: (roomId: RoomId | null) => void;
-  readonly onMove: (toRoomId: RoomId) => void;
+  readonly onMove: OnMove;
 }
 
 /** The pills of the Move picker, and under them the headline and the gate of the previewed move. */
@@ -99,6 +103,8 @@ export function RoomPicker(props: RoomPickerProps) {
   const shown = movePreview(props, preview);
   const froms = roomsOf(graph, cards);
   const press = useTouchPress();
+  /** The move that waits for its "Why?" step. */
+  const [asking, setAsking] = useState<MovePreview | null>(null);
   return (
     <div className="room-picker">
       {/* The preview ends when the pointer leaves the group, not a pill: a preview that changes the height of a
@@ -140,7 +146,9 @@ export function RoomPicker(props: RoomPickerProps) {
                   onPreview(room.id);
                   return;
                 }
-                if (!blocked) onMove(room.id);
+                if (gate?.kind === "ask")
+                  setAsking({ to: room, gate, diff: moveDiff(graph, cards, room.id, now) });
+                else if (!blocked) onMove(room.id);
               }}
             >
               <RoomSwatch room={room} />
@@ -166,6 +174,23 @@ export function RoomPicker(props: RoomPickerProps) {
           </div>
           <RequiresRow graph={graph} gate={shown.gate} />
         </div>
+      )}
+      {asking && (
+        <AskWhyDialog
+          open
+          gate={asking.gate}
+          action={
+            <>
+              Move {cards.length === 1 && cards[0] ? cardFace(cards[0]).title : `${cards.length} cards`} to{" "}
+              {roomLabel(graph, asking.to)}
+            </>
+          }
+          onClose={() => setAsking(null)}
+          onSend={(intent) => {
+            setAsking(null);
+            onMove(asking.to.id, intent);
+          }}
+        />
       )}
     </div>
   );
@@ -206,7 +231,7 @@ export function RoomLine({
 }
 
 export interface MoveToProps extends MoveContext {
-  readonly onMove: (toRoomId: RoomId) => void;
+  readonly onMove: OnMove;
   /** Shows the access of the cards as it is while no move is previewed. Else the matrix shows with a preview only. */
   readonly always?: boolean;
   /** The line under the matrix. */

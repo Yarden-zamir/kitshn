@@ -1,5 +1,6 @@
 import { signAttestation, verifyAttestation, verifyPluginCall } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { decodeFrame, encodeFrame } from "@kitshn/core/client";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
@@ -9,7 +10,7 @@ import { ExposureOutcomes, MachineInfo, PluginStates, type Connection } from "./
 import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
-import { PluginHost, type StreamSink } from "./plugin.ts";
+import { PluginHost } from "./plugin.ts";
 import { type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
 import { OWNER_ONLY, type SocketAccess, exposureProblem, servePlugins, socketAccess } from "./socket.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
@@ -87,7 +88,7 @@ async function setup(
     worker: () => worker,
     linkSocket: join(folder, "link.sock"),
     log: () => {},
-    status: (): LocalStatus => ({
+    status: async (): Promise<LocalStatus> => ({
       version: "3.0.0-test",
       protocol: V3_PROTOCOL,
       connected: worker !== null,
@@ -129,7 +130,7 @@ const t3 = {
   version: "0.9.0",
   ops: [
     { name: "t3code.logs", mode: "call", level: "use" },
-    { name: "t3code.logs_live", mode: "stream", level: "use" },
+    { name: "t3code.logs_live", mode: "session", level: "use" },
   ],
 };
 
@@ -344,14 +345,14 @@ describe("local plugin socket", () => {
       op: "card.move",
       input: { cardId: "t3", toRoomId: "dev" },
       subject: "agents",
-      reason: "tidy up",
+      intent: "tidy up",
     });
     expect(await client.reply("o1")).toMatchObject({ ok: true, data: { cardId: "new" } });
     const [call] = calls;
     expect(call?.url).toBe("https://kit.example/op/card.move");
     expect(call?.headers.get("cf-access-client-id")).toBe("m1-client");
     expect(call?.headers.get("cf-access-client-secret")).toBe("m1-secret");
-    expect(call?.headers.get("x-kitshn-ask-reason")).toBe("tidy%20up");
+    expect(call?.headers.get("x-kitshn-intent")).toBe("tidy%20up");
     expect(call?.headers.get("x-kitshn-plugin")).toBeNull();
     const check = await verifyAttestation(call!.headers.get("x-kitshn-attest")!, () => key!.x, 1_000_001);
     expect(check).toMatchObject({ ok: true, payload: { subject: "agents", exp: 1_000_000 + 5 * 60 * 1000 } });
@@ -432,7 +433,7 @@ describe("local plugin socket", () => {
     expect(exposureProblem("t3code", table(), C("c"))).toContain("until kitshn upgrades");
   });
 
-  it("routes Worker ops and streams to the plugin process", async () => {
+  it("routes Worker ops to the plugin process", async () => {
     const { path, host } = await setup();
     const client = pluginClient(path);
     client.send(t3);
@@ -442,29 +443,6 @@ describe("local plugin socket", () => {
     expect(op).toMatchObject({ op: "t3code.logs", cardId: "t3", input: { tail: 5 } });
     client.send({ type: "result", id: op["id"], ok: true, data: { text: "hello" } });
     expect(await answer).toEqual({ text: "hello" });
-
-    const chunks: string[] = [];
-    const controller = new AbortController();
-    const sink: StreamSink = {
-      write: (bytes) => chunks.push(new TextDecoder().decode(bytes)),
-      signal: controller.signal,
-    };
-    const streamed = host.stream("t3code.logs_live", { cardId: C("t3"), caller: owner, input: null }, sink);
-    const open = await client.next("stream-open");
-    client.send({
-      type: "stream-data",
-      stream: open["stream"],
-      data: Buffer.from("line 1\n").toString("base64"),
-    });
-    client.send({ type: "stream-end", stream: open["stream"], error: null });
-    await streamed;
-    expect(chunks).toEqual(["line 1\n"]);
-
-    const followed = host.stream("t3code.logs_live", { cardId: C("t3"), caller: owner, input: null }, sink);
-    await until(() => client.received.filter((message) => message["type"] === "stream-open").length === 2);
-    controller.abort();
-    await followed;
-    expect(await client.next("stream-close")).toMatchObject({ type: "stream-close" });
   });
 
   it("names the link proxy only for a reached card, and relays exposures and state", async () => {
@@ -779,7 +757,7 @@ describe("plugin socket access", () => {
   });
 });
 
-describe("Path A link proxy", () => {
+describe("the link proxy (K-1609)", () => {
   it("forwards to the peer with the machine token, never the caller's Access headers, and audits the call", async () => {
     const folder = tempFolder();
     const seen: Array<{ path: string; headers: Headers; body: string }> = [];
@@ -1083,54 +1061,19 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     expect(s.calls).toEqual([]);
   });
 
-  it("forwards only the reads of kitshn logs with no attestation, as the machine", async () => {
+  it("forwards nothing with no attestation: the logs bridge is gone (#389)", async () => {
     const s = await setup(null);
-    const unattested = (message: { path: string; headers?: Record<string, string> }) => {
+    for (const path of ["/op/compose.logs", "/op/card.delete", "/mcp"]) {
       const client = pluginClient(s.path);
-      client.send({ type: "forward", headers: { "content-type": "application/json" }, ...message });
-      client.send({ type: "forward-data", data: Buffer.from('{"cardId":"app"}').toString("base64") });
+      client.send({ type: "forward", headers: { "content-type": "application/json" }, path });
       client.send({ type: "forward-end" });
-      return client.closed.then(() => client.received);
-    };
-    for (const path of ["/op/compose.logs", "/op/compose.logs_live"])
-      expect((await unattested({ path })).at(-1)).toEqual({ type: "forward-end", error: null });
-    expect(s.calls.map((call) => call.url)).toEqual([
-      "https://kit.example/op/compose.logs",
-      "https://kit.example/op/compose.logs_live",
-    ]);
-    for (const call of s.calls)
-      expect(Object.fromEntries(call.headers)).toEqual({
-        "content-type": "application/json",
-        "cf-access-client-id": "m1-client",
-        "cf-access-client-secret": "m1-secret",
-      });
-    const cases: Array<[{ path: string; headers?: Record<string, string> }, RegExp]> = [
-      [
-        { path: "/op/compose.deploy" },
-        /reaches only compose.logs and compose.logs_live, not \/op\/compose.deploy/,
-      ],
-      [{ path: "/op/exec.call" }, /reaches only compose.logs and compose.logs_live/],
-      [{ path: "/op/exec.run" }, /reaches only compose.logs and compose.logs_live/],
-      [{ path: "/op/card.delete" }, /reaches only compose.logs and compose.logs_live/],
-      [{ path: "/op/state.read" }, /reaches only compose.logs and compose.logs_live/],
-      [{ path: "/op/cf-app.logs" }, /reaches only compose.logs and compose.logs_live/],
-      [{ path: "/mcp" }, /reaches only .*, not \/mcp\./],
-      [{ path: "/op/passkey/compose.logs" }, /no passkey op/],
-      [{ path: "/op/compose.logs?x=1" }, /no query or fragment/],
-      [{ path: "/op/compose.logs/" }, /only \/op\/<op> and \/mcp/],
-      [{ path: "/op/COMPOSE.logs" }, /only \/op\/<op> and \/mcp/],
-      [
-        { path: "/op/compose.logs", headers: { "x-kitshn-plugin": "compose.x" } },
-        /no x-kitshn-plugin header/,
-      ],
-      [{ path: "/op/compose.logs", headers: { "x-kitshn-attest": "a.b" } }, /no x-kitshn-attest header/],
-    ];
-    for (const [message, error] of cases)
-      expect((await unattested(message))[0]).toMatchObject({
+      await client.closed;
+      expect(client.received[0]).toMatchObject({
         type: "forward-end",
-        error: expect.stringMatching(error),
+        error: expect.stringContaining("only a request with an attestation"),
       });
-    expect(s.calls).toHaveLength(2);
+    }
+    expect(s.calls).toEqual([]);
   });
 
   it("forwards /mcp", async () => {
@@ -1139,5 +1082,59 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     const received = await forward(s.path, { attest, path: "/mcp" });
     expect(received.at(-1)).toEqual({ type: "forward-end", error: null });
     expect(s.calls[0]!.url).toBe("https://kit.example/mcp");
+  });
+});
+
+describe("plugin socket: Sessions of a session op", () => {
+  it("passes whole frames both ways, refuses a broken one, and ends the Session when the plugin leaves", async () => {
+    const { path, host } = await setup();
+    const plugin = pluginClient(path);
+    plugin.send(t3);
+    await plugin.reply("1");
+    const route = host.session("t3code.logs_live");
+    if (route.kind !== "external") throw new Error("t3code is an external plugin");
+    const toClient: Uint8Array[] = [];
+    const ends: Array<string | null> = [];
+    const peer = {
+      send: (frame: Uint8Array) => void toClient.push(frame),
+      end: (error: string | null) => void ends.push(error),
+    };
+    const context = { cardId: C("app"), caller: owner, input: { tail: 10 } };
+    const session = route.open(context, peer);
+    expect(await plugin.next("session-open")).toEqual({
+      type: "session-open",
+      session: 1,
+      op: "t3code.logs_live",
+      cardId: "app",
+      caller: owner,
+      input: { tail: 10 },
+    });
+    const stdout = encodeFrame({ channel: "stdout", stream: 0, bytes: new TextEncoder().encode("hi") });
+    plugin.send({ type: "session-frame", session: 1, frame: Buffer.from(stdout).toString("base64") });
+    await until(() => toClient.length === 1, "the frame for the client");
+    expect(decodeFrame(toClient[0]!)).toMatchObject({ channel: "stdout", stream: 0 });
+    session.frame(encodeFrame({ channel: "credit", stream: 0, bytes: 2 }));
+    const credit = (await plugin.next("session-frame")) as { frame: string };
+    expect(decodeFrame(Buffer.from(credit.frame, "base64"))).toEqual({
+      channel: "credit",
+      stream: 0,
+      bytes: 2,
+    });
+    // A frame that breaks the layout never reaches the client.
+    plugin.send({
+      type: "session-frame",
+      session: 1,
+      frame: Buffer.from([99, 0, 0, 0, 0]).toString("base64"),
+    });
+    await until(() => ends.length === 1, "the end of the broken Session");
+    expect(ends[0]).toContain("sent a broken frame");
+    expect(await plugin.next("session-close")).toEqual({ type: "session-close", session: 1 });
+    expect(toClient).toHaveLength(1);
+    // A second Session ends when the plugin closes its socket.
+    route.open(context, peer);
+    await until(() => plugin.received.filter((message) => message["type"] === "session-open").length === 2);
+    plugin.close();
+    await until(() => ends.length === 2, "the end of the second Session");
+    expect(ends[1]).toContain("closed its socket");
   });
 });

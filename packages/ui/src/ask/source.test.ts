@@ -17,7 +17,7 @@ function stubFetch(routes: Readonly<Record<string, unknown>>) {
 }
 
 describe("toAskView", () => {
-  it("takes the names, the reason and the requested window from askView, and binds the kernel text", () => {
+  it("takes the names, the intent and the requested window from askView, and binds the kernel text", () => {
     expect(view(askBody())).toEqual({
       id: "ask-1",
       caller: { id: "claude", name: "claude-laptop", verifier: "token" },
@@ -27,7 +27,7 @@ describe("toAskView", () => {
       op: "compose.deploy",
       level: "use",
       command: 'compose.deploy {"cardId":"riffle"}',
-      reason: "Ship the feed fix.",
+      intent: "Ship the feed fix.",
       requested: "1h",
       needsPasskey: true,
       expiresAt: EXPIRES_AT,

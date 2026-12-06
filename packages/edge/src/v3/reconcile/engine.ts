@@ -156,6 +156,22 @@ const isKitshnName = (body: Json | null) => {
   return typeof name === "string" && name.startsWith(ACCESS_NAME_PREFIX);
 };
 
+/**
+ * The hostnames that an Access app body guards: its `domain` and each `destinations` URI. The `kitshn sessions` app
+ * guards the session host of every machine, and names only the first one in `domain`.
+ */
+export function appHostnames(body: Json | null): string[] {
+  const domain = field(body, "domain");
+  const destinations = field(body, "destinations");
+  const uris = Array.isArray(destinations)
+    ? destinations.flatMap((destination) => {
+        const uri = field(destination, "uri");
+        return typeof uri === "string" ? [uri] : [];
+      })
+    : [];
+  return [...new Set([...(typeof domain === "string" ? [domain] : []), ...uris])];
+}
+
 /** K-409: a policy write lowers access when it drops an include rule or changes anything but the include list. */
 function lowersPolicy(before: Json | null, after: Json): boolean {
   if (before === null) return false;
@@ -448,8 +464,7 @@ export async function reconcile({
     new Set(
       ofKind("access_app").flatMap((app) => {
         const body = app.applied?.body ?? null;
-        const domain = field(body, "domain");
-        return typeof domain === "string" && isKitshnName(body) ? [domain] : [];
+        return isKitshnName(body) ? appHostnames(body) : [];
       }),
     );
   const reachable = () => {
@@ -539,8 +554,7 @@ export async function reconcile({
   for (const row of ofKind("access_app")) {
     const applied = row.applied;
     if (row.desired !== null || applied === null) continue;
-    const domain = field(applied.body, "domain");
-    if (typeof domain === "string" && stillReached.has(domain)) continue;
+    if (appHostnames(applied.body).some((hostname) => stillReached.has(hostname))) continue;
     await attempt(row, () => remove(row, applied));
   }
   for (const row of ofKind("access_policy")) {

@@ -90,7 +90,7 @@ function oracle(input: GraphInput) {
         return input.cards.some((card) => card.id === member.externalId && card.kind === PLACE_KIND);
       return member.verifier === "person" || member.verifier === "token";
     },
-    /** The daemon grant tables also hold places (Path A). */
+    /** The daemon grant tables also hold places (the direct path). */
     isDaemonReach: (leaf: MemberId) => ["person", "token", "place"].includes(verifierOf(leaf) ?? ""),
     audienceVerdict,
     inPrivate,

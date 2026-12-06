@@ -38,7 +38,11 @@ import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "../src/v3/shared/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
-import { V3_PROTOCOL, encodeFrame } from "../../daemon/src/v3/protocol.ts";
+import { putBundleRecord } from "../src/v3/kernel/deploy.ts";
+import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
+import { redeemPass } from "../src/v3/kernel/passes.ts";
+import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession } from "@kitshn/core";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
@@ -275,11 +279,11 @@ describe("/connect", () => {
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    const accepted = await answer(daemon, key, "3.0.0");
+    const accepted = await answer(daemon, key, V3_PROTOCOL);
     expect(accepted).toMatchObject({ protocol: V3_PROTOCOL, fingerprint: await fingerprintOf(key.x) });
     const grants = await daemon.next("grants");
     const tables = grants["tables"] as { cardId: string; public: boolean }[];
-    expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft"]);
+    expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft", "vps-1"]);
 
     const seen = daemon.messages.length;
     expect((await op("owner", "card.set_public", { cardId: "minecraft", public: true })).status).toBe(200);
@@ -308,7 +312,7 @@ describe("/connect", () => {
     await refused.next("challenge");
     refused.socket.close();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     expect(await episode()).toBeLessThan(start);
     daemon.socket.close();
     let at = 0;
@@ -323,7 +327,7 @@ describe("/connect", () => {
 
     // An accepted socket closing while a sibling socket is still mid-challenge still starts an offline episode.
     const live = await connect();
-    await answer(live, key, "3.0.0");
+    await answer(live, key, V3_PROTOCOL);
     const pending = await connect();
     await pending.next("challenge");
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -350,6 +354,17 @@ describe("/connect", () => {
     daemon.socket.close();
   });
 
+  it("gives a daemon of protocol 3, from before Sessions, only its update job", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.1.0");
+    daemon.send({ type: "status", version: "0123456789ab", os: "linux", plugins: [] });
+    const job = await daemon.next("job");
+    expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
+    expect(daemon.messages.some((message) => message.type === "grants")).toBe(false);
+    daemon.socket.close();
+  });
+
   it("refuses a daemon whose answer carries a wrong signature", async () => {
     await seedWithMachine();
     const daemon = await connect();
@@ -361,10 +376,10 @@ describe("/connect", () => {
     expect(daemon.messages.some((message) => message.type === "accepted")).toBe(false);
   });
 
-  it("forwards machine ops after the one rule, and streams their bytes", async () => {
+  it("forwards machine ops after the one rule", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     daemon.send({
       type: "status",
       version: "3.0.0",
@@ -376,7 +391,6 @@ describe("/connect", () => {
           external: false,
           ops: [
             { name: "compose.logs", mode: "call", level: "use" },
-            { name: "compose.logs_live", mode: "stream", level: "use" },
             { name: "compose.remove", mode: "call", level: "control" },
           ],
         },
@@ -392,11 +406,6 @@ describe("/connect", () => {
           ok: true,
           data: { text: `logs of ${String(message["cardId"])}` },
         });
-      if (message.type === "stream-open") {
-        const stream = Number(message["stream"]);
-        daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
-        daemon.send({ type: "stream-end", stream, error: null });
-      }
     });
     await daemon.next("grants");
     await waitDaemonStatus("vps-1");
@@ -411,14 +420,6 @@ describe("/connect", () => {
       caller: { leafId: "partner", verifier: "person", externalId: "partner@example.com" },
       input: { cardId: "groceries", tail: 10 },
     });
-
-    const live = await send("partner", "/op/compose.logs_live", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cardId: "groceries" }),
-    });
-    expect(live.status).toBe(200);
-    expect(new TextDecoder().decode(await live.arrayBuffer())).toBe("line 1\n");
 
     // `control` is more than `use`: the rule refuses before anything reaches the daemon.
     const ops = daemon.messages.filter((message) => message.type === "op").length;
@@ -446,7 +447,7 @@ describe("/connect", () => {
       }),
     );
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     const remove = { mode: "call", level: "control", lowersAccess: true } as const;
     daemon.send({
       type: "status",
@@ -502,7 +503,7 @@ describe("plugins.list and state.read on the production Worker", () => {
   it("names the plugins that are off and why, the connected daemon with its plugins, and the runtime", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     daemon.send({
       type: "status",
       version: "3.0.0",
@@ -525,14 +526,7 @@ describe("plugins.list and state.read on the production Worker", () => {
     const edge = new Map(list.edgePlugins.map((plugin) => [plugin.name, plugin]));
     expect(edge.get("cf-access")).toMatchObject({ enabled: true });
     expect(edge.get("files")).toMatchObject({ enabled: true, cardKinds: ["file", "site"] });
-    expect(edge.get("stores")).toEqual({
-      name: "stores",
-      scope: "edge",
-      enabled: false,
-      reason: "KITSHN_STORES_KEY is not set.",
-      cardKinds: [],
-      ops: [],
-    });
+    expect(edge.get("stores")).toMatchObject({ enabled: true, cardKinds: ["secret-store", "value-store"] });
     expect(edge.get("github")?.reason).toBe("GITHUB_APP_ID or GITHUB_APP_KEY is not set.");
     expect(edge.get("backup")?.ops.map((op) => op.name)).toEqual([
       "backup.run",
@@ -562,7 +556,7 @@ describe("plugins.list and state.read on the production Worker", () => {
       zone: "example.com",
       reconcileEnabled: false,
       daemonUpgradeEnabled: true,
-      storesConfigured: false,
+      storesConfigured: true,
       backupConfigured: true,
       githubAppConfigured: false,
       cloudflareApiConfigured: false,
@@ -875,7 +869,7 @@ describe("backup.run and backup.restore", () => {
   it("records a job, sends it over /connect, and ends it with the daemon's jobResult", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
 
     const started = await op("owner", "backup.run", { cardId: "groceries" });
@@ -938,7 +932,7 @@ describe("backup.run and backup.restore", () => {
   it("lists the restore points that the repository keeps, at `use`, also during a pause (backup.list)", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
     /** Runs one backup and ends it with a report that keeps `kept` plus its own run. */
     const backup = async (kept: (runId: string) => string[]) => {
@@ -1024,7 +1018,7 @@ describe("backup.run and backup.restore", () => {
     // The run of the real day happens first with no daemon, so the alarm starts no job in this test.
     await daily(Date.now());
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
     await v3Env.BUCKET!.put("test/daily-size.bin", new Uint8Array(4321));
     let r2Bytes = 0;
@@ -1210,7 +1204,7 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     expect((await layout("owner")).status).toBe(200);
   });
 
-  it("serves an Ask with the names, reason and window that /ask/<askId> shows", async () => {
+  it("serves an Ask with the names, intent and window that /ask/<askId> shows", async () => {
     await state("dev");
     const ask = await (await send("owner", "/api/asks/ask-groceries-public")).json();
     expect(ask).toMatchObject({
@@ -1218,7 +1212,7 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
       callerVerifier: "token",
       cardId: "groceries",
       roomName: "Family",
-      reason: "Share the shopping list with the family for the weekend.",
+      intent: "Share the shopping list with the family for the weekend.",
       requestedDuration: "1h",
       approverName: "Owner",
       chosenDuration: null,
@@ -1235,7 +1229,7 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
       ).machines;
     expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: false })]);
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: true })]);
     daemon.socket.close();
     expect((await send("partner", "/api/machines")).status).toBe(403);
@@ -1904,7 +1898,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await refused("owner", valid)).toContain("service token");
   });
 
-  it("puts the attested labels and the reason on an Ask", async () => {
+  it("puts the attested labels and the intent on an Ask", async () => {
     const key = await seedWithMachine();
     const token = await attest(key, "asker");
     await call("machine", "room.rename", { roomId: "family", name: "x" }, { "x-kitshn-attest": token });
@@ -1916,7 +1910,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       { roomId: "family", name: "Family by agent" },
       {
         "x-kitshn-attest": token,
-        "x-kitshn-ask-reason": encodeURIComponent("tidy the map"),
+        "x-kitshn-intent": encodeURIComponent("tidy the map"),
       },
     );
     expect(asked.status).toBe(202);
@@ -1924,7 +1918,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await view.json()).toMatchObject({
       caller: leafId,
       callerVerifier: "place",
-      reason: "tidy the map",
+      intent: "tidy the map",
       labels: { agent: "codex" },
     });
     // The subject reads its own Ask with its attestation (`ask-status` of the plugin socket).
@@ -2139,7 +2133,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await wire("w-vps1-dev-peer", "vps-1", "dev");
     await wire("w-vps2-family", "vps-2", "family");
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     const grants = await daemon.next("grants");
     expect(grants["places"]).toEqual([{ placeId: "vps-2", clientId: "vps-2.access" }]);
     const groceries = (grants["tables"] as { cardId: string; rows: { verifier: string }[] }[]).find(
@@ -2166,6 +2160,8 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "t3-app",
         level: "control",
       },
+      // Every other machine at its session host, so an agent opens a Session there through its own daemon (#401).
+      { cardId: "vps-2", machineId: "vps-2", address: "kitshn-s-vps-2.example.com", kind: "place" },
     ]);
     // A graph change that leaves them alone sends no second access or reach push.
     const seen = daemon.messages.length;
@@ -2178,7 +2174,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
   it("stores plugin state per machine with a revision, and gives it to the next connection", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     daemon.send({ type: "state-set", requestId: "r1", plugin: "t3", blob: { threads: 1 } });
     expect(await daemon.next("request-answer")).toEqual({
       type: "request-answer",
@@ -2208,7 +2204,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     );
     daemon.socket.close();
     const next = await connect();
-    await answer(next, key, "3.0.0");
+    await answer(next, key, V3_PROTOCOL);
     expect(await next.next("state")).toEqual({
       type: "state",
       plugin: "t3",
@@ -2223,9 +2219,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const key1 = await seedWithMachine();
     const key2 = await addSecondMachine();
     const one = await connect();
-    await answer(one, key1, "3.0.0");
+    await answer(one, key1, V3_PROTOCOL);
     const two = await connect("machine2");
-    await answer(two, key2, "3.0.0", "vps-2");
+    await answer(two, key2, V3_PROTOCOL, "vps-2");
     const states = (daemon: typeof one) =>
       daemon.messages.filter((message) => message.type === "state" && message["plugin"] === "board");
     one.send({ type: "state-set", requestId: "r1", plugin: "board", blob: { owners: 1 }, scope: "shared" });
@@ -2270,7 +2266,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     two.socket.close();
     // The next connection of vps-1 gets the shared state, and not the machine state of vps-2.
     const again = await connect();
-    await answer(again, key1, "3.0.0");
+    await answer(again, key1, V3_PROTOCOL);
     await again.next("state");
     expect(states(again)).toEqual([{ ...shared, blob: { owners: 2 }, rev: "2" }]);
     again.socket.close();
@@ -2377,7 +2373,10 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     });
     try {
       const daemon = await connect();
-      expect(await answer(daemon, key, "3.0.0")).toMatchObject({ machineName: "vps-1", zone: "example.com" });
+      expect(await answer(daemon, key, V3_PROTOCOL)).toMatchObject({
+        machineName: "vps-1",
+        zone: "example.com",
+      });
       await daemon.next("grants");
       const tunnel = (cardId: string, hostname: string) => ({
         kind: "tunnel",
@@ -2488,7 +2487,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       });
     });
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
     const tunnel = (cardId: string, hostname: string) => ({
       kind: "tunnel",
@@ -2570,9 +2569,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect(await stored(scope)).toBe(present);
     };
-    // A daemon of protocol 3.0 holds the hostname first. It cannot read `exposure-result`, so it gets none.
+    // Another machine holds the hostname first.
     const old = await connect("machine2");
-    await answer(old, key2, "3.0.0", "vps-2");
+    await answer(old, key2, V3_PROTOCOL, "vps-2");
     old.send({ type: "exposures", plugin: "t3", exposures: [tunnel("t3-far", "shared.example.com")] });
     await waitStored("vps-2/t3", true);
 
@@ -2610,189 +2609,8 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       ],
       dropped: [],
     });
-    expect(old.messages.filter((message) => message.type === "exposure-result")).toEqual([]);
     old.socket.close();
     daemon.socket.close();
-  });
-
-  it("records an exec.call job like exec.run", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
-    daemon.send({
-      type: "status",
-      version: "3.0.0",
-      os: "linux",
-      plugins: [
-        {
-          plugin: "exec",
-          version: "3.1.0",
-          external: false,
-          ops: [{ name: "exec.call", mode: "call", level: "control" }],
-        },
-      ],
-    });
-    daemon.socket.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
-      const message = JSON.parse(event.data) as Message;
-      if (message.type === "op")
-        daemon.send({
-          type: "result",
-          id: message["id"],
-          ok: true,
-          data: { exitCode: 0, stdout: "hi", stderr: "", truncated: false },
-        });
-    });
-    await daemon.next("grants");
-    await waitDaemonStatus("vps-1");
-    const ran = await op("owner", "exec.call", { cardId: "vps-1", argv: ["echo", "hi"], cwd: null, env: {} });
-    expect(ran).toEqual({
-      status: 200,
-      body: { ok: true, data: { exitCode: 0, stdout: "hi", stderr: "", truncated: false } },
-    });
-    // exec runs only on the place card: a grant on a card of that machine never runs a command.
-    const sent = daemon.messages.filter((message) => message.type === "op").length;
-    const elsewhere = await op("owner", "exec.call", {
-      cardId: "groceries",
-      argv: ["id"],
-      cwd: null,
-      env: {},
-    });
-    expect(elsewhere.status).toBe(404);
-    expect(daemon.messages.filter((message) => message.type === "op")).toHaveLength(sent);
-    const jobs = await inDurable((sql) =>
-      sql
-        .exec<{ kind: string; state: string }>("SELECT kind, state FROM jobs WHERE card_id = 'vps-1'")
-        .toArray(),
-    );
-    expect(jobs).toEqual([{ kind: "exec.run", state: "succeeded" }]);
-    daemon.socket.close();
-  });
-
-  it("ends an exec.run job with its stream, not when the stream opens (#400)", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
-    daemon.send({
-      type: "status",
-      version: "3.0.0",
-      os: "linux",
-      plugins: [
-        {
-          plugin: "exec",
-          version: "3.1.0",
-          external: false,
-          ops: [{ name: "exec.run", mode: "stream", level: "control" }],
-        },
-      ],
-    });
-    await daemon.next("grants");
-    await waitDaemonStatus("vps-1");
-    type WithPublish = { publish: (events: readonly { event: { type: string } }[]) => void };
-    const updates: { state: string; summary: string | null }[] = [];
-    let originalPublish: WithPublish["publish"] | null = null;
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
-      const target = instance as unknown as WithPublish;
-      originalPublish = target.publish;
-      const bound = target.publish.bind(target);
-      target.publish = (events) => {
-        for (const { event } of events)
-          if (event.type === "job.updated" && (event as { kind?: string }).kind === "exec.run")
-            updates.push(event as unknown as (typeof updates)[number]);
-        bound(events);
-      };
-    });
-    try {
-      // Jobs of earlier tests stay in this shared store; only the jobs of this test count.
-      const allJobs = () =>
-        inDurable((sql) =>
-          sql
-            .exec<{
-              state: string;
-              summary: string | null;
-            }>("SELECT state, summary FROM jobs WHERE kind = 'exec.run' ORDER BY rowid")
-            .toArray(),
-        );
-      const before = (await allJobs()).length;
-      const jobStates = async () => (await allJobs()).slice(before);
-      const run = async () => {
-        const seen = daemon.messages.length;
-        const response = await send("owner", "/op/exec.run", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ cardId: "vps-1", argv: ["tail", "-f", "log"], cwd: null, env: {} }),
-        });
-        expect(response.status).toBe(200);
-        const stream = Number((await daemon.next("stream-open", seen))["stream"]);
-        const reader = response.body!.getReader();
-        daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
-        expect(new TextDecoder().decode((await reader.read()).value)).toBe("line 1\n");
-        return { stream, reader };
-      };
-      const lastState = async (state: string) => {
-        for (let i = 0; i < 200; i++) {
-          const rows = await jobStates();
-          if (rows.at(-1)?.state === state) return rows;
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-        throw new Error(`the last job did not reach ${state}`);
-      };
-
-      // A clean stream-end ends the job as succeeded.
-      const clean = await run();
-      expect(await jobStates()).toEqual([{ state: "running", summary: null }]);
-      daemon.send({ type: "stream-end", stream: clean.stream, error: null });
-      expect((await clean.reader.read()).done).toBe(true);
-      expect((await lastState("succeeded")).at(-1)).toEqual({ state: "succeeded", summary: null });
-
-      // A stream-end with an error ends the job as failed, with the daemon's reason.
-      const broken = await run();
-      expect((await jobStates()).at(-1)?.state).toBe("running");
-      daemon.send({ type: "stream-end", stream: broken.stream, error: "exit code 1" });
-      await expect(broken.reader.read()).rejects.toThrow();
-      expect((await lastState("failed")).at(-1)).toEqual({ state: "failed", summary: "vps-1: exit code 1" });
-
-      // A caller who closes the stream early cancels the job, and the daemon stops the command.
-      const left = await run();
-      expect((await jobStates()).at(-1)?.state).toBe("running");
-      const closes = daemon.messages.length;
-      await left.reader.cancel();
-      expect(await daemon.next("stream-close", closes)).toMatchObject({ stream: left.stream });
-      expect((await lastState("canceled")).at(-1)).toEqual({
-        state: "canceled",
-        summary: "The stream was closed before it finished.",
-      });
-      // A late stream-end of the closed stream changes nothing.
-      daemon.send({ type: "stream-end", stream: left.stream, error: null });
-
-      // A machine disconnect mid-stream ends the job as failed with the disconnect summary.
-      const dropped = await run();
-      expect((await jobStates()).at(-1)?.state).toBe("running");
-      daemon.socket.close();
-      await expect(dropped.reader.read()).rejects.toThrow();
-      expect((await lastState("failed")).at(-1)).toEqual({
-        state: "failed",
-        summary: "The machine vps-1 disconnected.",
-      });
-
-      // Each job publishes running, then exactly one end state.
-      expect(updates.map((update) => update.state)).toEqual([
-        "running",
-        "succeeded",
-        "running",
-        "failed",
-        "running",
-        "canceled",
-        "running",
-        "failed",
-      ]);
-      expect(await jobStates()).toHaveLength(4);
-    } finally {
-      daemon.socket.close();
-      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
-        if (originalPublish !== null) (instance as unknown as WithPublish).publish = originalPublish;
-      });
-    }
   });
 });
 
@@ -2926,6 +2744,35 @@ describe("tunnel rules of placed cards (#348)", () => {
     cf.listAccessApps = () => Promise.reject(new Error("down"));
     // A failed read keeps the last list.
     expect(await read(T + ACCESS_APPS_MS)).toEqual(first);
+  });
+
+  it("adopts the kitshn sessions app of a joined machine before its daemon reports any exposure", async () => {
+    const cf = new FakeCloudflare();
+    cf.accessApps = [
+      { id: "app-sessions", name: "kitshn sessions", domain: "kitshn-s-vps-1.example.com", aud: "aud-s" },
+    ];
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn-sessions-adopt"), (_, durable) => {
+      const sql = durable.storage.sql;
+      putCard(sql, {
+        id: "vps-1",
+        kind: "place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: { machine: { clientId: "vps-1.access" } },
+      });
+      return reconcileCloudflare({
+        sql,
+        graph: loadGraph(sql),
+        registry: createRegistry([]),
+        config: { ...config, client: cf },
+        now: 1_000_000_000_000,
+        expired: [],
+      });
+    });
+    expect(cf.lists).toBe(1);
+    const app = cf.calls.find((call) => call.op === "put" && call.kind === "access_app");
+    expect(app).toMatchObject({ key: ":sessions", id: "app-sessions" });
   });
 
   it("holds the tunnels and sets a retry when the first read of the Access applications fails", async () => {
@@ -3098,5 +2945,1327 @@ describe("adminHosts (K-1209)", () => {
       "example.com.evil.com",
     ])
       expect(hosts(old), String(old)).toEqual(["kitshn.example.com"]);
+  });
+});
+
+describe("exec ops, Passes and Sessions (#401)", () => {
+  type Reply = (message: Message) => unknown;
+
+  /** A daemon of protocol 4 on `vps-1` that answers each job and op message with `reply` (an Error fails it). */
+  async function execDaemon(plugins: unknown[] = [], user = "kitshn") {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    const accepted = await answer(daemon, key, V3_PROTOCOL);
+    let reply: Reply = () => ({});
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (!["job-start", "job-stop", "job-output", "op"].includes(message.type)) return;
+      const data = reply(message);
+      daemon.send(
+        data instanceof Error
+          ? { type: "result", id: message["id"], ok: false, error: data.message }
+          : { type: "result", id: message["id"], ok: true, data },
+      );
+    });
+    daemon.send({ type: "status", version: "3.0.0", os: "linux", plugins, user });
+    await daemon.next("grants");
+    for (let i = 0; i < 100; i++) {
+      const list = (await (await send("owner", "/api/plugins")).json()) as PluginsList;
+      const machine = list.machines.find((each) => each.placeId === "vps-1");
+      if (machine?.connected && machine.version === "3.0.0") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return { ...daemon, accepted, onRequest: (next: Reply) => (reply = next) };
+  }
+  type ExecDaemon = Awaited<ReturnType<typeof execDaemon>>;
+
+  const sessionKey = async () => {
+    const pair = await newSessionKey();
+    return { pair, thumbprint: await jwkThumbprint(await exportSessionJwk(pair.publicKey)) };
+  };
+
+  /** The daemon redeems a Pass with the proof of `pair` for `nonce`, as its session endpoint does. */
+  async function redeem(
+    daemon: ExecDaemon,
+    grant: { pass: string; jobId: string; placeId: string },
+    pair: CryptoKeyPair,
+    nonce: string,
+  ) {
+    const proof = await proveSession(pair, {
+      passId: grant.pass,
+      jobId: grant.jobId,
+      placeId: grant.placeId,
+      nonce,
+    });
+    const requestId = crypto.randomUUID();
+    const seen = daemon.messages.length;
+    daemon.send({ type: "session-redeem", requestId, passId: grant.pass, nonce, proof });
+    await until(
+      () =>
+        daemon.messages
+          .slice(seen)
+          .some((each) => each.type === "session-redeemed" && each["requestId"] === requestId),
+      "session-redeemed",
+    );
+    return daemon.messages.slice(seen).find((each) => each["requestId"] === requestId)!;
+  }
+
+  const inObject = <T>(body: (sql: SqlStorage) => T) =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => body(durable.storage.sql));
+
+  const jobRow = (jobId: string) => inObject((sql) => getJob(sql, jobId));
+
+  /** A Wire for partner on `vps-1` that asks the owner for each call, and plain `use` on the store `my-secrets`. */
+  const askingWires = (ops: string[], target = "vps-1") =>
+    inObject((sql) => {
+      putWire(sql, {
+        id: "w-partner-asks",
+        targetKind: "card",
+        targetId: target,
+        who: "partner",
+        level: "control",
+        ops,
+        needsPasskey: false,
+        asks: "owner",
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-partner-store",
+        targetKind: "card",
+        targetId: "my-secrets",
+        who: "partner",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    });
+  // The tests share one object, and a caller holds at most 10 pending Asks: each test cancels the Asks of partner.
+  const dropWires = () =>
+    inObject((sql) => {
+      sql.exec("DELETE FROM wires WHERE id IN ('w-partner-asks', 'w-partner-store')");
+      sql.exec("UPDATE asks SET state = 'denied' WHERE caller = 'partner' AND state = 'pending'");
+    });
+  const approveOnce = (askId: unknown) =>
+    op("owner", "ask.answer", {
+      askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+
+  it("runs exec.run with wait on the daemon and answers its exit code and output, with a jobs row", async () => {
+    const daemon = await execDaemon();
+    try {
+      daemon.onRequest((message) =>
+        message.type === "job-start"
+          ? { code: 3, signal: null, stdout: "hi\n", stderr: "oops", truncated: false }
+          : new Error("unexpected"),
+      );
+      const ran = await op("owner", "exec.run", {
+        cardId: "vps-1",
+        argv: ["sh", "-c", "exit 3"],
+        wait: true,
+      });
+      expect(ran).toEqual({
+        status: 200,
+        body: {
+          ok: true,
+          data: {
+            kind: "done",
+            jobId: expect.any(String),
+            exitCode: 3,
+            signal: null,
+            stdout: "hi\n",
+            stderr: "oops",
+            truncated: false,
+          },
+        },
+      });
+      const started = daemon.messages.find((message) => message.type === "job-start")!;
+      expect(started).toMatchObject({
+        spec: { kind: "run", argv: ["sh", "-c", "exit 3"], cwd: null, env: {}, tty: false, stdin: false },
+        wait: { timeoutMs: 60_000, maxBytes: 256 * 1024 },
+      });
+      const jobId = String((ran.body.data as { jobId: string }).jobId);
+      expect(await jobRow(jobId)).toMatchObject({
+        kind: "exec.run",
+        state: "failed",
+        exitCode: 3,
+        summary: "sh",
+      });
+      const listed = await op("owner", "jobs.list", { cardId: "vps-1" });
+      expect((listed.body.data as { jobs: { jobId: string; exitCode: number }[] }).jobs[0]).toMatchObject({
+        jobId,
+        exitCode: 3,
+        callerName: "Owner",
+      });
+      // An offline machine fails clearly, before any row.
+      daemon.socket.close();
+      await until(() => daemon.socket.readyState === WebSocket.CLOSED, "close");
+      for (let i = 0; i < 50; i++) {
+        const offline = await op("owner", "exec.run", { cardId: "vps-1", argv: ["true"], wait: true });
+        if (offline.status === 503) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect((await op("owner", "exec.run", { cardId: "vps-1", argv: ["true"], wait: true })).status).toBe(
+        503,
+      );
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("answers a Pass for a Session, which the daemon redeems once, for the key that it names", async () => {
+    const daemon = await execDaemon();
+    try {
+      const { pair, thumbprint } = await sessionKey();
+      const ran = await op("owner", "exec.run", {
+        cardId: "vps-1",
+        argv: ["cat"],
+        stdin: true,
+        env: { GREETING: "hi" },
+        key: thumbprint,
+      });
+      expect(ran.status).toBe(200);
+      const grant = ran.body.data as {
+        kind: string;
+        pass: string;
+        jobId: string;
+        placeId: string;
+        direct: string;
+        relay: string;
+      };
+      expect(grant).toMatchObject({ kind: "session", placeId: "vps-1" });
+      expect(grant.direct).toBe(
+        `wss://kitshn-s-vps-1.example.com/session?pass=${encodeURIComponent(grant.pass)}`,
+      );
+      expect(grant.relay).toBe(`wss://${HOST}/session?pass=${encodeURIComponent(grant.pass)}`);
+      // The Worker keeps only the hash of a Pass, and no Pass leaves in the state export.
+      expect(
+        await inObject((sql) => JSON.stringify(sql.exec("SELECT * FROM passes").toArray())),
+      ).not.toContain(grant.pass);
+
+      // Another key cannot open it.
+      const other = await sessionKey();
+      expect(await redeem(daemon, grant, other.pair, "nonce-0")).toMatchObject({ ok: false });
+      const redeemed = await redeem(daemon, grant, pair, "nonce-1");
+      expect(redeemed).toMatchObject({
+        ok: true,
+        job: {
+          jobId: grant.jobId,
+          spec: { kind: "run", argv: ["cat"], cwd: null, env: { GREETING: "hi" }, tty: false, stdin: true },
+        },
+      });
+      // The same redeem again gets the same answer (a lost answer); another one gets none.
+      expect(await redeem(daemon, grant, pair, "nonce-1")).toMatchObject({ ok: true });
+      expect(await redeem(daemon, grant, pair, "nonce-2")).toEqual(
+        expect.objectContaining({ ok: false, error: "The Pass was used." }),
+      );
+
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+      await until(() => true, "");
+      for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state !== "running"; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect((await jobRow(grant.jobId))?.state).toBe("running");
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 0, signal: null } });
+      for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state === "running"; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(await jobRow(grant.jobId)).toMatchObject({
+        state: "succeeded",
+        exitCode: 0,
+        endedAt: expect.any(Number),
+      });
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("refuses the re-send of an approved exec.run once its argv, cwd, env, stores or stdin change (K-1714)", async () => {
+    const daemon = await execDaemon();
+    await askingWires(["exec.run"]);
+    try {
+      const { thumbprint } = await sessionKey();
+      const base = {
+        cardId: "vps-1",
+        argv: ["ls", "-la"],
+        cwd: "/srv",
+        env: { A: "1" },
+        secrets: [],
+        stdin: false,
+        key: thumbprint,
+      };
+      const asked = await op("partner", "exec.run", base);
+      expect(asked.status).toBe(202);
+      const view = (await (
+        await send("owner", `/api/asks/${String(asked.body["askId" as "ok"])}`)
+      ).json()) as {
+        text: string;
+      };
+      expect(view.text).toBe("run ls -la in /srv on vps-1, with the variables A");
+      expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
+      for (const changed of [
+        { argv: ["ls", "-l"] },
+        { cwd: "/root" },
+        { env: { A: "2" } },
+        { secrets: ["my-secrets"] },
+        { stdin: true },
+      ]) {
+        const resent = await op("partner", "exec.run", { ...base, ...changed });
+        expect([JSON.stringify(changed), resent.status]).toEqual([JSON.stringify(changed), 202]);
+      }
+      // Each call sends its own Session key: the Pass binds it, the approval does not.
+      const fresh = await sessionKey();
+      expect((await op("partner", "exec.run", { ...base, key: fresh.thumbprint })).status).toBe(200);
+      expect((await op("partner", "exec.run", base)).status).toBe(202);
+
+      // exec.ssh: neither the Session key nor the SSH key of the re-send is bound.
+      await inObject((sql) =>
+        sql.exec("UPDATE wires SET ops = '[\"exec.ssh\"]' WHERE id = 'w-partner-asks'"),
+      );
+      const sshKey = (n: string) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${n.repeat(43)} me@laptop`;
+      const ssh = { cardId: "vps-1", user: "kitshn", sshPublicKey: sshKey("A"), key: thumbprint };
+      const askedSsh = await op("partner", "exec.ssh", ssh);
+      expect(askedSsh.status).toBe(202);
+      expect((await approveOnce((askedSsh.body as { askId?: string }).askId)).status).toBe(200);
+      expect(
+        (await op("partner", "exec.ssh", { ...ssh, sshPublicKey: sshKey("B"), key: fresh.thumbprint }))
+          .status,
+      ).toBe(200);
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("refuses the re-send of an approved plugin op once its input changes, with its secret field hidden (K-1714)", async () => {
+    const ask = { text: "run {argv} in {cwd} on {card}, stores {secrets}, stdin {stdin}", secret: ["env"] };
+    const daemon = await execDaemon([
+      {
+        plugin: "t3",
+        version: "1.2.0",
+        external: true,
+        ops: [{ name: "t3.exec", mode: "call", level: "control", ask }],
+      },
+    ]);
+    await inObject((sql) =>
+      putCard(sql, {
+        id: "t3-box",
+        kind: "t3-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      }),
+    );
+    await askingWires(["t3.exec"], "t3-box");
+    daemon.onRequest((message) => (message.type === "op" ? { ran: true } : new Error("unexpected")));
+    try {
+      await waitDaemonStatus("vps-1");
+      const base = {
+        cardId: "t3-box",
+        argv: ["ls"],
+        cwd: "/srv",
+        env: { TOKEN: "s3cret" },
+        secrets: [],
+        stdin: false,
+      };
+      const asked = await op("partner", "t3.exec", base);
+      expect(asked.status).toBe(202);
+      const askId = (asked.body as { askId?: string }).askId;
+      const view = (await (await send("owner", `/api/asks/${String(askId)}`)).json()) as { text: string };
+      expect(view.text).toBe("run ls in /srv on t3-box, stores (none), stdin false");
+      expect((await approveOnce(askId)).status).toBe(200);
+      for (const changed of [
+        { argv: ["rm", "-rf", "/"] },
+        { cwd: "/" },
+        { env: { TOKEN: "other" } },
+        { secrets: ["my-secrets"] },
+        { stdin: true },
+      ])
+        expect((await op("partner", "t3.exec", { ...base, ...changed })).status).toBe(202);
+      expect(await op("partner", "t3.exec", base)).toEqual({
+        status: 200,
+        body: { ok: true, data: { ran: true } },
+      });
+      expect(
+        await inObject((sql) => JSON.stringify(sql.exec("SELECT spec FROM asks").toArray())),
+      ).not.toContain("s3cret");
+    } finally {
+      await dropWires();
+      await inObject((sql) => sql.exec("DELETE FROM cards WHERE id = 't3-box'"));
+      daemon.socket.close();
+    }
+  });
+
+  it("starts a detached Job when its Ask is approved, once, and fails clearly while the machine is offline (K-1780)", async () => {
+    let daemon = await execDaemon();
+    await askingWires(["exec.run", "stores.inject"]);
+    try {
+      const call = { cardId: "vps-1", argv: ["backup.sh"], detach: true, secrets: ["my-secrets"] };
+      const asked = await op("partner", "exec.run", call);
+      expect(asked.status).toBe(202);
+      const askId = (asked.body as { askId?: string }).askId;
+      expect(daemon.messages.some((message) => message.type === "job-start")).toBe(false);
+      expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { wireId: null } });
+      const started = await daemon.next("job-start");
+      expect(started).toMatchObject({ spec: { kind: "run", argv: ["backup.sh"], env: {} }, wait: null });
+      // The approval was the call: the same call again makes a new Ask.
+      expect((await op("partner", "exec.run", call)).status).toBe(202);
+      const stored = await inObject((sql) =>
+        JSON.parse(sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id = ?", askId).one().spec),
+      );
+      expect(stored).toMatchObject({ usedAt: expect.any(Number), run: { op: "exec.run", placeId: "vps-1" } });
+
+      // Offline: the answer fails and the Ask stays pending.
+      const next = await op("partner", "exec.run", { ...call, argv: ["other.sh"] });
+      daemon.socket.close();
+      for (let i = 0; i < 50; i++) {
+        const offline = await approveOnce((next.body as { askId?: string }).askId);
+        if (offline.status === 503) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const refused = await approveOnce((next.body as { askId?: string }).askId);
+      expect(refused.status).toBe(503);
+      daemon = await execDaemon();
+      expect((await approveOnce((next.body as { askId?: string }).askId)).status).toBe(200);
+      expect(await daemon.next("job-start")).toMatchObject({ spec: { argv: ["other.sh"] } });
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("closes the Sessions of a Job whose Wire goes away, and every Session in a lockdown", async () => {
+    const daemon = await execDaemon();
+    await inObject((sql) =>
+      putWire(sql, {
+        id: "w-partner-asks",
+        targetKind: "card",
+        targetId: "vps-1",
+        who: "partner",
+        level: "control",
+        ops: ["exec.run"],
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      }),
+    );
+    try {
+      const { pair, thumbprint } = await sessionKey();
+      const ran = await op("partner", "exec.run", { cardId: "vps-1", argv: ["top"], key: thumbprint });
+      const grant = ran.body.data as { pass: string; jobId: string; placeId: string };
+      expect((await redeem(daemon, grant, pair, "n")).ok).toBe(true);
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+      for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state !== "running"; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      const seen = daemon.messages.length;
+      expect((await op("owner", "wire.delete", { wireId: "w-partner-asks" })).status).toBe(200);
+      expect(await daemon.next("sessions-close", seen)).toEqual({
+        type: "sessions-close",
+        jobIds: [grant.jobId],
+        reason: "revoked",
+      });
+      // The Wire is gone: the Pass of a new call cannot even be made, and nothing attaches.
+      expect(
+        (await op("partner", "jobs.attach", { cardId: "vps-1", jobId: grant.jobId, key: thumbprint })).status,
+      ).toBe(403);
+      const before = daemon.messages.length;
+      await op("owner", "pause.set", { paused: true, lockdown: true });
+      expect(await daemon.next("sessions-close", before)).toMatchObject({ jobIds: null, reason: "lockdown" });
+      expect((await op("owner", "exec.run", { cardId: "vps-1", argv: ["ls"], key: thumbprint })).status).toBe(
+        423,
+      );
+      // A read and a stop still run during the pause.
+      expect((await op("owner", "jobs.list", { cardId: "vps-1" })).status).toBe(200);
+    } finally {
+      await op("owner", "pause.set", { paused: false });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("stops a Job for its caller, who needs no Wire, and records it as canceled", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) =>
+      message.type === "job-start" || message.type === "job-stop" ? {} : new Error("no"),
+    );
+    try {
+      const started = await op("owner", "exec.run", {
+        cardId: "vps-1",
+        argv: ["sleep", "100"],
+        detach: true,
+        notify: true,
+      });
+      expect(started.body).toEqual({ ok: true, data: { kind: "started", jobId: expect.any(String) } });
+      const jobId = (started.body.data as { jobId: string }).jobId;
+      expect(await jobRow(jobId)).toMatchObject({ state: "running", notify: true });
+      // partner did not start it and holds no control on vps-1.
+      expect((await op("partner", "jobs.stop", { cardId: "vps-1", jobId })).status).toBe(403);
+      expect((await op("owner", "jobs.stop", { cardId: "vps-1", jobId })).body).toEqual({
+        ok: true,
+        data: {},
+      });
+      expect(daemon.messages.find((message) => message.type === "job-stop")).toMatchObject({
+        jobId,
+        signal: "TERM",
+      });
+      daemon.send({ type: "job-report", jobId, event: { kind: "exit", code: null, signal: "TERM" } });
+      for (let i = 0; i < 50 && (await jobRow(jobId))?.state === "running"; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(await jobRow(jobId)).toMatchObject({ state: "canceled", exitCode: null, signal: "TERM" });
+      // A lost Job of another machine stays as it is.
+      daemon.send({ type: "job-report", jobId: "not-a-job", event: { kind: "lost" } });
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("answers a Pass for a session op of a plugin, whose redeem carries the op", async () => {
+    const daemon = await execDaemon([
+      {
+        plugin: "compose",
+        version: "3.0.0",
+        external: false,
+        ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
+      },
+    ]);
+    try {
+      await waitDaemonStatus("vps-1");
+      const { pair, thumbprint } = await sessionKey();
+      const opened = await op("partner", "compose.logs_live", { cardId: "groceries", key: thumbprint });
+      expect(opened.status).toBe(200);
+      const grant = opened.body.data as { pass: string; jobId: string; placeId: string; kind: string };
+      expect(grant).toMatchObject({ kind: "session", placeId: "vps-1" });
+      expect(daemon.messages.some((message) => message.type === "op")).toBe(false);
+      expect(await redeem(daemon, grant, pair, "n")).toMatchObject({
+        ok: true,
+        job: {
+          spec: {
+            kind: "op",
+            op: "compose.logs_live",
+            cardId: "groceries",
+            caller: { leafId: "partner", verifier: "person", externalId: "partner@example.com" },
+            input: { cardId: "groceries", key: thumbprint },
+          },
+        },
+      });
+      expect(await jobRow(grant.jobId)).toMatchObject({
+        kind: "session",
+        cardId: "groceries",
+        caller: "partner",
+      });
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("gives the daemon the SSH CA, and signs a short certificate for the daemon's own user only (K-638)", async () => {
+    const daemon = await execDaemon([], "deploy");
+    try {
+      const caLine = String(daemon.accepted["sshCaPublicKey"]);
+      expect(caLine).toMatch(/^ssh-ed25519 AAAA[A-Za-z0-9+/=]+ kitshn$/);
+      const { thumbprint } = await sessionKey();
+      const userKey =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+      const ssh = await op("owner", "exec.ssh", {
+        cardId: "vps-1",
+        user: "deploy",
+        sshPublicKey: userKey,
+        key: thumbprint,
+      });
+      expect(ssh.status).toBe(200);
+      expect(ssh.body.data).toMatchObject({
+        kind: "session",
+        cert: expect.stringMatching(/^ssh-ed25519-cert-v01@openssh.com /),
+      });
+      expect(
+        (
+          await op("owner", "exec.ssh", {
+            cardId: "vps-1",
+            user: "root",
+            sshPublicKey: userKey,
+            key: thumbprint,
+          })
+        ).status,
+      ).toBe(403);
+      // The same CA on the next connection.
+      const again = await execDaemon([], "deploy");
+      expect(again.accepted["sshCaPublicKey"]).toBe(caLine);
+      again.socket.close();
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("keeps the Actions of a deploy in the card body, and runs one from its params only", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) =>
+      message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
+    );
+    const bundle = async () => {
+      const bundleId = crypto.randomUUID();
+      await inObject((sql) =>
+        putBundleRecord(sql, bundleId, {
+          cardId: "groceries" as never,
+          placeId: "vps-1" as never,
+          createdAt: Date.now(),
+        }),
+      );
+      return bundleId;
+    };
+    const deploy = async (who: Who, actions: unknown) =>
+      op(who, "deploy.compose_start", {
+        cardId: "groceries",
+        bundleId: await bundle(),
+        file: "compose.yaml",
+        hostnames: ["groceries.example.com"],
+        port: null,
+        environment: "production",
+        recipeKey: "groceries",
+        env: {},
+        dump: null,
+        actions,
+      });
+    const restart = {
+      title: "Restart",
+      level: "use",
+      run: ["docker", "compose", "restart", "{service}"],
+      service: "web",
+      params: { service: { type: "enum", values: ["web", "worker"] } },
+    };
+    const reboot = { title: "Reboot", level: "control", run: ["sudo", "reboot"] };
+    try {
+      // partner controls the app but not the machine, so it cannot define an Action that runs on the host.
+      await inObject((sql) =>
+        putWire(sql, {
+          id: "w-partner-asks",
+          targetKind: "card",
+          targetId: "groceries",
+          who: "partner",
+          level: "control",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+      const refused = await deploy("partner", { restart, reboot });
+      expect([refused.status, JSON.stringify(refused.body)]).toEqual([
+        403,
+        expect.stringContaining("reboot"),
+      ]);
+      // A1: a host Action needs exec.run (or full control) on the machine; a Wire for deploys there is not enough.
+      const onMachine = (ops: string[]) =>
+        inObject((sql) =>
+          putWire(sql, {
+            id: "w-partner-store",
+            targetKind: "card",
+            targetId: "vps-1",
+            who: "partner",
+            level: "control",
+            ops,
+            needsPasskey: false,
+            asks: null,
+            endsAt: null,
+          }),
+        );
+      await onMachine(["deploy.compose_start"]);
+      expect((await deploy("partner", { restart, reboot })).status).toBe(403);
+      await onMachine(["exec.run"]);
+      expect((await deploy("partner", { restart, reboot })).status).toBe(200);
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-store'"));
+      expect((await deploy("partner", { restart })).status).toBe(200);
+      expect((await deploy("owner", { restart, reboot })).status).toBe(200);
+      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
+        actions: { restart, reboot },
+      });
+
+      // The caller sends params only; the argv comes from the card, and a param fills one element.
+      const ran = await op("partner", "action.restart", {
+        cardId: "groceries",
+        params: { service: "worker" },
+        wait: true,
+      });
+      expect(ran.status).toBe(200);
+      expect(daemon.messages.filter((message) => message.type === "job-start").at(-1)).toMatchObject({
+        spec: {
+          kind: "action",
+          cardId: "groceries",
+          service: "web",
+          argv: ["docker", "compose", "restart", "worker"],
+        },
+      });
+      expect(
+        (
+          await op("partner", "action.restart", {
+            cardId: "groceries",
+            params: { service: "web; rm" },
+            wait: true,
+          })
+        ).status,
+      ).toBe(400);
+      // `action.run` is the same call under the rule of `action.<name>`.
+      const viaTool = await op("partner", "action.run", {
+        cardId: "groceries",
+        action: "restart",
+        params: { service: "web" },
+        wait: true,
+      });
+      expect(viaTool.status).toBe(200);
+      expect((await op("partner", "action.nope", { cardId: "groceries", wait: true })).status).toBe(404);
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-asks'"));
+      // `use` through the household runs `restart`; `reboot` needs control.
+      expect(
+        (
+          await op("partner", "action.restart", {
+            cardId: "groceries",
+            params: { service: "web" },
+            wait: true,
+          })
+        ).status,
+      ).toBe(200);
+      expect((await op("partner", "action.reboot", { cardId: "groceries", wait: true })).status).toBe(403);
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("writes the Actions of compose.deploy to the card once the daemon deployed, and checks host Actions first", async () => {
+    const daemon = await execDaemon([
+      {
+        plugin: "compose",
+        version: "3.0.0",
+        external: false,
+        ops: [{ name: "compose.deploy", mode: "call", level: "control" }],
+      },
+    ]);
+    daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
+    const restart = { title: "Restart", level: "use", run: ["docker", "compose", "restart"], service: "web" };
+    const reboot = { title: "Reboot", level: "control", run: ["sudo", "reboot"] };
+    const deploy = (who: Who, actions: unknown) =>
+      op(who, "compose.deploy", { cardId: "groceries", compose: "services: {}", actions });
+    try {
+      await waitDaemonStatus("vps-1");
+      await inObject((sql) =>
+        putWire(sql, {
+          id: "w-partner-asks",
+          targetKind: "card",
+          targetId: "groceries",
+          who: "partner",
+          level: "control",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+      const ops = () => daemon.messages.filter((message) => message.type === "op").length;
+      expect((await deploy("partner", { restart, reboot })).status).toBe(403);
+      expect(ops()).toBe(0);
+      expect(await deploy("partner", { restart })).toEqual({
+        status: 200,
+        body: { ok: true, data: { deployed: true } },
+      });
+      expect(ops()).toBe(1);
+      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
+        actions: { restart },
+      });
+      expect((await deploy("partner", {})).status).toBe(200);
+      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({ actions: {} });
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("relays a browser Session to the session host of the Pass, with the relay token and none of the browser's credentials", async () => {
+    const daemon = await execDaemon();
+    const relayed: Request[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      relayed.push(new Request(input, init));
+      return new Response("relayed");
+    });
+    try {
+      await inObject(async (sql) =>
+        writeSecret(
+          sql,
+          await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
+          "session-relay-token",
+          JSON.stringify({ id: "st-relay", clientId: "relay.access", clientSecret: "relay-secret" }),
+        ),
+      );
+      const { thumbprint } = await sessionKey();
+      const grant = (
+        await op("owner", "exec.run", { cardId: "vps-1", argv: ["sh"], stdin: true, key: thumbprint })
+      ).body.data as { pass: string };
+      const path = `/session?pass=${encodeURIComponent(grant.pass)}`;
+      const upgrade = {
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        cookie: "CF_Authorization=x",
+      };
+      expect((await send("owner", path)).status).toBe(426);
+      // Only the caller of the Pass gets the relay.
+      expect((await send("partner", path, { headers: upgrade })).status).toBe(404);
+      expect(relayed).toEqual([]);
+      expect(await (await send("owner", path, { headers: upgrade })).text()).toBe("relayed");
+      const [out] = relayed;
+      expect(out?.url).toBe(`https://kitshn-s-vps-1.example.com${path}`);
+      expect(Object.fromEntries(out!.headers)).toEqual({
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "cf-access-client-id": "relay.access",
+        "cf-access-client-secret": "relay-secret",
+      });
+    } finally {
+      spy.mockRestore();
+      await inObject((sql) => sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'"));
+      daemon.socket.close();
+    }
+  });
+
+  it("answers the keepalive of a daemon without its message handler", async () => {
+    const daemon = await execDaemon();
+    try {
+      const seen = daemon.messages.length;
+      daemon.socket.send(CONNECT_PING);
+      expect(await daemon.next("pong", seen)).toEqual({ type: "pong" });
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  type Grant = { pass: string; jobId: string; placeId: string };
+  /** partner runs `exec.run` on vps-1 with no Ask, and uses the store `my-secrets`. */
+  const partnerRuns = () =>
+    inObject((sql) => {
+      putWire(sql, {
+        id: "w-partner-asks",
+        targetKind: "card",
+        targetId: "vps-1",
+        who: "partner",
+        level: "control",
+        ops: ["exec.run"],
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-partner-store",
+        targetKind: "card",
+        targetId: "my-secrets",
+        who: "partner",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    });
+  /** Waits until the Job row of `jobId` is in `state`. */
+  const jobIn = async (jobId: string, state: string) => {
+    for (let i = 0; i < 100 && (await jobRow(jobId))?.state !== state; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return jobRow(jobId);
+  };
+
+  it("redeems a Pass only on its machine, before it expires and outside a Pause, with the store keys while their Wire holds", async () => {
+    const daemon = await execDaemon();
+    await partnerRuns();
+    expect(
+      (
+        await op("owner", "stores.set", {
+          cardId: "my-secrets",
+          key: "DB_URL",
+          value: "postgres://db",
+          preview: false,
+        })
+      ).status,
+    ).toBe(200);
+    try {
+      const { pair, thumbprint } = await sessionKey();
+      const call = async () =>
+        (
+          await op("partner", "exec.run", {
+            cardId: "vps-1",
+            argv: ["psql"],
+            env: { A: "1" },
+            secrets: ["my-secrets"],
+            key: thumbprint,
+          })
+        ).body.data as Grant;
+      // The store keys join the caller's own variables at the redeem, never before.
+      const grant = await call();
+      expect(await redeem(daemon, grant, pair, "n1")).toMatchObject({
+        ok: true,
+        job: { spec: { env: { DB_URL: "postgres://db", A: "1" } } },
+      });
+      // Another machine gets the answer of an unknown Pass.
+      const other = await call();
+      expect(
+        await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+          redeemPass(
+            durable.storage,
+            "vps-2" as never,
+            { passId: other.pass, nonce: "n2", proof: { signature: "", jwk: {} } },
+            Date.now(),
+            { inject: async () => ({}) },
+          ),
+        ),
+      ).toEqual({ ok: false, error: "No such Pass on this machine." });
+      const late = await call();
+      await inObject((sql) =>
+        sql.exec("UPDATE passes SET expires_at = ? WHERE job_id = ?", Date.now() - 1, late.jobId),
+      );
+      expect(await redeem(daemon, late, pair, "n3")).toMatchObject({ ok: false, error: "The Pass expired." });
+      // A5: the next Pass prunes the expired one, and the Job of a Pass that no daemon redeemed ends as canceled.
+      const paused = await call();
+      expect(await jobRow(late.jobId)).toMatchObject({ state: "canceled", endedAt: expect.any(Number) });
+      await op("owner", "pause.set", { paused: true });
+      expect(await redeem(daemon, paused, pair, "n4")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("paused"),
+      });
+      await op("owner", "pause.set", { paused: false });
+      const revoked = await call();
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-store'"));
+      expect(await redeem(daemon, revoked, pair, "n5")).toMatchObject({
+        ok: false,
+        error: "The Wire of this Session is gone.",
+      });
+
+      // The alarm prunes too, so a Job never waits for the next Pass; a redeemed Pass leaves its Job as it is.
+      await inObject((sql) =>
+        sql.exec(
+          "UPDATE passes SET expires_at = ? WHERE job_id IN (?, ?)",
+          Date.now() - 1,
+          revoked.jobId,
+          grant.jobId,
+        ),
+      );
+      expect((await jobRow(revoked.jobId))?.state).toBe("queued");
+      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      expect(await jobRow(revoked.jobId)).toMatchObject({ state: "canceled", endedAt: expect.any(Number) });
+      expect((await jobRow(grant.jobId))?.state).toBe("queued");
+      expect(
+        await inObject((sql) =>
+          sql.exec("SELECT hash FROM passes WHERE job_id = ?", revoked.jobId).toArray(),
+        ),
+      ).toEqual([]);
+    } finally {
+      await op("owner", "pause.set", { paused: false });
+      await op("owner", "stores.delete", { cardId: "my-secrets", key: "DB_URL", preview: false });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("marks the dial Sessions of a daemon lost when it comes back with a new bootId, and leaves Jobs with a shim", async () => {
+    const status = (bootId: string) => ({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [],
+      user: "kitshn",
+      bootId,
+    });
+    let daemon = await execDaemon();
+    daemon.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
+    try {
+      daemon.send(status("boot-1"));
+      const { pair, thumbprint } = await sessionKey();
+      const forward = (await op("owner", "exec.forward", { cardId: "vps-1", port: 5432, key: thumbprint }))
+        .body.data as Grant;
+      expect((await redeem(daemon, forward, pair, "n")).ok).toBe(true);
+      daemon.send({ type: "job-report", jobId: forward.jobId, event: { kind: "start" } });
+      const detached = (
+        await op("owner", "exec.run", { cardId: "vps-1", argv: ["sleep", "9"], detach: true })
+      ).body.data as { jobId: string };
+      expect((await jobIn(forward.jobId, "running"))?.state).toBe("running");
+      expect((await jobRow(detached.jobId))?.state).toBe("running");
+      // The same daemon process reconnects: nothing ends.
+      daemon.socket.close();
+      daemon = await execDaemon();
+      daemon.send(status("boot-1"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect((await jobRow(forward.jobId))?.state).toBe("running");
+      // A new process: its dial Session is gone, and the job-shim of the detached Job reports for itself.
+      daemon.send(status("boot-2"));
+      expect(await jobIn(forward.jobId, "lost")).toMatchObject({
+        state: "lost",
+        endedAt: expect.any(Number),
+      });
+      expect((await jobRow(detached.jobId))?.state).toBe("running");
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("closes on reconnect the Sessions whose Wire went while the daemon was away, once, and counts a deleted store as a revoke", async () => {
+    let daemon = await execDaemon();
+    await partnerRuns();
+    await inObject((sql) => {
+      putCard(sql, {
+        id: "tmp-store",
+        kind: "secret-store",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+      putWire(sql, {
+        id: "w-partner-tmp",
+        targetKind: "card",
+        targetId: "tmp-store",
+        who: "partner",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    });
+    try {
+      const { pair, thumbprint } = await sessionKey();
+      const open = async (secrets: string[], nonce: string) => {
+        const grant = (
+          await op("partner", "exec.run", { cardId: "vps-1", argv: ["top"], secrets, key: thumbprint })
+        ).body.data as Grant;
+        expect((await redeem(daemon, grant, pair, nonce)).ok).toBe(true);
+        daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+        expect((await jobIn(grant.jobId, "running"))?.state).toBe("running");
+        return grant;
+      };
+      // A store that goes away closes the Session of its Job, and the push to the daemons still runs.
+      const stored = await open(["tmp-store"], "s1");
+      const seen = daemon.messages.length;
+      await inObject((sql) => {
+        sql.exec("DELETE FROM wires WHERE id = 'w-partner-tmp'");
+        sql.exec("DELETE FROM cards WHERE id = 'tmp-store'");
+      });
+      expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases!" })).status).toBe(
+        200,
+      );
+      expect(await daemon.next("sessions-close", seen)).toEqual({
+        type: "sessions-close",
+        jobIds: [stored.jobId],
+        reason: "revoked",
+      });
+
+      // The Wire goes while the daemon is away: the close waits for its reconnect.
+      const grant = await open([], "s2");
+      daemon.socket.close();
+      for (let i = 0; i < 100; i++) {
+        const list = (await (await send("owner", "/api/plugins")).json()) as PluginsList;
+        if (!list.machines.find((each) => each.placeId === "vps-1")?.connected) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect((await op("owner", "wire.delete", { wireId: "w-partner-asks" })).status).toBe(200);
+      daemon = await execDaemon();
+      expect(await daemon.next("sessions-close")).toEqual({
+        type: "sessions-close",
+        jobIds: [grant.jobId],
+        reason: "revoked",
+      });
+      // Once: the next graph change closes nothing again.
+      const after = daemon.messages.length;
+      expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases" })).status).toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(daemon.messages.slice(after).filter((message) => message.type === "sessions-close")).toEqual([]);
+    } finally {
+      await inObject((sql) => {
+        sql.exec("DELETE FROM wires WHERE id = 'w-partner-tmp'");
+        sql.exec("DELETE FROM cards WHERE id = 'tmp-store'");
+      });
+      await op("owner", "room.rename", { roomId: "databases", name: "Databases" });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("starts a Job on approval only for the call that the Ask bound, while its caller holds the Wire and kitshn runs (K-1780)", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
+    await askingWires(["exec.run"]);
+    const askIdOf = (answer: { body: unknown }) => String((answer.body as { askId?: string }).askId);
+    const stored = (askId: string) =>
+      inObject(
+        (sql) =>
+          JSON.parse(sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id = ?", askId).one().spec) as {
+            run?: { op: string; input: Record<string, unknown> };
+          },
+      );
+    const starts = () => daemon.messages.filter((message) => message.type === "job-start").length;
+    try {
+      const call = { cardId: "vps-1", argv: ["backup.sh"], detach: true };
+      // A raw variable stays out of the Ask, so its approval starts nothing: the caller sends the call again.
+      const withEnv = askIdOf(await op("partner", "exec.run", { ...call, env: { A: "1" } }));
+      expect((await stored(withEnv)).run).toBeUndefined();
+      expect((await approveOnce(withEnv)).status).toBe(200);
+      expect(starts()).toBe(0);
+
+      // The Ask keeps the input that its binding covers, as kitshn decoded it, never the raw input.
+      const asked = askIdOf(await op("partner", "exec.run", { ...call, junk: "x" }));
+      expect((await stored(asked)).run).toEqual({
+        op: "exec.run",
+        input: {
+          cardId: "vps-1",
+          argv: ["backup.sh"],
+          env: {},
+          cwd: null,
+          secrets: [],
+          stdin: false,
+          detach: true,
+        },
+        placeId: "vps-1",
+        passkey: false,
+        preview: false,
+      });
+      // A changed stored call does not start: its binding is no longer the one that the approver saw.
+      await inObject((sql) =>
+        sql.exec(
+          `UPDATE asks SET spec = json_set(spec, '$.run.input.argv', json('["rm","-rf","/"]')) WHERE id = ?`,
+          asked,
+        ),
+      );
+      const changed = await approveOnce(asked);
+      expect([changed.status, JSON.stringify(changed.body)]).toEqual([
+        403,
+        expect.stringContaining("no longer the one that the Ask showed"),
+      ]);
+      expect(starts()).toBe(0);
+
+      // During a Pause, an approval waits for Resume.
+      const inPause = askIdOf(await op("partner", "exec.run", call));
+      await op("owner", "pause.set", { paused: true });
+      expect((await approveOnce(inPause)).status).toBe(423);
+      await op("owner", "pause.set", { paused: false });
+      // Once the caller's Wire is gone, the approval starts nothing.
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-asks'"));
+      const gone = await approveOnce(inPause);
+      expect([gone.status, JSON.stringify(gone.body)]).toEqual([
+        403,
+        expect.stringContaining("no longer holds"),
+      ]);
+      expect(starts()).toBe(0);
+    } finally {
+      await op("owner", "pause.set", { paused: false });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("refuses the re-send of an approved Action once its params, cwd, stores, stdin or the Action itself change", async () => {
+    const daemon = await execDaemon();
+    // A control Action: partner runs `use` Actions of groceries through the household with no Ask.
+    const restart = {
+      title: "Restart",
+      level: "control",
+      run: ["docker", "compose", "restart", "{service}"],
+      service: "web",
+      params: { service: { type: "enum", values: ["web", "worker"] } },
+    };
+    const before = await inObject((sql) => getCard(sql, "groceries"));
+    const setActions = (actions: unknown) =>
+      inObject((sql) =>
+        putCard(sql, { ...before!, body: { ...(before!.body as object), actions } as never }),
+      );
+    await setActions({ restart });
+    await askingWires(["action.restart"], "groceries");
+    try {
+      const { thumbprint } = await sessionKey();
+      const base = { cardId: "groceries", params: { service: "web" }, key: thumbprint };
+      const asked = await op("partner", "action.restart", base);
+      expect(asked.status).toBe(202);
+      const view = (await (
+        await send("owner", `/api/asks/${String((asked.body as { askId?: string }).askId)}`)
+      ).json()) as { text: string };
+      expect(view.text).toContain("run the Action restart (docker compose restart web)");
+      expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
+      for (const changed of [
+        { params: { service: "worker" } },
+        { cwd: "/srv" },
+        { secrets: ["my-secrets"] },
+        { stdin: true },
+      ]) {
+        const resent = await op("partner", "action.restart", { ...base, ...changed });
+        expect([JSON.stringify(changed), resent.status]).toEqual([JSON.stringify(changed), 202]);
+      }
+      // A redeploy that changes the Action changes what the approval covered.
+      await setActions({ restart: { ...restart, run: ["docker", "compose", "kill", "{service}"] } });
+      expect((await op("partner", "action.restart", base)).status).toBe(202);
+      await setActions({ restart });
+      expect((await op("partner", "action.restart", base)).status).toBe(200);
+    } finally {
+      await inObject((sql) => putCard(sql, before!));
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("defines Actions only by a deploy, only on Compose apps, and gives them only store keys that leave the host alone (A1, A2)", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) =>
+      message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
+    );
+    const restart = { title: "Restart", level: "use", run: ["docker", "compose", "restart"], service: "web" };
+    const before = await inObject((sql) => getCard(sql, "groceries"));
+    await inObject((sql) => {
+      putCard(sql, { ...before!, body: { ...(before!.body as object), actions: { restart } } as never });
+      putCard(sql, {
+        id: "t3-box",
+        kind: "t3-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: { actions: { restart } },
+      });
+      putCard(sql, {
+        id: "action-store",
+        kind: "secret-store",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+    });
+    try {
+      // No kernel op writes Actions.
+      for (const [name, input] of [
+        [
+          "card.create",
+          { kind: "compose-app", roomId: PRIVATE_ROOM_ID, placeId: null, body: { actions: {} } },
+        ],
+        ["card.set_data", { cardId: "groceries", data: { actions: { restart } } }],
+      ] as const) {
+        const refused = await op("owner", name, input);
+        expect([refused.status, JSON.stringify(refused.body)]).toEqual([
+          400,
+          expect.stringContaining("The actions of a card come from its deploy."),
+        ]);
+      }
+      // Only a Compose app has Actions.
+      const notApp = await op("owner", "action.restart", { cardId: "t3-box", wait: true });
+      expect([notApp.status, JSON.stringify(notApp.body)]).toEqual([
+        400,
+        expect.stringContaining("Compose app"),
+      ]);
+      // An Action takes no env from its caller.
+      expect(
+        (await op("owner", "action.restart", { cardId: "groceries", env: { A: "1" }, wait: true })).status,
+      ).toBe(400);
+      // A store key that steers the host never reaches an Action, at the start or at the redeem.
+      await op("owner", "stores.set", { cardId: "action-store", key: "TOKEN", value: "t", preview: false });
+      expect(
+        (await op("owner", "action.restart", { cardId: "groceries", secrets: ["action-store"], wait: true }))
+          .status,
+      ).toBe(200);
+      expect(daemon.messages.filter((message) => message.type === "job-start").at(-1)).toMatchObject({
+        spec: { kind: "action", env: { TOKEN: "t" } },
+      });
+      await op("owner", "stores.set", {
+        cardId: "action-store",
+        key: "LD_PRELOAD",
+        value: "/x.so",
+        preview: false,
+      });
+      const waited = await op("owner", "action.restart", {
+        cardId: "groceries",
+        secrets: ["action-store"],
+        wait: true,
+      });
+      expect([waited.status, JSON.stringify(waited.body)]).toEqual([
+        400,
+        expect.stringContaining("LD_PRELOAD"),
+      ]);
+      const { pair, thumbprint } = await sessionKey();
+      const grant = (
+        await op("owner", "action.restart", {
+          cardId: "groceries",
+          secrets: ["action-store"],
+          key: thumbprint,
+        })
+      ).body.data as Grant;
+      expect(await redeem(daemon, grant, pair, "n")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("LD_PRELOAD"),
+      });
+      // The refusal comes before the use of the Pass, so its expiry still ends the Job.
+      expect(
+        await inObject((sql) =>
+          sql.exec("SELECT used_nonce FROM passes WHERE job_id = ?", grant.jobId).one(),
+        ),
+      ).toEqual({ used_nonce: null });
+    } finally {
+      await inObject((sql) => {
+        putCard(sql, before!);
+        sql.exec("DELETE FROM \"values\" WHERE card_id = 'action-store'");
+        sql.exec("DELETE FROM cards WHERE id IN ('t3-box', 'action-store')");
+      });
+      daemon.socket.close();
+    }
+  });
+
+  it("checks exec.ssh before it asks or writes: never root, and only a key that kitshn can sign", async () => {
+    const rootDaemon = await execDaemon([], "root");
+    await askingWires(["exec.ssh"]);
+    const jobs = () => inObject((sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM jobs").one().n);
+    try {
+      const { thumbprint } = await sessionKey();
+      const good =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+      const root = await op("owner", "exec.ssh", {
+        cardId: "vps-1",
+        user: "root",
+        sshPublicKey: good,
+        key: thumbprint,
+      });
+      expect([root.status, JSON.stringify(root.body)]).toEqual([
+        403,
+        expect.stringContaining("never logs in as root"),
+      ]);
+      rootDaemon.socket.close();
+      const daemon = await execDaemon();
+      try {
+        const count = await jobs();
+        // The type alone, with no key after it.
+        const bad = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 me@laptop";
+        const owner = await op("owner", "exec.ssh", {
+          cardId: "vps-1",
+          user: "kitshn",
+          sshPublicKey: bad,
+          key: thumbprint,
+        });
+        expect(owner.status).toBe(400);
+        // partner would make an Ask: none comes for a call that can only fail.
+        const partner = await op("partner", "exec.ssh", {
+          cardId: "vps-1",
+          user: "kitshn",
+          sshPublicKey: bad,
+          key: thumbprint,
+        });
+        expect(partner.status).toBe(400);
+        expect(await jobs()).toBe(count);
+        expect(
+          await inObject((sql) =>
+            sql
+              .exec(
+                "SELECT id FROM asks WHERE caller = 'partner' AND shape = 'exec.ssh' AND state = 'pending'",
+              )
+              .toArray(),
+          ),
+        ).toEqual([]);
+      } finally {
+        daemon.socket.close();
+      }
+    } finally {
+      await dropWires();
+      rootDaemon.socket.close();
+    }
   });
 });

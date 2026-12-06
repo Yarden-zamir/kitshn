@@ -1,19 +1,22 @@
-// The live logs of app cards over the Worker (K-1801 to K-1807). A Compose app streams `compose.logs_live` from its
-// machine, which starts with the last 100 lines. A Worker shows the last hour of `cf-app.logs`, then reads the
-// Cloudflare tail of `cf-app.logs_live` itself, so its events cost kitshn nothing.
+// The live logs of app cards over the Worker (K-1801 to K-1807). A Compose app opens a Session of
+// `compose.logs_live` on its machine, which starts with the last 100 lines. A Worker shows the last hour of
+// `cf-app.logs`, then reads the Cloudflare tail of `cf-app.logs_live` itself, so its events cost kitshn nothing.
 import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
 import { ALLOW, cardOpGate, worstGate, type Gate, type GateOptions } from "./impact.ts";
 import { isRecord } from "../lib/kernel.ts";
 import { appKindOf } from "./app-ops.ts";
+import { callPluginOp, type CallOpOptions, type PluginOpName, type PluginOpResult } from "../lib/op.ts";
 import {
-  callPluginOp,
-  callStreamOp,
-  type CallOpOptions,
-  type PluginOpName,
-  type PluginOpRefusal,
-  type PluginOpResult,
-} from "../lib/op.ts";
-import type { StreamEnd, StreamLine, StreamNote, StreamSource } from "../viewers/LiveStreamViewer.tsx";
+  httpSessions,
+  lineSplitter,
+  message,
+  refusalEnd,
+  sessionStream,
+  type SessionTransport,
+  type StreamChannel,
+  type StreamLine,
+  type StreamSource,
+} from "../lib/stream.ts";
 
 /** One log line (`LogLine` of packages/edge/src/v3/shared/logs.ts). */
 interface LogLine {
@@ -88,119 +91,91 @@ export const RECENT_WORKER_MS = 60 * 60_000;
 /** The lines of `compose.logs` when a Wire allows it but not `compose.logs_live`. */
 export const COMPOSE_TAIL = 200;
 
-/** The ops that the logs of each card kind call, for tests and for the demo. */
+/** The ops that the logs of each card kind call, and where their Sessions open, for tests and for the demo. */
 export interface LogsTransport {
   readonly call: (name: PluginOpName, input: unknown, opts?: PasskeyOption) => Promise<PluginOpResult>;
-  readonly stream: (
-    name: PluginOpName,
-    input: unknown,
-    signal: AbortSignal,
-    opts?: PasskeyOption,
-  ) => Promise<ReadableStream<Uint8Array> | PluginOpRefusal>;
+  readonly sessions: SessionTransport;
   readonly socket: (url: string) => WebSocket;
 }
 
-/** `passkey: true` routes the ops of a log stream through the passkey Access app (K-1723). */
-export type PasskeyOption = Pick<CallOpOptions, "passkey">;
+/**
+ * `passkey: true` routes the ops of a log stream through the passkey Access app (K-1723); `intent` is the Why of the
+ * Ask that its op may make.
+ */
+export type PasskeyOption = Pick<CallOpOptions, "passkey" | "intent">;
 
 export const httpTransport: LogsTransport = {
   call: (name, input, opts) => callPluginOp(name, input, null, opts),
-  stream: callStreamOp,
+  sessions: httpSessions,
   socket: (url) => new WebSocket(url, "trace-v1"),
 };
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** The Worker answers `not-found` both for an offline machine and for an unknown card: the likely case of an app. */
+const APP_NOT_FOUND = "the machine of this app is offline, or the app has nothing deployed.";
 
-/**
- * The end of a stream that a refusal stopped. The Worker answers `not-found` both for a machine that is offline and
- * for a card that it does not know, so the text names the likely case for an app card.
- */
-export function refusalEnd(result: PluginOpRefusal, what: string): [StreamEnd, StreamNote] {
-  if ("askId" in result)
-    return [
-      "asked",
-      { text: `${what} wait for an approval. Restart once someone approves the Ask.`, askId: result.askId },
-    ];
-  if (result.error.code === "passkey")
-    return ["passkey", { text: `${what} need a passkey. Confirm it to start them.`, askId: null }];
-  const reason =
-    result.error.code === "not-found"
-      ? "the machine of this app is offline, or the app has nothing deployed."
-      : result.error.message;
-  return ["failed", { text: `kitshn refused ${what.toLowerCase()}: ${reason}`, askId: null }];
-}
-
-const tone = (source: string): StreamLine["tone"] => {
+/** A Worker log line: errors, exceptions and warnings on stderr, as `console.warn` and `console.error` write them. */
+const channelOf = (source: string): StreamChannel => {
   const lower = source.toLowerCase();
-  if (lower.includes("exception") || lower.includes("error")) return "error";
-  return lower.includes("warn") ? "warn" : "plain";
+  return ["exception", "error", "warn"].some((word) => lower.includes(word)) ? "stderr" : "stdout";
 };
 
 const streamLine = (line: LogLine): StreamLine => ({
   at: line.at,
   text: line.source === "" ? line.text : `${line.source} | ${line.text}`,
-  tone: tone(line.source),
+  channel: channelOf(line.source),
 });
 
-/** Splits text chunks into whole lines; the last part waits for the rest of its line. */
-function lineSplitter(onLine: (text: string) => void) {
-  let rest = "";
-  return {
-    push(chunk: string) {
-      const parts = (rest + chunk).split("\n");
-      rest = parts.pop() ?? "";
-      for (const part of parts) if (part.trim() !== "") onLine(part.trimEnd());
-    },
-    flush() {
-      if (rest.trim() !== "") onLine(rest.trimEnd());
-      rest = "";
-    },
-  };
-}
-
-/** `compose.logs_live`; when it is refused but not gated by an Ask, the last lines of `compose.logs`. */
+/**
+ * A Session of `compose.logs_live`. When kitshn refuses it, but not for an Ask, a passkey or an offline machine, the
+ * last lines of `compose.logs`: a Wire can allow that op alone (WireEditor offers it).
+ */
 export function composeLogs(
   cardId: CardId,
   transport: LogsTransport = httpTransport,
   opts: PasskeyOption = {},
 ): StreamSource {
-  return (onLine, onEnd) => {
-    const abort = new AbortController();
-    const live = () => !abort.signal.aborted;
-    const emit = (text: string) => onLine({ at: Date.now(), text, tone: "plain" });
-    void (async () => {
+  return (handlers) => {
+    let stopped = false;
+    /** The refusal of `compose.logs_live` on this run; the fallback reads it. */
+    let refused: Exclude<PluginOpResult, { readonly ok: true }> | null = null;
+    const live = sessionStream({
+      what: "Live logs",
+      notFound: APP_NOT_FOUND,
+      transport: transport.sessions,
+      start: async (key) => {
+        const result = await transport.call("compose.logs_live", { cardId, key }, opts);
+        refused = result.ok ? null : result;
+        return result;
+      },
+    });
+    const fallback = async (text: string) => {
       try {
-        const answer = await transport.stream("compose.logs_live", { cardId }, abort.signal, opts);
-        if (!live()) return;
-        if (answer instanceof ReadableStream) {
-          const lines = lineSplitter(emit);
-          const decoder = new TextDecoder();
-          const reader = answer.getReader();
-          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-            if (!live()) return;
-            lines.push(decoder.decode(chunk.value, { stream: true }));
-          }
-          lines.push(decoder.decode());
-          lines.flush();
-          if (live()) onEnd("done", { text: "The app or its machine ended the log stream.", askId: null });
-          return;
-        }
-        const [end, note] = refusalEnd(answer, "Live logs");
-        if (end !== "failed" || ("error" in answer && answer.error.code === "not-found"))
-          return onEnd(end, note);
-        // A Wire can allow `compose.logs` alone (WireEditor offers it).
         const recent = await transport.call("compose.logs", { cardId, tail: COMPOSE_TAIL }, opts);
-        if (!live()) return;
-        if (!recent.ok) return onEnd(end, note);
-        const lines = lineSplitter(emit);
+        if (stopped) return;
+        if (!recent.ok) return handlers.onEnd({ kind: "failed", text });
+        const lines = lineSplitter((line) =>
+          handlers.onLine({ at: Date.now(), channel: "stdout", text: line }),
+        );
         lines.push(isRecord(recent.data) && typeof recent.data.text === "string" ? recent.data.text : "");
         lines.flush();
-        onEnd("done", { text: `${note.text} These are the last ${COMPOSE_TAIL} lines.`, askId: null });
+        handlers.onEnd({ kind: "done", text: `${text} These are the last ${COMPOSE_TAIL} lines.` });
       } catch (error) {
-        if (live()) onEnd("failed", { text: `The log stream broke: ${message(error)}`, askId: null });
+        if (!stopped) handlers.onEnd({ kind: "failed", text: `The logs broke: ${message(error)}` });
       }
-    })();
-    return () => abort.abort();
+    };
+    const stop = live({
+      ...handlers,
+      onEnd: (end) => {
+        const error = refused !== null && "error" in refused ? refused.error : null;
+        if (end.kind === "failed" && error !== null && error.code !== "not-found" && error.code !== "passkey")
+          return void fallback(end.text);
+        handlers.onEnd(end);
+      },
+    });
+    return () => {
+      stopped = true;
+      stop();
+    };
   };
 }
 
@@ -214,10 +189,10 @@ export function workerLogs(
   now: () => number = Date.now,
   opts: PasskeyOption = {},
 ): StreamSource {
-  return (onLine, onEnd) => {
+  return ({ onLive, onLine, onEnd }) => {
     let stopped = false;
     let socket: WebSocket | null = null;
-    const warn = (text: string) => onLine({ at: now(), text, tone: "warn" });
+    const warn = (text: string) => onLine({ at: now(), text, channel: "note" });
     void (async () => {
       try {
         const to = now();
@@ -227,10 +202,8 @@ export function workerLogs(
           opts,
         );
         if (stopped) return;
-        if (!recent.ok) {
-          const [end, note] = refusalEnd(recent, "Logs");
-          return onEnd(end, note);
-        }
+        if (!recent.ok) return onEnd(refusalEnd(recent, "Logs", APP_NOT_FOUND));
+        onLive();
         const answer = recent.data;
         if (!isLogAnswer(answer)) warn("kitshn sent recent logs that the map cannot read.");
         else if (answer.state === "needs-permission")
@@ -240,13 +213,9 @@ export function workerLogs(
 
         const tail = await transport.call("cf-app.logs_live", { cardId }, opts);
         if (stopped) return;
-        if (!tail.ok) {
-          const [end, note] = refusalEnd(tail, "Live logs");
-          return onEnd(end, note);
-        }
+        if (!tail.ok) return onEnd(refusalEnd(tail, "Live logs", APP_NOT_FOUND));
         const url = isRecord(tail.data) ? tail.data.url : undefined;
-        if (typeof url !== "string")
-          return onEnd("failed", { text: "kitshn sent no tail address.", askId: null });
+        if (typeof url !== "string") return onEnd({ kind: "failed", text: "kitshn sent no tail address." });
         socket = transport.socket(url);
         socket.onmessage = async (event: MessageEvent<string | Blob>) => {
           const data = typeof event.data === "string" ? event.data : await event.data.text();
@@ -258,11 +227,10 @@ export function workerLogs(
         };
         socket.onclose = () => {
           // Cloudflare ends a tail after a few hours (K-1807).
-          if (!stopped)
-            onEnd("done", { text: "The Cloudflare tail closed. Restart for a new one.", askId: null });
+          if (!stopped) onEnd({ kind: "done", text: "The Cloudflare tail closed. Restart for a new one." });
         };
       } catch (error) {
-        if (!stopped) onEnd("failed", { text: `The logs broke: ${message(error)}`, askId: null });
+        if (!stopped) onEnd({ kind: "failed", text: `The logs broke: ${message(error)}` });
       }
     })();
     return () => {
@@ -283,7 +251,7 @@ export function cardLogs(
   return app === "worker" ? workerLogs(card.id, transport, Date.now, opts) : null;
 }
 
-/** The plugin ops that start the logs of a card, all at `use`; the first one streams. */
+/** The plugin ops that start the logs of a card, all at `use`; the first one opens a Session or a tail. */
 export function logOps(card: Card): readonly PluginOpName[] {
   const app = appKindOf(card.kind);
   if (app === "compose") return ["compose.logs_live", "compose.logs"];

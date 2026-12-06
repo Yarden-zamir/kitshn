@@ -72,7 +72,7 @@ export const askBody = (overrides: Record<string, unknown> = {}) => ({
   cardName: "Riffle",
   roomId: "home-lab",
   roomName: "Home lab",
-  reason: "Ship the feed fix.",
+  intent: "Ship the feed fix.",
   requestedDuration: "1h",
   answeredBy: null,
   answeredByName: null,

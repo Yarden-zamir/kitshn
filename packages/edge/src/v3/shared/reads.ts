@@ -9,7 +9,8 @@ const OpListing = Schema.Struct({
   name: Schema.String,
   /** null: the kernel gates the op by a record outside the graph (an Ask). */
   level: Schema.NullOr(Level),
-  mode: Schema.Literals(["call", "stream"]),
+  /** `session`: a machine op that answers a Pass for a Session (section 3). No op streams through the Worker. */
+  mode: Schema.Literals(["call", "session"]),
 });
 export const EdgePlugin = Schema.Struct({
   name: Schema.String,
@@ -124,13 +125,18 @@ export const AskSummary = Schema.Struct({
   text: Schema.String,
   cardId: Schema.NullOr(Schema.String),
   roomId: Schema.NullOr(Schema.String),
-  reason: Schema.NullOr(Schema.String),
+  intent: Schema.NullOr(Schema.String),
   createdAt: Schema.Number,
   expiresAt: Schema.Number,
 });
 export const StateSummary = Schema.Struct({
   viewer: Schema.Struct({ memberId: Schema.String, name: Schema.String }),
   admin: Schema.Boolean,
+  /**
+   * The zone of kitshn, which every member reads: `kitshn login` opens the Access login of its session hosts. The
+   * Worker always answers it; an answer of a Worker from before has none.
+   */
+  zone: Schema.optionalKey(Schema.NullOr(Schema.String)),
   pauseMode: Schema.Literals(PAUSE_MODES),
   rooms: Schema.Array(RoomView),
   cards: Schema.Array(CardView),

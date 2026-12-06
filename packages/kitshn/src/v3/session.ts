@@ -1,0 +1,510 @@
+// The client side of a Session (docs/v3/architecture.md section 3). A `call` op answers a Pass
+// (`SessionGrant`); the CLI opens one WebSocket with it, proves that it holds the key that the Pass names, then sends and
+// receives the frames of `session.ts` of `@kitshn/core`, with credit and keepalive. The CLI dials the session host of the
+// machine direct, or through the link proxy of its daemon for an attested user without machine.json. There is no
+// relay for the CLI: when the direct dial fails, `directProblem` says why.
+import type { SessionGrant } from "@kitshn/core/client";
+import {
+  INITIAL_CREDIT_BYTES,
+  KEEPALIVE_MS,
+  SESSION_CLOSE,
+  SessionFrameError,
+  decodeFrame,
+  encodeFrame,
+  exportSessionJwk,
+  jwkThumbprint,
+  newSessionKey,
+  parseHandshake,
+  proveSession,
+  type SessionFrame,
+} from "@kitshn/core/client";
+import { CliError, errorText } from "../cli-error.ts";
+import type { Fetch } from "./client.ts";
+
+/** A Session key: the Pass names its thumbprint, and the private half never leaves this process. */
+export interface SessionKey {
+  readonly pair: CryptoKeyPair;
+  readonly thumbprint: string;
+}
+
+export async function sessionKey(): Promise<SessionKey> {
+  const pair = await newSessionKey();
+  return { pair, thumbprint: await jwkThumbprint(await exportSessionJwk(pair.publicKey)) };
+}
+
+/**
+ * How this CLI reaches a session host. `direct`: the `wss:` URL of the Pass, with the Access credentials of the
+ * caller. `link`: the link proxy of the daemon (`link.sock`), which adds the machine's service token.
+ */
+export type SessionRoute =
+  | { readonly kind: "direct"; readonly headers: Readonly<Record<string, string>> }
+  | { readonly kind: "link"; readonly socket: string };
+
+/** The URL and headers of one dial. The link proxy takes `/<cardId>/<path>` to the address of that card. */
+export function dialOf(
+  grant: { readonly direct: string; readonly placeId: string },
+  route: SessionRoute,
+): { readonly url: string; readonly headers: Readonly<Record<string, string>> } {
+  if (route.kind === "direct") return { url: grant.direct, headers: route.headers };
+  const direct = new URL(grant.direct);
+  // Known limit: `ws+unix:` is a Bun feature, so the link route works in the daemon binary only, and on Windows only
+  // if Bun dials a named pipe this way. Revisit if the npm CLI needs the link route.
+  return {
+    url: `ws+unix://${route.socket}:/${grant.placeId}${direct.pathname}${direct.search}`,
+    headers: {},
+  };
+}
+
+/** The events of a socket, as the Session reads them. */
+export interface SocketEvents {
+  readonly text: (message: string) => void;
+  readonly binary: (bytes: Uint8Array) => void;
+  /** Why the socket failed, when the runtime says it (Bun names the HTTP status; Node does not). */
+  readonly failed: (message: string) => void;
+  readonly closed: (code: number, reason: string) => void;
+}
+
+export interface SessionSocket {
+  send(data: string | Uint8Array<ArrayBuffer>): void;
+  close(code?: number, reason?: string): void;
+}
+
+export type OpenSocket = (
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  events: SocketEvents,
+) => SessionSocket;
+
+/** The global WebSocket of Node and Bun: both take `headers` in the second argument. */
+export const webSocket: OpenSocket = (url, headers, events) => {
+  const socket = new WebSocket(url, { headers: { ...headers } });
+  socket.binaryType = "arraybuffer";
+  socket.addEventListener("message", (event) => {
+    const data: unknown = event.data;
+    if (typeof data === "string") events.text(data);
+    else if (data instanceof ArrayBuffer) events.binary(new Uint8Array(data));
+  });
+  socket.addEventListener("error", (event) => {
+    const message = (event as { message?: unknown }).message;
+    if (typeof message === "string" && message !== "") events.failed(message);
+  });
+  socket.addEventListener("close", (event) => events.closed(event.code, event.reason));
+  return { send: (data) => socket.send(data), close: (code, reason) => socket.close(code, reason) };
+};
+
+/** What one close code of a Session means to the caller. */
+export function closeText(code: number, reason: string): string {
+  const what =
+    code === SESSION_CLOSE.pass
+      ? "the machine refused the Pass or its key proof. A Pass lives 60 s and opens one Session: run the command again"
+      : code === SESSION_CLOSE.revoked
+        ? "a Wire that this Session needs went away, or kitshn locked down"
+        : code === SESSION_CLOSE.lease
+          ? "the machine lost its link to kitshn, so it closed the Session"
+          : code === SESSION_CLOSE.protocol
+            ? "the Session broke its protocol"
+            : "the Session closed";
+  return `${what} (${code}${reason === "" ? "" : `: ${reason}`}).`;
+}
+
+/** A Session that ended before its work did, or never opened. */
+export class SessionError extends CliError {}
+
+/** The longest stdin frame. A smaller frame leaves room for other streams between the frames of a large write. */
+const FRAME_BYTES = 32 * 1024;
+
+type Handler = (frame: SessionFrame) => void;
+
+export class Session {
+  readonly #socket: SessionSocket;
+  readonly #streams = new Map<number, Handler>();
+  /** The frames of a stream that has had no handler yet, such as stream 0 between `ready` and its pump. */
+  readonly #early = new Map<number, SessionFrame[]>();
+  /** The streams that had a handler; a frame of one that `off` ended is dropped. */
+  readonly #known = new Set<number>();
+  /** What this client may still send on each stream; a stream starts with `INITIAL_CREDIT_BYTES`. */
+  readonly #credit = new Map<number, number>();
+  readonly #waiting = new Set<() => void>();
+  #keepalive: ReturnType<typeof setInterval> | undefined;
+  #end: { readonly code: number; readonly reason: string } | null = null;
+  #nextStream = 1;
+  readonly #ended: Promise<{ readonly code: number; readonly reason: string }>;
+  #resolveEnded!: (end: { readonly code: number; readonly reason: string }) => void;
+
+  private constructor(socket: SessionSocket) {
+    this.#socket = socket;
+    this.#ended = new Promise((resolve) => (this.#resolveEnded = resolve));
+  }
+
+  /**
+   * Opens the Session of `grant` and does the handshake: `nonce`, then `proof`, then `ready`. Rejects with a
+   * `SessionError` when the socket closes before `ready`; `problem` names why a dial failed, if it can.
+   */
+  static open(
+    grant: Pick<SessionGrant, "pass" | "jobId" | "placeId" | "direct">,
+    key: SessionKey,
+    route: SessionRoute,
+    open: OpenSocket = webSocket,
+    problem: (failure: string | null) => Promise<string> = async (failure) =>
+      `the Session did not open${failure === null ? "" : `: ${failure}`}.`,
+  ): Promise<Session> {
+    const { url, headers } = dialOf(grant, route);
+    return new Promise((resolve, reject) => {
+      let phase: "nonce" | "ready" | "open" = "nonce";
+      let failure: string | null = null;
+      // Set as soon as `open` returns; a socket fires no event before that.
+      let session: Session | null = null;
+      const refuse = (message: string) => {
+        if (phase === "open") return;
+        session?.close(SESSION_CLOSE.protocol, message);
+        reject(new SessionError(`the session endpoint ${message}.`));
+      };
+      const events: SocketEvents = {
+        text: (message) => {
+          if (session === null) return;
+          if (phase === "nonce") {
+            const hello = parseHandshake(message, "nonce");
+            if (hello === null) return refuse("sent no nonce");
+            phase = "ready";
+            const bound = {
+              passId: grant.pass,
+              jobId: grant.jobId,
+              placeId: grant.placeId,
+              nonce: hello.nonce,
+            };
+            void proveSession(key.pair, bound).then(
+              (proof) => session!.#socket.send(JSON.stringify(proof)),
+              (error: unknown) => refuse(`cannot take the proof: ${errorText(error)}`),
+            );
+            return;
+          }
+          if (phase === "ready") {
+            if (parseHandshake(message, "ready") === null) return refuse("answered the proof with no ready");
+            phase = "open";
+            session.#start();
+            resolve(session);
+            return;
+          }
+          // After `ready` every message is a frame.
+          session.close(SESSION_CLOSE.protocol, "a text message after ready");
+        },
+        binary: (bytes) => {
+          if (phase === "open") session!.#receive(bytes);
+          else refuse("sent a frame before ready");
+        },
+        failed: (message) => (failure = message),
+        closed: (code, reason) => {
+          if (phase === "open") return session!.#closed(code, reason);
+          // 1006: the dial failed (no HTTP 101). Any other code is the endpoint closing the Session.
+          if (code !== 1006) return reject(new SessionError(closeText(code, reason)));
+          void problem(failure).then(
+            (text) => reject(new SessionError(text)),
+            (error: unknown) => reject(new SessionError(errorText(error))),
+          );
+        },
+      };
+      try {
+        session = new Session(open(url, headers, events));
+      } catch (error) {
+        reject(new SessionError(`cannot open ${url}: ${errorText(error)}`));
+      }
+    });
+  }
+
+  /** Resolves when the socket closes, with its close code. */
+  get ended() {
+    return this.#ended;
+  }
+
+  /** A new stream id for a `dial`. */
+  nextStream(): number {
+    return this.#nextStream++;
+  }
+
+  /** Routes the frames of `stream` to `handler`, but credit and keepalive, which the Session handles. */
+  on(stream: number, handler: Handler) {
+    this.#streams.set(stream, handler);
+    this.#known.add(stream);
+    const early = this.#early.get(stream) ?? [];
+    this.#early.delete(stream);
+    for (const frame of early) handler(frame);
+  }
+
+  /** Ends `stream` on this side: its later frames are dropped, and each `write` that waits on it rejects. */
+  off(stream: number) {
+    this.#streams.delete(stream);
+    this.#credit.delete(stream);
+    this.#wake();
+  }
+
+  send(frame: SessionFrame) {
+    if (this.#end === null) this.#socket.send(encodeFrame(frame));
+  }
+
+  /** Gives the machine `bytes` more credit on `stream`, after this client took them. */
+  grant(stream: number, bytes: number) {
+    if (bytes > 0) this.send({ channel: "credit", stream, bytes });
+  }
+
+  /** Sends `bytes` as `stdin` on `stream`, within the credit of the stream. Rejects when the Session or the stream ends. */
+  async write(stream: number, bytes: Uint8Array) {
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      if (this.#end !== null) throw new SessionError(closeText(this.#end.code, this.#end.reason));
+      if (!this.#streams.has(stream)) throw new SessionError(`the stream ${stream} of the Session ended.`);
+      const credit = this.#credit.get(stream) ?? INITIAL_CREDIT_BYTES;
+      if (credit === 0) {
+        await new Promise<void>((wake) => this.#waiting.add(wake));
+        continue;
+      }
+      const size = Math.min(credit, FRAME_BYTES, bytes.byteLength - offset);
+      this.send({ channel: "stdin", stream, bytes: bytes.subarray(offset, offset + size) });
+      this.#credit.set(stream, credit - size);
+      offset += size;
+    }
+  }
+
+  close(code: number = SESSION_CLOSE.ended, reason = "") {
+    if (this.#end === null) this.#socket.close(code, reason);
+  }
+
+  #start() {
+    this.#keepalive = setInterval(() => this.send({ channel: "keepalive", stream: 0 }), KEEPALIVE_MS);
+  }
+
+  #receive(bytes: Uint8Array) {
+    let frame: SessionFrame;
+    try {
+      frame = decodeFrame(bytes);
+    } catch (error) {
+      if (!(error instanceof SessionFrameError)) throw error;
+      return this.close(SESSION_CLOSE.protocol, error.message);
+    }
+    if (frame.channel === "keepalive") return;
+    if (frame.channel === "credit") {
+      // A stream that ended here takes no more credit.
+      if (!this.#streams.has(frame.stream)) return;
+      const credit = this.#credit.get(frame.stream) ?? INITIAL_CREDIT_BYTES;
+      this.#credit.set(frame.stream, credit + frame.bytes);
+      return this.#wake();
+    }
+    const handler = this.#streams.get(frame.stream);
+    if (handler !== undefined) return handler(frame);
+    if (this.#known.has(frame.stream)) return;
+    const early = this.#early.get(frame.stream) ?? [];
+    early.push(frame);
+    this.#early.set(frame.stream, early);
+  }
+
+  #wake() {
+    const waiting = [...this.#waiting];
+    this.#waiting.clear();
+    for (const wake of waiting) wake();
+  }
+
+  #closed(code: number, reason: string) {
+    this.#end = { code, reason };
+    clearInterval(this.#keepalive);
+    this.#wake();
+    this.#resolveEnded(this.#end);
+  }
+}
+
+/**
+ * Why a direct dial to the session host of `url` failed, from one `HEAD` of the host with the same credentials. The
+ * WebSocket of Node does not say which HTTP status refused the upgrade, so this asks again.
+ */
+export async function directProblem(
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  fetcher: Fetch,
+  placeId: string,
+): Promise<string> {
+  const host = new URL(url).host;
+  let status: number;
+  try {
+    const response = await fetcher(new URL(`https://${host}/`), {
+      method: "HEAD",
+      headers: { ...headers },
+      redirect: "manual",
+    });
+    status = response.status;
+  } catch (error) {
+    return `${host} does not answer (${errorText(error)}). The machine has no session host yet, or this network cannot reach it.`;
+  }
+  if (status >= 300 && status < 400)
+    return `Access wants a login for ${host}. Run kitshn login, or use a service token that the kitshn sessions app admits.`;
+  if (status === 401 || status === 403) return `Access refused this identity on ${host} (HTTP ${status}).`;
+  if (status === 502 || status === 503 || status === 530)
+    return `the tunnel of the machine does not answer on ${host} (HTTP ${status}): its daemon is offline or cannot reach Cloudflare. kitshn inspect ${placeId} shows why.`;
+  return `the session endpoint of ${host} did not open the Session (HTTP ${status}).`;
+}
+
+/** How a Job Session ends: its exit code, or the signal that ended it, or why it did not start. */
+export interface JobExit {
+  readonly code: number | null;
+  readonly signal: string | null;
+  readonly error?: string;
+}
+
+/** Where the bytes of a Job go. A sink that returns a promise holds the credit of its bytes until it resolves. */
+export type Sink = (bytes: Uint8Array) => void | Promise<void>;
+
+export interface JobIo {
+  readonly stdout: Sink;
+  readonly stderr: Sink;
+  /** The bytes to send as stdin; null sends none. At its end the client sends `close` on stream 0. */
+  readonly stdin: AsyncIterable<Uint8Array> | null;
+}
+
+/**
+ * Pumps stream 0 of a Session: stdout and stderr to their sinks in order, stdin from its source with credit. Resolves
+ * with the `exit` frame once every byte before it is in its sink. Rejects with a `SessionError` when the Session ends
+ * with no `exit`.
+ */
+export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
+  let flushed: Promise<void> = Promise.resolve();
+  let sinkError: unknown = null;
+  const exit = new Promise<JobExit>((resolve) => {
+    session.on(0, (frame) => {
+      if (frame.channel === "stdout" || frame.channel === "stderr") {
+        const sink = frame.channel === "stdout" ? io.stdout : io.stderr;
+        const size = frame.bytes.byteLength;
+        flushed = flushed
+          .then(() => sink(frame.bytes))
+          .then(
+            () => session.grant(0, size),
+            (error: unknown) => {
+              sinkError ??= error;
+              session.close(SESSION_CLOSE.ended, "the local output failed");
+            },
+          );
+        return;
+      }
+      if (frame.channel === "exit")
+        resolve({
+          code: frame.code,
+          signal: frame.signal,
+          ...(frame.error === undefined ? {} : { error: frame.error }),
+        });
+    });
+  });
+  const stop = new AbortController();
+  if (io.stdin !== null) void sendStdin(session, io.stdin, stop.signal);
+  try {
+    const ended = session.ended.then(({ code, reason }) => {
+      throw new SessionError(closeText(code, reason));
+    });
+    const result = await Promise.race([exit, ended]);
+    await flushed;
+    if (sinkError !== null) throw sinkError;
+    return result;
+  } finally {
+    stop.abort();
+    session.off(0);
+    session.close();
+  }
+}
+
+async function sendStdin(session: Session, source: AsyncIterable<Uint8Array>, stop: AbortSignal) {
+  const iterator = source[Symbol.asyncIterator]();
+  // Ends a read that waits for input that will never matter, such as a terminal after the Job ended.
+  stop.addEventListener("abort", () => void iterator.return?.().catch(() => {}), { once: true });
+  try {
+    for (let next = await iterator.next(); !next.done && !stop.aborted; next = await iterator.next())
+      await session.write(0, next.value);
+    if (!stop.aborted) session.send({ channel: "close", stream: 0 });
+  } catch {
+    // The Session ended; pumpJob reports why.
+  }
+}
+
+/** A TCP connection as the dial bridge uses it: `net.Socket` with `allowHalfOpen: true` fits. */
+export interface DialSocket {
+  write(bytes: Uint8Array, done: () => void): void;
+  end(): void;
+  destroy(): void;
+  pause(): void;
+  resume(): void;
+  on(event: "data", listener: (bytes: Uint8Array) => void): void;
+  on(event: "close" | "end", listener: () => void): void;
+  on(event: "error", listener: (error: Error) => void): void;
+}
+
+/**
+ * Carries one local connection over a new stream of `session` to `port` on the machine (`dial`), with half-close: a
+ * `close` frame means that its side wrote its last byte, so the socket of the other side ends while the other direction
+ * still flows. The stream ends when both sides sent `close`, or at the first error, which sends `exit` with the error,
+ * then `close`. The caller destroys the socket when the Session ends.
+ */
+export function bridgeDial(
+  session: Session,
+  socket: DialSocket,
+  port: number,
+  log: (line: string) => void,
+): number {
+  const stream = session.nextStream();
+  /** The `stdin` frames in flight. This side sends `close` only after them, so an upload is never cut short. */
+  let writes: Promise<void> = Promise.resolve();
+  let sentClose = false;
+  let gotClose = false;
+  let over = false;
+  const finish = () => {
+    if (over) return false;
+    over = true;
+    session.off(stream);
+    return true;
+  };
+  const fail = (error: string) => {
+    if (!finish()) return;
+    session.send({ channel: "exit", stream, code: null, signal: null, error });
+    session.send({ channel: "close", stream });
+    socket.destroy();
+  };
+  session.on(stream, (frame) => {
+    switch (frame.channel) {
+      case "stdout": {
+        const size = frame.bytes.byteLength;
+        socket.write(frame.bytes, () => {
+          if (!over) session.grant(stream, size);
+        });
+        return;
+      }
+      case "exit":
+        if (frame.error !== undefined) log(`kitshn: the machine cannot reach port ${port}: ${frame.error}`);
+        finish();
+        return socket.destroy();
+      case "close":
+        gotClose = true;
+        socket.end();
+        if (sentClose) finish();
+        return;
+      default:
+        return;
+    }
+  });
+  session.send({ channel: "dial", stream, port });
+  socket.on("data", (bytes) => {
+    socket.pause();
+    writes = writes
+      .then(() => session.write(stream, bytes))
+      .then(
+        () => socket.resume(),
+        (error: unknown) => fail(errorText(error)),
+      );
+  });
+  socket.on("end", () => {
+    writes = writes.then(() => {
+      if (over) return;
+      sentClose = true;
+      session.send({ channel: "close", stream });
+      if (gotClose) finish();
+    });
+  });
+  socket.on("error", (error) => fail(`the local connection failed: ${error.message}`));
+  // A socket that closes before both sides sent `close`, such as one that this client destroyed.
+  socket.on("close", () => {
+    writes = writes.then(() => fail("the local connection closed"));
+  });
+  return stream;
+}

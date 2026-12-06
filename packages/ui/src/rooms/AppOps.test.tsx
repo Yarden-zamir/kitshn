@@ -1,24 +1,40 @@
-// The operations section of the card panel: Problems and Deploys / Jobs from `diagnostics.read`, Remove and Tear down
-// with their confirm, and the warning of `card.delete` on an app card whose app may still run.
-import type { AskId, Card, CardId, RoomId } from "@kitshn/core/client";
+// The operations section of the card panel: Problems from `diagnostics.read`, the Action buttons, the Jobs of
+// `jobs.list` with their output, Attach and Stop, Remove and Tear down with their confirm, and the warning of
+// `card.delete` on an app card whose app may still run.
+import {
+  buildGraph,
+  type AskId,
+  type Card,
+  type CardId,
+  type JobId,
+  type JobView,
+  type MemberId,
+  type RoomId,
+  type WireId,
+} from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { PluginOpRefused } from "../lib/op.ts";
+import type { SessionTransport } from "../lib/stream.ts";
+import type { RunAction } from "./actions.ts";
 import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";
-import { CardOps } from "./AppOps.tsx";
-import { demoRoomsSource } from "./demo.ts";
+import { CardOps, type CardOpsProps } from "./AppOps.tsx";
+import { RIFFLE_ACTIONS } from "./demo-exec.ts";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
+import type { JobsSource } from "./jobs.ts";
 
 beforeEach(() => localStorage.clear());
 
-const card = (id: string, kind: string): Card => ({
+const card = (id: string, kind: string, extra: Partial<Card> = {}): Card => ({
   id: id as CardId,
   kind,
   placeId: null,
   roomId: "home" as RoomId,
   public: false,
   body: { title: id },
+  ...extra,
 });
 
 const diagnostics = (patch: Partial<CardDiagnostics> = {}) =>
@@ -34,26 +50,7 @@ const diagnostics = (patch: Partial<CardDiagnostics> = {}) =>
         retryAt: Date.UTC(2026, 11, 1, 12),
       },
     ],
-    jobs: [
-      {
-        id: "j2",
-        kind: "deploy",
-        state: "failed",
-        cardId: "riffle",
-        callerName: "ana",
-        summary: "docker compose up failed",
-        createdAt: Date.UTC(2026, 11, 1, 11),
-      },
-      {
-        id: "j1",
-        kind: "backup",
-        state: "succeeded",
-        cardId: "riffle",
-        callerName: "ana",
-        summary: null,
-        createdAt: Date.UTC(2026, 11, 1, 10),
-      },
-    ],
+    jobs: [],
     ...patch,
   }) as unknown as CardDiagnostics;
 
@@ -65,61 +62,323 @@ function fakeSource(read: AppOpsSource["diagnostics"] = async () => diagnostics(
   } satisfies AppOpsSource;
 }
 
+const YOU = "you" as MemberId;
+const job = (id: string, patch: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView => ({
+  jobId: id as JobId,
+  cardId: "riffle" as CardId,
+  placeId: "studio" as CardId,
+  caller: YOU,
+  callerName: "you",
+  summary: null,
+  exitCode: null,
+  signal: null,
+  createdAt: Date.UTC(2026, 11, 1, 10),
+  endedAt: null,
+  ...patch,
+});
+
+/** A Session that never opens: these tests read the calls, not the bytes. */
+const idleSessions: SessionTransport = { thumbprint: async () => "key-1", open: () => () => {} };
+
+function fakeJobs(rows: readonly JobView[] = []) {
+  return {
+    list: vi.fn<JobsSource["list"]>(async () => ({ ok: true, data: { jobs: rows } })),
+    output: vi.fn<JobsSource["output"]>(async () => ({
+      ok: true,
+      data: { out: "", err: "", next: { out: 0, err: 0 }, done: true },
+    })),
+    attach: vi.fn<JobsSource["attach"]>(async (_cardId, jobId) => ({
+      ok: true,
+      data: {
+        kind: "session",
+        jobId,
+        placeId: "studio" as CardId,
+        pass: "p".repeat(43),
+        expiresAt: 0,
+        direct: "",
+        relay: "",
+      } as never,
+    })),
+    stop: vi.fn<JobsSource["stop"]>(async () => ({ ok: true, data: {} })),
+    sessions: idleSessions,
+  } satisfies JobsSource;
+}
+
+const VALHEIM_ACTIONS = {
+  save: { title: "Save world", level: "use", run: ["valheim-cli", "save"], service: "server" },
+};
+/** The demo map: you hold Home lab outright, and Games asks dana; plus an app with Actions in Games. */
+const demo = demoGraph(Date.UTC(2026, 11, 1, 12));
+const graph = buildGraph({
+  ...demo,
+  cards: [
+    ...demo.cards,
+    card("valheim", "compose-app", {
+      roomId: "games" as RoomId,
+      placeId: "studio" as CardId,
+      body: { title: "valheim", actions: VALHEIM_ACTIONS },
+    }),
+  ],
+});
+
+function renderOps(props: Partial<CardOpsProps> = {}) {
+  const all: CardOpsProps = {
+    card: card("riffle", "compose-app"),
+    source: fakeSource(),
+    jobs: fakeJobs(),
+    runAction: vi.fn<RunAction>(async () => ({ ok: true, data: { kind: "started", jobId: "run-1" } })),
+    graph,
+    viewer: YOU,
+    now: Date.UTC(2026, 11, 1, 12),
+    gateOptions: { complete: true, pauseMode: "off" },
+    refreshKey: "",
+    onRemoved: vi.fn(),
+    ...props,
+  };
+  const view = render(<CardOps {...all} />);
+  return { ...all, ...view };
+}
+
 describe("CardOps", () => {
-  it("shows the failed Cloudflare rows as Problems and the jobs of the card", async () => {
-    const source = fakeSource();
-    render(
-      <CardOps card={card("riffle", "compose-app")} source={source} refreshKey="" onRemoved={vi.fn()} />,
-    );
+  it("shows the failed Cloudflare rows as Problems", async () => {
+    const { source } = renderOps();
     const problems = await screen.findByRole("region", { name: "Problems" });
     expect(source.diagnostics).toHaveBeenCalledWith("riffle");
     expect(within(problems).getAllByRole("listitem")).toHaveLength(1);
     expect(within(problems).getByText("ERROR")).toBeTruthy();
     expect(within(problems).getByText("zone not found (10020)")).toBeTruthy();
+  });
 
-    const jobs = screen.getByRole("region", { name: "Deploys / Jobs" });
+  it("lists the Jobs of jobs.list with their exit code, and says what a lost Job means", async () => {
+    const jobs = fakeJobs([
+      job("j3", { kind: "exec.run", state: "lost", summary: "rsync -a /srv/ backup:/" }),
+      job("j2", { kind: "exec.run", state: "failed", exitCode: 3 }),
+      job("j1", { kind: "deploy", state: "succeeded" }),
+    ]);
+    renderOps({ jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    expect(jobs.list).toHaveBeenCalledWith("riffle");
     expect(
-      within(jobs)
+      within(list)
         .getAllByRole("listitem")
         .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["deploy failed", "backup succeeded"]);
-    expect(within(jobs).getByText("docker compose up failed")).toBeTruthy();
+    ).toEqual(["exec.run lost", "exec.run failed", "deploy succeeded"]);
+    expect(within(list).getByText(/exit code is unknown/)).toBeTruthy();
+    expect(within(list).getByText("exit 3")).toBeTruthy();
+    // A deploy has no spool, so it offers no output; ended runs offer it, never Attach or Stop.
+    expect(within(list).getAllByRole("button", { name: "Output" })).toHaveLength(2);
+    expect(within(list).queryByRole("button", { name: /^(Attach|Stop)/ })).toBeNull();
   });
 
-  it("hides Problems when none failed, and loads the jobs again when the refresh key moves", async () => {
-    const source = fakeSource(async () => diagnostics({ cloudflare: [], jobs: [] }));
-    const { rerender } = render(
-      <CardOps card={card("notes", "file")} source={source} refreshKey="" onRemoved={vi.fn()} />,
-    );
-    expect(await screen.findByText("No job ran on this card yet.")).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Problems" })).toBeNull();
-    // A file card runs no app, so it has no lifecycle action.
-    expect(screen.queryByRole("region", { name: "App" })).toBeNull();
-    rerender(
-      <CardOps card={card("notes", "file")} source={source} refreshKey="job-1 running" onRemoved={vi.fn()} />,
-    );
-    await waitFor(() => expect(source.diagnostics).toHaveBeenCalledTimes(2));
+  it("attaches to a running Job of the viewer and stops it, with no gate", async () => {
+    const jobs = fakeJobs([job("j1", { kind: "action", state: "running" })]);
+    renderOps({ jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    await userEvent.click(within(list).getByRole("button", { name: "Attach" }));
+    await waitFor(() => expect(jobs.attach).toHaveBeenCalledWith("riffle", "j1", "key-1", {}));
+    await userEvent.click(within(list).getByRole("button", { name: "Stop" }));
+    expect(jobs.stop).toHaveBeenCalledWith("riffle", "j1", { passkey: false, intent: undefined });
   });
 
-  it("says once, as plain text, that a refused read hides Problems and jobs", async () => {
+  it("offers neither Attach nor Stop on a Job of another caller to a viewer without control", async () => {
+    const jobs = fakeJobs([
+      job("j1", { kind: "action", state: "running", caller: "claude-laptop" as MemberId }),
+    ]);
+    // dana views Sites only: riffle in Home lab gives her nothing beyond the family Wire (use).
+    renderOps({ jobs, viewer: "dana" as MemberId });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    expect(within(list).queryByRole("button", { name: /^(Attach|Stop)/ })).toBeNull();
+  });
+
+  it("reads the output of an ended Job of another caller only after the passkey that jobs.output needs", async () => {
+    const jobs = fakeJobs([
+      job("j1", { kind: "exec.run", state: "succeeded", exitCode: 0, caller: "t3-studio" as MemberId }),
+    ]);
+    // You hold control on Machines through a passkey Wire.
+    renderOps({ card: graph.cards.get("studio" as CardId)!, jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    await userEvent.click(within(list).getByRole("button", { name: "Output" }));
+    const viewer = await screen.findByRole("region", { name: "Output of j1" });
+    expect(within(viewer).getByText("NOT STARTED")).toBeTruthy();
+    expect(jobs.output).not.toHaveBeenCalled();
+    await userEvent.click(within(viewer).getByRole("button", { name: "Open the output Passkey" }));
+    await waitFor(() =>
+      expect(jobs.output).toHaveBeenCalledWith("studio", "j1", { out: 0, err: 0 }, { passkey: true }),
+    );
+  });
+
+  it("asks Why before it attaches to a running Job of another caller that needs an approval", async () => {
+    const jobs = fakeJobs([
+      job("j1", { kind: "action", state: "running", caller: "claude-laptop" as MemberId }),
+    ]);
+    // Games asks dana before your control Wire runs.
+    renderOps({ card: graph.cards.get("valheim" as CardId)!, jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    await userEvent.click(within(list).getByRole("button", { name: "Attach" }));
+    const viewer = await screen.findByRole("region", { name: "Output of j1" });
+    expect(jobs.attach).not.toHaveBeenCalled();
+    await userEvent.click(within(viewer).getByRole("button", { name: "Open the output Approval" }));
+    const why = await screen.findByRole("dialog", { name: "Ask dana" });
+    await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "Check the save");
+    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    await waitFor(() =>
+      expect(jobs.attach).toHaveBeenCalledWith("valheim", "j1", "key-1", { intent: "Check the save" }),
+    );
+  });
+
+  it("offers the output of an ended Job on a Wire of jobs.output alone, which attach would refuse", async () => {
+    const outputOnly = buildGraph({
+      ...demo,
+      wires: [
+        ...demo.wires,
+        {
+          id: "w-riffle-sam" as WireId,
+          targetKind: "card",
+          targetId: "riffle" as CardId,
+          who: "sam" as MemberId,
+          level: "control",
+          ops: ["jobs.output"],
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    });
+    const jobs = fakeJobs([
+      job("j1", { kind: "exec.run", state: "failed", exitCode: 1 }),
+      job("j2", { kind: "exec.run", state: "running" }),
+    ]);
+    renderOps({ graph: outputOnly, viewer: "sam" as MemberId, jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    expect(within(list).queryByRole("button", { name: "Attach" })).toBeNull();
+    await userEvent.click(within(list).getByRole("button", { name: "Output" }));
+    await waitFor(() => expect(jobs.output).toHaveBeenCalledWith("riffle", "j1", { out: 0, err: 0 }, {}));
+  });
+
+  it("says the stop is under way only while the Job is still active", async () => {
+    const running = job("j1", { kind: "action", state: "running" });
+    const jobs = fakeJobs([running]);
+    const props = renderOps({ jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    await userEvent.click(within(list).getByRole("button", { name: "Stop" }));
+    expect(await within(list).findByText("Stopping the Job.")).toBeTruthy();
+    jobs.list.mockResolvedValue({
+      ok: true,
+      data: { jobs: [{ ...running, state: "canceled", signal: "TERM" }] },
+    });
+    props.rerender(<CardOps {...props} refreshKey="j1 canceled" />);
+    expect(await within(list).findByRole("listitem", { name: "action canceled" })).toBeTruthy();
+    expect(within(list).queryByText("Stopping the Job.")).toBeNull();
+  });
+
+  it("hides the refused jobs read in plain text and keeps the lifecycle action", async () => {
     const source = fakeSource(async () => {
       throw new PluginOpRefused("You do not reach this card.");
     });
-    render(
-      <CardOps card={card("riffle", "compose-app")} source={source} refreshKey="" onRemoved={vi.fn()} />,
-    );
-    expect(await screen.findByText("Problems and jobs are hidden: You do not reach this card.")).toBeTruthy();
+    const jobs = fakeJobs();
+    jobs.list.mockResolvedValueOnce({ ok: false, error: { code: "refused", message: "No Wire." } });
+    renderOps({ source, jobs });
+    expect(await screen.findByText("Problems are hidden: You do not reach this card.")).toBeTruthy();
+    expect(await screen.findByText("Jobs are hidden: No Wire.")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     // The action stays: the kernel decides whether the caller may run it.
     expect(screen.getByRole("button", { name: "Remove app…" })).toBeTruthy();
   });
 
-  it("removes a Compose app with its volumes only after the confirm", async () => {
-    const source = fakeSource();
-    const onRemoved = vi.fn();
-    render(
-      <CardOps card={card("riffle", "compose-app")} source={source} refreshKey="" onRemoved={onRemoved} />,
+  it("loads the jobs again when the refresh key moves", async () => {
+    const jobs = fakeJobs();
+    const props = renderOps({ card: card("notes", "file"), jobs });
+    expect(await screen.findByText("No job ran on this card yet.")).toBeTruthy();
+    // A file card runs no app, so it has no lifecycle action and no Actions.
+    expect(screen.queryByRole("region", { name: "App" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Actions" })).toBeNull();
+    props.rerender(<CardOps {...props} refreshKey="job-1 running" />);
+    await waitFor(() => expect(jobs.list).toHaveBeenCalledTimes(2));
+  });
+
+  it("runs an Action with no params at once and attaches to the Job it started", async () => {
+    const jobs = fakeJobs();
+    const riffle = card("riffle", "compose-app", {
+      roomId: "home-lab" as RoomId,
+      placeId: "studio" as CardId,
+      body: { title: "riffle", actions: RIFFLE_ACTIONS },
+    });
+    const { runAction } = renderOps({ card: riffle, jobs });
+    const actions = await screen.findByRole("region", { name: "Actions" });
+    // Snapshot media runs on the host, so it also needs control on studio, which wants your passkey.
+    expect(
+      within(actions)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Restart web", "Run migration", "Flush cache", "Snapshot media🔑"]);
+    await userEvent.click(within(actions).getByRole("button", { name: "Restart web" }));
+    expect(runAction).toHaveBeenCalledWith(
+      "riffle",
+      expect.objectContaining({ name: "restart" }),
+      {},
+      { passkey: false, intent: undefined },
     );
+    await waitFor(() => expect(jobs.attach).toHaveBeenCalledWith("riffle", "run-1", "key-1", {}));
+  });
+
+  it("checks the params of an Action before it sends them, as the Worker would", async () => {
+    const riffle = card("riffle", "compose-app", {
+      roomId: "home-lab" as RoomId,
+      body: { title: "riffle", actions: RIFFLE_ACTIONS },
+    });
+    const { runAction } = renderOps({ card: riffle });
+    await userEvent.click(await screen.findByRole("button", { name: "Run migration" }));
+    const dialog = await screen.findByRole("dialog", { name: "Run migration" });
+    const step = within(dialog).getByRole("textbox", { name: "step · 1 to 40" });
+    await userEvent.type(step, "41");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Run" }));
+    expect(within(dialog).getByText("A whole number from 1 to 40.")).toBeTruthy();
+    expect(runAction).not.toHaveBeenCalled();
+    await userEvent.clear(step);
+    await userEvent.type(step, "14");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Run" }));
+    expect(runAction).toHaveBeenCalledWith(
+      "riffle",
+      expect.objectContaining({ name: "migrate" }),
+      { step: 14 },
+      {
+        passkey: false,
+        intent: undefined,
+      },
+    );
+  });
+
+  it("asks Why before an Action that makes an Ask, sends it as the intent, and links the Ask", async () => {
+    const valheim = card("valheim", "compose-app", {
+      roomId: "games" as RoomId,
+      placeId: "studio" as CardId,
+      body: { title: "valheim", actions: VALHEIM_ACTIONS },
+    });
+    const runAction = vi.fn<RunAction>(async () => ({ ok: false, askId: "ask-9" as AskId }));
+    renderOps({ card: valheim, runAction });
+    await userEvent.click(await screen.findByRole("button", { name: "Save world Approval" }));
+    const why = await screen.findByRole("dialog", { name: "Ask dana" });
+    await userEvent.type(
+      within(why).getByRole("textbox", { name: "Why? · optional" }),
+      "Backup before the patch",
+    );
+    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    expect(runAction).toHaveBeenCalledWith(
+      "valheim",
+      expect.objectContaining({ name: "save" }),
+      {},
+      {
+        passkey: false,
+        intent: "Backup before the patch",
+      },
+    );
+    expect((await screen.findByRole("link", { name: "Open the Ask ↗" })).getAttribute("href")).toBe(
+      "/ask/ask-9",
+    );
+  });
+
+  it("removes a Compose app with its volumes only after the confirm", async () => {
+    const { source, onRemoved } = renderOps();
     await userEvent.click(screen.getByRole("button", { name: "Remove app…" }));
     const confirm = await screen.findByRole("dialog", { name: "Remove riffle?" });
     expect(source.remove).not.toHaveBeenCalled();
@@ -133,8 +392,7 @@ describe("CardOps", () => {
   it("tears down a Worker, and links the Ask when the teardown waits on one", async () => {
     const source = fakeSource();
     source.teardown.mockResolvedValueOnce({ ok: false, askId: "ask-3" as AskId });
-    const onRemoved = vi.fn();
-    render(<CardOps card={card("docs", "cf-app")} source={source} refreshKey="" onRemoved={onRemoved} />);
+    const { onRemoved } = renderOps({ card: card("docs", "cf-app"), source });
     await userEvent.click(screen.getByRole("button", { name: "Tear down Worker…" }));
     const confirm = await screen.findByRole("dialog", { name: "Tear down docs?" });
     await userEvent.click(within(confirm).getByRole("button", { name: "Tear down" }));
@@ -150,9 +408,7 @@ describe("CardOps", () => {
       ok: false,
       error: { code: "refused", message: "No Wire gives you CONTROL on riffle." },
     });
-    render(
-      <CardOps card={card("riffle", "compose-app")} source={source} refreshKey="" onRemoved={vi.fn()} />,
-    );
+    renderOps({ source });
     await userEvent.click(screen.getByRole("button", { name: "Remove app…" }));
     await userEvent.click(
       within(await screen.findByRole("dialog", { name: "Remove riffle?" })).getByRole("button", {

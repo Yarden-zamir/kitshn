@@ -54,15 +54,33 @@
   word-break: break-word;
   border-radius: var(--r-tag);
 }
-.stream-line.warn {
-  background: color-mix(in srgb, var(--warning) 28%, transparent);
-}
-.stream-line.error {
-  background: color-mix(in srgb, var(--coral) 30%, transparent);
-}
+/* The channel of a line: stdout plain, stderr marked in the danger color, a note of kitshn in the accent. */
 .stream-at {
   flex: none;
   color: var(--muted);
+}
+.stream-mark {
+  flex: none;
+  align-self: baseline;
+  min-width: 3.4rem;
+  padding: 0 4px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--muted);
+  border-radius: var(--r-tag);
+}
+.stream-line.stderr .stream-mark {
+  color: #19191b;
+  background: var(--coral);
+}
+.stream-line.note .stream-mark {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+.stream-line.note {
+  font-style: italic;
 }
 .stream-empty {
   color: var(--muted);

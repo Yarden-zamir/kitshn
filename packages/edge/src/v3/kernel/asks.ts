@@ -12,7 +12,6 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
-  type OpName,
   type Requirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
@@ -23,15 +22,12 @@ import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** The longest reason that a caller gives for an Ask, on `/op` (a header) and on `/mcp` (`_reason`). */
-export const ASK_REASON_MAX_CHARS = 500;
-
 /** The mobile Approval page of an Ask. Without a known admin host, the link is relative to the kitshn host. */
 export const askUrl = (host: string | null, askId: string) =>
   `${host === null ? "" : `https://${host}`}/ask/${encodeURIComponent(askId)}`;
 
 const requirementFields = { level: Schema.Literals(LEVELS), op: Schema.NullOr(Schema.String) };
-const RequirementSchema = Schema.Union([
+export const RequirementSchema = Schema.Union([
   Schema.Struct({
     targetKind: Schema.Literal("room"),
     targetId: Schema.String.pipe(Schema.brand("RoomId")),
@@ -45,8 +41,9 @@ const RequirementSchema = Schema.Union([
 ]);
 
 /**
- * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees. Kernel op inputs hold
- * ids and names only; a plugin op shows its requirements and never its input (`pluginAskText`).
+ * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees, rendered from the
+ * Ask template of the op with its secret fields hidden (`renderAsk`), and `args_hash` is the keyed `askBinding` of that
+ * text and the whole input, so "Approve once" covers that exact call and nothing else.
  */
 const AskSpec = Schema.Struct({
   /** A kernel op, or a `<plugin>.<op>` that the registry knew when the Ask was made. */
@@ -58,8 +55,12 @@ const AskSpec = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ requirement: RequirementSchema, needsPasskey: Schema.Boolean })),
   /** When the re-send of a one-shot approval ran (K-1714); null until then. */
   usedAt: Schema.NullOr(Schema.Number),
-  /** Why the caller asks, in its own words; null when it gave none. Shown as the caller's text, never trusted. */
-  reason: Schema.NullOr(Schema.String),
+  /**
+   * Why the caller asks, in its own words (`INTENT_HEADER`); null when it gave none. Shown as the caller's text, never
+   * trusted. A stored row from before the rename holds `reason` instead: the schema 3 migration rewrites each `asks`
+   * row with `json_set(json_remove(spec, '$.reason'), '$.intent', json_extract(spec, '$.reason'))`.
+   */
+  intent: Schema.NullOr(Schema.String),
   /** The labels that a machine attested for a plugin subject (`x-kitshn-attest`). Caller data, never trusted. */
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The window that the caller asks for. The approver's duration strip starts there. */
@@ -69,6 +70,19 @@ const AskSpec = Schema.Struct({
   /** Optional GitHub Actions workflow run to automatically rerun when the Ask is approved. */
   repoRun: Schema.optionalKey(
     Schema.Struct({ repo: Schema.String, repoId: Schema.String, runId: Schema.String }),
+  ),
+  /**
+   * K-1780: the call that an approval starts at once, a detached Job with no stdin and no raw variable, so the caller
+   * need not send it again. `input` holds store references only, never a store value or a raw variable.
+   */
+  run: Schema.optionalKey(
+    Schema.Struct({
+      op: Schema.String,
+      input: Schema.Unknown,
+      placeId: Schema.String,
+      passkey: Schema.Boolean,
+      preview: Schema.Boolean,
+    }),
   ),
   /** Who answered, and the window of an approval (null for a denial). null while pending. */
   answer: Schema.NullOr(
@@ -102,34 +116,15 @@ export function repoRunOf(
     : undefined;
 }
 
-export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec);
+export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec) as store.Json;
 export const decodeSpec = (json: store.Json): AskSpec => Schema.decodeUnknownSync(AskSpec)(json);
 
-/** JSON with sorted keys, so one input always gives one text and one hash. */
-const canonical = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map(canonical)
-    : typeof value === "object" && value !== null
-      ? Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
-        )
-      : value;
-
-/** The text that the approver sees for a kernel op call. */
-export const askText = (op: OpName, input: unknown) => `${op} ${JSON.stringify(canonical(input))}`;
-
-/**
- * The text that the approver sees for a plugin op call: its requirements, never its input, because the plugin
- * contract does not mark which input fields are secret (such as the value of `stores.set`). So a one-shot approval
- * binds the op and its targets, not the arguments. Revisit when the contract gets a per-op Ask text.
- */
-export const pluginAskText = (op: string, requirements: readonly Requirement[]) =>
+/** The text of a call whose op declares no Ask template: the op and its targets. The binding still covers the input. */
+export const requirementsText = (op: string, requirements: readonly Requirement[]) =>
   `${op} ${requirements.map((need) => `${need.level} on ${targetKey(need)}`).join(", ")}`;
 
-/** K-1714: the hash that binds an approval to the exact text shown. */
-export async function argsHash(text: string): Promise<string> {
+/** SHA-256 of a text, in hex: a content hash (pushes, group ids), never a binding of an approval. */
+export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -254,7 +249,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,
     roomName: roomId === null ? null : (room?.name ?? roomId),
-    reason: spec.reason,
+    intent: spec.intent,
     labels: spec.labels ?? null,
     requestedDuration: spec.requestedDuration,
     placeRunsOn: spec.placeCriteria ? [...spec.placeCriteria.runsOn] : null,

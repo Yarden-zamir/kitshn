@@ -96,7 +96,7 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(14);
+      expect(tables).toHaveLength(16);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -109,6 +109,8 @@ describe("migrateV3", () => {
   it("adds the top Room to an object from before it and leaves its rows as they are", () =>
     withDb((sql, storage) => {
       // The store as schema version 1 left it.
+      sql.exec("DROP TABLE passes");
+      sql.exec("DROP TABLE secrets");
       sql.exec("DROP TRIGGER rooms_top_delete");
       sql.exec("DELETE FROM rooms WHERE id = ?", KITSHN_ROOM_ID);
       sql.exec("UPDATE meta SET value = '1' WHERE key = 'v3_schema_version'");
@@ -135,6 +137,109 @@ describe("migrateV3", () => {
           .map((row) => row["id"]),
       ).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID, "team"]);
       expect(wiresOn(sql, "room", KITSHN_ROOM_ID)).toEqual([]);
+    }));
+
+  it("takes a version 2 store with rows in the live shape to version 3, once", () =>
+    withDb((sql, storage) => {
+      // The store as schema version 2 left it: the jobs table of migration 1, no passes or secrets, and Asks that hold
+      // `reason`.
+      sql.exec("DROP TABLE passes");
+      sql.exec("DROP TABLE secrets");
+      sql.exec("DROP TABLE jobs");
+      sql.exec(`CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+        card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('deploy', 'backup', 'restore', 'exec.run', 'teardown')),
+        caller TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'canceled')),
+        progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
+        summary TEXT,
+        created_at INTEGER NOT NULL
+      ) STRICT`);
+      sql.exec("CREATE INDEX jobs_place_state ON jobs (place_id, state)");
+      sql.exec("CREATE INDEX jobs_created_at ON jobs (created_at)");
+      sql.exec("UPDATE meta SET value = '2' WHERE key = 'v3_schema_version'");
+      putMember(sql, leaf("ana"));
+      putMember(sql, leaf("bo"));
+      putRoom(sql, room("team"));
+      putCard(sql, card("app", "team"));
+      sql.exec(
+        `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
+         VALUES ('j1', NULL, 'app', 'exec.run', 'ana', 'succeeded', '{"bundleId":"b"}', 'done', ?)`,
+        NOW,
+      );
+      const spec = (extra: object) =>
+        JSON.stringify({
+          op: "card.delete",
+          text: "delete",
+          requirements: [],
+          pending: [],
+          usedAt: null,
+          ...extra,
+        });
+      for (const [id, body] of [
+        ["with-reason", spec({ reason: "clean up", requestedDuration: "once", answer: null })],
+        ["null-reason", spec({ reason: null, requestedDuration: "once", answer: null })],
+        ["with-intent", spec({ intent: "kept", requestedDuration: "once", answer: null })],
+      ] as const)
+        sql.exec(
+          `INSERT INTO asks (id, caller, shape, target, spec, args_hash, approver, state, created_at, expires_at)
+           VALUES (?, 'ana', 'card.delete', 'card:app', ?, ?, 'bo', 'pending', ?, ?)`,
+          id,
+          body,
+          `h-${id}`,
+          NOW,
+          NOW + DAY,
+        );
+
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(getJob(sql, "j1")).toEqual({
+        id: "j1",
+        placeId: null,
+        cardId: "app",
+        kind: "exec.run",
+        caller: "ana",
+        state: "succeeded",
+        progress: { bundleId: "b" },
+        summary: "done",
+        createdAt: NOW,
+        exitCode: null,
+        signal: null,
+        endedAt: null,
+        notify: false,
+      });
+      // The new kinds and states pass the rebuilt CHECK.
+      putJob(sql, {
+        id: "j2",
+        placeId: null,
+        cardId: "app",
+        kind: "exec.ssh",
+        caller: "ana",
+        state: "lost",
+        progress: null,
+        summary: null,
+        createdAt: NOW,
+      });
+      const specOf = (id: string) =>
+        JSON.parse(sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id = ?", id).one().spec) as object;
+      expect(specOf("with-reason")).toMatchObject({ intent: "clean up" });
+      expect(specOf("with-reason")).not.toHaveProperty("reason");
+      expect(specOf("null-reason")).toMatchObject({ intent: null });
+      expect(specOf("null-reason")).not.toHaveProperty("reason");
+      expect(specOf("with-intent")).toMatchObject({ intent: "kept" });
+      expect(sql.exec("SELECT count(*) AS n FROM passes").one()).toEqual({ n: 0 });
+      expect(
+        sql
+          .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs'")
+          .toArray()
+          .map((row) => row.name)
+          .filter((name) => !name.startsWith("sqlite_"))
+          .toSorted(),
+      ).toEqual(["jobs_created_at", "jobs_place_state"]);
+      // A second start does nothing.
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(getJob(sql, "j2")?.state).toBe("lost");
     }));
 
   it("refuses a schema version newer than the code", () =>
@@ -353,7 +458,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values", () =>
+  it("has every table but values, passes and secrets", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -361,7 +466,7 @@ describe("state export", () => {
       const rows = stateRows(sql);
       expect(Object.keys(rows).toSorted()).toEqual(
         Object.keys(TABLES)
-          .filter((name) => name !== "values")
+          .filter((name) => !["values", "passes", "secrets"].includes(name))
           .toSorted(),
       );
       expect(JSON.stringify(rows)).not.toContain("secret");

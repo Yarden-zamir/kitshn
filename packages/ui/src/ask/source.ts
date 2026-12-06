@@ -80,7 +80,7 @@ export function toAskView(ask: KernelAsk): AskView {
     op: ask.op,
     level: shown.map((need) => need.level).reduce(higherLevel),
     command: ask.text,
-    reason: ask.reason,
+    intent: ask.intent,
     requested: view.requested,
     needsPasskey: ask.pending.some((entry) => entry.needsPasskey),
     expiresAt: ask.expiresAt,

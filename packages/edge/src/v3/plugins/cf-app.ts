@@ -436,6 +436,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({ tailId: Schema.String, url: Schema.String }),
         ...onCard("use"),
+        // The CLI sends a Session key to every live-logs op (`compose.logs_live` answers a Pass); this one ignores it.
+        unbound: ["key"],
         async run(_context, input) {
           const { script } = scriptOf(input.cardId);
           const { id, url } = await startWorkerTail(config.api.call, config.accountId, script);

@@ -4,16 +4,17 @@
 // - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from
 //   the Worker to it, and pushes `reach-changed` with each new peer list.
 // - `check` verifies a visitor's Access token and answers from the grant table; `grants-changed` says when to ask again.
-// - `link` names the link proxy for a peer card (Path A). `state-set` and `state` carry the opaque desired state, of
+// - `link` names the link proxy for a peer card (K-1609). `state-set` and `state` carry the opaque desired state, of
 //   this machine or shared by the plugin on every machine.
 // - `attest` signs a token for one subject of the plugin; `call-op` calls `/op` as that subject, or, with no subject,
 //   only the plugin's own card lifecycle ops as the machine. `ask-status` reads an Ask that a `call-op` of a subject made.
 // - `expose` names loopback ports of cards of the plugin's own kinds, as the grant table names them.
+// - `session-open` hands the plugin a Session of its `session` op; `session-frame` carries each whole Session frame
+//   both ways (base64), until either side sends `session-close`.
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
-//   With no attestation, it forwards only the compose log reads, as the machine (logs-bridge.ts).
-import type { CardId, DaemonGrants } from "@kitshn/core/client";
+import { INTENT_HEADER, type CardId, type DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
   BARE_PLUGIN_OPS,
@@ -25,6 +26,7 @@ import {
   verifyAttestation,
 } from "@kitshn/edge/attest";
 import { isReservedPluginName } from "@kitshn/edge/kinds";
+import { decodeFrame } from "@kitshn/core/client";
 import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";
@@ -32,8 +34,13 @@ import { type Socket, createServer } from "node:net";
 import type { Connection, ExposureOutcomes, MachineIdentity, MachineInfo, PluginStates } from "./connect.ts";
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
-import { logsBridgeProblem } from "./logs-bridge.ts";
-import type { ExternalPlugin, OpContext, PluginHost, StreamSink } from "./plugin.ts";
+import type {
+  ExternalPlugin,
+  ExternalSession,
+  ExternalSessionPeer,
+  OpContext,
+  PluginHost,
+} from "./plugin.ts";
 import {
   type AskStatus,
   type Attested,
@@ -56,9 +63,6 @@ export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"]
 
 /** The attestation of one `call-op` lives this long: it proves one call, not a session. */
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
-
-/** The Ask reason header of `/op` (kernel/do.ts). */
-const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 
 /** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
 const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
@@ -84,8 +88,8 @@ export interface SocketDeps {
   /** The socket or pipe of the link proxy (link.ts). */
   readonly linkSocket: string;
   readonly log: (text: string) => void;
-  /** The answer to a `status` message (`kitshn status`). */
-  readonly status: () => LocalStatus;
+  /** The answer to a `status` message (`kitshn status`), with a ping to kitshn at the moment of the call. */
+  readonly status: () => Promise<LocalStatus>;
   readonly keys?: (teamDomain: string) => JWTVerifyGetKey;
   /** The machine: its server, its place id, its Access service token and its attestation key. */
   readonly identity: Pick<
@@ -200,7 +204,6 @@ function refusal(what: string, body: unknown, status: number): KitshnError {
 }
 
 type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => void };
-type OpenStream = { sink: StreamSink; resolve: () => void; reject: (error: Error) => void };
 
 /** One connected plugin process. */
 class PluginSession {
@@ -208,7 +211,9 @@ class PluginSession {
   #buffer = "";
   #nextId = 1;
   readonly #pending = new Map<string, Pending>();
-  readonly #streams = new Map<number, OpenStream>();
+  /** The open Sessions of this plugin's `session` ops, by the number that the daemon gave each. */
+  readonly #sessions = new Map<number, ExternalSessionPeer>();
+  #nextSession = 1;
   readonly #cleanups: Array<() => void> = [];
   #forward: Forward | null = null;
 
@@ -262,7 +267,8 @@ class PluginSession {
     if ((message.type === "register" || message.type === "status") && this.#forward !== null)
       return this.#drop(`sent ${message.type} on a forward connection`);
     if (message.type === "register") return this.#register(message);
-    if (message.type === "status") return this.#reply(message.id, { ok: true, data: this.deps.status() });
+    if (message.type === "status")
+      return this.#reply(message.id, { ok: true, data: await this.deps.status() });
     // Synchronous up to `#forwardSend`, so the body parts keep their order.
     if (message.type === "forward" || message.type === "forward-data" || message.type === "forward-end")
       return this.#forwardPart(message);
@@ -310,16 +316,25 @@ class PluginSession {
           else pending.reject(new Error(message.error));
           return;
         }
-        case "stream-data":
-          this.#streams.get(message.stream)?.sink.write(Buffer.from(message.data, "base64"));
-          return;
-        case "stream-end": {
-          const open = this.#streams.get(message.stream);
-          if (open === undefined) return;
-          this.#streams.delete(message.stream);
-          if (message.error === null) open.resolve();
-          else open.reject(new Error(message.error));
-          return;
+        case "session-frame": {
+          const peer = this.#sessions.get(message.session);
+          // A frame after the client left goes nowhere.
+          if (peer === undefined) return;
+          const frame = new Uint8Array(Buffer.from(message.frame, "base64"));
+          try {
+            decodeFrame(frame);
+          } catch (error) {
+            this.#sessions.delete(message.session);
+            this.#send({ type: "session-close", session: message.session });
+            return peer.end(`the plugin ${name} sent a broken frame: ${errorText(error)}`);
+          }
+          return peer.send(frame);
+        }
+        case "session-close": {
+          const peer = this.#sessions.get(message.session);
+          if (peer === undefined) return;
+          this.#sessions.delete(message.session);
+          return peer.end(message.error);
         }
       }
     } catch (error) {
@@ -346,7 +361,7 @@ class PluginSession {
       version: message.version,
       ops: message.ops,
       call: (op, context) => this.#callPlugin(op, context),
-      stream: (op, context, sink) => this.#streamPlugin(op, context, sink),
+      openSession: (op, context, peer) => this.#openSession(op, context, peer),
     };
     try {
       this.deps.host.registerExternal(external);
@@ -461,7 +476,7 @@ class PluginSession {
         now,
       );
     }
-    if (message.reason !== undefined) headers[ASK_REASON_HEADER] = encodeURIComponent(message.reason);
+    if (message.intent !== undefined) headers[INTENT_HEADER] = encodeURIComponent(message.intent);
     const response = await (this.deps.fetch ?? fetch)(
       new URL(`/op/${message.op}`, this.deps.identity.server),
       {
@@ -549,8 +564,7 @@ class PluginSession {
    * The request of a `forward`, or why the daemon refuses it. The attestation must carry a valid signature of this
    * machine's key, must not be expired, and must name a plugin that this machine allows. The caller sends no
    * credential of its own: the daemon adds the machine's Access service token, and the attestation goes on with it,
-   * so kitshn acts as the attested subject alone and never as the machine. A forward with no attestation reaches only
-   * the ops of the logs bridge (`logsBridgeProblem`), as the machine.
+   * so kitshn acts as the attested subject alone and never as the machine.
    */
   async #forwardCheck(
     message: Extract<PluginMessage, { type: "forward" }>,
@@ -570,12 +584,9 @@ class PluginSession {
       "CF-Access-Client-Id": identity.clientId,
       "CF-Access-Client-Secret": identity.clientSecret,
     };
-    if (message.attest === undefined) {
-      const problem = logsBridgeProblem(url, identity.server);
-      if (problem !== null) return problem;
-      this.deps.log(`forwarded ${url.pathname} with no attestation, as the machine (kitshn logs)`);
-      return { url, headers: machineToken };
-    }
+    // The logs bridge of kitshn 2 is gone (#389): a request with no attestation never acts as the machine.
+    if (message.attest === undefined)
+      return "the daemon forwards only a request with an attestation: set KITSHN_ATTEST or KITSHN_ATTEST_FILE.";
     const key = identity.attestKey();
     if (key === null)
       return "this machine has no machine.key, so it cannot check an attestation. Use kitshn rekey <code> first.";
@@ -650,34 +661,37 @@ class PluginSession {
     });
   }
 
-  #streamPlugin(op: string, context: OpContext, sink: StreamSink): Promise<void> {
-    const stream = this.#nextId++;
-    return new Promise((resolve, reject) => {
-      this.#streams.set(stream, { sink, resolve, reject });
-      sink.signal.addEventListener("abort", () => {
-        if (!this.#streams.delete(stream)) return;
-        this.#send({ type: "stream-close", stream });
-        resolve();
-      });
-      this.#send({
-        type: "stream-open",
-        stream,
-        op,
-        cardId: context.cardId,
-        caller: context.caller,
-        input: context.input,
-      });
+  /** A Session of a `session` op of this plugin: the frames pass both ways until either side closes it. */
+  #openSession(op: string, context: OpContext, peer: ExternalSessionPeer): ExternalSession {
+    const session = this.#nextSession++;
+    this.#sessions.set(session, peer);
+    this.#send({
+      type: "session-open",
+      session,
+      op,
+      cardId: context.cardId,
+      caller: context.caller,
+      input: context.input,
     });
+    return {
+      frame: (frame) => {
+        if (this.#sessions.has(session))
+          this.#send({ type: "session-frame", session, frame: Buffer.from(frame).toString("base64") });
+      },
+      close: () => {
+        if (this.#sessions.delete(session)) this.#send({ type: "session-close", session });
+      },
+    };
   }
 
   #closed() {
     this.#forward?.abort.abort();
+    for (const peer of this.#sessions.values()) peer.end(`the plugin ${this.#name ?? ""} closed its socket`);
+    this.#sessions.clear();
     for (const cleanup of this.#cleanups) cleanup();
     const gone = new Error(`the plugin ${this.#name ?? ""} closed its socket`);
     for (const pending of this.#pending.values()) pending.reject(gone);
-    for (const open of this.#streams.values()) open.reject(gone);
     this.#pending.clear();
-    this.#streams.clear();
   }
 }
 

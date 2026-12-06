@@ -1,12 +1,28 @@
 // The v3 recipe and CLI. The package root moves here at the cutover (docs/v3/architecture.md section 7).
 export {
+  buildActionArgv,
   defineApp,
   defineApps,
   validateRecipe,
+  RecipeAction,
+  RecipeActions,
+  type ActionParam,
+  type ActionParamValue,
   type App,
   type Apps,
   type Backup,
   type RecipeIssue,
 } from "./recipe.ts";
-export { askLink, credentials, opClient, type Fetch, type OpAnswer, type OpClient } from "./client.ts";
-export { runCli, EXIT, USAGE, type CliIo } from "./cli.ts";
+export {
+  askLink,
+  credentials,
+  opClient,
+  type Credentials,
+  type Fetch,
+  type OpAnswer,
+  type OpClient,
+} from "./client.ts";
+export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, type CliIo } from "./cli.ts";
+export { runSshShim } from "./ssh-shim.ts";
+export { SSH_PROXY_FLAG } from "./remote.ts";
+export { liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";

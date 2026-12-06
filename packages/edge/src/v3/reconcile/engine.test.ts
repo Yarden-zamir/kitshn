@@ -42,6 +42,27 @@ describe("reconcile", () => {
     expect(second).toMatchObject({ calls: 0, settled: true });
   });
 
+  it("opens every session host that the kitshn sessions app guards, not only its domain", async () => {
+    const { store, cf } = setup();
+    const hosts = ["kitshn-s-mac.example.com", "kitshn-s-pi.example.com"];
+    const session = (hostname: string) =>
+      exposure(
+        { kind: "tunnel", tunnelId: "tun-1", service: "unix:/run/kitshn/session.sock", offline: false },
+        hostname,
+      );
+    const sessions = { hostnames: hosts, people: ["alice@example.com"], tokenIds: [] };
+    const desired = plan(world([]), hosts.map(session), T0, "off", { sessions }).objects;
+    expect(await reconcile({ desired, store, client: cf, now: T0 })).toMatchObject({ settled: true });
+    expect(cf.take()).toEqual([
+      "put access_policy",
+      "put access_app",
+      "put tunnel_ingress",
+      "put dns",
+      "put dns",
+    ]);
+    for (const host of hosts) expect(applied(store, "dns", host)?.id, host).toEqual(expect.any(String));
+  });
+
   it("updates an adopted v2 Access app in place and keeps its id and AUD", async () => {
     const legacy = {
       id: "app-v2",

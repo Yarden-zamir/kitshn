@@ -336,6 +336,8 @@ describe("card menu", () => {
     expect(within(move).getByRole("group", { name: "Access after the change" })).toBeTruthy();
     expect(within(move).queryByRole("button", { name: /^Add a Member/ })).toBeNull();
     await userEvent.click(within(move).getByRole("button", { name: /^Games/ }));
+    // Games asks dana: an empty Why sends the move with no intent.
+    await userEvent.click(within(await dialog("Ask dana")).getByRole("button", { name: "Send Ask" }));
     expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" });
 
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });

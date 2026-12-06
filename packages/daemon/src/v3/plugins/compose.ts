@@ -481,16 +481,18 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
           };
         },
       },
+      /** A Session that follows the logs from the last 100 lines until the client closes it. */
       "compose.logs_live": {
-        mode: "stream",
+        mode: "session",
         level: "use",
-        async run(context, sink) {
+        async open(context, io) {
           const cardId = cardOf(context, "compose.logs_live");
-          await runner.stream(
+          const code = await runner.stream(
             [...compose(cardId, "logs", "--no-color", "--follow", "--tail", "100")],
-            sink.write,
-            sink.signal,
+            (bytes, output) => io.write(bytes, output),
+            io.signal,
           );
+          return { code, signal: null };
         },
       },
       "compose.remove": {

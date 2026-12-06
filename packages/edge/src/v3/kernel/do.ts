@@ -2,6 +2,8 @@
 import {
   KITSHN_ROOM_ID,
   ASK_DURATIONS,
+  INTENT_HEADER,
+  INTENT_MAX_CHARS,
   cardTarget,
   effectiveAudience,
   evaluateRule,
@@ -42,15 +44,14 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
-import {
-  ASK_REASON_MAX_CHARS,
-  answerableAsks,
-  argsHash,
-  askUrl,
-  askView,
-  pendingAsks,
-  type AskSpec,
-} from "./asks.ts";
+import { answerableAsks, askUrl, askView, pendingAsks, sha256Hex, type AskSpec } from "./asks.ts";
+import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
+import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
+import { ACTIVE_JOB_STATES } from "../db/schema.ts";
+import { isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { prunePasses, redeemPass } from "./passes.ts";
+import { passHash, sessionHostname } from "@kitshn/core";
+import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
   resolveContent,
@@ -61,7 +62,12 @@ import {
 import { backups, dailyBackupCards, nextDailyBackupAt, type Backups, type BucketLister } from "./backup.ts";
 import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
-import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
+import {
+  reconcileCloudflare,
+  relayServiceToken,
+  type AccountApi,
+  type CloudflareConfig,
+} from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import {
   ConnectBridge,
@@ -69,6 +75,7 @@ import {
   OFFLINE,
   machineMember,
   placeKey,
+  isSessionHost,
   placeOfClient,
   tunnelHostProblem,
   type ConnectConfig,
@@ -108,6 +115,7 @@ import {
   VAPID_META_KEY,
   askPushMessage,
   askPushTargets,
+  jobEndPush,
   jobPushes,
   machinePush,
   nextOfflineDue,
@@ -167,31 +175,39 @@ export const ALARM_RETRY_MS = 60 * 1000;
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
 export const TAB_TAG = "kitshn:tab";
 
+/** The name of the sealed SSH CA in the `secrets` table. */
+const SSH_CA_SECRET = "ssh-ca";
+/** The name of the sealed Access service token of the session relay in the `secrets` table. */
+const RELAY_TOKEN_SECRET = "session-relay-token";
+
+/** The Access service token of the session relay, as the `secrets` table keeps it. */
+const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
+type RelayToken = typeof RelayToken.Type;
+
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
-/** Why the caller asks, URI-encoded, if the call makes an Ask. The approver sees it as the caller's own words. */
-export const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
 export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
 
 /** The Ask hint of an `/op` request, or a message that says what is wrong with its headers. */
 function askHint(request: Request): AskHint | string {
-  const rawReason = request.headers.get(ASK_REASON_HEADER);
-  let reason: string | null = null;
-  if (rawReason !== null) {
+  // Why the caller asks, URI-encoded. The approver sees it as the caller's own words.
+  const rawIntent = request.headers.get(INTENT_HEADER);
+  let intent: string | null = null;
+  if (rawIntent !== null) {
     try {
-      reason = decodeURIComponent(rawReason).trim() || null;
+      intent = decodeURIComponent(rawIntent).trim() || null;
     } catch {
-      return `${ASK_REASON_HEADER} is not URI-encoded text.`;
+      return `${INTENT_HEADER} is not URI-encoded text.`;
     }
-    if (reason !== null && reason.length > ASK_REASON_MAX_CHARS)
-      return `${ASK_REASON_HEADER} holds at most ${ASK_REASON_MAX_CHARS} characters.`;
+    if (intent !== null && intent.length > INTENT_MAX_CHARS)
+      return `${INTENT_HEADER} holds at most ${INTENT_MAX_CHARS} characters.`;
   }
   const rawDuration = request.headers.get(ASK_DURATION_HEADER);
   const requestedDuration =
     rawDuration === null ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
   if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { reason, requestedDuration, labels: null };
+  return { intent, requestedDuration, labels: null };
 }
 
 /**
@@ -210,7 +226,7 @@ interface OpCaller {
  * can rename the set or remove a leaf from it and kitshn still finds it. It has the form of a core Member id.
  */
 export const attestedGroupId = async (placeId: string, plugin: string, group: string) =>
-  `grp-${(await argsHash(attestedGroupName(placeId, plugin, group))).slice(0, 40)}` as MemberId;
+  `grp-${(await sha256Hex(attestedGroupName(placeId, plugin, group))).slice(0, 40)}` as MemberId;
 
 const STATUS: Record<OpError["code"], number> = {
   invalid: 400,
@@ -270,10 +286,7 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
   }
 };
 
-const answer = (outcome: OpOutcome) =>
-  outcome.stream === undefined
-    ? Response.json(outcome.result, { status: statusOf(outcome.result) })
-    : new Response(outcome.stream, { headers: { "content-type": "application/octet-stream" } });
+const answer = (outcome: OpOutcome) => Response.json(outcome.result, { status: statusOf(outcome.result) });
 
 const count = (sql: SqlStorage, query: string, ...bindings: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...bindings).one().n;
@@ -356,6 +369,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
   private backupsOnce: Backups | null | undefined;
+  private askKeyOnce: Promise<Uint8Array<ArrayBuffer>> | undefined;
+  private secretsKeyOnce: Promise<CryptoKey> | undefined;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
@@ -365,8 +380,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
     startStorage(ctx.storage, Date.now());
-    // A tab's keepalive gets its answer without waking the object.
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
     closeUntagged(ctx);
   }
 
@@ -376,6 +391,150 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected createPlugins(_sql: SqlStorage): readonly (Plugin | PluginOff)[] {
     return [];
+  }
+
+  /**
+   * The Worker secret KITSHN_STORES_KEY, from which the kernel derives its own keys (secrets.ts). null in the base
+   * class: the Ask binding key then comes from a seed in `meta`, and the kernel keeps no secret (no SSH CA, no relay).
+   */
+  protected masterKey(): string | null {
+    return null;
+  }
+
+  /** K-1714: the key of `askBinding`, derived once per instance. */
+  protected askKey(): Promise<Uint8Array<ArrayBuffer>> {
+    this.askKeyOnce ??= askBindingKey(this.ctx.storage.sql, this.masterKey());
+    return this.askKeyOnce;
+  }
+
+  /** The key of the `secrets` table; null without a master key, so the kernel keeps no secret. */
+  private secretsKey(): Promise<CryptoKey> | null {
+    const master = this.masterKey();
+    if (master === null) return null;
+    this.secretsKeyOnce ??= secretsKey(master);
+    return this.secretsKeyOnce;
+  }
+
+  /** The SSH user CA of `exec.ssh`, made on first use (ssh.ts); null without a master key. */
+  private async sshCa(): Promise<StoredCa | null> {
+    const key = this.secretsKey();
+    if (key === null) return null;
+    const text = await secretOnce(this.ctx.storage.sql, await key, SSH_CA_SECRET, async () =>
+      JSON.stringify(await newSshCa()),
+    );
+    return JSON.parse(text) as StoredCa;
+  }
+
+  /**
+   * The values of the stores that a process gets (`--secrets`), through `stores.inject` as the caller, so the preview
+   * rules of the stores apply. The one rule ran on the call already.
+   */
+  private async injectStores(
+    caller: { readonly memberId: MemberId; readonly preview: boolean },
+    stores: readonly CardId[],
+  ): Promise<Readonly<Record<string, string>>> {
+    const registry = this.registry();
+    if (!registry.ops.has("stores.inject"))
+      throw new PluginError(
+        "refused",
+        "The stores plugin is off (KITSHN_STORES_KEY), so no process gets store keys.",
+      );
+    const values: Record<string, string> = {};
+    for (const cardId of stores) {
+      const call = registry.prepare("stores.inject", { cardId, keys: null });
+      const output = (await registry.run(call, { caller, now: Date.now(), body: null })) as {
+        readonly values: Readonly<Record<string, string>>;
+      };
+      Object.assign(values, output.values);
+    }
+    return values;
+  }
+
+  /** The service token of the session relay, or null while kitshn has none. */
+  private async relayToken(): Promise<RelayToken | null> {
+    const key = this.secretsKey();
+    if (key === null) return null;
+    const text = await readSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET);
+    return text === null ? null : Schema.decodeUnknownSync(Schema.fromJsonString(RelayToken))(text);
+  }
+
+  /**
+   * The service token of the session relay (section 3), made once through the API token, so the Worker
+   * reaches session hosts behind the `kitshn sessions` app. It lives sealed in `secrets`, never in the state export.
+   * The reconciler calls it before each run. A failure is logged, and the relay stays off until a later run.
+   */
+  private async ensureRelayToken(): Promise<RelayToken | null> {
+    const key = this.secretsKey();
+    const account = this.accountApi();
+    if (key === null) return null;
+    const stored = await this.relayToken();
+    if (stored !== null || account === null) return stored;
+    try {
+      const value: RelayToken = await relayServiceToken(account);
+      await writeSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET, JSON.stringify(value));
+      return value;
+    } catch (tokenError) {
+      console.error("v3 made no service token for the session relay; it stays off", tokenError);
+      return null;
+    }
+  }
+
+  /**
+   * RPC of the Worker: where the relay (`/session` on the admin host) sends the WebSocket of a Pass, for a browser
+   * that cannot reach the session host itself. The host comes from the stored Pass, never from the request, and only
+   * the caller of the Pass gets it. The relay adds its own service token; the Pass and its key proof still decide.
+   */
+  async sessionRelay(
+    identity: typeof ForwardedCaller.Type,
+    passId: string,
+  ): Promise<
+    | { readonly ok: true; readonly host: string; readonly clientId: string; readonly clientSecret: string }
+    | { readonly ok: false; readonly status: number; readonly message: string }
+  > {
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    const memberId = findLeaf(graph, identity.verifier, identity.externalId);
+    const pass = store.getPass(sql, await passHash(passId));
+    const now = Date.now();
+    if (
+      memberId === null ||
+      pass === null ||
+      pass.caller !== memberId ||
+      pass.expiresAt <= now ||
+      pass.usedNonce !== null
+    )
+      return { ok: false, status: 404, message: "No such Pass for you." };
+    const zone = this.deployment()?.zone ?? null;
+    const host = zone === null ? null : sessionHostname(pass.placeId, zone);
+    const token = await this.relayToken();
+    if (host === null || token === null)
+      return { ok: false, status: 503, message: "This kitshn has no session relay. Open the direct URL." };
+    return { ok: true, host, clientId: token.clientId, clientSecret: token.clientSecret };
+  }
+
+  /** What the exec ops need (exec.ts); undefined without `/connect`. */
+  private execRuntime(): ExecRuntime | undefined {
+    const bridge = this.bridge();
+    if (bridge === null) return undefined;
+    const deployment = this.deployment();
+    return {
+      zone: deployment?.zone ?? null,
+      host: deployment?.host ?? null,
+      connected: (placeId) => bridge.connected(placeId),
+      startJob: (placeId, jobId, spec, wait) => bridge.startJob(placeId, jobId, spec, wait),
+      stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
+      jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
+      osUser: (placeId) => bridge.osUser(placeId),
+      inject: (caller, stores) => this.injectStores(caller, stores),
+      sshCertificate:
+        this.secretsKey() === null
+          ? null
+          : async (request) => {
+              const ca = await this.sshCa();
+              if (ca === null) throw new PluginError("refused", "This kitshn has no SSH CA.");
+              return signUserCertificate(ca, request);
+            },
+    };
   }
 
   /** The release, admin host and zone of this kitshn, for `plugins.list` and the frame check of site metadata. */
@@ -502,6 +661,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const claimed = claimedHostnames(sql, loadGraph(sql));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
+      // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
+      if (isSessionHost(host))
+        throw new PluginError("refused", `Hostname ${host} is a session host of a machine (kitshn-s-*).`);
       if (cf !== null) {
         if (cf.reservedHosts.has(host))
           throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
@@ -600,6 +762,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
       ),
     );
+  }
+
+  /** Pushes the end of a Job to its caller, when the run asked for it (`notify`, `jobEndPush`). */
+  private async pushJobEnd(jobId: string): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const job = store.getJob(sql, jobId);
+    if (job === null) return;
+    const batch = jobEndPush(sql, loadGraph(sql), job, Date.now());
+    if (batch !== null)
+      await this.deliverPush(batch.targets, batch.message, { urgency: "normal", event: `job:${jobId}` });
   }
 
   /**
@@ -731,6 +903,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin({
       sql,
       storage: this.ctx.storage,
+      askKey: () => this.askKey(),
       machineStatus: (placeId) => this.machineStatus(placeId),
       bridge,
       publish,
@@ -805,6 +978,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 }),
               (bundleId) => this.onBundleDone(bundleId),
               (placeId) => this.machineWentOffline(placeId, Date.now()),
+              {
+                redeem: (placeId, message) =>
+                  redeemPass(this.ctx.storage, placeId, message, Date.now(), {
+                    inject: (caller, stores) => this.injectStores(caller, stores),
+                  }),
+                sshCaPublicKey: async () => {
+                  const ca = await this.sshCa();
+                  return ca === null ? null : caPublicLine(ca);
+                },
+              },
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -818,7 +1001,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private registryFor(name: string, input: unknown): Registry {
     const edge = this.registry();
-    if (isOpName(name) || edge.ops.has(name) || edge.plugins.has(name.slice(0, name.indexOf("."))))
+    if (
+      isOpName(name) ||
+      isExecOp(name) ||
+      edge.ops.has(name) ||
+      edge.plugins.has(name.slice(0, name.indexOf(".")))
+    )
       return edge;
     const machine = this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input) ?? null;
     if (machine === null) return edge;
@@ -1434,13 +1622,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     input: unknown,
     body: ReadableStream<Uint8Array> | null = null,
   ): Promise<OpOutcome> {
+    const askKey = await this.askKey();
+    const exec = this.execRuntime();
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
+      askKey,
       registry: this.registryFor(name, input),
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
       host: this.deployment()?.host ?? null,
+      ...(exec === undefined ? {} : { exec }),
     });
     this.publish(outcome.events);
     for (const { event } of outcome.events)
@@ -1462,9 +1654,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   publish(broadcasts: readonly Broadcast[]): void {
     if (broadcasts.some(({ event }) => event.type === "graph.changed")) this.pushGrants();
-    for (const { event } of broadcasts)
-      if (event.type === "job.updated" && event.state === "failed")
+    for (const { event } of broadcasts) {
+      if (event.type !== "job.updated") continue;
+      if (event.state === "failed")
         this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
+      if (!(ACTIVE_JOB_STATES as readonly string[]).includes(event.state))
+        this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
+    }
     for (const { event, to } of broadcasts) {
       const sockets =
         to === "all"
@@ -1522,11 +1718,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (offlineError) {
       console.error("v3 offline episodes not read", offlineError);
     }
+    // A5: an expired Pass that no daemon redeemed ends its Job, so the Job never stays queued.
+    const pass = store.nextPassExpiry(sql);
     const times = [
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
       daily,
       offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
+      pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
     ].filter((time): time is number => time !== null);
     if (times.length === 0) return;
     const next = Math.min(...times);
@@ -1544,6 +1743,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.retryWorkerRoutes.clear();
       this.clearWorkerRouteBackoff(pending);
     }
+    const relay = await this.ensureRelayToken();
     const result = await reconcileCloudflare({
       sql,
       graph: loadGraph(sql),
@@ -1551,6 +1751,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       config,
       now,
       expired,
+      relayTokenId: relay?.id ?? null,
     });
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants();
@@ -1590,6 +1791,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const now = Date.now();
       for (const expiredBundle of sweepExpiredBundles(this.ctx.storage.sql, now))
         this.onBundleDone(expiredBundle);
+      try {
+        const sql = this.ctx.storage.sql;
+        const ended = this.ctx.storage.transactionSync(() => prunePasses(sql, now));
+        if (ended.length > 0) this.publish(ended.map(jobEvent));
+      } catch (passError) {
+        console.error("v3 expired Passes not pruned", passError);
+      }
       const expired = store.expiredWires(this.ctx.storage.sql, now);
       this.reconcileAgain = false;
       let due: number | null;

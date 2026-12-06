@@ -21,7 +21,13 @@ interface View {
   readonly themes: readonly Theme[];
   readonly shots: readonly Shot[];
 }
-type Shot = "fit" | "full" | "overview" | "settings";
+/**
+ * `ask`: the /ask page of the demo exec Ask. `why`: the "Why?" step of a move that asks dana. `actions`: the Action
+ * buttons and Jobs of riffle. `logs`: its live logs over a Session. `job`: the output of a failed Job, with its exit.
+ * `gated`: the output of another caller's Job on studio, which waits for your passkey.
+ */
+type Shot = "fit" | "full" | "overview" | "settings" | "ask" | "why" | "actions" | "logs" | "job" | "gated";
+const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
 
 const VIEWS: readonly View[] = [
   {
@@ -29,9 +35,9 @@ const VIEWS: readonly View[] = [
     width: 1440,
     height: 900,
     themes: ["light", "dark"],
-    shots: ["fit", "full", "overview", "settings"],
+    shots: ["fit", "full", "overview", "settings", ...EXEC_SHOTS],
   },
-  { name: "mobile", width: 390, height: 844, themes: ["light", "dark"], shots: ["fit"] },
+  { name: "mobile", width: 390, height: 844, themes: ["light", "dark"], shots: ["fit", ...EXEC_SHOTS] },
 ];
 
 const { values } = parseArgs({
@@ -128,7 +134,62 @@ async function zoomTo(page: Page, lod: Lod) {
   throw new Error(`The map did not reach the ${lod} detail level after 20 zoom clicks.`);
 }
 
+/** Opens the card panel of `title`: riffle is the demo app with Actions, Jobs and live logs. */
+async function openCard(page: Page, title: string) {
+  await page
+    .getByRole("button", { name: new RegExp(`^${title}`) })
+    .first()
+    .press("Enter");
+  const panel = page.getByRole("dialog", { name: title, exact: true });
+  await panel.waitFor();
+  return panel;
+}
+
+async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
+  if (shot === "ask") return;
+  if (shot === "gated") {
+    const studio = await openCard(page, "studio");
+    await studio
+      .getByRole("listitem", { name: "exec.run succeeded" })
+      .getByRole("button", { name: "Output" })
+      .click();
+    const output = studio.getByRole("region", { name: /^Output of/ });
+    await output.getByText("NOT STARTED", { exact: true }).waitFor();
+    await output.scrollIntoViewIfNeeded();
+    return;
+  }
+  const panel = await openCard(page, "riffle");
+  if (shot === "why") {
+    await panel.getByRole("button", { name: "Move ▾" }).click();
+    await panel
+      .getByRole("group", { name: "Move to" })
+      .getByRole("button", { name: /^Games/ })
+      .click();
+    const why = page.getByRole("dialog", { name: "Ask dana" });
+    await why
+      .getByRole("textbox", { name: "Why? · optional" })
+      .fill("Game night: the family reads the feed there.");
+  } else if (shot === "actions") {
+    await panel.getByRole("region", { name: "Deploys / Jobs" }).getByRole("listitem").first().waitFor();
+    await panel.getByRole("region", { name: "Actions" }).scrollIntoViewIfNeeded();
+  } else if (shot === "logs") {
+    // The demo Session plays a line every 450 ms.
+    await page.waitForTimeout(3200);
+    await panel.getByRole("region", { name: "Logs of riffle" }).scrollIntoViewIfNeeded();
+  } else {
+    await panel
+      .getByRole("listitem", { name: "exec.run failed" })
+      .getByRole("button", { name: "Output" })
+      .click();
+    const output = panel.getByRole("region", { name: /^Output of/ });
+    await output.getByText("EXIT 3", { exact: true }).waitFor();
+    await output.scrollIntoViewIfNeeded();
+  }
+}
+
 async function shoot(page: Page, shot: Shot) {
+  if ((EXEC_SHOTS as readonly Shot[]).includes(shot))
+    return shootExec(page, shot as (typeof EXEC_SHOTS)[number]);
   const fit = page.getByRole("button", { name: "Fit", exact: true });
   await fit.click();
   if (shot === "full" || shot === "overview") {
@@ -162,8 +223,13 @@ try {
           if (window === window.top) localStorage.setItem("kitshn-theme", value);
         }, theme);
         const page = await context.newPage();
-        await page.goto(`${server.url}?demo=1`);
-        await page.getByRole("application", { name: "Rooms map" }).waitFor();
+        if (shot === "ask") {
+          await page.goto(`${server.url}ask/ask-prune?demo=1`);
+          await page.getByText(/^ASK \d+ OF \d+$/).waitFor();
+        } else {
+          await page.goto(`${server.url}?demo=1`);
+          await page.getByRole("application", { name: "Rooms map" }).waitFor();
+        }
         await page.waitForLoadState("networkidle");
         await shoot(page, shot);
         const file = resolve(out, `${view.name}-${shot}-${theme}.png`);

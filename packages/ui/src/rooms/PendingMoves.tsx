@@ -10,6 +10,7 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { useState, type CSSProperties } from "react";
+import { AskDoes, AskSays, AskWho } from "../ask/AskParts.tsx";
 import { approveInput, defaultChoice } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { resultNotice } from "../lib/op.ts";
@@ -315,7 +316,11 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
       }
     >
       <div className="pending-detail">
-        <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />
+        <AskDoes ask={ask}>
+          <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />
+        </AskDoes>
+        <AskSays ask={ask} />
+        <AskWho ask={ask} />
         <p className="pending-status">
           <span className={cx("tag", move.mine ? "info" : "accent")}>
             {move.mine ? "Yours" : "To answer"}
@@ -323,11 +328,6 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
           <span>{whoLine(move)}</span>
           <span className="muted mono">expires {endsIn(ask.expiresAt, now)}</span>
         </p>
-        {ask.reason !== null && (
-          <blockquote className="pending-reason">
-            <span className="label">Reason</span> {ask.reason}
-          </blockquote>
-        )}
         {move.mine && (
           <p className="muted">
             When {ask.approver} approves, move the card again: the approved move runs once.

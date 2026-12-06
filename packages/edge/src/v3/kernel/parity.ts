@@ -471,14 +471,22 @@ const PUSH_TITLE_MAX = 200;
 const PUSH_BODY_MAX = 900;
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-/** The push of a new Ask, in the shape that `packages/ui/public/sw.js` shows. A tap opens `path`, the Approval UI of the Ask. */
+/** The intent in an Ask push: the caller's own words are not trusted, so a push shows only their start. */
+const PUSH_INTENT_MAX = 80;
+
+/**
+ * The push of a new Ask, in the shape that `packages/ui/public/sw.js` shows. It leads with the trusted text of the
+ * call; the intent of the caller comes after it, cut short, so a long intent cannot push the real call off a lock
+ * screen. A tap opens `path`, the Approval UI of the Ask, which shows the whole intent apart from the call.
+ */
 export function askPushMessage(graph: Graph, ask: store.Ask) {
   const spec = decodeSpec(ask.spec);
-  const body = spec.reason === null ? spec.text : `${spec.text}\nWhy: ${spec.reason}`;
+  const who = askTitle(graph, ask);
+  const body = spec.intent === null ? who : `${who}. They say: ${clip(spec.intent, PUSH_INTENT_MAX)}`;
   return {
     id: `ask:${ask.id}`,
     tag: `ask:${ask.id}`,
-    title: clip(askTitle(graph, ask), PUSH_TITLE_MAX),
+    title: clip(spec.text, PUSH_TITLE_MAX),
     body: clip(body, PUSH_BODY_MAX),
     path: `/ask/${encodeURIComponent(ask.id)}`,
   };
@@ -559,6 +567,32 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
       targets.filter(({ viewer }) => !named.has(viewer)),
     ),
   ].filter((each) => each.targets.length > 0);
+}
+
+/**
+ * The push of a Job that ended, to the devices of its caller, when the run asked for it (`notify`) and the caller did
+ * not mute Jobs. A failed Job pushes through `jobPushes` already, so it gets none here. The message never holds the
+ * argv or the output, only the summary of the row (the program or the Action) and how it ended.
+ */
+export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch | null {
+  if (job.notify !== true || job.state === "failed") return null;
+  const caller = job.caller as MemberId;
+  if (activeMutes(readMutes(sql, caller), now).job !== undefined) return null;
+  const targets = readDevices(sql, caller).map((device) => ({ viewer: caller, device }));
+  if (targets.length === 0) return null;
+  const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
+  const what = `${job.summary ?? job.kind}${card === undefined ? "" : ` on ${cardTitle(card)}`}`;
+  const how =
+    job.state === "succeeded"
+      ? "ended"
+      : job.exitCode !== null && job.exitCode !== undefined
+        ? `${job.state} (exit ${job.exitCode})`
+        : job.state;
+  const id = `job:${job.id}`;
+  return {
+    targets,
+    message: { id, tag: id, title: clip(`${what} ${how}`, PUSH_TITLE_MAX), body: "", path: "/" },
+  };
 }
 
 /** The push of a machine that stayed offline, to the people who reach its place card. A tap opens the map. */

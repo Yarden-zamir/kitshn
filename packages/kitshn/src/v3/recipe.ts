@@ -1,7 +1,15 @@
 // The v3 recipe (docs/v3/architecture.md section 1.2, capabilities 6 and 7). Each app has exactly one plugin field: a
 // typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one. The CLI reads `kitshn.config.ts`
 // without running it, as in kitshn 2 (K-802), so a recipe holds values only.
-import { kernelOps, opNames } from "@kitshn/core";
+import {
+  ACTION_NAME,
+  UnknownPlaceholder,
+  fillPlaceholders,
+  kernelOps,
+  keysMatch,
+  opNames,
+  placeholdersOf,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { AppKey, deployOrder, workerBindingNames } from "../recipe.ts";
 
@@ -71,6 +79,152 @@ const CfAppAssets = Schema.Struct({
     ]),
   ),
 });
+
+/**
+ * A param of an Action, which a caller fills: an integer in a range, one of a list of words, or a text that matches
+ * `pattern` in full (and that never starts with `-`, so it cannot become an option). `maxLength` defaults to 256.
+ */
+const ActionParam = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("int"), min: Schema.Int, max: Schema.Int }),
+  Schema.Struct({
+    type: Schema.Literal("enum"),
+    values: Schema.Array(Text.check(Schema.isMaxLength(256))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(50),
+      Schema.isUnique(),
+    ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("string"),
+    pattern: Text.check(Schema.isMaxLength(256)),
+    maxLength: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 }))),
+  }),
+]);
+export type ActionParam = typeof ActionParam.Type;
+
+/**
+ * A named command of a card (K-1781). `run` is the argv; each `{param}` in it takes the value of that
+ * param, inside its one element. `level`: what a caller needs on the card (`action.<name>` at that level). `service`:
+ * the Compose service that runs it in its container; without it, it runs on the host, which needs `exec.run` or full
+ * `control` on the machine at deploy time. A service name cannot start with `-`, so `docker compose exec` never reads
+ * it as an option.
+ */
+export const RecipeAction = Schema.Struct({
+  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  level: Schema.Literals(["use", "control"]),
+  run: Command,
+  service: Schema.optionalKey(
+    Text.check(Schema.makeFilter((name) => !name.startsWith("-") || "starts with -")),
+  ),
+  params: Schema.optionalKey(
+    Schema.Record(Schema.String, ActionParam).check(
+      Schema.isMaxProperties(20),
+      keysMatch(ACTION_NAME, "param"),
+    ),
+  ),
+});
+export type RecipeAction = typeof RecipeAction.Type;
+/** The Actions of an app, by name. A deploy writes them to the `actions` key of the card body. */
+export const RecipeActions = Schema.Record(Schema.String, RecipeAction).check(
+  Schema.isMaxProperties(20),
+  keysMatch(ACTION_NAME, "Action"),
+);
+
+/** The value of an Action param, as a caller sends it. An `int` param also takes its decimal text. */
+export type ActionParamValue = string | number;
+
+/** The longest text param, unless the Action sets `maxLength`. */
+export const ACTION_TEXT_MAX = 256;
+
+const DECIMAL = /^-?[0-9]{1,15}$/;
+
+/** The text that one param fills into its element, or why the value does not fit the param. */
+function paramText(name: string, param: ActionParam, value: ActionParamValue): string | { error: string } {
+  switch (param.type) {
+    case "int": {
+      const number = typeof value === "number" ? value : DECIMAL.test(value) ? Number(value) : Number.NaN;
+      return Number.isSafeInteger(number) && number >= param.min && number <= param.max
+        ? String(number)
+        : { error: `${name} is an integer from ${param.min} to ${param.max}.` };
+    }
+    case "enum":
+      return typeof value === "string" && param.values.includes(value)
+        ? value
+        : { error: `${name} is one of ${param.values.join(", ")}.` };
+    case "string": {
+      const max = param.maxLength ?? ACTION_TEXT_MAX;
+      if (typeof value !== "string" || value.length > max)
+        return { error: `${name} is a text of at most ${max} characters.` };
+      // A value that starts with `-` could turn into an option of the command, and NUL cannot be in an argument.
+      if (value.startsWith("-") || value.includes("\0"))
+        return { error: `${name} cannot start with - or hold NUL.` };
+      return new RegExp(`^(?:${param.pattern})$`, "u").test(value)
+        ? value
+        : { error: `${name} does not match ${param.pattern}.` };
+    }
+  }
+}
+
+/**
+ * The argv of one run of `action` with the caller's `params`: each `{param}` of `run` takes its value inside its own
+ * element, so a value never adds or splits an argument. Every param of the Action is needed, and no other.
+ */
+export function buildActionArgv(
+  action: RecipeAction,
+  params: Readonly<Record<string, ActionParamValue>>,
+): { readonly ok: true; readonly argv: readonly string[] } | { readonly ok: false; readonly error: string } {
+  const declared = action.params ?? {};
+  const extra = Object.keys(params).find((name) => !Object.hasOwn(declared, name));
+  if (extra !== undefined) return { ok: false, error: `The Action takes no param ${extra}.` };
+  const texts = new Map<string, string>();
+  for (const [name, param] of Object.entries(declared)) {
+    if (!Object.hasOwn(params, name)) return { ok: false, error: `The Action needs the param ${name}.` };
+    const text = paramText(name, param, params[name]!);
+    if (typeof text !== "string") return { ok: false, error: text.error };
+    texts.set(name, text);
+  }
+  try {
+    const argv = action.run.map((element) =>
+      fillPlaceholders(element, (name) => {
+        const text = texts.get(name);
+        if (text === undefined) throw new UnknownPlaceholder(name);
+        return text;
+      }),
+    );
+    return { ok: true, argv };
+  } catch (error) {
+    if (error instanceof UnknownPlaceholder) return { ok: false, error: error.message };
+    throw error;
+  }
+}
+
+/** Every rule of the Actions of an app that the schema cannot hold. */
+function actionIssues(
+  field: PluginField,
+  actions: Readonly<Record<string, RecipeAction>>,
+  issue: (path: string, message: string) => void,
+) {
+  if (field !== "compose") return issue("actions", "Only a compose app takes Actions.");
+  for (const [name, action] of Object.entries(actions)) {
+    const used = new Set(action.run.flatMap(placeholdersOf));
+    const declared = action.params ?? {};
+    for (const placeholder of used)
+      if (!Object.hasOwn(declared, placeholder))
+        issue(`actions.${name}.run`, `{${placeholder}} names no param of the Action.`);
+    for (const [param, spec] of Object.entries(declared)) {
+      if (!used.has(param))
+        issue(`actions.${name}.params.${param}`, "The run command does not use this param.");
+      if (spec.type === "int" && spec.min > spec.max)
+        issue(`actions.${name}.params.${param}`, "min is above max.");
+      if (spec.type === "string")
+        try {
+          new RegExp(spec.pattern, "u");
+        } catch {
+          issue(`actions.${name}.params.${param}.pattern`, "The pattern is no regular expression.");
+        }
+    }
+  }
+}
 
 /** The plugin fields of an app. Exactly one of them is set; `validateRecipe` checks it. */
 const pluginFields = {
@@ -182,6 +336,8 @@ const App = Schema.Struct({
     }),
   ),
   backup: Schema.optionalKey(Backup),
+  /** Named commands that callers run on the card with typed params (`action.<name>`). Compose apps only. */
+  actions: Schema.optionalKey(RecipeActions),
 });
 /** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
 export type App = typeof App.Encoded;
@@ -315,6 +471,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
       issue(`previews.stores.${store}`, "A preview store must differ from the store it replaces.");
   }
 
+  if (app.actions !== undefined) actionIssues(field, app.actions, issue);
   if (app.backup === undefined) return issues;
   if (!target.backup) issue("backup", `A ${field} app has no backup: only machine apps do.`);
   else backupIssues(field, app.backup, issue);

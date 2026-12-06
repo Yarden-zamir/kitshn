@@ -6,7 +6,7 @@ kitshn is a personal-to-team self-hosted cloud map on the Cloudflare free plan. 
 - One Cloudflare Worker, one SQLite Durable Object, R2, Access, and Tunnels.
 - Zero paid add-ons, zero per-request polling loops, zero SQLite writes on hot read/stream paths.
 - Live UI updates use one Hibernatable WebSocket per open tab (zero billing while idle).
-- Live logs and Path A peer links stream directly or over `/connect` without storing output in SQLite.
+- Live logs, Job output and peer links flow in Sessions and on the direct path, never through `/connect` and never into SQLite.
 
 ## 2. Four nouns, one rule
 - The entire permission and organization model is **four nouns** plus one boolean:

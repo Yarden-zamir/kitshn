@@ -1,5 +1,6 @@
-// The v3 CLI: `check`, `deploy`, `logs`, `share`, `try` and `op`. Every command but `check` and `try` calls
-// `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the same endpoint as the UI and `/mcp`.
+// The v3 CLI: `check`, `deploy`, `logs`, `share`, `try`, `op`, `login` and the remote commands of remote.ts. Every
+// command but `check` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
+// same endpoint as the UI and `/mcp`.
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -22,15 +23,10 @@ import { contentType } from "../media.ts";
 import { isHiddenName } from "../names.ts";
 import { RecipeError, readApps } from "../parse.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
-import {
-  askLink,
-  credentials,
-  opClient,
-  type CallOptions,
-  type Fetch,
-  type OpAnswer,
-  type OpClient,
-} from "./client.ts";
+import { credentials, opClient, type CallOptions, type OpClient } from "./client.ts";
+import { AskedError, EXIT, UsageError, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
+import { cloudflaredLogin, systemStore } from "./login.ts";
+import * as remote from "./remote.ts";
 import {
   ENSURED_FIELDS,
   FIELD_TARGETS,
@@ -45,37 +41,9 @@ import {
   type App,
   type Apps,
 } from "./recipe.ts";
-import { nodeTryDeps, tryApp, type TryDeps } from "./try.ts";
+import { nodeTryDeps, tryApp } from "./try.ts";
 
-/** Exit codes: a refused or failed step is 1, bad arguments 2, and an op that waits for an Ask 3. */
-export const EXIT = { ok: 0, failed: 1, usage: 2, asked: 3 } as const;
-export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
-
-export interface CliIo {
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly cwd: string;
-  /** Results: JSON, URLs and log lines. */
-  readonly out: (line: string) => void;
-  /** Progress, Ask links and errors. */
-  readonly err: (line: string) => void;
-  /** The bytes of a stream op. */
-  readonly write: (bytes: Uint8Array) => void;
-  /** All of stdin as UTF-8 text, for `op --input -`. */
-  readonly stdin?: () => Promise<string>;
-  readonly fetch?: Fetch;
-  /** The credentials of each call; by default `credentials` of `env`. A `fetch` that adds its own gives none here. */
-  readonly credentials?: () => Promise<Readonly<Record<string, string>>>;
-  /** The processes, signals and route check of `try`. */
-  readonly tryDeps?: TryDeps;
-}
-
-class UsageError extends CliError {}
-const usage = (text: string): never => {
-  throw new UsageError(text);
-};
-
-/** An op that waits for an Ask. The approver answers on `/ask/<askId>`; the same command then runs once (K-1714). */
-class AskedError extends CliError {}
+export { EXIT, type CliIo };
 
 export const USAGE = `kitshn check [--dir <app>]                     check kitshn.config.ts
 kitshn deploy [--dir <app>] [--app <key>]      deploy each app with its plugin's deploy op
@@ -86,12 +54,32 @@ kitshn share <file|localhost:<port>> --card <id> --hostname <name>
 kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]
                                                run one compose, cf-app or site app on 127.0.0.1, with store
                                                values from .env.local and --env; --check stops after the route check
-kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [--reason <text>]
+kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [--intent <text>]
                                                call any kernel or plugin op; --input reads the JSON input
-                                               from a file, or from stdin with -; --reason tells the
+                                               from a file, or from stdin with -; --intent tells the
                                                approver why, if the call waits for approval
-Every command but check and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret> or a GitHub
-Actions OIDC token. An op that waits for approval prints its /ask link and exits 3: run it again once approved.`;
+kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify]
+           [--json [--timeout <s>]] -- <command...>
+                                               run a command with stdin, stdout, stderr and its exit code;
+                                               --json waits on kitshn and prints the result, with no stdin
+kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify]
+          [--json [--timeout <s>]]             run an Action of a card
+kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]
+                                               OpenSSH with a short-lived certificate, through kitshn
+kitshn forward <machine> <port>[:<local>]      forward a TCP port of a machine to localhost
+kitshn connect <port card> [--port <local>]    connect to a port card on localhost
+kitshn cp <from> <to>                          copy a file or folder into the folder <to>; one side is
+                                               <machine>:<path>
+kitshn jobs <card> [<jobId>] [--json]          the Jobs of a card or machine, or one Job
+kitshn jobs logs|attach|stop <card> <jobId> [--follow] [--stdin]
+                                               read the output of a Job, attach to it, or stop it
+kitshn asks [--json]                           your pending Asks and the Asks that you answer
+kitshn asks wait <askId|link> [--timeout <s>]  wait for an Ask: exit 0 approved, 1 denied, 3 still waiting
+kitshn login [--passkey]                       log in as a person in the browser (needs cloudflared)
+Every command but check and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret>, a GitHub
+Actions OIDC token or kitshn login. Each --intent tells the approver why. An op that waits for approval prints its
+/ask link and exits 3: run it again once approved. run, ssh and cp exit with the remote code, and 255 for a failure
+of kitshn itself.`;
 
 function loadApps(dir: string): Apps {
   const file = join(dir, "kitshn.config.ts");
@@ -110,31 +98,6 @@ function loadApps(dir: string): Apps {
     );
   return apps as Apps;
 }
-
-/** The answer's data, or a `CliError` that names the Ask link or the error. */
-function dataOf(client: OpClient, name: string, answer: OpAnswer): unknown {
-  if (answer.ok) {
-    if ("stream" in answer) return fail(`${name} answered with a stream, not a result.`);
-    return answer.data;
-  }
-  if ("askId" in answer)
-    throw new AskedError(
-      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}`,
-    );
-  const hint = answer.error.code === "passkey" ? " Run it again with --passkey from a passkey session." : "";
-  return fail(`${name}: ${answer.error.message} (${answer.error.code}).${hint}`);
-}
-
-async function callData(client: OpClient, name: string, input: unknown, options?: CallOptions) {
-  return dataOf(client, name, await client.call(name, input, options));
-}
-
-async function pipe(stream: ReadableStream<Uint8Array>, write: (bytes: Uint8Array) => void) {
-  for await (const chunk of stream) write(chunk);
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 // ── deploy ───────────────────────────────────────────────────────────────────
 
@@ -305,6 +268,7 @@ async function deployComposeBundle(
   hostnames: readonly string[],
   env: Record<string, string>,
   dump: { readonly service: string; readonly command: readonly string[] } | null,
+  actions: NonNullable<App["actions"]>,
   io: CliIo,
 ): Promise<string[]> {
   const archive = execFileSync(
@@ -331,6 +295,7 @@ async function deployComposeBundle(
     recipeKey: key,
     env,
     dump,
+    actions,
   })) as { jobId: string; machine: string };
   io.err(`kitshn: building and starting ${cardId} on ${started.machine} (job ${started.jobId})...`);
   let offset = 0;
@@ -481,6 +446,8 @@ async function deployApp(
       const env = { ...deployParams, ...storeEnv };
       const hostnames = previewHostname !== null ? [previewHostname] : hostnamesOf(compose.hostname);
       const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
+      // Always sent, so an Action that the recipe drops leaves the card body too.
+      const actions = app.actions ?? {};
       const text = readRepoFile(dir, compose.file);
       if (composeNeedsBuild(compose, text)) {
         return done(
@@ -494,6 +461,7 @@ async function deployApp(
             hostnames,
             env,
             dump,
+            actions,
             io,
           ),
         );
@@ -508,6 +476,7 @@ async function deployApp(
         ...(hostnames.length > 1 ? { hostnames: [...hostnames] } : {}),
         port: compose.port ?? null,
         dump,
+        actions,
       });
       return done(hostnames.map((h) => `https://${h}`));
     }
@@ -674,7 +643,7 @@ async function deployApp(
  * K-820: each app after the apps that it needs. An app that fails or waits for an Ask does not stop the others, but
  * the apps that need it do not deploy.
  */
-async function deploy(client: OpClient, io: CliIo, dir: string, only: string | null): Promise<ExitCode> {
+async function deploy(client: OpClient, io: CliIo, dir: string, only: string | null): Promise<number> {
   const deployParams = readDeployParams(io.env);
   const apps = loadApps(dir);
   if (only !== null && !Object.hasOwn(apps, only)) return usage(`No app has the key ${only}.`);
@@ -768,23 +737,13 @@ async function followSocket(url: string, io: CliIo, signal: AbortSignal | undefi
   });
 }
 
-async function logs(client: OpClient, io: CliIo, cardId: string, kind: string, live: boolean, tail: number) {
-  if (!live) {
-    printLogs(io, await callData(client, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())));
-    return EXIT.ok;
-  }
-  const name = `${kind}.logs_live`;
-  const answer = await client.call(name, { cardId });
-  if (answer.ok && "stream" in answer) {
-    await pipe(answer.stream, io.write);
-    return EXIT.ok;
-  }
-  const data = dataOf(client, name, answer);
-  if (isRecord(data) && typeof data["url"] === "string" && data["url"].startsWith("wss://")) {
-    await followSocket(data["url"], io, undefined);
-    return EXIT.ok;
-  }
-  return fail(`${name} answered with neither a stream nor a wss address.`);
+async function logs(target: remote.Remote, cardId: string, kind: string, live: boolean, tail: number) {
+  if (live) return remote.logsLive(target, kind, cardId, (url) => followSocket(url, target.io, undefined));
+  printLogs(
+    target.io,
+    await callData(target.client, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
+  );
+  return EXIT.ok;
 }
 
 /** The plugin kind of a card: `--plugin`, else the app of the recipe in `dir` that deploys to the card. */
@@ -864,12 +823,7 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  const answer = await client.call(name, input, options);
-  if (answer.ok && "stream" in answer) {
-    await pipe(answer.stream, io.write);
-    return EXIT.ok;
-  }
-  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
+  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
   return EXIT.ok;
 }
 
@@ -887,23 +841,80 @@ const OPTIONS = {
   passkey: { type: "boolean" },
   body: { type: "string" },
   input: { type: "string" },
-  reason: { type: "string" },
+  intent: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
   check: { type: "boolean" },
+  cwd: { type: "string" },
+  secrets: { type: "string", multiple: true },
+  "no-stdin": { type: "boolean", short: "n" },
+  stdin: { type: "boolean" },
+  detach: { type: "boolean" },
+  notify: { type: "boolean" },
+  json: { type: "boolean" },
+  timeout: { type: "string" },
+  user: { type: "string" },
+  follow: { type: "boolean" },
 } as const;
 
+/** The commands that call kitshn, so they need a server and credentials. `check` and `try` stay local. */
+export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
+  "deploy",
+  "logs",
+  "share",
+  "op",
+  "run",
+  "do",
+  "ssh",
+  "forward",
+  "connect",
+  "cp",
+  "jobs",
+  "asks",
+  "login",
+]);
+/** Every command of `runCli`. */
+export const COMMANDS: ReadonlySet<string> = new Set(["check", "try", ...SERVER_COMMANDS]);
+/** The commands that exit with the code of a remote command, so a failure of kitshn itself exits 255. */
+const REMOTE_EXIT: ReadonlySet<string> = new Set(["run", "ssh", "cp"]);
+
+/** `--env KEY=VALUE` flags as a record. */
+function envOf(pairs: readonly string[]): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const pair of pairs) {
+    const equals = pair.indexOf("=");
+    if (equals < 1) return usage(`--env takes KEY=VALUE, not ${pair}.`);
+    env[pair.slice(0, equals)] = pair.slice(equals + 1);
+  }
+  return env;
+}
+
+/** `--timeout <seconds>` in milliseconds, or null. */
+function timeoutOf(value: string | undefined): number | null {
+  if (value === undefined) return null;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds >= 0
+    ? Math.round(seconds * 1000)
+    : usage("--timeout takes seconds.");
+}
+
 /** Runs one CLI command. Never throws a `CliError`: it prints it and returns the exit code. */
-export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCode> {
+export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
+  // The words after `--` are the remote command of `run` and `ssh`; kitshn reads none of their flags.
+  const split = argv.indexOf("--");
+  const own = split < 0 ? argv : argv.slice(0, split);
+  const tail = split < 0 ? [] : argv.slice(split + 1);
+  let command: string | undefined;
   try {
     let parsed;
     try {
-      parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
+      parsed = parseArgs({ args: [...own], options: OPTIONS, allowPositionals: true, strict: true });
     } catch (error) {
       return usage(errorText(error));
     }
     const { values, positionals } = parsed;
-    const [command, ...rest] = positionals;
+    const rest = positionals.slice(1);
+    command = positionals[0];
     const dir = resolve(io.cwd, values.dir ?? ".");
     if (command === "check") {
       const apps = loadApps(dir);
@@ -923,15 +934,46 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
       );
       return ok ? EXIT.ok : EXIT.failed;
     }
-    if (command === undefined || !["deploy", "logs", "share", "op"].includes(command)) {
+    if (command === undefined || !SERVER_COMMANDS.has(command)) {
       io.err(USAGE);
       return command === undefined ? EXIT.ok : EXIT.usage;
     }
     const server = values.server ?? io.env["KITSHN_SERVER"] ?? "";
     if (!URL.canParse(server)) return usage("Name the kitshn server with --server or KITSHN_SERVER.");
     const fetcher = io.fetch ?? fetch;
-    const client = opClient(server, io.credentials ?? credentials(server, io.env, fetcher), fetcher);
+    const store = io.login ?? systemStore(io.env);
+    if (command === "login")
+      return await remote.login(
+        server,
+        io,
+        fetcher,
+        store,
+        io.accessLogin ?? cloudflaredLogin,
+        values.passkey ?? false,
+      );
+    // Every op of the command goes with its --passkey and --intent.
+    const call: CallOptions = {
+      passkey: values.passkey ?? false,
+      ...(values.intent === undefined ? {} : { intent: values.intent }),
+    };
+    const client = opClient(
+      server,
+      io.credentials ?? credentials(server, io.env, fetcher, store),
+      fetcher,
+      call,
+    );
+    const target: remote.Remote = { client, io, fetch: fetcher, login: store };
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
+    const flags: remote.RunFlags = {
+      cwd: values.cwd ?? null,
+      env: envOf(values.env ?? []),
+      secrets: (values.secrets ?? []).flatMap((value) => value.split(",")).filter((value) => value !== ""),
+      stdin: command === "do" ? (values.stdin ?? false) : !(values["no-stdin"] ?? false),
+      detach: values.detach ?? false,
+      notify: values.notify ?? false,
+      json: values.json ?? false,
+      timeoutMs: timeoutOf(values.timeout),
+    };
     switch (command) {
       case "deploy":
         return await deploy(client, io, dir, values.app ?? null);
@@ -940,14 +982,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
         const tail = Number(values.tail ?? "200");
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000)
           return usage("--tail takes a number from 1 to 5000.");
-        return await logs(
-          client,
-          io,
-          cardId,
-          kindOfCard(dir, cardId, values.plugin),
-          values.live ?? false,
-          tail,
-        );
+        return await logs(target, cardId, kindOfCard(dir, cardId, values.plugin), values.live ?? false, tail);
       }
       case "share":
         return await share(
@@ -957,6 +992,62 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
           required("card"),
           required("hostname"),
         );
+      case "run":
+        return await remote.run(
+          target,
+          rest[0] ?? usage("run needs a machine."),
+          [...rest.slice(1), ...tail],
+          flags,
+        );
+      case "do":
+        return await remote.doAction(
+          target,
+          rest[0] ?? usage("do needs a card."),
+          rest[1] ?? usage("do needs an Action name."),
+          rest.slice(2),
+          flags,
+        );
+      case "ssh":
+        return await remote.ssh(target, rest[0] ?? usage("ssh needs a machine."), values.user ?? null, [
+          ...rest.slice(1),
+          ...tail,
+        ]);
+      case "forward":
+        return await remote.forward(
+          target,
+          rest[0] ?? usage("forward needs a machine."),
+          rest[1] ?? usage("forward needs a port, such as 8080 or 8080:9090."),
+        );
+      case "connect": {
+        const local = values.port === undefined ? null : Number(values.port);
+        if (local !== null && (!Number.isInteger(local) || local < 1 || local > 65535))
+          return usage("--port takes a number from 1 to 65535.");
+        return await remote.connect(target, rest[0] ?? usage("connect needs a port card."), local);
+      }
+      case "cp":
+        return await remote.cp(
+          target,
+          rest[0] ?? usage("cp needs <from> and <to>."),
+          rest[1] ?? usage("cp needs <from> and <to>."),
+        );
+      case "jobs": {
+        const sub = remote.isJobCommand(rest[0]) ? rest[0] : null;
+        return await remote.jobs(target, sub, sub === null ? rest : rest.slice(1), {
+          json: values.json ?? false,
+          follow: values.follow ?? false,
+          stdin: values.stdin ?? false,
+        });
+      }
+      case "asks": {
+        if (rest[0] === undefined) return (await remote.asks(target, values.json ?? false)) ?? EXIT.ok;
+        if (rest[0] !== "wait") return usage(`asks takes wait, not ${rest[0]}.`);
+        return await remote.waitAsk(
+          target,
+          rest[1] ?? usage("asks wait needs an Ask id or its /ask link."),
+          timeoutOf(values.timeout),
+          values.json ?? false,
+        );
+      }
       default: {
         const name = rest[0] ?? usage("op needs an op name, such as card.move.");
         if (values.input !== undefined && rest[1] !== undefined)
@@ -966,16 +1057,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
           return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
         const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
         const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
-        return await op(client, io, name, json, {
-          passkey: values.passkey ?? false,
-          ...(body === undefined ? {} : { body }),
-          ...(values.reason === undefined ? {} : { reason: values.reason }),
-        });
+        return await op(client, io, name, json, body === undefined ? {} : { body });
       }
     }
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
     io.err(`kitshn: ${error.message}`);
-    return error instanceof UsageError ? EXIT.usage : error instanceof AskedError ? EXIT.asked : EXIT.failed;
+    if (error instanceof UsageError) return EXIT.usage;
+    if (error instanceof AskedError) return EXIT.asked;
+    return command !== undefined && REMOTE_EXIT.has(command) ? EXIT.remote : EXIT.failed;
   }
 }

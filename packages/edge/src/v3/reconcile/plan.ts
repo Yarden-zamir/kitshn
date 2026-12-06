@@ -64,6 +64,73 @@ export interface PlanInput {
   readonly accessApps: readonly AccessAppListing[] | null;
   /** #348: per tunnel whose place holds a card, the hostnames of its placed cards and the ingress of the tunnel now. */
   readonly tunnels: ReadonlyMap<string, PlacedTunnel>;
+  /** Plan #401: who the `kitshn sessions` app admits, and its hosts. null: no app (no zone). */
+  readonly sessions?: SessionsAccess | null;
+}
+
+/**
+ * The one Access application of every session host (section 3, K-637). Access proves "a known kitshn member";
+ * the Pass decides. It admits each person leaf and the service token of each device, token and machine, and the
+ * service token of the Worker's own relay. The reconciler builds it from the place cards and is its only writer.
+ */
+export interface SessionsAccess {
+  /** The session host of each machine (`sessionHostname`), lowercase. */
+  readonly hostnames: readonly string[];
+  /** The email of each person leaf. */
+  readonly people: readonly string[];
+  /** The Access service token ids of every token leaf and machine, and of the relay. */
+  readonly tokenIds: readonly string[];
+}
+
+/** The key of the `kitshn sessions` app and of its policies. No card id starts with `:`, so no card key equals one. */
+export const SESSIONS_APP_KEY = ":sessions";
+export const SESSIONS_APP_NAME = `${ACCESS_NAME_PREFIX}sessions` as const;
+
+/** The policies and the application of `kitshn sessions`, or none while no machine has a session host. */
+function sessionsObjects(sessions: SessionsAccess): DesiredCfObject[] {
+  const hosts = unique(sessions.hostnames.map((host) => host.toLowerCase()));
+  const [first] = hosts;
+  if (first === undefined) return [];
+  const policy = (
+    role: string,
+    body: Pick<AccessPolicyBody, "decision" | "include">,
+  ): Extract<DesiredCfObject, { kind: "access_policy" }> => ({
+    kind: "access_policy",
+    key: `${SESSIONS_APP_KEY}:${role}`,
+    body: { name: `${SESSIONS_APP_NAME} ${role}`, require: [], exclude: [], ...body },
+  });
+  const people = unique(sessions.people.map((email) => email.toLowerCase()));
+  const tokens = unique(sessions.tokenIds);
+  const policies = [
+    ...(people.length === 0
+      ? []
+      : [policy("people", { decision: "allow", include: people.map((email) => ({ email: { email } })) })]),
+    // Access lets service tokens in only through Service Auth (K-402).
+    ...(tokens.length === 0
+      ? []
+      : [
+          policy("tokens", {
+            decision: "non_identity",
+            include: tokens.map((token_id) => ({ service_token: { token_id } })),
+          }),
+        ]),
+  ];
+  return [
+    ...policies,
+    {
+      kind: "access_app",
+      key: SESSIONS_APP_KEY,
+      body: {
+        name: SESSIONS_APP_NAME,
+        type: "self_hosted",
+        domain: first,
+        destinations: hosts.map((uri) => ({ type: "public" as const, uri })),
+        session_duration: formatDuration(SESSION_MS),
+        same_site_cookie_attribute: "lax",
+        policyKeys: policies.map((each) => each.key),
+      },
+    },
+  ];
 }
 
 /**
@@ -160,6 +227,8 @@ export type AccessAppBody = {
   readonly name: KitshnName;
   readonly type: "self_hosted";
   readonly domain: string;
+  /** Every hostname of an app that guards more than one: the `kitshn sessions` app lists each session host. */
+  readonly destinations?: ReadonlyArray<{ readonly type: "public"; readonly uri: string }>;
   readonly session_duration: string;
   readonly same_site_cookie_attribute: "lax";
   /** Keys of `access_policy` objects in precedence order; the engine puts their Cloudflare ids in. */
@@ -395,8 +464,10 @@ export function planDesired({
   teamName,
   accessApps,
   tunnels,
+  sessions = null,
 }: PlanInput): Plan {
-  const objects: DesiredCfObject[] = [];
+  const objects: DesiredCfObject[] = sessions === null ? [] : sessionsObjects(sessions);
+  const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const missingTokens = new Set<string>();
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
   /** The host rule of each tunnel exposure; the path rules come later. */
@@ -431,7 +502,9 @@ export function planDesired({
   for (const { cardId, hostname, zoneId, target } of exposures) {
     if (hostnames.has(hostname)) throw new Error(`Two exposures claim ${hostname}`);
     hostnames.add(hostname);
-    const access = guard(cardId, hostname);
+    // A session host has no app of its own: the `kitshn sessions` app guards every one of them.
+    const session = sessionHosts.has(hostname.toLowerCase());
+    const access = session ? null : guard(cardId, hostname);
 
     const dns = (type: DnsBody["type"], content: string): DesiredCfObject => ({
       kind: "dns",
@@ -453,7 +526,12 @@ export function planDesired({
             service: target.service,
             ...(target.httpHostHeader === undefined ? {} : { httpHostHeader: target.httpHostHeader }),
             // K-403: a Bypass application issues no token, so its rule gets no check.
-            check: access.bypass ? null : { app: appKey(cardId, hostname) },
+            check:
+              access === null
+                ? { app: SESSIONS_APP_KEY }
+                : access.bypass
+                  ? null
+                  : { app: appKey(cardId, hostname) },
           },
         ]);
         objects.push(dns("CNAME", `${target.tunnelId}.cfargotunnel.com`));

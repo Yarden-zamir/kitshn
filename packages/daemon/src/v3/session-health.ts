@@ -1,0 +1,80 @@
+// Why direct Sessions to this machine do not work (`status.sessionProblem`, section 3). There is no relay
+// through the Durable Object, so `kitshn status` and the map say why: no session host, a tunnel with no connection to
+// Cloudflare (often port 7844 blocked), a session host that kitshn did not accept, or an sshd that does not trust kitshn.
+import { readFileSync } from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+import { EDGE_PORT, REGIONS } from "../pin.ts";
+import type { ExposureOutcome } from "./protocol.ts";
+
+/**
+ * The tunnel as its metrics port says (K-632): `ready` with a connection to Cloudflare, `down` with none, `stopped`
+ * when cloudflared does not answer, `unknown` when the daemon knows no metrics port.
+ */
+export type TunnelState = "ready" | "down" | "stopped" | "unknown";
+
+export interface SessionFacts {
+  readonly placeId: string;
+  /** The session host, or null when kitshn sent no zone or the place id is no DNS label (`sessionHostname`). */
+  readonly hostname: string | null;
+  readonly zone: string | null;
+  readonly tunnel: TunnelState;
+  /** Whether TCP to the tunnel edge on port 7844 connects; null when the daemon did not try. */
+  readonly edge: boolean | null;
+  /** The last `exposure-result` of the `exec` bucket; null before the first. */
+  readonly exposure: ExposureOutcome | null;
+  /** `sshProblem` of ssh.ts. */
+  readonly ssh: string | null;
+}
+
+/** The first reason why a client cannot open a Session here, or null when nothing is known to be wrong. */
+export function sessionProblem(facts: SessionFacts): string | null {
+  const { hostname } = facts;
+  if (hostname === null)
+    return facts.zone === null
+      ? "kitshn sent no zone yet, so this machine has no session host"
+      : `the place id ${facts.placeId} is no DNS label, so this machine has no session host`;
+  if (facts.tunnel === "stopped") return "the tunnel (cloudflared) does not run: run kitshn service install";
+  if (facts.tunnel === "down")
+    return facts.edge === false
+      ? `the tunnel has no connection to Cloudflare: port ${EDGE_PORT} looks blocked on this network`
+      : "the tunnel has no connection to Cloudflare";
+  const dropped = facts.exposure?.dropped.find((entry) => entry.hostname === hostname);
+  if (dropped !== undefined) return `kitshn did not accept the session host ${hostname}: ${dropped.reason}`;
+  if (facts.exposure !== null && !facts.exposure.accepted.some((entry) => entry.hostname === hostname))
+    return `kitshn did not accept the session host ${hostname} yet`;
+  if (facts.ssh !== null) return `exec.ssh: ${facts.ssh}`;
+  return null;
+}
+
+/** The tunnel state from cloudflared's `/ready` on its metrics port (`tunnel-metrics-port` of the data folder). */
+export async function probeTunnel(data: string, timeoutMs = 2000): Promise<TunnelState> {
+  let port: number;
+  try {
+    port = Number(readFileSync(join(data, "tunnel-metrics-port"), "utf8").trim());
+  } catch {
+    return "unknown";
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "unknown";
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/ready`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return response.ok ? "ready" : "down";
+  } catch {
+    return "stopped";
+  }
+}
+
+/** Whether TCP to the first tunnel region on port 7844 connects. */
+export const probeEdge = (timeoutMs = 3000) =>
+  new Promise<boolean>((resolve) => {
+    const socket = connect({ host: REGIONS[0], port: EDGE_PORT });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });

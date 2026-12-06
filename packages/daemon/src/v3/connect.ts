@@ -1,22 +1,30 @@
 // `/connect`: the one WebSocket from the daemon to the Worker (docs/v3/architecture.md sections 1 and 3).
 // 1. The Worker sends `challenge`; the daemon signs `connectText` with its machine key (K-1704) and names V3_PROTOCOL.
 // 2. After `accepted`, the daemon sends `status` and `exposures`, and the Worker pushes `grants`, `access`, `reach`
-//    and plugin `state`. Ops arrive as `op` (JSON answer) or `stream-open` (binary frames, then `stream-end`).
+//    and plugin `state`. Ops arrive as `op` and get a JSON `result`. No bytes cross this link: they flow in Sessions,
+//    whose Passes the daemon redeems here (`session-redeem`), and Jobs report their life here (`job-report`).
+// 3. The daemon sends `CONNECT_PING` every `KEEPALIVE_MS` to a Worker of protocol 4. A ping with no answer by the next
+//    one means a dead link, such as the half-open socket that a Worker deploy can leave: the daemon drops the socket
+//    and connects again.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
-import type { CardId, DaemonGrants } from "@kitshn/core/client";
-import type { BackupReport, ExposureOutcome } from "./protocol.ts";
+import type { CardId, DaemonGrants, JobId } from "@kitshn/core/client";
+import { KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
+import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
+import type { JobEvent } from "./jobs.ts";
+import type { RedeemRequest } from "./sessions.ts";
 import type { AccessTable, GrantTable } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
-import type { PluginHost, StreamSink } from "./plugin.ts";
+import type { PluginHost } from "./plugin.ts";
 import {
+  CONNECT_PING,
+  CONNECT_PONG,
   type DaemonV3Message,
   type JobCommand,
   type StateScope,
   V3_PROTOCOL,
   type WorkerMessage,
   decodeWorkerMessage,
-  encodeFrame,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -135,10 +143,65 @@ export class ExposureOutcomes {
   }
 }
 
+/**
+ * What the daemon knows of its link to kitshn across connections: when kitshn last sent anything, and whether the
+ * current Worker answers `CONNECT_PING`. The lease of Sessions and `kitshn status` read it.
+ */
+export class LinkHealth {
+  lastHeardAt: number | null = null;
+  /** The Worker of the last `accepted` answers pings (protocol 4 or later). */
+  pings = false;
+
+  heard(now = Date.now()) {
+    this.lastHeardAt = now;
+  }
+}
+
+/** The Jobs and Sessions of this machine, as the Worker drives them (sessions.ts `execPort`). */
+export interface ExecPort {
+  /** `job-start`: resolves `{}` once the process runs, or the `WaitResult` with `wait`. */
+  start(
+    jobId: JobId,
+    spec: JobSpec,
+    wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
+  ): Promise<unknown>;
+  stop(jobId: JobId, signal: SignalName): Promise<void>;
+  output(jobId: JobId, from: { readonly out: number; readonly err: number }, maxBytes: number): JobOutput;
+  closeSessions(jobIds: readonly JobId[] | null, reason: string): void;
+  /** kitshn accepted a connection: the ends of Jobs that it has not heard go out now. */
+  accepted(): void;
+}
+
+/** The connection closed before the Worker answered. A redeem tries the next connection (`redeemOverLink`). */
+export class LinkClosedError extends Error {
+  constructor() {
+    super("the connection to kitshn closed");
+  }
+}
+
+/** The Worker answers a redeem in this time, or the Session fails. */
+const REDEEM_ANSWER_MS = 30_000;
+/** During a Worker deploy `/connect` drops for a moment: a redeem waits this long for the next connection. */
+export const REDEEM_WAIT_MS = 30_000;
+/** The close code of a socket that the daemon dropped because kitshn answered no ping, or no handshake in time. */
+export const DEAD_LINK = 4008;
+/**
+ * kitshn sends `challenge` and `accepted` in this time after the daemon opens `/connect`, or the daemon drops the socket
+ * and connects again: a socket that went half-open during the handshake gets no keepalive yet.
+ */
+export const HANDSHAKE_MS = 30_000;
+
 export interface ConnectionDeps {
   readonly identity: MachineIdentity;
   readonly version: string;
+  /**
+   * A random id of this daemon process, which `status` sends (K-639): a new id after a reconnect
+   * tells kitshn that the daemon restarted, so its Sessions with no job-shim are gone.
+   */
+  readonly bootId: string;
   readonly os: string;
+  /** K-638: the OS user that the daemon runs as, the only principal of `exec.ssh`; missing when the OS names none. */
+  readonly user?: string;
   readonly host: PluginHost;
   readonly grants: GrantTable;
   readonly access: AccessTable;
@@ -149,6 +212,15 @@ export interface ConnectionDeps {
   readonly jobs: JobRunner;
   /** Survives WebSocket reconnects so running jobs deliver progress and results on the active connection. */
   readonly jobHub?: JobHub;
+  /** Missing: the daemon runs no Jobs and no Sessions (tests of other parts). */
+  readonly exec?: ExecPort;
+  readonly health?: LinkHealth;
+  /** How often the daemon pings; `KEEPALIVE_MS` when missing. */
+  readonly keepaliveMs?: number;
+  /** How long the handshake may take; `HANDSHAKE_MS` when missing. */
+  readonly handshakeMs?: number;
+  /** Why direct Sessions to this machine do not work, for `status`. */
+  readonly sessionProblem?: () => string | null;
   readonly log: (text: string) => void;
   /**
    * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
@@ -157,6 +229,7 @@ export interface ConnectionDeps {
   readonly onAccepted?: (accepted: {
     readonly machineName: string | null;
     readonly zone: string | null;
+    readonly sshCaPublicKey: string | null;
   }) => void;
 }
 
@@ -215,11 +288,18 @@ export const PROTOCOL_ERROR = 4400;
 
 export class Connection {
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
-  readonly #streams = new Map<number, AbortController>();
+  /** kitshn has no key for this machine: it sent its challenge and waits for nothing more (K-1708). */
+  #keyless = false;
   /** The ops that run now; each stops when the WebSocket closes, as nobody waits for its answer. */
   readonly #calls = new Set<AbortController>();
   readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
   readonly #sentExposures = new Map<string, string>();
+  readonly #redeems = new Map<string, { resolve: (job: Redeemed) => void; reject: (error: Error) => void }>();
+  readonly #pongWaiters = new Set<(answered: boolean) => void>();
+  /** The Worker of this connection answers `CONNECT_PING`. */
+  #workerPings = false;
+  /** A keepalive ping went out and nothing came back since. */
+  #awaitingPong = false;
   readonly #unsubscribe: () => void;
   #jobs: Promise<void> = Promise.resolve();
   #nextRequest = 1;
@@ -239,6 +319,11 @@ export class Connection {
     return this.#phase === "accepted";
   }
 
+  /** The daemon still waits for a message of the handshake. A keyless connection waits for none. */
+  get handshaking() {
+    return (this.#phase === "challenged" || this.#phase === "answered") && !this.#keyless;
+  }
+
   #send(message: DaemonV3Message) {
     if (this.#phase === "closed") return;
     this.transport.send(JSON.stringify(message));
@@ -256,8 +341,16 @@ export class Connection {
       type: "status",
       version: this.deps.version,
       os: this.deps.os,
+      bootId: this.deps.bootId,
       plugins: this.deps.host.report(),
+      ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
+      ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
     });
+  }
+
+  /** Sends `status` again, after `sessionProblem` changed. */
+  refreshStatus() {
+    if (this.#phase === "accepted") this.#sendStatus();
   }
 
   #sendExposures(all: boolean) {
@@ -272,6 +365,14 @@ export class Connection {
   /** Handles one WebSocket message. Never throws: a broken message closes the connection. */
   async receive(data: string | Uint8Array): Promise<void> {
     if (this.#phase === "closed") return;
+    // Anything from kitshn shows that the link lives.
+    this.#awaitingPong = false;
+    this.deps.health?.heard();
+    if (data === CONNECT_PONG) {
+      for (const answered of this.#pongWaiters) answered(true);
+      this.#pongWaiters.clear();
+      return;
+    }
     if (typeof data !== "string")
       return this.#refuse("the Worker sent a binary frame, and no stream reads input");
     let message: WorkerMessage;
@@ -285,10 +386,17 @@ export class Connection {
       if (this.#phase !== "answered")
         return this.#refuse("the Worker accepted a connection that did not answer");
       this.#phase = "accepted";
-      this.deps.onAccepted?.({ machineName: message.machineName ?? null, zone: message.zone ?? null });
+      this.#workerPings = Number(message.protocol.split(".")[0]) >= 4;
+      if (this.deps.health) this.deps.health.pings = this.#workerPings;
+      this.deps.onAccepted?.({
+        machineName: message.machineName ?? null,
+        zone: message.zone ?? null,
+        sshCaPublicKey: message.sshCaPublicKey ?? null,
+      });
       this.#sendStatus();
       this.#sendExposures(true);
       this.deps.jobHub?.attach(this);
+      this.deps.exec?.accepted();
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -299,6 +407,7 @@ export class Connection {
     const { identity, log } = this.deps;
     if (this.#phase !== "challenged") return this.#refuse("the Worker sent a second challenge");
     if (message.fingerprint === null) {
+      this.#keyless = true;
       log("kitshn has no key for this machine, so it gets status only and no job (K-1708).");
       return;
     }
@@ -361,19 +470,111 @@ export class Connection {
       case "op":
         void this.#call(message);
         return;
-      case "stream-open":
-        void this.#stream(message);
-        return;
-      case "stream-close":
-        this.#streams.get(message.stream)?.abort();
-        this.#streams.delete(message.stream);
-        return;
       case "job":
         // Jobs run one after another, as in kitshn 2, so two backups never compete for the disk.
         if (deps.jobHub) deps.jobHub.enqueue(deps.jobs, message.id, message.command);
         else this.#jobs = this.#jobs.then(() => this.#job(message));
         return;
+      case "job-start":
+        return void this.#respond(message.id, () =>
+          this.#exec().start(message.jobId, message.spec, message.wait),
+        );
+      case "job-stop":
+        return void this.#respond(message.id, async () => {
+          await this.#exec().stop(message.jobId, message.signal);
+          return {};
+        });
+      case "job-output":
+        return void this.#respond(message.id, async () =>
+          this.#exec().output(message.jobId, message.from, message.maxBytes),
+        );
+      case "session-redeemed": {
+        const pending = this.#redeems.get(message.requestId);
+        if (pending === undefined) return;
+        this.#redeems.delete(message.requestId);
+        if (message.ok) pending.resolve(message.job);
+        else pending.reject(new Error(message.error));
+        return;
+      }
+      case "sessions-close":
+        deps.exec?.closeSessions(message.jobIds, message.reason);
+        return;
+      case "pong":
+        return;
     }
+  }
+
+  #exec(): ExecPort {
+    if (this.deps.exec === undefined) throw new Error("this daemon runs no Jobs");
+    return this.deps.exec;
+  }
+
+  /** Answers a request of the Worker with `result`. */
+  async #respond(id: string, work: () => Promise<unknown>) {
+    try {
+      const data = await work();
+      this.#send({ type: "result", id, ok: true, data: data ?? null });
+    } catch (error) {
+      this.#send({ type: "result", id, ok: false, error: errorText(error) });
+    }
+  }
+
+  /**
+   * One keepalive tick: sends `CONNECT_PING` to a Worker that answers it. False when the ping of the last tick got
+   * no answer, so the link is dead.
+   */
+  keepalive(): boolean {
+    if (this.#phase !== "accepted" || !this.#workerPings) return true;
+    if (this.#awaitingPong) return false;
+    this.#awaitingPong = true;
+    this.transport.send(CONNECT_PING);
+    return true;
+  }
+
+  /** The round trip of one ping in ms, for `kitshn status`; null with no answer in `timeoutMs` or no ping. */
+  ping(timeoutMs: number): Promise<number | null> {
+    if (this.#phase !== "accepted" || !this.#workerPings) return Promise.resolve(null);
+    const sent = Date.now();
+    return new Promise((resolve) => {
+      const answered = (ok: boolean) => {
+        clearTimeout(timer);
+        this.#pongWaiters.delete(answered);
+        resolve(ok ? Date.now() - sent : null);
+      };
+      const timer = setTimeout(() => answered(false), timeoutMs);
+      this.#pongWaiters.add(answered);
+      this.transport.send(CONNECT_PING);
+    });
+  }
+
+  /** Redeems a Pass: the Worker checks it and answers the job spec. */
+  redeem(request: RedeemRequest): Promise<Redeemed> {
+    if (this.#phase !== "accepted") return Promise.reject(new LinkClosedError());
+    const requestId = `s${this.#nextRequest++}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.#redeems.delete(requestId))
+          reject(new Error("kitshn did not answer the redeem of the Pass"));
+      }, REDEEM_ANSWER_MS);
+      this.#redeems.set(requestId, {
+        resolve: (job) => {
+          clearTimeout(timer);
+          resolve(job);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      this.#send({ type: "session-redeem", requestId, ...request });
+    });
+  }
+
+  /** Sends a `job-report`. False when this connection is not accepted, so the report waits for the next one. */
+  reportJob(jobId: JobId, event: JobEvent): boolean {
+    if (this.#phase !== "accepted") return false;
+    this.#send({ type: "job-report", jobId, event });
+    return true;
   }
 
   async #call(message: Extract<WorkerMessage, { type: "op" }>) {
@@ -387,32 +588,6 @@ export class Connection {
     } finally {
       this.#calls.delete(controller);
     }
-  }
-
-  async #stream(message: Extract<WorkerMessage, { type: "stream-open" }>) {
-    if (this.#streams.has(message.stream))
-      return this.#refuse(`the Worker opened stream ${message.stream} twice`);
-    const controller = new AbortController();
-    this.#streams.set(message.stream, controller);
-    // Known limit: frames go out without waiting for the WebSocket buffer to drain. A log or exec stream is small
-    // against the link; revisit when a stream op carries bulk data.
-    const sink: StreamSink = {
-      write: (bytes) => {
-        if (!controller.signal.aborted && this.#phase !== "closed")
-          this.transport.send(encodeFrame(message.stream, bytes));
-      },
-      signal: controller.signal,
-    };
-    let error: string | null = null;
-    try {
-      await this.deps.host.stream(message.op, message, sink);
-    } catch (failed) {
-      error = errorText(failed);
-    }
-    // A stream that the Worker closed gets no end: the viewer is gone.
-    if (controller.signal.aborted) return;
-    this.#streams.delete(message.stream);
-    this.#send({ type: "stream-end", stream: message.stream, error });
   }
 
   async #job(message: Extract<WorkerMessage, { type: "job" }>) {
@@ -457,7 +632,7 @@ export class Connection {
     });
   }
 
-  /** K-1610: the audit name of one Path A call; never its body. */
+  /** K-1610: the audit name of one call of the link proxy; never its body. */
   linkAudit(cardId: CardId, name: string, status: number) {
     if (this.#phase !== "accepted") return;
     this.#send({ type: "link-audit", cardId, name, status });
@@ -486,12 +661,38 @@ export class Connection {
     this.#phase = "closed";
     this.deps.jobHub?.detach(this);
     this.#unsubscribe();
-    for (const controller of [...this.#streams.values(), ...this.#calls]) controller.abort();
-    this.#streams.clear();
+    for (const controller of this.#calls) controller.abort();
     this.#calls.clear();
     for (const pending of this.#requests.values())
       pending.reject(new Error("the connection to kitshn closed"));
     this.#requests.clear();
+    for (const pending of this.#redeems.values()) pending.reject(new LinkClosedError());
+    this.#redeems.clear();
+    for (const answered of this.#pongWaiters) answered(false);
+  }
+}
+
+/**
+ * Redeems a Pass on the current connection. When there is none, or it closes before the answer, the redeem waits for
+ * the next one, for at most `waitMs`: a Worker deploy drops `/connect` for a moment.
+ */
+export async function redeemOverLink(
+  link: () => Connection | null,
+  request: RedeemRequest,
+  waitMs = REDEEM_WAIT_MS,
+): Promise<Redeemed> {
+  const end = Date.now() + waitMs;
+  for (;;) {
+    const connection = link();
+    if (connection?.accepted)
+      try {
+        return await connection.redeem(request);
+      } catch (error) {
+        if (!(error instanceof LinkClosedError)) throw error;
+      }
+    if (Date.now() >= end)
+      throw new Error("this machine has no connection to kitshn, so it cannot check the Pass");
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }
 
@@ -506,21 +707,53 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
     },
   });
   ws.binaryType = "arraybuffer";
-  const connection = new Connection(deps, {
-    send: (data) => ws.send(data),
-    close: (code, reason) => ws.close(code, reason),
-  });
+  const connection = new Connection(deps, wsTransport(ws));
+  const keepaliveMs = deps.keepaliveMs ?? KEEPALIVE_MS;
+  const handshakeMs = deps.handshakeMs ?? HANDSHAKE_MS;
   return new Promise((resolve) => {
+    let done = false;
+    const finish = (code: number) => {
+      if (done) return;
+      done = true;
+      clearInterval(keepalive);
+      clearTimeout(handshake);
+      connection.closed();
+      resolve(code);
+    };
+    /** A half-open socket never finishes a close handshake, so the daemon drops it and does not wait. */
+    const drop = (reason: string) => {
+      deps.log(`${reason}, so the link is dead: the daemon connects again`);
+      const socket = ws as WebSocket & { terminate?: () => void };
+      if (socket.terminate) socket.terminate();
+      else socket.close(DEAD_LINK, reason.slice(0, 120));
+      finish(DEAD_LINK);
+    };
+    const keepalive = setInterval(() => {
+      if (!connection.keepalive()) drop(`kitshn answered no ping in ${keepaliveMs} ms`);
+    }, keepaliveMs);
+    const handshake = setTimeout(() => {
+      if (connection.handshaking) drop(`kitshn did not finish the handshake in ${handshakeMs} ms`);
+    }, handshakeMs);
     ws.addEventListener("open", () => onOpen?.(connection));
     ws.addEventListener("message", (event) => {
       const data: unknown = event.data;
       void connection.receive(typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer));
     });
-    ws.addEventListener("close", (event) => {
-      connection.closed();
-      resolve(event.code);
-    });
+    ws.addEventListener("close", (event) => finish(event.code));
   });
+}
+
+/**
+ * The transport of a WebSocket. A send on a socket that is not open goes nowhere: a WebSocket throws on a send before
+ * it opens, and a socket that closes is about to end its connection anyway.
+ */
+export function wsTransport(ws: WebSocket): Transport {
+  return {
+    send(data) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    },
+    close: (code, reason) => ws.close(code, reason),
+  };
 }
 
 /** Reconnects after each close, with a backoff from 1 s to 60 s, until the signal aborts. */

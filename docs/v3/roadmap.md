@@ -24,8 +24,8 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 
 ## WP3 — Daemon and machine plugins
 
-- **WP3.1 Daemon core and `/connect`: Shipped.** Challenge, grant table sync, Path A links, and self-update of old daemons across the cutover. A v3 daemon also updates to each new Worker release.
-- **WP3.2 Machine plugins: Shipped.** `compose`, `localhost`, `ports` and `exec`. The restic-to-R2 backup engine runs on request (`backup.run`, `backup.restore`, `backup.list`) and daily at 03:00 UTC, with a measured R2 size guard.
+- **WP3.1 Daemon core and `/connect`: Shipped.** Challenge, grant table sync, direct links, and self-update of old daemons across the cutover. A v3 daemon also updates to each new Worker release.
+- **WP3.2 Machine plugins: Shipped.** `compose`, `localhost`, `ports` and `exec`. Exec replaces SSH ([#401](https://github.com/Yarden-zamir/kitshn/issues/401)): Sessions with Passes on the direct path and the Worker relay, Jobs in job-shims, `exec.ssh` with an SSH user CA, and recipe Actions. The restic-to-R2 backup engine runs on request (`backup.run`, `backup.restore`, `backup.list`) and daily at 03:00 UTC, with a measured R2 size guard.
 - **WP3.3 External plugin socket: Shipped.** Unix socket and Windows named pipe, attestation, `call-op`, `forward` for a second OS user, and the machine read commands (`kitshn state`, `inspect`, `plugins`, `ops`).
 
 ## WP4 — React 19 UI
@@ -38,7 +38,6 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 
 ## WP5 — CLI, app deploys and cutover
 
-- **WP5.1 CLI and recipe: Shipped.** `check`, `deploy`, `logs`, `share`, `try` and `op`. Full app deploys for `compose`, `cf-app`, `site`, `file`, `ports` and `plugin`, with PR previews.
+- **WP5.1 CLI and recipe: Shipped.** `check`, `deploy`, `logs`, `share`, `try`, `op`, and the machine commands `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`, `asks` and `login`. Full app deploys for `compose`, `cf-app`, `site`, `file`, `ports` and `plugin`, with PR previews.
 - **Zero-ID onboarding: Shipped.** A `compose` or `"cf-app"` app needs no card id. Its first deploy asks the owner (`deploy.ensure_card`), and the approver picks a live machine on the `/ask` page.
-- **WP5.2 Cutover and rollout: Partial.** The cutover, the shared `kitshn-deploy.yml` workflow and CI auto-deploy shipped. The kitshn 2 code, its packages and its deploy workflow are gone, and so are the v2 `/agent` bridge and the v2 sites shim. `docs/internals/` now holds only the `K-` rules that something still cites: each file marks the rules that describe kitshn 2 only. Open:
-  - Remove the last temporary bridge: the logs bridge (`logs-bridge.ts`), once every agent thread gets `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`.
+- **WP5.2 Cutover and rollout: Shipped.** The cutover, the shared `kitshn-deploy.yml` workflow and CI auto-deploy shipped. The kitshn 2 code, its packages and its deploy workflow are gone, and so are the v2 `/agent` bridge, the v2 sites shim and the logs bridge ([#389](https://github.com/Yarden-zamir/kitshn/issues/389)). `docs/internals/` now holds only the `K-` rules that something still cites: each file marks the rules that describe kitshn 2 only.

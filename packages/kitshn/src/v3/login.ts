@@ -1,0 +1,239 @@
+// `kitshn login`: the Cloudflare Access login of a person, for the CLI. cloudflared does the
+// browser login and its token exchange; kitshn keeps the tokens of three Access apps in the OS keychain, or in a 0600
+// file: the kitshn host (`/op`), the passkey route (`/op/passkey`, K-1723) and `kitshn sessions` (the session hosts).
+// Known limit: cloudflared keeps its own copy of each token in ~/.cloudflared (0600). Revisit with a native Access
+// transfer flow if that copy matters.
+import { execFile, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { CliError, errorText, fail } from "../cli-error.ts";
+
+/** The Access tokens of one kitshn. `sessions` and `passkey` are null until a login reaches those apps. */
+export interface LoginTokens {
+  readonly kitshn: string;
+  readonly sessions: string | null;
+  readonly passkey: string | null;
+}
+
+export interface LoginStore {
+  read(origin: string): Promise<LoginTokens | null>;
+  /** Stores the tokens and returns where they went, for the message. */
+  write(origin: string, tokens: LoginTokens): Promise<string>;
+}
+
+/** The header that carries an Access token of a person (what `cloudflared access curl` sends). */
+export const ACCESS_TOKEN_HEADER = "cf-access-token";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The claims of a JWT, unverified: Access verifies the token; the CLI only reads its end and its email. */
+export function jwtClaims(token: string): { readonly exp: number | null; readonly email: string | null } {
+  try {
+    const claims: unknown = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+    if (!isRecord(claims)) return { exp: null, email: null };
+    return {
+      exp: typeof claims["exp"] === "number" ? claims["exp"] : null,
+      email: typeof claims["email"] === "string" ? claims["email"] : null,
+    };
+  } catch {
+    return { exp: null, email: null };
+  }
+}
+
+/** A token that still works for a minute; null when it is missing or ends sooner. */
+export function liveToken(token: string | null, now = Date.now()): string | null {
+  if (token === null) return null;
+  const { exp } = jwtClaims(token);
+  return exp !== null && exp * 1000 > now + 60_000 ? token : null;
+}
+
+const NAMES = ["kitshn", "sessions", "passkey"] as const;
+/** A JWT is base64url parts and dots, so it is safe as one word of a `security -i` line. */
+const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const SERVICE = "kitshn";
+
+interface Tool {
+  readonly code: number;
+  readonly stdout: string;
+}
+
+/** Runs a tool; `code` -1 when it is missing. */
+function tool(command: string, args: readonly string[], input?: string): Promise<Tool> {
+  return new Promise((resolve) => {
+    const child = execFile(command, [...args], { encoding: "utf8" }, (error, stdout) => {
+      const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+      resolve({ code, stdout });
+    });
+    child.stdin?.end(input ?? "");
+  });
+}
+
+/** One keychain of the OS: read a token, or replace the tokens of one origin. */
+export interface Keychain {
+  readonly name: string;
+  get(account: string): Promise<string | null>;
+  set(origin: string, tokens: LoginTokens): Promise<boolean>;
+}
+
+const account = (origin: string, name: string) => `${origin}#${name}`;
+
+/** macOS: `security`. `-i` reads the commands from stdin, so no token shows in a process list. */
+const macKeychain: Keychain = {
+  name: "the macOS keychain",
+  async get(name) {
+    const read = await tool("security", ["find-generic-password", "-s", SERVICE, "-a", name, "-w"]);
+    return read.code === 0 && read.stdout.trim() !== "" ? read.stdout.trim() : null;
+  },
+  async set(origin, tokens) {
+    // Known limit: `security -i` reads lines of at most 4 KiB, so a larger token goes to the file instead.
+    if (!NAMES.every((name) => tokens[name] === null || JWT.test(tokens[name]))) return false;
+    if (origin.includes(" ")) return false;
+    const lines = NAMES.map((name) => {
+      const token = tokens[name];
+      return token === null
+        ? `delete-generic-password -s ${SERVICE} -a ${account(origin, name)}`
+        : `add-generic-password -U -s ${SERVICE} -a ${account(origin, name)} -w ${token}`;
+    });
+    const added = await tool("security", ["-i"], `${lines.join("\n")}\n`);
+    // A delete of a missing item fails; check that each token reads back instead.
+    for (const name of NAMES)
+      if (tokens[name] !== null && (await macKeychain.get(account(origin, name))) !== tokens[name])
+        return false;
+    return added.code !== -1;
+  },
+};
+
+/** Linux: `secret-tool` of libsecret, which needs a running Secret Service (none on a headless server). */
+const secretTool: Keychain = {
+  name: "the Secret Service keyring",
+  async get(name) {
+    const read = await tool("secret-tool", ["lookup", "service", SERVICE, "account", name]);
+    return read.code === 0 && read.stdout.trim() !== "" ? read.stdout.trim() : null;
+  },
+  async set(origin, tokens) {
+    for (const name of NAMES) {
+      const token = tokens[name];
+      const key = ["service", SERVICE, "account", account(origin, name)];
+      const done =
+        token === null
+          ? await tool("secret-tool", ["clear", ...key])
+          : await tool("secret-tool", ["store", "--label", `kitshn ${name}`, ...key], token);
+      if (token !== null && done.code !== 0) return false;
+    }
+    return true;
+  },
+};
+
+/**
+ * The file store: `<config>/kitshn/login.json`, mode 0600 in a 0700 folder. Known limit: Windows does not apply the
+ * mode, so there the file relies on the ACL of the user profile; revisit with the Windows Credential Manager.
+ */
+export function fileStore(file: string): LoginStore {
+  const all = (): Record<string, unknown> => {
+    if (!existsSync(file)) return {};
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      // A broken file holds no login; the next kitshn login writes it again.
+      return {};
+    }
+    return isRecord(parsed) ? parsed : {};
+  };
+  return {
+    async read(origin) {
+      const entry = all()[origin];
+      if (!isRecord(entry) || typeof entry["kitshn"] !== "string") return null;
+      const text = (name: string) => (typeof entry[name] === "string" ? entry[name] : null);
+      return { kitshn: entry["kitshn"], sessions: text("sessions"), passkey: text("passkey") };
+    },
+    async write(origin, tokens) {
+      const folder = join(file, "..");
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      writeFileSync(file, `${JSON.stringify({ ...all(), [origin]: tokens }, null, 2)}\n`, { mode: 0o600 });
+      chmodSync(file, 0o600);
+      return file;
+    },
+  };
+}
+
+const osKeychain = (): Keychain | null =>
+  process.platform === "darwin" ? macKeychain : process.platform === "linux" ? secretTool : null;
+
+/** When the kitshn token of a login ends, as the order of two logins. */
+const endOf = (token: string) => jwtClaims(token).exp ?? 0;
+
+/**
+ * The keychain of the OS when it works, else the file. A login that the keychain refused goes to the file and leaves
+ * the keychain with the tokens of an older login, so a read takes the newer of the two.
+ */
+export function systemStore(
+  env: Readonly<Record<string, string | undefined>>,
+  keychain: Keychain | null = osKeychain(),
+): LoginStore {
+  const config =
+    env["XDG_CONFIG_HOME"] ??
+    (process.platform === "win32" ? (env["APPDATA"] ?? join(homedir(), "AppData", "Roaming")) : null) ??
+    join(homedir(), ".config");
+  const file = fileStore(join(config, "kitshn", "login.json"));
+  return {
+    async read(origin) {
+      const saved = await file.read(origin);
+      const kitshn = keychain === null ? null : await keychain.get(account(origin, "kitshn"));
+      if (keychain === null || kitshn === null || (saved !== null && endOf(saved.kitshn) >= endOf(kitshn)))
+        return saved;
+      return {
+        kitshn,
+        sessions: await keychain.get(account(origin, "sessions")),
+        passkey: await keychain.get(account(origin, "passkey")),
+      };
+    },
+    async write(origin, tokens) {
+      if (keychain !== null && (await keychain.set(origin, tokens))) return keychain.name;
+      return file.write(origin, tokens);
+    },
+  };
+}
+
+/**
+ * The browser login of `cloudflared access login` to the Access app of `url`: it prints only the token with
+ * `--no-verbose`. After the first login, cloudflared trades its organization token for the next app with no browser.
+ */
+export function cloudflaredLogin(url: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("cloudflared", ["access", "login", "--no-verbose", "--auto-close", url], {
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let token = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => (token += chunk));
+    child.on("error", (error: NodeJS.ErrnoException) =>
+      reject(
+        new CliError(
+          error.code === "ENOENT"
+            ? "kitshn login needs cloudflared. Install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+            : `cloudflared failed: ${errorText(error)}`,
+        ),
+      ),
+    );
+    child.on("close", (code) => {
+      const value = token.trim();
+      if (code === 0 && JWT.test(value)) resolve(value);
+      else reject(new CliError(`cloudflared access login ${url} gave no token (exit ${code}).`));
+    });
+  });
+}
+
+/** The tokens of `origin` for a call, or a `CliError` that says to log in. */
+export async function loginTokens(store: LoginStore, origin: string): Promise<LoginTokens> {
+  const tokens = await store.read(origin);
+  if (tokens === null || liveToken(tokens.kitshn) === null)
+    return fail(
+      tokens === null
+        ? `set KITSHN_TOKEN=<client id>:<secret>, or run kitshn login to log in to ${origin} as a person.`
+        : `the kitshn login to ${origin} ended. Run kitshn login again.`,
+    );
+  return tokens;
+}

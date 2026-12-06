@@ -1,0 +1,253 @@
+// The `?demo=1` fake of remote execution: the Actions of `riffle`, the Jobs of each app card (one of each state, `lost`
+// too), and a Session transport that plays scripted output, so the Session viewer, Attach, Stop and the Action buttons
+// all run with no Worker.
+import type { CardId, JobId, JobView, MemberId, SessionGrant } from "@kitshn/core/client";
+import type { PluginOpResult } from "../lib/op.ts";
+import type { SessionHandlers } from "../lib/session.ts";
+import type { SessionTransport, StreamLine, StreamSource } from "../lib/stream.ts";
+import type { RunAction } from "./actions.ts";
+import type { JobsSource } from "./jobs.ts";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const STEP_MS = 450;
+
+/**
+ * The `actions` body key of `riffle`: no params, an int param, an enum param, and one on the host, which also needs
+ * control on `studio`, so it waits for your passkey.
+ */
+export const RIFFLE_ACTIONS = {
+  restart: {
+    title: "Restart web",
+    level: "use",
+    run: ["docker", "compose", "restart", "web"],
+    service: "web",
+  },
+  migrate: {
+    title: "Run migration",
+    level: "control",
+    run: ["./manage.py", "migrate", "--to", "{step}"],
+    service: "web",
+    params: { step: { type: "int", min: 1, max: 40 } },
+  },
+  flush: {
+    title: "Flush cache",
+    level: "use",
+    run: ["./manage.py", "flush", "{scope}"],
+    service: "web",
+    params: { scope: { type: "enum", values: ["feeds", "images", "all"] } },
+  },
+  snapshot: { title: "Snapshot media", level: "control", run: ["restic", "backup", "/srv/riffle/media"] },
+} as const;
+
+type Script = readonly (readonly ["stdout" | "stderr", string])[];
+
+const LOGS: Script = [
+  ["stdout", "web-1  | GET /feed 200 41ms"],
+  ["stdout", "web-1  | GET /feed/42 200 18ms"],
+  ["stderr", "web-1  | WARN slow query: feeds.list took 812ms"],
+  ["stdout", "worker-1 | refreshed 12 feeds"],
+  ["stdout", "web-1  | GET /healthz 200 2ms"],
+  ["stderr", "worker-1 | ERROR feed https://blog.example.com/rss: 503"],
+  ["stdout", "worker-1 | retry in 30s"],
+  ["stdout", "web-1  | POST /api/read 204 9ms"],
+];
+const MIGRATION: Script = [
+  ["stdout", "Operations to perform: apply migrations to step 14"],
+  ["stdout", "  Applying feeds.0012_read_state... OK"],
+  ["stderr", "  WARNING: feeds.0013 rewrites 48 210 rows"],
+  ["stdout", "  Applying feeds.0013_backfill... 31%"],
+  ["stdout", "  Applying feeds.0013_backfill... 64%"],
+];
+const RUN: Script = [
+  ["stdout", "Container riffle-web-1  Restarting"],
+  ["stderr", 'time="12:04:11" level=warning msg="healthcheck took 2.1s"'],
+  ["stdout", "Container riffle-web-1  Started"],
+];
+
+/** Plays `script` on the handlers of a Session, then the exit when `exit` is a code; null keeps the Session live. */
+function play(script: Script, exit: number | null, handlers: SessionHandlers): () => void {
+  let step = 0;
+  handlers.onReady();
+  const timer = setInterval(() => {
+    const line = script[step];
+    step += 1;
+    if (line) return handlers.onOutput(line[0], `${line[1]}\n`);
+    clearInterval(timer);
+    if (exit !== null) handlers.onEnd({ kind: "exit", code: exit, signal: null, error: null });
+  }, STEP_MS);
+  return () => clearInterval(timer);
+}
+
+/** Scripted Sessions by Job: live logs and a running migration stay live; a fresh Action run exits 0. */
+export const demoSessions: SessionTransport = {
+  thumbprint: async () => "demo-key",
+  open: (grant, handlers) =>
+    grant.jobId.startsWith("logs-")
+      ? play(LOGS, null, handlers)
+      : grant.jobId.endsWith("-migrate")
+        ? play(MIGRATION, null, handlers)
+        : play(RUN, 0, handlers),
+};
+
+const grant = (jobId: string, placeId: string): SessionGrant =>
+  ({
+    kind: "session",
+    jobId,
+    placeId,
+    pass: "demo",
+    expiresAt: Date.now() + MINUTE,
+    direct: "",
+    relay: "",
+  }) as SessionGrant;
+
+/** The live logs of a Compose card over a scripted Session. */
+export const demoLogs =
+  (cardId: string): StreamSource =>
+  (handlers) => {
+    const lines: StreamLine[] = [];
+    return demoSessions.open(grant(`logs-${cardId}`, "studio"), {
+      onReady: handlers.onLive,
+      onOutput: (channel, text) => {
+        const line = { at: Date.now(), channel, text: text.trimEnd() };
+        lines.push(line);
+        handlers.onLine(line);
+      },
+      onEnd: handlers.onEnd,
+    });
+  };
+
+const YOU = "you" as MemberId;
+
+/**
+ * The Jobs of one card: on riffle a running Action, a lost run, a failed run and a deploy; on studio a run of
+ * another caller, whose output waits for your passkey; on any other card a deploy.
+ */
+function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): JobView[] {
+  const job = (id: string, rest: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView => ({
+    jobId: `${cardId}-${id}` as JobId,
+    cardId,
+    placeId: "studio" as CardId,
+    caller: YOU,
+    callerName: "you",
+    summary: null,
+    exitCode: null,
+    signal: null,
+    createdAt: now - HOUR,
+    endedAt: null,
+    ...rest,
+  });
+  const mine = started.filter((each) => each.cardId === cardId);
+  if (cardId === "studio")
+    return [
+      ...mine,
+      job("df", {
+        kind: "exec.run",
+        state: "succeeded",
+        summary: "df -h /srv",
+        exitCode: 0,
+        caller: "t3-studio" as MemberId,
+        callerName: "t3 on studio",
+        createdAt: now - 12 * MINUTE,
+        endedAt: now - 12 * MINUTE,
+      }),
+    ];
+  if (cardId !== "riffle")
+    return [...mine, job("deploy", { kind: "deploy", state: "succeeded", createdAt: now - 2 * HOUR })];
+  return [
+    ...mine,
+    job("migrate", {
+      kind: "action",
+      state: "running",
+      summary: "Run migration · step 14",
+      createdAt: now - 4 * MINUTE,
+    }),
+    job("backfill", {
+      kind: "exec.run",
+      state: "failed",
+      summary: "./manage.py backfill --since 2026-11-01",
+      exitCode: 3,
+      createdAt: now - 40 * MINUTE,
+      endedAt: now - 38 * MINUTE,
+    }),
+    job("lost", {
+      kind: "exec.run",
+      state: "lost",
+      summary: "rsync -a /srv/riffle/media/ backup:/riffle",
+      caller: "claude-laptop" as MemberId,
+      callerName: "claude-laptop",
+      createdAt: now - 3 * HOUR,
+      endedAt: now - 2 * HOUR,
+    }),
+    job("deploy", { kind: "deploy", state: "succeeded", createdAt: now - 26 * HOUR }),
+  ];
+}
+
+const SPOOL: Readonly<Record<string, { readonly out: string; readonly err: string }>> = {
+  "studio-df": {
+    out: "Filesystem      Size  Used Avail Use% Mounted on\n/dev/nvme0n1p2  916G  861G   55G  94% /srv\n",
+    err: "",
+  },
+  "riffle-backfill": {
+    out: "backfill: 2026-11-01 → 2026-12-06\nread 18 204 entries\nwrote 18 190 entries\n",
+    err: "error: 14 entries have no feed (ids 9912…9925)\nbackfill: exit 3\n",
+  },
+  "riffle-lost": {
+    out: "sending incremental file list\nmedia/2026/11/\nmedia/2026/11/IMG_2210.jpg\n",
+    err: "",
+  },
+};
+
+/** The jobs ops of the demo. A stop ends the Job; an Action run adds a running Job. */
+export function demoJobs(wait: () => Promise<unknown>): JobsSource & { readonly run: RunAction } {
+  const started: JobView[] = [];
+  const stopped = new Set<string>();
+  let runs = 0;
+  const ok = <T>(data: T) => ({ ok: true, data }) as const;
+  return {
+    sessions: demoSessions,
+    async list(cardId) {
+      await wait();
+      const jobs = demoJobRows(cardId, Date.now(), started).map((job) =>
+        stopped.has(job.jobId)
+          ? { ...job, state: "canceled" as const, signal: "TERM", endedAt: Date.now() }
+          : job,
+      );
+      return ok({ jobs });
+    },
+    async output(_cardId, jobId) {
+      await wait();
+      const spool = SPOOL[jobId] ?? { out: "", err: "" };
+      return ok({ ...spool, next: { out: spool.out.length, err: spool.err.length }, done: true });
+    },
+    async attach(_cardId, jobId) {
+      await wait();
+      return ok(grant(jobId, "studio"));
+    },
+    async stop(_cardId, jobId) {
+      await wait();
+      stopped.add(jobId);
+      return ok({});
+    },
+    async run(cardId, action): Promise<PluginOpResult> {
+      await wait();
+      runs += 1;
+      const jobId = `${cardId}-run-${runs}` as JobId;
+      started.unshift({
+        jobId,
+        kind: "action",
+        state: "running",
+        cardId,
+        placeId: "studio" as CardId,
+        caller: YOU,
+        callerName: "you",
+        summary: action.title,
+        exitCode: null,
+        signal: null,
+        createdAt: Date.now(),
+        endedAt: null,
+      });
+      return ok({ kind: "started", jobId });
+    },
+  };
+}

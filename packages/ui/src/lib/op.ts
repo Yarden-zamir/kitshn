@@ -1,10 +1,23 @@
-// The typed op client (docs/v3/architecture.md section 6.1). Type-only import of the core: the client bundle
-// has no `effect` (op.test.ts and bundle-guard.ts check it).
-import type { OpInput, OpName, OpResult } from "@kitshn/core/client";
+// The typed op client (docs/v3/architecture.md section 6.1). The core client entry has no `effect`, so the client
+// bundle has none either (op.test.ts and bundle-guard.ts check it).
+import {
+  INTENT_HEADER,
+  type ExecOpName,
+  type ExecOpOutput,
+  type ExecOpRequest,
+  type OpInput,
+  type OpName,
+  type OpResult,
+} from "@kitshn/core/client";
 
 export interface CallOpOptions {
   /** Route through the passkey Access app (K-1723). */
   readonly passkey?: boolean;
+  /**
+   * Why the caller asks, in their own words (`INTENT_HEADER`, URI-encoded). Only an Ask reads it; a call that runs
+   * ignores it.
+   */
+  readonly intent?: string | undefined;
   /** Let the request finish after the page closes, for a commit on `pagehide`. */
   readonly keepalive?: boolean;
   readonly signal?: AbortSignal;
@@ -168,11 +181,20 @@ export type PluginOpResult =
 /** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
 export const INPUT_HEADER = "x-kitshn-input";
 
+/** The headers of a call: those of `init`, plus the intent when there is one. */
+function headersOf(init: RequestInit, intent: string | undefined): Headers {
+  const headers = new Headers(init.headers);
+  const text = intent?.trim() ?? "";
+  if (text !== "") headers.set(INTENT_HEADER, encodeURIComponent(text));
+  return headers;
+}
+
 const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
   fetchWithAuthRedirect(
     opPath(name, opts.passkey),
     {
       ...init,
+      headers: headersOf(init, opts.intent),
       method: "POST",
       keepalive: opts.keepalive ?? false,
       signal: opts.signal ?? null,
@@ -217,7 +239,7 @@ export function callPluginOp(
   name: PluginOpName,
   input: unknown,
   bytes: Blob | null = null,
-  opts: Pick<CallOpOptions, "passkey"> = {},
+  opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
     bytes === null ? json(input) : { headers: { [INPUT_HEADER]: JSON.stringify(input) }, body: bytes };
@@ -227,22 +249,20 @@ export function callPluginOp(
 /** The answer of a plugin op that did not run: its refusal, or the Ask that it waits on. */
 export type PluginOpRefusal = Exclude<PluginOpResult, { readonly ok: true }>;
 
+/** The answer of an op of remote execution (`execOps` of the core): its typed output, or the refusal or Ask. */
+export type ExecOpResult<K extends ExecOpName> =
+  PluginOpRefusal | { readonly ok: true; readonly data: ExecOpOutput<K> };
+
 /**
- * Calls a `stream` plugin op, such as `compose.logs_live`. The Worker answers its bytes, or the JSON result of a call
- * that did not run (packages/edge/src/v3/kernel/do.ts `answer`). `passkey` routes it through `/op/passkey/<name>`.
+ * Calls an op of remote execution: `exec.*`, `jobs.*` or `ports.connect`. The core types its input and output; the
+ * Worker decodes the input and owns the output, so `data` passes as is.
  */
-export async function callStreamOp(
-  name: PluginOpName,
-  input: unknown,
-  signal: AbortSignal,
-  opts: Pick<CallOpOptions, "passkey"> = {},
-): Promise<ReadableStream<Uint8Array> | PluginOpRefusal> {
-  const response = await send(name, json(input), { ...opts, signal });
-  const type = response.headers.get("content-type") ?? "";
-  if (response.ok && response.body !== null && !type.includes("json")) return response.body;
-  const result = await resultOf(name, response);
-  if (result.ok) throw new OpTransportError(response.status, `${name}: the stream op sent no stream`);
-  return result;
+export async function callExecOp<K extends ExecOpName>(
+  name: K,
+  input: ExecOpRequest<K>,
+  opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
+): Promise<ExecOpResult<K>> {
+  return (await callPluginOp(name, input, null, opts)) as ExecOpResult<K>;
 }
 
 /** A plugin op that did not run: its refusal, or the Ask that it waits on. */

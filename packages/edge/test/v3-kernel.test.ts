@@ -27,6 +27,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import {
+  INTENT_HEADER,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   buildGraph,
@@ -42,7 +43,7 @@ import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
-import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import {
   MACHINE_OFFLINE_GRACE_MS,
   OFFLINE_SINCE_KEY,
@@ -54,8 +55,10 @@ import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { Diagnostics, PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
+import { askBindingKey } from "../src/v3/kernel/secrets.ts";
 import worker, {
   TEST_IDENTITY_HEADER,
+  TEST_MASTER_KEY,
   TEST_OBJECT_HEADER,
   type FakeAccount,
   type FakeSites,
@@ -454,6 +457,10 @@ describe("Asks", () => {
       opScope: "op",
     };
     expect((await op(object, "ana", "ask.answer", once)).body).toEqual({ ok: true, data: { wireId: null } });
+    // The approval binds the text and the whole input: a re-send with another input asks again.
+    const other = await op(object, "agent", "room.create", { ...input, public: true });
+    expect(other.status).toBe(202);
+    expect(other.body.askId).not.toBe(asked.body.askId);
     expect((await op(object, "agent", "room.create", input)).body.ok).toBe(true);
     const next = await op(object, "agent", "room.create", input);
     expect(next.status).toBe(202);
@@ -617,6 +624,71 @@ describe("the top Room", () => {
     expect((await op(object, "stranger", "room.rename", { roomId: "lab", name: "Lab" })).body.ok).toBe(true);
     const inPrivate = { kind: "file", roomId: "private", placeId: null, body: {} };
     expect((await op(object, "stranger", "card.create", inPrivate)).body.ok).toBe(true);
+  });
+});
+
+describe("wire.set grant cap", () => {
+  it("refuses a Wire that gives more than the caller holds before it asks anybody", async () => {
+    const object = await seed();
+    const onTeam = (fields: Record<string, unknown>) => ({
+      wireId: null,
+      targetKind: "room",
+      targetId: "team",
+      who: "bob",
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      endsAt: null,
+      ...fields,
+    });
+    // The agent controls team only after ana answers, so it cannot give a Wire that asks nobody, whoever approves.
+    const wide = await op(object, "agent", "wire.set", onTeam({ asks: null }));
+    expect([wide.status, wide.body.error?.code]).toEqual([403, "refused"]);
+    expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
+    // A Wire that asks the same approver is no more than it holds, so it goes to ana.
+    expect((await op(object, "agent", "wire.set", onTeam({ asks: "ana" }))).status).toBe(202);
+  });
+
+  it("refuses a Wire that gives more than the caller holds on its target", async () => {
+    const object = await seed();
+    const wireOn = (targetId: string, who: string, fields: Record<string, unknown>) => ({
+      wireId: null,
+      targetKind: "room",
+      targetId,
+      who,
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+      ...fields,
+    });
+    // Every op on the top Room covers wire.set, but not the full level.
+    expect((await op(object, "ana", "wire.set", wireOn("kitshn", "stranger", { ops: ["*"] }))).body.ok).toBe(
+      true,
+    );
+    const full = await op(object, "stranger", "wire.set", wireOn("kitshn", "stranger", {}));
+    expect(full.body.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("more than you hold"),
+    });
+    expect((await op(object, "stranger", "wire.set", wireOn("team", "bob", {}))).body.error?.code).toBe(
+      "refused",
+    );
+    expect(
+      (await op(object, "stranger", "wire.set", wireOn("team", "bob", { ops: ["exec.*"] }))).body.ok,
+    ).toBe(true);
+    // A Wire narrowed to leave exec out cannot pass exec on.
+    expect(
+      (await op(object, "ana", "wire.set", wireOn("kitshn", "agent", { ops: ["wire.set", "card.*"] }))).body
+        .ok,
+    ).toBe(true);
+    expect(
+      (await op(object, "agent", "wire.set", wireOn("team", "ci", { ops: ["exec.*"] }))).body.error?.code,
+    ).toBe("refused");
+    expect(
+      (await op(object, "agent", "wire.set", wireOn("team", "ci", { ops: ["card.move"] }))).body.ok,
+    ).toBe(true);
   });
 });
 
@@ -804,14 +876,14 @@ describe("/mcp", () => {
     expect(byName.get("stores.set")?.annotations.readOnlyHint).toBe(false);
   });
 
-  it("answers an Ask with its link and passes _reason and _duration to the approver", async () => {
+  it("answers an Ask with its link and passes _intent and _duration to the approver", async () => {
     const object = await seed();
     const asked = await rpc(object, "agent", {
       id: 4,
       method: "tools/call",
       params: {
         name: "card.set_public",
-        arguments: { cardId: "app", public: true, _reason: "launch day", _duration: "1h" },
+        arguments: { cardId: "app", public: true, _intent: "launch day", _duration: "1h" },
       },
     });
     const content = asked.result?.["structuredContent"] as { askId: string; askUrl: string; state: string };
@@ -821,7 +893,7 @@ describe("/mcp", () => {
     const read = await op(object, "ana", "ask.read", { askId: content.askId });
     expect(read.body.data).toMatchObject({
       state: "pending",
-      reason: "launch day",
+      intent: "launch day",
       requestedDuration: "1h",
       askUrl: content.askUrl,
     });
@@ -1063,7 +1135,7 @@ describe("plugin ops", () => {
     expect([paused.status, paused.body.error?.code]).toEqual([423, "paused"]);
   });
 
-  it("asks for a plugin op without showing its input, and runs the approved re-send once (K-1714)", async () => {
+  it("asks for a plugin op with its secret field hidden, and runs only the exact approved re-send once (K-1714)", async () => {
     const current = await seed();
     const asked = await set(current, "agent", "hunter2");
     expect(asked.status).toBe(202);
@@ -1072,7 +1144,7 @@ describe("plugin ops", () => {
       text: string;
     };
     expect(view.op).toBe("stores.set");
-    expect(view.text).toBe("stores.set control on card:vault");
+    expect(view.text).toBe("set the key API_KEY of vault (preview value: false)");
     const once = {
       askId: asked.body.askId,
       answer: "approve",
@@ -1081,6 +1153,10 @@ describe("plugin ops", () => {
       opScope: "op",
     };
     expect((await op(current, "ana", "ask.answer", once)).body.ok).toBe(true);
+    // The hidden value is bound too: another value is another call, which asks again.
+    const changed = await set(current, "agent", "hunter3");
+    expect(changed.status).toBe(202);
+    expect(changed.body.askId).not.toBe(asked.body.askId);
     expect((await set(current, "agent", "hunter2")).body.ok).toBe(true);
     expect((await set(current, "agent", "hunter2")).status).toBe(202);
     const asks = await inDb(current, (sql) => sql.exec<{ spec: string }>("SELECT spec FROM asks").toArray());
@@ -1194,7 +1270,9 @@ describe("demo seed and /api/state", () => {
 
   async function demo() {
     const name = crypto.randomUUID();
-    await runInDurableObject(stub(name), (_, state) => seedDemoV3(state.storage, Date.now()));
+    await runInDurableObject(stub(name), async (_, state) =>
+      seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
+    );
     return name;
   }
 
@@ -1243,7 +1321,9 @@ describe("demo seed and /api/state", () => {
     const agent = { verifier: "token", externalId: "groceries-agent.access" };
     expect((await request(object, agent, "/api/state")).status).toBe(403);
     await expect(
-      runInDurableObject(stub(object), (_, state) => seedDemoV3(state.storage, Date.now())),
+      runInDurableObject(stub(object), async (_, state) =>
+        seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
+      ),
     ).rejects.toThrow("empty store");
   });
 
@@ -1360,13 +1440,13 @@ describe("admin and the Private room", () => {
 });
 
 describe("rich askView", () => {
-  it("names the caller, target and approver, and keeps the reason, the windows and who answered", async () => {
+  it("names the caller, target and approver, and keeps the intent, the windows and who answered", async () => {
     const object = await seed();
     const asked = await request(object, "agent", "/op/card.set_public", {
       method: "POST",
       body: JSON.stringify({ cardId: "app", public: true }),
       headers: {
-        [ASK_REASON_HEADER]: encodeURIComponent("Share the build — for the review"),
+        [INTENT_HEADER]: encodeURIComponent("Share the build — for the review"),
         [ASK_DURATION_HEADER]: "1h",
       },
     });
@@ -1380,7 +1460,7 @@ describe("rich askView", () => {
       cardName: "app.txt",
       roomId: "team",
       roomName: "team",
-      reason: "Share the build — for the review",
+      intent: "Share the build — for the review",
       requestedDuration: "1h",
       approverName: "ana",
       answeredBy: null,
@@ -2209,7 +2289,9 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const agentState = agent.result.structuredContent.data as unknown as StateSummary;
     expect(agentState.viewer).toEqual({ memberId: "agent", name: "agent" });
     expect(agentState.cards.map((card) => card.id).sort()).toEqual(["app", "vault", "worker"]);
+    // Every member reads the zone, a stranger too: `kitshn login` needs it, also for a guest.
     expect((await op(object, "stranger", "state.read", {})).body.data).toMatchObject({
+      zone: "example.com",
       cards: [],
       rooms: [],
     });
@@ -2654,8 +2736,8 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const message = {
       id: `ask:${askId}`,
       tag: `ask:${askId}`,
-      title: expect.stringContaining("asks to run stores.set"),
-      body: "stores.set control on card:shop-vault",
+      title: "set the key TOKEN of shop-vault (preview value: false)",
+      body: expect.stringContaining("asks to run stores.set"),
       path: `/ask/${askId}`,
     };
     expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([

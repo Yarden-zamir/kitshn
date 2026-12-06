@@ -258,7 +258,7 @@ const askSummary = (ask: store.Ask, graph: Graph, now: number): typeof AskSummar
     text: view.text,
     cardId: view.cardId,
     roomId: view.roomId,
-    reason: view.reason,
+    intent: view.intent,
     createdAt: view.createdAt,
     expiresAt: view.expiresAt,
   };
@@ -275,6 +275,7 @@ export function readStateSummary(
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
+    zone: source.deployment()?.zone || null,
     pauseMode: pauseModeOf(source.sql),
     rooms: visible.rooms.map((room) => roomView(scope, room)),
     cards: visible.cards.map((card) => cardView(registry, scope, card)),

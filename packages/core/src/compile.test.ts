@@ -114,9 +114,9 @@ describe("daemon grant tables", () => {
     ]);
   });
 
-  it("holds every card of the place", () => {
+  it("holds every card of the place, and the place card itself", () => {
     const table = placeGrantTable(graphOf([]), C("box"), 0);
-    expect([...table.keys()]).toEqual(["app"]);
+    expect([...table.keys()].sort()).toEqual(["app", "box"]);
   });
 });
 

@@ -4,6 +4,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
+import { AskDoes, AskSays, AskWho } from "./AskParts.tsx";
 import {
   DURATION_ORDER,
   DURATIONS,
@@ -13,7 +14,6 @@ import {
   effectiveChoice,
   initialChoice,
   statusAt,
-  targetName,
   wirePreview,
   type AskAnswer,
   type AskStatus,
@@ -198,28 +198,9 @@ export function ApprovalCard({
       </header>
 
       <div className="ask-body">
-        <section className="ask-who">
-          <div className="ask-route">
-            <strong className="clip">{ask.caller.name}</strong>
-            {ask.caller.verifier !== null && <Tag>{ask.caller.verifier}</Tag>}
-            <span aria-hidden="true">→</span>
-            <span className="sr-only">wants to act on</span>
-            <strong className="clip">{targetName(ask)}</strong>
-          </div>
-          <div className="muted ask-room">
-            {ask.card !== null && ask.room !== null && `in Room ${ask.room.name} · `}asks {ask.approver}
-          </div>
-        </section>
-
-        <section className="ask-op">
-          <div className="ask-op-line">
-            <span className="mono ask-op-name">{ask.op}</span>
-            <Tag tone="violet">{ask.level}</Tag>
-          </div>
-          <pre className="ask-cmd mono">{ask.command}</pre>
-          {ask.reason !== null && <p className="ask-reason">“{ask.reason}”</p>}
-          {move}
-        </section>
+        <AskDoes ask={ask}>{move}</AskDoes>
+        <AskSays ask={ask} />
+        <AskWho ask={ask} />
 
         {ask.choices !== null && (
           <section className="ask-strips" aria-label="Machine">

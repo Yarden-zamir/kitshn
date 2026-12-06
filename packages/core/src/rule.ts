@@ -19,6 +19,7 @@ import {
   type MemberId,
   type RoomId,
   type Target,
+  type Wire,
   type WireId,
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
@@ -54,7 +55,8 @@ export type Refuse =
       readonly passkeyHelps: boolean;
     }
   | { readonly verdict: "refuse"; readonly reason: "not-approver" | "self-approval" }
-  | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" };
+  | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
+  | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
 
 /** `op: null` is the full level, which only an `ops: null` Wire covers: `ops: ["*"]` covers every op, not the level. */
 const opsCover = (ops: readonly string[] | null, op: string | null) =>
@@ -118,8 +120,53 @@ function conferringWires(graph: Graph, requirement: Requirement, now: number): W
     .map((wire) => wire.id);
 }
 
-/** What an approval would create: a Wire on a target, at a level, for some ops or the full level. */
-export type GrantShape = Target & { readonly level: Level; readonly ops: readonly string[] | null };
+/** What a Wire gives, without its id and its Member: what `wire.set` writes and what an approval grants. */
+export type WireGrant = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "asks" | "endsAt">;
+
+/** What an approval would create: a Wire that asks nobody, on a target, at a level, for some ops or the full level. */
+export type GrantShape = Target & Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">;
+
+/**
+ * Whether `holder` holds at least what `grant` gives, on the target of `grant`, so nobody passes on more than they
+ * hold. Each op of `grant` (or its full level, for `ops: null`) needs one active grant of the holder that covers it at
+ * that level, with the op patterns (`opPatternCovers`: `*` covers `exec.*`, `exec.*` covers `exec.run`, never the
+ * other way), and that:
+ * - needs no passkey, or `grant` needs one too, or the holder's session proved one;
+ * - asks nobody, or the same approver as `grant`;
+ * - ends no earlier than `grant`.
+ */
+export function holdsGrant(
+  graph: Graph,
+  holder: MemberId,
+  passkey: boolean,
+  grant: WireGrant,
+  now: number,
+): boolean {
+  const target = asTarget(grant);
+  const mine = effectiveAudience(graph, target, now).grants.filter((held) => held.leafId === holder);
+  const ops: readonly (string | null)[] = grant.ops ?? [null];
+  return ops.every((op) =>
+    mine.some(
+      (held) =>
+        atLeast(held.level, grant.level) &&
+        opsCover(held.ops, op) &&
+        (!held.needsPasskey || grant.needsPasskey || passkey) &&
+        (held.asks === null || held.asks === grant.asks) &&
+        (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
+    ),
+  );
+}
+
+/** `wire.set` (plan decision b): Refuse a Wire that gives more than the caller holds on its target (`holdsGrant`). */
+export function evaluateWireSet(
+  graph: Graph,
+  request: { readonly caller: MemberId; readonly passkey: boolean; readonly wire: WireGrant },
+  now: number,
+): Run | Refuse {
+  return holdsGrant(graph, request.caller, request.passkey, request.wire, now)
+    ? { verdict: "run" }
+    : { verdict: "refuse", reason: "grant-above-caller" };
+}
 
 export interface AnswerRequest {
   /** The leaf that answers. */
@@ -137,7 +184,7 @@ export interface AnswerRequest {
 
 /**
  * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a direct
- * Wire. Guardrail 3: no literal self-approval. An approver cannot grant above their own level.
+ * Wire. Guardrail 3: no literal self-approval. An approver cannot grant more than they hold (`holdsGrant`).
  */
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
@@ -148,13 +195,11 @@ export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number
     evaluateRule(graph, { caller: request.approver, passkey: request.passkey, requirements }, now).verdict ===
     "run";
   if (!asApprover(request.ask.requirements)) return { verdict: "refuse", reason: "approver-lacks-level" };
-  if (request.grant !== null) {
-    const { level, ops } = request.grant;
-    const target = asTarget(request.grant);
-    const needs: Requirement[] =
-      ops === null ? [{ ...target, level, op: null }] : ops.map((op) => ({ ...target, level, op }));
-    if (!asApprover(needs)) return { verdict: "refuse", reason: "grant-above-approver" };
-  }
+  if (
+    request.grant !== null &&
+    !holdsGrant(graph, request.approver, request.passkey, { ...request.grant, asks: null }, now)
+  )
+    return { verdict: "refuse", reason: "grant-above-approver" };
   return { verdict: "run" };
 }
 

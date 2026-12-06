@@ -1,0 +1,465 @@
+import type { JobId } from "@kitshn/core/client";
+import {
+  INITIAL_CREDIT_BYTES,
+  SESSION_CLOSE,
+  type SessionFrame,
+  decodeFrame,
+  encodeFrame,
+  newSessionKey,
+  parseHandshake,
+  proveSession,
+} from "@kitshn/core/client";
+import { createServer } from "node:net";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { selfCommand } from "./self.ts";
+import { type JobEvent, Jobs } from "./jobs.ts";
+import { type MachinePlugin, PluginHost } from "./plugin.ts";
+import type { JobSpec, Redeemed } from "./protocol.ts";
+import { type RedeemRequest, SessionServer, processOf } from "./sessions.ts";
+import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
+
+const PASS = "p".repeat(43);
+const J = (id: string) => id as JobId;
+
+const demo: MachinePlugin = {
+  name: "demo",
+  version: "1.0.0",
+  ops: {
+    "demo.tail": {
+      mode: "session",
+      level: "use",
+      async open(_context, io) {
+        await io.write(new TextEncoder().encode("line\n"), "stdout");
+        return { code: 0, signal: null };
+      },
+    },
+  },
+};
+
+/** A session endpoint on a loopback port whose redeem answers `answer`. */
+function endpoint(answer: (request: RedeemRequest) => Redeemed | Error, host = new PluginHost([demo])) {
+  const data = tempFolder();
+  const reports: Array<{ jobId: string; event: JobEvent }> = [];
+  const jobs = new Jobs({
+    data,
+    shimCommand: async () => selfCommand(),
+    log: () => {},
+    report: (jobId, event) => {
+      reports.push({ jobId, event });
+      return true;
+    },
+  });
+  const redeems: RedeemRequest[] = [];
+  const server = new SessionServer({
+    jobs,
+    host,
+    redeem: async (request) => {
+      redeems.push(request);
+      const result = answer(request);
+      if (result instanceof Error) throw result;
+      return result;
+    },
+    log: () => {},
+    home: data,
+  });
+  server.listen({ port: 0 });
+  onTestFinished(() => {
+    server.stop();
+    jobs.close();
+  });
+  const port = (server.service as { port: number }).port;
+  return { server, jobs, reports, redeems, port };
+}
+
+/** A client that opens a Session, answers the nonce with a real proof, and keeps what it gets. */
+async function client(port: number, options: { credit?: boolean } = {}) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/session?pass=${PASS}`);
+  ws.binaryType = "arraybuffer";
+  const frames: SessionFrame[] = [];
+  const texts: string[] = [];
+  const key = await newSessionKey();
+  let closed: { code: number; reason: string } | null = null;
+  let ended = (_close: { code: number; reason: string }) => {};
+  /** The close of the Session, as an event: a test that starts a job-shim waits for it with no fixed limit. */
+  const end = new Promise<{ code: number; reason: string }>((resolve) => (ended = resolve));
+  ws.addEventListener("message", (event) => {
+    if (typeof event.data === "string") {
+      texts.push(event.data);
+      const hello = parseHandshake(event.data, "nonce");
+      if (hello !== null)
+        void proveSession(key, { passId: PASS, jobId: "j", placeId: "m1", nonce: hello.nonce }).then(
+          (proof) => ws.send(JSON.stringify(proof)),
+        );
+      return;
+    }
+    const frame = decodeFrame(new Uint8Array(event.data as ArrayBuffer));
+    frames.push(frame);
+    // By default the client reads at once and gives the credit back, as a CLI does.
+    if (options.credit !== false && (frame.channel === "stdout" || frame.channel === "stderr"))
+      ws.send(encodeFrame({ channel: "credit", stream: frame.stream, bytes: frame.bytes.byteLength }));
+  });
+  ws.addEventListener("close", (event) => {
+    closed = { code: event.code, reason: event.reason };
+    ended(closed);
+  });
+  const text = (channel: "stdout" | "stderr", stream = 0) =>
+    new TextDecoder().decode(
+      Buffer.concat(
+        frames
+          .filter((frame) => frame.channel === channel && frame.stream === stream)
+          .map((frame) => (frame as { bytes: Uint8Array }).bytes),
+      ),
+    );
+  return {
+    ws,
+    frames,
+    texts,
+    text,
+    send: (frame: SessionFrame) => ws.send(encodeFrame(frame)),
+    closed: () => closed as { code: number; reason: string } | null,
+    ended: end,
+    ready: () => until(() => texts.includes('{"type":"ready"}'), "ready"),
+  };
+}
+
+const run = (script: string, stdin = false): JobSpec => ({
+  kind: "run",
+  argv: ["sh", "-c", script],
+  cwd: null,
+  env: {},
+  tty: false,
+  stdin,
+});
+
+describe("processOf", () => {
+  it("runs an Action of a Compose service inside it, with its variables by name only", () => {
+    const action: JobSpec = {
+      kind: "action",
+      cardId: C("shop"),
+      service: "web",
+      argv: ["rake", "db:migrate"],
+      cwd: "/app",
+      env: { TOKEN: "s3cret" },
+      tty: false,
+      stdin: false,
+    };
+    const process = processOf(action as Extract<JobSpec, { kind: "action" }>, "/home/me", { PATH: "/bin" });
+    expect(process.argv).toEqual([
+      "docker",
+      "compose",
+      "-p",
+      "shop",
+      "exec",
+      "-T",
+      "-w",
+      "/app",
+      "-e",
+      "TOKEN",
+      // A service named like a flag stays the service.
+      "--",
+      "web",
+      "rake",
+      "db:migrate",
+    ]);
+    expect(process.argv.join(" ")).not.toContain("s3cret");
+    expect(process.env).toEqual({ PATH: "/bin", TOKEN: "s3cret" });
+    const host = processOf(
+      { ...action, service: null } as Extract<JobSpec, { kind: "action" }>,
+      "/home/me",
+      {},
+    );
+    expect(host).toMatchObject({ argv: ["rake", "db:migrate"], cwd: "/app" });
+  });
+
+  it("refuses an Action variable that changes how the host runs programs, and lets exec.run set any", () => {
+    const action = (env: Record<string, string>, service: string | null = "web") =>
+      ({
+        kind: "action",
+        cardId: C("shop"),
+        service,
+        argv: ["true"],
+        cwd: null,
+        env,
+        tty: false,
+        stdin: false,
+      }) as Extract<JobSpec, { kind: "action" }>;
+    for (const name of ["DOCKER_HOST", "LD_PRELOAD", "PATH", "Path", "https_proxy", "A=B", "1X", ""])
+      expect(() => processOf(action({ [name]: "x" }), "/home/me", {}), name).toThrow();
+    expect(() => processOf(action({ BASH_ENV: "x" }, null), "/home/me", {})).toThrow("BASH_ENV");
+    expect(processOf(action({ API_TOKEN: "x" }), "/home/me", {}).env).toEqual({ API_TOKEN: "x" });
+    const run = { ...action({}), kind: "run", env: { LD_PRELOAD: "x" } } as unknown as Extract<
+      JobSpec,
+      { kind: "run" }
+    >;
+    expect(processOf(run, "/home/me", {}).env).toEqual({ LD_PRELOAD: "x" });
+  });
+});
+
+describe("the session endpoint", () => {
+  it("answers 401 and redeems nothing for a request with no Pass", async () => {
+    const { port, redeems } = endpoint(() => new Error("never"));
+    for (const path of ["/session", "/session?pass=short", "/session?pass="]) {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`);
+      expect(response.status, path).toBe(401);
+    }
+    expect((await fetch(`http://127.0.0.1:${port}/other?pass=${PASS}`)).status).toBe(404);
+    expect(redeems).toEqual([]);
+  });
+
+  it("closes with 4401 and starts nothing when kitshn refuses the Pass", async () => {
+    const { port, redeems, reports } = endpoint(() => new Error("the Pass was used"));
+    const c = await client(port);
+    await until(() => c.closed() !== null, "the close");
+    expect(c.closed()).toEqual({ code: SESSION_CLOSE.pass, reason: "the Pass was used" });
+    expect(redeems).toHaveLength(1);
+    expect(reports).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "redeems with the nonce and the proof, then runs the spec and sends its real exit",
+    async () => {
+      const { port, redeems, reports } = endpoint(() => ({ jobId: J("j1"), spec: run("printf hi; exit 5") }));
+      const c = await client(port);
+      expect((await c.ended).code).toBe(SESSION_CLOSE.ended);
+      const nonce = parseHandshake(c.texts[0]!, "nonce")!.nonce;
+      expect(redeems[0]).toMatchObject({ passId: PASS, nonce, proof: { jwk: { kty: "EC", crv: "P-256" } } });
+      expect(c.text("stdout")).toBe("hi");
+      expect(c.frames.at(-1)).toEqual({ channel: "exit", stream: 0, code: 5, signal: null });
+      await until(() => reports.length === 2, "the reports");
+      expect(reports.map((report) => report.event.kind)).toEqual(["start", "exit"]);
+    },
+    SHIM.timeout,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "sends no more output than the credit of the client, and more after each grant",
+    async () => {
+      const { port } = endpoint(() => ({ jobId: J("big"), spec: run("head -c 200000 /dev/zero") }));
+      const c = await client(port, { credit: false });
+      const received = () =>
+        c.frames
+          .filter((frame) => frame.channel === "stdout")
+          .reduce((sum, frame) => sum + (frame as { bytes: Uint8Array }).bytes.byteLength, 0);
+      await until(() => received() === INITIAL_CREDIT_BYTES, "the first window", SHIM.waitMs);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(received()).toBe(INITIAL_CREDIT_BYTES);
+      c.send({ channel: "credit", stream: 0, bytes: 1000 });
+      await until(() => received() === INITIAL_CREDIT_BYTES + 1000, "one grant");
+      c.send({ channel: "credit", stream: 0, bytes: 200_000 });
+      await c.ended;
+      expect(received()).toBe(200_000);
+    },
+    SHIM.timeout,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "closes with 4400 when the client sends more stdin than its credit",
+    async () => {
+      const { port } = endpoint(() => ({ jobId: J("cat"), spec: run("cat", true) }));
+      const c = await client(port);
+      await c.ready();
+      c.send({ channel: "stdin", stream: 0, bytes: new Uint8Array(INITIAL_CREDIT_BYTES + 1) });
+      await until(() => c.closed() !== null, "the close");
+      expect(c.closed()?.code).toBe(SESSION_CLOSE.protocol);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "closes the Sessions of a revoked Job with 4403 and stops the process that one started",
+    async () => {
+      const { port, server, jobs } = endpoint(() => ({ jobId: J("rev"), spec: run("sleep 30") }));
+      const c = await client(port);
+      await c.ready();
+      await until(() => jobs.get(J("rev")) !== null, "the process", SHIM.waitMs);
+      const handle = jobs.get(J("rev"))!;
+      expect(server.close([J("rev")], SESSION_CLOSE.revoked, "the Wire went")).toBe(1);
+      await until(() => c.closed() !== null, "the close");
+      expect(c.closed()).toEqual({ code: SESSION_CLOSE.revoked, reason: "the Wire went" });
+      expect(await handle.ended).toMatchObject({ signal: "TERM" });
+    },
+    SHIM.timeout,
+  );
+
+  it("dials only the ports of the spec, and carries bytes both ways on each stream", async () => {
+    let ended = 0;
+    const echo = createServer((socket) => {
+      socket.pipe(socket);
+      socket.on("close", () => (ended += 1));
+    });
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => void echo.close());
+    const echoPort = (echo.address() as { port: number }).port;
+    const { port, reports } = endpoint(() => ({
+      jobId: J("fwd"),
+      spec: { kind: "forward", ports: [echoPort] },
+    }));
+    const c = await client(port);
+    await c.ready();
+    c.send({ channel: "dial", stream: 1, port: echoPort });
+    c.send({ channel: "stdin", stream: 1, bytes: new TextEncoder().encode("ping") });
+    await until(() => c.text("stdout", 1) === "ping", "the echo");
+    // The close of the client ends its direction; the echo ends too, and the daemon says so.
+    c.send({ channel: "close", stream: 1 });
+    await until(() => ended === 1, "the end of the TCP connection");
+    await until(() => c.frames.some((frame) => frame.channel === "close" && frame.stream === 1), "the close");
+    c.send({ channel: "dial", stream: 2, port: echoPort === 1 ? 2 : 1 });
+    await until(
+      () => c.frames.some((frame) => frame.channel === "close" && frame.stream === 2),
+      "the refusal",
+    );
+    expect(c.frames.find((frame) => frame.channel === "exit" && frame.stream === 2)).toMatchObject({
+      error: expect.stringContaining("is not part of this Session"),
+    });
+    c.ws.close();
+    await until(() => reports.length === 2, "the Job of the Session");
+    expect(reports).toEqual([
+      { jobId: "fwd", event: { kind: "start" } },
+      { jobId: "fwd", event: { kind: "exit", code: 0, signal: null } },
+    ]);
+  });
+
+  it("half-closes a stream: an upload ends with close and its answer still comes back", async () => {
+    // A server that answers only after the whole upload, as `tar` and `ssh` hosts do.
+    const sizes = createServer((socket) => {
+      let size = 0;
+      socket.on("data", (chunk) => (size += chunk.byteLength));
+      socket.on("end", () => socket.end(`got ${size}`));
+    });
+    await new Promise<void>((resolve) => sizes.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => void sizes.close());
+    const port = (sizes.address() as { port: number }).port;
+    const session = endpoint(() => ({ jobId: J("up"), spec: { kind: "forward", ports: [port] } }));
+    const c = await client(session.port);
+    await c.ready();
+    c.send({ channel: "dial", stream: 1, port });
+    c.send({ channel: "stdin", stream: 1, bytes: new TextEncoder().encode("abc") });
+    c.send({ channel: "stdin", stream: 1, bytes: new TextEncoder().encode("def") });
+    c.send({ channel: "close", stream: 1 });
+    await until(() => c.frames.some((frame) => frame.channel === "close" && frame.stream === 1), "the close");
+    expect(c.text("stdout", 1)).toBe("got 6");
+    expect(c.frames.some((frame) => frame.channel === "exit")).toBe(false);
+  });
+
+  it("ends a stream whose port fails with exit, its error and close, and keeps the Session", async () => {
+    const free = createServer();
+    await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve));
+    const port = (free.address() as { port: number }).port;
+    await new Promise((resolve) => free.close(resolve));
+    const session = endpoint(() => ({ jobId: J("refused"), spec: { kind: "forward", ports: [port] } }));
+    const c = await client(session.port);
+    await c.ready();
+    c.send({ channel: "dial", stream: 1, port });
+    await until(() => c.frames.some((frame) => frame.channel === "close" && frame.stream === 1), "the close");
+    const frames = c.frames.filter((frame) => frame.stream === 1);
+    expect(frames).toEqual([
+      {
+        channel: "exit",
+        stream: 1,
+        code: null,
+        signal: null,
+        error: expect.stringContaining(`127.0.0.1:${port}`),
+      },
+      { channel: "close", stream: 1 },
+    ]);
+    expect(c.closed()).toBeNull();
+  });
+
+  it("ends only the stream on which the client sends exit, and keeps the other streams", async () => {
+    let ended = 0;
+    const echo = createServer((socket) => {
+      socket.pipe(socket);
+      socket.on("close", () => (ended += 1));
+    });
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => void echo.close());
+    const port = (echo.address() as { port: number }).port;
+    const session = endpoint(() => ({ jobId: J("two"), spec: { kind: "forward", ports: [port] } }));
+    const c = await client(session.port);
+    await c.ready();
+    const ping = (stream: number, text: string) =>
+      c.send({ channel: "stdin", stream, bytes: new TextEncoder().encode(text) });
+    c.send({ channel: "dial", stream: 1, port });
+    c.send({ channel: "dial", stream: 2, port });
+    ping(1, "one");
+    await until(() => c.text("stdout", 1) === "one", "the echo on stream 1");
+    // The local socket of the client on stream 1 failed.
+    c.send({ channel: "exit", stream: 1, code: null, signal: null, error: "local socket reset" });
+    c.send({ channel: "close", stream: 1 });
+    await until(() => ended === 1, "the end of the TCP connection of stream 1");
+    const onOne = c.frames.filter((frame) => frame.stream === 1).length;
+    ping(2, "two");
+    await until(() => c.text("stdout", 2) === "two", "the echo on stream 2");
+    expect(c.frames.filter((frame) => frame.stream === 1)).toHaveLength(onOne);
+    expect(c.closed()).toBeNull();
+  });
+
+  it("keeps carrying the client's bytes after the port finished writing, and frees the stream number", async () => {
+    const got: string[] = [];
+    const greeter = createServer({ allowHalfOpen: true }, (socket) => {
+      let text = "";
+      socket.end("hello");
+      socket.on("data", (chunk) => (text += chunk.toString()));
+      socket.on("end", () => got.push(text));
+    });
+    await new Promise<void>((resolve) => greeter.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => void greeter.close());
+    const port = (greeter.address() as { port: number }).port;
+    const session = endpoint(() => ({ jobId: J("down"), spec: { kind: "forward", ports: [port] } }));
+    const c = await client(session.port);
+    await c.ready();
+    const closes = () => c.frames.filter((frame) => frame.channel === "close" && frame.stream === 1).length;
+    c.send({ channel: "dial", stream: 1, port });
+    await until(() => closes() === 1, "the close of the port");
+    expect(c.text("stdout", 1)).toBe("hello");
+    c.send({ channel: "stdin", stream: 1, bytes: new TextEncoder().encode("late") });
+    c.send({ channel: "close", stream: 1 });
+    // Both sides closed, so the number is free at once, before the old TCP connection is gone.
+    c.send({ channel: "dial", stream: 1, port });
+    await until(() => got.length === 1, "the upload after the close of the port");
+    expect(got).toEqual(["late"]);
+    await until(() => closes() === 2, "the close of the second stream");
+    expect(c.text("stdout", 1)).toBe("hellohello");
+    expect(c.closed()).toBeNull();
+  });
+
+  it("ends the Job of an external plugin's Session with the exit that the plugin sent", async () => {
+    const host = new PluginHost([]);
+    host.registerExternal({
+      name: "ext",
+      version: "1.0.0",
+      ops: [{ name: "ext.check", mode: "session", level: "use" }],
+      call: async () => null,
+      openSession(_op, _context, peer) {
+        queueMicrotask(() => {
+          peer.send(encodeFrame({ channel: "stdout", stream: 0, bytes: new TextEncoder().encode("bad\n") }));
+          peer.send(encodeFrame({ channel: "exit", stream: 0, code: 3, signal: null }));
+          peer.end(null);
+        });
+        return { frame() {}, close() {} };
+      },
+    });
+    const { port, reports } = endpoint(
+      () => ({
+        jobId: J("ext"),
+        spec: { kind: "op", op: "ext.check", cardId: C("app"), caller: owner, input: {} },
+      }),
+      host,
+    );
+    const c = await client(port);
+    await until(() => c.closed() !== null, "the end");
+    expect(c.text("stdout")).toBe("bad\n");
+    await until(() => reports.length === 2, "the reports");
+    expect(reports[1]).toEqual({ jobId: "ext", event: { kind: "exit", code: 3, signal: null } });
+  });
+
+  it("runs a session op of a built-in plugin on stream 0", async () => {
+    const { port } = endpoint(() => ({
+      jobId: J("tail"),
+      spec: { kind: "op", op: "demo.tail", cardId: C("app"), caller: owner, input: {} },
+    }));
+    const c = await client(port);
+    await until(() => c.closed() !== null, "the end");
+    expect(c.text("stdout")).toBe("line\n");
+    expect(c.frames.at(-1)).toEqual({ channel: "exit", stream: 0, code: 0, signal: null });
+  });
+});

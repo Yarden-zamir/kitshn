@@ -45,13 +45,26 @@ const unreached = (error: unknown): OpResult<OpName> =>
         error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
       };
 
+/** What a batch sends besides its calls. */
+export interface BatchOptions {
+  /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
+  readonly intent?: string | undefined;
+}
+
 /** Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. */
-async function sendCalls(source: RoomsSource, calls: readonly Call[]): Promise<OpResult<OpName>[]> {
-  const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> =>
-    (passkey
-      ? source.call(call.name, call.input as never, { passkey: true })
-      : source.call(call.name, call.input as never)
+async function sendCalls(
+  source: RoomsSource,
+  calls: readonly Call[],
+  { intent }: BatchOptions,
+): Promise<OpResult<OpName>[]> {
+  const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
+    const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
+    return (
+      Object.keys(options).length === 0
+        ? source.call(call.name, call.input as never)
+        : source.call(call.name, call.input as never, options)
     ).catch((error: unknown) => unreached(error));
+  };
   const results: OpResult<OpName>[] = [];
   let usePasskey = false;
   for (const call of calls) {
@@ -182,7 +195,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
    * ran: fewer than `calls` after a refusal. A call that does not reach the Worker ends the batch with a failed result
    * (`unreached`), so `void store.run(...)` leaks no rejection. Only a bug rejects.
    */
-  const runBatch = (calls: readonly Call[]): Promise<readonly OpResult<OpName>[]> =>
+  const runBatch = (
+    calls: readonly Call[],
+    options: BatchOptions = {},
+  ): Promise<readonly OpResult<OpName>[]> =>
     new Promise((resolve, reject) => {
       if (calls.length === 0) {
         resolve([]);
@@ -200,7 +216,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         };
         const execute = async () => {
           calls.forEach((call, index) => addOptimistic({ call, batch, index }));
-          const results = await sendCalls(source, calls);
+          const results = await sendCalls(source, calls, options);
           const batchChangeIds: string[] = [];
           for (const result of results) {
             if (!result.ok) continue;
@@ -254,8 +270,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     });
 
   /** Runs one op with an instant optimistic result. Resolves with the Worker's answer. */
-  const runCall = async (call: Call): Promise<OpResult<OpName>> => {
-    const [result] = await runBatch([call]);
+  const runCall = async (call: Call, options: BatchOptions = {}): Promise<OpResult<OpName>> => {
+    const [result] = await runBatch([call], options);
     if (result === undefined) throw new Error(`runCall: no result for ${call.name}`);
     return result;
   };
@@ -297,6 +313,7 @@ export async function moveCards(
   graph: Graph,
   cards: readonly Card[],
   toRoomId: RoomId,
+  options: BatchOptions = {},
 ): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
   const folders = emptiedFolders(graph, cards, toRoomId);
   const moves: readonly Call[] = cards
@@ -307,7 +324,7 @@ export async function moveCards(
     name: "room.delete",
     input: { roomId: folder.id },
   }));
-  const results = await store.runBatch([...moves, ...deletes]);
+  const results = await store.runBatch([...moves, ...deletes], options);
   if (results.length < moves.length || results.slice(0, moves.length).some((result) => !result.ok))
     return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);

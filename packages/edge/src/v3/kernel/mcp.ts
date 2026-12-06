@@ -1,10 +1,10 @@
 // The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the kernel OpRegistry and the
 // plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
 // (pillar 3).
-import { ASK_DURATIONS, kernelOps, opNames, type AskDuration } from "@kitshn/core";
+import { ASK_DURATIONS, execOps, kernelOps, opNames, type AskDuration, type ExecOpName } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
-import { ASK_REASON_MAX_CHARS } from "./asks.ts";
+import { INTENT_ARG, INTENT_MAX_CHARS } from "@kitshn/core";
 import type { AnyOpResult, OpOutcome } from "./op.ts";
 
 export const MCP_PROTOCOL_VERSION = "2025-11-25";
@@ -18,12 +18,11 @@ const JsonRpcRequest = Schema.Struct({
 const CallParams = Schema.Struct({ name: Schema.String, arguments: Schema.optionalKey(Schema.Unknown) });
 
 /** The arguments of a tool call that are no op input: why the agent asks, and the window it wants. */
-const REASON_ARG = "_reason";
 const DURATION_ARG = "_duration";
 
 const INSTRUCTIONS = `kitshn tools are the same ops as /op, under the same rule. A call that needs approval answers \
 with ok: false, askId and askUrl: share askUrl with a person, read ask.read { askId } until it is approved, then \
-retry the exact same call once. On a call that can need approval, add ${REASON_ARG} (why you ask, shown to the \
+retry the exact same call once. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
 approver) and ${DURATION_ARG} (${ASK_DURATIONS.join(", ")}: the window you want).`;
 
 /** A passkey session comes only from a person in the browser, so an MCP agent cannot retry on `/op/passkey/*`. */
@@ -44,9 +43,9 @@ interface ToolMeta {
 }
 
 const hintProperties = {
-  [REASON_ARG]: {
+  [INTENT_ARG]: {
     type: "string",
-    maxLength: ASK_REASON_MAX_CHARS,
+    maxLength: INTENT_MAX_CHARS,
     description: "Why you make this call. If it needs approval, the approver sees it.",
   },
   [DURATION_ARG]: {
@@ -80,13 +79,33 @@ export const kernelTools: readonly McpTool[] = opNames.map((name) => {
 });
 
 /**
- * The kernel tools and every plugin `call` op. Ops with a raw body or a byte stream need HTTP (`/op/<name>`), so
- * JSON-RPC does not offer them.
+ * The exec ops that an agent runs with no Session (section 3): `exec.run` (with `wait` or `detach`), `action.run` (the
+ * rule checks `action.<name>`) and `jobs.*`. `exec.ssh`, `exec.forward`, `ports.connect` and `jobs.attach` answer a
+ * Pass for a Session, which a tool call cannot open, so the CLI runs them.
+ */
+const EXEC_TOOLS = [
+  "exec.run",
+  "action.run",
+  "jobs.list",
+  "jobs.get",
+  "jobs.output",
+  "jobs.stop",
+] as const satisfies readonly ExecOpName[];
+
+export const execTools: readonly McpTool[] = EXEC_TOOLS.map((name) => {
+  const def = execOps[name];
+  return tool(name, def.input, { description: def.description, read: "read" in def && def.read === true });
+});
+
+/**
+ * The kernel tools, the exec tools and every plugin `call` op. An op with a raw body needs HTTP (`/op/<name>`), so
+ * JSON-RPC does not offer it.
  */
 export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...kernelTools,
+  ...execTools,
   ...[...(registry?.ops.values() ?? [])]
-    .filter(({ op }) => op.mode === "call" && op.body !== "bytes")
+    .filter(({ op }) => op.body !== "bytes")
     .map(({ name, op }) =>
       tool(name, op.input, { description: op.description, read: op.read !== undefined }),
     ),
@@ -96,9 +115,9 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
 export const isToolCall = (body: unknown) =>
   typeof body === "object" && body !== null && (body as { method?: unknown }).method === "tools/call";
 
-/** What a tool call tells a new Ask: the `_reason` and `_duration` arguments. */
+/** What a tool call tells a new Ask: the `_intent` and `_duration` arguments. */
 export interface McpAskHint {
-  readonly reason: string | null;
+  readonly intent: string | null;
   readonly requestedDuration: AskDuration;
 }
 
@@ -114,16 +133,16 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /** The op input without the Ask arguments, and the hint they give; or what is wrong with them. */
 function splitArguments(args: unknown): { readonly input: unknown; readonly hint: McpAskHint } | string {
-  if (!isRecord(args)) return { input: args, hint: { reason: null, requestedDuration: "once" } };
-  const { [REASON_ARG]: rawReason, [DURATION_ARG]: rawDuration, ...input } = args;
-  if (rawReason !== undefined && typeof rawReason !== "string") return `${REASON_ARG} is text.`;
-  const reason = rawReason?.trim() || null;
-  if (reason !== null && reason.length > ASK_REASON_MAX_CHARS)
-    return `${REASON_ARG} holds at most ${ASK_REASON_MAX_CHARS} characters.`;
+  if (!isRecord(args)) return { input: args, hint: { intent: null, requestedDuration: "once" } };
+  const { [INTENT_ARG]: rawIntent, [DURATION_ARG]: rawDuration, ...input } = args;
+  if (rawIntent !== undefined && typeof rawIntent !== "string") return `${INTENT_ARG} is text.`;
+  const intent = rawIntent?.trim() || null;
+  if (intent !== null && intent.length > INTENT_MAX_CHARS)
+    return `${INTENT_ARG} holds at most ${INTENT_MAX_CHARS} characters.`;
   const requestedDuration =
     rawDuration === undefined ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
   if (requestedDuration === undefined) return `${DURATION_ARG} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { input, hint: { reason, requestedDuration } };
+  return { input, hint: { intent, requestedDuration } };
 }
 
 /** The tool result of an op result. An Ask is no error: the call waits, and the agent gets what to do next. */

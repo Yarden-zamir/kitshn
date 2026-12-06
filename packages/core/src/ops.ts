@@ -1,6 +1,7 @@
 // The typed OpRegistry (docs/v3/architecture.md section 6.1). The Worker decodes every op input with these
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
 import { Schema } from "effect";
+import type { AskTemplate } from "./ask.ts";
 import { ASK_STATES, LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -71,6 +72,8 @@ export interface OpDef<I extends Schema.Top, O extends Schema.Top> {
    * Every other kernel op writes.
    */
   readonly read?: "caller";
+  /** What the approver reads when the call makes an Ask (`renderAsk`). An op that never makes an Ask has none. */
+  readonly ask?: AskTemplate;
 }
 
 export const defineOp = <I extends Schema.Top, O extends Schema.Top>(def: OpDef<I, O>): OpDef<I, O> => def;
@@ -83,7 +86,8 @@ const AskStatus = Schema.Struct({
   op: Schema.String,
   /** The exact call text that the approver sees. */
   text: Schema.String,
-  reason: Schema.NullOr(Schema.String),
+  /** Why the caller asks, in its own words: shown as the caller's text, never trusted. */
+  intent: Schema.NullOr(Schema.String),
   callerName: Schema.String,
   approverName: Schema.String,
   requestedDuration: Schema.Literals(ASK_DURATIONS),
@@ -104,58 +108,69 @@ export const kernelOps = {
     input: Schema.Struct({ cardId: CardId, toRoomId: RoomId }),
     output: Changed,
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
+    ask: { text: "move the card {cardId} to the Room {toRoomId}" },
   }),
   "card.set_public": defineOp({
     input: Schema.Struct({ cardId: CardId, public: Schema.Boolean }),
     output: Changed,
     description: "Make a card public (anyone can view it without login) or private again.",
+    ask: { text: "set public to {public} on the card {cardId}" },
   }),
   "card.create": defineOp({
     input: Schema.Struct({ kind: CardKind, roomId: RoomId, placeId: Schema.NullOr(CardId), body: CardBody }),
     output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
     description: "Create a card of a plugin kind in a Room, optionally on a machine (placeId).",
+    ask: { text: "create a {kind} card in the Room {roomId} on the machine {placeId}" },
   }),
   "card.delete": defineOp({
     input: Schema.Struct({ cardId: CardId }),
     output: Changed,
     description: "Delete a card and its direct Wires. A machine that still runs cards cannot be deleted.",
+    ask: { text: "delete the card {cardId}" },
   }),
   "card.set_data": defineOp({
     input: Schema.Struct({ cardId: CardId, data: CardBody.check(Schema.isMinProperties(1)) }),
     output: Changed,
     description:
       "Set top-level keys of a card body, such as allowInPreviews. Keys that data does not name stay as they are.",
+    ask: { text: "set {data} on the card {cardId}" },
   }),
   "room.rename": defineOp({
     input: Schema.Struct({ roomId: RoomId, name: Name }),
     output: Changed,
     description: "Rename a Room or Folder.",
+    ask: { text: "rename the Room {roomId} to {name}" },
   }),
   "room.set_public": defineOp({
     input: Schema.Struct({ roomId: RoomId, public: Schema.Boolean }),
     output: Changed,
     description:
       "Make a Room public, so anyone can view its cards and Folders without login, or private again.",
+    ask: { text: "set public to {public} on the Room {roomId}" },
   }),
   "room.delete": defineOp({
     input: Schema.Struct({ roomId: RoomId }),
     output: Changed,
     description: "Delete an empty Room or Folder and its Wires. Move its cards and Folders out first.",
+    ask: { text: "delete the Room {roomId}" },
   }),
   "room.create": defineOp({
     input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId), public: Schema.Boolean }),
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
     description: "Create a top-level Room, or a Folder inside the Room parentRoomId.",
+    ask: { text: "create the Room {name} in {parentRoomId}, public {public}" },
   }),
   "room.move": defineOp({
     input: Schema.Struct({ roomId: RoomId, toParentRoomId: RoomId }),
     output: Changed,
     description: "Move a Folder into another top-level Room.",
+    ask: { text: "move the Folder {roomId} into the Room {toParentRoomId}" },
   }),
   "room.turn_into_room": defineOp({
     input: Schema.Struct({ roomId: RoomId }),
     output: Changed,
     description: "Turn a Folder into a top-level Room.",
+    ask: { text: "turn the Folder {roomId} into a top-level Room" },
   }),
   "wire.set": defineOp({
     input: Schema.Union([
@@ -165,11 +180,15 @@ export const kernelOps = {
     output: Schema.Struct({ wireId: WireId, changeId: ChangeId }),
     description:
       "Give a Member a level (view, use or control) on a Room or card, optionally limited to some ops (an op name, card.* for a namespace, or * for every op), behind an approver (asks), or until endsAt. wireId null creates a Wire; an id replaces it.",
+    ask: {
+      text: "give {who} {level} on the {targetKind} {targetId}: ops {ops}, asks {asks}, passkey {needsPasskey}, until {endsAt} (Wire {wireId})",
+    },
   }),
   "wire.delete": defineOp({
     input: Schema.Struct({ wireId: WireId }),
     output: Changed,
     description: "Delete a Wire, which removes the access that it gives.",
+    ask: { text: "delete the Wire {wireId}" },
   }),
   "member.set": defineOp({
     input: Schema.Union([
@@ -193,6 +212,7 @@ export const kernelOps = {
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
       "Create or edit a Member: a leaf (one person, service token, repo or machine identity) or a set of Members. memberId null creates one.",
+    ask: { text: "set the {kind} Member {memberId} named {name}" },
   }),
   "place.set_labels": defineOp({
     input: Schema.Struct({
@@ -201,6 +221,7 @@ export const kernelOps = {
     }),
     output: Changed,
     description: "Set the labels of a machine, which deploys match against runsOn.",
+    ask: { text: "set the labels of the machine {placeId} to {labels}" },
   }),
   "ask.answer": defineOp({
     input: Schema.Union([
@@ -235,14 +256,19 @@ export const kernelOps = {
     input: Schema.Struct({ changeId: ChangeId }),
     output: Changed,
     description: "Undo one change of the History, if nothing later touched the same rows.",
+    ask: { text: "undo the change {changeId}" },
   }),
   "pause.set": defineOp({
     input: Schema.Struct({ paused: Schema.Boolean, lockdown: Schema.optionalKey(Schema.Boolean) }),
     output: Schema.Struct({ paused: Schema.Boolean }),
     description:
       "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also closes public cards behind login (K-1504).",
+    ask: { text: "set the pause to {paused}" },
   }),
 };
+
+/** The id schemas of the kernel, so the ops of other modules (exec-ops.ts) take the same ids. */
+export { Id as IdSchema, CardId as CardIdSchema, MemberId as MemberIdSchema, Time as TimeSchema };
 
 type KernelOps = typeof kernelOps;
 export type OpName = keyof KernelOps;

@@ -57,7 +57,10 @@ describe("pending moves on the map", () => {
     await userEvent.click(ghost);
     const dialog = await screen.findByRole("dialog", { name: "Pending move" });
     expect(within(dialog).getByText("claude-laptop asks you")).toBeTruthy();
-    expect(within(dialog).getByText("Serve the docs next to riffle on the home lab.")).toBeTruthy();
+    // The Why shows quoted, in its own part, as the caller's words.
+    const says = within(dialog).getByRole("region", { name: "They say" });
+    expect(within(says).getByText("“Serve the docs next to riffle on the home lab.”")).toBeTruthy();
+    expect(within(dialog).getByRole("region", { name: "Does" }).textContent).toContain("card.move");
     await userEvent.click(within(dialog).getByRole("button", { name: "Approve · once" }));
 
     await waitFor(() => expect(screen.queryByRole("button", { name: /^docs waits to move/ })).toBeNull());

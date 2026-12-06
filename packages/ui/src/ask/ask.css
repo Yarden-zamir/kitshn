@@ -40,6 +40,32 @@ body {
   border-radius: var(--r-card);
   box-shadow: var(--shadow);
 }
+/* Does, They say, Who and where (AskParts.tsx). */
+.ask-part {
+  display: grid;
+  gap: 5px;
+}
+.ask-part-note {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 600;
+}
+.ask-intent {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  border-left: 3px dashed var(--muted);
+  background: var(--raised);
+  /* A Why of up to 500 characters scrolls in its box, so the approve bar stays on one phone screen. */
+  max-height: 7.5rem;
+  overflow: auto;
+}
+.ask-intent-none {
+  margin: 0;
+  font-size: 0.85rem;
+}
 .ask-route {
   display: flex;
   align-items: center;
@@ -54,10 +80,6 @@ body {
 }
 .ask-room {
   font-size: 0.82rem;
-}
-.ask-op {
-  display: grid;
-  gap: 6px;
 }
 .ask-op-line {
   display: flex;
@@ -79,11 +101,6 @@ body {
   background: var(--raised);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
-}
-.ask-reason {
-  margin: 0;
-  font-size: 0.88rem;
-  color: var(--muted);
 }
 .ask-strips {
   display: grid;

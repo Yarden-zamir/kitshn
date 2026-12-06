@@ -1,0 +1,321 @@
+// Passes and Sessions on the Worker side (docs/v3/architecture.md section 3, K-1779). A `session` op stores a Pass
+// and answers its grant; the daemon redeems the Pass over `/connect` when a client opens the Session, and gets the job
+// spec as the Worker stored it. A Pass lives `PASS_TTL_MS`, opens one Session, and only for the key that it names.
+import {
+  MissingError,
+  evaluateRule,
+  type CardId,
+  type Graph,
+  type JobId,
+  type MemberId,
+  type Requirement,
+  type SessionGrant,
+} from "@kitshn/core";
+import { Option, Schema } from "effect";
+import { actionEnvProblem, type JobSpec, type Redeemed } from "../../../../daemon/src/v3/protocol.ts";
+import * as store from "../db/store.ts";
+import {
+  PASS_TTL_MS,
+  jobSpecHash,
+  newPassId,
+  passHash,
+  sessionHostname,
+  sessionUrl,
+  verifySessionProof,
+} from "@kitshn/core";
+import { ACTIVE_JOB_STATES } from "../db/schema.ts";
+import { RequirementSchema } from "./asks.ts";
+import { loadGraph } from "./graph.ts";
+import { PluginError } from "../plugins/contract.ts";
+import { OpFailure, pauseModeOf } from "./op.ts";
+
+/**
+ * What a Session needs from the rule, checked when a client opens it and again after each graph change: the caller,
+ * the requirements of the op that made it, and whether that call proved a passkey.
+ */
+const SessionGate = Schema.Struct({
+  caller: Schema.String,
+  requirements: Schema.Array(RequirementSchema),
+  passkey: Schema.Boolean,
+});
+type SessionGate = typeof SessionGate.Type;
+
+/** What a Pass keeps beside its spec: its gate, the stores whose values the redeem injects, and the preview flag. */
+const PassContext = Schema.Struct({
+  ...SessionGate.fields,
+  stores: Schema.Array(Schema.String),
+  preview: Schema.Boolean,
+});
+export type PassContext = typeof PassContext.Type;
+
+/** The `progress` of a Job with Sessions: the gate of each Session that opened on it. */
+const SessionsProgress = Schema.Struct({ sessions: Schema.Array(SessionGate) });
+const decodeSessions = Schema.decodeUnknownOption(SessionsProgress);
+
+const isRecord = (value: unknown): value is Record<string, store.Json> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The Session gates that a Job keeps in its `progress`. */
+const sessionsOf = (progress: store.Json | null): readonly SessionGate[] =>
+  Option.match(decodeSessions(progress), { onNone: () => [], onSome: (value) => value.sessions });
+
+/**
+ * A2: the variables that an Action gets, which come only from its stores, or a refusal that names the first one that
+ * `actionEnvProblem` refuses. The daemon checks them again with the same rule.
+ */
+export function actionEnv(env: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+  for (const name of Object.keys(env)) {
+    const problem = actionEnvProblem(name);
+    if (problem !== null) throw new OpFailure("invalid", problem);
+  }
+  return env;
+}
+
+/** Where clients open Sessions: the zone of the session hosts and the admin host of the relay. */
+export interface SessionHosts {
+  readonly zone: string | null;
+  readonly host: string | null;
+}
+
+/** The two URLs of a Session of a Pass on a machine, or why that machine takes no Session. */
+export function sessionUrls(
+  placeId: CardId,
+  passId: string,
+  hosts: SessionHosts,
+): { readonly direct: string; readonly relay: string } | string {
+  if (hosts.zone === null || hosts.host === null)
+    return "This kitshn names no zone or admin host for Sessions.";
+  const host = sessionHostname(placeId, hosts.zone);
+  if (host === null) return `The machine ${placeId} has an id that is no DNS label, so it takes no Session.`;
+  return { direct: sessionUrl(host, passId), relay: sessionUrl(hosts.host, passId) };
+}
+
+/** The random and hashed parts of a Pass, made before the rule runs: the hashes need an await. */
+export interface PreparedPass {
+  readonly passId: string;
+  readonly hash: string;
+  readonly spec: JobSpec;
+  readonly specHash: string;
+}
+
+export async function preparePass(spec: JobSpec): Promise<PreparedPass> {
+  const passId = newPassId();
+  const [hash, specHash] = await Promise.all([passHash(passId), jobSpecHash(spec)]);
+  return { passId, hash, spec, specHash };
+}
+
+/**
+ * A5: drops the Passes that expired, so their specs leave the object. The Job of a Pass that no daemon redeemed never
+ * started, so it ends as `canceled`. Returns the Jobs that ended, for their `job.updated` events.
+ */
+export function prunePasses(sql: SqlStorage, now: number): store.Job[] {
+  return store.prunePasses(sql, now).flatMap((jobId) => {
+    const job = store.getJob(sql, jobId);
+    if (job === null || job.state !== "queued") return [];
+    const ended: store.Job = { ...job, state: "canceled", endedAt: now };
+    store.putJob(sql, ended);
+    return [ended];
+  });
+}
+
+/**
+ * Stores a Pass and answers its grant. Synchronous, so it runs in the transaction of the call that the rule allowed.
+ * It prunes the expired Passes first (`prunePasses`); `ended` holds the Jobs that this ended.
+ */
+export function storePass(
+  sql: SqlStorage,
+  prepared: PreparedPass,
+  claims: {
+    readonly jobId: JobId;
+    readonly placeId: CardId;
+    readonly op: string;
+    readonly keyThumbprint: string;
+    readonly context: PassContext;
+  },
+  urls: { readonly direct: string; readonly relay: string },
+  now: number,
+): { readonly grant: SessionGrant; readonly ended: readonly store.Job[] } {
+  const ended = prunePasses(sql, now);
+  const expiresAt = now + PASS_TTL_MS;
+  store.putPass(sql, {
+    hash: prepared.hash,
+    jobId: claims.jobId,
+    placeId: claims.placeId,
+    caller: claims.context.caller,
+    op: claims.op,
+    keyThumbprint: claims.keyThumbprint,
+    spec: prepared.spec as store.Json,
+    specHash: prepared.specHash,
+    context: Schema.encodeSync(PassContext)(claims.context) as store.Json,
+    expiresAt,
+  });
+  const grant = {
+    kind: "session",
+    jobId: claims.jobId,
+    placeId: claims.placeId,
+    pass: prepared.passId,
+    expiresAt,
+    ...urls,
+  } as SessionGrant;
+  return { grant, ended };
+}
+
+/** What the redeem needs besides the store: the store values of a caller, through `stores.inject`. */
+export interface RedeemDeps {
+  readonly inject: (
+    caller: { readonly memberId: MemberId; readonly preview: boolean },
+    stores: readonly CardId[],
+  ) => Promise<Readonly<Record<string, string>>>;
+}
+
+export type RedeemResult =
+  { readonly ok: true; readonly job: Redeemed } | { readonly ok: false; readonly error: string };
+
+/**
+ * `session-redeem`: the daemon of `placeId` asks for the job of a Pass. The Pass must exist, name this machine, not be
+ * expired or used by another redeem, and the proof must come from the key that it names. The rule runs again on the
+ * graph of now (a revoked Wire refuses), kitshn must not be paused, and the Job must still be active. A redeem of the
+ * same nonce gets its answer again, so a daemon that lost the answer in a Worker deploy can retry.
+ */
+export async function redeemPass(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  placeId: CardId,
+  message: {
+    readonly passId: string;
+    readonly nonce: string;
+    readonly proof: { signature: string; jwk: unknown };
+  },
+  now: number,
+  deps: RedeemDeps,
+): Promise<RedeemResult> {
+  const refuse = (error: string): RedeemResult => ({ ok: false, error });
+  const sql = storage.sql;
+  const hash = await passHash(message.passId);
+  const pass = store.getPass(sql, hash);
+  // One answer for an unknown Pass and a Pass of another machine, so a daemon learns nothing of other machines.
+  if (pass === null || pass.placeId !== placeId) return refuse("No such Pass on this machine.");
+  if (pass.expiresAt <= now) return refuse("The Pass expired.");
+  if (pass.usedNonce !== null && pass.usedNonce !== message.nonce) return refuse("The Pass was used.");
+  const claims = { jobId: pass.jobId as JobId, placeId, keyThumbprint: pass.keyThumbprint, passHash: hash };
+  if (!(await verifySessionProof(claims, message.nonce, message.proof)))
+    return refuse("The proof does not come from the key of the Pass.");
+  if ((await jobSpecHash(pass.spec)) !== pass.specHash) return refuse("The job spec of the Pass changed.");
+  const context = Schema.decodeUnknownSync(PassContext)(pass.context);
+  const spec = pass.spec as JobSpec;
+  /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
+  const check = (graph: Graph): store.Job | string => {
+    if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
+    if (!gatePasses(graph, context, now)) return "The Wire of this Session is gone.";
+    const job = store.getJob(sql, pass.jobId);
+    if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
+      return "The Job of this Pass is not running.";
+    return job;
+  };
+  const early = check(loadGraph(sql));
+  if (typeof early === "string") return refuse(early);
+  // The store values come before the use of the Pass, so a refusal never leaves a used Pass with a queued Job.
+  let env: Readonly<Record<string, string>> | null = null;
+  if (context.stores.length > 0 && "env" in spec) {
+    try {
+      const values = await deps.inject(
+        { memberId: context.caller as MemberId, preview: context.preview },
+        context.stores as CardId[],
+      );
+      // A2: an Action gets only store keys, and none that steers the host. A command's own variables win over store
+      // keys of the same name.
+      env = spec.kind === "action" ? actionEnv(values) : { ...values, ...spec.env };
+    } catch (storeError) {
+      if (storeError instanceof OpFailure || storeError instanceof PluginError)
+        return refuse(storeError.message);
+      throw storeError;
+    }
+  }
+  // No await from here to the write, so the rule and the use of the Pass see one graph.
+  const job = check(loadGraph(sql));
+  if (typeof job === "string") return refuse(job);
+  const used = storage.transactionSync(() => {
+    if (pass.usedNonce === null && !store.usePass(sql, hash, message.nonce)) return false;
+    const gate: SessionGate = {
+      caller: context.caller,
+      requirements: context.requirements,
+      passkey: context.passkey,
+    };
+    const sessions = sessionsOf(job.progress);
+    if (!sessions.some((each) => JSON.stringify(each) === JSON.stringify(gate)))
+      store.putJob(sql, {
+        ...job,
+        progress: {
+          ...(isRecord(job.progress) ? job.progress : {}),
+          sessions: [...sessions, gate] as store.Json,
+        },
+      });
+    return true;
+  });
+  if (!used) return refuse("The Pass was used.");
+  return {
+    ok: true,
+    job: { jobId: pass.jobId as JobId, spec: env === null || !("env" in spec) ? spec : { ...spec, env } },
+  };
+}
+
+/**
+ * Whether the rule still lets the caller of a Session through: an Ask approved at the call counts, a refusal not. A
+ * caller, card or Room of the gate that is gone counts as a refusal, so this never throws.
+ */
+export function gatePasses(graph: Graph, gate: SessionGate, now: number): boolean {
+  if (!graph.members.has(gate.caller as MemberId)) return false;
+  if (gate.requirements.length === 0) return true;
+  try {
+    return (
+      evaluateRule(
+        graph,
+        {
+          caller: gate.caller as MemberId,
+          passkey: gate.passkey,
+          requirements: gate.requirements as readonly Requirement[],
+        },
+        now,
+      ).verdict !== "refuse"
+    );
+  } catch (error) {
+    if (error instanceof MissingError) return false;
+    throw error;
+  }
+}
+
+/** The active Jobs of which a Session no longer passes the rule, so their Sessions close (`sessions-close`). */
+export function revokedJobs(sql: SqlStorage, graph: Graph, now: number): Map<CardId, JobId[]> {
+  const byPlace = new Map<CardId, JobId[]>();
+  const rows = sql
+    .exec<{ id: string }>(
+      `SELECT id FROM jobs WHERE state IN ('queued', 'running') AND place_id IS NOT NULL
+         AND json_type(progress, '$.sessions') = 'array'`,
+    )
+    .toArray();
+  for (const { id } of rows) {
+    const job = store.getJob(sql, id);
+    if (job === null || job.placeId === null) continue;
+    if (sessionsOf(job.progress).every((gate) => gatePasses(graph, gate, now))) continue;
+    const placeId = job.placeId as CardId;
+    byPlace.set(placeId, [...(byPlace.get(placeId) ?? []), job.id as JobId]);
+  }
+  return byPlace;
+}
+
+/**
+ * A6: after `sessions-close` of these Jobs reached their daemon, their Sessions are gone, so the gates that the rule
+ * refuses leave `progress.sessions`. A Job whose daemon did not get it keeps them, so its reconnect closes them.
+ */
+export function dropRevokedGates(sql: SqlStorage, graph: Graph, now: number, jobIds: readonly JobId[]): void {
+  for (const jobId of jobIds) {
+    const job = store.getJob(sql, jobId);
+    if (job === null) continue;
+    const sessions = sessionsOf(job.progress);
+    const kept = sessions.filter((gate) => gatePasses(graph, gate, now));
+    if (kept.length === sessions.length) continue;
+    store.putJob(sql, {
+      ...job,
+      progress: { ...(isRecord(job.progress) ? job.progress : {}), sessions: kept as store.Json },
+    });
+  }
+}

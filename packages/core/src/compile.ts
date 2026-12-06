@@ -7,6 +7,7 @@ import {
   atLeast,
   cardTarget,
   higherLevel,
+  ownerPlace,
   type CardId,
   type Graph,
   type Level,
@@ -19,7 +20,7 @@ export type ReachVerifier = (typeof REACH_VERIFIERS)[number];
 
 /**
  * The verifiers of Access policies and daemon grant rows: Access verifiers, and `place` for a machine that reaches a
- * card on another machine (Path A). Access names the machine's service token (K-107). The daemon maps that token to
+ * card on another machine (the direct path, K-1609). Access names the machine's service token (K-107). The daemon maps that token to
  * its place with the `places` of the push.
  */
 export const DAEMON_VERIFIERS = [...REACH_VERIFIERS, "place"] as const;
@@ -160,7 +161,7 @@ export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonG
   };
 }
 
-/** The grant table of one machine: every card that runs on the place. */
+/** The grant table of one machine: every card that runs on the place, its own place card included. */
 export function placeGrantTable(
   graph: Graph,
   placeId: CardId,
@@ -168,7 +169,7 @@ export function placeGrantTable(
 ): ReadonlyMap<CardId, DaemonGrants> {
   const table = new Map<CardId, DaemonGrants>();
   for (const card of graph.cards.values())
-    if (card.placeId === placeId) table.set(card.id, daemonGrants(graph, card.id, now));
+    if (ownerPlace(card) === placeId) table.set(card.id, daemonGrants(graph, card.id, now));
   return table;
 }
 

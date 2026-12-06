@@ -411,6 +411,12 @@ export interface Job {
   readonly progress: Json | null;
   readonly summary: string | null;
   readonly createdAt: number;
+  /** How the process of the Job ended: its exit code, or the signal that ended it (`exitCode` null then). */
+  readonly exitCode?: number | null;
+  readonly signal?: string | null;
+  readonly endedAt?: number | null;
+  /** Push the caller when the Job ends (`exec.run` with `notify`). */
+  readonly notify?: boolean;
 }
 type JobRow = {
   id: string;
@@ -422,6 +428,10 @@ type JobRow = {
   progress: string | null;
   summary: string | null;
   created_at: number;
+  exit_code: number | null;
+  signal: string | null;
+  ended_at: number | null;
+  notify: number;
 };
 const job = (row: JobRow): Job => ({
   id: row.id,
@@ -433,15 +443,21 @@ const job = (row: JobRow): Job => ({
   progress: parseOrNull(row.progress),
   summary: row.summary,
   createdAt: row.created_at,
+  exitCode: row.exit_code,
+  signal: row.signal,
+  endedAt: row.ended_at,
+  notify: bool(row.notify),
 });
 
 export const putJob = (sql: SqlStorage, value: Job): void => {
   sql.exec(
-    `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal,
+       ended_at, notify)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET place_id = excluded.place_id, card_id = excluded.card_id,
        kind = excluded.kind, caller = excluded.caller, state = excluded.state, progress = excluded.progress,
-       summary = excluded.summary, created_at = excluded.created_at`,
+       summary = excluded.summary, created_at = excluded.created_at, exit_code = excluded.exit_code,
+       signal = excluded.signal, ended_at = excluded.ended_at, notify = excluded.notify`,
     value.id,
     value.placeId,
     value.cardId,
@@ -451,6 +467,10 @@ export const putJob = (sql: SqlStorage, value: Job): void => {
     value.progress === null ? null : JSON.stringify(value.progress),
     value.summary,
     value.createdAt,
+    value.exitCode ?? null,
+    value.signal ?? null,
+    value.endedAt ?? null,
+    Number(value.notify ?? false),
   );
 };
 
@@ -773,16 +793,119 @@ export const deleteBlob = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM blobs WHERE id = ?", id);
 };
 
+// ── passes (one Session each; never in the state export) ─────────────────────
+
+export interface StoredPass {
+  readonly hash: string;
+  readonly jobId: string;
+  readonly placeId: string;
+  readonly caller: string;
+  readonly op: string;
+  readonly keyThumbprint: string;
+  readonly spec: Json;
+  readonly specHash: string;
+  readonly context: Json;
+  readonly expiresAt: number;
+  readonly usedNonce: string | null;
+}
+type PassRow = {
+  hash: string;
+  job_id: string;
+  place_id: string;
+  caller: string;
+  op: string;
+  key_thumbprint: string;
+  spec: string;
+  spec_hash: string;
+  context: string;
+  expires_at: number;
+  used_nonce: string | null;
+};
+
+export const putPass = (sql: SqlStorage, pass: Omit<StoredPass, "usedNonce">): void => {
+  sql.exec(
+    `INSERT INTO passes (hash, job_id, place_id, caller, op, key_thumbprint, spec, spec_hash, context, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    pass.hash,
+    pass.jobId,
+    pass.placeId,
+    pass.caller,
+    pass.op,
+    pass.keyThumbprint,
+    JSON.stringify(pass.spec),
+    pass.specHash,
+    JSON.stringify(pass.context),
+    pass.expiresAt,
+  );
+};
+
+export const getPass = (sql: SqlStorage, hash: string): StoredPass | null => {
+  const row = first(sql.exec<PassRow>("SELECT * FROM passes WHERE hash = ?", hash).toArray());
+  return row === null
+    ? null
+    : {
+        hash: row.hash,
+        jobId: row.job_id,
+        placeId: row.place_id,
+        caller: row.caller,
+        op: row.op,
+        keyThumbprint: row.key_thumbprint,
+        spec: parse(row.spec),
+        specHash: row.spec_hash,
+        context: parse(row.context),
+        expiresAt: row.expires_at,
+        usedNonce: row.used_nonce,
+      };
+};
+
+/** Marks a Pass used by the redeem of `nonce`. False when a redeem used it already. */
+export const usePass = (sql: SqlStorage, hash: string, nonce: string): boolean =>
+  sql
+    .exec(
+      "UPDATE passes SET used_nonce = ? WHERE hash = ? AND used_nonce IS NULL RETURNING hash",
+      nonce,
+      hash,
+    )
+    .toArray().length === 1;
+
+/** Deletes the Passes that expired before `now`, so their specs leave the object. Returns the Jobs of those unredeemed. */
+export const prunePasses = (sql: SqlStorage, now: number): string[] =>
+  sql
+    .exec<{ job_id: string; used_nonce: string | null }>(
+      "DELETE FROM passes WHERE expires_at <= ? RETURNING job_id, used_nonce",
+      now,
+    )
+    .toArray()
+    .flatMap((row) => (row.used_nonce === null ? [row.job_id] : []));
+
+/** When the next Pass expires, or null when none is stored. */
+export const nextPassExpiry = (sql: SqlStorage): number | null =>
+  first(sql.exec<{ at: number | null }>("SELECT min(expires_at) AS at FROM passes").toArray())?.at ?? null;
+
+// ── secrets (of the kernel itself; never in the state export) ────────────────
+
+export const getSecret = (sql: SqlStorage, name: string): string | null =>
+  first(sql.exec<{ value: string }>("SELECT value FROM secrets WHERE name = ?", name).toArray())?.value ??
+  null;
+
+/** Stores a secret unless one of that name exists, and returns the stored one: the first writer wins. */
+export const putSecretIfAbsent = (sql: SqlStorage, name: string, value: string): string => {
+  sql.exec("INSERT INTO secrets (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING", name, value);
+  const stored = getSecret(sql, name);
+  if (stored === null) throw new Error(`the secret ${name} went away`);
+  return stored;
+};
+
 // ── state export ──────────────────────────────────────────────────────────────
 
 /** Tables that never leave the Durable Object in the R2 state export. */
-export const EXPORT_EXCLUDED = ["values"] as const satisfies ReadonlyArray<TableName>;
+export const EXPORT_EXCLUDED = ["values", "passes", "secrets"] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;
 
 const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 
-/** Every row of every v3 table but `values`. It reads only the v3 tables, also when v2 tables share the DO. */
+/** Every row of every v3 table but those of `EXPORT_EXCLUDED`. It reads only the v3 tables, also when v2 tables share the DO. */
 export function stateRows(sql: SqlStorage): StateRows {
   const names = (Object.keys(TABLES) as Array<TableName>).filter(
     (name): name is ExportedTable => !excluded.has(name),

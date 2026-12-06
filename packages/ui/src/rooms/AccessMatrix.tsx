@@ -207,7 +207,7 @@ export interface AccessMatrixProps {
   /** Runs Hoist and New Room of a card. Without it the matrix of a card has no footer. */
   readonly store?: RoomsStore | undefined;
   /** Moves the card: the matrix then starts with the Room line and the Move picker. */
-  readonly onMove?: ((toRoomId: RoomId) => void) | undefined;
+  readonly onMove?: ((toRoomId: RoomId, intent?: string) => void) | undefined;
   /** The tier under a dragged Who chip. */
   readonly dropTier: Level | null;
   /** The dragged Who chip is Everyone, so a tier above VIEW refuses it. */
@@ -1128,9 +1128,9 @@ export const AccessMatrix = memo(function AccessMatrix({
             setAction(null);
             setMoveTo(roomId);
           }}
-          onMove={(toRoomId) => {
+          onMove={(toRoomId, intent) => {
             cancel();
-            onMove(toRoomId);
+            onMove(toRoomId, intent);
           }}
         />
       )}

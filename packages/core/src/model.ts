@@ -8,6 +8,7 @@ export type WireId = string & Brand.Brand<"WireId">;
 export type MemberId = string & Brand.Brand<"MemberId">;
 export type AskId = string & Brand.Brand<"AskId">;
 export type ChangeId = string & Brand.Brand<"ChangeId">;
+export type JobId = string & Brand.Brand<"JobId">;
 
 export const LEVELS = ["view", "use", "control"] as const;
 export type Level = (typeof LEVELS)[number];
@@ -40,6 +41,14 @@ export const opPatternCovers = (pattern: string, op: string) =>
   pattern === EVERY_OP ||
   // `card.*` covers the ops that start with `card.`.
   (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -"*".length)));
+
+/**
+ * The place that runs a card: the card itself for a `place` card (whose `placeId` is null), else its `placeId`. Null
+ * for the edge and for cards with no place. Every check of "this card runs on that machine" reads it, so a machine
+ * also owns its own place card, which carries its Session endpoint (docs/v3/architecture.md section 3).
+ */
+export const ownerPlace = (card: Pick<Card, "id" | "kind" | "placeId">): CardId | null =>
+  card.kind === PLACE_KIND ? card.id : card.placeId;
 
 /** A permission boundary. A Folder is a Room with a parent; the parent is always a top-level Room. */
 export interface Room {
@@ -157,6 +166,12 @@ export class MissingError extends Error {
     this.id = id;
   }
 }
+
+/** Whether the card `cardId` exists and runs on the place `placeId` (`ownerPlace`). */
+export const runsOn = (graph: Graph, cardId: CardId, placeId: CardId) => {
+  const card = graph.cards.get(cardId);
+  return card !== undefined && ownerPlace(card) === placeId;
+};
 
 export const targetKey = (target: Target) => `${target.targetKind}:${target.targetId}`;
 export const roomTarget = (targetId: RoomId): Target => ({ targetKind: "room", targetId });

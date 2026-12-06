@@ -5,10 +5,12 @@ import { KITSHN_ROOM_ID, type Level, type Wire } from "./model.ts";
 import {
   evaluateAnswer,
   evaluateRule,
+  evaluateWireSet,
   kernelRequirements,
   type AnswerRequest,
   type KernelCall,
   type Requirement,
+  type WireGrant,
 } from "./rule.ts";
 import { C, M, R, W, card, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
 
@@ -179,24 +181,112 @@ describe("evaluateAnswer", () => {
   });
 
   it("refuses a grant above the approver's own level or scope", () => {
-    const control = { ...onCard("doc"), level: "control", ops: null } as const;
+    const grant = { needsPasskey: false, endsAt: null } as const;
+    const control = { ...onCard("doc"), ...grant, level: "control", ops: null } as const;
     expect(answer([aliceUse], { grant: control })).toMatchObject({ reason: "grant-above-approver" });
-    expect(answer([aliceUse], { grant: { ...onRoom("work"), level: "use", ops: null } })).toMatchObject({
-      reason: "grant-above-approver",
-    });
+    expect(
+      answer([aliceUse], { grant: { ...onRoom("work"), ...grant, level: "use", ops: null } }),
+    ).toMatchObject({ reason: "grant-above-approver" });
     expect(answer([wire("a", onCard("doc"), "alice", { level: "use", ops: ["files.read"] })], {})).toEqual({
       verdict: "run",
     });
     expect(
       answer([wire("a", onCard("doc"), "alice", { level: "use", ops: ["files.read"] })], {
-        grant: { ...onCard("doc"), level: "use", ops: null },
+        grant: { ...onCard("doc"), ...grant, level: "use", ops: null },
       }),
     ).toMatchObject({ reason: "grant-above-approver" });
     expect(
       answer([wire("r", onRoom("work"), "alice", { level: "control" })], {
-        grant: { ...onRoom("work"), level: "use", ops: null },
+        grant: { ...onRoom("work"), ...grant, level: "use", ops: null },
       }),
     ).toEqual({ verdict: "run" });
+  });
+
+  it("refuses an approver of one Action who grants every Action", () => {
+    const restart = [wire("a", onCard("doc"), "alice", { level: "use", ops: ["action.restart"] })];
+    const asked = { ...ask, requirements: [need(onCard("doc"), "use", "action.restart")] };
+    const grant = (ops: readonly string[]) =>
+      ({ ...onCard("doc"), level: "use", ops, needsPasskey: false, endsAt: null }) as const;
+    expect(answer(restart, { ask: asked, grant: grant(["action.restart"]) })).toEqual({ verdict: "run" });
+    expect(answer(restart, { ask: asked, grant: grant(["action.*"]) })).toMatchObject({
+      reason: "grant-above-approver",
+    });
+  });
+
+  it("refuses a grant that outlasts the approver's own timed Wire", () => {
+    const timed = [wire("a", onCard("doc"), "alice", { level: "use", endsAt: 100 })];
+    const grant = (endsAt: number | null) =>
+      ({ ...onCard("doc"), level: "use", ops: null, needsPasskey: false, endsAt }) as const;
+    expect(answer(timed, { grant: grant(100) })).toEqual({ verdict: "run" });
+    expect(answer(timed, { grant: grant(101) })).toMatchObject({ reason: "grant-above-approver" });
+    expect(answer(timed, { grant: grant(null) })).toMatchObject({ reason: "grant-above-approver" });
+  });
+});
+
+describe("evaluateWireSet", () => {
+  const graphOf = (wires: readonly Wire[]) => buildGraph(world(wires, { members: [set("agents", "ci")] }));
+  const full: WireGrant = {
+    ...onRoom(KITSHN_ROOM_ID),
+    level: "control",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  };
+  const set_ = (wires: readonly Wire[], caller: string, grant: WireGrant, passkey = false) =>
+    evaluateWireSet(graphOf(wires), { caller: M(caller), passkey, wire: grant }, 0).verdict;
+  /** What manual step 1 gave the agents: every op on the top Room, which covers `wire.set`. */
+  const everyOp = wire("star", onRoom(KITSHN_ROOM_ID), "agents", { level: "control", ops: ["*"] });
+
+  it("refuses a holder of ops * who writes a full Wire, on the top Room or below it", () => {
+    expect(set_([everyOp], "ci", full)).toBe("refuse");
+    expect(set_([everyOp], "ci", { ...full, ...onCard("box") })).toBe("refuse");
+    expect(set_([everyOp], "ci", { ...full, ...onCard("box"), level: "view" })).toBe("refuse");
+  });
+
+  it("lets a holder of ops * pass on ops, but no more", () => {
+    for (const ops of [["*"], ["exec.*"], ["exec.run"], ["card.move", "exec.*"]])
+      expect(set_([everyOp], "ci", { ...full, ...onCard("box"), ops }), ops.join()).toBe("run");
+    const execOnly = wire("x", onCard("box"), "agents", { level: "control", ops: ["exec.*"] });
+    expect(set_([execOnly], "ci", { ...full, ...onCard("box"), ops: ["exec.run"] })).toBe("run");
+    expect(set_([execOnly], "ci", { ...full, ...onCard("box"), ops: ["exec.*"] })).toBe("run");
+    expect(set_([execOnly], "ci", { ...full, ...onCard("box"), ops: ["*"] })).toBe("refuse");
+    const runOnly = wire("r", onCard("box"), "agents", { level: "control", ops: ["exec.run"] });
+    expect(set_([runOnly], "ci", { ...full, ...onCard("box"), ops: ["exec.*"] })).toBe("refuse");
+  });
+
+  it("refuses a level above the caller's", () => {
+    const use = wire("u", onRoom("home"), "alice", { level: "use" });
+    expect(set_([use], "alice", { ...full, ...onCard("box"), level: "use" })).toBe("run");
+    expect(set_([use], "alice", { ...full, ...onCard("box"), level: "control" })).toBe("refuse");
+    expect(set_([use], "alice", { ...full, ...onRoom("work"), level: "view" })).toBe("refuse");
+  });
+
+  it("refuses dropping the caller's approver, and takes the same approver", () => {
+    const asked = wire("a", onRoom("home"), "alice", { level: "control", asks: "bob" });
+    expect(set_([asked], "alice", { ...full, ...onCard("box") })).toBe("refuse");
+    expect(set_([asked], "alice", { ...full, ...onCard("box"), asks: M("team") })).toBe("refuse");
+    expect(set_([asked], "alice", { ...full, ...onCard("box"), asks: M("bob") })).toBe("run");
+  });
+
+  it("refuses dropping the caller's passkey, unless the caller proved one", () => {
+    const passkey = wire("p", onRoom("home"), "alice", { level: "control", needsPasskey: true });
+    expect(set_([passkey], "alice", { ...full, ...onCard("box") })).toBe("refuse");
+    expect(set_([passkey], "alice", { ...full, ...onCard("box"), needsPasskey: true })).toBe("run");
+    expect(set_([passkey], "alice", { ...full, ...onCard("box") }, true)).toBe("run");
+  });
+
+  it("refuses an end after the caller's own", () => {
+    const timed = wire("t", onRoom("home"), "alice", { level: "control", endsAt: 50 });
+    expect(set_([timed], "alice", { ...full, ...onCard("box"), endsAt: 50 })).toBe("run");
+    expect(set_([timed], "alice", { ...full, ...onCard("box"), endsAt: 51 })).toBe("refuse");
+    expect(set_([timed], "alice", { ...full, ...onCard("box") })).toBe("refuse");
+  });
+
+  it("lets an owner with a full Wire on the top Room write any Wire", () => {
+    const owner = wire("o", onRoom(KITSHN_ROOM_ID), "alice", { level: "control" });
+    expect(set_([owner], "alice", full)).toBe("run");
+    expect(set_([owner], "alice", { ...full, ...onCard("doc"), ops: ["*"], asks: M("bob") })).toBe("run");
   });
 });
 

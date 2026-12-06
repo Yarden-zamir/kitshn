@@ -3,6 +3,7 @@
 import {
   cardTarget,
   kernelOps,
+  type AskTemplate,
   type CardId,
   type Level,
   type MemberId,
@@ -102,6 +103,8 @@ export function readCard<T>(
 export interface PluginCaller {
   readonly memberId: MemberId;
   readonly preview: boolean;
+  /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
+  readonly passkey?: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
   /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */
@@ -159,6 +162,17 @@ interface OpBase<I extends Schema.Top> {
   readonly body?: "bytes";
   /** The kernel records a `jobs` row for each call of this op. */
   readonly job?: JobKind;
+  /**
+   * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Besides the
+   * input fields, the Worker fills `{card}`: the title and id of the target card. Without it the Ask shows the op and
+   * its targets. Either way the approval binds the whole input (`askBinding`).
+   */
+  readonly ask?: AskTemplate;
+  /**
+   * Top-level input fields that an approval does not bind (K-1714), because each call sends its own: the Session key
+   * (`key`) of an op that answers a Pass. The Pass binds that key instead.
+   */
+  readonly unbound?: readonly string[];
 }
 
 export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {
@@ -167,12 +181,11 @@ export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBa
   run(context: OpContext, input: I["Type"]): Promise<O["Type"]>;
 }
 
-export interface StreamOp<I extends Schema.Top> extends OpBase<I> {
-  readonly mode: "stream";
-  run(context: OpContext, input: I["Type"]): Promise<ReadableStream<Uint8Array>>;
-}
-
-export type PluginOp = CallOp<Schema.Top, Schema.Top> | StreamOp<Schema.Top>;
+/**
+ * Every op is a `call` (section 1.2). An op that moves bytes answers a Pass, and the client opens a Session with it;
+ * no op streams through the Worker.
+ */
+export type PluginOp = CallOp<Schema.Top, Schema.Top>;
 
 /** The op names no requirement: its handler checks the caller itself, so the kernel runs no one rule for it. */
 export const checksCallerItself = (op: PluginOp) => op.read === "caller" || op.gate === "handler";
@@ -185,9 +198,6 @@ export const onCard = (level: Level) => ({
 
 export const callOp = <I extends Schema.Top, O extends Schema.Top>(op: Omit<CallOp<I, O>, "mode">) =>
   ({ mode: "call", ...op }) as CallOp<I, O>;
-
-export const streamOp = <I extends Schema.Top>(op: Omit<StreamOp<I>, "mode">) =>
-  ({ mode: "stream", ...op }) as StreamOp<I>;
 
 // ── 3. Exposures ─────────────────────────────────────────────────────────────
 

@@ -1,18 +1,26 @@
 // The wire contract of daemon v3 (docs/v3/architecture.md sections 1.2, 3 and 4). Two links use it:
-// 1. `/connect`: one WebSocket from the daemon to the Worker. JSON text frames carry control messages. Binary frames
-//    carry the bytes of streams (`<plugin>.logs_live`, `exec.run`): a 4-byte big-endian stream id, then the bytes.
+// 1. `/connect`: one WebSocket from the daemon to the Worker, with JSON text messages only. Bytes never cross it:
+//    they flow in Sessions, which clients open on the session endpoint of the daemon (`session.ts` of `@kitshn/core`).
 // 2. The local plugin socket: newline-delimited JSON between the daemon and external plugin processes.
-// Both sides decode with these schemas, so the Worker side of `/connect` can import them when it lands.
+// Both sides decode with these schemas.
 import { DAEMON_VERIFIERS, LEVELS, VERIFIERS, type DaemonGrants } from "@kitshn/core/client";
 import { PLUGIN_NAME } from "@kitshn/edge/attest";
 import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
 import { Schema } from "effect";
 
 /**
- * The protocol that the daemon names in its `answer`. A Worker that sees another major uses the legacy subset. Minor 1
- * adds `exposure-result`: the Worker sends it only to a daemon that names minor 1 or later (`speaksExposureResult`).
+ * The protocol that the daemon names in its `answer`. A Worker that sees another major uses the upgrade subset only
+ * (`UpgradeDaemonMessage`). Major 4 (the exec redesign, #401) drops the stream messages and the binary frames and
+ * adds Sessions, Jobs and the keepalive.
+ *
+ * Version skew: a daemon of protocol 3 still upgrades. The Worker accepts it, reads only the `version` of its `status`
+ * (`UpgradeDaemonMessage`, which reads the status of protocol 2 and 3) and sends one `update` job to its own release.
+ * The `challenge`, `accepted` and `job` `update` shapes stay as protocol 2 and 3 read them (`LegacyWorkerMessage`),
+ * so the old daemon decodes them and swaps its binary. Until then it gets no grants, ops or Sessions, and the machine's
+ * own sshd stays as it is. A new daemon on an old Worker is the other way round: the old Worker sends it an `update`
+ * to the old release, so release the Worker first (CI does).
  */
-export const V3_PROTOCOL = "3.1.0";
+export const V3_PROTOCOL = "4.0.0";
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -43,8 +51,12 @@ const CardId = StoredId.check(
 ).pipe(Schema.brand("CardId"));
 const MemberId = StoredId.pipe(Schema.brand("MemberId"));
 const Level = Schema.Literals(LEVELS);
-const StreamId = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffff_ffff }));
+/** A Session of an external plugin on the plugin socket, which the daemon numbers. */
+const SessionId = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffff_ffff }));
 const Hash = Schema.String.check(Schema.isMaxLength(128));
+/** A Job of the kernel `jobs` table: the Worker makes its id. */
+const JobId = StoredId.pipe(Schema.brand("JobId"));
+const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 
 export { PLUGIN_NAME };
 const PluginName = Schema.String.check(Schema.isPattern(PLUGIN_NAME));
@@ -56,13 +68,29 @@ const OpName = Schema.String.check(Schema.isPattern(OP_NAME));
 /** The plugin of an op name: the part before the first dot. */
 export const pluginOf = (op: string) => op.slice(0, op.indexOf("."));
 
-/** Capability 2: one op of a plugin, with the level that the `/op` rule requires on its target card. */
+/** A top-level input field of an op, as an Ask template names it. */
+const FieldName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/));
+
+/**
+ * Capability 2: one op of a plugin, with the level that the `/op` rule requires on its target card.
+ * - `call`: the daemon answers `result` with JSON.
+ * - `session`: the op moves bytes. The Worker answers the caller a Pass (`SessionGrant` of `@kitshn/core`) and never
+ *   sends the op; the client opens a Session, and the daemon gets the op in the job spec of the redeem (`op` kind).
+ * - `ask`: the text that an approver reads (`renderAsk` of `@kitshn/core`), with the input fields that it hides. An op
+ *   without it shows its targets, and the approval still binds its whole input.
+ */
 export const OpSpec = Schema.Struct({
   name: OpName,
-  mode: Schema.Literals(["call", "stream"]),
+  mode: Schema.Literals(["call", "session"]),
   level: Level,
   /** K-1504: the op only takes access away (a teardown or a delete), so the Worker runs it during a Pause too. */
   lowersAccess: Schema.optionalKey(Schema.Boolean),
+  ask: Schema.optionalKey(
+    Schema.Struct({
+      text: Text,
+      secret: Schema.optionalKey(Schema.Array(FieldName).check(Schema.isMaxLength(32))),
+    }),
+  ),
 });
 export type OpSpec = typeof OpSpec.Type;
 
@@ -111,7 +139,7 @@ const Rev = Text;
 const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9.-]{0,63}$/));
 
 /**
- * Path A: a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
+ * The direct path (K-1609): a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
  * level that this machine holds on it with no Ask. `kind` and `level` are optional on the wire, so a daemon still
  * reads the `reach` of a Worker from before them.
  */
@@ -210,6 +238,131 @@ export type ComposeDeployCommand = typeof ComposeDeployCommand.Type;
 export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand, ComposeDeployCommand]);
 export type JobCommand = typeof JobCommand.Type;
 
+// ---- Jobs and Sessions (section 3) ----
+
+/** An environment for a process. Store values that `secrets` named arrive here, never on disk. */
+const Env = Schema.Record(Schema.String, Schema.String);
+/**
+ * A process that a Job runs, from the Worker only: the daemon never takes an argv from a client. `tty` is always
+ * false: an interactive shell goes through sshd (`ssh` kind). `stdin`: the Session carries stdin, else the process
+ * gets none. `service`: an Action of a Compose app runs inside that service of the card's project.
+ */
+const ProcessSpec = {
+  argv: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  cwd: Schema.NullOr(Text),
+  env: Env,
+  tty: Schema.Literal(false),
+  stdin: Schema.Boolean,
+};
+/**
+ * What a Job does, as the Worker stored it with its Pass (`jobSpecHash` of `session.ts` of `@kitshn/core` names it):
+ * - `run`: `exec.run`. `action`: an Action of `cardId`, in its Compose `service` or on the host (null).
+ * - `ssh`, `forward`, `connect`: the Session carries TCP streams, each opened by a `dial` frame, to these loopback
+ *   `ports` only (sshd, the forwarded port, the port of the port card).
+ * - `attach`: a Session to a running Job; no new process.
+ * - `op`: a Session of a plugin op of `mode: "session"`, which the daemon hands to its plugin.
+ */
+export const JobSpec = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("run"), ...ProcessSpec }),
+  Schema.Struct({
+    kind: Schema.Literal("action"),
+    cardId: CardId,
+    service: Schema.NullOr(Text),
+    ...ProcessSpec,
+  }),
+  Schema.Struct({
+    kind: Schema.Literals(["ssh", "forward", "connect"]),
+    ports: Schema.Array(Port).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+  }),
+  Schema.Struct({ kind: Schema.Literal("attach"), jobId: JobId }),
+  Schema.Struct({
+    kind: Schema.Literal("op"),
+    op: OpName,
+    cardId: Schema.NullOr(CardId),
+    caller: Caller,
+    input: Schema.Unknown,
+  }),
+]);
+export type JobSpec = typeof JobSpec.Type;
+
+/** Variables that change how a host program such as `docker` or a shell runs, so no Action may set one. */
+const HOST_ENV = {
+  names: ["PATH", "HOME", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "ZDOTDIR", "TMPDIR"],
+  prefixes: [
+    "LD_",
+    "DYLD_",
+    "DOCKER_",
+    "COMPOSE_",
+    "SSL_",
+    "SSH_",
+    "NODE_",
+    "BUN_",
+    "XDG_",
+    "GIT_",
+    "PYTHON",
+  ],
+  suffixes: ["_PROXY"],
+} as const;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Why an Action may not set the variable `name` (K-1781), or null when it may. An Action gets its
+ * variables only from its `--secrets` stores, and the Worker checks them at redeem time; the daemon checks them again
+ * before it starts anything. `exec.run` has no such check: its caller already has full power on the machine. The
+ * check ignores case, because Windows reads `Path` as `PATH` and many programs read `http_proxy` as `HTTP_PROXY`.
+ */
+export function actionEnvProblem(name: string): string | null {
+  if (!ENV_NAME.test(name)) return `the variable name ${JSON.stringify(name)} is not a plain name`;
+  const upper = name.toUpperCase();
+  const host =
+    (HOST_ENV.names as readonly string[]).includes(upper) ||
+    HOST_ENV.prefixes.some((prefix) => upper.startsWith(prefix)) ||
+    HOST_ENV.suffixes.some((suffix) => upper.endsWith(suffix));
+  return host ? `an Action may not set ${name}, which changes how the machine runs programs` : null;
+}
+
+/** How the end of a process reads: an exit code, or the signal that ended it (`code` null). */
+const ExitStatus = Schema.Struct({ code: Schema.NullOr(Schema.Int), signal: Schema.NullOr(Text) });
+
+/** `wait`: the daemon answers the end of the process in `result`, cut to `maxBytes` of stdout and stderr together. */
+const Wait = Schema.Struct({
+  timeoutMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  maxBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+/** The `result` data of a `job-start` with `wait`. */
+export const WaitResult = Schema.Struct({
+  ...ExitStatus.fields,
+  stdout: Schema.String,
+  stderr: Schema.String,
+  truncated: Schema.Boolean,
+});
+export type WaitResult = typeof WaitResult.Type;
+/** The `result` data of `job-output`: text from the spool from byte offsets, and where the next read starts. */
+export const JobOutput = Schema.Struct({
+  out: Schema.String,
+  err: Schema.String,
+  next: Schema.Struct({ out: Schema.Int, err: Schema.Int }),
+  done: Schema.Boolean,
+});
+export type JobOutput = typeof JobOutput.Type;
+/** The `result` data of `session-redeem`. The daemon then runs `spec` on the Session, or closes it. */
+export const Redeemed = Schema.Struct({ jobId: JobId, spec: JobSpec });
+export type Redeemed = typeof Redeemed.Type;
+
+/**
+ * The text of a `/connect` keepalive. The daemon sends `CONNECT_PING` every `KEEPALIVE_MS`. The Durable Object answers
+ * `CONNECT_PONG` with a WebSocket auto-response (`setWebSocketAutoResponse`), so a ping never wakes it. When the daemon
+ * hears nothing for `LEASE_MS`, the link is dead: it closes its interactive Sessions and connects again.
+ */
+export const CONNECT_PING = '{"type":"ping"}';
+export const CONNECT_PONG = '{"type":"pong"}';
+
+/**
+ * The bucket of the session endpoint in `exposures`. The daemon reports one tunnel exposure for its own place card:
+ * `sessionHostname(placeId, zone)` of `session.ts` of `@kitshn/core`, to its session endpoint.
+ */
+export const SESSION_EXPOSURE_PLUGIN = "exec";
+
 const Unknown = Schema.Unknown;
 
 /** Messages from the Worker to the daemon. */
@@ -226,6 +379,11 @@ export const WorkerMessage = Schema.Union([
     protocol: Text,
     machineName: Schema.optionalKey(Text),
     zone: Schema.optionalKey(Text),
+    /**
+     * The OpenSSH public key line of kitshn's SSH user CA (`exec.ssh`). The daemon writes it to the file that sshd
+     * reads as `TrustedUserCAKeys`. Absent: kitshn has no SSH CA yet, so `exec.ssh` is off.
+     */
+    sshCaPublicKey: Schema.optionalKey(Text),
   }),
   /**
    * K-706: every card of this place, from `placeGrantTable`, on connect and on each change. `places` maps the Access
@@ -253,18 +411,60 @@ export const WorkerMessage = Schema.Union([
     caller: Caller,
     input: Unknown,
   }),
-  /** Capability 2, `stream`: the daemon sends binary frames with this stream id, then `stream-end`. */
-  Schema.Struct({
-    type: Schema.Literal("stream-open"),
-    stream: StreamId,
-    op: OpName,
-    cardId: Schema.NullOr(CardId),
-    caller: Caller,
-    input: Unknown,
-  }),
-  /** The viewer left: the daemon stops the stream and sends no `stream-end`. */
-  Schema.Struct({ type: Schema.Literal("stream-close"), stream: StreamId }),
   Schema.Struct({ type: Schema.Literal("job"), id: Schema.Int, command: JobCommand }),
+  /**
+   * Starts a Job with no Session: `exec.run` with `detach` or `wait`, and a detached Job whose Ask was approved. The
+   * daemon answers `result` with the same id: `{}` once the process runs, or `WaitResult` with `wait`.
+   */
+  Schema.Struct({
+    type: Schema.Literal("job-start"),
+    id: Text,
+    jobId: JobId,
+    spec: JobSpec,
+    wait: Schema.NullOr(Wait),
+  }),
+  /** `jobs.stop`: the daemon signals the process group of the Job and answers `result` `{}`. */
+  Schema.Struct({
+    type: Schema.Literal("job-stop"),
+    id: Text,
+    jobId: JobId,
+    signal: Schema.Literals(["TERM", "KILL", "INT"]),
+  }),
+  /** `jobs.output`: the daemon reads the spool of the Job and answers `result` with `JobOutput`. */
+  Schema.Struct({
+    type: Schema.Literal("job-output"),
+    id: Text,
+    jobId: JobId,
+    from: Schema.Struct({ out: Schema.Int, err: Schema.Int }),
+    maxBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  }),
+  /**
+   * The answer to `session-redeem`. `ok: false` closes the Session with `SESSION_CLOSE.pass` and the error: an
+   * expired, used or unknown Pass, a bad proof, another machine, or a rule that no longer runs.
+   */
+  Schema.Struct({
+    type: Schema.Literal("session-redeemed"),
+    requestId: Text,
+    ok: Schema.Literal(true),
+    job: Redeemed,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session-redeemed"),
+    requestId: Text,
+    ok: Schema.Literal(false),
+    error: Text,
+  }),
+  /**
+   * After a revoke or a lockdown: the daemon closes the Sessions of these Jobs with `SESSION_CLOSE.revoked`, or every
+   * Session for `jobIds: null`. Their detached processes keep running; only their owner or `control` stops them.
+   */
+  Schema.Struct({
+    type: Schema.Literal("sessions-close"),
+    jobIds: Schema.NullOr(Schema.Array(JobId)),
+    reason: Text,
+  }),
+  /** The answer to `CONNECT_PING`. */
+  Schema.Struct({ type: Schema.Literal("pong") }),
   /** Capability 5: the opaque desired state of one plugin on this machine, or of the plugin on every machine. */
   Schema.Struct({
     type: Schema.Literal("state"),
@@ -323,6 +523,18 @@ export const DaemonV3Message = Schema.Union([
     version: Text,
     os: Text,
     plugins: Schema.Array(PluginReport),
+    /**
+     * Why clients cannot reach the session endpoint of this machine directly, such as a blocked port 7844; null when
+     * they can. `kitshn status` and the map show it.
+     */
+    sessionProblem: Schema.optionalKey(Schema.NullOr(Text)),
+    /** K-638: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
+    user: Schema.optionalKey(Text),
+    /**
+     * A random id that this daemon process makes when it starts. A new id after a reconnect means the daemon restarted,
+     * so the Worker marks the running Jobs of this place that have no job-shim (dial and op Sessions) `lost`.
+     */
+    bootId: Schema.optionalKey(Text),
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),
@@ -335,7 +547,6 @@ export const DaemonV3Message = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
-  Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),
   Schema.Struct({
     type: Schema.Literal("jobProgress"),
     id: Schema.Int,
@@ -364,8 +575,34 @@ export const DaemonV3Message = Schema.Union([
     cardId: CardId,
     status: Schema.Literals(["online", "offline"]),
   }),
-  /** K-1610: a Path A call with an audit name, and the status of its answer. Never its body. */
+  /** K-1610: a call of the link proxy with an audit name, and the status of its answer. Never its body. */
   Schema.Struct({ type: Schema.Literal("link-audit"), cardId: CardId, name: Text, status: Schema.Int }),
+  /**
+   * A client opened a Session with this Pass and answered `nonce` with `proof` (`SessionProof` of
+   * `session.ts` of `@kitshn/core`). The Worker checks the Pass, the proof, this machine and the rule again, marks the Pass
+   * used, and answers `session-redeemed`. During a Worker deploy the daemon retries for about 30 s.
+   */
+  Schema.Struct({
+    type: Schema.Literal("session-redeem"),
+    requestId: Text,
+    passId: Text,
+    nonce: Text,
+    proof: Schema.Struct({ signature: Text, jwk: Schema.Unknown }),
+  }),
+  /**
+   * The life of a Job on this machine: `start` when its process runs, `exit` with its status, and `lost` when a
+   * restarted daemon finds the job-shim of a running Job gone. The Worker updates the `jobs` row and pushes.
+   */
+  Schema.Struct({
+    type: Schema.Literal("job-report"),
+    jobId: JobId,
+    event: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("start") }),
+      Schema.Struct({ kind: Schema.Literal("exit"), ...ExitStatus.fields }),
+      Schema.Struct({ kind: Schema.Literal("lost") }),
+    ]),
+  }),
+  Schema.Struct({ type: Schema.Literal("ping") }),
 ]);
 export type DaemonV3Message = typeof DaemonV3Message.Type;
 
@@ -379,6 +616,21 @@ export type LegacyWorkerMessage =
   | (Extract<ServerToDaemon, { type: "job" }> & { readonly command: { readonly kind: "update" } });
 export type LegacyDaemonMessage = Extract<DaemonMessage, { type: "answer" | "status" | "jobResult" }>;
 
+/**
+ * What the Worker reads from a daemon of another major protocol, after its `answer`: the version in its `status` (the
+ * protocol 2 shape `status.version`, or the protocol 3 shape `version`) and the `jobResult` of its update.
+ */
+export const UpgradeDaemonMessage = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("status"), status: Schema.Struct({ version: Schema.String }) }),
+  Schema.Struct({ type: Schema.Literal("status"), version: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("jobResult"),
+    id: Schema.Number,
+    result: Schema.Struct({ ok: Schema.Boolean, output: Schema.String }),
+  }),
+]);
+export type UpgradeDaemonMessage = typeof UpgradeDaemonMessage.Type;
+
 // The v3 handshake and update job keep the legacy shapes, so one Worker path serves both protocols.
 const _challengeIsLegacy: LegacyWorkerMessage = {} as Extract<
   WorkerMessage,
@@ -388,20 +640,7 @@ void _challengeIsLegacy;
 
 export const decodeWorkerMessage = Schema.decodeUnknownSync(WorkerMessage);
 export const decodeDaemonMessage = Schema.decodeUnknownSync(DaemonV3Message);
-
-/** Binary frames of `/connect`: a 4-byte big-endian stream id, then the bytes. */
-export function encodeFrame(stream: number, bytes: Uint8Array): Uint8Array {
-  const frame = new Uint8Array(4 + bytes.byteLength);
-  new DataView(frame.buffer).setUint32(0, stream);
-  frame.set(bytes, 4);
-  return frame;
-}
-
-export function decodeFrame(frame: Uint8Array): { stream: number; bytes: Uint8Array } {
-  if (frame.byteLength < 4) throw new Error(`a stream frame of ${frame.byteLength} bytes has no stream id`);
-  const stream = new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0);
-  return { stream, bytes: frame.subarray(4) };
-}
+export const decodeUpgradeMessage = Schema.decodeUnknownOption(UpgradeDaemonMessage);
 
 // ---- The local plugin socket (newline-delimited JSON) ----
 
@@ -428,7 +667,7 @@ export const PluginMessage = Schema.Union([
     level: Level,
     headers: Schema.Record(Schema.String, Schema.String),
   }),
-  /** Path A: where the link proxy reaches a peer card. The plugin holds no credential. */
+  /** K-1609: where the link proxy reaches a peer card. The plugin holds no credential. */
   Schema.Struct({ type: Schema.Literal("link"), id: Text, cardId: CardId }),
   /** Capability 5: store the plugin's opaque desired state. `expectedRev` and `scope` as in the `/connect` message. */
   Schema.Struct({
@@ -463,7 +702,8 @@ export const PluginMessage = Schema.Union([
     subject: Schema.optionalKey(Text),
     labels: Schema.optionalKey(Labels),
     group: Schema.optionalKey(PluginName),
-    reason: Schema.optionalKey(Text),
+    /** Why the plugin asks, if the call makes an Ask (`INTENT_HEADER`). */
+    intent: Schema.optionalKey(Text),
   }),
   /**
    * `GET /api/asks/<askId>` with the machine's Access service token, as `subject` when it is set. The daemon answers
@@ -486,15 +726,17 @@ export const PluginMessage = Schema.Union([
   /** The answer to an `op` of the daemon. */
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
-  Schema.Struct({ type: Schema.Literal("stream-data"), stream: StreamId, data: Base64 }),
-  Schema.Struct({ type: Schema.Literal("stream-end"), stream: StreamId, error: Schema.NullOr(Text) }),
+  /** One Session frame (`encodeFrame` of `session.ts` of `@kitshn/core`) of a Session that the daemon opened with `session-open`. */
+  Schema.Struct({ type: Schema.Literal("session-frame"), session: SessionId, frame: Base64 }),
+  /** The plugin ends the Session; `error` says why it failed. */
+  Schema.Struct({ type: Schema.Literal("session-close"), session: SessionId, error: Schema.NullOr(Text) }),
   /** `kitshn status`: a read-only question that needs no `register`. The daemon answers with `LocalStatus`. */
   Schema.Struct({ type: Schema.Literal("status"), id: Text }),
   /**
    * The head of one `POST` to kitshn (`/op/<op>` or `/mcp`) from the CLI of a user that cannot read machine.json, as the
    * subject of `attest`. Needs no `register`, and takes one request per connection: the body follows in `forward-data`,
-   * and `forward-end` sends it. The daemon answers with `forward-head`, `forward-data` and `forward-end`. With no
-   * `attest`, the daemon forwards only the read ops of `kitshn logs` (logs-bridge.ts).
+   * and `forward-end` sends it. The daemon answers with `forward-head`, `forward-data` and `forward-end`. A
+   * `forward` with no `attest` is refused (the logs bridge went with #389).
    */
   Schema.Struct({
     type: Schema.Literal("forward"),
@@ -511,7 +753,10 @@ export type PluginMessage = typeof PluginMessage.Type;
 export interface LocalStatus {
   readonly version: string;
   readonly protocol: typeof V3_PROTOCOL;
-  /** Whether kitshn accepted the current `/connect` connection. */
+  /**
+   * Whether kitshn accepted the current `/connect` connection and, when the Worker answers pings, answered the ping of
+   * this status: a live check, not the last known state.
+   */
   readonly connected: boolean;
   readonly machineId: string;
   /** The title of the place card from the last `accepted`; the machine id before the first one. */
@@ -522,6 +767,18 @@ export interface LocalStatus {
   readonly plugins: readonly PluginReport[];
   /** The cards that the grant table names: the cards that kitshn placed on this machine. */
   readonly grantsCount: number;
+  /**
+   * The live check of `/connect`: when kitshn last sent anything (ms since the epoch), and the round trip of a ping
+   * that this status sent. `pingMs` is null with no answer in time, or when the Worker answers no ping. A daemon
+   * before protocol 4 sends none of the fields below.
+   */
+  readonly link?: { readonly lastHeardAt: number | null; readonly pingMs: number | null };
+  /** Why direct Sessions to this machine do not work (`status.sessionProblem`); null when nothing is known wrong. */
+  readonly sessionProblem?: string | null;
+  /** Why `exec.ssh` does not work on this machine; null when it does. */
+  readonly sshProblem?: string | null;
+  /** The link proxy: a CLI with no machine token opens Sessions through it (`linkSocket` of the app CLI). */
+  readonly linkSocket?: string;
 }
 
 /** The answer to `register`. */
@@ -584,7 +841,7 @@ export type DaemonToPlugin =
       readonly error: string;
       readonly askId: string;
     }
-  /** Path A: the new list of peer cards, each time the Worker pushes `reach`. */
+  /** K-1609: the new list of peer cards, each time the Worker pushes `reach`. */
   | { readonly type: "reach-changed"; readonly peers: readonly Peer[] }
   /**
    * A new `machineName` or `zone` of `Registered`, when an `accepted` of the Worker changes one. A plugin that
@@ -605,15 +862,20 @@ export type DaemonToPlugin =
       readonly caller: Caller;
       readonly input: unknown;
     }
+  /**
+   * A client opened a Session of a `session` op of this plugin. Frames flow both ways in `session-frame` (base64 of a
+   * whole Session frame) until either side sends `session-close`.
+   */
   | {
-      readonly type: "stream-open";
-      readonly stream: number;
+      readonly type: "session-open";
+      readonly session: number;
       readonly op: string;
       readonly cardId: string | null;
       readonly caller: Caller;
       readonly input: unknown;
     }
-  | { readonly type: "stream-close"; readonly stream: number }
+  | { readonly type: "session-frame"; readonly session: number; readonly frame: string }
+  | { readonly type: "session-close"; readonly session: number }
   /** Capability 4: these cards have new grants; the plugin checks open sessions again. */
   | { readonly type: "grants-changed"; readonly cardIds: readonly string[] }
   /** The answer of kitshn to a `forward`: its HTTP status and content type. Its body follows in `forward-data`. */

@@ -44,7 +44,9 @@ async function cli(
     cwd: dir,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
-    write: (chunk) => (bytes += new TextDecoder().decode(chunk)),
+    write: (chunk) => {
+      bytes += new TextDecoder().decode(chunk);
+    },
     ...(stdin === undefined ? {} : { stdin: async () => stdin }),
   });
 }
@@ -139,6 +141,7 @@ describe("kitshn deploy", () => {
       hostname: "web.example.com",
       port: null,
       dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+      actions: {},
     });
     const published = server.calls.filter((call) => call.path === "/op/files.publish");
     expect(published.map((call) => call.input)).toEqual([
@@ -371,14 +374,6 @@ describe("kitshn logs", () => {
     expect(out).toEqual(["a\nb"]);
   });
 
-  it("streams <plugin>.logs_live with --live", async () => {
-    expect(await cli(["logs", "box", "--plugin", "nix", "--live"], () => ({ bytes: "live\n" }))).toBe(
-      EXIT.ok,
-    );
-    expect(server.calls[0]?.path).toBe("/op/nix.logs_live");
-    expect(bytes).toBe("live\n");
-  });
-
   it("needs --plugin without a recipe", async () => {
     expect(await cli(["logs", "box"], () => run(null))).toBe(EXIT.usage);
   });
@@ -400,6 +395,15 @@ describe("kitshn share", () => {
     expect(code).toBe(EXIT.ok);
     expect(op("files.publish")?.input).toEqual({ cardId: "clip", path: null, contentType: "video/mp4" });
     expect(out).toEqual(["https://clip.example.com/clip.mp4"]);
+  });
+
+  it("sends the --intent and --passkey of the command with its op, as every command does", async () => {
+    const argv = ["share", "localhost:3000", "--card", "c", "--hostname", "h.example.com"];
+    expect(await cli([...argv, "--intent", "a demo", "--passkey"], () => run({ online: true }))).toBe(
+      EXIT.ok,
+    );
+    expect(server.calls[0]?.path).toBe("/op/passkey/localhost.share");
+    expect(server.calls[0]?.headers["x-kitshn-intent"]).toBe(encodeURIComponent("a demo"));
   });
 
   it("shares a local port and prints its address", async () => {
@@ -424,31 +428,24 @@ describe("kitshn op", () => {
     expect(JSON.parse(out.join("\n"))).toEqual({ changeId: "c" });
   });
 
-  it("sends --reason URI-encoded, and no reason header without it", async () => {
-    const reason = "ship the fix — PR 12";
-    const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`, "--reason", reason], () =>
+  it("sends --intent URI-encoded, and no intent header without it", async () => {
+    const intent = "ship the fix — PR 12";
+    const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`, "--intent", intent], () =>
       ask("a1"),
     );
     expect(code).toBe(EXIT.asked);
-    expect(server.calls[0]?.headers["x-kitshn-ask-reason"]).toBe(encodeURIComponent(reason));
+    expect(server.calls[0]?.headers["x-kitshn-intent"]).toBe(encodeURIComponent(intent));
     expect(err.join("\n")).toContain("/ask/a1");
     await server.close();
     expect(
       await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`], () => run({ changeId: "c" })),
     ).toBe(EXIT.ok);
-    expect(server.calls[0]?.headers["x-kitshn-ask-reason"]).toBeUndefined();
-  });
-
-  it("writes the bytes of a stream op", async () => {
-    expect(await cli(["op", "exec.run", `{"cardId":"box","argv":["ls"]}`], () => ({ bytes: "a b\n" }))).toBe(
-      EXIT.ok,
-    );
-    expect(bytes).toBe("a b\n");
+    expect(server.calls[0]?.headers["x-kitshn-intent"]).toBeUndefined();
   });
 
   it("reads the input from stdin with --input -, also when it is too large for an argument", async () => {
-    const input = { cardId: "box", argv: ["cat"], stdin: "é".repeat(300_000) };
-    expect(await cli(["op", "exec.call", "--input", "-"], () => run(null), {}, JSON.stringify(input))).toBe(
+    const input = { cardId: "box", argv: ["cat"], env: { TEXT: "é".repeat(300_000) }, wait: true };
+    expect(await cli(["op", "exec.run", "--input", "-"], () => run(null), {}, JSON.stringify(input))).toBe(
       EXIT.ok,
     );
     expect(server.calls[0]?.input).toEqual(input);

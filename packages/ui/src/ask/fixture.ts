@@ -15,7 +15,7 @@ export const makeAsk = (overrides: Partial<AskView> = {}): AskView => ({
   op: "compose.deploy",
   level: "use",
   command: "compose.deploy riffle",
-  reason: "Ship the fix",
+  intent: "Ship the fix",
   requested: "once",
   needsPasskey: false,
   expiresAt: NOW + 30 * 60_000,

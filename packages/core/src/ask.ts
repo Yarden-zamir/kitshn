@@ -1,0 +1,189 @@
+// Readable Asks (docs/v3/architecture.md section 2.3): each op declares the text that an approver reads, as a template
+// with `{field}` placeholders. The Worker fills it from the op input, hides the secret fields, and binds an approval to
+// an HMAC of that text and the input, so "Approve once" covers that exact call and nothing else.
+// Pure and free of `effect`: the UI, the CLI and the daemon import it.
+
+/** The Ask text of an op. `secret`: the top-level input fields that the text shows as `HIDDEN`. */
+export interface AskTemplate {
+  readonly text: string;
+  readonly secret?: readonly string[];
+}
+
+/** Why the caller asks, in its own words: the `/op` header (URI-encoded), the `/mcp` argument and the CLI flag. */
+export const INTENT_HEADER = "x-kitshn-intent";
+export const INTENT_ARG = "_intent";
+export const INTENT_FLAG = "--intent";
+/** The longest intent, on every route. */
+export const INTENT_MAX_CHARS = 500;
+
+/** What the approver reads in place of a secret field. */
+export const HIDDEN = "(hidden)";
+/** What the approver reads for a null, missing or empty value. */
+export const NONE = "(none)";
+
+/** A placeholder name: `{name}` is a placeholder only when `name` has this form, so `{}` and `{ x }` stay text. */
+const PLACEHOLDER_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** A placeholder that no value fills. The Worker answers it as invalid input or as a bug of the op. */
+export class UnknownPlaceholder extends Error {
+  readonly placeholder: string;
+  constructor(placeholder: string) {
+    super(`The text names {${placeholder}}, which nothing fills.`);
+    this.placeholder = placeholder;
+  }
+}
+
+type Part = { readonly text: string } | { readonly name: string };
+
+/**
+ * The text and placeholders of a template, in order. Known limit: a literal `{name}` cannot be written, because
+ * there is no escape; revisit when an Action or an Ask text needs one.
+ */
+function parts(template: string): Part[] {
+  const result: Part[] = [];
+  let rest = template;
+  for (;;) {
+    const open = rest.indexOf("{");
+    const close = open < 0 ? -1 : rest.indexOf("}", open);
+    const name = close < 0 ? "" : rest.slice(open + 1, close);
+    if (close < 0) {
+      if (rest !== "") result.push({ text: rest });
+      return result;
+    }
+    if (PLACEHOLDER_NAME.test(name)) {
+      if (open > 0) result.push({ text: rest.slice(0, open) });
+      result.push({ name });
+    } else result.push({ text: rest.slice(0, close + 1) });
+    rest = rest.slice(close + 1);
+  }
+}
+
+/** The placeholder names of a template, in order and once each. */
+export const placeholdersOf = (template: string): string[] => [
+  ...new Set(parts(template).flatMap((part) => ("name" in part ? [part.name] : []))),
+];
+
+/** Fills each `{name}` with `fill(name)`. `fill` throws `UnknownPlaceholder` for a name that it does not know. */
+export const fillPlaceholders = (template: string, fill: (name: string) => string): string =>
+  parts(template)
+    .map((part) => ("name" in part ? fill(part.name) : part.text))
+    .join("");
+
+/** JSON with sorted keys, so one value always gives one text. */
+export const canonicalJson = (value: unknown): string => JSON.stringify(sortKeys(value));
+
+const sortKeys = (value: unknown): unknown =>
+  Array.isArray(value)
+    ? value.map(sortKeys)
+    : typeof value === "object" && value !== null
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, sortKeys((value as Record<string, unknown>)[key])]),
+        )
+      : value;
+
+/** A word that reads the same in a shell; anything else shows as a JSON string, so a newline cannot fake a line. */
+const PLAIN_WORD = /^[A-Za-z0-9@%+=:,./_-]+$/;
+
+/**
+ * The characters that JSON leaves as they are but that change how a text reads: the line and paragraph separators,
+ * which break a line, and the BiDi marks, embeddings, overrides and isolates, which reorder it.
+ */
+const INVISIBLE = new Set([
+  0x061c, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068,
+  0x2069,
+]);
+
+/** JSON text with each `INVISIBLE` character as its `\uXXXX` escape, so the approver sees it. */
+const visible = (json: string) =>
+  Array.from(json, (char) => {
+    const code = char.codePointAt(0)!;
+    return INVISIBLE.has(code) ? `\\u${code.toString(16).padStart(4, "0")}` : char;
+  }).join("");
+
+/** One value as the approver reads it: a list as words, a plain word bare, any other text quoted. */
+export function showValue(value: unknown): string {
+  if (value === null || value === undefined) return NONE;
+  if (typeof value === "string") return PLAIN_WORD.test(value) ? value : visible(JSON.stringify(value));
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) return value.length === 0 ? NONE : value.map(showValue).join(" ");
+  return visible(canonicalJson(value));
+}
+
+/**
+ * The parts of an Ask template: plain text, and the optional segments in `[` and `]`. Known limit: segments do not
+ * nest, and a literal `[` before a `]` cannot be written; revisit when an Ask text needs one.
+ */
+function segments(template: string): Array<{ readonly optional: boolean; readonly text: string }> {
+  const result: Array<{ readonly optional: boolean; readonly text: string }> = [];
+  let rest = template;
+  for (;;) {
+    const open = rest.indexOf("[");
+    const close = open < 0 ? -1 : rest.indexOf("]", open);
+    if (close < 0) {
+      if (rest !== "") result.push({ optional: false, text: rest });
+      return result;
+    }
+    if (open > 0) result.push({ optional: false, text: rest.slice(0, open) });
+    result.push({ optional: true, text: rest.slice(open + 1, close) });
+    rest = rest.slice(close + 1);
+  }
+}
+
+/** A value that an optional segment leaves out: missing, null, false, or an empty text, list or object. */
+const isEmpty = (value: unknown) =>
+  value === undefined ||
+  value === null ||
+  value === false ||
+  value === "" ||
+  (typeof value === "object" && Object.keys(value).length === 0);
+
+/**
+ * The Ask text of one call. A placeholder takes a `context` value first (names that the Worker knows, such as `card`
+ * for the title of the target card), else the input field of that name. A secret field shows `HIDDEN`. A name that
+ * neither holds throws `UnknownPlaceholder`, so a template names only required input fields, outside an optional
+ * segment. An optional segment, `[, with the stores {secrets}]`, drops out when a placeholder in it is empty or false
+ * (a secret field never is), and a `true` in it shows as nothing: the words of the segment say it, as in
+ * `[, with stdin{stdin}]`. The approval binds the whole input either way (`askBinding`).
+ */
+export function renderAsk(
+  template: AskTemplate,
+  input: Readonly<Record<string, unknown>>,
+  context: Readonly<Record<string, string>> = {},
+): string {
+  const secret = new Set(template.secret ?? []);
+  const valueOf = (name: string): unknown => (Object.hasOwn(context, name) ? context[name] : input[name]);
+  return segments(template.text)
+    .map(({ optional, text }) => {
+      if (optional && placeholdersOf(text).some((name) => !secret.has(name) && isEmpty(valueOf(name))))
+        return "";
+      return fillPlaceholders(text, (name) => {
+        if (Object.hasOwn(context, name)) return context[name]!;
+        if (!Object.hasOwn(input, name)) throw new UnknownPlaceholder(name);
+        if (secret.has(name)) return HIDDEN;
+        return optional && input[name] === true ? "" : showValue(input[name]);
+      });
+    })
+    .join("");
+}
+
+/** The shortest key of `askBinding`: 256 bits. */
+export const ASK_BINDING_KEY_BYTES = 32;
+
+/**
+ * K-1714: what binds an approval to one call: an HMAC-SHA-256 of the Ask text and the canonical input, in hex. The key
+ * comes from the Worker, so a stored binding never lets anyone guess a low-entropy secret of the input offline.
+ */
+export async function askBinding(
+  key: Uint8Array<ArrayBuffer>,
+  text: string,
+  input: unknown,
+): Promise<string> {
+  if (key.byteLength < ASK_BINDING_KEY_BYTES)
+    throw new Error(`An Ask binding key has at least ${ASK_BINDING_KEY_BYTES} bytes.`);
+  const hmac = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const message = new TextEncoder().encode(`${text}\n${canonicalJson(input)}`);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", hmac, message));
+  return [...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}

@@ -1,4 +1,4 @@
-// The commands that set a machine up: `kitshn join`, `rekey`, `service`, `skill` and `servers`. They read
+// The commands that set a machine up: `kitshn join`, `rekey`, `service`, `skill`, `servers` and `ssh install`. They read
 // process.argv themselves and load only when one of them runs, so `kitshn run` keeps its small start (K-629).
 import {
   fingerprintOf,
@@ -37,6 +37,7 @@ import { checkSkill, installGlobalSkill, installRepoSkill } from "../skill.ts";
 import { ownSid } from "../winpipe.ts";
 import { runningV3Daemon } from "./machine-cli.ts";
 import type { SetupCommand } from "./main.ts";
+import { sshInstall } from "./ssh.ts";
 
 declare const KITSHN_VERSION: string;
 const VERSION = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
@@ -376,6 +377,8 @@ kitshn service uninstall                stop and remove the user service`,
   skill: `kitshn skill install [--repo]           the skill for coding agents, global or in this repo (K-618)
 kitshn skill check                      exit 1 when a copy of the skill is from another release`,
   servers: "kitshn servers [--json]                 the servers that listen on this machine (K-619)",
+  ssh: `sudo kitshn ssh install [--data <folder>]  make sshd trust the SSH user CA of kitshn, for exec.ssh (once, as root;
+                                          --data names the daemon's data folder when sudo cannot find it)`,
 };
 
 /** Runs one setup command with its arguments (`process.argv` after the command name). */
@@ -396,5 +399,7 @@ export async function runSetupCommand(command: SetupCommand, args: ReadonlyArray
       return skillCommand(args[0], args.includes("--repo"));
     case "servers":
       return serversCommand(args.includes("--json"));
+    case "ssh":
+      return sshInstall(platform, args);
   }
 }

@@ -24,8 +24,10 @@ import {
   type Exposure,
   type PlanInput,
   type PlacedTunnel,
+  type SessionsAccess,
 } from "../reconcile/plan.ts";
-import { placeMachines, tunnelHostProblem } from "./connect.ts";
+import { isSessionHost, placeMachines, tunnelHostProblem } from "./connect.ts";
+import { sessionHostname } from "@kitshn/core";
 import { cardHostnames, daemonTunnels, zoneIdForHost, type DaemonTunnel, type Zone } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -134,6 +136,8 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
     }
     return desired.flatMap(({ hostname, target }): Exposure[] => {
       const lower = hostname.toLowerCase();
+      // Only the daemon of a machine holds its session host (K-637).
+      if (isSessionHost(lower)) return [];
       if (target.kind === "worker" || target.kind === "tunnel") {
         if (config.reservedHosts.has(lower)) return [];
         if (
@@ -412,6 +416,41 @@ export interface AccountApi {
   readonly call: CloudflareApi["call"];
 }
 
+/** The name of the Access service token of the session relay. */
+export const RELAY_TOKEN_NAME = "kitshn sessions proxy";
+const ServiceTokenAnswer = Schema.Struct({
+  id: Schema.String,
+  client_id: Schema.String,
+  client_secret: Schema.String,
+});
+const RotatedToken = Schema.Struct({ client_id: Schema.String, client_secret: Schema.String });
+const ListedTokens = Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }));
+
+/**
+ * A new secret for the service token of the session relay. A token of that name whose secret kitshn lost, such as
+ * after a write that failed once the token was made, gets a new secret in place, so its id, which the `kitshn
+ * sessions` app admits, stays. Else kitshn makes the token.
+ */
+export async function relayServiceToken(
+  account: AccountApi,
+): Promise<{ readonly id: string; readonly clientId: string; readonly clientSecret: string }> {
+  const base = `/accounts/${account.accountId}/access/service_tokens`;
+  const listed = Schema.decodeUnknownSync(ListedTokens)(
+    await account.call("GET", `${base}?name=${encodeURIComponent(RELAY_TOKEN_NAME)}`),
+  );
+  const existing = listed.find((token) => token.name === RELAY_TOKEN_NAME);
+  if (existing !== undefined) {
+    const rotated = Schema.decodeUnknownSync(RotatedToken)(
+      await account.call("POST", `${base}/${existing.id}/rotate`),
+    );
+    return { id: existing.id, clientId: rotated.client_id, clientSecret: rotated.client_secret };
+  }
+  const made = Schema.decodeUnknownSync(ServiceTokenAnswer)(
+    await account.call("POST", base, { name: RELAY_TOKEN_NAME, duration: "forever" }),
+  );
+  return { id: made.id, clientId: made.client_id, clientSecret: made.client_secret };
+}
+
 export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["serviceTokenId"] {
   const ids = new Map<string, string | null>();
   const add = (clientId: string, tokenId: string) => {
@@ -438,6 +477,37 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
   };
 }
 
+/**
+ * Who the `kitshn sessions` app admits (section 2.2): every person leaf, the service token of every token leaf and of
+ * every machine, and the relay token of the Worker. Its hosts are the session hosts of the machines. null without a
+ * zone. A leaf with no service token id stays out, as in `policiesOf`.
+ */
+export function sessionsAccess(
+  graph: Graph,
+  zone: string | null,
+  serviceTokenId: PlanInput["serviceTokenId"],
+  relayTokenId: string | null,
+): SessionsAccess | null {
+  if (zone === null) return null;
+  const machines = placeMachines(graph);
+  const hostnames = [...machines.keys()].flatMap((placeId) => sessionHostname(placeId, zone) ?? []);
+  const people: string[] = [];
+  const tokenIds: string[] = relayTokenId === null ? [] : [relayTokenId];
+  for (const member of graph.members.values()) {
+    if (member.kind !== "leaf") continue;
+    if (member.verifier === "person") people.push(member.externalId);
+    // A `place` leaf of an attested subject has no service token: only a machine's own leaf does.
+    else if (
+      member.verifier === "token" ||
+      (member.verifier === "place" && machines.has(member.externalId as CardId))
+    ) {
+      const tokenId = serviceTokenId({ verifier: member.verifier, externalId: member.externalId });
+      if (tokenId !== null) tokenIds.push(tokenId);
+    }
+  }
+  return { hostnames, people, tokenIds };
+}
+
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
   readonly sql: SqlStorage;
@@ -446,13 +516,18 @@ export async function reconcileCloudflare(input: {
   readonly config: CloudflareConfig;
   readonly now: number;
   readonly expired: readonly store.Wire[];
+  /** The Access service token id of the Worker's session relay; null while it has none. */
+  readonly relayTokenId?: string | null;
 }): Promise<ReconcileResult> {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
   const tunnels = placedTunnels(sql, graph, config);
-  // Every exposure and every placed card may need an Access application, which the engine may adopt.
+  const serviceTokenId = serviceTokenIds(sql, graph);
+  const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null);
+  // Every exposure, every placed card and the `kitshn sessions` app may need an Access application, which the engine
+  // may adopt. The sessions app exists as soon as a machine joins, before its daemon reports any exposure.
   const listed =
-    tunnels.size > 0 || exposures.length > 0
+    tunnels.size > 0 || exposures.length > 0 || (sessions?.hostnames.length ?? 0) > 0
       ? await listedAccessApps(sql, config.client, now)
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;
@@ -461,7 +536,8 @@ export async function reconcileCloudflare(input: {
     exposures,
     now,
     edgeScript: config.edgeScript,
-    serviceTokenId: serviceTokenIds(sql, graph),
+    serviceTokenId,
+    sessions,
     pauseMode: pauseModeOf(sql),
     teamName: config.teamName,
     accessApps,
