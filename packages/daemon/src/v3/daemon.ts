@@ -5,6 +5,7 @@ import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { LEASE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   type Stats,
   chmodSync,
@@ -143,6 +144,18 @@ const PLATFORM: Platform =
 
 /** A status pings kitshn for at most this long; `kitshn status` waits a little longer for the daemon. */
 export const STATUS_PING_MS = 2500;
+
+/**
+ * The live checks of a status: a ping of kitshn and a probe of sshd. They run at the same time, so the daemon answers
+ * within the wait of `kitshn status` (`STATUS_TIMEOUT_MS` of machine-cli.ts), which is shorter than both in a row.
+ */
+export async function liveChecks(
+  ping: () => Promise<number | null>,
+  ssh: () => Promise<string | null>,
+): Promise<{ readonly pingMs: number | null; readonly sshProblem: string | null }> {
+  const [pingMs, sshProblem] = await Promise.all([ping(), ssh()]);
+  return { pingMs, sshProblem };
+}
 
 /**
  * The argv that starts a job-shim. Under a systemd service, a stop of the daemon ends every process of its cgroup,
@@ -501,6 +514,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   await finishRestores(env, log);
 
   let current: Connection | null = null;
+  /** New on each start, so kitshn tells a restart from a reconnect (`ConnectionDeps.bootId`). */
+  const bootId = randomUUID();
   /** Whether kitshn accepted the current connection. */
   let accepted = false;
   const health = new LinkHealth();
@@ -597,7 +612,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         allowedPlugins: options.allowedPlugins,
         log,
         status: async () => {
-          const pingMs = (await current?.ping(STATUS_PING_MS)) ?? null;
+          const checks = await liveChecks(
+            async () => (await current?.ping(STATUS_PING_MS)) ?? null,
+            () => sshProblem(data, PLATFORM),
+          );
+          const { pingMs } = checks;
           return {
             version: options.version,
             protocol: V3_PROTOCOL,
@@ -610,7 +629,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
             grantsCount: grants.size,
             link: { lastHeardAt: health.lastHeardAt, pingMs },
             sessionProblem: problems.session,
-            sshProblem: await sshProblem(data, PLATFORM),
+            sshProblem: checks.sshProblem,
             linkSocket,
           };
         },
@@ -639,6 +658,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     {
       identity,
       version: options.version,
+      bootId,
       os: `${process.platform} ${process.arch}`,
       ...osUser(),
       host,

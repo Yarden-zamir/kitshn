@@ -22,6 +22,7 @@ import { globalSkillPaths, installGlobalSkill } from "../skill.ts";
 import {
   allowedPlugins,
   groupIdOf,
+  liveChecks,
   prepareSocketFolder,
   readIdentity,
   startChores,
@@ -697,6 +698,28 @@ async function agentUser(
 }
 
 describe("kitshn status (no kitshn 2 socket)", () => {
+  it("pings kitshn and probes sshd at the same time, so the daemon answers within the wait of the CLI", async () => {
+    const started: string[] = [];
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const checks = liveChecks(
+      async () => {
+        started.push("ping");
+        await slow;
+        return 12;
+      },
+      async () => {
+        started.push("ssh");
+        await slow;
+        return null;
+      },
+    );
+    await Promise.resolve();
+    expect(started).toEqual(["ping", "ssh"]);
+    release();
+    expect(await checks).toEqual({ pingMs: 12, sshProblem: null });
+  });
+
   it("reads machine.json and asks the daemon on the plugin socket", async () => {
     const m = joined();
     await serveDaemon(m.folder);
