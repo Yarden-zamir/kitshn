@@ -27,6 +27,19 @@ const rules = {
 };
 
 describe("acceptExposures", () => {
+  it("drops a hostname that the zone rule refuses, with its reason", () => {
+    const { accepted, dropped } = acceptExposures(
+      graph,
+      id("vps"),
+      [tunnel("app", "app.example.com"), tunnel("web", "web.example.com")],
+      { ...rules, zoneRefusal: (cardId) => (cardId === "web" ? "a new hostname needs use on the zone card" : null) },
+    );
+    expect(accepted.map((each) => each.hostname)).toEqual(["app.example.com"]);
+    expect(dropped).toEqual([
+      { cardId: "web", hostname: "web.example.com", reason: "a new hostname needs use on the zone card" },
+    ]);
+  });
+
   it("compares hostnames in lowercase and takes each hostname once, also on the same card", () => {
     const { accepted, dropped } = acceptExposures(
       graph,

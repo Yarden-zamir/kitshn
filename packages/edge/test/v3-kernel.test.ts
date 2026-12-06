@@ -46,7 +46,9 @@ import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
-import { NO_ASK_HINT, type Caller } from "../src/v3/kernel/op.ts";
+import { NO_ASK_HINT, machineZoneRefusal, type Caller } from "../src/v3/kernel/op.ts";
+import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
+import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
   MACHINE_OFFLINE_GRACE_MS,
@@ -4083,5 +4085,273 @@ describe("the top Room with the live Wire shapes", () => {
     // K-105 still guards the top Room: the last full Wire of a person on it stays.
     const locked = await op(object, callers.Phone, "wire.delete", { wireId: "w-owner" });
     expect(locked.body.error?.code).toBe("k105");
+  });
+});
+
+/** Approves an Ask once, as its approver. */
+const approveOnce = (askId: string) => ({
+  askId,
+  answer: "approve",
+  duration: "once",
+  targetScope: "card",
+  opScope: "op",
+});
+
+/** Trades a join code on `/join/exchange` and returns the new place card. */
+async function joinWith(object: string, code: string) {
+  const { x: publicKey } = await newMachineKey();
+  const joined = await publicJoin(object, "/join/exchange", { code, publicKey });
+  expect(joined.status).toBe(200);
+  const placeId = (await openJoin(code, joined.body as { iv: string; sealed: string })).machineId;
+  return (await inDb(object, (sql) => getCard(sql, placeId)))!;
+}
+
+describe("machine.join (an op on the Room of the new machine)", () => {
+  it("lets a Member who controls a Room join a machine into it, and nowhere else", async () => {
+    const object = await seed();
+    const passkey = { passkeyRoute: true, passkeyApp: true };
+    // bob controls lab only, behind a passkey.
+    expect((await op(object, "bob", "machine.join", { roomId: "lab" })).body.error?.code).toBe("passkey");
+    expect((await op(object, "bob", "machine.join", {}, passkey)).body.error?.code).toBe("refused");
+    expect((await op(object, "bob", "machine.join", { roomId: "team" }, passkey)).body.error?.code).toBe(
+      "refused",
+    );
+    expect((await op(object, "ana", "machine.join", { roomId: KITSHN_ROOM_ID })).body.error?.code).toBe(
+      "invalid",
+    );
+    const minted = await op(object, "bob", "machine.join", { roomId: "lab", name: "pi" }, passkey);
+    expect(minted.status).toBe(200);
+    expect(minted.body.data).toMatchObject({ token: expect.stringMatching(/^kjt_/), roomId: "lab" });
+    const place = await joinWith(object, String(minted.body.data?.token));
+    expect(place).toMatchObject({
+      kind: "place",
+      roomId: "lab",
+      body: { name: "pi", machine: { joinedBy: "bob" } },
+    });
+    // The machine's own leaf gets no Wire: it reaches no more than before, and the Room's Wires reach its card.
+    await inDb(object, (sql) => {
+      const graph = loadGraph(sql);
+      const leaf = findLeaf(graph, "place", place.id);
+      expect([...graph.wires.values()].filter((each) => each.who === leaf)).toEqual([]);
+    });
+  });
+
+  it("asks the approver of an asks Wire, and the approved re-send gets the code", async () => {
+    const object = await seed();
+    const asked = await op(object, "agent", "machine.join", { roomId: "team" });
+    expect(asked.status).toBe(202);
+    expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    const minted = await op(object, "agent", "machine.join", { roomId: "team" });
+    expect(minted.status).toBe(200);
+    expect((await joinWith(object, String(minted.body.data?.token))).roomId).toBe("team");
+  });
+
+  it("keeps POST /api/machines/join-token as the same op, and waits for Resume", async () => {
+    const object = await seed();
+    const response = await request(object, "ana", "/api/machines/join-token", {
+      method: "POST",
+      body: JSON.stringify({ roomId: "team" }),
+    });
+    expect(response.status).toBe(201);
+    const route = (await response.json()) as OpAnswer;
+    expect((await joinWith(object, String(route.data?.token))).roomId).toBe("team");
+    await op(object, "ana", "pause.set", { paused: true });
+    expect((await op(object, "ana", "machine.join", { roomId: "team" })).body.error?.code).toBe("paused");
+  });
+
+  it("refuses a code whose maker lost the Room before the machine traded it", async () => {
+    const object = await seed();
+    const minted = await op(
+      object,
+      "bob",
+      "machine.join",
+      { roomId: "lab" },
+      { passkeyRoute: true, passkeyApp: true },
+    );
+    await inDb(object, (sql) => deleteWire(sql, "w-lab"));
+    const { x: publicKey } = await newMachineKey();
+    const refused = await publicJoin(object, "/join/exchange", { code: minted.body.data?.token, publicKey });
+    expect(refused.status).toBe(403);
+    expect(await account(object, (fake) => fake.calls)).toEqual([]);
+  });
+});
+
+describe("room.create gives its creator the new top-level Room", () => {
+  const wiresOn = (object: string, roomId: string) =>
+    inDb(object, (sql) => [...loadGraph(sql).wires.values()].filter((each) => each.targetId === roomId));
+
+  it("adds a control Wire for a creator without full control on kitshn, and Undo takes both back", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-rooms", { targetId: KITSHN_ROOM_ID, who: "bob", ops: ["room.create"] })),
+    );
+    const created = await op(object, "bob", "room.create", { name: "Bob's", parentRoomId: null });
+    expect(created.status).toBe(200);
+    const roomId = String(created.body.data?.roomId);
+    expect(await wiresOn(object, roomId)).toMatchObject([
+      { who: "bob", level: "control", ops: null, needsPasskey: false, asks: null, endsAt: null },
+    ]);
+    // bob now sees and manages the Room that he made.
+    const state = (await (await request(object, "bob", "/api/state")).json()) as V3State;
+    expect(state.rooms.map((room) => room.id)).toContain(roomId);
+    const undone = await op(object, "bob", "change.undo", { changeId: created.body.data?.changeId });
+    expect(undone.status).toBe(200);
+    await inDb(object, (sql) => {
+      expect(getRoom(sql, roomId)).toBeNull();
+      expect(checkK105(loadGraph(sql), Date.now()).ok).toBe(true);
+    });
+    expect(await wiresOn(object, roomId)).toEqual([]);
+  });
+
+  it("adds none for an owner or for a Folder", async () => {
+    const object = await seed();
+    const owned = await op(object, "ana", "room.create", { name: "Ana's", parentRoomId: null });
+    expect(await wiresOn(object, String(owned.body.data?.roomId))).toEqual([]);
+    const folder = await op(
+      object,
+      "bob",
+      "room.create",
+      { name: "Sub", parentRoomId: "lab" },
+      {
+        passkeyRoute: true,
+        passkeyApp: true,
+      },
+    );
+    expect(folder.status).toBe(200);
+    expect(await wiresOn(object, String(folder.body.data?.roomId))).toEqual([]);
+  });
+
+  it("adds it after an approved Ask too, and grants nothing on kitshn", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-agent-rooms", { targetId: KITSHN_ROOM_ID, who: "agent", ops: ["room.create"], asks: "ana" }),
+      ),
+    );
+    const input = { name: "Agent's", parentRoomId: null };
+    const asked = await op(object, "agent", "room.create", input);
+    expect(asked.status).toBe(202);
+    expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    const created = await op(object, "agent", "room.create", input);
+    expect(created.status).toBe(200);
+    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
+      { who: "agent", level: "control", ops: null, asks: null },
+    ]);
+    expect((await wiresOn(object, KITSHN_ROOM_ID)).map((each) => each.id).sort()).toEqual([
+      "w-agent-rooms",
+      "w-owner",
+    ]);
+  });
+});
+
+describe("zone cards", () => {
+  const ZONE = "zone-example_com";
+  const withZones = (object: string, zones: readonly string[]) =>
+    runInDurableObject(stub(object), (instance, state) => {
+      instance.zoneNames = zones;
+      syncZoneCards(state.storage.sql, zones);
+    });
+
+  it("makes one card per zone in Private, and never moves it back", async () => {
+    const object = await seed();
+    await withZones(object, ["example.com", "Other.org"]);
+    expect(await inDb(object, (sql) => getCard(sql, ZONE))).toMatchObject({
+      kind: "zone",
+      roomId: PRIVATE_ROOM_ID,
+      body: { name: "example.com" },
+    });
+    expect(await inDb(object, (sql) => getCard(sql, "zone-other_org"))).not.toBeNull();
+    expect((await op(object, "ana", "card.move", { cardId: ZONE, toRoomId: "team" })).status).toBe(200);
+    await withZones(object, ["example.com"]);
+    expect((await inDb(object, (sql) => getCard(sql, ZONE)))?.roomId).toBe("team");
+    // A configured zone keeps its card; one that left the settings goes like any card.
+    expect((await op(object, "ana", "card.delete", { cardId: ZONE })).body.error?.code).toBe("invalid");
+    expect((await op(object, "ana", "card.delete", { cardId: "zone-other_org" })).status).toBe(200);
+    expect(
+      (await op(object, "ana", "card.create", { kind: "zone", roomId: "team", placeId: null, body: {} })).body
+        .error?.code,
+    ).toBe("invalid");
+  });
+
+  it("needs use on the zone card for a new hostname, never for one that the card holds", async () => {
+    const object = await seed();
+    await withZones(object, ["example.com"]);
+    // ci controls team, and the file app holds app.example.com.
+    expect(
+      (await op(object, "ci", "card.set_data", { cardId: "app", data: { hostname: "app.example.com" } }))
+        .status,
+    ).toBe(200);
+    const fresh = await op(object, "ci", "card.set_data", {
+      cardId: "app",
+      data: { hostname: "new.example.com" },
+    });
+    expect(fresh.status).toBe(403);
+    expect(fresh.body.error?.message).toContain(ZONE);
+    // Hostnames outside every zone card stay as they were.
+    expect(
+      (await op(object, "ci", "card.set_data", { cardId: "app", data: { address: "app.elsewhere.net" } }))
+        .status,
+    ).toBe(200);
+    // An owner holds control on every zone card through kitshn.
+    expect(
+      (await op(object, "ana", "card.set_data", { cardId: "site", data: { hostname: "site.example.com" } }))
+        .status,
+    ).toBe(200);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-ci-zone", { targetKind: "card", targetId: ZONE, who: "ci", level: "use" })),
+    );
+    expect(
+      (await op(object, "ci", "card.set_data", { cardId: "app", data: { hostname: "new.example.com" } }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await op(object, "ci", "card.create", {
+          kind: "file",
+          roomId: "team",
+          placeId: null,
+          body: { hostname: "two.example.com" },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("lets a machine claim a new hostname only as far as the Member that joined it may", async () => {
+    const object = await seed();
+    await withZones(object, ["example.com"]);
+    const passkey = { passkeyRoute: true, passkeyApp: true };
+    const byBob = await joinWith(
+      object,
+      String((await op(object, "bob", "machine.join", { roomId: "lab" }, passkey)).body.data?.token),
+    );
+    const byAna = await joinWith(
+      object,
+      String((await op(object, "ana", "machine.join", {})).body.data?.token),
+    );
+    const refusal = (placeId: string, cardId: string, hostname: string) =>
+      inDb(object, (sql) => {
+        const graph = loadGraph(sql);
+        return machineZoneRefusal(
+          graph,
+          claimedHostnames(sql, graph),
+          placeId as CardId,
+          { cardId: cardId as CardId, hostnames: [hostname] },
+          "zone.expose",
+          Date.now(),
+        );
+      });
+    expect(await refusal(byBob.id, byBob.id, "t3.example.com")).toContain(ZONE);
+    expect(await refusal(byAna.id, byAna.id, "t3.example.com")).toBeNull();
+    // A hostname that the card holds stays free.
+    expect(await refusal(byBob.id, "app", "app.example.com")).toBeNull();
+    // A machine that joined before joins recorded their maker claims as before.
+    await inDb(object, (sql) => {
+      const card = getCard(sql, byBob.id)!;
+      const body = card.body as { machine: Record<string, unknown> };
+      const { joinedBy: _, ...machine } = body.machine;
+      putCard(sql, { ...card, body: { ...body, machine } });
+    });
+    expect(await refusal(byBob.id, byBob.id, "t3.example.com")).toBeNull();
   });
 });

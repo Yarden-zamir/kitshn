@@ -16,6 +16,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
 const testEnv = env as unknown as TestEnv;
@@ -973,5 +974,62 @@ describe("the suggest of a first deploy (K-819)", () => {
       expect(whos.sort()).toEqual(["everyone", "family", "repo:acme/shop"]);
       expect(getRoom(sql, getCard(sql, shopCard)!.roomId)?.name).toBe("Apps");
     });
+  });
+});
+
+describe("zone cards on deploys", () => {
+  const ZONE = "zone-example_com";
+  const input = { key: "app", kind: "cf-app", hostnames: ["shop.example.com"] };
+  const shopCard = "app-shop-777-prod";
+  const approveOnce = (askId: string) => ({
+    askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  });
+
+  it("asks for the zone in the same Ask as the first deploy, and keeps the app's hostnames free after", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.zoneNames = ["example.com", "other.org"];
+      syncZoneCards(state.storage.sql, ["example.com", "other.org"]);
+    });
+    // In Private only the owners reach the zone card, so the repo's Wire on Deployments gives no hostname in it.
+    const refused = await op(object, shop, "deploy.ensure_card", input);
+    expect(refused.status).toBe(403);
+    expect(refused.body.error?.message).toContain(ZONE);
+
+    // An owner moves the zone card into Deployments: the repo's asks Wire there now covers it, in one Ask.
+    expect((await op(object, ana, "card.move", { cardId: ZONE, toRoomId: "deployments" })).status).toBe(200);
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.status).toBe(202);
+    expect((await op(object, ana, "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
+      cardId: shopCard,
+      created: true,
+    });
+
+    // Without any zone grant, the app keeps deploying: its card holds its hostname, and a preview shares its zone.
+    expect((await op(object, ana, "card.move", { cardId: ZONE, toRoomId: "private" })).status).toBe(200);
+    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
+      cardId: shopCard,
+      created: false,
+    });
+    expect(
+      await data(object, shopPreview, "deploy.preview_ensure", {
+        cardId: shopCard,
+        pr: 5,
+        hostname: "shop-pr-5.example.com",
+      }),
+    ).toMatchObject({ cardId: "app-shop-777-pr-5" });
+    // A preview in a zone where the app holds nothing needs that zone's grant.
+    const elsewhere = await op(object, shopPreview, "deploy.preview_ensure", {
+      cardId: shopCard,
+      pr: 5,
+      hostname: "shop-pr-5.other.org",
+    });
+    expect(elsewhere.status).toBe(403);
+    expect(elsewhere.body.error?.message).toContain("zone-other_org");
   });
 });
