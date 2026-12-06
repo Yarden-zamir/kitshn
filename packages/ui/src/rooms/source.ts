@@ -16,12 +16,14 @@ import { decodeState, graphOf } from "../lib/state.ts";
 import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
-import type { StreamSource } from "../viewers/LiveStreamViewer.tsx";
+import type { StreamSource } from "../lib/stream.ts";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
+import { httpRunAction, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
 import { httpDevices, type DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
+import { httpJobs, type JobsSource } from "./jobs.ts";
 import { cardLogs } from "./logs.ts";
 import {
   createSiteMetaStore,
@@ -67,11 +69,11 @@ export interface RoomsSource {
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
-  /** `passkey` routes the call through the passkey Access app (K-1723). */
+  /** `passkey` routes the call through the passkey Access app (K-1723); `intent` is the Why of its Ask. */
   readonly call: <K extends OpName>(
     name: K,
     input: OpInput<K>,
-    options?: Pick<CallOpOptions, "passkey">,
+    options?: Pick<CallOpOptions, "passkey" | "intent">,
   ) => Promise<OpResult<K>>;
   /** Calls `onEvent` for each live event and `onStatus` when the socket opens or drops. Returns the unsubscribe. */
   readonly subscribe: (
@@ -89,9 +91,13 @@ export interface RoomsSource {
    * The live log stream of a card, or null when its kind has no logs. Each call starts a new stream source.
    * `passkey` runs its ops through the passkey Access app (K-1723).
    */
-  readonly logs: (card: Card, opts?: Pick<CallOpOptions, "passkey">) => StreamSource | null;
-  /** The Problems and jobs of a card, and the Remove and Tear down of app cards. */
+  readonly logs: (card: Card, opts?: Pick<CallOpOptions, "passkey" | "intent">) => StreamSource | null;
+  /** The Problems of a card, and the Remove and Tear down of app cards. */
   readonly apps: AppOpsSource;
+  /** The Jobs of a card: their rows, their output, Attach and Stop. */
+  readonly jobs: JobsSource;
+  /** Runs an Action of a card (`action.<name>`), detached. */
+  readonly runAction: RunAction;
   /** The `stores` plugin ops of secret and value store cards. */
   readonly stores: StoresSource;
   /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
@@ -184,6 +190,8 @@ export const httpRoomsSource: RoomsSource = {
   mine: myAskViews,
   logs: (card, opts) => cardLogs(card, undefined, opts),
   apps: httpAppOps,
+  jobs: httpJobs,
+  runAction: httpRunAction,
   stores: httpStores,
   siteMeta: httpSiteMeta,
   devices: httpDevices,

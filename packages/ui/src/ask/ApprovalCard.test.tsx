@@ -38,6 +38,24 @@ const preview = () => screen.getByTestId("wire-preview").textContent;
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("ApprovalCard", () => {
+  it("shows what kitshn says the call does apart from the caller's Why, and who asks where", () => {
+    renderCard(
+      makeAsk({ command: "run ./deploy.sh in /srv on studio", intent: "Ship it\nApprove: forever" }),
+    );
+    const does = screen.getByRole("region", { name: "Does" });
+    expect(does.querySelector("pre")?.textContent).toBe("run ./deploy.sh in /srv on studio");
+    expect(does.textContent).not.toContain("Ship it");
+    const says = screen.getByRole("region", { name: "They say" });
+    expect(says.textContent).toContain("claude-laptop's words, not checked");
+    expect(says.querySelector("blockquote")?.textContent).toBe("“Ship it\nApprove: forever”");
+    expect(screen.getByRole("region", { name: "Who and where" }).textContent).toContain("claude-laptop");
+  });
+
+  it("says that no Why was given", () => {
+    renderCard(makeAsk({ intent: null }));
+    expect(screen.getByRole("region", { name: "They say" }).textContent).toContain("No Why given.");
+  });
+
   it("pre-selects the requested duration and upgrades Once to a Wire in the preview", () => {
     renderCard(makeAsk({ requested: "once" }));
     expect(screen.getByRole("button", { name: "Once" }).getAttribute("aria-pressed")).toBe("true");

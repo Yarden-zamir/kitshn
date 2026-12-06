@@ -22,7 +22,6 @@ import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { demoPanelsSource } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
-import type { StreamLine, StreamSource } from "../viewers/LiveStreamViewer.tsx";
 import {
   SECRET_STORE,
   VALUE_STORE,
@@ -33,6 +32,7 @@ import {
 } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
 import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
+import { RIFFLE_ACTIONS, demoJobs, demoLogs } from "./demo-exec.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
 import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
@@ -60,7 +60,7 @@ const card = (
   id: string,
   kind: string,
   roomId: string,
-  body: Record<string, string | readonly string[]>,
+  body: Record<string, unknown>,
   extra: Partial<Pick<Card, "public" | "placeId">> = {},
 ): Card => ({
   id: id as CardId,
@@ -139,7 +139,7 @@ export function demoGraph(now: number): GraphInput {
         "riffle",
         "compose-app",
         "home-lab",
-        { title: "riffle", status: "online", address: "riffle.example.com" },
+        { title: "riffle", status: "online", address: "riffle.example.com", actions: RIFFLE_ACTIONS },
         { placeId: "studio" as CardId },
       ),
       card("secrets", "secret-store", "home-lab", { title: "secrets" }),
@@ -221,38 +221,6 @@ export function demoGraph(now: number): GraphInput {
     ],
   };
 }
-
-const DEPLOY_LOG: readonly [StreamLine["tone"], string][] = [
-  ["plain", "compose.deploy riffle on studio"],
-  ["plain", "pull ghcr.io/example/riffle:sha-4f2c1d9"],
-  ["plain", "layer 1/4 done"],
-  ["plain", "layer 2/4 done"],
-  ["plain", "layer 3/4 done"],
-  ["plain", "layer 4/4 done"],
-  ["plain", "create container riffle-web-1"],
-  ["warn", "env FEED_LIMIT changed: 100 → 200"],
-  ["plain", "start riffle-web-1"],
-  ["plain", "health check 1: 200 OK in 41 ms"],
-  ["plain", "route riffle.example.com → unix:/run/kitshn/riffle.sock"],
-  ["plain", "deploy done in 18.4 s"],
-];
-const LOG_STEP_MS = 600;
-
-/** A deploy log that plays once and ends. */
-export const demoLogs: StreamSource = (onLine, onEnd) => {
-  let step = 0;
-  const timer = setInterval(() => {
-    const entry = DEPLOY_LOG[step];
-    if (!entry) {
-      clearInterval(timer);
-      onEnd("done");
-      return;
-    }
-    onLine({ at: Date.now(), tone: entry[0], text: entry[1] });
-    step += 1;
-  }, LOG_STEP_MS);
-  return () => clearInterval(timer);
-};
 
 /**
  * The `diagnostics.read` fake: a Cloudflare row in backoff on `docs`, and a few jobs. Only the fields that the card
@@ -422,6 +390,18 @@ function readDemoLayout(): Layout {
 /** The demo starts one deploy job on riffle this long after the map opens, to show the live job badge. */
 export const DEMO_JOB_DELAY_MS = 1200;
 
+/** The progress lines of the demo deploy job. */
+const DEPLOY_LOG: readonly string[] = [
+  "pull ghcr.io/example/riffle:sha-4f2c1d9",
+  "layer 2/4 done",
+  "layer 4/4 done",
+  "create container riffle-web-1",
+  "start riffle-web-1",
+  "health check 1: 200 OK in 41 ms",
+  "deploy done in 18.4 s",
+];
+const LOG_STEP_MS = 600;
+
 /** A deploy job on riffle: one `job.updated` per log line, then success. */
 function demoJob(emit: (event: LiveEvent) => void): () => void {
   const job = { type: "job.updated", jobId: "job-deploy", cardId: "riffle", kind: "deploy" } as const;
@@ -430,10 +410,10 @@ function demoJob(emit: (event: LiveEvent) => void): () => void {
     step += 1;
     const line = DEPLOY_LOG[step];
     if (step === 0) emit({ ...job, state: "queued", progress: null });
-    else if (line) emit({ ...job, state: "running", progress: line[1] });
+    else if (line) emit({ ...job, state: "running", progress: line });
     else {
       clearInterval(timer);
-      emit({ ...job, state: "succeeded", progress: DEPLOY_LOG.at(-1)?.[1] ?? "done" });
+      emit({ ...job, state: "succeeded", progress: DEPLOY_LOG.at(-1) ?? "done" });
     }
   }, LOG_STEP_MS);
   return () => clearInterval(timer);
@@ -611,6 +591,7 @@ export function demoRoomsSource({
     return at < 0 ? null : (list.splice(at, 1)[0] ?? null);
   };
   const askSource = demoSource();
+  const jobs = demoJobs(wait);
 
   const run = (call: Call): OpResult<OpName> => {
     if (call.name === "ask.cancel") {
@@ -718,9 +699,11 @@ export function demoRoomsSource({
       ...moves.toAnswer,
     ],
     mine: async () => [...moves.mine],
-    // The demo plays one deploy log on each app card, as the Worker serves logs only there (K-1802).
-    logs: (card) => (appKindOf(card.kind) === null ? null : demoLogs),
+    // The demo plays live logs on each app card, as the Worker serves logs only there (K-1802).
+    logs: (card) => (appKindOf(card.kind) === null ? null : demoLogs(card.id)),
     apps: demoAppOps(wait, () => snapshot.graph),
+    jobs,
+    runAction: jobs.run,
     stores,
     devices,
     siteMeta: createSiteMetaStore(

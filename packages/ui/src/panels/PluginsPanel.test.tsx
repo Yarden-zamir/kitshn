@@ -38,10 +38,10 @@ const LIST: PluginsList = {
       version: "3.0.1",
       plugins: [
         {
-          name: "exec",
+          name: "compose",
           version: "3.0.1",
           scope: "builtin",
-          ops: [{ name: "exec.run", level: "control", mode: "stream" }],
+          ops: [{ name: "compose.logs_live", level: "use", mode: "session" }],
         },
         {
           name: "t3",
@@ -113,10 +113,10 @@ describe("PluginsPanel", () => {
     const t3 = within(studio).getByRole("listitem", { name: "t3" });
     expect(within(t3).getByText("EXTERNAL")).toBeTruthy();
     expect(within(t3).getByText("0.9.2")).toBeTruthy();
-    const exec = within(studio).getByRole("listitem", { name: "exec" });
-    expect(within(exec).getByText("BUILT-IN")).toBeTruthy();
-    await userEvent.click(within(exec).getByRole("button", { name: "1 ops" }));
-    expect(within(exec).getByText("stream")).toBeTruthy();
+    const compose = within(studio).getByRole("listitem", { name: "compose" });
+    expect(within(compose).getByText("BUILT-IN")).toBeTruthy();
+    await userEvent.click(within(compose).getByRole("button", { name: "1 ops" }));
+    expect(within(compose).getByText("session")).toBeTruthy();
 
     const pi = screen.getByRole("group", { name: "Machine pi" });
     expect(within(pi).getByRole("img", { name: "offline" })).toBeTruthy();

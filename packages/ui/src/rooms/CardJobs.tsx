@@ -1,0 +1,398 @@
+// The Actions and the Jobs of a card panel. An Action button runs `action.<name>` detached, with its params and, when
+// the preview gates it with an Ask, the "Why?" step. A Job row shows its state (`lost` too) and exit code, its output in
+// the Session viewer, and Attach and Stop where the viewer may use them.
+import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
+import { useState, type ReactNode } from "react";
+import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import { grantOf, type StreamSource } from "../lib/stream.ts";
+import { messageOf, when } from "../panels/load.tsx";
+import { Button } from "../primitives/Button.tsx";
+import { Dialog } from "../primitives/Dialog.tsx";
+import { Field } from "../primitives/Field.tsx";
+import { Segmented } from "../primitives/Segmented.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import { SessionViewer } from "../viewers/SessionViewer.tsx";
+import { ActionGate, AskWhyDialog } from "./ActionGate.tsx";
+import { activityTone } from "./activity.ts";
+import {
+  actionGate,
+  actionsOf,
+  firstDrafts,
+  paramsOf,
+  type CardAction,
+  type ParamDrafts,
+  type RunAction,
+} from "./actions.ts";
+import type { GateOptions } from "./impact.ts";
+import {
+  LOST_TEXT,
+  attachStream,
+  canStop,
+  exitText,
+  hasOutput,
+  isActiveJob,
+  jobGate,
+  spoolStream,
+  type JobsSource,
+} from "./jobs.ts";
+
+/** What a run or a stop says to people, with the Ask link when it waits on one. */
+interface Outcome {
+  readonly text: string;
+  readonly askId: string | null;
+}
+
+function OutcomeNote({ outcome }: { readonly outcome: Outcome }) {
+  return (
+    <p className="panel-note" role="status">
+      <span>{outcome.text}</span>
+      {outcome.askId !== null && (
+        <a href={`/ask/${encodeURIComponent(outcome.askId)}`} target="_blank" rel="noreferrer">
+          Open the Ask ↗
+        </a>
+      )}
+    </p>
+  );
+}
+
+export interface CardActionsProps {
+  readonly card: Card;
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
+  readonly gateOptions: GateOptions;
+  readonly run: RunAction;
+  /** A run started this Job: show its output. */
+  readonly onStarted: (jobId: JobId) => void;
+}
+
+/** One button for each Action of the card that the viewer may run; none when the body has no Actions. */
+export function CardActions({ card, graph, viewer, now, gateOptions, run, onStarted }: CardActionsProps) {
+  const [open, setOpen] = useState<CardAction | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const shown = actionsOf(card)
+    .map((action) => ({ action, gate: actionGate(graph, viewer, card, action, now, gateOptions) }))
+    .filter(({ gate }) => gate.kind !== "deny");
+  if (shown.length === 0) return null;
+
+  const send = async (
+    action: CardAction,
+    params: Readonly<Record<string, string | number>>,
+    passkey: boolean,
+    intent: string | undefined,
+  ) => {
+    setBusy(action.name);
+    setOutcome(null);
+    try {
+      let result: PluginOpResult = await run(card.id, action, params, { passkey, intent });
+      // The Worker may want a passkey that the preview did not see (a partial map): retry once through it (K-1723).
+      if (!passkey && !result.ok && "error" in result && result.error.code === "passkey")
+        result = await run(card.id, action, params, { passkey: true, intent });
+      setOutcome(runOutcome(action, result, onStarted));
+    } catch (error) {
+      setOutcome({ text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });
+    }
+    setBusy(null);
+  };
+
+  return (
+    <section className="card-ops" aria-label="Actions">
+      <div className="label">Actions</div>
+      <div className="card-actions">
+        {shown.map(({ action, gate }) => {
+          const hasParams = Object.keys(action.params).length > 0;
+          return (
+            <ActionGate
+              key={action.name}
+              size="sm"
+              gate={gate}
+              // The params dialog holds the "Why?" field of an Action with params.
+              askStep={!hasParams}
+              disabled={busy !== null}
+              onRun={(passkey, intent) =>
+                hasParams ? setOpen(action) : void send(action, {}, passkey, intent)
+              }
+            >
+              {busy === action.name ? "Starting…" : action.title}
+            </ActionGate>
+          );
+        })}
+      </div>
+      {outcome !== null && <OutcomeNote outcome={outcome} />}
+      {open !== null && (
+        <ParamsDialog
+          action={open}
+          gate={shown.find((each) => each.action === open)?.gate ?? null}
+          onClose={() => setOpen(null)}
+          onRun={(params, intent) => {
+            const gate = shown.find((each) => each.action === open)?.gate;
+            setOpen(null);
+            void send(open, params, gate?.kind === "passkey", intent);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function runOutcome(action: CardAction, result: PluginOpResult, onStarted: (jobId: JobId) => void): Outcome {
+  if (!result.ok)
+    return {
+      text:
+        "askId" in result
+          ? `${action.title} waits for an approval. It starts once someone approves the Ask.`
+          : (resultNotice(result) ?? "kitshn refused the Action."),
+      askId: "askId" in result ? result.askId : null,
+    };
+  const data = result.data as { readonly kind?: unknown; readonly jobId?: unknown };
+  if (data.kind === "started" && typeof data.jobId === "string") {
+    onStarted(data.jobId as JobId);
+    return { text: `${action.title} started. Its output shows under Jobs.`, askId: null };
+  }
+  if (grantOf(data) !== null) return { text: `${action.title} started.`, askId: null };
+  return { text: `kitshn ran ${action.title}, but sent an answer that the map cannot read.`, askId: null };
+}
+
+interface ParamsDialogProps {
+  readonly action: CardAction;
+  readonly gate: ReturnType<typeof actionGate> | null;
+  readonly onClose: () => void;
+  readonly onRun: (params: Readonly<Record<string, string | number>>, intent: string | undefined) => void;
+}
+
+/** The params of an Action, checked as the Worker checks them; the "Why?" step when the run makes an Ask. */
+function ParamsDialog({ action, gate, onClose, onRun }: ParamsDialogProps) {
+  const [drafts, setDrafts] = useState<ParamDrafts>(() => firstDrafts(action));
+  const [touched, setTouched] = useState(false);
+  const checked = paramsOf(action, drafts);
+  const errors = touched && !checked.ok ? checked.errors : {};
+  const fields: ReactNode = Object.entries(action.params).map(([name, param]) =>
+    param.type === "enum" ? (
+      <div key={name} className="field-wrap">
+        <span className="label">{name}</span>
+        <Segmented
+          label={name}
+          className="action-enum"
+          options={param.values.map((value) => ({ value, label: value }))}
+          value={drafts[name] ?? ""}
+          onChange={(value) => setDrafts({ ...drafts, [name]: value })}
+        />
+      </div>
+    ) : (
+      <Field
+        key={name}
+        label={param.type === "int" ? `${name} · ${param.min} to ${param.max}` : name}
+        inputMode={param.type === "int" ? "numeric" : undefined}
+        className="mono"
+        value={drafts[name] ?? ""}
+        error={errors[name] ?? null}
+        onChange={(event) => setDrafts({ ...drafts, [name]: event.target.value })}
+        onBlur={() => setTouched(true)}
+      />
+    ),
+  );
+  const submit = (intent?: string) => {
+    setTouched(true);
+    if (checked.ok) onRun(checked.params, intent);
+  };
+  if (gate?.kind === "ask")
+    return (
+      <AskWhyDialog
+        open
+        gate={gate}
+        action={action.title}
+        ready={checked.ok}
+        onClose={onClose}
+        onSend={(intent) => submit(intent)}
+      >
+        {fields}
+      </AskWhyDialog>
+    );
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      heading={action.title}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={`action-${action.name}`}>
+            Run{gate?.kind === "passkey" ? " 🔑" : ""}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={`action-${action.name}`}
+        className="ask-why"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        {fields}
+      </form>
+    </Dialog>
+  );
+}
+
+export interface CardJobsProps {
+  readonly card: Card;
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
+  readonly gateOptions: GateOptions;
+  readonly jobs: readonly JobView[];
+  readonly source: JobsSource;
+  /** The Job whose output shows, such as the one that an Action just started. */
+  readonly open: JobId | null;
+  readonly onOpen: (jobId: JobId | null) => void;
+  /** A stop changed the list. */
+  readonly onChanged: () => void;
+}
+
+/** Deploys / Jobs: one row per Job, newest first, and the output of the open Job. */
+export function CardJobs(props: CardJobsProps) {
+  const { card, graph, viewer, now, gateOptions, jobs, open, onOpen } = props;
+  const openJob = open === null ? null : (jobs.find((job) => job.jobId === open) ?? null);
+  // A Job that an Action just started is not in the list yet: its caller is the viewer, who needs no gate.
+  const passkey =
+    openJob !== null &&
+    jobGate(graph, viewer, card, openJob, "jobs.attach", now, gateOptions).kind === "passkey";
+  return (
+    <section className="card-ops" aria-label="Deploys / Jobs">
+      <div className="label">Deploys / Jobs</div>
+      {jobs.length === 0 && open === null ? (
+        <p className="muted">No job ran on this card yet.</p>
+      ) : (
+        <ul className="ops-list card-ops-jobs">
+          {jobs.map((job) => (
+            <JobRow key={job.jobId} {...props} job={job} />
+          ))}
+        </ul>
+      )}
+      {open !== null && (
+        <JobOutput
+          key={`${open} ${openJob === null || isActiveJob(openJob) ? "live" : "spool"}`}
+          {...props}
+          jobId={open}
+          job={openJob}
+          passkey={passkey}
+          onClose={() => onOpen(null)}
+          cardId={card.id}
+        />
+      )}
+    </section>
+  );
+}
+
+function JobRow({
+  card,
+  graph,
+  viewer,
+  now,
+  gateOptions,
+  source,
+  job,
+  open,
+  onOpen,
+  onChanged,
+}: CardJobsProps & { readonly job: JobView }) {
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const exit = exitText(job);
+  const stop = async (passkey: boolean, intent: string | undefined) => {
+    try {
+      const result = await source.stop(card.id, job.jobId, { passkey, intent });
+      setOutcome(
+        result.ok
+          ? { text: "Stopping the Job.", askId: null }
+          : {
+              text: resultNotice(result) ?? "kitshn refused the stop.",
+              askId: "askId" in result ? result.askId : null,
+            },
+      );
+      if (result.ok) onChanged();
+    } catch (error) {
+      setOutcome({ text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });
+    }
+  };
+  const live = isActiveJob(job);
+  // An ended Job's output is a read of its caller or of `control`, as `jobs.output` checks it; its gate is the attach one.
+  const canOpen =
+    hasOutput(job) &&
+    open !== job.jobId &&
+    jobGate(graph, viewer, card, job, "jobs.attach", now, gateOptions).kind !== "deny";
+  const stopGate = jobGate(graph, viewer, card, job, "jobs.stop", now, gateOptions);
+  const canStopIt = canStop(job) && stopGate.kind !== "deny";
+  return (
+    <li className="ops-item ops-item-wide" aria-label={`${job.kind} ${job.state}`}>
+      <div className="ops-item-main">
+        <span className="card-panel-row">
+          <Tag tone={activityTone(job)}>{`${job.kind} · ${job.state}`}</Tag>
+          {exit !== null && <Tag tone={job.exitCode === 0 ? "green" : "coral"}>{exit}</Tag>}
+        </span>
+        <span className="muted ops-meta">
+          {when(job.createdAt)} · {job.callerName}
+        </span>
+        {job.summary !== null && <span className="ops-meta mono card-ops-wrap">{job.summary}</span>}
+        {job.state === "lost" && <span className="ops-meta card-ops-wrap">{LOST_TEXT}</span>}
+      </div>
+      {(canOpen || canStopIt) && (
+        <div className="card-panel-row">
+          {canOpen && (
+            <Button size="sm" onClick={() => onOpen(job.jobId)}>
+              {live ? "Attach" : "Output"}
+            </Button>
+          )}
+          {canStopIt && (
+            <ActionGate
+              size="sm"
+              variant="danger"
+              gate={stopGate}
+              onRun={(passkey, intent) => void stop(passkey, intent)}
+            >
+              Stop
+            </ActionGate>
+          )}
+        </div>
+      )}
+      {outcome !== null && <OutcomeNote outcome={outcome} />}
+    </li>
+  );
+}
+
+function JobOutput({
+  source,
+  cardId,
+  jobId,
+  job,
+  passkey,
+  onClose,
+}: Pick<CardJobsProps, "source"> & {
+  readonly cardId: CardId;
+  readonly jobId: JobId;
+  /** null: the list does not hold it yet (an Action just started it), so it attaches. */
+  readonly job: JobView | null;
+  /** The attach goes through the passkey Access app (K-1723). */
+  readonly passkey: boolean;
+  readonly onClose: () => void;
+}) {
+  const [stream] = useState<StreamSource>(() =>
+    job === null || isActiveJob(job)
+      ? attachStream(source, cardId, jobId, { passkey })
+      : spoolStream(source, cardId, job),
+  );
+  return (
+    <div className="job-output">
+      <div className="card-panel-row">
+        <span className="label">Output</span>
+        <span className="mono clip grow">{job?.summary ?? jobId}</span>
+        <Button size="sm" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      <SessionViewer source={stream} label={`Output of ${job?.summary ?? jobId}`} againLabel={null} />
+    </div>
+  );
+}

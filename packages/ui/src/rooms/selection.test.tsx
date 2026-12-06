@@ -361,9 +361,19 @@ describe("selection", () => {
     // The merged matrix shows only while a pill previews a move.
     await userEvent.hover(within(moveTo).getByRole("button", { name: /^Games/ }));
     expect(selected.getByRole("group", { name: "Access after the change" })).toBeTruthy();
+    // Games asks dana for each move of yours: the move waits for the "Why?" step, then sends the Why as the intent.
     await userEvent.click(within(moveTo).getByRole("button", { name: /^Games/ }));
+    expect(call).not.toHaveBeenCalledWith("card.move", expect.anything(), expect.anything());
+    const why = await screen.findByRole("dialog", { name: "Ask dana" });
+    expect(within(why).getByText("Move 2 cards to Games")).toBeTruthy();
+    await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "Game night configs");
+    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
     await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("card.move", { cardId: "config", toRoomId: "games" }),
+      expect(call).toHaveBeenCalledWith(
+        "card.move",
+        { cardId: "config", toRoomId: "games" },
+        { intent: "Game night configs" },
+      ),
     );
     // The new Folder lost its last card, so it goes.
     await waitFor(() => expect(names(call).at(-1)).toBe("room.delete"));

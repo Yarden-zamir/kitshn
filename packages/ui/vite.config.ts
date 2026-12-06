@@ -59,6 +59,8 @@ export default defineConfig({
       "/asks": WORKER,
       "/mcp": WORKER,
       "/ws": { target: WORKER, ws: true },
+      // The Worker proxy of a Session (`SESSION_PATH` of `@kitshn/edge/session`).
+      "/session": { target: WORKER, ws: true },
     },
   },
   build: {

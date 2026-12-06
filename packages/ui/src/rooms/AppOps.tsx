@@ -1,24 +1,20 @@
-// The operations section of a card panel: its Cloudflare Problems and its Deploys / Jobs (`diagnostics.read`), and for
-// an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down). The delete dialog of
-// an app card warns that `card.delete` alone leaves the app running.
-import type { Card, CardId } from "@kitshn/core/client";
+// The operations section of a card panel: its Cloudflare Problems (`diagnostics.read`), its Actions, its Deploys / Jobs
+// (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
+// The delete dialog of an app card warns that `card.delete` alone leaves the app running.
+import type { Card, CardId, ExecOpOutput, Graph, JobId, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import { pluginData, resultNotice, type PluginOpResult } from "../lib/op.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
-import { activityTone } from "./activity.ts";
-import {
-  appKindOf,
-  problemsOf,
-  type AppKind,
-  type AppOpsSource,
-  type CfObject,
-  type JobRow,
-} from "./app-ops.ts";
+import type { RunAction } from "./actions.ts";
+import { appKindOf, problemsOf, type AppKind, type AppOpsSource, type CfObject } from "./app-ops.ts";
+import { CardActions, CardJobs } from "./CardJobs.tsx";
 import { cardFace } from "./face.ts";
+import type { GateOptions } from "./impact.ts";
+import type { JobsSource } from "./jobs.ts";
 
 /** What a result says to people, with the Ask link when the op waits on one. */
 interface Outcome {
@@ -55,22 +51,56 @@ const WHAT: Record<AppKind, { readonly action: string; readonly done: string; re
 export interface CardOpsProps {
   readonly card: Card;
   readonly source: AppOpsSource;
+  readonly jobs: JobsSource;
+  readonly runAction: RunAction;
+  /** The map and the viewer, for the gate of each Action, Attach and Stop. */
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
+  readonly gateOptions: GateOptions;
   /** Changes when a job of the card moves, so the jobs load again. */
   readonly refreshKey: string;
   readonly onRemoved: (cardId: CardId) => void;
 }
 
-/** Problems, Deploys / Jobs, and the lifecycle action of an app card. */
-export function CardOps({ card, source, refreshKey, onRemoved }: CardOpsProps) {
+/** Problems, Actions, Deploys / Jobs, and the lifecycle action of an app card. */
+export function CardOps(props: CardOpsProps) {
+  const { card, source, jobs: jobsSource, refreshKey, onRemoved } = props;
   const { state, reload } = useLoad(() => source.diagnostics(card.id), `${card.id} ${refreshKey}`);
+  const jobs = useLoad(
+    async () => pluginData(await jobsSource.list(card.id)) as ExecOpOutput<"jobs.list">,
+    `${card.id} ${refreshKey}`,
+  );
+  /** The Job whose output shows. */
+  const [open, setOpen] = useState<JobId | null>(null);
   const app = appKindOf(card.kind);
   return (
     <>
       {state.status === "failed" && (
-        <p className="muted card-ops-hint">Problems and jobs are hidden: {state.message}</p>
+        <p className="muted card-ops-hint">Problems are hidden: {state.message}</p>
       )}
       {state.status === "ready" && <Problems rows={problemsOf(state.data.cloudflare)} />}
-      {state.status === "ready" && <Jobs jobs={state.data.jobs} />}
+      <CardActions
+        {...props}
+        run={props.runAction}
+        onStarted={(jobId) => {
+          setOpen(jobId);
+          jobs.reload();
+        }}
+      />
+      {jobs.state.status === "failed" && (
+        <p className="muted card-ops-hint">Jobs are hidden: {jobs.state.message}</p>
+      )}
+      {jobs.state.status === "ready" && (
+        <CardJobs
+          {...props}
+          jobs={jobs.state.data.jobs}
+          source={jobsSource}
+          open={open}
+          onOpen={setOpen}
+          onChanged={jobs.reload}
+        />
+      )}
       {app !== null && (
         <AppLifecycle
           card={card}
@@ -109,33 +139,6 @@ function Problems({ rows }: { readonly rows: readonly CfObject[] }) {
           </li>
         ))}
       </ul>
-    </section>
-  );
-}
-
-function Jobs({ jobs }: { readonly jobs: readonly JobRow[] }) {
-  return (
-    <section className="card-ops" aria-label="Deploys / Jobs">
-      <div className="label">Deploys / Jobs</div>
-      {jobs.length === 0 ? (
-        <p className="muted">No job ran on this card yet.</p>
-      ) : (
-        <ul className="ops-list card-ops-jobs">
-          {jobs.map((job) => (
-            <li key={job.id} className="ops-item" aria-label={`${job.kind} ${job.state}`}>
-              <div className="ops-item-main">
-                <span>
-                  <Tag tone={activityTone(job)}>{`${job.kind} · ${job.state}`}</Tag>
-                </span>
-                <span className="muted ops-meta">
-                  {when(job.createdAt)} · {job.callerName}
-                </span>
-                {job.summary !== null && <span className="ops-meta mono card-ops-wrap">{job.summary}</span>}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
     </section>
   );
 }
