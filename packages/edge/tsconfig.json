@@ -4,5 +4,7 @@
     "lib": ["ES2024"],
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types", "node"]
   },
-  "include": ["src/v3", "test", "scripts", "*.ts"]
+  "include": ["src/v3", "test", "scripts", "*.ts"],
+  // A Node script with the CLI: scripts/tsconfig.e2e.json checks it without the Workers types.
+  "exclude": ["scripts/e2e-exec.ts"]
 }

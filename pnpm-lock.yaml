@@ -244,6 +244,9 @@ importers:
       '@types/node':
         specifier: 24.19.4
         version: 24.19.4
+      miniflare:
+        specifier: 5.20261129.0-beta
+        version: 5.20261129.0-beta(@types/node@24.19.4)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
