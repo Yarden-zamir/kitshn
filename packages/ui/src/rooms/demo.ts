@@ -334,7 +334,12 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
 }
 
 /** A History entry of the demo, with the cards that it touches for the card filter. */
-type DemoChange = Omit<Change, "undoneBy"> & { readonly cards: readonly string[] };
+type DemoChange = Omit<Change, "undoneBy"> & {
+  readonly cards: readonly string[];
+  /** The map before and after the change, for its detail in History. */
+  readonly before: GraphInput;
+  readonly after: GraphInput;
+};
 
 /** A kernel-like summary of a call, such as `card.move riffle games`, and the cards that it names. */
 function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "cards"> {
@@ -355,32 +360,44 @@ function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "card
 }
 
 /** Three changes from before the demo opened. Their Undo restores the opening map. */
-const seedLog = (now: number): DemoChange[] => [
-  {
-    id: "change-seed-1",
-    at: now - DAY,
-    memberName: "you",
-    summary: "room.create Games",
-    undoes: null,
-    cards: [],
-  },
-  {
-    id: "change-seed-2",
-    at: now - 2 * HOUR,
-    memberName: "you",
-    summary: "wire.set w-trek-everyone on card:trek-site",
-    undoes: null,
-    cards: ["trek-site"],
-  },
-  {
-    id: "change-seed-3",
-    at: now - 40 * MINUTE,
-    memberName: "dana",
-    summary: "wire.set w-mc-sam on card:minecraft",
-    undoes: null,
-    cards: ["minecraft"],
-  },
-];
+const seedLog = (now: number, opening: GraphInput): DemoChange[] => {
+  const without = (patch: Partial<Pick<GraphInput, "rooms" | "wires">>): GraphInput => ({
+    ...opening,
+    ...patch,
+  });
+  return [
+    {
+      id: "change-seed-1",
+      at: now - DAY,
+      memberName: "you",
+      summary: "room.create Games",
+      undoes: null,
+      cards: [],
+      before: without({ rooms: opening.rooms.filter((room) => room.id !== "games") }),
+      after: opening,
+    },
+    {
+      id: "change-seed-2",
+      at: now - 2 * HOUR,
+      memberName: "you",
+      summary: "wire.set w-trek-everyone on card:trek-site",
+      undoes: null,
+      cards: ["trek-site"],
+      before: without({ wires: opening.wires.filter((wire) => wire.id !== "w-trek-everyone") }),
+      after: opening,
+    },
+    {
+      id: "change-seed-3",
+      at: now - 40 * MINUTE,
+      memberName: "dana",
+      summary: "wire.set w-mc-sam on card:minecraft",
+      undoes: null,
+      cards: ["minecraft"],
+      before: without({ wires: opening.wires.filter((wire) => wire.id !== "w-mc-sam") }),
+      after: opening,
+    },
+  ];
+};
 
 /** The demo has no Worker, so its map arrangement lives in this browser. */
 const LAYOUT_KEY = "kitshn-layout-demo";
@@ -462,7 +479,7 @@ export function demoRoomsSource({
   let layout = readDemoLayout();
   const history = new Map<ChangeId, RoomsSnapshot>();
   /** What the History panel lists, newest last. */
-  const log: DemoChange[] = seedLog(Date.now());
+  const log: DemoChange[] = seedLog(Date.now(), snapshot.graph);
   for (const entry of log) history.set(entry.id as ChangeId, snapshot);
   const listeners = new Set<(event: LiveEvent) => void>();
   let ids = 0;
@@ -478,7 +495,7 @@ export function demoRoomsSource({
     ids += 1;
     const changeId = `change-${ids}` as ChangeId;
     history.set(changeId, snapshot);
-    log.push({ ...entry, id: changeId, at: Date.now(), undoes });
+    log.push({ ...entry, id: changeId, at: Date.now(), undoes, before: snapshot.graph, after: next.graph });
     snapshot = next;
     emit({ type: "graph.changed", changeId });
     return changeId;
@@ -690,11 +707,21 @@ export function demoRoomsSource({
     panels: demoPanelsSource({
       wait,
       run,
+      changeGraphs: (changeId) => log.find((entry) => entry.id === changeId) ?? null,
+      async cardJobs() {
+        const lists = await Promise.all(
+          (["riffle", "studio"] as CardId[]).map(async (cardId) => {
+            const result = await jobs.list(cardId);
+            return result.ok ? result.data.jobs : [];
+          }),
+        );
+        return lists.flat();
+      },
       graph: () => snapshot.graph,
       changes: (cardId) =>
         log
           .filter((entry) => cardId === null || entry.cards.includes(cardId))
-          .map(({ cards: _cards, ...entry }) => ({
+          .map(({ cards: _cards, before: _before, after: _after, ...entry }) => ({
             ...entry,
             undoneBy: log.find((other) => other.undoes === entry.id)?.id ?? null,
           }))

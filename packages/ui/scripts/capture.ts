@@ -1,6 +1,6 @@
 // Screenshots of the v3 UI for pull requests, from the built-in demo source (`?demo=1`, no Worker):
 //
-//   pnpm --filter @kitshn/ui capture [--out <dir>] [--port <n>]
+//   pnpm --filter @kitshn/ui capture [--out <dir>] [--port <n>] [--shots history,history-split]
 //
 // It starts `vite dev` on 127.0.0.1 (a free port unless --port names one), takes each shot in Chromium, and stops the server. Files land in --out,
 // by default /tmp/kitshn-v3-captures, as `<view>-<shot>-<theme>.png`. Do not commit them.
@@ -24,9 +24,22 @@ interface View {
 /**
  * `ask`: the /ask page of the demo exec Ask. `why`: the "Why?" step of a move that asks dana. `actions`: the Action
  * buttons and Jobs of riffle. `logs`: its live logs over a Session. `job`: the output of a failed Job, with its exit.
- * `gated`: the output of another caller's Job on studio, which waits for your passkey.
+ * `gated`: the output of another caller's Job on studio, which waits for your passkey. `history`: the History panel
+ * with the access diff of a change open. `history-split`: History enlarged, with the failed run in the inspector.
  */
-type Shot = "fit" | "full" | "overview" | "settings" | "ask" | "why" | "actions" | "logs" | "job" | "gated";
+type Shot =
+  | "fit"
+  | "full"
+  | "overview"
+  | "settings"
+  | "ask"
+  | "why"
+  | "actions"
+  | "logs"
+  | "job"
+  | "gated"
+  | "history"
+  | "history-split";
 const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
 
 const VIEWS: readonly View[] = [
@@ -35,13 +48,19 @@ const VIEWS: readonly View[] = [
     width: 1440,
     height: 900,
     themes: ["light", "dark"],
-    shots: ["fit", "full", "overview", "settings", ...EXEC_SHOTS],
+    shots: ["fit", "full", "overview", "settings", ...EXEC_SHOTS, "history", "history-split"],
   },
-  { name: "mobile", width: 390, height: 844, themes: ["light", "dark"], shots: ["fit", ...EXEC_SHOTS] },
+  {
+    name: "mobile",
+    width: 390,
+    height: 844,
+    themes: ["light", "dark"],
+    shots: ["fit", ...EXEC_SHOTS, "history"],
+  },
 ];
 
 const { values } = parseArgs({
-  options: { out: { type: "string" }, port: { type: "string" } },
+  options: { out: { type: "string" }, port: { type: "string" }, shots: { type: "string" } },
   strict: true,
 });
 // pnpm runs the script in packages/ui; INIT_CWD is the folder where you typed the command.
@@ -50,6 +69,8 @@ const out = resolve(here, values.out ?? "/tmp/kitshn-v3-captures");
 const port = values.port === undefined ? 0 : Number(values.port);
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port ${values.port} is no port.`);
 mkdirSync(out, { recursive: true });
+/** Only these shots, when `--shots` names some. */
+const only = values.shots === undefined ? null : new Set(values.shots.split(","));
 
 /** Probes `wanted` (0 = any free port) on 127.0.0.1 so an explicit busy `--port` fails fast instead of hitting another server. */
 const reservePort = (wanted: number) =>
@@ -187,7 +208,27 @@ async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
   }
 }
 
+async function shootHistory(page: Page, split: boolean) {
+  await page.getByRole("button", { name: "Panels ▾" }).click();
+  await page.getByRole("menuitem", { name: "History" }).click();
+  const panel = page.getByRole("dialog", { name: "History" });
+  const list = panel.getByRole("list", { name: "History" });
+  await list.getByRole("listitem").first().waitFor();
+  if (split) {
+    await panel.getByRole("button", { name: "Enlarge" }).click();
+    await list.getByRole("listitem", { name: "Ran a command on riffle" }).first().click();
+    await panel.getByRole("region", { name: "Inspector" }).getByText("Error").waitFor();
+  } else {
+    await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();
+    await panel.getByRole("region", { name: "Access diff" }).waitFor();
+  }
+}
+
 async function shoot(page: Page, shot: Shot) {
+  if (shot === "history" || shot === "history-split") {
+    await shootHistory(page, shot === "history-split");
+    return page.waitForTimeout(400);
+  }
   if ((EXEC_SHOTS as readonly Shot[]).includes(shot))
     return shootExec(page, shot as (typeof EXEC_SHOTS)[number]);
   const fit = page.getByRole("button", { name: "Fit", exact: true });
@@ -212,6 +253,7 @@ try {
   for (const view of VIEWS) {
     for (const theme of view.themes) {
       for (const shot of view.shots) {
+        if (only !== null && !only.has(shot)) continue;
         const context = await browser.newContext({
           viewport: { width: view.width, height: view.height },
           deviceScaleFactor: 2,

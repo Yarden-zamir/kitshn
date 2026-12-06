@@ -62,7 +62,7 @@ import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
-import { HistoryPanel } from "../panels/HistoryPanel.tsx";
+import { HistoryPanel, type HistoryFilterInit } from "../panels/HistoryPanel.tsx";
 import { LibraryPanel } from "../panels/LibraryPanel.tsx";
 import { MachinesPanel } from "../panels/MachinesPanel.tsx";
 import { PluginsPanel } from "../panels/PluginsPanel.tsx";
@@ -95,7 +95,7 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 
 /** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
 const PANELS = {
-  history: { label: "History", admin: true, keywords: "changes undo" },
+  history: { label: "History", admin: false, keywords: "changes undo jobs runs asks approvals audit" },
   backups: { label: "Backups", admin: false, keywords: "restore snapshot jobs" },
   machines: { label: "Machines", admin: true, keywords: "join add machine daemon reset key rekey" },
   plugins: { label: "Plugins", admin: true, keywords: "plugins ops runtime daemon external edge" },
@@ -146,6 +146,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [deviceInvite, setDeviceInvite] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [panel, setPanel] = useState<PanelName | null>(null);
+  /** Where a deep link opened the History (a card, Room or Member); null from the Panels menu. */
+  const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(null);
+  /** Counts the live events that may add History entries, so an open History can refresh. */
+  const [liveTick, setLiveTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   /** The card that a panel points at on the map. */
@@ -198,6 +202,15 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     onEventRef.current = (event: LiveEvent) => {
       if (event.type === "ask.created") void loadInbox(event.askId);
       if (event.type === "ask.answered") void loadInbox(null);
+      // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
+      const jobMoved = event.type === "job.updated" && activities.get(event.jobId)?.state !== event.state;
+      if (
+        event.type === "graph.changed" ||
+        event.type === "ask.created" ||
+        event.type === "ask.answered" ||
+        jobMoved
+      )
+        setLiveTick((tick) => tick + 1);
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
@@ -239,8 +252,18 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setInboxOpen(false);
     setOpenCard(null);
     setSelection(NO_CARDS);
+    setHistoryInit(null);
     setPanel(name);
   };
+  /** Opens the History on one card, Room or Member. */
+  const openHistory = useCallback((init: HistoryFilterInit) => {
+    setInboxOpen(false);
+    setOpenCard(null);
+    setSelection(NO_CARDS);
+    setSpotlight(null);
+    setHistoryInit(init);
+    setPanel("history");
+  }, []);
   const closePanel = useCallback(() => {
     setPanel(null);
     setSpotlight(null);
@@ -525,12 +548,24 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onAsksChanged={() => void loadInbox(null)}
               onOpenInbox={openInbox}
               onNewRoom={() => setNewRoom(true)}
+              onOpenHistory={openHistory}
               ref={map}
             />
             {panel === "history" && (
               <HistoryPanel
+                // A new deep link starts the panel fresh with its filter.
+                key={JSON.stringify(historyInit)}
                 source={source.panels}
+                jobs={source.jobs}
                 graph={ready}
+                viewer={snapshot.viewer}
+                now={now}
+                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                liveTick={liveTick}
+                activities={activities}
+                initialFilter={historyInit ?? undefined}
+                admin={snapshot.admin}
+                onOpenCard={(cardId) => entityNav.onOpenCard?.(cardId)}
                 undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
                 onShowCard={(cardId) => {
                   const target = ready.cards.get(cardId);
@@ -619,6 +654,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 layout={layout}
                 onLayout={setLayout}
                 nav={entityNav}
+                onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
                 onClose={closeCardPanel}
               />
@@ -721,6 +757,8 @@ interface CardPanelProps {
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
   readonly nav?: EntityNav;
+  /** Opens the History on this card. */
+  readonly onHistory: () => void;
   readonly onAppRemoved: (cardId: CardId) => void;
   readonly onClose: () => void;
 }
@@ -740,6 +778,7 @@ function CardPanel({
   layout,
   onLayout,
   nav,
+  onHistory,
   onAppRemoved,
   onClose,
 }: CardPanelProps) {
@@ -769,6 +808,10 @@ function CardPanel({
           <span className="muted">{DOT_TEXT[face.status]}</span>
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
           {host && <CardChip card={host} nav={nav} />}
+          <span className="grow" />
+          <Button size="sm" onClick={onHistory}>
+            History
+          </Button>
         </div>
         {face.address !== null && <AddressPill address={face.address} status={face.status} />}
         {face.address !== null && (

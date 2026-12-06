@@ -76,7 +76,7 @@ import {
   unusedApproval,
   type AskSpec,
 } from "./asks.ts";
-import { Writer, encodePatch, readChange, touchedLater, type RowPatch } from "./changes.ts";
+import { Writer, encodePatch, hasDependents, readChange, touchedLater } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
@@ -1153,33 +1153,6 @@ function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Re
   }
   if (targets.size === 0) add(roomTarget(KITSHN_ROOM_ID));
   return [...targets.values()].map((target) => ({ ...target, level: "control", op: "change.undo" }));
-}
-
-/** True when deleting the row would drop or orphan rows that later changes made. */
-function hasDependents(graph: Graph, entry: RowPatch): boolean {
-  switch (entry.table) {
-    case "rooms":
-      return (
-        [...graph.cards.values()].some((card) => card.roomId === entry.id) ||
-        [...graph.rooms.values()].some((room) => room.parentRoomId === entry.id) ||
-        (graph.wiresOn.get(targetKey(roomTarget(entry.id as RoomId)))?.length ?? 0) > 0
-      );
-    case "cards":
-      return (
-        [...graph.cards.values()].some((card) => card.placeId === entry.id) ||
-        (graph.wiresOn.get(targetKey(cardTarget(entry.id as CardId)))?.length ?? 0) > 0
-      );
-    case "members":
-      // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
-      return (
-        [...graph.wires.values()].some((wire) => wire.who === entry.id || wire.asks === entry.id) ||
-        [...graph.members.values()].some(
-          (member) => member.kind === "set" && member.memberIds.includes(entry.id as MemberId),
-        )
-      );
-    case "wires":
-      return false;
-  }
 }
 
 function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeId, now: number) {

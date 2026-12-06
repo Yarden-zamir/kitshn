@@ -336,7 +336,15 @@ describe("card menu", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Open", "Access Matrix", "Move to…", "Make public", "Copy address", "Delete card"]);
+    ).toEqual([
+      "Open",
+      "Access Matrix",
+      "Move to…",
+      "View history",
+      "Make public",
+      "Copy address",
+      "Delete card",
+    ]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Make public" }));
     expect(call).toHaveBeenCalledWith(
       "wire.set",

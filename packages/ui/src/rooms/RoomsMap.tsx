@@ -456,6 +456,8 @@ export interface RoomsMapProps {
   readonly onOpenInbox?: () => void;
   /** Opens the New Room dialog, for the canvas menu. */
   readonly onNewRoom?: () => void;
+  /** Opens the History on one card or Room ("View history" in their menus). */
+  readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
   readonly ref?: Ref<RoomsMapHandle>;
 }
 
@@ -496,6 +498,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onAsksChanged,
     onOpenInbox,
     onNewRoom,
+    onOpenHistory,
     ref,
   } = props;
   const viewport = useRef<HTMLDivElement>(null);
@@ -2198,12 +2201,15 @@ export function RoomsMap(props: RoomsMapProps) {
       onSelect: () => void store.runBatch(calls),
     };
   };
+  const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>
+    onOpenHistory ? [{ id: "history", label: "View history", onSelect: () => onOpenHistory(init) }] : [];
   const cardItems = (card: Card): MenuItem[] => {
     const address = cardFace(card).address;
     return [
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
+      ...historyItem({ cardId: card.id }),
       publicItem(cardTarget(card.id)),
       {
         id: "copy",
@@ -2246,6 +2252,7 @@ export function RoomsMap(props: RoomsMapProps) {
           { id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) },
         ]),
     { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
+    ...historyItem({ roomId: box.room.id }),
     {
       id: "folder",
       label: "New folder",
@@ -2294,6 +2301,7 @@ export function RoomsMap(props: RoomsMapProps) {
       },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(folder.id)) },
       { id: "rename", label: "Rename", onSelect: () => startRename(folder.id) },
+      ...historyItem({ roomId: folder.id }),
       {
         id: "move",
         label: "Move to…",
