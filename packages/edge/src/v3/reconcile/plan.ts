@@ -68,7 +68,7 @@ export interface PlanInput {
   readonly tunnels: ReadonlyMap<string, PlacedTunnel>;
   /** Plan #401: who the `kitshn sessions` app admits, and its hosts. null: no app (no zone). */
   readonly sessions?: SessionsAccess | null;
-  /** The admin host (`KITSHN_HOST`), lowercase: its `/op` and `/ask` paths get a Bypass for `everyone`. null: none. */
+  /** The admin host (`KITSHN_HOST`), lowercase: its `/public/op` path gets a Bypass for `everyone`. null: none. */
   readonly adminHost?: string | null;
 }
 
@@ -220,7 +220,6 @@ export type RouteBody = { readonly zoneId: string; readonly pattern: string; rea
 export type AccessRule =
   | { readonly email: { readonly email: string } }
   | { readonly service_token: { readonly token_id: string } }
-  | { readonly any_valid_service_token: Record<string, never> }
   | { readonly everyone: Record<string, never> };
 
 export type AccessPolicyBody = {
@@ -459,81 +458,55 @@ export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody 
   };
 }
 
-/** What the graph opens on the admin host to a visitor with no login (`publicPaths`). */
-export interface PublicPaths {
-  /** `/op`: an active `everyone` Wire above `view` or with an `ops` list, so a visitor can call an op. */
-  readonly op: boolean;
-  /** `/ask` and `/asks`: an active Wire that asks `everyone`, so a visitor can open and answer its Ask. */
-  readonly ask: boolean;
-}
-
 /**
- * The admin paths that the graph opens to a visitor with no login. A passkey Wire of `everyone` opens nothing: only a
- * person proves a passkey. `lockdown` opens none.
+ * Whether the graph opens `/public/op` to a visitor with no login: an active `everyone` Wire above `view` or with an
+ * `ops` list. A full-level `view` Wire needs no op: it opens the hostname of its card through `compileAccess`. A
+ * passkey Wire of `everyone` opens nothing, because only a person proves a passkey. `lockdown` opens nothing.
  */
-export function publicPaths(graph: Graph, now: number, pauseMode: PauseMode): PublicPaths {
-  if (pauseMode === "lockdown") return { op: false, ask: false };
-  const hasEveryone = (memberId: Parameters<typeof leavesOf>[1]) =>
-    leavesOf(graph, memberId).has(EVERYONE_MEMBER_ID);
-  const active = [...graph.wires.values()].filter((wire) => isActive(wire, now));
-  return {
-    op: active.some(
-      (wire) =>
-        hasEveryone(wire.who) && !wire.needsPasskey && (atLeast(wire.level, "use") || wire.ops !== null),
-    ),
-    ask: active.some((wire) => wire.asks !== null && hasEveryone(wire.asks)),
-  };
+export function opensPublicOps(graph: Graph, now: number, pauseMode: PauseMode): boolean {
+  if (pauseMode === "lockdown") return false;
+  return [...graph.wires.values()].some(
+    (wire) =>
+      isActive(wire, now) &&
+      leavesOf(graph, wire.who).has(EVERYONE_MEMBER_ID) &&
+      !wire.needsPasskey &&
+      (atLeast(wire.level, "use") || wire.ops !== null),
+  );
 }
 
-/** The keys of the admin path applications. No card id starts with `:`, so no card key equals one. */
+/** The key of the `/public/op` application. No card id starts with `:`, so no card key equals one. */
 export const PUBLIC_OP_KEY = ":public-op";
-export const PUBLIC_ASK_KEY = ":public-ask";
 
 /**
- * The Bypass application of admin paths. Its policies keep service tokens first: Access runs Service Auth and Bypass
- * policies in precedence order, so a machine or the CLI still comes with its token and its identity. Known limit: a
- * browser session gets no Access token below a Bypass, so a person who calls from the map counts as `everyone` there.
- * Revisit if Access gets an optional login.
+ * The Bypass application of `/public/op` on the admin host. The Worker runs every call there as `everyone`, so a
+ * signed-in person and a machine keep calling `/op` with their own identity.
  */
-function publicPathObjects(key: string, name: string, paths: readonly string[]): DesiredCfObject[] {
-  const [first] = paths;
-  if (first === undefined) return [];
-  const policy = (
-    role: string,
-    body: Pick<AccessPolicyBody, "decision" | "include">,
-  ): Extract<DesiredCfObject, { kind: "access_policy" }> => ({
+function publicOpObjects(host: string): DesiredCfObject[] {
+  const policy: Extract<DesiredCfObject, { kind: "access_policy" }> = {
     kind: "access_policy",
-    key: `${key}:${role}`,
-    body: { name: `${ACCESS_NAME_PREFIX}${name} ${role}`, require: [], exclude: [], ...body },
-  });
-  const policies = [
-    policy("tokens", { decision: "non_identity", include: [{ any_valid_service_token: {} }] }),
-    policy("bypass", { decision: "bypass", include: [{ everyone: {} }] }),
-  ];
+    key: `${PUBLIC_OP_KEY}:bypass`,
+    body: {
+      name: `${ACCESS_NAME_PREFIX}public op bypass`,
+      decision: "bypass",
+      include: [{ everyone: {} }],
+      require: [],
+      exclude: [],
+    },
+  };
   return [
-    ...policies,
+    policy,
     {
       kind: "access_app",
-      key,
+      key: PUBLIC_OP_KEY,
       body: {
-        name: `${ACCESS_NAME_PREFIX}${name}`,
+        name: `${ACCESS_NAME_PREFIX}public op`,
         type: "self_hosted",
-        domain: first,
-        ...(paths.length > 1 ? { destinations: paths.map((uri) => ({ type: "public" as const, uri })) } : {}),
+        domain: `${host}/public/op`,
         session_duration: formatDuration(SESSION_MS),
         same_site_cookie_attribute: "lax",
-        policyKeys: policies.map((each) => each.key),
+        policyKeys: [policy.key],
       },
     },
-  ];
-}
-
-/** The Bypass applications of `/op` and of `/ask` with its `/asks` reads, as `publicPaths` opens them. */
-function adminPathObjects(graph: Graph, now: number, pauseMode: PauseMode, host: string): DesiredCfObject[] {
-  const open = publicPaths(graph, now, pauseMode);
-  return [
-    ...(open.op ? publicPathObjects(PUBLIC_OP_KEY, "op (public)", [`${host}/op`]) : []),
-    ...(open.ask ? publicPathObjects(PUBLIC_ASK_KEY, "ask (public)", [`${host}/ask`, `${host}/asks`]) : []),
   ];
 }
 
@@ -557,7 +530,7 @@ export function planDesired({
 }: PlanInput): Plan {
   const objects: DesiredCfObject[] = [
     ...(sessions === null ? [] : sessionsObjects(sessions)),
-    ...(adminHost === null ? [] : adminPathObjects(graph, now, pauseMode, adminHost)),
+    ...(adminHost !== null && opensPublicOps(graph, now, pauseMode) ? publicOpObjects(adminHost) : []),
   ];
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const missingTokens = new Set<string>();

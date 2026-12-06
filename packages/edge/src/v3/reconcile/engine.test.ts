@@ -28,7 +28,7 @@ const applied = (store: MemoryStore, kind: string, key: string) =>
   store.get(kind, key)?.applied as { id: string; aud: string; revoke?: boolean } | undefined;
 
 describe("reconcile: the admin paths that everyone reaches", () => {
-  it("makes the Bypass app of /op for a public op, and deletes it in a lockdown and when the Wire goes", async () => {
+  it("makes the Bypass app of /public/op for a public op, and deletes it in a lockdown and when the Wire goes", async () => {
     const store = new MemoryStore();
     const cf = new FakeCloudflare();
     const run = (wires: Parameters<typeof world>[0], pauseMode: "off" | "lockdown" = "off") =>
@@ -42,14 +42,16 @@ describe("reconcile: the admin paths that everyone reaches", () => {
     await run([]);
     expect(cf.take()).toEqual([]);
     await run(publicOp);
-    expect(cf.take()).toEqual(["put access_policy", "put access_policy", "put access_app"]);
-    expect(store.get("access_app", ":public-op")?.desired).toMatchObject({ domain: "kit.example.com/op" });
+    expect(cf.take()).toEqual(["put access_policy", "put access_app"]);
+    expect(store.get("access_app", ":public-op")?.desired).toMatchObject({
+      domain: "kit.example.com/public/op",
+    });
     await run(publicOp, "lockdown");
-    expect(cf.take()).toEqual(["remove access_app", "remove access_policy", "remove access_policy"]);
+    expect(cf.take()).toEqual(["remove access_app", "remove access_policy"]);
     await run(publicOp);
-    expect(cf.take()).toHaveLength(3);
+    expect(cf.take()).toHaveLength(2);
     await run([]);
-    expect(cf.take()).toEqual(["remove access_app", "remove access_policy", "remove access_policy"]);
+    expect(cf.take()).toEqual(["remove access_app", "remove access_policy"]);
   });
 });
 

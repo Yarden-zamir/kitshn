@@ -67,7 +67,12 @@ const withDb = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) 
  * column of `rooms` and `cards`. The tests of older versions start from it.
  */
 function asSchema3(sql: SqlStorage) {
-  for (const trigger of ["members_everyone_delete", "members_everyone_update", "members_everyone_verifier"])
+  for (const trigger of [
+    "members_everyone_delete",
+    "members_everyone_update",
+    "members_everyone_verifier",
+    "members_everyone_verifier_update",
+  ])
     sql.exec(`DROP TRIGGER ${trigger}`);
   sql.exec("DELETE FROM members WHERE id = ?", EVERYONE_MEMBER_ID);
   for (const table of ["rooms", "cards"])
@@ -295,10 +300,12 @@ describe("migrateV3", () => {
         ["privateCard", "closed"],
         ["publicInPrivate", PRIVATE_ROOM_ID],
         ["privateInPrivate", PRIVATE_ROOM_ID],
+        // A card whose id equals the id of the Private room is a card like any other.
+        [PRIVATE_ROOM_ID, "closed"],
       ] as const)
         putCard(sql, card(id, roomId));
       sql.exec("UPDATE rooms SET public = 1 WHERE id IN ('open', 'closedFolder')");
-      sql.exec("UPDATE cards SET public = 1 WHERE id IN ('publicCard', 'publicInPrivate')");
+      sql.exec("UPDATE cards SET public = 1 WHERE id IN ('publicCard', 'publicInPrivate', 'private')");
       // A plain Wire stays as it is.
       putWire(sql, wire("w-plain", { targetKind: "card", targetId: "privateCard", level: "view" }));
       // What kitshn 3 compiled to a Bypass: a public card, or a card below a public Room or Folder.
@@ -313,6 +320,7 @@ describe("migrateV3", () => {
         "inClosedFolder",
         "inOpen",
         "inOpenFolder",
+        "private",
         "publicCard",
         "publicInPrivate",
       ]);
@@ -337,6 +345,16 @@ describe("migrateV3", () => {
           )
           .toArray(),
       ).toEqual([
+        {
+          id: "everyone:card:private",
+          target_kind: "card",
+          target_id: PRIVATE_ROOM_ID,
+          level: "view",
+          ops: null,
+          needs_passkey: 0,
+          asks: null,
+          ends_at: null,
+        },
         {
           id: "everyone:card:publicCard",
           target_kind: "card",
@@ -401,10 +419,20 @@ describe("migrateV3", () => {
       expect(() =>
         putMember(sql, { id: "anon", kind: "leaf", verifier: "everyone", externalId: "anon", body: {} }),
       ).toThrow("only the everyone member has the everyone verifier");
+      putMember(sql, {
+        id: "bea",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "bea@example.com",
+        body: {},
+      });
+      expect(() => sql.exec("UPDATE members SET verifier = 'everyone' WHERE id = 'bea'")).toThrow(
+        "only the everyone member has the everyone verifier",
+      );
       // A second start does nothing.
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
       expect(sql.exec("SELECT count(*) AS n FROM wires WHERE who = ?", EVERYONE_MEMBER_ID).one()).toEqual({
-        n: 4,
+        n: 5,
       });
     }));
 

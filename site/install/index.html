@@ -113,7 +113,6 @@ export default defineApp({
     assets: { folder: "dist" },
     hostname: "site.example.com",
   },
-  public: true,
   previews: { hostname: "site-pr-{pr}.example.com" },
 });</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="recipe" /><span>Mark this step done</span></label>
@@ -154,7 +153,7 @@ jobs:
           <li class="card step" data-card="share">
             <div class="step-main">
               <h3>Share it</h3>
-              <p>The new card starts in the <code>Private</code> room, at the address in its recipe. With <code>public: true</code>, everyone can open it. To share it with some people only, turn off <strong>Public</strong> on the card, then drag it into a room: the wires of the room decide who gets in.</p>
+              <p>The new card starts in the <code>Private</code> room, at the address in its recipe, where only you can open it. To open it to the world, choose <strong>Make public</strong> on the card: that gives <strong>Everyone</strong> a view wire. To share it with some people only, drag it into a room: the wires of the room decide who gets in.</p>
               <label class="tick done"><input type="checkbox" data-step="share" /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">your-repo <i class="see-public">Public</i></span></span></div></div></figure>
@@ -201,7 +200,7 @@ jobs:
         <div class="extras">
           <div class="card">
             <h3>Pull request previews</h3>
-            <p>A <code>previews</code> block gives each pull request its own card, at an address with <code>{pr}</code> in it, such as <code>site-pr-{pr}.example.com</code>. It starts private unless you add <code>public: true</code>, and goes away when the pull request closes.</p>
+            <p>A <code>previews</code> block gives each pull request its own card, at an address with <code>{pr}</code> in it, such as <code>site-pr-{pr}.example.com</code>. It starts in <code>Private</code>, or in the room that <code>previews.room</code> names, and goes away when the pull request closes.</p>
           </div>
           <div class="card">
             <h3>Values and secrets</h3>

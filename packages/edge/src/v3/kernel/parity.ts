@@ -515,7 +515,7 @@ function reachPushTargets(
     .filter(
       (viewer) =>
         // The device row of a member that left the map, or that is no person, hears nothing.
-        canReadState(graph, viewer, now) &&
+        canReadState(graph, viewer) &&
         activeMutes(readMutes(sql, viewer), now)[kind] === undefined &&
         sees(new Set(reachableCards({ graph, viewer, now }).map((card) => card.id)), viewer),
     )

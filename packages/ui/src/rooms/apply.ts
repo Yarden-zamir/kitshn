@@ -205,13 +205,19 @@ export const newWireCall = (target: Target, who: MemberId, level: Level): Call =
   input: wireSetInput(target, null, { who, level, ops: null, needsPasskey: false, asks: null, endsAt: null }),
 });
 
-/** The direct Wires of `everyone` on `target`, which "Turn public off" deletes. Those of a Room above stay. */
+/**
+ * The direct Wires of `everyone` on `target` that make it public: full level, no ops, no Ask and no passkey. A scoped
+ * Wire of `everyone` is an ordinary Wire, and those of a Room above stay with their Room.
+ */
 export const everyoneWires = (graph: Graph, target: Target): readonly Wire[] =>
-  (graph.wiresOn.get(targetKey(target)) ?? []).filter((wire) => wire.who === EVERYONE_MEMBER_ID);
+  (graph.wiresOn.get(targetKey(target)) ?? []).filter(
+    (wire) =>
+      wire.who === EVERYONE_MEMBER_ID && wire.ops === null && wire.asks === null && !wire.needsPasskey,
+  );
 
 /**
- * "Make public": a full-level `view` Wire of `everyone`, unless `everyone` holds a direct Wire on `target` already.
- * "Turn public off": the delete of each direct Wire of `everyone`. Both are ordinary Wire edits.
+ * "Make public": a full-level `view` Wire of `everyone`, unless one of `everyoneWires` holds `target` already.
+ * "Turn public off": the delete of each of `everyoneWires`. Both are ordinary Wire edits.
  */
 export const publicCalls = (graph: Graph, target: Target, on: boolean): Call[] => {
   const wires = everyoneWires(graph, target);

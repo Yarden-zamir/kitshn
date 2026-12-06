@@ -8,6 +8,7 @@ import {
   PLACE_KIND,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
+  callerLeaves,
   cardTarget,
   effectiveAudience,
   evaluateRule,
@@ -500,7 +501,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               isAdmin ||
               effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
                 (grant) =>
-                  grant.leafId === context.caller.memberId &&
+                  callerLeaves(context.caller.memberId).has(grant.leafId) &&
                   grant.level === "control" &&
                   grant.ops === null &&
                   grant.asks === null,
@@ -543,7 +544,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const audience = effectiveAudience(after, cardTarget(previewId), context.now);
           const alreadyControls = audience.grants.some(
             (grant) =>
-              grant.leafId === context.caller.memberId &&
+              callerLeaves(context.caller.memberId).has(grant.leafId) &&
               grant.level === "control" &&
               grant.ops === null &&
               grant.asks === null,

@@ -26,7 +26,6 @@ import {
   isOpName,
   kernelOps,
   kernelRequirements,
-  leavesOf,
   roomTarget,
   targetKey,
   validateGraph,
@@ -64,6 +63,8 @@ import { PluginError, checksCallerItself, type OpContext, type PluginOp } from "
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
+  answersAsk,
+  askAudience,
   askState,
   askUrl,
   decodeSpec,
@@ -326,7 +327,7 @@ async function run(
     if (refused !== null) throw refused;
   }
   if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
-  if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
+  if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId, now);
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
   const requirements =
@@ -668,7 +669,9 @@ function needsPasskey(graph: Graph, caller: Caller, requirement: Requirement, no
   return effectiveAudience(graph, asTarget(requirement), now)
     .grants.filter(
       (grant) =>
-        grant.leafId === caller.memberId && grant.asks !== null && covers(grant, requirement, caller.passkey),
+        callerLeaves(caller.memberId).has(grant.leafId) &&
+        grant.asks !== null &&
+        covers(grant, requirement, caller.passkey),
     )
     .every((grant) => grant.needsPasskey);
 }
@@ -734,7 +737,7 @@ function createAsk(
   const askId = created.ask.id as AskId;
   const events: Broadcast[] =
     created.kind === "created"
-      ? [{ event: { type: "ask.created", askId }, to: [...leavesOf(graph, approver), caller.memberId] }]
+      ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
   return { result: { ok: false, askId }, events };
 }
@@ -851,11 +854,13 @@ async function answer(
   const approverId = ask.approver as MemberId;
   const notify = (state: "approved" | "denied"): Broadcast => ({
     event: { type: "ask.answered", askId, state },
-    to: [...leavesOf(graph, approverId), askCaller],
+    to: askAudience(graph, ask, now),
   });
+  // A visitor with no login never answers an Ask: the Ask reads as missing, as `ask.read` says.
+  if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("not-found", `No Ask ${askId}.`);
 
   if (input.answer === "deny") {
-    if (!leavesOf(graph, approverId).has(caller.memberId))
+    if (!answersAsk(graph, ask, caller.memberId, now))
       throw new OpFailure("refused", "Refused: not-approver.");
     if (caller.memberId === askCaller)
       throw new OpFailure("refused", "Refused: self-approval. Use ask.cancel.");
@@ -1014,14 +1019,16 @@ async function answer(
   return { result: { ok: true, data: { wireId: wireIds[0] ?? null } }, events };
 }
 
-function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId): OpOutcome {
+function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
   const sql = storage.sql;
   const ask = store.getAsk(sql, askId);
   if (ask === null) throw new OpFailure("not-found", `No Ask ${askId}.`);
-  if (ask.caller !== caller.memberId) throw new OpFailure("refused", "Only the caller cancels an Ask.");
+  // Every visitor with no login is `everyone`, so none of them owns an Ask that `everyone` made.
+  if (ask.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
+    throw new OpFailure("refused", "Only the caller cancels an Ask.");
   if (store.decideAsk(sql, askId, "denied") === null)
     throw new OpFailure("invalid", "The Ask is no longer pending.");
-  const to = [...leavesOf(graph, ask.approver as MemberId), caller.memberId];
+  const to = askAudience(graph, ask, now);
   return {
     result: { ok: true, data: {} },
     events: [{ event: { type: "ask.answered", askId, state: "denied" }, to }],
@@ -1066,8 +1073,9 @@ function readAsk(
   const ask = store.getAsk(sql, askId);
   const reads =
     ask !== null &&
+    caller.memberId !== EVERYONE_MEMBER_ID &&
     (ask.caller === caller.memberId ||
-      leavesOf(graph, ask.approver as MemberId).has(caller.memberId) ||
+      answersAsk(graph, ask, caller.memberId, now) ||
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);

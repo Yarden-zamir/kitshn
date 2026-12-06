@@ -1350,33 +1350,30 @@ describe("demo seed and /api/state", () => {
 });
 
 describe("everyone", () => {
-  /** A request with no login, as a Bypass lets one through Access. */
-  const anonymous = (object: string, path: string, init: RequestInit = {}) =>
+  /** A request with no login, or with the login of `who`. */
+  const fetchAs = (object: string, path: string, init: RequestInit = {}, who?: Who) =>
     worker.fetch(
       new Request(`https://kit.example.com${path}`, {
         ...init,
-        headers: { [TEST_OBJECT_HEADER]: object, ...init.headers },
+        headers: {
+          [TEST_OBJECT_HEADER]: object,
+          ...(who === undefined ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify(identityOf(who)) }),
+          ...init.headers,
+        },
       }),
       testEnv,
     );
-  const anonymousOp = async (object: string, name: string, input: unknown) => {
-    const response = await anonymous(object, `/op/${name}`, { method: "POST", body: JSON.stringify(input) });
+  const publicOp = async (object: string, name: string, input: unknown, who?: Who) => {
+    const response = await fetchAs(
+      object,
+      `/public/op/${name}`,
+      { method: "POST", body: JSON.stringify(input) },
+      who,
+    );
     return { status: response.status, body: (await response.json()) as OpAnswer };
   };
-
-  it("gives a private kitshn's visitor with no login the 401 of a missing login", async () => {
-    const object = await seed();
-    expect((await anonymous(object, "/api/state")).status).toBe(401);
-    const refused = await anonymousOp(object, "card.set_data", { cardId: "app", data: { note: "x" } });
-    expect([refused.status, refused.body.error?.message]).toEqual([401, "Sign in first."]);
-    // Paths that never take a visitor as everyone still need a login.
-    expect((await anonymous(object, "/api/changes")).status).toBe(401);
-    expect(
-      (await anonymous(object, "/op/passkey/card.set_data", { method: "POST", body: "{}" })).status,
-    ).toBe(401);
-  });
-
-  it("lets a visitor with no login read what everyone views and call what everyone holds", async () => {
+  /** `everyone` views `app` and may set data on `worker`. */
+  const seedPublic = async () => {
     const object = await seed();
     await inDb(object, (sql) => {
       putWire(
@@ -1393,20 +1390,103 @@ describe("everyone", () => {
         }),
       );
     });
-    const state = (await (await anonymous(object, "/api/state")).json()) as V3State;
-    expect([state.viewer, state.admin]).toEqual(["everyone", false]);
-    expect(state.cards.map((card) => card.id).sort()).toEqual(["app", "worker"]);
-    expect(state.wires.map((each) => each.id).sort()).toEqual(["w-everyone-app", "w-everyone-note"]);
-    expect(state.members.map((member) => member.id)).toEqual(["everyone"]);
-    // A signed-in person holds the grants of everyone too.
+    return object;
+  };
+
+  it("answers 401 with no login on every route but /public/op, also when everyone holds Wires", async () => {
+    const object = await seedPublic();
+    const post = { method: "POST", body: JSON.stringify({ cardId: "worker", data: { note: "x" } }) };
+    for (const [path, init] of [
+      ["/api/state", {}],
+      ["/api/cards/app/meta", {}],
+      ["/api/asks/pending", {}],
+      ["/asks/any", {}],
+      ["/api/changes", {}],
+      ["/op/card.set_data", post],
+      ["/op/passkey/card.set_data", post],
+    ] as const)
+      expect((await fetchAs(object, path, init)).status, path).toBe(401);
+  });
+
+  it("runs /public/op as everyone, whatever token it carries, and never its passkey path", async () => {
+    const object = await seedPublic();
+    const ran = await publicOp(object, "card.set_data", { cardId: "worker", data: { note: "x" } });
+    expect([ran.status, ran.body.ok]).toEqual([200, true]);
+    // A refusal names nothing of the map.
+    const refused = await publicOp(object, "card.set_data", { cardId: "app", data: { note: "x" } });
+    expect([refused.status, refused.body.error?.message]).toEqual([
+      403,
+      "Everyone holds no such call. Sign in and call /op instead.",
+    ]);
+    // The login of ana does not count on /public/op: the call runs as everyone.
+    expect(
+      (await publicOp(object, "card.set_data", { cardId: "app", data: { note: "y" } }, "ana")).status,
+    ).toBe(403);
+    const passkey = await fetchAs(object, "/public/op/passkey/card.set_data", { method: "POST", body: "{}" });
+    expect(passkey.status).toBe(403);
+    // A signed-in person holds the grants of everyone too, on /op with their own identity.
+    expect(
+      (await op(object, "bob", "card.set_data", { cardId: "worker", data: { note: "z" } })).body.ok,
+    ).toBe(true);
     const bobState = (await (await request(object, "bob", "/api/state")).json()) as V3State;
     expect(bobState.cards.map((card) => card.id).sort()).toEqual(["app", "site", "worker"]);
+  });
 
-    const ran = await anonymousOp(object, "card.set_data", { cardId: "worker", data: { note: "x" } });
-    expect([ran.status, ran.body.ok]).toEqual([200, true]);
-    expect((await anonymousOp(object, "card.set_data", { cardId: "app", data: { note: "x" } })).status).toBe(
-      401,
+  it("refuses /public/op in Lockdown, before Access drops its Bypass", async () => {
+    const object = await seedPublic();
+    expect((await op(object, "ana", "pause.set", { paused: true, lockdown: true })).body.ok).toBe(true);
+    const locked = await publicOp(object, "card.set_data", { cardId: "worker", data: { note: "x" } });
+    expect([locked.status, locked.body.error?.code]).toEqual([423, "paused"]);
+  });
+
+  it("asks everyone: a signed-in member who holds the call reads and answers it, everyone never does", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-bob-asks", { targetKind: "card", targetId: "app", who: "bob", asks: "everyone" }));
+      // A Wire of everyone that asks ana: a timed approval of it needs no passkey.
+      putWire(
+        sql,
+        wire("w-everyone-asks", { targetKind: "card", targetId: "vault", who: "everyone", asks: "ana" }),
+      );
+    });
+    const asked = await op(object, "bob", "card.set_data", { cardId: "app", data: { note: "x" } });
+    const askId = String(asked.body.askId);
+    expect(asked.status).toBe(202);
+    const pending = async (who: Who) =>
+      (
+        (await (await request(object, who, "/api/asks/pending")).json()) as { asks: { id: string }[] }
+      ).asks.map((ask) => ask.id);
+    // ana holds the call through team; the stranger holds nothing, so the Ask is not theirs to see.
+    expect(await pending("ana")).toEqual([askId]);
+    expect(await pending("stranger")).toEqual([]);
+    expect((await op(object, "ana", "ask.read", { askId })).body.ok).toBe(true);
+    expect((await op(object, "stranger", "ask.read", { askId })).body.error?.code).toBe("not-found");
+    // everyone neither reads, nor denies, nor cancels an Ask.
+    expect((await publicOp(object, "ask.read", { askId })).status).toBe(404);
+    expect((await publicOp(object, "ask.answer", { askId, answer: "deny" })).status).toBe(404);
+    expect((await publicOp(object, "ask.cancel", { askId })).status).toBe(403);
+    const other = await op(object, "bob", "card.set_data", { cardId: "app", data: { note: "no" } });
+    expect((await op(object, "ana", "ask.answer", { askId: other.body.askId, answer: "deny" })).body.ok).toBe(
+      true,
     );
+    expect((await op(object, "stranger", "ask.answer", { askId, answer: "deny" })).body.error?.code).toBe(
+      "refused",
+    );
+    const approve = { answer: "approve", duration: "1h", targetScope: "card", opScope: "op" };
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(true);
+    expect((await op(object, "bob", "card.set_data", { cardId: "app", data: { note: "x" } })).body.ok).toBe(
+      true,
+    );
+    const second = await op(object, "bob", "card.set_data", { cardId: "app", data: { note: "y" } });
+    expect(second.body.ok).toBe(true);
+
+    const strangerAsk = await op(object, "stranger", "card.set_data", {
+      cardId: "vault",
+      data: { note: "x" },
+    });
+    const answered = await op(object, "ana", "ask.answer", { askId: strangerAsk.body.askId, ...approve });
+    const granted = await inDb(object, (sql) => getWire(sql, String(answered.body.data?.wireId)));
+    expect(granted).toMatchObject({ who: "stranger", targetId: "vault", needsPasskey: false });
   });
 
   it("keeps the built-in everyone Member as it is", async () => {

@@ -13,6 +13,12 @@ export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
 export const PASSKEY_CHANNEL = "kitshn-passkey";
 /** GitHub Actions OIDC bypass path (Access has a public policy on `/deploy`, verified here by `githubVerifier`). */
 export const DEPLOY_OP_PREFIX = "/deploy/op/";
+/**
+ * The ops of a visitor with no login. Every call here runs as `everyone`, whatever token it carries, so a signed-in
+ * person never loses their identity on `/op`. The reconciler gives this path an Access Bypass while an `everyone`
+ * Wire holds more than `view` or names `ops` (reconcile/plan.ts, K-413).
+ */
+export const PUBLIC_OP_PREFIX = "/public/op/";
 
 /** What an identity verifier proved (plugin capability 8). */
 export interface Identity {
@@ -143,6 +149,7 @@ export const isKernelPath = (path: string) =>
   path.startsWith("/op/") ||
   path === DEVICE_MACHINES_PATH ||
   path.startsWith(DEPLOY_OP_PREFIX) ||
+  path.startsWith(PUBLIC_OP_PREFIX) ||
   path === "/mcp" ||
   path === "/ws" ||
   path === CONNECT_PATH ||
@@ -177,24 +184,13 @@ try {
 window.close();
 </script></body></html>`;
 
-/**
- * The identity of a request with no valid login: the built-in `everyone` Member. Access lets such a request in only
- * through a Bypass that an `everyone` Wire compiles to, and the Durable Object then runs the rule for `everyone`.
- */
+/** The identity of every call on `PUBLIC_OP_PREFIX`: the built-in `everyone` Member. */
 export const EVERYONE_IDENTITY: VerifiedIdentity = {
   verifier: "everyone",
   externalId: EVERYONE_MEMBER_ID,
   passkeyApp: false,
   preview: false,
 };
-
-/** The kernel routes that a request with no login reaches as `everyone`: the map, site metadata, Asks and ops. */
-const isEveryoneRoute = (path: string) =>
-  path === STATE_PATH ||
-  path.startsWith(CARDS_PREFIX) ||
-  path.startsWith(ASKS_PREFIX) ||
-  path.startsWith(ASKS_ALIAS_PREFIX) ||
-  (path.startsWith("/op/") && !path.startsWith(PASSKEY_PREFIX));
 
 /** Forwards a kernel request to `stub`, or returns null for a path the kernel does not own. */
 export async function routeKernel(
@@ -205,7 +201,12 @@ export async function routeKernel(
   const url = new URL(request.url);
   const path = url.pathname;
   if (!isKernelPath(path)) return null;
-  const identity = (await verify(request)) ?? (isEveryoneRoute(path) ? EVERYONE_IDENTITY : null);
+  if (path.startsWith(PUBLIC_OP_PREFIX)) {
+    if (path.startsWith(`${PUBLIC_OP_PREFIX}passkey/`))
+      return refuse(403, "passkey", "Passkey ops cannot run through /public/op.");
+    return forwardCaller(request, stub, toForwardedCaller(EVERYONE_IDENTITY, false));
+  }
+  const identity = await verify(request);
   if (identity === null) return refuse(401, "refused", "Sign in first.");
   if (path.startsWith(`${DEPLOY_OP_PREFIX}passkey/`))
     return refuse(403, "passkey", "Passkey ops cannot run through /deploy/op.");

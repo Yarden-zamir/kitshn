@@ -1,6 +1,6 @@
 // The Wire editor of the Access Matrix: who, level, expiry, an `ops` scope, an `asks` approver and the passkey flag
-// of a new or an existing Wire. Timed Wires also get quick Extend, Make permanent and End now. Everyone (`public`)
-// can be picked on VIEW only, and then takes no expiry, ops, Asks or passkey.
+// of a new or an existing Wire. Timed Wires also get quick Extend, Make permanent and End now. `everyone` is a Member
+// like any other here, with a warning when it gets more than VIEW or a Wire on the Room kitshn.
 import {
   LEVELS,
   canUsePasskey,

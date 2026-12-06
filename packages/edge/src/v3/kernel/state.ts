@@ -1,6 +1,5 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import {
-  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   callerLeaves,
   cardTarget,
@@ -51,21 +50,10 @@ export interface V3State {
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
 }
 
-/**
- * The map is for people. Tokens, repos and places call ops through `/op` and `/mcp`. A visitor with no login
- * (`everyone`) reads it only when `everyone` holds a grant on the top Room or on a card, so a private kitshn shows
- * nobody an empty map.
- */
-export const canReadState = (graph: Graph, memberId: MemberId, now: number) => {
+/** The map is for people. Tokens, repos, places and `everyone` call ops through `/op`, `/mcp` and `/public/op`. */
+export const canReadState = (graph: Graph, memberId: MemberId) => {
   const member = graph.members.get(memberId);
-  if (member?.kind !== "leaf") return false;
-  if (memberId === EVERYONE_MEMBER_ID)
-    return [roomTarget(KITSHN_ROOM_ID), ...[...graph.cards.keys()].map(cardTarget)].some(
-      (target) =>
-        (target.targetKind === "card" || graph.rooms.has(target.targetId)) &&
-        effectiveAudience(graph, target, now).grants.some((grant) => grant.leafId === EVERYONE_MEMBER_ID),
-    );
-  return member.verifier === "person";
+  return member?.kind === "leaf" && member.verifier === "person";
 };
 
 /** The requirement of what only an owner does: `control` on the top Room, which every Room and card inherits. */

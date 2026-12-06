@@ -12,7 +12,7 @@ license: MIT
 2. If you use `secret-store` cards, set `KITSHN_STORES_KEY` (32+ chars, `secret_text`). `ACCESS_PASSKEY_AUD` falls back to `ACCESS_FRESH_AUD`.
 3. Upload the v3 Worker via `packages/edge/public/install` (or push to `main`).
    - **Local bundle:** Build with `pnpm --filter @kitshn/edge run build:v3` and pass `KITSHN_BUNDLE=packages/edge/dist/kitshn-v3-edge.tar.gz`. A kitshn 2 bundle of an old release fails on a migrated v3 Durable Object (`no such column: machine_id`).
-   - First boot runs `importV2` atomically (`jobs` → `v2_jobs`, Circles → Rooms, `Everyone` → `public: true`, preserves Access app IDs/AUDs, VAPID keys, and `tunnel_objects`).
+   - First boot runs `importV2` atomically (`jobs` → `v2_jobs`, Circles → Rooms, `Everyone` → a full-level `view` Wire of the built-in `everyone` Member, preserves Access app IDs/AUDs, VAPID keys, and `tunnel_objects`).
 4. Upgrade every online daemon to the matching v3 release (`kitshn-<os>-<cpu>.gz`):
    - Check the running binary path (`ps -ef | grep "[k]itshn run"`); daemons often run from `~/.local/bin/kitshn`, not `/usr/local/bin/kitshn`. Update every user copy on split-user hosts.
    - **macOS `launchd`:** Run `launchctl bootout gui/$(id -u)/com.kitshn.daemon && launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kitshn.daemon.plist`. Plain `kickstart -k` can fail with exit `78: EX_CONFIG` after a binary swap.
@@ -39,8 +39,8 @@ license: MIT
 | `compose: { path, address, runsOn }` | `compose: { file, hostname, runsOn?, port?, build? }` | Omit `card`. `hostname` accepts `string \| string[]` (max 5). |
 | `site: { folder, address, build? }` | `"cf-app": { assets: { folder }, hostname, build? }` | Workers Static Assets. |
 | `worker: { main, compatibilityDate, ... }` | `"cf-app": { main, compatibilityDate, ..., hostname? }` | Keeps `kv`, `durableObjects`, `crons`, `vars`, `assets`, `compatibilityFlags`. |
-| `deploy: [{ on: "push", branch, startsIn: "Everyone" }]` | Top-level `branch?`, `public: true` | `public` applies only when first deploy creates the card. |
-| `deploy: [{ on: "pull_request", name: "pr-{pr}" }]` | `previews: { hostname: "<name>-pr-{pr}.<zone>", public?, room?, stores? }` | Requires prod card to exist first (deploy default branch once). |
+| `deploy: [{ on: "push", branch, startsIn: "Everyone" }]` | Top-level `branch?`, `room?` | v3 has no `public` field: put the card in a Room with an `everyone` Wire, or give it one on the map. `room` applies only when the first deploy creates the card. |
+| `deploy: [{ on: "pull_request", name: "pr-{pr}" }]` | `previews: { hostname: "<name>-pr-{pr}.<zone>", room?, stores? }` | Requires prod card to exist first (deploy default branch once). |
 
 - Workflow: switch `kitshn2-deploy.yml@main` → `kitshn-deploy.yml@main`. `kitshn2-deploy.yml` is gone from `main`, so an app repo that still calls it fails until it switches. Keep `permissions: { contents: read, id-token: write }`, `secrets: inherit`, and `artifact`/`artifact-path`/`artifacts` inputs.
 - Wire each existing `repo:<owner/name>` leaf (`control`) to its `app-*-prod` card(s).

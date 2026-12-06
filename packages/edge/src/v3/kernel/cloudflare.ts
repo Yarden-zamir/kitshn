@@ -15,7 +15,7 @@ import {
   type ReconcileResult,
 } from "../reconcile/engine.ts";
 import { syncFreshPasskey } from "../reconcile/fresh-passkey.ts";
-import { adminAccess, syncAdminApp } from "../reconcile/admin.ts";
+import { adminPeople, syncAdminApp } from "../reconcile/admin.ts";
 import {
   ACCESS_NAME_PREFIX,
   freshPasskeyPolicy,
@@ -49,7 +49,7 @@ export interface CloudflareConfig {
   readonly zone: string | null;
   /** The lowercase hosts of kitshn itself, which no card body may hold on a tunnel (#348). */
   readonly reservedHosts: ReadonlySet<string>;
-  /** The admin host (`KITSHN_HOST`), lowercase: its `kitshn admin`, `/op` and `/ask` Access follow the graph. */
+  /** The admin host (`KITSHN_HOST`), lowercase: the people of `kitshn admin` and the `/public/op` Bypass follow the graph. */
   readonly adminHost?: string | null;
 }
 
@@ -416,7 +416,6 @@ const decodeAdmin = Schema.decodeUnknownOption(
       at: Schema.Number,
       appId: Schema.NullOr(Schema.String),
       people: Schema.NullOr(Schema.Array(Schema.String)),
-      bypass: Schema.NullOr(Schema.Boolean),
     }),
   ),
 );
@@ -431,7 +430,7 @@ async function reconcileAdmin(
   const text = store.getMeta(sql, ADMIN_KEY);
   const { known, settled } = await syncAdminApp({
     host: config.adminHost ?? null,
-    desired: adminAccess(graph, now, pauseModeOf(sql)),
+    people: adminPeople(graph),
     known: text === null ? null : Option.getOrNull(decodeAdmin(text)),
     client: config.client,
     now,

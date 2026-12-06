@@ -268,13 +268,14 @@ const V1_TABLES: Partial<Record<TableName, string>> = {
 
 /**
  * The full-level `view` Wire of `everyone` that schema 4 writes for each Room or card of `table` that had
- * `public = 1`. Its id is fixed, so the migration test can find it. Private held no `public` and no Wire.
+ * `public = 1`. Its id is fixed, so the migration test can find it. The Private room holds no Wire (and held no
+ * `public`); a card in Private may hold both.
  */
 const everyoneWireFor = (table: "rooms" | "cards", targetKind: TargetKind) =>
   `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
    SELECT 'everyone:${targetKind}:' || t.id, '${targetKind}', t.id, '${EVERYONE_MEMBER_ID}', 'view', NULL, 0, NULL, NULL
    FROM ${table} t
-   WHERE t.public = 1 AND t.id != '${PRIVATE_ROOM_ID}' AND NOT EXISTS (
+   WHERE t.public = 1 ${targetKind === "room" ? `AND t.id != '${PRIVATE_ROOM_ID}'` : ""} AND NOT EXISTS (
      SELECT 1 FROM wires w WHERE w.target_kind = '${targetKind}' AND w.target_id = t.id
        AND w.who = '${EVERYONE_MEMBER_ID}' AND w.level = 'view' AND w.ops IS NULL AND w.needs_passkey = 0
        AND w.asks IS NULL AND w.ends_at IS NULL)`;
@@ -287,6 +288,9 @@ const EVERYONE_TRIGGERS = [
    BEGIN ${fail("the everyone member does not change")}; END`,
   // Only the built-in Member has the `everyone` verifier. A set may hold `everyone` like any other Member.
   `CREATE TRIGGER members_everyone_verifier BEFORE INSERT ON members
+   WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
+   BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
+  `CREATE TRIGGER members_everyone_verifier_update BEFORE UPDATE OF verifier ON members
    WHEN NEW.verifier = 'everyone' AND NEW.id != '${EVERYONE_MEMBER_ID}'
    BEGIN ${fail("only the everyone member has the everyone verifier")}; END`,
 ];

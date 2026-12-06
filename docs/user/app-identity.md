@@ -18,4 +18,4 @@ Where kitshn sets the two variables (K-822):
 
 A tag changes when kitshn makes the Access application again. A running app gets the new tag only with its next deploy.
 
-A card or Room with `public: true` compiles to an Access Bypass policy, and Access sends no JWT for Bypass. On such a site, do not require the token. Treat a request without a token as a visitor with no identity.
+A card that the built-in Member `everyone` views (a full-level `view` Wire of `everyone` on the card or a Room above it) compiles to an Access Bypass policy, and Access sends no JWT for Bypass. On such a site, do not require the token. Treat a request without a token as a visitor with no identity.

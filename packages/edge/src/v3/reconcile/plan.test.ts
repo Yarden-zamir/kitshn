@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { CardId } from "@kitshn/core/client";
 import {
   ACCESS_NAME_PREFIX,
-  PUBLIC_ASK_KEY,
   PUBLIC_OP_KEY,
   SESSIONS_APP_KEY,
   SESSION_STEP_MS,
@@ -501,62 +500,37 @@ describe("planDesired kept hostnames", () => {
   });
 });
 
-describe("the /op and /ask paths of the admin host", () => {
+describe("the /public/op path of the admin host", () => {
   const HOST = "kit.example.com";
-  /** The admin path apps and their policies, as `<key> <decision or domain>`. */
+  /** The objects of the /public/op path, as `<key> <decision or domain>`. */
   const admin = (wires: Parameters<typeof world>[0], pauseMode: PauseMode = "off", now = T0) =>
     plan(world(wires), [], now, pauseMode, { adminHost: HOST }).objects.flatMap((object) =>
       object.kind === "access_app"
-        ? [
-            `${object.key} ${[object.body.domain, ...(object.body.destinations ?? []).map((d) => d.uri)].join(" ")}`,
-          ]
+        ? [`${object.key} ${object.body.domain}`]
         : object.kind === "access_policy"
           ? [`${object.key} ${object.body.decision}`]
           : [],
     );
+  const opened = [`${PUBLIC_OP_KEY}:bypass bypass`, `${PUBLIC_OP_KEY} ${HOST}/public/op`];
 
-  it("opens nothing on a private kitshn, nor for an everyone Wire that only views", () => {
+  it("opens nothing on a private kitshn, for a view of everyone, for asks: everyone, or for a passkey Wire", () => {
     expect(admin([wire("a", { room: "work" }, "alice", { level: "control", asks: "bob" })])).toEqual([]);
     expect(admin([wire("e", { card: "site" }, "everyone")])).toEqual([]);
-    // A passkey Wire of everyone gives nobody anything.
+    expect(admin([wire("a", { card: "site" }, "ci", { level: "use", asks: "everyone" })])).toEqual([]);
     expect(admin([wire("e", { card: "site" }, "everyone", { level: "use", needsPasskey: true })])).toEqual(
       [],
     );
   });
 
-  it("opens /op for an everyone Wire above view or with an ops list, with service tokens first", () => {
-    const opened = [
-      `${PUBLIC_OP_KEY}:bypass bypass`,
-      `${PUBLIC_OP_KEY}:tokens non_identity`,
-      `${PUBLIC_OP_KEY} ${HOST}/op`,
-    ];
+  it("opens /public/op, and never /op or /ask, for an everyone Wire above view or with an ops list", () => {
     expect(admin([wire("e", { card: "site" }, "everyone", { level: "use" })])).toEqual(opened);
     expect(admin([wire("e", { room: "work" }, "everyone", { ops: ["files.read"] })])).toEqual(opened);
-    const app = plan(world([wire("e", { card: "site" }, "everyone", { level: "use" })]), [], T0, "off", {
-      adminHost: HOST,
-    }).objects.find((object) => object.kind === "access_app");
-    expect(app?.body).toMatchObject({
-      name: "kitshn op (public)",
-      policyKeys: [`${PUBLIC_OP_KEY}:tokens`, `${PUBLIC_OP_KEY}:bypass`],
-    });
   });
 
-  it("opens /ask and /asks for a Wire that asks everyone", () => {
-    expect(admin([wire("a", { card: "site" }, "ci", { level: "use", asks: "everyone" })])).toEqual([
-      `${PUBLIC_ASK_KEY}:bypass bypass`,
-      `${PUBLIC_ASK_KEY}:tokens non_identity`,
-      `${PUBLIC_ASK_KEY} ${HOST}/ask ${HOST}/ask ${HOST}/asks`,
-    ]);
-  });
-
-  it("closes both at the end of a timed Wire and in lockdown, but not in a plain pause", () => {
-    const wires = [
-      wire("e", { card: "site" }, "everyone", { level: "use", endsAt: T0 + HOUR }),
-      wire("a", { card: "site" }, "ci", { level: "use", asks: "everyone" }),
-    ];
-    expect(admin(wires)).toHaveLength(6);
-    expect(admin(wires, "pause")).toHaveLength(6);
+  it("closes it at the end of a timed Wire and in lockdown, but not in a plain pause", () => {
+    const wires = [wire("e", { card: "site" }, "everyone", { level: "use", endsAt: T0 + HOUR })];
+    expect(admin(wires, "pause")).toEqual(opened);
     expect(admin(wires, "lockdown")).toEqual([]);
-    expect(admin(wires, "off", T0 + HOUR)).toHaveLength(3);
+    expect(admin(wires, "off", T0 + HOUR)).toEqual([]);
   });
 });
