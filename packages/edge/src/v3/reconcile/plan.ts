@@ -1,7 +1,9 @@
 // WP2.2: the desired Cloudflare state of the graph (docs/v3/architecture.md sections 1.1 and 2.2). Pure: the engine
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
+  atLeast,
   compileAccess,
   effectiveAudience,
   getLeaf,
@@ -56,7 +58,7 @@ export interface PlanInput {
   readonly edgeScript: string;
   /** K-402, K-107: the Access service token id of a token leaf (its client id) or a machine (its place card id). */
   readonly serviceTokenId: (leaf: ServiceTokenLeaf) => string | null;
-  /** `lockdown` closes public cards: no Bypass policy, so every hostname asks for an Access login. */
+  /** `lockdown` drops every Bypass policy, so every hostname asks for an Access login. */
   readonly pauseMode: PauseMode;
   /** K-603: the Access team of the origin checks (`<team>.cloudflareaccess.com`). null: no rule gets a check. */
   readonly teamName: string | null;
@@ -66,6 +68,8 @@ export interface PlanInput {
   readonly tunnels: ReadonlyMap<string, PlacedTunnel>;
   /** Plan #401: who the `kitshn sessions` app admits, and its hosts. null: no app (no zone). */
   readonly sessions?: SessionsAccess | null;
+  /** The admin host (`KITSHN_HOST`), lowercase: its `/op` and `/ask` paths get a Bypass for `everyone`. null: none. */
+  readonly adminHost?: string | null;
 }
 
 /**
@@ -151,7 +155,12 @@ export interface AccessAppListing {
   readonly domain: string;
   readonly aud: string;
   readonly self_hosted_domains?: readonly string[];
-  readonly policies?: ReadonlyArray<{ readonly decision: string }>;
+  /** The API lists the id and precedence of each policy too; the K-1623 cache keeps the decision only. */
+  readonly policies?: ReadonlyArray<{
+    readonly decision: string;
+    readonly id?: string;
+    readonly precedence?: number;
+  }>;
 }
 
 /** One reusable Access policy as Cloudflare lists it. */
@@ -211,6 +220,7 @@ export type RouteBody = { readonly zoneId: string; readonly pattern: string; rea
 export type AccessRule =
   | { readonly email: { readonly email: string } }
   | { readonly service_token: { readonly token_id: string } }
+  | { readonly any_valid_service_token: Record<string, never> }
   | { readonly everyone: Record<string, never> };
 
 export type AccessPolicyBody = {
@@ -375,7 +385,7 @@ function policiesOf(
     key: `${cardId}:${role}`,
     body: { name: `${ACCESS_NAME_PREFIX}${cardId} ${role}`, require: [], exclude: [], ...body },
   });
-  // K-403: a public card lets everyone in, so it needs no identity policy.
+  // K-403: a card that everyone views lets everyone in, so it needs no identity policy.
   if (access.bypass) return [policy("bypass", { decision: "bypass", include: [{ everyone: {} }] })];
 
   const people: string[] = [];
@@ -449,9 +459,87 @@ export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody 
   };
 }
 
+/** What the graph opens on the admin host to a visitor with no login (`publicPaths`). */
+export interface PublicPaths {
+  /** `/op`: an active `everyone` Wire above `view` or with an `ops` list, so a visitor can call an op. */
+  readonly op: boolean;
+  /** `/ask` and `/asks`: an active Wire that asks `everyone`, so a visitor can open and answer its Ask. */
+  readonly ask: boolean;
+}
+
+/**
+ * The admin paths that the graph opens to a visitor with no login. A passkey Wire of `everyone` opens nothing: only a
+ * person proves a passkey. `lockdown` opens none.
+ */
+export function publicPaths(graph: Graph, now: number, pauseMode: PauseMode): PublicPaths {
+  if (pauseMode === "lockdown") return { op: false, ask: false };
+  const hasEveryone = (memberId: Parameters<typeof leavesOf>[1]) =>
+    leavesOf(graph, memberId).has(EVERYONE_MEMBER_ID);
+  const active = [...graph.wires.values()].filter((wire) => isActive(wire, now));
+  return {
+    op: active.some(
+      (wire) =>
+        hasEveryone(wire.who) && !wire.needsPasskey && (atLeast(wire.level, "use") || wire.ops !== null),
+    ),
+    ask: active.some((wire) => wire.asks !== null && hasEveryone(wire.asks)),
+  };
+}
+
+/** The keys of the admin path applications. No card id starts with `:`, so no card key equals one. */
+export const PUBLIC_OP_KEY = ":public-op";
+export const PUBLIC_ASK_KEY = ":public-ask";
+
+/**
+ * The Bypass application of admin paths. Its policies keep service tokens first: Access runs Service Auth and Bypass
+ * policies in precedence order, so a machine or the CLI still comes with its token and its identity. Known limit: a
+ * browser session gets no Access token below a Bypass, so a person who calls from the map counts as `everyone` there.
+ * Revisit if Access gets an optional login.
+ */
+function publicPathObjects(key: string, name: string, paths: readonly string[]): DesiredCfObject[] {
+  const [first] = paths;
+  if (first === undefined) return [];
+  const policy = (
+    role: string,
+    body: Pick<AccessPolicyBody, "decision" | "include">,
+  ): Extract<DesiredCfObject, { kind: "access_policy" }> => ({
+    kind: "access_policy",
+    key: `${key}:${role}`,
+    body: { name: `${ACCESS_NAME_PREFIX}${name} ${role}`, require: [], exclude: [], ...body },
+  });
+  const policies = [
+    policy("tokens", { decision: "non_identity", include: [{ any_valid_service_token: {} }] }),
+    policy("bypass", { decision: "bypass", include: [{ everyone: {} }] }),
+  ];
+  return [
+    ...policies,
+    {
+      kind: "access_app",
+      key,
+      body: {
+        name: `${ACCESS_NAME_PREFIX}${name}`,
+        type: "self_hosted",
+        domain: first,
+        ...(paths.length > 1 ? { destinations: paths.map((uri) => ({ type: "public" as const, uri })) } : {}),
+        session_duration: formatDuration(SESSION_MS),
+        same_site_cookie_attribute: "lax",
+        policyKeys: policies.map((each) => each.key),
+      },
+    },
+  ];
+}
+
+/** The Bypass applications of `/op` and of `/ask` with its `/asks` reads, as `publicPaths` opens them. */
+function adminPathObjects(graph: Graph, now: number, pauseMode: PauseMode, host: string): DesiredCfObject[] {
+  const open = publicPaths(graph, now, pauseMode);
+  return [
+    ...(open.op ? publicPathObjects(PUBLIC_OP_KEY, "op (public)", [`${host}/op`]) : []),
+    ...(open.ask ? publicPathObjects(PUBLIC_ASK_KEY, "ask (public)", [`${host}/ask`, `${host}/asks`]) : []),
+  ];
+}
+
 /**
  * Every Cloudflare object that the graph and the exposures want, sorted by kind and key. Only the Wires that
- * `compileAccess` lets through (full level, no ask, person, token or machine, or `public`) reach Access. A card with no such
+ * `compileAccess` lets through (full level, no ask, person, token or machine, or `everyone` as a Bypass) reach Access. A card with no such
  * Wire still gets an application with no policy, so its hostname fails closed.
  */
 export function planDesired({
@@ -465,8 +553,12 @@ export function planDesired({
   accessApps,
   tunnels,
   sessions = null,
+  adminHost = null,
 }: PlanInput): Plan {
-  const objects: DesiredCfObject[] = sessions === null ? [] : sessionsObjects(sessions);
+  const objects: DesiredCfObject[] = [
+    ...(sessions === null ? [] : sessionsObjects(sessions)),
+    ...(adminHost === null ? [] : adminPathObjects(graph, now, pauseMode, adminHost)),
+  ];
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const missingTokens = new Set<string>();
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();

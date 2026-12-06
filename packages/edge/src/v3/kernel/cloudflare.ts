@@ -15,6 +15,7 @@ import {
   type ReconcileResult,
 } from "../reconcile/engine.ts";
 import { syncFreshPasskey } from "../reconcile/fresh-passkey.ts";
+import { adminAccess, syncAdminApp } from "../reconcile/admin.ts";
 import {
   ACCESS_NAME_PREFIX,
   freshPasskeyPolicy,
@@ -48,6 +49,8 @@ export interface CloudflareConfig {
   readonly zone: string | null;
   /** The lowercase hosts of kitshn itself, which no card body may hold on a tunnel (#348). */
   readonly reservedHosts: ReadonlySet<string>;
+  /** The admin host (`KITSHN_HOST`), lowercase: its `kitshn admin`, `/op` and `/ask` Access follow the graph. */
+  readonly adminHost?: string | null;
 }
 
 /** The cloudflared ingress service of a daemon exposure. */
@@ -405,6 +408,40 @@ async function reconcileFreshPasskey(
   return settled;
 }
 
+/** The `meta` key of what kitshn knows of the `kitshn admin` application in Cloudflare (`admin.ts`). */
+const ADMIN_KEY = "v3_cf_admin";
+const decodeAdmin = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      at: Schema.Number,
+      appId: Schema.NullOr(Schema.String),
+      people: Schema.NullOr(Schema.Array(Schema.String)),
+      bypass: Schema.NullOr(Schema.Boolean),
+    }),
+  ),
+);
+
+/** One run of `syncAdminApp` on the stored state. Returns whether it needs no other run. */
+async function reconcileAdmin(
+  sql: SqlStorage,
+  graph: Graph,
+  config: CloudflareConfig,
+  now: number,
+): Promise<boolean> {
+  const text = store.getMeta(sql, ADMIN_KEY);
+  const { known, settled } = await syncAdminApp({
+    host: config.adminHost ?? null,
+    desired: adminAccess(graph, now, pauseModeOf(sql)),
+    known: text === null ? null : Option.getOrNull(decodeAdmin(text)),
+    client: config.client,
+    now,
+  });
+  const next = known === null ? null : JSON.stringify(known);
+  if (next === null && text !== null) store.deleteMeta(sql, ADMIN_KEY);
+  else if (next !== null && next !== text) store.putMeta(sql, ADMIN_KEY, next);
+  return settled;
+}
+
 /**
  * The Access service token id of each client id (K-402): a `token` leaf keeps it in its member body, a machine in its
  * place card. A client id that both name with different ids resolves to null, so Access leaves it out (fails closed).
@@ -542,6 +579,7 @@ export async function reconcileCloudflare(input: {
     teamName: config.teamName,
     accessApps,
     tunnels,
+    adminHost: config.adminHost ?? null,
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);
@@ -565,9 +603,10 @@ export async function reconcileCloudflare(input: {
     : revokeSessionsForExpiredWires({ ...run, graph, expired }));
   // K-1723: after the run, so a failure of this policy never stops the K-409 run of expired Wires.
   const freshPasskey = await reconcileFreshPasskey(sql, graph, config.client, now);
+  const admin = await reconcileAdmin(sql, graph, config, now);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
-  if (freshPasskey && (accessApps !== null || plan.heldTunnels.length === 0)) return result;
+  if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0)) return result;
   const retryAt = now + BACKOFF_BASE_MS;
   return {
     ...result,

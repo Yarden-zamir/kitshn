@@ -27,7 +27,7 @@ export class CfApiError extends Error {
   }
 }
 
-type ResolvedAppBody = Omit<Extract<DesiredCfObject, { kind: "access_app" }>["body"], "policyKeys"> & {
+export type ResolvedAppBody = Omit<Extract<DesiredCfObject, { kind: "access_app" }>["body"], "policyKeys"> & {
   readonly policies: ReadonlyArray<{ readonly id: string; readonly precedence: number }>;
 };
 /** The ingress as cloudflared takes it, with the AUD of each check in place of its application key. */

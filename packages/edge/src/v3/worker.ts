@@ -273,6 +273,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       reservedHosts: new Set(
         [...adminHosts(env), ...libraryHosts(env.KITSHN_ZONE)].map((host) => host.toLowerCase()),
       ),
+      adminHost: env.KITSHN_HOST.toLowerCase() || null,
     };
   }
 
