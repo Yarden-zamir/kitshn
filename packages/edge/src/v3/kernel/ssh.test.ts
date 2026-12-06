@@ -3,14 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { caPublicLine, newSshCa, signUserCertificate } from "./ssh.ts";
+import { caPublicLine, newSshCa, parsePublicKey, signUserCertificate } from "./ssh.ts";
 
 // OpenSSH itself reads the certificate: `ssh-keygen -L` parses it and checks the CA signature.
 const dir = mkdtempSync(join(tmpdir(), "kitshn-ssh-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 let keys = 0;
-const userKey = (type: "ed25519" | "ecdsa") => {
+const userKey = (type: "ed25519" | "ecdsa" | "rsa") => {
   const path = join(dir, `id_${type}_${++keys}`);
   execFileSync("ssh-keygen", ["-q", "-t", type, "-N", "", "-C", "me@laptop", "-f", path]);
   return readFileSync(`${path}.pub`, "utf8").trim();
@@ -77,5 +77,35 @@ describe("the SSH user CA of exec.ssh", () => {
         validBefore: 1,
       }),
     ).rejects.toThrow("no type that kitshn signs");
+  });
+
+  it("parses the key types that it signs, and refuses a blob whose lengths or fields do not fit", () => {
+    for (const type of ["ed25519", "ecdsa", "rsa"] as const)
+      expect(() => parsePublicKey(userKey(type))).not.toThrow();
+    const wire = (...parts: (string | Uint8Array)[]) =>
+      Buffer.concat(
+        parts.map((part) => {
+          const body = typeof part === "string" ? Buffer.from(part) : Buffer.from(part);
+          const length = Buffer.alloc(4);
+          length.writeUInt32BE(body.byteLength);
+          return Buffer.concat([length, body]);
+        }),
+      ).toString("base64");
+    const lengthPastEnd = Buffer.concat([Buffer.from([0, 0, 3, 232]), Buffer.from("ssh-ed25519")]);
+    for (const line of [
+      // The type length runs past the end of the blob, which once read as the whole type.
+      `ssh-ed25519 ${lengthPastEnd.toString("base64")}`,
+      // No key after the type.
+      `ssh-ed25519 ${wire("ssh-ed25519")}`,
+      `ssh-ed25519 ${wire("ssh-ed25519", new Uint8Array(31))}`,
+      `ssh-ed25519 ${wire("ssh-ed25519", new Uint8Array(32), new Uint8Array(1))}`,
+      `ecdsa-sha2-nistp256 ${wire("ecdsa-sha2-nistp256", "nistp256")}`,
+      `ssh-ed25519 ${wire("ssh-rsa", new Uint8Array(32))}`,
+      "ssh-ed25519 AAAA=A",
+    ])
+      expect(() => parsePublicKey(line), line).toThrow();
+    expect(parsePublicKey(`ssh-ed25519 ${wire("ssh-ed25519", new Uint8Array(32))} me`).type).toBe(
+      "ssh-ed25519",
+    );
   });
 });

@@ -628,6 +628,27 @@ describe("the top Room", () => {
 });
 
 describe("wire.set grant cap", () => {
+  it("refuses a Wire that gives more than the caller holds before it asks anybody", async () => {
+    const object = await seed();
+    const onTeam = (fields: Record<string, unknown>) => ({
+      wireId: null,
+      targetKind: "room",
+      targetId: "team",
+      who: "bob",
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      endsAt: null,
+      ...fields,
+    });
+    // The agent controls team only after ana answers, so it cannot give a Wire that asks nobody, whoever approves.
+    const wide = await op(object, "agent", "wire.set", onTeam({ asks: null }));
+    expect([wide.status, wide.body.error?.code]).toEqual([403, "refused"]);
+    expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
+    // A Wire that asks the same approver is no more than it holds, so it goes to ana.
+    expect((await op(object, "agent", "wire.set", onTeam({ asks: "ana" }))).status).toBe(202);
+  });
+
   it("refuses a Wire that gives more than the caller holds on its target", async () => {
     const object = await seed();
     const wireOn = (targetId: string, who: string, fields: Record<string, unknown>) => ({
@@ -2268,7 +2289,9 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const agentState = agent.result.structuredContent.data as unknown as StateSummary;
     expect(agentState.viewer).toEqual({ memberId: "agent", name: "agent" });
     expect(agentState.cards.map((card) => card.id).sort()).toEqual(["app", "vault", "worker"]);
+    // Every member reads the zone, a stranger too: `kitshn login` needs it, also for a guest.
     expect((await op(object, "stranger", "state.read", {})).body.data).toMatchObject({
+      zone: "example.com",
       cards: [],
       rooms: [],
     });

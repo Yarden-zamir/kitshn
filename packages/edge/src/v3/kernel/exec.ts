@@ -34,7 +34,7 @@ import { RecipeActions, buildActionArgv, type RecipeAction } from "../../../../k
 import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
+import { COMPOSE_APP_KIND, SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
 import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
 import type { Broadcast } from "./events.ts";
 import { loadGraph, nameOf } from "./graph.ts";
@@ -51,6 +51,7 @@ import {
   withoutFields,
 } from "./op.ts";
 import {
+  actionEnv,
   preparePass,
   sessionUrls,
   storePass,
@@ -58,6 +59,7 @@ import {
   type RedeemDeps,
   type SessionHosts,
 } from "./passes.ts";
+import { parsePublicKey } from "./ssh.ts";
 
 /** The card kind of the `ports` machine plugin, which `ports.connect` targets. */
 export const PORT_KIND = "port";
@@ -123,12 +125,14 @@ const decodeOr = <T>(decode: () => T): T => {
 const isRecord = (value: unknown): value is Record<string, store.Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The card of an exec op: it exists, and it is of the kind that the op targets. */
+/** The card of an exec op: it exists, and it is of the kind that the op targets. Only a Compose app has Actions. */
 function targetCard(graph: Graph, cardId: CardId, target: "place" | "app" | "port" | "any"): Card {
   const card = graph.cards.get(cardId);
   if (card === undefined) throw new OpFailure("not-found", `No card ${cardId}.`);
   if (target === "place" && card.kind !== PLACE_KIND)
     throw invalid(`Card ${cardId} is a ${card.kind}, not a machine.`);
+  if (target === "app" && card.kind !== COMPOSE_APP_KIND)
+    throw invalid(`Card ${cardId} is a ${card.kind}, not a Compose app, so it has no Actions.`);
   if (target === "port" && card.kind !== PORT_KIND)
     throw invalid(`Card ${cardId} is a ${card.kind}, not a port.`);
   return card;
@@ -263,6 +267,8 @@ interface Plan {
   readonly runsOnApproval: { readonly placeId: CardId } | null;
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
+  /** Checks before the rule, so nobody is asked to approve a call that can only fail: the SSH key and user. */
+  readonly precheck: () => void;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
   /** The writes of the call, in the transaction that uses its approval. */
@@ -271,7 +277,10 @@ interface Plan {
   readonly finish: () => Promise<unknown>;
 }
 
-/** The stored call of an Ask that an approval starts (K-1780): no raw environment, only store references. */
+/**
+ * The stored call of an Ask that an approval starts (K-1780): the op that the rule checks and the input that the
+ * approval binds, as the Worker decoded it. No raw input, no raw variable, only store references.
+ */
 export interface ApprovedRun {
   readonly op: string;
   readonly input: unknown;
@@ -282,7 +291,7 @@ export interface ApprovedRun {
 
 /**
  * Runs one exec op. With `approved`, `ask.answer` starts the detached Job of an approved Ask (K-1780): the Ask is decided
- * and used already, so only a refusal of the rule stops it.
+ * and used already, so only a refusal of the rule, or a call that no longer gives the binding of the Ask, stops it.
  */
 export async function runExec(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
@@ -291,24 +300,29 @@ export async function runExec(
   rawInput: unknown,
   now: number,
   plugins: PluginRun,
-  approved = false,
+  approved: { readonly argsHash: string } | null = null,
 ): Promise<OpOutcome> {
   const runtime = plugins.exec;
   if (runtime === undefined)
     throw new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
   const sql = storage.sql;
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, runtime, plugins.publish);
+  plan.precheck();
+  // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
+  const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
     plan.session === null ? null : preparePass(plan.session),
-    // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
-    askBinding(plugins.askKey, plan.text, withoutFields(plan.bound, PER_CALL_FIELDS)),
+    askBinding(plugins.askKey, plan.text, bound),
   ]);
   // No await from here to the write: the rule, the approval and the rows see one graph.
   const graph = loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && !plan.read && !plan.lowersAccess) throw new OpFailure("paused", PAUSED_MESSAGE);
   let approval: store.Ask | null = null;
-  if (approved) {
+  if (approved !== null) {
+    // The text or the input changed since the Ask: a card title, the body of an Action, or the stored call itself.
+    if (hash !== approved.argsHash)
+      throw new OpFailure("refused", "Refused: the call is no longer the one that the Ask showed.");
     const request = { caller: caller.memberId, passkey: caller.passkey, requirements: plan.requirements };
     if (plan.requirements.length > 0 && evaluateRule(graph, request, now).verdict === "refuse")
       throw new OpFailure("refused", "Refused: the caller no longer holds the Wire of this call.");
@@ -317,8 +331,8 @@ export async function runExec(
       plan.runsOnApproval === null
         ? undefined
         : {
-            op: name,
-            input: rawInput,
+            op: plan.op,
+            input: bound,
             placeId: plan.runsOnApproval.placeId,
             passkey: caller.passkey,
             preview: caller.preview,
@@ -373,10 +387,15 @@ function planOf(
   if (!isExecOpName(name) || name === "action.run") throw new OpFailure("not-found", `No op ${name}.`);
   const op = name;
   const def = execOps[op];
-  const textOf = (input: unknown, card: Card, requirements: readonly Requirement[]) =>
+  const textOf = (
+    input: unknown,
+    card: Card,
+    requirements: readonly Requirement[],
+    context: Readonly<Record<string, string>> = {},
+  ) =>
     def.ask === undefined
       ? requirementsText(op, requirements)
-      : renderText(def.ask, input, { card: cardLabel(graph, card.id) });
+      : renderText(def.ask, input, { ...context, card: cardLabel(graph, card.id) });
   switch (op) {
     case "exec.run": {
       const input = decodeOr(() => decodeExecOpInput("exec.run", rawInput));
@@ -399,7 +418,8 @@ function planOf(
         },
         options: input,
         requirements,
-        text: textOf(input, card, requirements),
+        // A7: the Ask names each variable, never its value.
+        text: textOf(input, card, requirements, { envNames: Object.keys(input.env).sort().join(" ") }),
         bound: input,
         summary: input.argv[0] ?? op,
         now,
@@ -426,7 +446,7 @@ function planOf(
         const ssh = input as ExecOpInput<"exec.ssh">;
         spec = { kind: "ssh", ports: [SSH_PORT] };
         summary = `ssh as ${ssh.user}`;
-        check = () => sshCheck(runtime, placeId, ssh.user);
+        check = () => sshCheck(runtime, placeId, ssh);
         extra = async (jobId) => ({ cert: await sshCertificate(runtime, ssh, jobId, now) });
       } else if (op === "exec.forward") {
         const port = (input as ExecOpInput<"exec.forward">).port;
@@ -453,6 +473,7 @@ function planOf(
         summary,
         keyThumbprint: input.key,
         job: null,
+        precheck: check,
         check,
         extra,
         now,
@@ -475,6 +496,7 @@ function planOf(
         lowersAccess: false,
         runsOnApproval: null,
         session: null,
+        precheck: () => {},
         check: () => {},
         write: () => {},
         finish: async () => {
@@ -542,6 +564,7 @@ function planOf(
           summary: job.summary ?? op,
           keyThumbprint: (input as ExecOpInput<"jobs.attach">).key,
           job,
+          precheck: () => {},
           check: () => {},
           extra: async () => ({}),
           now,
@@ -558,6 +581,7 @@ function planOf(
         lowersAccess: op === "jobs.stop",
         runsOnApproval: null,
         session: null,
+        precheck: () => {},
         check: () => {
           if (!runtime.connected(placeId)) throw offline(placeId);
         },
@@ -599,6 +623,9 @@ function actionPlan(
   publish: (events: readonly Broadcast[]) => void,
 ): Plan {
   const staticForm = name === "action.run";
+  // A2: an Action gets variables only from its stores. Decoding would drop the field without a word.
+  if (isRecord(rawInput) && Object.hasOwn(rawInput, "env"))
+    throw invalid("An Action takes no env: put the variables in a store and name it in secrets.");
   const decoded = decodeOr(() =>
     staticForm
       ? decodeExecOpInput("action.run", rawInput)
@@ -630,7 +657,7 @@ function actionPlan(
       service: action.service ?? null,
       argv: [...built.argv],
       cwd: input.cwd,
-      env: { ...input.env },
+      env: {},
       tty: false,
       stdin: input.stdin,
     },
@@ -683,7 +710,6 @@ interface LaunchInput {
   readonly options: {
     readonly secrets: readonly CardId[];
     readonly stdin: boolean;
-    readonly env: Readonly<Record<string, string>>;
     readonly wait?: boolean;
     readonly timeoutMs?: number;
     readonly detach?: boolean;
@@ -725,6 +751,7 @@ function launchPlan(input: LaunchInput): Plan {
       stores: options.secrets,
       notify: options.notify ?? false,
       job: null,
+      precheck: () => {},
       check: () => {},
       extra: async () => ({}),
       now,
@@ -756,8 +783,11 @@ function launchPlan(input: LaunchInput): Plan {
     lowersAccess: false,
     // K-1780: an approval starts a detached Job at once when the Ask holds all of it: no stdin, and no raw variable.
     runsOnApproval:
-      options.detach === true && !options.stdin && Object.keys(options.env).length === 0 ? { placeId } : null,
+      options.detach === true && !options.stdin && Object.keys(input.spec.env).length === 0
+        ? { placeId }
+        : null,
     session: null,
+    precheck: () => {},
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
     },
@@ -774,8 +804,8 @@ function launchPlan(input: LaunchInput): Plan {
           options.secrets.length === 0
             ? {}
             : await runtime.inject({ memberId: caller.memberId, preview: caller.preview }, options.secrets);
-        // The caller's own variables win over store keys of the same name.
-        const env = { ...values, ...input.spec.env };
+        // The caller's own variables win over store keys of the same name. An Action has only store keys.
+        const env = input.spec.kind === "action" ? actionEnv(values) : { ...values, ...input.spec.env };
         const data = await fromDaemon(() =>
           runtime.startJob(placeId, jobId, { ...spec, env } as JobSpec, wait),
         );
@@ -821,6 +851,7 @@ interface SessionInput {
   readonly notify?: boolean;
   /** `jobs.attach`: the Job of the Session exists already. */
   readonly job: store.Job | null;
+  readonly precheck: () => void;
   readonly check: () => void;
   /** More fields of the answer, such as the SSH certificate of `exec.ssh`. */
   readonly extra: (jobId: JobId) => Promise<Record<string, unknown>>;
@@ -852,6 +883,7 @@ function sessionPlan(input: SessionInput): Plan {
       now,
     });
   let grant: Record<string, unknown> | null = null;
+  let ended: readonly store.Job[] = [];
   return {
     op: input.op,
     requirements: input.requirements,
@@ -861,6 +893,7 @@ function sessionPlan(input: SessionInput): Plan {
     lowersAccess: false,
     runsOnApproval: null,
     session: input.spec,
+    precheck: input.precheck,
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
       input.check();
@@ -868,7 +901,7 @@ function sessionPlan(input: SessionInput): Plan {
     write: (pass) => {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
       if (input.job === null) store.putJob(sql, job);
-      grant = storePass(
+      ({ grant, ended } = storePass(
         sql,
         pass,
         {
@@ -887,24 +920,34 @@ function sessionPlan(input: SessionInput): Plan {
         },
         urls(pass.passId),
         now,
-      );
+      ));
     },
     finish: async () => {
-      if (input.job === null) input.publish([jobEvent(job)]);
+      input.publish([...ended.map(jobEvent), ...(input.job === null ? [jobEvent(job)] : [])]);
       return { ...grant, ...(await input.extra(job.id as JobId)) };
     },
   };
 }
 
-/** K-638: `exec.ssh` signs only for the OS user of the daemon, so `control` on a machine never means root. */
-function sshCheck(runtime: ExecRuntime, placeId: CardId, user: string) {
+/**
+ * K-638: `exec.ssh` signs only for the OS user of the daemon and never for root, so `control` on a machine never means
+ * root. It runs before the rule and again before the write; a key that kitshn cannot sign fails before any row.
+ */
+function sshCheck(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec.ssh">) {
   if (runtime.sshCertificate === null)
     throw new OpFailure("refused", "This kitshn has no SSH CA: set the Worker secret KITSHN_STORES_KEY.");
+  if (input.user === "root") throw new OpFailure("refused", "exec.ssh never logs in as root.");
+  try {
+    parsePublicKey(input.sshPublicKey);
+  } catch (keyError) {
+    throw invalid(keyError instanceof Error ? keyError.message : String(keyError));
+  }
+  if (!runtime.connected(placeId)) throw offline(placeId);
   const own = runtime.osUser(placeId);
   if (own === null)
     throw new OpFailure("refused", `The daemon of ${placeId} reports no OS user, so exec.ssh is off.`);
-  if (own !== user)
-    throw new OpFailure("refused", `exec.ssh logs in as the daemon's user ${own} only, not ${user}.`);
+  if (own !== input.user)
+    throw new OpFailure("refused", `exec.ssh logs in as the daemon's user ${own} only, not ${input.user}.`);
 }
 
 async function sshCertificate(

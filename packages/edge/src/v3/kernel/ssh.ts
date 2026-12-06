@@ -75,8 +75,35 @@ export async function newSshCa(): Promise<StoredCa> {
 export const caPublicLine = (ca: StoredCa) =>
   `${ED25519} ${base64(ed25519Blob(unbase64(ca.publicKey)))} kitshn`;
 
-/** A public key line that `exec.ssh` takes, split into its type and its key blob. Throws on anything else. */
-function parsePublicKey(line: string): {
+/** The fields of a key blob after its type: one for Ed25519 (the key), two for ECDSA (curve, point) and RSA (e, n). */
+const KEY_FIELDS: Readonly<Record<(typeof KEY_TYPES)[number], number>> = {
+  "ssh-ed25519": 1,
+  "ecdsa-sha2-nistp256": 2,
+  "ecdsa-sha2-nistp384": 2,
+  "ecdsa-sha2-nistp521": 2,
+  "ssh-rsa": 2,
+};
+
+/** The SSH wire `string`s that fill `blob` from end to end. Throws when a length runs past the end. */
+function sshStrings(blob: Uint8Array): Uint8Array[] {
+  const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
+  const fields: Uint8Array[] = [];
+  let offset = 0;
+  while (offset < blob.byteLength) {
+    if (offset + 4 > blob.byteLength) throw new Error("The SSH public key ends inside a length.");
+    const length = view.getUint32(offset);
+    if (offset + 4 + length > blob.byteLength) throw new Error("The SSH public key ends inside a field.");
+    fields.push(blob.subarray(offset + 4, offset + 4 + length));
+    offset += 4 + length;
+  }
+  return fields;
+}
+
+/**
+ * A public key line that `exec.ssh` takes, split into its type and its key blob. Throws on anything else: a type that
+ * kitshn does not sign, text that is no base64, a blob whose lengths do not fit, or a blob with the wrong fields.
+ */
+export function parsePublicKey(line: string): {
   readonly type: (typeof KEY_TYPES)[number];
   readonly blob: Uint8Array;
 } {
@@ -84,12 +111,19 @@ function parsePublicKey(line: string): {
   const known = KEY_TYPES.find((each) => each === type);
   if (known === undefined || data === undefined)
     throw new Error("The SSH public key is of no type that kitshn signs.");
-  const blob = unbase64(data);
-  const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
-  if (blob.byteLength < 4) throw new Error("The SSH public key is too short.");
-  const length = view.getUint32(0);
-  const inner = new TextDecoder().decode(blob.subarray(4, 4 + length));
-  if (inner !== known) throw new Error("The SSH public key names another type inside.");
+  let blob: Uint8Array;
+  try {
+    blob = unbase64(data);
+  } catch {
+    throw new Error("The SSH public key is no base64.");
+  }
+  const [inner, ...fields] = sshStrings(blob);
+  if (inner === undefined || new TextDecoder().decode(inner) !== known)
+    throw new Error("The SSH public key names another type inside.");
+  if (fields.length !== KEY_FIELDS[known] || fields.some((field) => field.byteLength === 0))
+    throw new Error("The SSH public key does not hold the fields of its type.");
+  if (known === ED25519 && fields[0]!.byteLength !== 32)
+    throw new Error("An Ed25519 public key holds 32 bytes.");
   return { type: known, blob };
 }
 

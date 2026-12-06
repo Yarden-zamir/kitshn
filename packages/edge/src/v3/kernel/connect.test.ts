@@ -1,7 +1,7 @@
-import type { CardId, Graph } from "@kitshn/core";
-import { describe, expect, it } from "vitest";
+import type { CardId, Graph, JobId } from "@kitshn/core";
+import { describe, expect, it, vi } from "vitest";
 import { SESSION_EXPOSURE_PLUGIN, type Exposure } from "../../../../daemon/src/v3/protocol.ts";
-import { acceptExposures } from "./connect.ts";
+import { ConnectBridge, acceptExposures, type ConnectConfig } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 
 const id = (text: string) => text as CardId;
@@ -137,5 +137,26 @@ describe("parseExtraZones and zoneIdForHost", () => {
     expect(zoneIdForHost("onion-climbers.com", "z-main", extra)).toBe("z-oc");
     expect(zoneIdForHost("sub.eu.onion-climbers.com", "z-main", extra)).toBe("z-oc-eu");
     expect(zoneIdForHost("app.example.com", "z-main", extra)).toBe("z-main");
+  });
+});
+
+describe("ConnectBridge requests", () => {
+  it("leaves no timer and no waiting call behind when the send to the daemon throws", async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = {
+        readyState: WebSocket.OPEN,
+        deserializeAttachment: () => ({ placeId: "vps", phase: "v3" }),
+        send: () => {
+          throw new Error("Can't call WebSocket send() after close().");
+        },
+      };
+      const ctx = { getWebSockets: () => [socket] } as unknown as DurableObjectState;
+      const bridge = new ConnectBridge(ctx, { hosts: [] } as unknown as ConnectConfig, () => {});
+      await expect(bridge.stopJob(id("vps"), "job-1" as JobId)).rejects.toThrow("not connected");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

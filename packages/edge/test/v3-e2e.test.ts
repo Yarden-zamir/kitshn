@@ -40,6 +40,7 @@ import type { Machine } from "../src/v3/shared/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { putBundleRecord } from "../src/v3/kernel/deploy.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
+import { redeemPass } from "../src/v3/kernel/passes.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession } from "@kitshn/core";
 import type { V3State } from "../src/v3/kernel/state.ts";
@@ -2745,6 +2746,35 @@ describe("tunnel rules of placed cards (#348)", () => {
     expect(await read(T + ACCESS_APPS_MS)).toEqual(first);
   });
 
+  it("adopts the kitshn sessions app of a joined machine before its daemon reports any exposure", async () => {
+    const cf = new FakeCloudflare();
+    cf.accessApps = [
+      { id: "app-sessions", name: "kitshn sessions", domain: "kitshn-s-vps-1.example.com", aud: "aud-s" },
+    ];
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn-sessions-adopt"), (_, durable) => {
+      const sql = durable.storage.sql;
+      putCard(sql, {
+        id: "vps-1",
+        kind: "place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: { machine: { clientId: "vps-1.access" } },
+      });
+      return reconcileCloudflare({
+        sql,
+        graph: loadGraph(sql),
+        registry: createRegistry([]),
+        config: { ...config, client: cf },
+        now: 1_000_000_000_000,
+        expired: [],
+      });
+    });
+    expect(cf.lists).toBe(1);
+    const app = cf.calls.find((call) => call.op === "put" && call.kind === "access_app");
+    expect(app).toMatchObject({ key: ":sessions", id: "app-sessions" });
+  });
+
   it("holds the tunnels and sets a retry when the first read of the Access applications fails", async () => {
     const cf = new FakeCloudflare();
     cf.listAccessApps = () => Promise.reject(new Error("down"));
@@ -3175,7 +3205,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ).json()) as {
         text: string;
       };
-      expect(view.text).toBe("run ls -la in /srv on vps-1");
+      expect(view.text).toBe("run ls -la in /srv on vps-1, with the variables A");
       expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
       for (const changed of [
         { argv: ["ls", "-l"] },
@@ -3528,6 +3558,26 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         403,
         expect.stringContaining("reboot"),
       ]);
+      // A1: a host Action needs exec.run (or full control) on the machine; a Wire for deploys there is not enough.
+      const onMachine = (ops: string[]) =>
+        inObject((sql) =>
+          putWire(sql, {
+            id: "w-partner-store",
+            targetKind: "card",
+            targetId: "vps-1",
+            who: "partner",
+            level: "control",
+            ops,
+            needsPasskey: false,
+            asks: null,
+            endsAt: null,
+          }),
+        );
+      await onMachine(["deploy.compose_start"]);
+      expect((await deploy("partner", { restart, reboot })).status).toBe(403);
+      await onMachine(["exec.run"]);
+      expect((await deploy("partner", { restart, reboot })).status).toBe(200);
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-store'"));
       expect((await deploy("partner", { restart })).status).toBe(200);
       expect((await deploy("owner", { restart, reboot })).status).toBe(200);
       expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
@@ -3687,6 +3737,529 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(await daemon.next("pong", seen)).toEqual({ type: "pong" });
     } finally {
       daemon.socket.close();
+    }
+  });
+
+  type Grant = { pass: string; jobId: string; placeId: string };
+  /** partner runs `exec.run` on vps-1 with no Ask, and uses the store `my-secrets`. */
+  const partnerRuns = () =>
+    inObject((sql) => {
+      putWire(sql, {
+        id: "w-partner-asks",
+        targetKind: "card",
+        targetId: "vps-1",
+        who: "partner",
+        level: "control",
+        ops: ["exec.run"],
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-partner-store",
+        targetKind: "card",
+        targetId: "my-secrets",
+        who: "partner",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    });
+  /** Waits until the Job row of `jobId` is in `state`. */
+  const jobIn = async (jobId: string, state: string) => {
+    for (let i = 0; i < 100 && (await jobRow(jobId))?.state !== state; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return jobRow(jobId);
+  };
+
+  it("redeems a Pass only on its machine, before it expires and outside a Pause, with the store keys while their Wire holds", async () => {
+    const daemon = await execDaemon();
+    await partnerRuns();
+    expect(
+      (
+        await op("owner", "stores.set", {
+          cardId: "my-secrets",
+          key: "DB_URL",
+          value: "postgres://db",
+          preview: false,
+        })
+      ).status,
+    ).toBe(200);
+    try {
+      const { pair, thumbprint } = await sessionKey();
+      const call = async () =>
+        (
+          await op("partner", "exec.run", {
+            cardId: "vps-1",
+            argv: ["psql"],
+            env: { A: "1" },
+            secrets: ["my-secrets"],
+            key: thumbprint,
+          })
+        ).body.data as Grant;
+      // The store keys join the caller's own variables at the redeem, never before.
+      const grant = await call();
+      expect(await redeem(daemon, grant, pair, "n1")).toMatchObject({
+        ok: true,
+        job: { spec: { env: { DB_URL: "postgres://db", A: "1" } } },
+      });
+      // Another machine gets the answer of an unknown Pass.
+      const other = await call();
+      expect(
+        await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+          redeemPass(
+            durable.storage,
+            "vps-2" as never,
+            { passId: other.pass, nonce: "n2", proof: { signature: "", jwk: {} } },
+            Date.now(),
+            { inject: async () => ({}) },
+          ),
+        ),
+      ).toEqual({ ok: false, error: "No such Pass on this machine." });
+      const late = await call();
+      await inObject((sql) =>
+        sql.exec("UPDATE passes SET expires_at = ? WHERE job_id = ?", Date.now() - 1, late.jobId),
+      );
+      expect(await redeem(daemon, late, pair, "n3")).toMatchObject({ ok: false, error: "The Pass expired." });
+      // A5: the next Pass prunes the expired one, and the Job of a Pass that no daemon redeemed ends as canceled.
+      const paused = await call();
+      expect(await jobRow(late.jobId)).toMatchObject({ state: "canceled", endedAt: expect.any(Number) });
+      await op("owner", "pause.set", { paused: true });
+      expect(await redeem(daemon, paused, pair, "n4")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("paused"),
+      });
+      await op("owner", "pause.set", { paused: false });
+      const revoked = await call();
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-store'"));
+      expect(await redeem(daemon, revoked, pair, "n5")).toMatchObject({
+        ok: false,
+        error: "The Wire of this Session is gone.",
+      });
+
+      // The alarm prunes too, so a Job never waits for the next Pass; a redeemed Pass leaves its Job as it is.
+      await inObject((sql) =>
+        sql.exec(
+          "UPDATE passes SET expires_at = ? WHERE job_id IN (?, ?)",
+          Date.now() - 1,
+          revoked.jobId,
+          grant.jobId,
+        ),
+      );
+      expect((await jobRow(revoked.jobId))?.state).toBe("queued");
+      await runDurableObjectAlarm(v3Env.KITSHN.getByName("kitshn"));
+      expect(await jobRow(revoked.jobId)).toMatchObject({ state: "canceled", endedAt: expect.any(Number) });
+      expect((await jobRow(grant.jobId))?.state).toBe("queued");
+      expect(
+        await inObject((sql) =>
+          sql.exec("SELECT hash FROM passes WHERE job_id = ?", revoked.jobId).toArray(),
+        ),
+      ).toEqual([]);
+    } finally {
+      await op("owner", "pause.set", { paused: false });
+      await op("owner", "stores.delete", { cardId: "my-secrets", key: "DB_URL", preview: false });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("marks the dial Sessions of a daemon lost when it comes back with a new bootId, and leaves Jobs with a shim (A5)", async () => {
+    const status = (bootId: string) => ({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [],
+      user: "kitshn",
+      bootId,
+    });
+    let daemon = await execDaemon();
+    daemon.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
+    try {
+      daemon.send(status("boot-1"));
+      const { pair, thumbprint } = await sessionKey();
+      const forward = (await op("owner", "exec.forward", { cardId: "vps-1", port: 5432, key: thumbprint }))
+        .body.data as Grant;
+      expect((await redeem(daemon, forward, pair, "n")).ok).toBe(true);
+      daemon.send({ type: "job-report", jobId: forward.jobId, event: { kind: "start" } });
+      const detached = (
+        await op("owner", "exec.run", { cardId: "vps-1", argv: ["sleep", "9"], detach: true })
+      ).body.data as { jobId: string };
+      expect((await jobIn(forward.jobId, "running"))?.state).toBe("running");
+      expect((await jobRow(detached.jobId))?.state).toBe("running");
+      // The same daemon process reconnects: nothing ends.
+      daemon.socket.close();
+      daemon = await execDaemon();
+      daemon.send(status("boot-1"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect((await jobRow(forward.jobId))?.state).toBe("running");
+      // A new process: its dial Session is gone, and the job-shim of the detached Job reports for itself.
+      daemon.send(status("boot-2"));
+      expect(await jobIn(forward.jobId, "lost")).toMatchObject({
+        state: "lost",
+        endedAt: expect.any(Number),
+      });
+      expect((await jobRow(detached.jobId))?.state).toBe("running");
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("closes on reconnect the Sessions whose Wire went while the daemon was away, once, and counts a deleted store as a revoke (A6)", async () => {
+    let daemon = await execDaemon();
+    await partnerRuns();
+    await inObject((sql) => {
+      putCard(sql, {
+        id: "tmp-store",
+        kind: "secret-store",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+      putWire(sql, {
+        id: "w-partner-tmp",
+        targetKind: "card",
+        targetId: "tmp-store",
+        who: "partner",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    });
+    try {
+      const { pair, thumbprint } = await sessionKey();
+      const open = async (secrets: string[], nonce: string) => {
+        const grant = (
+          await op("partner", "exec.run", { cardId: "vps-1", argv: ["top"], secrets, key: thumbprint })
+        ).body.data as Grant;
+        expect((await redeem(daemon, grant, pair, nonce)).ok).toBe(true);
+        daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "start" } });
+        expect((await jobIn(grant.jobId, "running"))?.state).toBe("running");
+        return grant;
+      };
+      // A store that goes away closes the Session of its Job, and the push to the daemons still runs.
+      const stored = await open(["tmp-store"], "s1");
+      const seen = daemon.messages.length;
+      await inObject((sql) => {
+        sql.exec("DELETE FROM wires WHERE id = 'w-partner-tmp'");
+        sql.exec("DELETE FROM cards WHERE id = 'tmp-store'");
+      });
+      expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases!" })).status).toBe(
+        200,
+      );
+      expect(await daemon.next("sessions-close", seen)).toEqual({
+        type: "sessions-close",
+        jobIds: [stored.jobId],
+        reason: "revoked",
+      });
+
+      // The Wire goes while the daemon is away: the close waits for its reconnect.
+      const grant = await open([], "s2");
+      daemon.socket.close();
+      for (let i = 0; i < 100; i++) {
+        const list = (await (await send("owner", "/api/plugins")).json()) as PluginsList;
+        if (!list.machines.find((each) => each.placeId === "vps-1")?.connected) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect((await op("owner", "wire.delete", { wireId: "w-partner-asks" })).status).toBe(200);
+      daemon = await execDaemon();
+      expect(await daemon.next("sessions-close")).toEqual({
+        type: "sessions-close",
+        jobIds: [grant.jobId],
+        reason: "revoked",
+      });
+      // Once: the next graph change closes nothing again.
+      const after = daemon.messages.length;
+      expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases" })).status).toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(daemon.messages.slice(after).filter((message) => message.type === "sessions-close")).toEqual([]);
+    } finally {
+      await inObject((sql) => {
+        sql.exec("DELETE FROM wires WHERE id = 'w-partner-tmp'");
+        sql.exec("DELETE FROM cards WHERE id = 'tmp-store'");
+      });
+      await op("owner", "room.rename", { roomId: "databases", name: "Databases" });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("starts a Job on approval only for the call that the Ask bound, while its caller holds the Wire and kitshn runs (K-1780)", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
+    await askingWires(["exec.run"]);
+    const askIdOf = (answer: { body: unknown }) => String((answer.body as { askId?: string }).askId);
+    const stored = (askId: string) =>
+      inObject(
+        (sql) =>
+          JSON.parse(sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id = ?", askId).one().spec) as {
+            run?: { op: string; input: Record<string, unknown> };
+          },
+      );
+    const starts = () => daemon.messages.filter((message) => message.type === "job-start").length;
+    try {
+      const call = { cardId: "vps-1", argv: ["backup.sh"], detach: true };
+      // A raw variable stays out of the Ask, so its approval starts nothing: the caller sends the call again.
+      const withEnv = askIdOf(await op("partner", "exec.run", { ...call, env: { A: "1" } }));
+      expect((await stored(withEnv)).run).toBeUndefined();
+      expect((await approveOnce(withEnv)).status).toBe(200);
+      expect(starts()).toBe(0);
+
+      // The Ask keeps the input that its binding covers, as kitshn decoded it, never the raw input.
+      const asked = askIdOf(await op("partner", "exec.run", { ...call, junk: "x" }));
+      expect((await stored(asked)).run).toEqual({
+        op: "exec.run",
+        input: {
+          cardId: "vps-1",
+          argv: ["backup.sh"],
+          env: {},
+          cwd: null,
+          secrets: [],
+          stdin: false,
+          detach: true,
+        },
+        placeId: "vps-1",
+        passkey: false,
+        preview: false,
+      });
+      // A changed stored call does not start: its binding is no longer the one that the approver saw.
+      await inObject((sql) =>
+        sql.exec(
+          `UPDATE asks SET spec = json_set(spec, '$.run.input.argv', json('["rm","-rf","/"]')) WHERE id = ?`,
+          asked,
+        ),
+      );
+      const changed = await approveOnce(asked);
+      expect([changed.status, JSON.stringify(changed.body)]).toEqual([
+        403,
+        expect.stringContaining("no longer the one that the Ask showed"),
+      ]);
+      expect(starts()).toBe(0);
+
+      // During a Pause, an approval waits for Resume.
+      const inPause = askIdOf(await op("partner", "exec.run", call));
+      await op("owner", "pause.set", { paused: true });
+      expect((await approveOnce(inPause)).status).toBe(423);
+      await op("owner", "pause.set", { paused: false });
+      // Once the caller's Wire is gone, the approval starts nothing.
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-asks'"));
+      const gone = await approveOnce(inPause);
+      expect([gone.status, JSON.stringify(gone.body)]).toEqual([
+        403,
+        expect.stringContaining("no longer holds"),
+      ]);
+      expect(starts()).toBe(0);
+    } finally {
+      await op("owner", "pause.set", { paused: false });
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("refuses the re-send of an approved Action once its params, cwd, stores, stdin or the Action itself change", async () => {
+    const daemon = await execDaemon();
+    // A control Action: partner runs `use` Actions of groceries through the household with no Ask.
+    const restart = {
+      title: "Restart",
+      level: "control",
+      run: ["docker", "compose", "restart", "{service}"],
+      service: "web",
+      params: { service: { type: "enum", values: ["web", "worker"] } },
+    };
+    const before = await inObject((sql) => getCard(sql, "groceries"));
+    const setActions = (actions: unknown) =>
+      inObject((sql) =>
+        putCard(sql, { ...before!, body: { ...(before!.body as object), actions } as never }),
+      );
+    await setActions({ restart });
+    await askingWires(["action.restart"], "groceries");
+    try {
+      const { thumbprint } = await sessionKey();
+      const base = { cardId: "groceries", params: { service: "web" }, key: thumbprint };
+      const asked = await op("partner", "action.restart", base);
+      expect(asked.status).toBe(202);
+      const view = (await (
+        await send("owner", `/api/asks/${String((asked.body as { askId?: string }).askId)}`)
+      ).json()) as { text: string };
+      expect(view.text).toContain("run the Action restart (docker compose restart web)");
+      expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
+      for (const changed of [
+        { params: { service: "worker" } },
+        { cwd: "/srv" },
+        { secrets: ["my-secrets"] },
+        { stdin: true },
+      ]) {
+        const resent = await op("partner", "action.restart", { ...base, ...changed });
+        expect([JSON.stringify(changed), resent.status]).toEqual([JSON.stringify(changed), 202]);
+      }
+      // A redeploy that changes the Action changes what the approval covered.
+      await setActions({ restart: { ...restart, run: ["docker", "compose", "kill", "{service}"] } });
+      expect((await op("partner", "action.restart", base)).status).toBe(202);
+      await setActions({ restart });
+      expect((await op("partner", "action.restart", base)).status).toBe(200);
+    } finally {
+      await inObject((sql) => putCard(sql, before!));
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("defines Actions only by a deploy, only on Compose apps, and gives them only store keys that leave the host alone (A1, A2)", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) =>
+      message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
+    );
+    const restart = { title: "Restart", level: "use", run: ["docker", "compose", "restart"], service: "web" };
+    const before = await inObject((sql) => getCard(sql, "groceries"));
+    await inObject((sql) => {
+      putCard(sql, { ...before!, body: { ...(before!.body as object), actions: { restart } } as never });
+      putCard(sql, {
+        id: "t3-box",
+        kind: "t3-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: { actions: { restart } },
+      });
+      putCard(sql, {
+        id: "action-store",
+        kind: "secret-store",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        public: false,
+        body: {},
+      });
+    });
+    try {
+      // No kernel op writes Actions.
+      for (const [name, input] of [
+        [
+          "card.create",
+          { kind: "compose-app", roomId: PRIVATE_ROOM_ID, placeId: null, body: { actions: {} } },
+        ],
+        ["card.set_data", { cardId: "groceries", data: { actions: { restart } } }],
+      ] as const) {
+        const refused = await op("owner", name, input);
+        expect([refused.status, JSON.stringify(refused.body)]).toEqual([
+          400,
+          expect.stringContaining("The actions of a card come from its deploy."),
+        ]);
+      }
+      // Only a Compose app has Actions.
+      const notApp = await op("owner", "action.restart", { cardId: "t3-box", wait: true });
+      expect([notApp.status, JSON.stringify(notApp.body)]).toEqual([
+        400,
+        expect.stringContaining("Compose app"),
+      ]);
+      // An Action takes no env from its caller.
+      expect(
+        (await op("owner", "action.restart", { cardId: "groceries", env: { A: "1" }, wait: true })).status,
+      ).toBe(400);
+      // A store key that steers the host never reaches an Action, at the start or at the redeem.
+      await op("owner", "stores.set", { cardId: "action-store", key: "TOKEN", value: "t", preview: false });
+      expect(
+        (await op("owner", "action.restart", { cardId: "groceries", secrets: ["action-store"], wait: true }))
+          .status,
+      ).toBe(200);
+      expect(daemon.messages.filter((message) => message.type === "job-start").at(-1)).toMatchObject({
+        spec: { kind: "action", env: { TOKEN: "t" } },
+      });
+      await op("owner", "stores.set", {
+        cardId: "action-store",
+        key: "LD_PRELOAD",
+        value: "/x.so",
+        preview: false,
+      });
+      const waited = await op("owner", "action.restart", {
+        cardId: "groceries",
+        secrets: ["action-store"],
+        wait: true,
+      });
+      expect([waited.status, JSON.stringify(waited.body)]).toEqual([
+        400,
+        expect.stringContaining("LD_PRELOAD"),
+      ]);
+      const { pair, thumbprint } = await sessionKey();
+      const grant = (
+        await op("owner", "action.restart", {
+          cardId: "groceries",
+          secrets: ["action-store"],
+          key: thumbprint,
+        })
+      ).body.data as Grant;
+      expect(await redeem(daemon, grant, pair, "n")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("LD_PRELOAD"),
+      });
+    } finally {
+      await inObject((sql) => {
+        putCard(sql, before!);
+        sql.exec("DELETE FROM \"values\" WHERE card_id = 'action-store'");
+        sql.exec("DELETE FROM cards WHERE id IN ('t3-box', 'action-store')");
+      });
+      daemon.socket.close();
+    }
+  });
+
+  it("checks exec.ssh before it asks or writes: never root, and only a key that kitshn can sign (A8)", async () => {
+    const rootDaemon = await execDaemon([], "root");
+    await askingWires(["exec.ssh"]);
+    const jobs = () => inObject((sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM jobs").one().n);
+    try {
+      const { thumbprint } = await sessionKey();
+      const good =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@laptop";
+      const root = await op("owner", "exec.ssh", {
+        cardId: "vps-1",
+        user: "root",
+        sshPublicKey: good,
+        key: thumbprint,
+      });
+      expect([root.status, JSON.stringify(root.body)]).toEqual([
+        403,
+        expect.stringContaining("never logs in as root"),
+      ]);
+      rootDaemon.socket.close();
+      const daemon = await execDaemon();
+      try {
+        const count = await jobs();
+        // The type alone, with no key after it.
+        const bad = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 me@laptop";
+        const owner = await op("owner", "exec.ssh", {
+          cardId: "vps-1",
+          user: "kitshn",
+          sshPublicKey: bad,
+          key: thumbprint,
+        });
+        expect(owner.status).toBe(400);
+        // partner would make an Ask: none comes for a call that can only fail.
+        const partner = await op("partner", "exec.ssh", {
+          cardId: "vps-1",
+          user: "kitshn",
+          sshPublicKey: bad,
+          key: thumbprint,
+        });
+        expect(partner.status).toBe(400);
+        expect(await jobs()).toBe(count);
+        expect(
+          await inObject((sql) =>
+            sql
+              .exec(
+                "SELECT id FROM asks WHERE caller = 'partner' AND shape = 'exec.ssh' AND state = 'pending'",
+              )
+              .toArray(),
+          ),
+        ).toEqual([]);
+      } finally {
+        daemon.socket.close();
+      }
+    } finally {
+      await dropWires();
+      rootDaemon.socket.close();
     }
   });
 });

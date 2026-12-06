@@ -1,6 +1,6 @@
 import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { sessionsAccess } from "./cloudflare.ts";
+import { RELAY_TOKEN_NAME, relayServiceToken, sessionsAccess } from "./cloudflare.ts";
 
 const place = (id: string, body: unknown) => ({
   id: id as CardId,
@@ -69,5 +69,46 @@ describe("sessionsAccess", () => {
       tokenIds: ["st-relay", "st-phone", "st-mac"],
     });
     expect(sessionsAccess(graph, null, () => null, null)).toBeNull();
+  });
+});
+
+describe("relayServiceToken", () => {
+  const account = (listed: unknown[]) => {
+    const calls: string[] = [];
+    return {
+      calls,
+      api: {
+        accountId: "acct",
+        call: async <T>(method: string, path: string): Promise<T> => {
+          calls.push(`${method} ${path}`);
+          if (method === "GET") return listed as T;
+          if (path.endsWith("/rotate")) return { client_id: "relay.access", client_secret: "new" } as T;
+          return { id: "st-new", client_id: "made.access", client_secret: "made" } as T;
+        },
+      },
+    };
+  };
+
+  it("gives a token of its name whose secret kitshn lost a new secret, and keeps its id", async () => {
+    const { calls, api } = account([{ id: "st-old", name: RELAY_TOKEN_NAME }]);
+    expect(await relayServiceToken(api)).toEqual({
+      id: "st-old",
+      clientId: "relay.access",
+      clientSecret: "new",
+    });
+    expect(calls).toEqual([
+      "GET /accounts/acct/access/service_tokens?name=kitshn%20sessions%20proxy",
+      "POST /accounts/acct/access/service_tokens/st-old/rotate",
+    ]);
+  });
+
+  it("makes the token when none of its name exists", async () => {
+    const { calls, api } = account([{ id: "st-x", name: "kitshn sessions proxy 2" }]);
+    expect(await relayServiceToken(api)).toEqual({
+      id: "st-new",
+      clientId: "made.access",
+      clientSecret: "made",
+    });
+    expect(calls.at(-1)).toBe("POST /accounts/acct/access/service_tokens");
   });
 });

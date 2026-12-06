@@ -48,8 +48,8 @@ import { answerableAsks, askUrl, askView, pendingAsks, sha256Hex, type AskSpec }
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { isExecOp, type ExecRuntime } from "./exec.ts";
-import { redeemPass } from "./passes.ts";
+import { isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { prunePasses, redeemPass } from "./passes.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
@@ -62,7 +62,12 @@ import {
 import { backups, dailyBackupCards, nextDailyBackupAt, type Backups, type BucketLister } from "./backup.ts";
 import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
-import { reconcileCloudflare, type AccountApi, type CloudflareConfig } from "./cloudflare.ts";
+import {
+  reconcileCloudflare,
+  relayServiceToken,
+  type AccountApi,
+  type CloudflareConfig,
+} from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import {
   ConnectBridge,
@@ -174,17 +179,10 @@ export const TAB_TAG = "kitshn:tab";
 const SSH_CA_SECRET = "ssh-ca";
 /** The name of the sealed Access service token of the session relay in the `secrets` table. */
 const RELAY_TOKEN_SECRET = "session-relay-token";
-/** The name of that service token in Access. */
-export const RELAY_TOKEN_NAME = "kitshn sessions proxy";
 
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
 type RelayToken = typeof RelayToken.Type;
-const ServiceTokenAnswer = Schema.Struct({
-  id: Schema.String,
-  client_id: Schema.String,
-  client_secret: Schema.String,
-});
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
@@ -472,17 +470,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const stored = await this.relayToken();
     if (stored !== null || account === null) return stored;
     try {
-      const token = Schema.decodeUnknownSync(ServiceTokenAnswer)(
-        await account.call("POST", `/accounts/${account.accountId}/access/service_tokens`, {
-          name: RELAY_TOKEN_NAME,
-          duration: "forever",
-        }),
-      );
-      const value: RelayToken = {
-        id: token.id,
-        clientId: token.client_id,
-        clientSecret: token.client_secret,
-      };
+      const value: RelayToken = await relayServiceToken(account);
       await writeSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET, JSON.stringify(value));
       return value;
     } catch (tokenError) {
@@ -1730,11 +1718,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     } catch (offlineError) {
       console.error("v3 offline episodes not read", offlineError);
     }
+    // A5: an expired Pass that no daemon redeemed ends its Job, so the Job never stays queued.
+    const pass = store.nextPassExpiry(sql);
     const times = [
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
       daily,
       offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
+      pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
     ].filter((time): time is number => time !== null);
     if (times.length === 0) return;
     const next = Math.min(...times);
@@ -1800,6 +1791,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const now = Date.now();
       for (const expiredBundle of sweepExpiredBundles(this.ctx.storage.sql, now))
         this.onBundleDone(expiredBundle);
+      try {
+        const sql = this.ctx.storage.sql;
+        const ended = this.ctx.storage.transactionSync(() => prunePasses(sql, now));
+        if (ended.length > 0) this.publish(ended.map(jobEvent));
+      } catch (passError) {
+        console.error("v3 expired Passes not pruned", passError);
+      }
       const expired = store.expiredWires(this.ctx.storage.sql, now);
       this.reconcileAgain = false;
       let due: number | null;

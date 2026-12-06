@@ -59,7 +59,14 @@ import { sha256Hex } from "./asks.ts";
 import { DeployActions, checkHostActions } from "./deploy.ts";
 import { endJob, jobEvent, startedJob } from "./exec.ts";
 import { pauseModeOf } from "./op.ts";
-import { preparePass, revokedJobs, sessionUrls, storePass, type RedeemResult } from "./passes.ts";
+import {
+  dropRevokedGates,
+  preparePass,
+  revokedJobs,
+  sessionUrls,
+  storePass,
+  type RedeemResult,
+} from "./passes.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import {
@@ -417,6 +424,14 @@ export const REVOKED_REASON = "revoked";
 export const LOCKDOWN_REASON = "lockdown";
 
 /**
+ * A5: the Job kinds that live in the daemon process itself, with no job-shim: a dial Session (`exec.ssh`,
+ * `exec.forward`, `ports.connect`) or a Session of a plugin op. A restart of the daemon ends them.
+ */
+const IN_DAEMON_JOB_KINDS: readonly JobKind[] = ["exec.ssh", "exec.forward", "ports.connect", "session"];
+/** The `meta` key of the `bootId` that the daemon of a place sent last. */
+const bootKey = (placeId: CardId) => `daemon-boot:${placeId}`;
+
+/**
  * The daemon sockets of one Durable Object. Socket state lives in attachments, so it survives hibernation. Waiting
  * calls live in memory: a request that waits on them keeps the object awake.
  */
@@ -598,6 +613,8 @@ export class ConnectBridge {
     });
     await this.pushTo(socket, current, Date.now());
     for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
+    // A6: a Wire that went away, or a lockdown that began, while this daemon was away still closes its Sessions.
+    this.closeSessions(graph(), Date.now(), attachment.placeId);
   }
 
   /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
@@ -643,6 +660,7 @@ export class ConnectBridge {
           user: message.user ?? null,
           plugins: message.plugins,
         });
+        this.booted(attachment.placeId, message.bootId);
         return this.updateV3(socket);
       case "result": {
         const pending = this.calls.get(message.id);
@@ -699,6 +717,29 @@ export class ConnectBridge {
         ? { type: "session-redeemed", requestId: message.requestId, ok: true, job: result.job }
         : { type: "session-redeemed", requestId: message.requestId, ok: false, error: result.error },
     );
+  }
+
+  /**
+   * A5: a new `bootId` of a place means that its daemon restarted, so the running Jobs that lived in its process are
+   * `lost`. A daemon that sends none, or the first id that kitshn hears, ends nothing.
+   */
+  private booted(placeId: CardId, bootId: string | undefined) {
+    if (bootId === undefined) return;
+    const sql = this.ctx.storage.sql;
+    const before = store.getMeta(sql, bootKey(placeId));
+    if (before === bootId) return;
+    store.putMeta(sql, bootKey(placeId), bootId);
+    if (before === null) return;
+    const now = Date.now();
+    const lost = sql
+      .exec<{ id: string; kind: string }>(
+        "SELECT id, kind FROM jobs WHERE place_id = ? AND state = 'running'",
+        placeId,
+      )
+      .toArray()
+      .filter(({ kind }) => (IN_DAEMON_JOB_KINDS as readonly string[]).includes(kind))
+      .flatMap(({ id }) => endJob(sql, id, "lost", now) ?? []);
+    if (lost.length > 0) this.publish(lost.map(jobEvent));
   }
 
   /** `job-report`: the life of a Job of this machine. A Job of another machine stays as it is. */
@@ -919,21 +960,41 @@ export class ConnectBridge {
    */
   async pushGrants(graph: Graph, now: number): Promise<void> {
     this.closeSessions(graph, now);
-    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) await this.pushTo(socket, graph, now);
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
+      try {
+        await this.pushTo(socket, graph, now);
+      } catch (pushError) {
+        // A socket that closed meanwhile keeps the others from nothing; its daemon gets every table on its reconnect.
+        console.warn("v3 grant push to a daemon failed", pushError);
+      }
+    }
   }
 
-  /** `sessions-close` for the Jobs whose Session the rule refuses now; in a lockdown, for every Session. */
-  closeSessions(graph: Graph, now: number): void {
+  /**
+   * `sessions-close` for the Jobs whose Session the rule refuses now; in a lockdown, for every Session. With `placeId`,
+   * only for the daemon of that place, which just connected (A6). A Job drops its revoked gates once its daemon got the
+   * close, so a daemon that was away gets it on its reconnect, and a connected one gets it once.
+   */
+  closeSessions(graph: Graph, now: number, placeId?: CardId): void {
     const sql = this.ctx.storage.sql;
     const lockdown = pauseModeOf(sql) === "lockdown";
-    const revoked = lockdown ? new Map<CardId, null>() : revokedJobs(sql, graph, now);
-    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
+    const revoked = lockdown ? new Map<CardId, JobId[]>() : revokedJobs(sql, graph, now);
+    for (const socket of this.ctx.getWebSockets(placeId === undefined ? DAEMON_TAG : placeTag(placeId))) {
       const attachment = attachmentOf(socket);
       if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) continue;
-      const jobIds = revoked.get(attachment.placeId);
-      if (lockdown) send(socket, { type: "sessions-close", jobIds: null, reason: LOCKDOWN_REASON });
-      else if (jobIds !== undefined && jobIds !== null && jobIds.length > 0)
-        send(socket, { type: "sessions-close", jobIds, reason: REVOKED_REASON });
+      const jobIds = revoked.get(attachment.placeId) ?? [];
+      try {
+        if (lockdown) send(socket, { type: "sessions-close", jobIds: null, reason: LOCKDOWN_REASON });
+        else if (jobIds.length > 0) {
+          send(socket, { type: "sessions-close", jobIds, reason: REVOKED_REASON });
+          dropRevokedGates(sql, graph, now, jobIds);
+        }
+      } catch (sendError) {
+        console.warn(
+          `v3 sessions-close not sent to ${attachment.placeId}; it goes on its reconnect`,
+          sendError,
+        );
+      }
     }
   }
 
@@ -1123,8 +1184,12 @@ export class ConnectBridge {
             output: Schema.Unknown,
             run: (context) =>
               !plugin.external && name === COMPOSE_DEPLOY_OP
-                ? this.composeDeploy(placeId, cardId, rawInput, context.caller.memberId, () =>
-                    this.call(placeId, message(context.caller.memberId)),
+                ? this.composeDeploy(
+                    placeId,
+                    cardId,
+                    rawInput,
+                    { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
+                    () => this.call(placeId, message(context.caller.memberId)),
                   )
                 : this.call(placeId, message(context.caller.memberId)),
           })
@@ -1190,7 +1255,7 @@ export class ConnectBridge {
       createdAt: now,
     };
     const sql = this.ctx.storage.sql;
-    const grant = this.ctx.storage.transactionSync(() => {
+    const { grant, ended } = this.ctx.storage.transactionSync(() => {
       store.putJob(sql, job);
       return storePass(
         sql,
@@ -1212,7 +1277,7 @@ export class ConnectBridge {
         now,
       );
     });
-    this.publish([jobEvent(job)]);
+    this.publish([...ended.map(jobEvent), jobEvent(job)]);
     return grant;
   }
 
@@ -1225,7 +1290,7 @@ export class ConnectBridge {
     placeId: CardId,
     cardId: CardId,
     rawInput: unknown,
-    caller: MemberId,
+    caller: { readonly memberId: MemberId; readonly passkey: boolean },
     deploy: () => Promise<unknown>,
   ): Promise<unknown> {
     const decoded = Schema.decodeUnknownOption(DeployActions)(rawInput);
@@ -1298,7 +1363,14 @@ export class ConnectBridge {
         reject(new PluginError("internal", `${placeId} did not answer ${what} in time.`));
       }, timeoutMs);
       this.calls.set(id, { placeId, resolve, reject, timer });
-      send(connected.socket, build(id));
+      try {
+        send(connected.socket, build(id));
+      } catch (sendError) {
+        // The socket closed meanwhile: no answer comes, so nothing waits for one.
+        clearTimeout(timer);
+        this.calls.delete(id);
+        reject(new PluginError("offline", `The machine ${placeId} is not connected: ${String(sendError)}`));
+      }
     });
   }
 }

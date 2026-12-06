@@ -868,9 +868,19 @@ export const usePass = (sql: SqlStorage, hash: string, nonce: string): boolean =
     )
     .toArray().length === 1;
 
-/** Deletes the Passes that expired before `now`, so their specs leave the object. */
-export const prunePasses = (sql: SqlStorage, now: number): number =>
-  sql.exec("DELETE FROM passes WHERE expires_at <= ? RETURNING hash", now).toArray().length;
+/** Deletes the Passes that expired before `now`, so their specs leave the object. Returns the Jobs of those unredeemed. */
+export const prunePasses = (sql: SqlStorage, now: number): string[] =>
+  sql
+    .exec<{ job_id: string; used_nonce: string | null }>(
+      "DELETE FROM passes WHERE expires_at <= ? RETURNING job_id, used_nonce",
+      now,
+    )
+    .toArray()
+    .flatMap((row) => (row.used_nonce === null ? [row.job_id] : []));
+
+/** When the next Pass expires, or null when none is stored. */
+export const nextPassExpiry = (sql: SqlStorage): number | null =>
+  first(sql.exec<{ at: number | null }>("SELECT min(expires_at) AS at FROM passes").toArray())?.at ?? null;
 
 // ── secrets (of the kernel itself; never in the state export) ────────────────
 

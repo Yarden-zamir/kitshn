@@ -416,6 +416,41 @@ export interface AccountApi {
   readonly call: CloudflareApi["call"];
 }
 
+/** The name of the Access service token of the session relay. */
+export const RELAY_TOKEN_NAME = "kitshn sessions proxy";
+const ServiceTokenAnswer = Schema.Struct({
+  id: Schema.String,
+  client_id: Schema.String,
+  client_secret: Schema.String,
+});
+const RotatedToken = Schema.Struct({ client_id: Schema.String, client_secret: Schema.String });
+const ListedTokens = Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }));
+
+/**
+ * A new secret for the service token of the session relay. A token of that name whose secret kitshn lost, such as
+ * after a write that failed once the token was made, gets a new secret in place, so its id, which the `kitshn
+ * sessions` app admits, stays. Else kitshn makes the token.
+ */
+export async function relayServiceToken(
+  account: AccountApi,
+): Promise<{ readonly id: string; readonly clientId: string; readonly clientSecret: string }> {
+  const base = `/accounts/${account.accountId}/access/service_tokens`;
+  const listed = Schema.decodeUnknownSync(ListedTokens)(
+    await account.call("GET", `${base}?name=${encodeURIComponent(RELAY_TOKEN_NAME)}`),
+  );
+  const existing = listed.find((token) => token.name === RELAY_TOKEN_NAME);
+  if (existing !== undefined) {
+    const rotated = Schema.decodeUnknownSync(RotatedToken)(
+      await account.call("POST", `${base}/${existing.id}/rotate`),
+    );
+    return { id: existing.id, clientId: rotated.client_id, clientSecret: rotated.client_secret };
+  }
+  const made = Schema.decodeUnknownSync(ServiceTokenAnswer)(
+    await account.call("POST", base, { name: RELAY_TOKEN_NAME, duration: "forever" }),
+  );
+  return { id: made.id, clientId: made.client_id, clientSecret: made.client_secret };
+}
+
 export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["serviceTokenId"] {
   const ids = new Map<string, string | null>();
   const add = (clientId: string, tokenId: string) => {
@@ -487,20 +522,22 @@ export async function reconcileCloudflare(input: {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
   const tunnels = placedTunnels(sql, graph, config);
-  // Every exposure and every placed card may need an Access application, which the engine may adopt.
+  const serviceTokenId = serviceTokenIds(sql, graph);
+  const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null);
+  // Every exposure, every placed card and the `kitshn sessions` app may need an Access application, which the engine
+  // may adopt. The sessions app exists as soon as a machine joins, before its daemon reports any exposure.
   const listed =
-    tunnels.size > 0 || exposures.length > 0
+    tunnels.size > 0 || exposures.length > 0 || (sessions?.hostnames.length ?? 0) > 0
       ? await listedAccessApps(sql, config.client, now)
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;
-  const serviceTokenId = serviceTokenIds(sql, graph);
   const plan = planDesired({
     graph,
     exposures,
     now,
     edgeScript: config.edgeScript,
     serviceTokenId,
-    sessions: sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null),
+    sessions,
     pauseMode: pauseModeOf(sql),
     teamName: config.teamName,
     accessApps,

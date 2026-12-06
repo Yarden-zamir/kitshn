@@ -275,6 +275,7 @@ export function readStateSummary(
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
+    zone: source.deployment()?.zone || null,
     pauseMode: pauseModeOf(source.sql),
     rooms: visible.rooms.map((room) => roomView(scope, room)),
     cards: visible.cards.map((card) => cardView(registry, scope, card)),

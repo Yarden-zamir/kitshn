@@ -310,6 +310,7 @@ async function run(
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
+  if (setsActions(call)) throw invalid("The actions of a card come from its deploy.");
   const text = renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {});
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write.
@@ -318,6 +319,8 @@ async function run(
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
+  // Before the gate too: a Wire that gives more than the caller holds is refused whoever approves it.
+  if (call.op === "wire.set") capWire(graph, caller, call.input, now);
 
   if (caller.plugin !== null) {
     // Checked on the graph that the write uses, with no await in between.
@@ -337,7 +340,6 @@ async function run(
       ? ({ kind: "run", approval: null } as const)
       : gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
-  if (call.op === "wire.set") capWire(graph, caller, call.input, now);
   const used = gated.approval;
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
@@ -996,7 +998,7 @@ async function answer(
       plugin: null,
     };
     try {
-      await runExec(storage, runCaller, run.op, run.input, now, plugins, true);
+      await runExec(storage, runCaller, run.op, run.input, now, plugins, { argsHash: ask.argsHash });
     } catch (error) {
       // The approval stays recorded and used; the answer says why its Job did not start.
       const failed = toOpError(error);
@@ -1229,6 +1231,14 @@ function topLevelRoom(graph: Graph, id: RoomId) {
 }
 
 /** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
+/**
+ * A1: the Actions of a card come only from a recipe deploy, which checks who may define them (`checkHostActions`), so
+ * no kernel op writes `actions` into a card body.
+ */
+const setsActions = (call: AnyCall): boolean =>
+  (call.op === "card.create" && Object.hasOwn(call.input.body, "actions")) ||
+  (call.op === "card.set_data" && Object.hasOwn(call.input.data, "actions"));
+
 function changesTopRoom(call: AnyCall): boolean {
   switch (call.op) {
     case "card.create":

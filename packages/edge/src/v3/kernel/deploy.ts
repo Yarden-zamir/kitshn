@@ -190,20 +190,21 @@ export function readJobOutput(sql: SqlStorage, jobId: string, since = 0): { outp
  */
 export function checkHostActions(
   graph: Graph,
-  caller: MemberId,
+  caller: { readonly memberId: MemberId; readonly passkey: boolean },
   placeId: CardId,
   actions: Readonly<Record<string, RecipeAction>> | undefined,
   now: number,
 ): void {
   const host = Object.entries(actions ?? {}).filter(([, action]) => action.service === undefined);
   if (host.length === 0) return;
-  const requirements: Requirement[] = [
-    { ...cardTarget(placeId), level: "control", op: "deploy.compose_start" },
-  ];
-  if (evaluateRule(graph, { caller, passkey: false, requirements }, now).verdict !== "run")
+  // A1: a host Action runs a command on the machine, so it needs what `exec.run` needs there: `exec.run` or full
+  // control. A Wire for deploys only, such as `deploy.compose_start`, is not enough.
+  const requirements: Requirement[] = [{ ...cardTarget(placeId), level: "control", op: "exec.run" }];
+  const request = { caller: caller.memberId, passkey: caller.passkey, requirements };
+  if (evaluateRule(graph, request, now).verdict !== "run")
     throw new PluginError(
       "refused",
-      `The Actions ${host.map(([name]) => name).join(", ")} run on the host, so they need control on the machine ${placeId}. Give them a service, or deploy as a member who controls the machine.`,
+      `The Actions ${host.map(([name]) => name).join(", ")} run on the host, so they need exec.run on the machine ${placeId}. Give them a service, or deploy as a member who may run commands on the machine.`,
     );
 }
 
@@ -660,7 +661,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           config.validateHostnames?.(input.cardId, input.hostnames);
           checkHostActions(
             loadGraph(sql),
-            context.caller.memberId,
+            { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
             card.placeId as CardId,
             input.actions,
             context.now,
