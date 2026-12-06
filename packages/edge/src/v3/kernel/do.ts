@@ -45,11 +45,12 @@ import {
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
 import { answerableAsks, askUrl, askView, pendingAsks, sha256Hex, type AskSpec } from "./asks.ts";
-import { askBindingKey, secretOnce, secretsKey } from "./secrets.ts";
+import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { isExecOp, type ExecRuntime } from "./exec.ts";
 import { redeemPass } from "./passes.ts";
+import { passHash, sessionHostname } from "../shared/session.ts";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
@@ -170,6 +171,15 @@ export const TAB_TAG = "kitshn:tab";
 
 /** The name of the sealed SSH CA in the `secrets` table. */
 const SSH_CA_SECRET = "ssh-ca";
+/** The name of the sealed Access service token of the session relay in the `secrets` table. */
+const RELAY_TOKEN_SECRET = "session-relay-token";
+/** The name of that service token in Access. */
+export const RELAY_TOKEN_NAME = "kitshn sessions proxy";
+
+/** The Access service token of the session relay, as the `secrets` table keeps it. */
+const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
+type RelayToken = typeof RelayToken.Type;
+const ServiceTokenAnswer = Schema.Struct({ id: Schema.String, client_id: Schema.String, client_secret: Schema.String });
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
@@ -435,6 +445,68 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       Object.assign(values, output.values);
     }
     return values;
+  }
+
+  /** The service token of the session relay, or null while kitshn has none. */
+  private async relayToken(): Promise<RelayToken | null> {
+    const key = this.secretsKey();
+    if (key === null) return null;
+    const text = await readSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET);
+    return text === null ? null : Schema.decodeUnknownSync(Schema.fromJsonString(RelayToken))(text);
+  }
+
+  /**
+   * The service token of the session relay (plan #401, section 3), made once through the API token, so the Worker
+   * reaches session hosts behind the `kitshn sessions` app. It lives sealed in `secrets`, never in the state export.
+   * The reconciler calls it before each run. A failure is logged, and the relay stays off until a later run.
+   */
+  private async ensureRelayToken(): Promise<RelayToken | null> {
+    const key = this.secretsKey();
+    const account = this.accountApi();
+    if (key === null) return null;
+    const stored = await this.relayToken();
+    if (stored !== null || account === null) return stored;
+    try {
+      const token = Schema.decodeUnknownSync(ServiceTokenAnswer)(
+        await account.call("POST", `/accounts/${account.accountId}/access/service_tokens`, {
+          name: RELAY_TOKEN_NAME,
+          duration: "forever",
+        }),
+      );
+      const value: RelayToken = { id: token.id, clientId: token.client_id, clientSecret: token.client_secret };
+      await writeSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET, JSON.stringify(value));
+      return value;
+    } catch (tokenError) {
+      console.error("v3 made no service token for the session relay; it stays off", tokenError);
+      return null;
+    }
+  }
+
+  /**
+   * RPC of the Worker: where the relay (`/session` on the admin host) sends the WebSocket of a Pass, for a browser
+   * that cannot reach the session host itself. The host comes from the stored Pass, never from the request, and only
+   * the caller of the Pass gets it. The relay adds its own service token; the Pass and its key proof still decide.
+   */
+  async sessionRelay(
+    identity: typeof ForwardedCaller.Type,
+    passId: string,
+  ): Promise<
+    | { readonly ok: true; readonly host: string; readonly clientId: string; readonly clientSecret: string }
+    | { readonly ok: false; readonly status: number; readonly message: string }
+  > {
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    const memberId = findLeaf(graph, identity.verifier, identity.externalId);
+    const pass = store.getPass(sql, await passHash(passId));
+    const now = Date.now();
+    if (memberId === null || pass === null || pass.caller !== memberId || pass.expiresAt <= now || pass.usedNonce !== null)
+      return { ok: false, status: 404, message: "No such Pass for you." };
+    const zone = this.deployment()?.zone ?? null;
+    const host = zone === null ? null : sessionHostname(pass.placeId, zone);
+    const token = await this.relayToken();
+    if (host === null || token === null)
+      return { ok: false, status: 503, message: "This kitshn has no session relay. Open the direct URL." };
+    return { ok: true, host, clientId: token.clientId, clientSecret: token.clientSecret };
   }
 
   /** What the exec ops need (exec.ts); undefined without `/connect`. */
@@ -1662,6 +1734,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.retryWorkerRoutes.clear();
       this.clearWorkerRouteBackoff(pending);
     }
+    const relay = await this.ensureRelayToken();
     const result = await reconcileCloudflare({
       sql,
       graph: loadGraph(sql),
@@ -1669,6 +1742,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       config,
       now,
       expired,
+      relayTokenId: relay?.id ?? null,
     });
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants();

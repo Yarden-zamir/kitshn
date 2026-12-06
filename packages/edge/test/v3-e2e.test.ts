@@ -38,6 +38,7 @@ import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "../src/v3/shared/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
+import { putBundleRecord } from "../src/v3/kernel/deploy.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession } from "../src/v3/shared/session.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
@@ -3447,6 +3448,120 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(again.accepted["sshCaPublicKey"]).toBe(caLine);
       again.socket.close();
     } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("keeps the Actions of a deploy in the card body, and runs one from its params only", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest((message) =>
+      message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
+    );
+    const bundle = async () => {
+      const bundleId = crypto.randomUUID();
+      await inObject((sql) =>
+        putBundleRecord(sql, bundleId, {
+          cardId: "groceries" as never,
+          placeId: "vps-1" as never,
+          createdAt: Date.now(),
+        }),
+      );
+      return bundleId;
+    };
+    const deploy = async (who: Who, actions: unknown) =>
+      op(who, "deploy.compose_start", {
+        cardId: "groceries",
+        bundleId: await bundle(),
+        file: "compose.yaml",
+        hostnames: ["groceries.example.com"],
+        port: null,
+        environment: "production",
+        recipeKey: "groceries",
+        env: {},
+        dump: null,
+        actions,
+      });
+    const restart = {
+      title: "Restart",
+      level: "use",
+      run: ["docker", "compose", "restart", "{service}"],
+      service: "web",
+      params: { service: { type: "enum", values: ["web", "worker"] } },
+    };
+    const reboot = { title: "Reboot", level: "control", run: ["sudo", "reboot"] };
+    try {
+      // partner controls the app but not the machine, so it cannot define an Action that runs on the host.
+      await inObject((sql) =>
+        putWire(sql, {
+          id: "w-partner-asks",
+          targetKind: "card",
+          targetId: "groceries",
+          who: "partner",
+          level: "control",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+      const refused = await deploy("partner", { restart, reboot });
+      expect([refused.status, JSON.stringify(refused.body)]).toEqual([
+        403,
+        expect.stringContaining("reboot"),
+      ]);
+      expect((await deploy("partner", { restart })).status).toBe(200);
+      expect((await deploy("owner", { restart, reboot })).status).toBe(200);
+      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
+        actions: { restart, reboot },
+      });
+
+      // The caller sends params only; the argv comes from the card, and a param fills one element.
+      const ran = await op("partner", "action.restart", {
+        cardId: "groceries",
+        params: { service: "worker" },
+        wait: true,
+      });
+      expect(ran.status).toBe(200);
+      expect(daemon.messages.filter((message) => message.type === "job-start").at(-1)).toMatchObject({
+        spec: {
+          kind: "action",
+          cardId: "groceries",
+          service: "web",
+          argv: ["docker", "compose", "restart", "worker"],
+        },
+      });
+      expect(
+        (
+          await op("partner", "action.restart", {
+            cardId: "groceries",
+            params: { service: "web; rm" },
+            wait: true,
+          })
+        ).status,
+      ).toBe(400);
+      // `action.run` is the same call under the rule of `action.<name>`.
+      const viaTool = await op("partner", "action.run", {
+        cardId: "groceries",
+        action: "restart",
+        params: { service: "web" },
+        wait: true,
+      });
+      expect(viaTool.status).toBe(200);
+      expect((await op("partner", "action.nope", { cardId: "groceries", wait: true })).status).toBe(404);
+      await inObject((sql) => sql.exec("DELETE FROM wires WHERE id = 'w-partner-asks'"));
+      // `use` through the household runs `restart`; `reboot` needs control.
+      expect(
+        (
+          await op("partner", "action.restart", {
+            cardId: "groceries",
+            params: { service: "web" },
+            wait: true,
+          })
+        ).status,
+      ).toBe(200);
+      expect((await op("partner", "action.reboot", { cardId: "groceries", wait: true })).status).toBe(403);
+    } finally {
+      await dropWires();
       daemon.socket.close();
     }
   });

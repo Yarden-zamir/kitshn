@@ -22,6 +22,7 @@ import {
 import { Schema } from "effect";
 import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
+import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { holdsTopRoom } from "./state.ts";
@@ -614,6 +615,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           dump: Schema.NullOr(
             Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
           ),
+          /**
+           * The Actions of the recipe (plan #401, section 5), which the deploy writes to the `actions` key of the card
+           * body; `{}` removes them. Missing: the card keeps the Actions that it has.
+           */
+          actions: Schema.optionalKey(RecipeActions),
         }),
         output: Schema.Struct({ jobId: Schema.String, machine: Schema.String }),
         ...onCard("control"),
@@ -624,6 +630,29 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (card.placeId === null)
             throw new PluginError("invalid", `Card ${input.cardId} runs on no machine.`);
           config.validateHostnames?.(input.cardId, input.hostnames);
+          // A host Action (no `service`) runs on the machine itself, so only who controls the machine defines one. A
+          // Compose Action runs inside the project's containers, which the deploy controls already.
+          const hostActions = Object.entries(input.actions ?? {}).filter(
+            ([, action]) => action.service === undefined,
+          );
+          if (hostActions.length > 0) {
+            const request = {
+              caller: context.caller.memberId,
+              passkey: false,
+              requirements: [
+                {
+                  ...cardTarget(card.placeId as CardId),
+                  level: "control" as const,
+                  op: "deploy.compose_start",
+                },
+              ],
+            };
+            if (evaluateRule(loadGraph(sql), request, context.now).verdict !== "run")
+              throw new PluginError(
+                "refused",
+                `The Actions ${hostActions.map(([name]) => name).join(", ")} run on the host, so they need control on the machine ${card.placeId}. Give them a service, or deploy as a member who controls the machine.`,
+              );
+          }
           const bundle = getBundleRecord(sql, input.bundleId);
           if (bundle === null || bundle.cardId !== input.cardId || bundle.placeId !== card.placeId)
             throw new PluginError("invalid", `Bundle ${input.bundleId} does not belong to ${input.cardId}.`);
@@ -639,6 +668,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostnames: [...input.hostnames],
             project: input.cardId,
             status: "online",
+            ...(input.actions === undefined ? {} : { actions: input.actions }),
           } as store.Json;
           if (JSON.stringify(prevBody) !== JSON.stringify(nextBody)) {
             store.putCard(sql, { ...card, body: nextBody });

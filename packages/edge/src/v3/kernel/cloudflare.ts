@@ -24,8 +24,10 @@ import {
   type Exposure,
   type PlanInput,
   type PlacedTunnel,
+  type SessionsAccess,
 } from "../reconcile/plan.ts";
-import { placeMachines, tunnelHostProblem } from "./connect.ts";
+import { isSessionHost, placeMachines, tunnelHostProblem } from "./connect.ts";
+import { sessionHostname } from "../shared/session.ts";
 import { cardHostnames, daemonTunnels, zoneIdForHost, type DaemonTunnel, type Zone } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -134,6 +136,8 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
     }
     return desired.flatMap(({ hostname, target }): Exposure[] => {
       const lower = hostname.toLowerCase();
+      // Only the daemon of a machine holds its session host (plan #401).
+      if (isSessionHost(lower)) return [];
       if (target.kind === "worker" || target.kind === "tunnel") {
         if (config.reservedHosts.has(lower)) return [];
         if (
@@ -438,6 +442,34 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
   };
 }
 
+/**
+ * Who the `kitshn sessions` app admits (plan #401): every person leaf, the service token of every token leaf and of
+ * every machine, and the relay token of the Worker. Its hosts are the session hosts of the machines. null without a
+ * zone. A leaf with no service token id stays out, as in `policiesOf`.
+ */
+export function sessionsAccess(
+  graph: Graph,
+  zone: string | null,
+  serviceTokenId: PlanInput["serviceTokenId"],
+  relayTokenId: string | null,
+): SessionsAccess | null {
+  if (zone === null) return null;
+  const machines = placeMachines(graph);
+  const hostnames = [...machines.keys()].flatMap((placeId) => sessionHostname(placeId, zone) ?? []);
+  const people: string[] = [];
+  const tokenIds: string[] = relayTokenId === null ? [] : [relayTokenId];
+  for (const member of graph.members.values()) {
+    if (member.kind !== "leaf") continue;
+    if (member.verifier === "person") people.push(member.externalId);
+    // A `place` leaf of an attested subject has no service token: only a machine's own leaf does.
+    else if (member.verifier === "token" || (member.verifier === "place" && machines.has(member.externalId as CardId))) {
+      const tokenId = serviceTokenId({ verifier: member.verifier, externalId: member.externalId });
+      if (tokenId !== null) tokenIds.push(tokenId);
+    }
+  }
+  return { hostnames, people, tokenIds };
+}
+
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
   readonly sql: SqlStorage;
@@ -446,6 +478,8 @@ export async function reconcileCloudflare(input: {
   readonly config: CloudflareConfig;
   readonly now: number;
   readonly expired: readonly store.Wire[];
+  /** The Access service token id of the Worker's session relay; null while it has none. */
+  readonly relayTokenId?: string | null;
 }): Promise<ReconcileResult> {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
@@ -456,12 +490,14 @@ export async function reconcileCloudflare(input: {
       ? await listedAccessApps(sql, config.client, now)
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;
+  const serviceTokenId = serviceTokenIds(sql, graph);
   const plan = planDesired({
     graph,
     exposures,
     now,
     edgeScript: config.edgeScript,
-    serviceTokenId: serviceTokenIds(sql, graph),
+    serviceTokenId,
+    sessions: sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null),
     pauseMode: pauseModeOf(sql),
     teamName: config.teamName,
     accessApps,

@@ -42,6 +42,7 @@ import { rerunWorkflowRun } from "./plugins/github-app.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "./plugins/sql.ts";
 import { storesPlugin } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
+import { PASS_PARAM, SESSION_PATH } from "./shared/session.ts";
 
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
@@ -636,6 +637,45 @@ async function handleMachineBundleDownload(
   });
 }
 
+/** The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind, the Access cookie too. */
+const UPGRADE_HEADERS = [
+  "upgrade",
+  "sec-websocket-key",
+  "sec-websocket-version",
+  "sec-websocket-protocol",
+  "sec-websocket-extensions",
+];
+
+/**
+ * The session relay (plan #401, section 3): a browser opens `wss://<admin host>/session?pass=<pass>`, and the Worker
+ * passes the WebSocket on to the session host of the machine that the stored Pass names, with the relay's own Access
+ * service token. The Worker never reads the frames: the client proves its key to the daemon, which redeems the Pass.
+ */
+export async function relaySession(
+  request: Request,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+): Promise<Response> {
+  const refuse = (status: number, message: string) =>
+    Response.json({ ok: false, error: { code: status === 503 ? "offline" : "refused", message } }, { status });
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return refuse(426, "Expected a WebSocket.");
+  const pass = new URL(request.url).searchParams.get(PASS_PARAM);
+  if (pass === null || pass === "") return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
+  const identity = await verify(request);
+  if (identity === null) return refuse(401, "Sign in first.");
+  const target = await stub.sessionRelay(toForwardedCaller(identity, false), pass);
+  if (!target.ok) return refuse(target.status, target.message);
+  const headers = new Headers();
+  for (const name of UPGRADE_HEADERS) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  headers.set("cf-access-client-id", target.clientId);
+  headers.set("cf-access-client-secret", target.clientSecret);
+  // The 101 answer and its socket go back to the browser as they are.
+  return fetch(`https://${target.host}${SESSION_PATH}?${PASS_PARAM}=${encodeURIComponent(pass)}`, { headers });
+}
+
 export default {
   async fetch(request: Request, env: V3Env): Promise<Response> {
     let verify = verifiers.get(env);
@@ -666,6 +706,7 @@ export default {
         verify,
         url.pathname.slice("/connect/bundle/".length),
       );
+    if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
     // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;
