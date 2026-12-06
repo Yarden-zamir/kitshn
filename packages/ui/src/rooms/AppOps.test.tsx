@@ -10,6 +10,7 @@ import {
   type JobView,
   type MemberId,
   type RoomId,
+  type WireId,
 } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -174,9 +175,7 @@ describe("CardOps", () => {
     renderOps({ jobs });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
     await userEvent.click(within(list).getByRole("button", { name: "Attach" }));
-    await waitFor(() =>
-      expect(jobs.attach).toHaveBeenCalledWith("riffle", "j1", "key-1", { passkey: false }),
-    );
+    await waitFor(() => expect(jobs.attach).toHaveBeenCalledWith("riffle", "j1", "key-1", {}));
     await userEvent.click(within(list).getByRole("button", { name: "Stop" }));
     expect(jobs.stop).toHaveBeenCalledWith("riffle", "j1", { passkey: false, intent: undefined });
   });
@@ -189,6 +188,87 @@ describe("CardOps", () => {
     renderOps({ jobs, viewer: "dana" as MemberId });
     const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
     expect(within(list).queryByRole("button", { name: /^(Attach|Stop)/ })).toBeNull();
+  });
+
+  it("reads the output of an ended Job of another caller only after the passkey that jobs.output needs", async () => {
+    const jobs = fakeJobs([
+      job("j1", { kind: "exec.run", state: "succeeded", exitCode: 0, caller: "t3-studio" as MemberId }),
+    ]);
+    // You hold control on Machines through a passkey Wire.
+    renderOps({ card: graph.cards.get("studio" as CardId)!, jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    await userEvent.click(within(list).getByRole("button", { name: "Output" }));
+    const viewer = await screen.findByRole("region", { name: "Output of j1" });
+    expect(within(viewer).getByText("NOT STARTED")).toBeTruthy();
+    expect(jobs.output).not.toHaveBeenCalled();
+    await userEvent.click(within(viewer).getByRole("button", { name: "Open the output Passkey" }));
+    await waitFor(() =>
+      expect(jobs.output).toHaveBeenCalledWith("studio", "j1", { out: 0, err: 0 }, { passkey: true }),
+    );
+  });
+
+  it("asks Why before it attaches to a running Job of another caller that needs an approval", async () => {
+    const jobs = fakeJobs([
+      job("j1", { kind: "action", state: "running", caller: "claude-laptop" as MemberId }),
+    ]);
+    // Games asks dana before your control Wire runs.
+    renderOps({ card: graph.cards.get("valheim" as CardId)!, jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    await userEvent.click(within(list).getByRole("button", { name: "Attach" }));
+    const viewer = await screen.findByRole("region", { name: "Output of j1" });
+    expect(jobs.attach).not.toHaveBeenCalled();
+    await userEvent.click(within(viewer).getByRole("button", { name: "Open the output Approval" }));
+    const why = await screen.findByRole("dialog", { name: "Ask dana" });
+    await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "Check the save");
+    await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
+    await waitFor(() =>
+      expect(jobs.attach).toHaveBeenCalledWith("valheim", "j1", "key-1", { intent: "Check the save" }),
+    );
+  });
+
+  it("offers the output of an ended Job on a Wire of jobs.output alone, which attach would refuse", async () => {
+    const outputOnly = buildGraph({
+      ...demo,
+      wires: [
+        ...demo.wires,
+        {
+          id: "w-riffle-sam" as WireId,
+          targetKind: "card",
+          targetId: "riffle" as CardId,
+          who: "sam" as MemberId,
+          level: "control",
+          ops: ["jobs.output"],
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    });
+    const jobs = fakeJobs([
+      job("j1", { kind: "exec.run", state: "failed", exitCode: 1 }),
+      job("j2", { kind: "exec.run", state: "running" }),
+    ]);
+    renderOps({ graph: outputOnly, viewer: "sam" as MemberId, jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    expect(within(list).queryByRole("button", { name: "Attach" })).toBeNull();
+    await userEvent.click(within(list).getByRole("button", { name: "Output" }));
+    await waitFor(() => expect(jobs.output).toHaveBeenCalledWith("riffle", "j1", { out: 0, err: 0 }, {}));
+  });
+
+  it("says the stop is under way only while the Job is still active", async () => {
+    const running = job("j1", { kind: "action", state: "running" });
+    const jobs = fakeJobs([running]);
+    const props = renderOps({ jobs });
+    const list = await screen.findByRole("region", { name: "Deploys / Jobs" });
+    await userEvent.click(within(list).getByRole("button", { name: "Stop" }));
+    expect(await within(list).findByText("Stopping the Job.")).toBeTruthy();
+    jobs.list.mockResolvedValue({
+      ok: true,
+      data: { jobs: [{ ...running, state: "canceled", signal: "TERM" }] },
+    });
+    props.rerender(<CardOps {...props} refreshKey="j1 canceled" />);
+    expect(await within(list).findByRole("listitem", { name: "action canceled" })).toBeTruthy();
+    expect(within(list).queryByText("Stopping the Job.")).toBeNull();
   });
 
   it("hides the refused jobs read in plain text and keeps the lifecycle action", async () => {
@@ -238,9 +318,7 @@ describe("CardOps", () => {
       {},
       { passkey: false, intent: undefined },
     );
-    await waitFor(() =>
-      expect(jobs.attach).toHaveBeenCalledWith("riffle", "run-1", "key-1", { passkey: false }),
-    );
+    await waitFor(() => expect(jobs.attach).toHaveBeenCalledWith("riffle", "run-1", "key-1", {}));
   });
 
   it("checks the params of an Action before it sends them, as the Worker would", async () => {

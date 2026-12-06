@@ -23,7 +23,7 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
-import type { GateOptions } from "./impact.ts";
+import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
   LOST_TEXT,
   attachStream,
@@ -32,6 +32,7 @@ import {
   hasOutput,
   isActiveJob,
   jobGate,
+  outputOp,
   spoolStream,
   type JobsSource,
 } from "./jobs.ts";
@@ -257,9 +258,8 @@ export function CardJobs(props: CardJobsProps) {
   const { card, graph, viewer, now, gateOptions, jobs, open, onOpen } = props;
   const openJob = open === null ? null : (jobs.find((job) => job.jobId === open) ?? null);
   // A Job that an Action just started is not in the list yet: its caller is the viewer, who needs no gate.
-  const passkey =
-    openJob !== null &&
-    jobGate(graph, viewer, card, openJob, "jobs.attach", now, gateOptions).kind === "passkey";
+  const gate =
+    openJob === null ? ALLOW : jobGate(graph, viewer, card, openJob, outputOp(openJob), now, gateOptions);
   return (
     <section className="card-ops" aria-label="Deploys / Jobs">
       <div className="label">Deploys / Jobs</div>
@@ -278,7 +278,7 @@ export function CardJobs(props: CardJobsProps) {
           {...props}
           jobId={open}
           job={openJob}
-          passkey={passkey}
+          gate={gate}
           onClose={() => onOpen(null)}
           cardId={card.id}
         />
@@ -299,14 +299,15 @@ function JobRow({
   onOpen,
   onChanged,
 }: CardJobsProps & { readonly job: JobView }) {
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  // `stopping`: kitshn took the stop. It shows only while the Job is still active in the list.
+  const [outcome, setOutcome] = useState<Outcome | "stopping" | null>(null);
   const exit = exitText(job);
   const stop = async (passkey: boolean, intent: string | undefined) => {
     try {
       const result = await source.stop(card.id, job.jobId, { passkey, intent });
       setOutcome(
         result.ok
-          ? { text: "Stopping the Job.", askId: null }
+          ? "stopping"
           : {
               text: resultNotice(result) ?? "kitshn refused the stop.",
               askId: "askId" in result ? result.askId : null,
@@ -318,11 +319,12 @@ function JobRow({
     }
   };
   const live = isActiveJob(job);
-  // An ended Job's output is a read of its caller or of `control`, as `jobs.output` checks it; its gate is the attach one.
+  const shownOutcome: Outcome | null =
+    outcome !== "stopping" ? outcome : live ? { text: "Stopping the Job.", askId: null } : null;
   const canOpen =
     hasOutput(job) &&
     open !== job.jobId &&
-    jobGate(graph, viewer, card, job, "jobs.attach", now, gateOptions).kind !== "deny";
+    jobGate(graph, viewer, card, job, outputOp(job), now, gateOptions).kind !== "deny";
   const stopGate = jobGate(graph, viewer, card, job, "jobs.stop", now, gateOptions);
   const canStopIt = canStop(job) && stopGate.kind !== "deny";
   return (
@@ -357,7 +359,7 @@ function JobRow({
           )}
         </div>
       )}
-      {outcome !== null && <OutcomeNote outcome={outcome} />}
+      {shownOutcome !== null && <OutcomeNote outcome={shownOutcome} />}
     </li>
   );
 }
@@ -367,22 +369,28 @@ function JobOutput({
   cardId,
   jobId,
   job,
-  passkey,
+  gate,
   onClose,
 }: Pick<CardJobsProps, "source"> & {
   readonly cardId: CardId;
   readonly jobId: JobId;
   /** null: the list does not hold it yet (an Action just started it), so it attaches. */
   readonly job: JobView | null;
-  /** The attach goes through the passkey Access app (K-1723). */
-  readonly passkey: boolean;
+  /** The gate of `jobs.attach` or `jobs.output` for the viewer: a passkey or an Ask waits for the viewer to start it. */
+  readonly gate: Gate;
   readonly onClose: () => void;
 }) {
-  const [stream] = useState<StreamSource>(() =>
-    job === null || isActiveJob(job)
-      ? attachStream(source, cardId, jobId, { passkey })
-      : spoolStream(source, cardId, job),
-  );
+  const [streams] = useState(() => {
+    const streamOf = (opts: { readonly passkey?: boolean; readonly intent?: string }): StreamSource =>
+      job === null || isActiveJob(job)
+        ? attachStream(source, cardId, jobId, opts)
+        : spoolStream(source, cardId, job, opts);
+    return {
+      plain: streamOf({}),
+      passkey: streamOf({ passkey: true }),
+      ask: (intent: string) => streamOf({ intent }),
+    };
+  });
   return (
     <div className="job-output">
       <div className="card-panel-row">
@@ -392,7 +400,15 @@ function JobOutput({
           Close
         </Button>
       </div>
-      <SessionViewer source={stream} label={`Output of ${job?.summary ?? jobId}`} againLabel={null} />
+      <SessionViewer
+        source={streams.plain}
+        passkeySource={streams.passkey}
+        askSource={streams.ask}
+        gate={gate}
+        label={`Output of ${job?.summary ?? jobId}`}
+        startLabel="Open the output"
+        againLabel={null}
+      />
     </div>
   );
 }
