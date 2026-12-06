@@ -23,6 +23,7 @@ import {
   PROTOCOL_ERROR,
   connect,
   redeemOverLink,
+  wsTransport,
 } from "./connect.ts";
 import { readIdentity } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
@@ -156,6 +157,7 @@ async function setup(
       clientSecret: "secret",
     },
     version: "3.0.0-test",
+    bootId: "boot-1",
     os: "test",
     user: "kitshn",
     host: options.host ?? new PluginHost([demo]),
@@ -195,6 +197,8 @@ describe("/connect handshake (K-1704)", () => {
     const status = await worker.next("status");
     // K-638: the Worker signs `exec.ssh` certificates for this user only.
     expect(status.user).toBe("kitshn");
+    // A5 of plan #401: the Worker tells a restart of the daemon from a reconnect by this id.
+    expect(status.bootId).toBe("boot-1");
     expect(status.plugins).toEqual([
       {
         plugin: "demo",
@@ -208,6 +212,24 @@ describe("/connect handshake (K-1704)", () => {
       },
     ]);
     expect((await worker.next("exposures")).exposures).toHaveLength(1);
+  });
+
+  it("drops a socket whose handshake does not finish in time, and keeps one that kitshn knows has no key", async () => {
+    // A socket that went half-open before the challenge: nothing ever comes.
+    const silent = await setup({ extra: { handshakeMs: 50 } });
+    expect(await silent.closed).toBe(DEAD_LINK);
+    const keyless = await setup({ key: null, extra: { handshakeMs: 50 } });
+    keyless.worker.send({ type: "challenge", challenge: "c", fingerprint: null });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(keyless.worker.seen.closed).toBeNull();
+  });
+
+  it("sends nothing on a socket that is not open yet, instead of throwing", async () => {
+    const worker = fakeWorker();
+    const ws = new WebSocket(worker.server.replace("http", "ws"));
+    onTestFinished(() => ws.close());
+    expect(ws.readyState).toBe(WebSocket.CONNECTING);
+    expect(() => wsTransport(ws).send("early")).not.toThrow();
   });
 
   it("gives status only without a key, and closes on a message before accepted", async () => {

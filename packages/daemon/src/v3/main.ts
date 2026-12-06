@@ -6,33 +6,10 @@ import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { exitLog, updateGate } from "../boot.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
+import { USAGE, defaultPluginSocket } from "./cli-shared.ts";
 
 declare const KITSHN_VERSION: string;
 const VERSION = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
-
-export const USAGE = `usage: kitshn run [--data <folder>] [--config <machine.json>] [--server <url>] [--socket <path>]
-       kitshn status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]
-                                               this machine, its key and its daemon (asks the plugin socket)
-       kitshn state [--json] [--as-machine] [--config <machine.json>] [--server <url>]
-                                               the Rooms, cards, places, Wires and Asks that this identity reaches
-       kitshn inspect [<cardId>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]
-                                               the diagnostics of a card, or of the whole kitshn without one
-       kitshn plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]
-                                               the edge and machine plugins, their ops, and the runtime flags
-       kitshn ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]
-                                               the ops that this machine can call (/mcp tools/list)
-       kitshn version [--json]
-Environment: KITSHN_SERVER and KITSHN_PLUGINS_SOCKET stand for --server and --socket; the flags win.
-On a joined machine, every command that calls kitshn (state, ops, op, logs, deploy, share) takes the server from
-machine.json when KITSHN_SERVER is not set, and needs one identity:
-  KITSHN_ATTEST=<token>  the attested plugin subject alone, with the machine token for Access
-  KITSHN_ATTEST_FILE=<file>  the same, with the token read from the file on each command
-  KITSHN_TOKEN=<id>:<secret>  that service token
-  --as-machine           the whole machine, with the token of machine.json
-The machine token goes only to the server of machine.json. A user that cannot read machine.json sends a command
-with KITSHN_ATTEST or KITSHN_ATTEST_FILE through the daemon on KITSHN_PLUGINS_SOCKET, which adds the machine token.
-With no --socket, no KITSHN_PLUGINS_SOCKET and no socket of its own, it uses /run/kitshn-plugins/plugins.sock when that exists.
-join, rekey, service, skill, servers and ssh install set the machine up: kitshn <command> --help shows each one.`;
 
 /** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */
 const READ_COMMANDS = ["state", "ops", "plugins", "inspect"] as const;
@@ -149,9 +126,6 @@ export type Command =
 
 const isPlatform = (os: string): os is Platform => os === "linux" || os === "darwin" || os === "win32";
 
-/** The plugin socket of a daemon that no flag or variable names: `plugins.sock` in `data`, or a pipe on Windows. */
-export const defaultPluginSocket = (os: Platform, data: string) =>
-  os === "win32" ? "\\\\.\\pipe\\kitshn-plugins" : posix.join(data, "plugins.sock");
 /** The plugin socket of the daemon: `KITSHN_PLUGINS_SOCKET` when it is not empty, else `defaultPluginSocket`. */
 const pluginSocketOf = (os: Platform, env: Record<string, string | undefined>, data: string) =>
   env["KITSHN_PLUGINS_SOCKET"] || defaultPluginSocket(os, data);
@@ -353,4 +327,9 @@ async function main() {
   }
 }
 
-if (import.meta.main) await main();
+// No top-level await: a module that the entry loads would wait for the entry, which waits for it (self.ts).
+if (import.meta.main)
+  main().catch((error: unknown) => {
+    console.error(`kitshn: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  });

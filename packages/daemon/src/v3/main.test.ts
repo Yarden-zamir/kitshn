@@ -22,6 +22,7 @@ import { globalSkillPaths, installGlobalSkill } from "../skill.ts";
 import {
   allowedPlugins,
   groupIdOf,
+  liveChecks,
   prepareSocketFolder,
   readIdentity,
   startChores,
@@ -230,6 +231,20 @@ describe("the command of a daemon v3 start", () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["nope"]), m.io)).toBe(2);
     expect(m.err[0]).toContain("kitshn: kitshn does not know nope");
+    expect(m.calls).toEqual([]);
+  });
+});
+
+describe("kitshn ssh-shim", () => {
+  it("runs the ProxyCommand of kitshn ssh with no identity of its own, and a machine named proxy as a host", async () => {
+    const m = joined();
+    const shim = (argv: string[]) => ({ ...m.app(argv), kind: "ssh-shim" as const });
+    // The proxy mode needs the Session of its parent `kitshn ssh`, not a login or a token. 255 is the failure of ssh.
+    expect(await runMachineCommand(shim(["--kitshn-proxy", "m1"]), m.io)).toBe(255);
+    expect(m.err.at(-1)).toContain("runs under kitshn ssh");
+    // `proxy` is a host like any other: the command runs there, and so it needs an identity.
+    expect(await runMachineCommand(shim(["proxy", "uptime"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("--as-machine");
     expect(m.calls).toEqual([]);
   });
 });
@@ -697,6 +712,28 @@ async function agentUser(
 }
 
 describe("kitshn status (no kitshn 2 socket)", () => {
+  it("pings kitshn and probes sshd at the same time, so the daemon answers within the wait of the CLI", async () => {
+    const started: string[] = [];
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const checks = liveChecks(
+      async () => {
+        started.push("ping");
+        await slow;
+        return 12;
+      },
+      async () => {
+        started.push("ssh");
+        await slow;
+        return null;
+      },
+    );
+    await Promise.resolve();
+    expect(started).toEqual(["ping", "ssh"]);
+    release();
+    expect(await checks).toEqual({ pingMs: 12, sshProblem: null });
+  });
+
   it("reads machine.json and asks the daemon on the plugin socket", async () => {
     const m = joined();
     await serveDaemon(m.folder);

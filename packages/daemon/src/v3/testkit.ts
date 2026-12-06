@@ -57,9 +57,15 @@ export function fakeRunner(answer: (command: string, call: Call) => Partial<Ran>
   return { runner, calls, commands: () => calls.map((call) => call.argv.join(" ")) };
 }
 
-/** Waits until `check` holds, for at most two seconds. */
-export async function until(check: () => boolean, what = "the condition"): Promise<void> {
-  const end = Date.now() + 2000;
+/**
+ * A test that starts a job-shim starts a new process, which can take seconds on a busy machine: it waits up to
+ * `waitMs` for it, within a test timeout of `timeout`.
+ */
+export const SHIM = { waitMs: 20_000, timeout: 30_000 } as const;
+
+/** Waits until `check` holds, for at most `timeoutMs`. */
+export async function until(check: () => boolean, what = "the condition", timeoutMs = 2000): Promise<void> {
+  const end = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 5));

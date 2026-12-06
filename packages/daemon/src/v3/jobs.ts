@@ -181,7 +181,7 @@ export class JobHandle {
           if (frame.channel === "stdout" || frame.channel === "stderr")
             await this.#sink?.output(frame.bytes, frame.channel).catch(() => {});
           else if (frame.channel === "exit")
-            this.#end({ code: frame.code, signal: frame.signal, endedAt: Date.now() });
+            this.#end({ jobId: this.jobId, code: frame.code, signal: frame.signal, endedAt: Date.now() });
         }
         socket.resume();
       });
@@ -205,7 +205,7 @@ export class JobHandle {
       if (await this.connect()) return;
     }
     const exit = readJson<ShimExit>(join(this.folder, JOB_FILES.exit));
-    this.#end(exit ?? { code: null, signal: null, lost: true, endedAt: Date.now() });
+    this.#end(exit ?? { jobId: this.jobId, code: null, signal: null, lost: true, endedAt: Date.now() });
   }
 
   #end(exit: ShimExit) {
@@ -321,6 +321,7 @@ export class Jobs {
           : (ready.error ?? "the job-shim answered no ready");
       if (!existsSync(join(folder, JOB_FILES.exit)))
         writeJsonFile(join(folder, JOB_FILES.exit), {
+          jobId,
           code: null,
           signal: null,
           error,
@@ -342,9 +343,21 @@ export class Jobs {
     this.#running.set(handle.jobId, handle);
     void handle.ended.then((exit) => {
       this.#running.delete(handle.jobId);
-      if (exit.lost === true) writeJsonFile(join(handle.folder, JOB_FILES.exit), exit);
+      if (exit.lost === true) {
+        writeJsonFile(join(handle.folder, JOB_FILES.exit), exit);
+        this.options.log(`the Job ${handle.jobId} is lost: its shim is gone and left no end`);
+      }
       this.#report(handle.jobId, handle.folder);
     });
+  }
+
+  /** The Job of a folder: its shim, its Session with no process, or its end names it; null when none does. */
+  #jobIdOf(folder: string): JobId | null {
+    const named =
+      readJson<ShimInfo>(join(folder, JOB_FILES.info))?.jobId ??
+      readJson<{ jobId: string }>(join(folder, JOB_FILES.session))?.jobId ??
+      readJson<ShimExit>(join(folder, JOB_FILES.exit))?.jobId;
+    return typeof named === "string" ? (named as JobId) : null;
   }
 
   /**
@@ -368,7 +381,11 @@ export class Jobs {
   closeSession(jobId: JobId, status: ExitStatus) {
     const folder = this.folder(jobId);
     if (!existsSync(folder) || existsSync(join(folder, JOB_FILES.exit))) return;
-    writeJsonFile(join(folder, JOB_FILES.exit), { ...status, endedAt: this.#now() } satisfies ShimExit);
+    writeJsonFile(join(folder, JOB_FILES.exit), {
+      jobId,
+      ...status,
+      endedAt: this.#now(),
+    } satisfies ShimExit);
     this.#report(jobId, folder);
   }
 
@@ -418,10 +435,8 @@ export class Jobs {
     if (!existsSync(this.#root)) return;
     for (const name of readdirSync(this.#root)) {
       const folder = join(this.#root, name);
-      const info = readJson<ShimInfo>(join(folder, JOB_FILES.info));
-      const session = readJson<{ jobId: JobId }>(join(folder, JOB_FILES.session));
-      const jobId = (info?.jobId ?? session?.jobId) as JobId | undefined;
-      if (jobId === undefined) {
+      const jobId = this.#jobIdOf(folder);
+      if (jobId === null) {
         // A shim that never answered: its start failed and kitshn heard that from the caller.
         rmSync(folder, { recursive: true, force: true });
         continue;
@@ -430,26 +445,25 @@ export class Jobs {
         this.#report(jobId, folder);
         continue;
       }
-      if (info !== null) {
+      if (existsSync(join(folder, JOB_FILES.info))) {
+        // A shim that still runs can be busy or not listen yet: `recheck` connects again while it lives, and only
+        // then calls the Job lost. It runs on, so the start of the daemon never waits for it.
         const handle = new JobHandle(jobId, folder, this.options.log);
-        if (await handle.connect()) {
-          this.#track(handle);
+        this.#track(handle);
+        if (await handle.connect())
           this.options.log(`the Job ${jobId} still runs; the daemon follows it again`);
-          continue;
-        }
-        const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
-        if (exit !== null) {
-          this.#report(jobId, folder);
-          continue;
-        }
+        else void handle.recheck();
+        continue;
       }
+      // A Session with no process that was open when the daemon stopped.
       writeJsonFile(join(folder, JOB_FILES.exit), {
+        jobId,
         code: null,
         signal: null,
         lost: true,
         endedAt: this.#now(),
       } satisfies ShimExit);
-      this.options.log(`the Job ${jobId} is lost: its shim is gone and left no end`);
+      this.options.log(`the Job ${jobId} is lost: its Session was open when the daemon stopped`);
       this.#report(jobId, folder);
     }
     this.prune();
@@ -470,10 +484,8 @@ export class Jobs {
       const reported = join(folder, JOB_FILES.reported);
       const again = existsSync(reported);
       if (again && statSync(reported).mtimeMs < since) continue;
-      const jobId =
-        readJson<ShimInfo>(join(folder, JOB_FILES.info))?.jobId ??
-        readJson<{ jobId: string }>(join(folder, JOB_FILES.session))?.jobId;
-      if (jobId !== undefined) this.#report(jobId as JobId, folder, again);
+      const jobId = this.#jobIdOf(folder);
+      if (jobId !== null) this.#report(jobId, folder, again);
     }
   }
 

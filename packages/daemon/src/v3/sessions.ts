@@ -10,6 +10,7 @@
 // 30 s. The client never names an argv or a port: both come from the spec that the Worker stored with the Pass.
 import type { CardId, JobId } from "@kitshn/core/client";
 import {
+  CHANNELS,
   INITIAL_CREDIT_BYTES,
   KEEPALIVE_MS,
   PASS_PARAM,
@@ -37,6 +38,7 @@ import {
   SESSION_EXPOSURE_PLUGIN,
   type Service,
   type WaitResult,
+  actionEnvProblem,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -70,14 +72,22 @@ export interface SessionDeps {
 type ProcessSpec = Extract<JobSpec, { kind: "run" | "action" }>;
 
 /**
- * The process of a `run` or `action` spec. An Action of a Compose service runs inside that service with
- * `docker compose exec -T`; its variables go by name (`-e NAME`), so their values stay off the argv.
+ * The process of a `run` or `action` spec: the environment of the daemon plus the variables of the spec. An Action
+ * gets its variables only from its `--secrets` stores, and each name passes `actionEnvProblem` first, so no store
+ * value changes how `docker` or the host program runs. An Action of a Compose service runs inside that service with
+ * `docker compose exec -T`; its variables go by name (`-e NAME`), so their values stay off the argv, and `--` keeps
+ * the service name from reading as a flag. Throws when the spec breaks a rule.
  */
 export function processOf(
   spec: ProcessSpec,
   home: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): JobProcess {
+  if (spec.kind === "action")
+    for (const name of Object.keys(spec.env)) {
+      const problem = actionEnvProblem(name);
+      if (problem !== null) throw new Error(problem);
+    }
   const base: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) if (value !== undefined) base[name] = value;
   const all = { ...base, ...spec.env };
@@ -93,6 +103,7 @@ export function processOf(
         "-T",
         ...(spec.cwd === null ? [] : ["-w", spec.cwd]),
         ...Object.keys(spec.env).flatMap((name) => ["-e", name]),
+        "--",
         spec.service,
         program,
         ...args,
@@ -412,16 +423,40 @@ function processSession(
   };
 }
 
+/** One TCP stream of a dial Session. */
+interface DialStream {
+  readonly socket: Socket;
+  /** The output of the port, in order; the `close` of the daemon goes after its last write. */
+  chain: Promise<void>;
+  /** The daemon sent `close`: the port finished writing, or the stream failed. */
+  sentClose: boolean;
+  /** The client sent `close`: it finished writing. */
+  clientClosed: boolean;
+}
+
 /**
- * TCP streams to loopback ports: each `dial` opens one to a port of the spec, and nothing else. A `close` from either
- * side ends the stream both ways, as the CLI reads it; a refused or failed stream gets an `exit` with the error first.
+ * TCP streams to loopback ports: each `dial` opens one to a port of the spec, and nothing else. A stream half-closes
+ * (decision A3 of plan #401): a `close` says that its sender finished writing, so the receiver ends that direction and
+ * keeps the other one, as TCP does. The stream ends when both sides sent `close`, or on an error of either side: the
+ * side that failed sends `exit` with the error and `close`, and the daemon drops the TCP connection. A refused `dial`
+ * gets the same `exit` and `close`.
  */
 function dialSession(session: Session, ports: readonly number[]): SessionKind {
-  const streams = new Map<number, { socket: Socket; chain: Promise<void>; ended: boolean }>();
+  const streams = new Map<number, DialStream>();
   const fail = (stream: number, error: string) => {
     session.send({ channel: "exit", stream, code: null, signal: null, error });
     session.send({ channel: "close", stream });
   };
+  /**
+   * The stream is over: its number is free for the next `dial`, and a late event of its old socket (its `close`, a
+   * write callback) never touches a new stream of the same number.
+   */
+  const finish = (stream: number, entry: DialStream) => {
+    if (streams.get(stream) !== entry) return;
+    streams.delete(stream);
+    session.dropStream(stream);
+  };
+  const current = (stream: number, entry: DialStream) => streams.get(stream) === entry;
   return {
     frame(frame) {
       switch (frame.channel) {
@@ -432,46 +467,82 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           if (!ports.includes(port)) return fail(stream, `the port ${port} is not part of this Session`);
           if (streams.size >= MAX_STREAMS)
             return fail(stream, `a Session opens at most ${MAX_STREAMS} streams`);
-          const socket = connectTcp({ host: "127.0.0.1", port });
-          const entry = { socket, chain: Promise.resolve(), ended: false };
+          // Half-open: the end of one direction leaves the other one open.
+          const socket = connectTcp({ host: "127.0.0.1", port, allowHalfOpen: true });
+          const entry: DialStream = {
+            socket,
+            chain: Promise.resolve(),
+            sentClose: false,
+            clientClosed: false,
+          };
           streams.set(stream, entry);
           session.openStream(stream);
-          /** The end of the stream goes after its last output. */
-          const end = (error: string | null) => {
-            if (entry.ended) return;
-            entry.ended = true;
-            entry.chain = entry.chain.then(() =>
-              error === null ? session.send({ channel: "close", stream }) : fail(stream, error),
-            );
+          const sendClose = () => {
+            if (entry.sentClose || !current(stream, entry)) return;
+            entry.sentClose = true;
+            session.send({ channel: "close", stream });
+            if (entry.clientClosed) finish(stream, entry);
           };
           socket.on("data", (chunk: Buffer) => {
             socket.pause();
             entry.chain = entry.chain
-              .then(() => session.write(stream, "stdout", chunk))
+              .then(() => (current(stream, entry) ? session.write(stream, "stdout", chunk) : undefined))
               .finally(() => socket.resume());
           });
-          socket.on("end", () => end(null));
-          socket.on("error", (error) => end(`127.0.0.1:${port}: ${errorText(error)}`));
+          // The port finished writing; the client may still write to it.
+          socket.on("end", () => (entry.chain = entry.chain.then(sendClose)));
+          // The client hears the error even when the port had finished writing: its upload failed. A second `close`
+          // never goes, since the client may take the number again once it has both.
+          socket.on("error", (error) => {
+            if (current(stream, entry)) {
+              session.send({
+                channel: "exit",
+                stream,
+                code: null,
+                signal: null,
+                error: `127.0.0.1:${port}: ${errorText(error)}`,
+              });
+              if (!entry.sentClose) session.send({ channel: "close", stream });
+              entry.sentClose = true;
+            }
+            finish(stream, entry);
+            socket.destroy();
+          });
           socket.on("close", () => {
-            end(null);
-            if (streams.get(stream) === entry) streams.delete(stream);
-            entry.chain = entry.chain.then(() => session.dropStream(stream));
+            entry.chain = entry.chain.then(() => {
+              sendClose();
+              finish(stream, entry);
+            });
           });
           return;
         }
         case "stdin": {
           const entry = streams.get(frame.stream);
-          if (entry === undefined || entry.socket.destroyed) return;
+          if (entry === undefined || entry.clientClosed || entry.socket.destroyed) return;
           const size = frame.bytes.byteLength;
-          entry.socket.write(frame.bytes, () => session.grant(frame.stream, size));
+          entry.socket.write(frame.bytes, () => {
+            if (current(frame.stream, entry)) session.grant(frame.stream, size);
+          });
           return;
         }
         case "close": {
           const entry = streams.get(frame.stream);
+          if (entry === undefined || entry.clientClosed) return;
+          // The client finished writing: the port gets its end after the writes in flight, and its output still
+          // flows back.
+          entry.clientClosed = true;
+          entry.socket.end();
+          if (entry.sentClose) finish(frame.stream, entry);
+          return;
+        }
+        case "exit": {
+          // The local socket of the client failed (A3): it sends `exit` with the error, then `close`. Only that
+          // stream ends: its TCP connection goes, and nothing more goes back on it.
+          if (frame.stream === 0)
+            return session.close(SESSION_CLOSE.protocol, "a stream Session takes no exit on stream 0");
+          const entry = streams.get(frame.stream);
           if (entry === undefined) return;
-          // The client is gone from this stream: nothing more goes back on it.
-          entry.ended = true;
-          session.dropStream(frame.stream);
+          finish(frame.stream, entry);
           entry.socket.destroy();
           return;
         }
@@ -517,7 +588,15 @@ function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { 
   }
   session.passthrough = true;
   const plugin = route.open(context, {
-    send: (frame) => session.sendRaw(frame),
+    send(frame) {
+      // The `exit` of stream 0 is the end of the op, so its Job ends with that status. socket.ts checked the frame.
+      if (frame[0] === CHANNELS.exit) {
+        const decoded = decodeFrame(frame);
+        if (decoded.channel === "exit" && decoded.stream === 0)
+          session.ownStatus = { code: decoded.code, signal: decoded.signal };
+      }
+      session.sendRaw(frame);
+    },
     end(error) {
       if (error !== null) {
         session.ownStatus = { code: null, signal: null };

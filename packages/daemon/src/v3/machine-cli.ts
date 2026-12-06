@@ -13,7 +13,8 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
 import type { Platform } from "../service.ts";
-import { type Command, type DaemonConfig, USAGE, defaultPluginSocket } from "./main.ts";
+import { USAGE, defaultPluginSocket } from "./cli-shared.ts";
+import type { Command, DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
 import type { LocalStatus } from "./protocol.ts";
 
@@ -541,9 +542,16 @@ async function app(
   io: MachineIo,
   shim = false,
 ): Promise<number> {
-  const { runCli, runSshShim, COMMANDS, SERVER_COMMANDS, USAGE: APP_USAGE } = await import("kitshn/v3");
+  const {
+    runCli,
+    runSshShim,
+    COMMANDS,
+    SERVER_COMMANDS,
+    SSH_PROXY_FLAG,
+    USAGE: APP_USAGE,
+  } = await import("kitshn/v3");
   // The ProxyCommand of `kitshn ssh` joins the Session of its parent, so it needs no identity.
-  if (shim && argv[0] === "proxy") return runSshShim(argv, io);
+  if (shim && argv[0] === SSH_PROXY_FLAG) return runSshShim(argv, io);
   const asMachine = argv.includes(AS_MACHINE);
   // runCli checks the flags itself and knows no --as-machine.
   const args = argv.filter((arg) => arg !== AS_MACHINE);

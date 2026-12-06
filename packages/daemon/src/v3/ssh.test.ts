@@ -1,8 +1,17 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { sessionProblem } from "./session-health.ts";
-import { caFileOf, keepCaKey, sshProblem, sshdConfigChange, trustedCaOf } from "./ssh.ts";
+import {
+  type SshTrustIo,
+  caFileOf,
+  installSshTrust,
+  keepCaKey,
+  sameCaPath,
+  sshProblem,
+  sshdConfigChange,
+  trustedCaOf,
+} from "./ssh.ts";
 import { tempFolder } from "./testkit.ts";
 
 const CA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl kitshn";
@@ -26,6 +35,87 @@ describe("kitshn ssh install", () => {
     ).toBeNull();
     const windows = sshdConfigChange("Port 22\r\n", "C:\\Program Data\\ssh\\ca.pub", null);
     expect(windows?.text).toContain('\r\nTrustedUserCAKeys "C:\\Program Data\\ssh\\ca.pub"\r\nPort 22\r\n');
+  });
+
+  /** An sshd in a temp folder: `-T` answers `effective`, `-t` answers `checks`. */
+  function machine(options: { main: string; effective?: string; checks?: boolean }) {
+    const folder = tempFolder();
+    const paths = {
+      config: join(folder, "sshd_config"),
+      dropIns: join(folder, "sshd_config.d"),
+      ca: join(folder, "kitshn_user_ca.pub"),
+    };
+    writeFileSync(paths.config, options.main.split("DROPINS").join(paths.dropIns));
+    const owned: string[] = [];
+    const io: SshTrustIo = {
+      platform: "linux",
+      paths,
+      sshd: (args) =>
+        args[0] === "-T"
+          ? { ok: true, output: options.effective ?? "port 22\n" }
+          : { ok: options.checks ?? true, output: "line 1: Bad configuration option" },
+      own: (file) => owned.push(file),
+    };
+    return { paths, io, owned, dropIn: join(paths.dropIns, "00-kitshn.conf") };
+  }
+
+  it("trusts the CA through a drop-in, in a drop-in folder that it makes, with files of root", () => {
+    const m = machine({ main: "Include DROPINS/*.conf\nPort 22\n" });
+    installSshTrust(CA, m.io);
+    expect(readFileSync(m.dropIn, "utf8")).toContain(`TrustedUserCAKeys ${m.paths.ca}\n`);
+    expect(readFileSync(m.paths.ca, "utf8")).toBe(`${CA}\n`);
+    expect(statSync(m.paths.ca).mode & 0o777).toBe(0o644);
+    expect(m.owned).toEqual([m.paths.ca, m.dropIn]);
+    expect(readFileSync(m.paths.config, "utf8")).toBe(`Include ${m.paths.dropIns}/*.conf\nPort 22\n`);
+  });
+
+  it("trusts the CA through a line at the top of the main config when it includes no drop-ins", () => {
+    const m = machine({ main: "Port 22\n" });
+    writeFileSync(m.paths.ca, "an old key\n", { mode: 0o600 });
+    installSshTrust(CA, m.io);
+    expect(readFileSync(m.paths.config, "utf8")).toContain(`\nTrustedUserCAKeys ${m.paths.ca}\nPort 22\n`);
+    // A file that existed gets the mode too.
+    expect(statSync(m.paths.ca).mode & 0o777).toBe(0o644);
+    expect(existsSync(m.paths.dropIns)).toBe(false);
+  });
+
+  it("puts every file back when sshd -t refuses the config", () => {
+    const dropIns = machine({ main: "Include DROPINS/*.conf\n", checks: false });
+    expect(() => installSshTrust(CA, dropIns.io)).toThrow("sshd -t refused the config");
+    expect(existsSync(dropIns.paths.ca)).toBe(false);
+    expect(existsSync(dropIns.paths.dropIns)).toBe(false);
+    const main = machine({ main: "Port 22\n", checks: false });
+    writeFileSync(main.paths.ca, "an old key\n");
+    expect(() => installSshTrust(CA, main.io)).toThrow("sshd -t refused the config");
+    expect(readFileSync(main.paths.ca, "utf8")).toBe("an old key\n");
+    expect(readFileSync(main.paths.config, "utf8")).toBe("Port 22\n");
+  });
+
+  it("refuses a machine whose sshd trusts another CA file, and a symlink at the CA path, and writes nothing", () => {
+    const other = machine({
+      main: "Port 22\n",
+      effective: "port 22\ntrustedusercakeys /etc/ssh/corp_ca.pub\n",
+    });
+    expect(() => installSshTrust(CA, other.io)).toThrow(
+      "sshd already trusts the CA file /etc/ssh/corp_ca.pub",
+    );
+    expect(existsSync(other.paths.ca)).toBe(false);
+    expect(readFileSync(other.paths.config, "utf8")).toBe("Port 22\n");
+    const linked = machine({ main: "Port 22\n" });
+    const target = join(tempFolder(), "target");
+    writeFileSync(target, "keep\n");
+    symlinkSync(target, linked.paths.ca);
+    expect(() => installSshTrust(CA, linked.io)).toThrow("is a symlink");
+    expect(readFileSync(target, "utf8")).toBe("keep\n");
+    expect(readFileSync(linked.paths.config, "utf8")).toBe("Port 22\n");
+  });
+
+  it("knows its own CA file in sshd -T: on Windows with any case and either slash", () => {
+    const ca = "C:\\ProgramData\\ssh\\kitshn_user_ca.pub";
+    expect(sameCaPath("c:/programdata/ssh/kitshn_user_ca.pub", ca, "win32")).toBe(true);
+    expect(sameCaPath(`"${ca}"`, ca, "win32")).toBe(true);
+    expect(sameCaPath("C:\\ProgramData\\ssh\\corp.pub", ca, "win32")).toBe(false);
+    expect(sameCaPath("/etc/ssh/Kitshn_user_ca.pub", "/etc/ssh/kitshn_user_ca.pub", "linux")).toBe(false);
   });
 
   it("reads the CA file that sshd trusts from sshd -T", () => {

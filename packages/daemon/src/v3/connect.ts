@@ -183,12 +183,22 @@ export class LinkClosedError extends Error {
 const REDEEM_ANSWER_MS = 30_000;
 /** During a Worker deploy `/connect` drops for a moment: a redeem waits this long for the next connection. */
 export const REDEEM_WAIT_MS = 30_000;
-/** The close code of a socket that the daemon dropped because kitshn answered no ping. */
+/** The close code of a socket that the daemon dropped because kitshn answered no ping, or no handshake in time. */
 export const DEAD_LINK = 4008;
+/**
+ * kitshn sends `challenge` and `accepted` in this time after the daemon opens `/connect`, or the daemon drops the socket
+ * and connects again: a socket that went half-open during the handshake gets no keepalive yet.
+ */
+export const HANDSHAKE_MS = 30_000;
 
 export interface ConnectionDeps {
   readonly identity: MachineIdentity;
   readonly version: string;
+  /**
+   * A random id of this daemon process, which `status` sends (decision A5 of plan #401): a new id after a reconnect
+   * tells kitshn that the daemon restarted, so its Sessions with no job-shim are gone.
+   */
+  readonly bootId: string;
   readonly os: string;
   /** K-638: the OS user that the daemon runs as, the only principal of `exec.ssh`; missing when the OS names none. */
   readonly user?: string;
@@ -207,6 +217,8 @@ export interface ConnectionDeps {
   readonly health?: LinkHealth;
   /** How often the daemon pings; `KEEPALIVE_MS` when missing. */
   readonly keepaliveMs?: number;
+  /** How long the handshake may take; `HANDSHAKE_MS` when missing. */
+  readonly handshakeMs?: number;
   /** Why direct Sessions to this machine do not work, for `status`. */
   readonly sessionProblem?: () => string | null;
   readonly log: (text: string) => void;
@@ -276,6 +288,8 @@ export const PROTOCOL_ERROR = 4400;
 
 export class Connection {
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
+  /** kitshn has no key for this machine: it sent its challenge and waits for nothing more (K-1708). */
+  #keyless = false;
   /** The ops that run now; each stops when the WebSocket closes, as nobody waits for its answer. */
   readonly #calls = new Set<AbortController>();
   readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
@@ -305,6 +319,11 @@ export class Connection {
     return this.#phase === "accepted";
   }
 
+  /** The daemon still waits for a message of the handshake. A keyless connection waits for none. */
+  get handshaking() {
+    return (this.#phase === "challenged" || this.#phase === "answered") && !this.#keyless;
+  }
+
   #send(message: DaemonV3Message) {
     if (this.#phase === "closed") return;
     this.transport.send(JSON.stringify(message));
@@ -322,6 +341,7 @@ export class Connection {
       type: "status",
       version: this.deps.version,
       os: this.deps.os,
+      bootId: this.deps.bootId,
       plugins: this.deps.host.report(),
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
       ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
@@ -387,6 +407,7 @@ export class Connection {
     const { identity, log } = this.deps;
     if (this.#phase !== "challenged") return this.#refuse("the Worker sent a second challenge");
     if (message.fingerprint === null) {
+      this.#keyless = true;
       log("kitshn has no key for this machine, so it gets status only and no job (K-1708).");
       return;
     }
@@ -686,31 +707,33 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
     },
   });
   ws.binaryType = "arraybuffer";
-  const connection = new Connection(deps, {
-    send: (data) => ws.send(data),
-    close: (code, reason) => ws.close(code, reason),
-  });
+  const connection = new Connection(deps, wsTransport(ws));
   const keepaliveMs = deps.keepaliveMs ?? KEEPALIVE_MS;
+  const handshakeMs = deps.handshakeMs ?? HANDSHAKE_MS;
   return new Promise((resolve) => {
     let done = false;
     const finish = (code: number) => {
       if (done) return;
       done = true;
       clearInterval(keepalive);
+      clearTimeout(handshake);
       connection.closed();
       resolve(code);
     };
-    const keepalive = setInterval(() => {
-      if (connection.keepalive()) return;
-      deps.log(
-        `kitshn answered no ping in ${keepaliveMs} ms, so the link is dead: the daemon connects again`,
-      );
-      // A half-open socket never finishes a close handshake, so the daemon drops it and does not wait.
+    /** A half-open socket never finishes a close handshake, so the daemon drops it and does not wait. */
+    const drop = (reason: string) => {
+      deps.log(`${reason}, so the link is dead: the daemon connects again`);
       const socket = ws as WebSocket & { terminate?: () => void };
       if (socket.terminate) socket.terminate();
-      else socket.close(DEAD_LINK, "no answer to a ping");
+      else socket.close(DEAD_LINK, reason.slice(0, 120));
       finish(DEAD_LINK);
+    };
+    const keepalive = setInterval(() => {
+      if (!connection.keepalive()) drop(`kitshn answered no ping in ${keepaliveMs} ms`);
     }, keepaliveMs);
+    const handshake = setTimeout(() => {
+      if (connection.handshaking) drop(`kitshn did not finish the handshake in ${handshakeMs} ms`);
+    }, handshakeMs);
     ws.addEventListener("open", () => onOpen?.(connection));
     ws.addEventListener("message", (event) => {
       const data: unknown = event.data;
@@ -718,6 +741,19 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
     });
     ws.addEventListener("close", (event) => finish(event.code));
   });
+}
+
+/**
+ * The transport of a WebSocket. A send on a socket that is not open goes nowhere: a WebSocket throws on a send before
+ * it opens, and a socket that closes is about to end its connection anyway.
+ */
+export function wsTransport(ws: WebSocket): Transport {
+  return {
+    send(data) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    },
+    close: (code, reason) => ws.close(code, reason),
+  };
 }
 
 /** Reconnects after each close, with a backoff from 1 s to 60 s, until the signal aborts. */

@@ -3,9 +3,10 @@ import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "no
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { selfCommand } from "./self.ts";
-import { JOB_FILES, type ShimExit } from "./job-shim.ts";
+import { createServer } from "node:net";
+import { JOB_FILES, type ShimExit, shimSocket, wireFrame, writeJsonFile } from "./job-shim.ts";
 import { type JobEvent, type JobSink, Jobs, utf8Prefix } from "./jobs.ts";
-import { tempFolder, until } from "./testkit.ts";
+import { SHIM, tempFolder, until } from "./testkit.ts";
 
 const J = (id: string) => id as JobId;
 
@@ -49,7 +50,7 @@ const sh = (script: string, stdin = false) => ({
   stdin,
 });
 
-describe.skipIf(process.platform === "win32")("Jobs and the job-shim", () => {
+describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout: SHIM.timeout }, () => {
   it("runs a process in a shim: live output, the real exit, the spool and the reports", async () => {
     const { jobs, reports } = jobsIn();
     const seen = collect();
@@ -88,18 +89,23 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", () => {
     await until(
       () => readFileSync(join(jobs.folder("group"), JOB_FILES.out), "utf8").includes("\n"),
       "the pid",
+      SHIM.waitMs,
     );
     const child = Number(readFileSync(join(jobs.folder("group"), JOB_FILES.out), "utf8").trim());
     await jobs.stop(J("group"), "TERM");
     expect(await group.ended).toMatchObject({ code: null, signal: "TERM" });
-    await until(() => {
-      try {
-        process.kill(child, 0);
-        return false;
-      } catch {
-        return true;
-      }
-    }, "the end of the child in the background");
+    await until(
+      () => {
+        try {
+          process.kill(child, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      },
+      "the end of the child in the background",
+      SHIM.waitMs,
+    );
   });
 
   it("keeps a Job running across a daemon restart, and the new daemon hears its end", async () => {
@@ -132,6 +138,69 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", () => {
     await expect(jobs.start(J("bad"), { ...sh(""), argv: ["/no/such/program"] })).rejects.toThrow();
     expect(reports.at(-1)).toEqual({ jobId: "bad", event: { kind: "exit", code: null, signal: null } });
     expect(existsSync(join(data, "jobs"))).toBe(true);
+  });
+
+  it("hands a slow client all the output, even when it drains for longer than the pipe grace", async () => {
+    const { jobs } = jobsIn();
+    let size = 0;
+    let release = () => {};
+    const stalled = new Promise<void>((resolve) => (release = resolve));
+    const sink: JobSink = {
+      async output(bytes) {
+        await stalled;
+        size += bytes.byteLength;
+      },
+      exit() {},
+      replaced() {},
+    };
+    // The program ends at once; the output that it left behind still flows while the client reads it.
+    const handle = await jobs.start(J("slow"), sh("head -c 2000000 /dev/zero & exit 0"), sink);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    release();
+    expect(await handle.ended).toMatchObject({ code: 0 });
+    expect(size).toBe(2_000_000);
+  });
+
+  it("ends a Job a moment after its program, when a program that it left running holds the pipes", async () => {
+    const { jobs } = jobsIn();
+    const started = Date.now();
+    const handle = await jobs.start(J("bg"), sh("sleep 5 & echo done"), collect().sink);
+    expect(await handle.ended).toMatchObject({ code: 0 });
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  it("follows a live shim that does not listen yet at the restart, instead of calling its Job lost", async () => {
+    const { jobs, reports } = jobsIn();
+    const folder = jobs.folder("busy");
+    mkdirSync(folder, { recursive: true });
+    // The shim of this Job is alive (its pid is this test), and its socket comes a moment after the restart.
+    writeFileSync(
+      join(folder, JOB_FILES.info),
+      JSON.stringify({ v: 1, jobId: "busy", shimPid: process.pid, childPid: process.pid, startedAt: 1 }),
+    );
+    // As a real shim does, it writes the end before it sends it.
+    const shim = createServer((socket) => {
+      writeJsonFile(join(folder, JOB_FILES.exit), { jobId: "busy", code: 9, signal: null, endedAt: 2 });
+      socket.end(wireFrame({ channel: "exit", stream: 0, code: 9, signal: null }));
+    });
+    onTestFinished(() => void shim.close());
+    setTimeout(() => shim.listen(shimSocket(folder)), 100);
+    await jobs.recover();
+    await until(() => reports.length === 1, "the end of the Job");
+    expect(reports).toEqual([{ jobId: "busy", event: { kind: "exit", code: 9, signal: null } }]);
+  });
+
+  it("reports a start that failed while the daemon had no connection, once it has one", async () => {
+    const { jobs, data, reports, connected } = jobsIn(tempFolder(), { value: false });
+    await expect(jobs.start(J("nostart"), { ...sh(""), argv: ["/no/such/program"] })).rejects.toThrow();
+    expect(reports).toEqual([]);
+    connected.value = true;
+    jobs.flushReports();
+    expect(reports).toEqual([{ jobId: "nostart", event: { kind: "exit", code: null, signal: null } }]);
+    // A restart keeps that end too, rather than dropping its folder.
+    const after = jobsIn(data);
+    await after.jobs.recover();
+    expect(existsSync(jobs.folder("nostart"))).toBe(true);
   });
 
   it("keeps an end that kitshn did not hear on disk until the next connection", async () => {
