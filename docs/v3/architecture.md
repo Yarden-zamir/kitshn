@@ -139,7 +139,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
   - `room.move` (Folder reparent): requires `control` on the Folder and destination Room.
   - `wire.set`: requires `control` on the target Room/Card.
   - `card.delete` / `room.delete`: requires `control` on the target. A place that still runs cards, and a non-empty Room or Folder stay.
-  - `member.set`, `pause.set`, a new top-level Room and `room.turn_into_room`: require `control` on `kitshn`.
+  - `member.set`, `member.delete`, `pause.set`, a new top-level Room and `room.turn_into_room`: require `control` on `kitshn`. `member.delete` also deletes the Wires of the Member and its place in Member sets; it keeps `everyone`, a machine whose place card exists, and a Member that approves a Wire (`asks`).
   - Approvers cannot grant above their own level.
 - **Two guardrails:**
   1. Tokens, repos, machines and `everyone` on a `needsPasskey: true` Wire get nothing from it.
@@ -211,7 +211,7 @@ blobs         -- small icons / thumbnails
 - One typed client `op("card.move", args)` handles HTTP `/op/<name>`, passkey route switching (`/op/passkey/<name>`), structured `{ ok, data } | { ok: false, askId } | { ok: false, error }` results, and streams.
 - The native MCP server (`/mcp`) and CLI (`@kitshn/kitshn`) derive their tool/command definitions directly from the same `OpRegistry`.
 - **Read ops.** An op with `read` writes nothing, so it also runs during a Pause. `plugins.list` and `diagnostics.read` (without a card) need `view` on the Room `kitshn`; `diagnostics.read` with a card needs `view` on that card. `state.read` is a `caller` read: it names no requirement and returns only what `effectiveAudience` gives the caller. A caller whose Wire on `kitshn` covers `state.read` gets the whole map. A caller sees every grant and the History of a card only when it controls the card in full or reads the whole map. The answer schemas are in `packages/edge/src/v3/shared/reads.ts`.
-- **Ops that lower access.** During a Pause (K-1504), an op that only takes access away still runs, so an operator can close a leaking card: `card.move` to `Private`, `wire.delete` (also of an `everyone` Wire), and plugin ops with `lowersAccess` (such as `cf-app.teardown`, `files.delete` and `compose.remove`). The one rule and the passkey check stay, and no new Ask starts. The Worker honours `lowersAccess` only from edge plugins and built-in machine plugins: an external plugin cannot opt out of the Pause.
+- **Ops that lower access.** During a Pause (K-1504), an op that only takes access away still runs, so an operator can close a leaking card: `card.move` to `Private`, `wire.delete` (also of an `everyone` Wire), `member.delete`, and plugin ops with `lowersAccess` (such as `cf-app.teardown`, `files.delete` and `compose.remove`). The one rule and the passkey check stay, and no new Ask starts. The Worker honours `lowersAccess` only from edge plugins and built-in machine plugins: an external plugin cannot opt out of the Pause.
 - **Site metadata.** `GET /api/cards/<cardId>/meta` and `.../favicon` fetch only the address in the card body, never a URL of the request. Every hop (at most 3 redirects) must be `https` (or an explicit `http` address), on the default port, with a public name: no IP literal and no private suffix. A redirect to an Access login stops the read. The answer stays 6 hours in `plugin_kv` (`site_meta`), and the favicon in `blobs`; a favicon is served only when its bytes are an image, and an SVG gets a CSP sandbox.
 
 ### 6.2 React 19 + Vite frontend

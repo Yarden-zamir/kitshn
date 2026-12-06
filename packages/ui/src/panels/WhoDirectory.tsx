@@ -23,6 +23,15 @@ export interface WhoDirectoryProps {
   readonly searchRef: RefObject<HTMLInputElement | null>;
 }
 
+/** The kind chips: everyone last, as the spec of the panel orders them, unlike the sections. */
+const FILTERS: readonly { readonly kind: WhoFilter; readonly label: string }[] = [
+  { kind: "all", label: "All" },
+  ...(["person", "set", "token", "place", "repo", "everyone"] as const).map((kind) => ({
+    kind,
+    label: WHO_KINDS.find((each) => each.kind === kind)?.label ?? kind,
+  })),
+];
+
 const reachText = (reach: MemberSummary["reach"]) =>
   reach === "global" ? "Global" : reach === 0 ? "No access" : `${reach} ${reach === 1 ? "room" : "rooms"}`;
 
@@ -85,7 +94,7 @@ export function WhoDirectory(props: WhoDirectoryProps) {
           />
         </div>
         <div className="who-filters" role="group" aria-label="Kind">
-          {[{ kind: "all" as const, label: "All" }, ...WHO_KINDS].map(({ kind, label }) => (
+          {FILTERS.map(({ kind, label }) => (
             <button
               key={kind}
               type="button"

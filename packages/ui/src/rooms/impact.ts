@@ -169,6 +169,7 @@ function blockedByPause(call: KernelCall): boolean {
   switch (call.op) {
     case "pause.set":
     case "wire.delete":
+    case "member.delete":
       return false;
     case "card.move":
       return call.input.toRoomId !== PRIVATE_ROOM_ID;
