@@ -1,7 +1,7 @@
 // The card kinds that kitshn itself serves: the kernel kinds, the kinds of the edge plugins, and the kinds of the
 // built-in machine plugins of the daemon. A bare plugin call (`PLUGIN_HEADER`) never makes or changes such a card, and
 // no external plugin exposes one. Pure: the daemon and the Worker both import this file.
-import { PLACE_KIND } from "@kitshn/core/client";
+import { PLACE_KIND, ZONE_KIND } from "@kitshn/core/client";
 import { pluginOwnsKind } from "./attest.ts";
 
 /** The card kind of the `cf-app` edge plugin (packages/edge/src/v3/plugins/cf-app.ts). */
@@ -32,6 +32,7 @@ export const MACHINE_PLUGIN_KINDS: Readonly<Record<string, readonly string[]>> =
 
 export const BUILT_IN_CARD_KINDS: ReadonlySet<string> = new Set([
   PLACE_KIND,
+  ZONE_KIND,
   CF_APP_KIND,
   FILE_KIND,
   SITE_KIND,

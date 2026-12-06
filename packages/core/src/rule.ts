@@ -254,5 +254,8 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "member.delete":
     case "pause.set":
       return [admin()];
+    case "machine.join":
+      // The place card lands in roomId; with none it lands in Private, whose only Wires are those of the top Room.
+      return [call.input.roomId === undefined ? admin() : room(call.input.roomId)];
   }
 }

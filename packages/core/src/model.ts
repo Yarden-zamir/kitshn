@@ -22,6 +22,37 @@ export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b
 
 /** The card kind of a machine. A place is also a leaf Member. */
 export const PLACE_KIND = "place";
+/**
+ * The card kind of a DNS zone of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`). The kernel makes one per zone, and a new
+ * hostname in a zone needs `use` on its card (docs/v3/architecture.md section 2.2).
+ */
+export const ZONE_KIND = "zone";
+/** The longest zone name whose card id fits a `CardId` (64 characters). */
+const ZONE_NAME_MAX = 64 - "zone-".length;
+const ZONE_NAME_CHARS = new Set("abcdefghijklmnopqrstuvwxyz0123456789.-");
+
+/**
+ * The fixed id of the zone card of a DNS zone: `zone-` and the lowercase name with each `.` as `_`. A hostname holds no
+ * `_`, so two zones never share an id. null for a name that does not fit.
+ */
+export function zoneCardId(zone: string): CardId | null {
+  const name = zone.trim().toLowerCase();
+  const fits =
+    name.length > 0 &&
+    name.length <= ZONE_NAME_MAX &&
+    !name.startsWith(".") &&
+    !name.startsWith("-") &&
+    [...name].every((char) => ZONE_NAME_CHARS.has(char));
+  if (!fits) return null;
+  return `zone-${name.replaceAll(".", "_")}` as CardId;
+}
+
+/** The zone card ids that may hold a hostname, the longest zone first: `a.b.c` gives `a.b.c`, `b.c`, then `c`. */
+export function zoneCardIdsOf(hostname: string): CardId[] {
+  const labels = hostname.trim().toLowerCase().split(".");
+  return labels.flatMap((_, index) => zoneCardId(labels.slice(index).join(".")) ?? []);
+}
+
 /** The Room that holds cards nobody else reaches. It holds no Wires and stays a private top-level Room. */
 export const PRIVATE_ROOM_ID = "private" as RoomId;
 /**

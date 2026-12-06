@@ -48,6 +48,7 @@ const samples = {
   "ask.read": { askId: "a1" },
   "change.undo": { changeId: "ch1" },
   "pause.set": { paused: true },
+  "machine.join": { name: "pi", roomId: "r1" },
 } satisfies Record<OpName, unknown>;
 
 describe("OpRegistry", () => {

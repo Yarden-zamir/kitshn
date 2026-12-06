@@ -1174,8 +1174,8 @@ describe("first-owner bootstrap", () => {
 
     const owner = await stateOf("owner");
     expect(owner.rooms.map((room) => room.id)).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID]);
-    // A fresh install has no admin card.
-    expect(owner.cards).toEqual([]);
+    // A fresh install has no admin card, only the zone card of KITSHN_ZONE, in Private.
+    expect(owner.cards).toMatchObject([{ id: "zone-example_com", kind: "zone", roomId: PRIVATE_ROOM_ID }]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
     expect(emails.sort()).toEqual(["everyone", "owner@example.com", "second@example.com"]);
     expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
@@ -1198,7 +1198,7 @@ describe("first-owner bootstrap", () => {
     expect(created.status).toBe(200);
     expect((await call("partner", "/api/state")).status).toBe(403);
     // A seeded store seeds nothing more, not even the localhost demo.
-    expect((await stateOf("dev")).cards).toEqual([]);
+    expect((await stateOf("dev")).cards.map((card) => card.kind)).toEqual(["zone"]);
   });
 });
 
@@ -1359,7 +1359,8 @@ describe("production cutover", () => {
       ["circle:everyone", "circle:owner", KITSHN_ROOM_ID, PRIVATE_ROOM_ID].sort(),
     );
     expect(owner.cards.map((card) => card.id).sort()).toEqual(
-      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE].sort(),
+      // The Worker makes the zone card of KITSHN_ZONE on its first start too.
+      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE, "zone-example_com"].sort(),
     );
     expect(owner.wires.length).toBeGreaterThan(0);
     await runInDurableObject(object, (_, durable) => {

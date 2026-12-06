@@ -1,6 +1,6 @@
 // The first-owner bootstrap of a fresh v3 Durable Object: one person leaf per `OWNER_EMAILS` entry, the `owners` set
 // and its permanent `control` Wire on the top Room (which the schema makes), so K-105 holds from the first request.
-import { KITSHN_ROOM_ID, checkK105 } from "@kitshn/core";
+import { KITSHN_ROOM_ID, ZONE_KIND, checkK105 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 
@@ -26,8 +26,10 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
   if (emails.length === 0) throw new Error("The owner bootstrap needs at least one email");
   const sql = storage.sql;
   storage.transactionSync(() => {
-    if (store.holdsMembers(sql) || sql.exec("SELECT id FROM cards LIMIT 1").toArray().length > 0)
-      throw new Error("The owner bootstrap needs an empty store.");
+    // The zone cards come from the Worker settings at the start of the object, before any owner.
+    const holdsCards =
+      sql.exec("SELECT id FROM cards WHERE kind != ? LIMIT 1", ZONE_KIND).toArray().length > 0;
+    if (store.holdsMembers(sql) || holdsCards) throw new Error("The owner bootstrap needs an empty store.");
     store.putMember(sql, { id: OWNERS_SET_ID, kind: "set", body: { name: "Owners" } });
     for (const email of emails) {
       const id = crypto.randomUUID();
