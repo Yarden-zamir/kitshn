@@ -185,6 +185,8 @@ export interface DeployPluginConfig {
   readonly sql: SqlStorage;
   /** The Durable Object storage, for the One-Rule gate of `deploy.ensure_card` (Asks need `transactionSync`). */
   readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
+  /** K-1714: the key that binds an approval of `deploy.ensure_card` to its call. */
+  readonly askKey: () => Promise<Uint8Array<ArrayBuffer>>;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
   readonly bridge: Pick<ConnectBridge, "sendJob"> | null;
@@ -291,6 +293,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else {
               await gateDeployEnsure(storage, caller.memberId, {
+                askKey: await config.askKey(),
                 op: ENSURE_OP,
                 text: `${ENSURE_OP} ${cardId}`,
                 requirements: [need],
@@ -333,6 +336,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let placeId: CardId | null = null;
           if (input.kind === CF_APP_KIND) {
             await gateDeployEnsure(storage, caller.memberId, {
+              askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
               requirements: [roomNeed],
@@ -360,6 +364,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
             const gated = await gateDeployEnsure(storage, caller.memberId, {
+              askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
               requirements,

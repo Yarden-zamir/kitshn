@@ -9,9 +9,12 @@ import {
   type KernelCall,
   type MemberId,
   KITSHN_ROOM_ID,
+  askBinding,
+  kernelOps,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { ASK_TTL_MS, argsHash, askText, encodeSpec, type AskSpec } from "../kernel/asks.ts";
+import { ASK_TTL_MS, encodeSpec, type AskSpec } from "../kernel/asks.ts";
+import { renderText } from "../kernel/op.ts";
 import { loadGraph } from "../kernel/graph.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -122,13 +125,18 @@ const ASKS = [
  * Fills an empty v3 store with the demo map. Throws on a store that holds members already, so it never mixes into
  * real data. One transaction: a seed that fails its own checks (graph, K-105, Asks) writes nothing.
  */
-export async function seedDemoV3(storage: Storage, now: number): Promise<void> {
+export async function seedDemoV3(
+  storage: Storage,
+  now: number,
+  askKey: Uint8Array<ArrayBuffer>,
+): Promise<void> {
   const calls = ASKS.map(({ id, op, input, intent, requestedDuration }) => {
     // Decoding brands the ids, as `/op` does, so the hash matches the agent's real re-send (K-1714).
     const call = { op, input: decodeOpInput(op, input) } as KernelCall;
-    return { id, call, text: askText(op, call.input), intent, requestedDuration };
+    const text = renderText(kernelOps[op].ask ?? { text: op }, call.input, {});
+    return { id, call, text, intent, requestedDuration };
   });
-  const hashes = await Promise.all(calls.map(({ text }) => argsHash(text)));
+  const hashes = await Promise.all(calls.map(({ call, text }) => askBinding(askKey, text, call.input)));
   const sql = storage.sql;
   storage.transactionSync(() => {
     const [existing] = sql.exec<{ id: string }>("SELECT id FROM members LIMIT 1").toArray();

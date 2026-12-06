@@ -119,6 +119,10 @@ export class TestKitshnV3 extends KitshnV3 {
   /** The places whose daemon counts as connected; the kernel tests have no `/connect`. */
   readonly online = new Set<string>();
 
+  protected override masterKey(): string {
+    return TEST_MASTER_KEY;
+  }
+
   protected override machineStatus(placeId: CardId): PlaceRuntimeInfo {
     return { online: this.online.has(placeId), version: null, os: null };
   }

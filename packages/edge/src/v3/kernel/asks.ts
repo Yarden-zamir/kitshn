@@ -12,7 +12,6 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
-  type OpName,
   type Requirement,
 } from "@kitshn/core";
 import { Schema } from "effect";
@@ -42,8 +41,9 @@ const RequirementSchema = Schema.Union([
 ]);
 
 /**
- * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees. Kernel op inputs hold
- * ids and names only; a plugin op shows its requirements and never its input (`pluginAskText`).
+ * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees, rendered from the
+ * Ask template of the op with its secret fields hidden (`renderAsk`), and `args_hash` is the keyed `askBinding` of that
+ * text and the whole input, so "Approve once" covers that exact call and nothing else.
  */
 const AskSpec = Schema.Struct({
   /** A kernel op, or a `<plugin>.<op>` that the registry knew when the Ask was made. */
@@ -106,31 +106,12 @@ export function repoRunOf(
 export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec);
 export const decodeSpec = (json: store.Json): AskSpec => Schema.decodeUnknownSync(AskSpec)(json);
 
-/** JSON with sorted keys, so one input always gives one text and one hash. */
-const canonical = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map(canonical)
-    : typeof value === "object" && value !== null
-      ? Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
-        )
-      : value;
-
-/** The text that the approver sees for a kernel op call. */
-export const askText = (op: OpName, input: unknown) => `${op} ${JSON.stringify(canonical(input))}`;
-
-/**
- * The text that the approver sees for a plugin op call: its requirements, never its input, because the plugin
- * contract does not mark which input fields are secret (such as the value of `stores.set`). So a one-shot approval
- * binds the op and its targets, not the arguments. Revisit when the contract gets a per-op Ask text.
- */
-export const pluginAskText = (op: string, requirements: readonly Requirement[]) =>
+/** The text of a call whose op declares no Ask template: the op and its targets. The binding still covers the input. */
+export const requirementsText = (op: string, requirements: readonly Requirement[]) =>
   `${op} ${requirements.map((need) => `${need.level} on ${targetKey(need)}`).join(", ")}`;
 
-/** K-1714: the hash that binds an approval to the exact text shown. */
-export async function argsHash(text: string): Promise<string> {
+/** SHA-256 of a text, in hex: a content hash (pushes, group ids), never a binding of an approval. */
+export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

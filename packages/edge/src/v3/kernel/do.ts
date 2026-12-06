@@ -44,7 +44,8 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
-import { answerableAsks, argsHash, askUrl, askView, pendingAsks, type AskSpec } from "./asks.ts";
+import { answerableAsks, askUrl, askView, pendingAsks, sha256Hex, type AskSpec } from "./asks.ts";
+import { askBindingKey } from "./secrets.ts";
 import {
   accessAudiences,
   resolveContent,
@@ -203,7 +204,7 @@ interface OpCaller {
  * can rename the set or remove a leaf from it and kitshn still finds it. It has the form of a core Member id.
  */
 export const attestedGroupId = async (placeId: string, plugin: string, group: string) =>
-  `grp-${(await argsHash(attestedGroupName(placeId, plugin, group))).slice(0, 40)}` as MemberId;
+  `grp-${(await sha256Hex(attestedGroupName(placeId, plugin, group))).slice(0, 40)}` as MemberId;
 
 const STATUS: Record<OpError["code"], number> = {
   invalid: 400,
@@ -263,10 +264,7 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
   }
 };
 
-const answer = (outcome: OpOutcome) =>
-  outcome.stream === undefined
-    ? Response.json(outcome.result, { status: statusOf(outcome.result) })
-    : new Response(outcome.stream, { headers: { "content-type": "application/octet-stream" } });
+const answer = (outcome: OpOutcome) => Response.json(outcome.result, { status: statusOf(outcome.result) });
 
 const count = (sql: SqlStorage, query: string, ...bindings: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...bindings).one().n;
@@ -349,6 +347,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
   private backupsOnce: Backups | null | undefined;
+  private askKeyOnce: Promise<Uint8Array<ArrayBuffer>> | undefined;
   /** A graph change came in while the alarm ran the reconciler, so the alarm runs it once more. */
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
@@ -369,6 +368,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected createPlugins(_sql: SqlStorage): readonly (Plugin | PluginOff)[] {
     return [];
+  }
+
+  /**
+   * The Worker secret KITSHN_STORES_KEY, from which the kernel derives its own keys (secrets.ts). null in the base
+   * class: the Ask binding key then comes from a seed in `meta`, and the kernel keeps no secret (no SSH CA, no relay).
+   */
+  protected masterKey(): string | null {
+    return null;
+  }
+
+  /** K-1714: the key of `askBinding`, derived once per instance. */
+  protected askKey(): Promise<Uint8Array<ArrayBuffer>> {
+    this.askKeyOnce ??= askBindingKey(this.ctx.storage.sql, this.masterKey());
+    return this.askKeyOnce;
   }
 
   /** The release, admin host and zone of this kitshn, for `plugins.list` and the frame check of site metadata. */
@@ -724,6 +737,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin({
       sql,
       storage: this.ctx.storage,
+      askKey: () => this.askKey(),
       machineStatus: (placeId) => this.machineStatus(placeId),
       bridge,
       publish,
@@ -1427,7 +1441,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     input: unknown,
     body: ReadableStream<Uint8Array> | null = null,
   ): Promise<OpOutcome> {
+    const askKey = await this.askKey();
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
+      askKey,
       registry: this.registryFor(name, input),
       body,
       publish: (events) => this.publish(events),

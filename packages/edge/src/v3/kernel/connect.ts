@@ -50,7 +50,7 @@ import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
-import { argsHash } from "./asks.ts";
+import { sha256Hex } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, findLeaf } from "./graph.ts";
@@ -838,7 +838,7 @@ export class ConnectBridge {
     content: unknown,
     message: (hash: string) => WorkerMessage,
   ) {
-    const hash = await argsHash(JSON.stringify(content));
+    const hash = await sha256Hex(JSON.stringify(content));
     // Read again after the await: another push may have sent this content meanwhile.
     const current = attachmentOf(socket);
     if (current === null || current[field] === hash || socket.readyState !== WebSocket.OPEN) return;
@@ -973,6 +973,7 @@ export class ConnectBridge {
       ...(job === undefined ? {} : { job }),
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
+      ...(spec.ask === undefined ? {} : { ask: spec.ask }),
     };
     // Known limit: a `session` op answers a Pass once the edge Session path lands (#401); until then it is no op.
     if (spec.mode !== "call") return null;

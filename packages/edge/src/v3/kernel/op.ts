@@ -49,23 +49,26 @@ import {
   type Run,
   type Target,
   type WireId,
+  UnknownPlaceholder,
+  askBinding,
+  renderAsk,
+  showValue,
+  type AskTemplate,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../shared/attest.ts";
 import * as store from "../db/store.ts";
-import { PluginError, checksCallerItself, type OpContext } from "../plugins/contract.ts";
+import { PluginError, checksCallerItself, type OpContext, type PluginOp } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
-  argsHash,
   askState,
-  askText,
   askUrl,
   decodeSpec,
   encodeSpec,
   markUsed,
-  pluginAskText,
   recordAnswer,
+  requirementsText,
   repoRunOf,
   unusedApproval,
   type AskSpec,
@@ -188,12 +191,12 @@ export type AnyOpResult =
 export interface OpOutcome {
   readonly result: AnyOpResult;
   readonly events: readonly Broadcast[];
-  /** The bytes of a `stream` plugin op. The result then holds `{}`. */
-  readonly stream?: ReadableStream<Uint8Array>;
 }
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  /** K-1714: the key of `askBinding`, from a Worker secret (secrets.ts). */
+  readonly askKey: Uint8Array<ArrayBuffer>;
   readonly registry: Registry;
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
@@ -264,7 +267,7 @@ export async function runOp(
   name: string,
   rawInput: unknown,
   now: number,
-  plugins: PluginRun | null = null,
+  plugins: PluginRun,
 ): Promise<OpOutcome> {
   try {
     if (caller.plugin !== null && !(BARE_PLUGIN_OPS as readonly string[]).includes(name))
@@ -272,7 +275,7 @@ export async function runOp(
         "refused",
         `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`,
       );
-    if (!isOpName(name) && plugins !== null && plugins.registry.ops.has(name))
+    if (!isOpName(name) && plugins.registry.ops.has(name))
       return await runPlugin(storage, caller, name, rawInput, now, plugins);
     return await run(storage, caller, name, rawInput, now, plugins);
   } catch (error) {
@@ -297,16 +300,16 @@ async function run(
   name: string,
   rawInput: unknown,
   now: number,
-  plugins: PluginRun | null = null,
+  plugins: PluginRun,
 ) {
   const call = decode(name, rawInput);
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
+  const text = renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {});
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write.
-  const text = askText(call.op, call.input);
-  const hash = await argsHash(text);
+  const hash = await askBinding(plugins.askKey, text, call.input);
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -319,8 +322,7 @@ async function run(
   }
   if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now, plugins);
   if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
-  if (call.op === "ask.read")
-    return readAsk(sql, graph, caller, call.input.askId, now, plugins?.host ?? null);
+  if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
   const requirements =
     call.op === "change.undo"
@@ -478,9 +480,10 @@ async function runPlugin(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
-  const text = pluginAskText(name, call.requirements);
-  // The rule and the use of an approval below run with no await between them, as in `run`.
-  const hash = await argsHash(text);
+  const text = pluginAskText(loadGraph(storage.sql), call, rawInput);
+  // The rule and the use of an approval below run with no await between them, as in `run`. The binding covers the raw
+  // input: a machine op gets every field of it, not only the target that the registry decodes.
+  const hash = await askBinding(plugins.askKey, text, rawInput);
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -512,10 +515,6 @@ async function runPlugin(
   const output = await withJob(storage, graph, caller, call, now, plugins.publish, () =>
     plugins.registry.run(call, context),
   );
-  if (call.op.mode === "stream") {
-    if (!(output instanceof ReadableStream)) throw new Error(`The stream op ${name} returned no stream`);
-    return { result: { ok: true, data: {} }, events: [], stream: output };
-  }
   // Encoding drops every field that the output schema does not name, so a handler cannot leak more than it declares.
   const data = Schema.encodeUnknownSync(call.op.output as Schema.Codec<unknown, unknown>)(output);
   return { result: { ok: true, data }, events: [] };
@@ -552,79 +551,58 @@ async function withJob(
     const line = typeof progress === "string" ? progress : null;
     publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: "all" }]);
   };
-  // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
-  const fail = (error: unknown) =>
-    save({
-      ...job,
-      state: "failed",
-      summary: error instanceof PluginError ? error.message : "The op failed inside kitshn.",
-    });
   save(job);
   let output: unknown;
   try {
     output = await run();
   } catch (error) {
-    fail(error);
+    // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
+    const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
+    save({ ...job, state: "failed", summary });
     throw error;
   }
-  if (!(output instanceof ReadableStream)) {
-    save({ ...job, state: "succeeded" });
-    return output;
-  }
-  // A stream op runs until its stream ends, so the job ends with the stream, once. Known limit: if the Durable Object
-  // restarts or evicts while a stream is open, its row stays `running`; revisit when an orphan-job sweep or detached
-  // job tracking lands (#401).
-  let settled = false;
-  const settle = (end: () => void) => {
-    if (settled) return;
-    settled = true;
-    end();
-  };
-  return untilEnd(output as ReadableStream<Uint8Array>, {
-    done: () => settle(() => save({ ...job, state: "succeeded" })),
-    failed: (error) => settle(() => fail(error)),
-    cancelled: () => settle(() => save({ ...job, state: "canceled", summary: STREAM_CANCELLED })),
-  });
+  save({ ...job, state: "succeeded" });
+  return output;
 }
 
-const STREAM_CANCELLED = "The stream was closed before it finished.";
-
 /**
- * Passes the bytes of `source` through and reports how it ended. Each read pulls one chunk from `source`, so this
- * wrapper adds no buffer of its own, and a cancel reaches the source (the daemon then stops the command).
+ * The title and id of a card as an Ask text shows it. The title is caller data, so it shows as a quoted value when it
+ * is no plain word, and cannot fake a line.
  */
-function untilEnd(
-  source: ReadableStream<Uint8Array>,
-  end: { done: () => void; failed: (error: unknown) => void; cancelled: () => void },
-): ReadableStream<Uint8Array> {
-  const reader = source.getReader();
-  let cancelled = false;
-  return new ReadableStream<Uint8Array>(
-    {
-      async pull(controller) {
-        let chunk: ReadableStreamReadResult<Uint8Array>;
-        try {
-          chunk = await reader.read();
-        } catch (error) {
-          if (cancelled) return;
-          end.failed(error);
-          controller.error(error);
-          return;
-        }
-        if (cancelled) return;
-        if (chunk.done) {
-          end.done();
-          controller.close();
-        } else controller.enqueue(chunk.value);
-      },
-      async cancel(reason) {
-        cancelled = true;
-        end.cancelled();
-        await reader.cancel(reason);
-      },
-    },
-    { highWaterMark: 0 },
-  );
+export function cardLabel(graph: Graph, cardId: CardId): string {
+  const card = graph.cards.get(cardId);
+  if (card === undefined) return cardId;
+  const title = cardTitle(card);
+  return title === card.id ? card.id : `${showValue(title)} (${card.id})`;
+}
+
+/** Renders an Ask text. A placeholder that nothing fills is input that the op cannot take. */
+export function renderText(
+  template: AskTemplate,
+  input: unknown,
+  context: Readonly<Record<string, string>>,
+): string {
+  if (typeof input !== "object" || input === null || Array.isArray(input))
+    throw invalid("The op input is no JSON object.");
+  try {
+    return renderAsk(template, input as Record<string, unknown>, context);
+  } catch (error) {
+    if (error instanceof UnknownPlaceholder) throw invalid(`The input has no ${error.placeholder}.`);
+    throw error;
+  }
+}
+
+/** The Ask text of a plugin op: its template with `{card}`, or its op and targets when it declares none. */
+function pluginAskText(
+  graph: Graph,
+  call: { name: string; op: PluginOp; requirements: readonly Requirement[] },
+  rawInput: unknown,
+) {
+  if (call.op.ask === undefined) return requirementsText(call.name, call.requirements);
+  const target = call.requirements.find((need) => need.targetKind === "card");
+  const context: Record<string, string> =
+    target?.targetKind === "card" ? { card: cardLabel(graph, target.targetId) } : {};
+  return renderText(call.op.ask, rawInput, context);
 }
 
 function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
@@ -785,6 +763,7 @@ export async function gateDeployEnsure(
   storage: Storage,
   memberId: MemberId,
   options: {
+    readonly askKey: Uint8Array<ArrayBuffer>;
     readonly op: string;
     readonly text: string;
     readonly requirements: readonly Requirement[];
@@ -793,7 +772,7 @@ export async function gateDeployEnsure(
     readonly now: number;
   },
 ): Promise<{ readonly chosenPlaceId: CardId | null }> {
-  const hash = await argsHash(options.text);
+  const hash = await askBinding(options.askKey, options.text, {});
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -843,7 +822,7 @@ function answer(
   caller: Caller,
   input: OpInput<"ask.answer">,
   now: number,
-  plugins: PluginRun | null = null,
+  plugins: PluginRun,
 ): OpOutcome {
   const sql = storage.sql;
   const ask = pendingAsk(sql, input.askId, now);
@@ -872,7 +851,7 @@ function answer(
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
-    const statusOf = plugins?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
+    const statusOf = plugins.machineStatus ?? (() => ({ online: false, version: null, os: null }));
     const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
     if (input.choice !== undefined) {
       if (!matches.some((place) => place.id === input.choice)) {
@@ -970,7 +949,7 @@ function answer(
     commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
     return ids;
   });
-  plugins?.onApprovedAsk?.(spec);
+  plugins.onApprovedAsk?.(spec);
   const events: Broadcast[] = [notify("approved")];
   if (wireIds.length > 0) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
   // Known limit: the output names one Wire. A call with many pending requirements grants one Wire for each.

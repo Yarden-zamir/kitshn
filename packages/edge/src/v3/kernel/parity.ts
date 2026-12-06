@@ -471,14 +471,22 @@ const PUSH_TITLE_MAX = 200;
 const PUSH_BODY_MAX = 900;
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-/** The push of a new Ask, in the shape that `packages/ui/public/sw.js` shows. A tap opens `path`, the Approval UI of the Ask. */
+/** The intent in an Ask push: the caller's own words are not trusted, so a push shows only their start. */
+const PUSH_INTENT_MAX = 80;
+
+/**
+ * The push of a new Ask, in the shape that `packages/ui/public/sw.js` shows. It leads with the trusted text of the
+ * call; the intent of the caller comes after it, cut short, so a long intent cannot push the real call off a lock
+ * screen. A tap opens `path`, the Approval UI of the Ask, which shows the whole intent apart from the call.
+ */
 export function askPushMessage(graph: Graph, ask: store.Ask) {
   const spec = decodeSpec(ask.spec);
-  const body = spec.intent === null ? spec.text : `${spec.text}\nWhy: ${spec.intent}`;
+  const who = askTitle(graph, ask);
+  const body = spec.intent === null ? who : `${who}. They say: ${clip(spec.intent, PUSH_INTENT_MAX)}`;
   return {
     id: `ask:${ask.id}`,
     tag: `ask:${ask.id}`,
-    title: clip(askTitle(graph, ask), PUSH_TITLE_MAX),
+    title: clip(spec.text, PUSH_TITLE_MAX),
     body: clip(body, PUSH_BODY_MAX),
     path: `/ask/${encodeURIComponent(ask.id)}`,
   };

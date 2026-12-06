@@ -55,8 +55,10 @@ import { SITE_META_KIND, faviconBlobId } from "../src/v3/kernel/site-meta.ts";
 import { sqlAllowedRuns } from "../src/v3/plugins/sql.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { Diagnostics, PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
+import { askBindingKey } from "../src/v3/kernel/secrets.ts";
 import worker, {
   TEST_IDENTITY_HEADER,
+  TEST_MASTER_KEY,
   TEST_OBJECT_HEADER,
   type FakeAccount,
   type FakeSites,
@@ -455,6 +457,10 @@ describe("Asks", () => {
       opScope: "op",
     };
     expect((await op(object, "ana", "ask.answer", once)).body).toEqual({ ok: true, data: { wireId: null } });
+    // The approval binds the text and the whole input: a re-send with another input asks again.
+    const other = await op(object, "agent", "room.create", { ...input, public: true });
+    expect(other.status).toBe(202);
+    expect(other.body.askId).not.toBe(asked.body.askId);
     expect((await op(object, "agent", "room.create", input)).body.ok).toBe(true);
     const next = await op(object, "agent", "room.create", input);
     expect(next.status).toBe(202);
@@ -1108,7 +1114,7 @@ describe("plugin ops", () => {
     expect([paused.status, paused.body.error?.code]).toEqual([423, "paused"]);
   });
 
-  it("asks for a plugin op without showing its input, and runs the approved re-send once (K-1714)", async () => {
+  it("asks for a plugin op with its secret field hidden, and runs only the exact approved re-send once (K-1714)", async () => {
     const current = await seed();
     const asked = await set(current, "agent", "hunter2");
     expect(asked.status).toBe(202);
@@ -1117,7 +1123,7 @@ describe("plugin ops", () => {
       text: string;
     };
     expect(view.op).toBe("stores.set");
-    expect(view.text).toBe("stores.set control on card:vault");
+    expect(view.text).toBe("set the key API_KEY of vault (preview value: false)");
     const once = {
       askId: asked.body.askId,
       answer: "approve",
@@ -1126,6 +1132,10 @@ describe("plugin ops", () => {
       opScope: "op",
     };
     expect((await op(current, "ana", "ask.answer", once)).body.ok).toBe(true);
+    // The hidden value is bound too: another value is another call, which asks again.
+    const changed = await set(current, "agent", "hunter3");
+    expect(changed.status).toBe(202);
+    expect(changed.body.askId).not.toBe(asked.body.askId);
     expect((await set(current, "agent", "hunter2")).body.ok).toBe(true);
     expect((await set(current, "agent", "hunter2")).status).toBe(202);
     const asks = await inDb(current, (sql) => sql.exec<{ spec: string }>("SELECT spec FROM asks").toArray());
@@ -1239,7 +1249,9 @@ describe("demo seed and /api/state", () => {
 
   async function demo() {
     const name = crypto.randomUUID();
-    await runInDurableObject(stub(name), (_, state) => seedDemoV3(state.storage, Date.now()));
+    await runInDurableObject(stub(name), async (_, state) =>
+      seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
+    );
     return name;
   }
 
@@ -1288,7 +1300,9 @@ describe("demo seed and /api/state", () => {
     const agent = { verifier: "token", externalId: "groceries-agent.access" };
     expect((await request(object, agent, "/api/state")).status).toBe(403);
     await expect(
-      runInDurableObject(stub(object), (_, state) => seedDemoV3(state.storage, Date.now())),
+      runInDurableObject(stub(object), async (_, state) =>
+        seedDemoV3(state.storage, Date.now(), await askBindingKey(state.storage.sql, TEST_MASTER_KEY)),
+      ),
     ).rejects.toThrow("empty store");
   });
 
@@ -2699,8 +2713,8 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const message = {
       id: `ask:${askId}`,
       tag: `ask:${askId}`,
-      title: expect.stringContaining("asks to run stores.set"),
-      body: "stores.set control on card:shop-vault",
+      title: "set the key TOKEN of shop-vault (preview value: false)",
+      body: expect.stringContaining("asks to run stores.set"),
       path: `/ask/${askId}`,
     };
     expect((await pushes()).toSorted((a, b) => a.endpoint.localeCompare(b.endpoint))).toEqual([

@@ -244,6 +244,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     ];
   }
 
+  protected override masterKey(): string | null {
+    return this.env.KITSHN_STORES_KEY || null;
+  }
+
   protected override deployment(): Deployment {
     return { version: this.env.KITSHN_VERSION, host: this.env.KITSHN_HOST, zone: this.env.KITSHN_ZONE };
   }
@@ -348,7 +352,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       this.seeded = true;
       return;
     }
-    if (this.env.DEV_DEMO === "1" && isLocalhost(request)) await seedDemoV3(this.ctx.storage, Date.now());
+    if (this.env.DEV_DEMO === "1" && isLocalhost(request))
+      await seedDemoV3(this.ctx.storage, Date.now(), await this.askKey());
     else {
       const emails = ownerEmails(this.env.OWNER_EMAILS);
       if (emails.length > 0) seedOwners(this.ctx.storage, emails, Date.now());
