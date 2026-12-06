@@ -6,7 +6,9 @@
 .overlay.who-overlay.lens:not(.enlarged) {
   width: min(25rem, calc(100% - 24px));
 }
+/* The size container of the split view: a container query never styles the container itself, so it is the body. */
 .overlay.who-overlay > .panel-body {
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   padding: 0;
@@ -20,7 +22,6 @@
 
 /* Split view: the directory and the Inspector scroll on their own. A narrow panel shows one pane at a time. */
 .who-split {
-  container-type: inline-size;
   display: grid;
   grid-template-columns: 21rem minmax(0, 1fr);
   height: 100%;
@@ -56,6 +57,7 @@
 }
 .who-dir-controls {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px 10px 8px;
   background: var(--surface);
@@ -130,6 +132,7 @@
 }
 .who-list > [role="group"] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 .who-list-label {
@@ -167,6 +170,7 @@
 }
 .who-row-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   gap: 2px;
   min-width: 0;
@@ -268,10 +272,12 @@
 }
 .who-insp-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 .who-insp-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding-bottom: 12px;
   border-bottom: var(--bw) solid var(--hairline);
@@ -283,6 +289,7 @@
 }
 .who-ident-text {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   gap: 4px;
   min-width: 0;
@@ -317,6 +324,7 @@
 }
 .who-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .who-sec-head {
@@ -333,6 +341,7 @@
 .who-reach {
   --sc: var(--info);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px 11px;
   background: var(--canvas);
@@ -384,6 +393,7 @@
 }
 .who-reach-cards {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   padding-top: 6px;
   border-top: var(--bw) solid var(--hairline);
@@ -406,6 +416,7 @@
 /* Inline editors: the composer, the group tray, a staged change and the danger confirm. */
 .who-sub {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
   padding: 10px 11px;
   background: var(--raised);
@@ -436,6 +447,7 @@
 }
 .who-impact {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 8px;
   background: var(--canvas);
@@ -444,6 +456,7 @@
 }
 .who-members {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   margin: 0;
   padding: 0;
@@ -470,6 +483,7 @@
 }
 .who-member-name {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   gap: 1px;
   min-width: 0;

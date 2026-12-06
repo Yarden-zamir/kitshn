@@ -93,6 +93,7 @@ body,
 }
 .card-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 .card-panel-row {
@@ -123,10 +124,12 @@ body,
 /* --- ⌘K palette ------------------------------------------------------------------------------------------ */
 .palette {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .palette-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   max-height: min(22rem, 55vh);
   overflow: auto;

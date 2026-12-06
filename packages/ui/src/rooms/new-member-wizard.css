@@ -9,6 +9,7 @@
 }
 .member-wizard .panel-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-height: 0;
   overflow: auto;
@@ -94,7 +95,7 @@
 }
 .nmw-kind {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 4px 10px;
   padding: 10px;
@@ -156,6 +157,7 @@
 }
 .nmw-kind-text {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   min-width: 0;
   font-size: 0.8rem;
@@ -182,6 +184,7 @@
 /* Step 2. The fieldset only locks the fields of a made Member. */
 .nmw-fields {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   min-width: 0;
   margin: 0;
@@ -192,6 +195,7 @@
 /* Step 2: the group picker. */
 .nmw-picks {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   max-height: 12rem;
   overflow: auto;
@@ -216,6 +220,7 @@
 /* Step 3: draft Wires, the target picker and the preview. */
 .nmw-access {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 .nmw-access > .btn {
@@ -226,6 +231,7 @@
 }
 .nmw-drafts {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin: 0;
   padding: 0;
@@ -233,6 +239,7 @@
 }
 .nmw-draft {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 8px;
   background: var(--raised);
@@ -254,6 +261,7 @@
 }
 .nmw-options {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding-top: 8px;
   border-top: var(--bw) solid var(--hairline);
@@ -264,6 +272,7 @@
 }
 .nmw-targets {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   max-height: 16rem;
   overflow: auto;
@@ -274,6 +283,7 @@
 }
 .nmw-preview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 8px;
   background: var(--canvas);
@@ -289,12 +299,13 @@
 }
 .nmw-pair {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
 @media (max-width: 640px) {
   .nmw-kinds {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .nmw-draft-target {
     flex-basis: 100%;

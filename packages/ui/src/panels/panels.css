@@ -1,6 +1,7 @@
 /* The operational panels and the Big Red Button. Values come from tokens.css only. */
 .ops-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 .ops-row {
@@ -14,6 +15,7 @@
 }
 .ops-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .ops-group h3 {
@@ -25,6 +27,7 @@
 }
 .ops-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -42,12 +45,14 @@
 }
 .ops-item-wide {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
 }
 .ops-item-main {
   flex: 1;
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 .machine-labels {
@@ -99,6 +104,7 @@
 }
 .panel-note {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   justify-items: start;
   margin: 0;
@@ -145,24 +151,26 @@
 }
 .pause-dialog {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .pause-choice {
   display: grid;
-  grid-template-columns: 7.5rem 1fr;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   font-size: 0.85rem;
 }
 @media (max-width: 480px) {
   .pause-choice {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 /* --- Plugins and Settings --------------------------------------------------------------------------------- */
 .plugin-machine {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 8px;
   background: var(--raised);
@@ -171,6 +179,7 @@
 }
 .plugin-ops {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   margin: 0;
   padding: 6px 0 0;
@@ -194,7 +203,7 @@
 }
 .runtime-facts {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0;
   font-size: 0.82rem;

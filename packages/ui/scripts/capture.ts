@@ -5,12 +5,11 @@
 // It starts `vite dev` on 127.0.0.1 (a free port unless --port names one), takes each shot in Chromium, and stops the server. Files land in --out,
 // by default /tmp/kitshn-v3-captures, as `<view>-<shot>-<theme>.png`. Do not commit them.
 // Chromium comes once with `pnpm --filter @kitshn/ui exec playwright install chromium`.
-import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Page, chromium } from "playwright";
+import { devServer } from "./dev-server.ts";
 
 type Theme = "light" | "dark";
 type Lod = "overview" | "full";
@@ -89,78 +88,6 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`--port
 mkdirSync(out, { recursive: true });
 /** Only these shots, when `--shots` names some. */
 const only = values.shots === undefined ? null : new Set(values.shots.split(","));
-
-/** Probes `wanted` (0 = any free port) on 127.0.0.1 so an explicit busy `--port` fails fast instead of hitting another server. */
-const reservePort = (wanted: number) =>
-  new Promise<number>((done, fail) => {
-    const probe = createServer();
-    probe.once("error", fail);
-    probe.listen(wanted, "127.0.0.1", () => {
-      const address = probe.address();
-      probe.close(() =>
-        typeof address === "object" && address ? done(address.port) : fail(new Error("no free port")),
-      );
-    });
-  });
-
-/** `vite dev` in its own process group, so `stop` also ends the children that Vite starts. */
-async function devServer() {
-  const chosen = await reservePort(port);
-  const child = spawn(
-    "npx",
-    ["--no", "vite", "dev", "--host", "127.0.0.1", "--port", String(chosen), "--strictPort"],
-    { cwd: resolve(import.meta.dirname, ".."), detached: true, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  const pid = child.pid;
-  if (pid === undefined) throw new Error("vite dev did not start.");
-  const exited = new Promise<void>((done) => child.once("exit", () => done()));
-  const stop = async () => {
-    const kill = (signal: NodeJS.Signals) => {
-      try {
-        process.kill(-pid, signal);
-      } catch {
-        // The group ended already.
-      }
-    };
-    kill("SIGTERM");
-    const late = await Promise.race([
-      exited.then(() => false),
-      new Promise<boolean>((done) => setTimeout(() => done(true), 5000)),
-    ]);
-    if (late) kill("SIGKILL");
-  };
-  process.once("exit", () => {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      // The group ended already.
-    }
-  });
-  for (const signal of ["SIGINT", "SIGTERM"] as const)
-    process.on(signal, () => process.exit(signal === "SIGINT" ? 130 : 143));
-  let log = "";
-  const onLog = (chunk: Buffer) => {
-    log = (log + chunk.toString()).slice(-4000);
-  };
-  child.stdout.on("data", onLog);
-  child.stderr.on("data", onLog);
-  let gone = false;
-  void exited.then(() => {
-    gone = true;
-  });
-  const url = `http://127.0.0.1:${chosen}/`;
-  for (let tries = 0; tries < 120; tries++) {
-    if (gone) throw new Error(`vite dev exited before it answered:\n${log}`);
-    const up = await fetch(url).then(
-      (answer) => answer.ok,
-      () => false,
-    );
-    if (up) return { url, stop };
-    await new Promise((done) => setTimeout(done, 500));
-  }
-  await stop();
-  throw new Error(`vite dev did not answer within a minute:\n${log}`);
-}
 
 /** Clicks a zoom button until the map shows `lod`; each click zooms by 1.2 around the centre. */
 async function zoomTo(page: Page, lod: Lod) {
@@ -298,7 +225,7 @@ async function shoot(page: Page, shot: Shot) {
   await page.waitForTimeout(400);
 }
 
-const server = await devServer();
+const server = await devServer(port);
 const browser = await chromium.launch();
 const files: string[] = [];
 try {

@@ -1,0 +1,365 @@
+// Checks that no page, panel, dialog or Access Matrix of the v3 UI scrolls or spills sideways, on phones and in the
+// default 26rem panel of a desktop:
+//
+//   pnpm --filter @kitshn/ui overflow [--port <n>] [--only <check>,…] [--out <dir>] [--themes light,dark]
+//
+// It runs the `?demo=1` UI on `vite dev` (as capture.ts does) with longer Member, repo and host names than the demo has,
+// opens every view and fails with the elements that stick out. With --out it also saves a PNG of every view.
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { type BrowserContext, type Page, chromium } from "playwright";
+import { devServer } from "./dev-server.ts";
+
+type Theme = "light" | "dark";
+interface Viewport {
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+  readonly mobile: boolean;
+}
+interface Check {
+  readonly name: string;
+  /** The path below the dev server, with its query. */
+  readonly path: string;
+  /** Opens the view; the map paths wait for the map first. */
+  readonly open: (page: Page) => Promise<unknown>;
+}
+
+const VIEWPORTS: readonly Viewport[] = [
+  { name: "phone-360", width: 360, height: 800, mobile: true },
+  { name: "phone-390", width: 390, height: 844, mobile: true },
+  // A desktop panel is 26rem (416px) wide until you drag it.
+  { name: "desktop", width: 1440, height: 900, mobile: false },
+];
+
+/**
+ * Long names in place of the short ones of the demo modules, as a live map has them (a repo Member, a devices set, a
+ * hostname, many ops). Only display names change, so every id and test of the demo stays as it is.
+ */
+const LONG_NAMES: readonly (readonly [string, string])[] = [
+  ['"ops bot"', `"kitshn test agent's devices"`],
+  ['person("dana", "dana")', 'person("dana", "dana.with-a-long-surname@example-organisation.com")'],
+  ['"example/riffle"', '"example-org/release-pipeline-deployer"'],
+  ['"example/trek-site"', '"example-org/trek-site-preview-builder"'],
+  ['leaf("claude-laptop", "claude-laptop"', 'leaf("claude-laptop", "claude-laptop-of-the-build-machine"'],
+  ['"riffle.example.com"', '"riffle-feed-preview.home-lab.example-organisation.com"'],
+  [
+    'ops: ["compose.deploy", "compose.logs"]',
+    'ops: ["compose.deploy", "compose.logs", "compose.restart", "compose.remove"]',
+  ],
+];
+
+const CARDS = [
+  "riffle",
+  "studio",
+  "pi",
+  "secrets",
+  "trek-site",
+  "docs",
+  "config",
+  "minecraft",
+  "notes.html",
+  "localhost:5173",
+  "trip.mp4",
+];
+const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
+const MEMBERS = ["you", "sam", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
+const ASKS = ["ask-deploy", "ask-prune", "ask-secret", "ask-move-docs"];
+
+/** Opens the card panel of `title`, as capture.ts does. */
+async function openCard(page: Page, title: string) {
+  await page
+    .getByRole("button", { name: new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) })
+    .first()
+    .press("Enter");
+  const panel = page.getByRole("dialog", { name: title, exact: true });
+  await panel.waitFor();
+  return panel;
+}
+
+async function openPanel(page: Page, name: string) {
+  await page.getByRole("button", { name: "Panels ▾" }).click();
+  await page.getByRole("menuitem", { name }).click();
+  const panel = page.getByRole("dialog", { name: new RegExp(`^${name}`) });
+  await panel.waitFor();
+  return panel;
+}
+
+async function openWho(page: Page) {
+  await page.locator(".topbar").getByRole("button", { name: "Who", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: /^Who/ });
+  await panel.getByRole("listbox", { name: "Members" }).waitFor();
+  return panel;
+}
+
+const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
+
+const CHECKS: readonly Check[] = [
+  map("map", async () => {}),
+  map("palette", (page) => page.getByRole("button", { name: "Find" }).click()),
+  map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
+  map("pause", (page) =>
+    page
+      .getByRole("button", { name: /pause/i })
+      .first()
+      .click()
+      .then(() => page.getByRole("dialog").waitFor()),
+  ),
+  map("new-room", (page) =>
+    page
+      .getByRole("button", { name: "+ Room" })
+      .click()
+      .then(() => page.getByRole("dialog").waitFor()),
+  ),
+  map("room-matrix", async (page) => {
+    await page
+      .locator(".map button")
+      .filter({ has: page.locator(".clip", { hasText: /^Home lab$/ }) })
+      .first()
+      .click();
+    await page
+      .getByRole("region", { name: "Access for Home lab" })
+      .or(page.locator(".matrix"))
+      .first()
+      .waitFor();
+  }),
+  ...CARDS.map((title) => map(`card-${title}`, (page) => openCard(page, title))),
+  // riffle holds no direct Wire: sam holds one on minecraft.
+  map("card-minecraft-wire", async (page) => {
+    const panel = await openCard(page, "minecraft");
+    await panel.locator(".wire-chip").first().click();
+    await panel.locator(".wire-editor").scrollIntoViewIfNeeded();
+  }),
+  map("card-riffle-add", async (page) => {
+    const panel = await openCard(page, "riffle");
+    await panel.getByRole("button", { name: "Add a Member at USE" }).click();
+    await panel.locator(".wire-editor").scrollIntoViewIfNeeded();
+  }),
+  map("card-riffle-move", async (page) => {
+    const panel = await openCard(page, "riffle");
+    await panel.getByRole("button", { name: "Move ▾" }).click();
+    await panel.getByRole("group", { name: "Move to" }).waitFor();
+  }),
+  ...PANELS.map((name) => map(`panel-${name}`, (page) => openPanel(page, name))),
+  map("history-diff", async (page) => {
+    const panel = await openPanel(page, "History");
+    await panel.getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }).click();
+    await panel.getByRole("region", { name: "Access diff" }).waitFor();
+  }),
+  map("history-split", async (page) => {
+    const panel = await openPanel(page, "History");
+    await panel.getByRole("button", { name: "Enlarge" }).click();
+    await panel.getByRole("list", { name: "History" }).getByRole("listitem").first().click();
+    // A narrow window shows no split view, so the entry opens inline.
+    if ((page.viewportSize()?.width ?? 0) > 1000)
+      await panel.getByRole("region", { name: "Inspector" }).waitFor();
+  }),
+  map("who", openWho),
+  ...MEMBERS.map((member) =>
+    map(`who-${member}`, async (page) => {
+      const panel = await openWho(page);
+      await panel
+        .getByRole("listbox", { name: "Members" })
+        .getByRole("option", { name: new RegExp(`^${member}`) })
+        .first()
+        .click();
+      await panel.getByRole("region", { name: "Member Inspector" }).waitFor();
+    }),
+  ),
+  map("who-group-edit", async (page) => {
+    const panel = await openWho(page);
+    await panel
+      .getByRole("listbox", { name: "Members" })
+      .getByRole("option", { name: /^family/ })
+      .click();
+    const inspector = panel.getByRole("region", { name: "Member Inspector" });
+    await inspector.getByRole("button", { name: "+ Add a member" }).click();
+    await inspector.getByRole("group", { name: "Add member" }).getByRole("button", { name: /^you/ }).click();
+    await inspector.getByRole("group", { name: "Staged change" }).waitFor();
+  }),
+  map("wizard", async (page) => {
+    const panel = await openWho(page);
+    await panel.getByRole("button", { name: "+ Add member" }).click();
+    const wizard = page.getByRole("dialog", { name: /^New Member/ });
+    await wizard.getByRole("button", { name: /^Person/ }).click();
+    await wizard.getByLabel("Email address").fill("someone.with.a.long.name@example-organisation.com");
+    await wizard.getByRole("button", { name: /^Next: Grant access/ }).click();
+    await wizard.getByRole("button", { name: "+ Add Room or card" }).click();
+    await wizard
+      .getByRole("group", { name: "Add a target" })
+      .getByRole("button", { name: /^Home lab/ })
+      .first()
+      .click();
+    await wizard
+      .getByRole("group", { name: "Level on Home lab" })
+      .getByRole("button", { name: "USE" })
+      .click();
+    await wizard.getByRole("region", { name: "Access of Home lab" }).waitFor();
+  }),
+  // Two cards selected with Shift: the Group panel. A phone selects with a long press instead.
+  map("group", async (page) => {
+    if (!page.viewportSize() || page.viewportSize()!.width < 1000) return;
+    for (const title of ["riffle", "secrets"])
+      await page
+        .getByRole("button", { name: new RegExp(`^${title}`) })
+        .first()
+        .click({ modifiers: ["Shift"] });
+    await page
+      .locator(".overlay")
+      .filter({ hasText: "2 cards" })
+      .or(page.getByRole("dialog", { name: /2/ }))
+      .first()
+      .waitFor();
+  }),
+  ...ASKS.map((id): Check => ({
+    name: `ask-${id}`,
+    path: `ask/${id}?demo=1`,
+    open: (page) => page.getByText(/^ASK \d+ OF \d+$/).waitFor(),
+  })),
+  {
+    name: "join",
+    path: `join/device#code=${"0123456789abcdef".repeat(2)}`,
+    open: (page) => page.getByRole("heading", { name: "Add this device to kitshn" }).waitFor(),
+  },
+  {
+    name: "join-missing",
+    path: "join/device",
+    open: (page) => page.getByRole("alert").waitFor(),
+  },
+];
+
+/**
+ * Runs in the page. Every box that must fit its width (the page, panels, dialogs, matrices, the /ask and /join cards),
+ * when it is wider than it shows or passes the right edge of the window, with the innermost elements that stick out.
+ * A descendant inside a scroll or clip box that itself fits does not count: that box holds it.
+ */
+function measure(): string[] {
+  const BOXES =
+    ".panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar";
+  const describe = (el: Element) => {
+    const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);
+    const cls =
+      typeof el.className === "string" && el.className
+        ? `.${el.className.trim().split(/\s+/).join(".")}`
+        : "";
+    return `${el.tagName.toLowerCase()}${cls} "${text}" (${Math.round(el.getBoundingClientRect().width)}px)`;
+  };
+  const found: string[] = [];
+  const root = document.documentElement;
+  if (root.scrollWidth > root.clientWidth)
+    found.push(`page scrolls sideways: ${root.scrollWidth} > ${root.clientWidth}`);
+  for (const box of document.querySelectorAll(BOXES)) {
+    const rect = box.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    // The padding edge: a full-bleed bar (`.ask-bar`) may sit in the padding of its box.
+    const limit = Math.min(rect.left + box.clientLeft + box.clientWidth, window.innerWidth);
+    const wide = box.scrollWidth > box.clientWidth + 1;
+    const offscreen = rect.right > window.innerWidth + 0.5;
+    const leaves: Element[] = [];
+    const walk = (el: Element): boolean => {
+      let childOut = false;
+      for (const child of el.children) {
+        const r = child.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        const out = r.right > limit + 1;
+        const clips = getComputedStyle(child).overflowX !== "visible";
+        if (clips && !out) continue;
+        const deeper = walk(child);
+        if (out && !deeper) leaves.push(child);
+        childOut ||= out || deeper;
+      }
+      return childOut;
+    };
+    walk(box);
+    if (!wide && !offscreen && leaves.length === 0) continue;
+    const why = [
+      wide && `scrolls ${box.scrollWidth} > ${box.clientWidth}`,
+      offscreen && "passes the window edge",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    found.push(`${describe(box).slice(0, 80)} ${why || "has content past its edge"}`);
+    for (const leaf of leaves.slice(0, 4)) found.push(`    ↳ ${describe(leaf)}`);
+  }
+  return found;
+}
+
+const { values } = parseArgs({
+  options: {
+    port: { type: "string" },
+    only: { type: "string" },
+    out: { type: "string" },
+    themes: { type: "string" },
+  },
+  strict: true,
+});
+const port = values.port === undefined ? 0 : Number(values.port);
+const only = values.only === undefined ? null : values.only.split(",");
+const themes = (values.themes ?? "light").split(",") as Theme[];
+const here = process.env["INIT_CWD"] ?? process.cwd();
+const out = values.out === undefined ? null : resolve(here, values.out);
+if (out !== null) mkdirSync(out, { recursive: true });
+
+async function lengthenNames(context: BrowserContext) {
+  await context.route(/\/src\/(rooms|panels|ask)\/demo[^/]*\.ts(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    let body = await response.text();
+    for (const [short, long] of LONG_NAMES) body = body.replaceAll(short, long);
+    await route.fulfill({ response, body });
+  });
+}
+
+const server = await devServer(port);
+const browser = await chromium.launch();
+const failures: string[] = [];
+let checked = 0;
+try {
+  for (const viewport of VIEWPORTS) {
+    for (const theme of themes) {
+      const context = await browser.newContext({
+        viewport: { width: viewport.width, height: viewport.height },
+        deviceScaleFactor: out === null ? 1 : 2,
+        colorScheme: theme,
+        ...(viewport.mobile ? { isMobile: true, hasTouch: true } : {}),
+      });
+      await context.addInitScript((value) => {
+        if (window === window.top) localStorage.setItem("kitshn-theme", value);
+      }, theme);
+      await lengthenNames(context);
+      for (const check of CHECKS) {
+        if (only !== null && !only.some((name) => check.name.startsWith(name))) continue;
+        const page = await context.newPage();
+        const label = `${viewport.name} ${theme} ${check.name}`;
+        try {
+          await page.goto(`${server.url}${check.path}`);
+          if (check.path.startsWith("?"))
+            await page.getByRole("application", { name: "Rooms map" }).waitFor();
+          await check.open(page);
+          // Panels and pan ease in; let the last frame settle.
+          await page.waitForTimeout(350);
+          const found = await page.evaluate(measure);
+          checked += 1;
+          if (found.length > 0) failures.push(`${label}\n  ${found.join("\n  ")}`);
+          if (out !== null)
+            await page.screenshot({ path: resolve(out, `${viewport.name}-${check.name}-${theme}.png`) });
+        } catch (error) {
+          failures.push(`${label}\n  could not open: ${(error as Error).message.split("\n")[0]}`);
+          if (out !== null)
+            await page.screenshot({
+              path: resolve(out, `${viewport.name}-${check.name}-${theme}-failed.png`),
+            });
+        } finally {
+          await page.close();
+        }
+      }
+      await context.close();
+    }
+  }
+} finally {
+  await browser.close();
+  await server.stop();
+}
+console.log(failures.join("\n\n"));
+console.log(`\n${checked} views checked, ${failures.length} with sideways overflow or not opened.`);
+if (failures.length > 0) process.exitCode = 1;
