@@ -1,5 +1,14 @@
 // Undo patches (K-1502). Every kernel write goes through a Writer, which records the state of each row before
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
+import {
+  cardTarget,
+  roomTarget,
+  targetKey,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type RoomId,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -138,8 +147,12 @@ export function readChange(sql: SqlStorage, id: number): StoredChange | null {
     .exec<{ id: number; patch: string }>("SELECT id, patch FROM changes WHERE id = ?", id)
     .toArray();
   if (row === undefined) return null;
-  return { id: row.id, patch: Schema.decodeUnknownSync(Patch)(JSON.parse(row.patch)) };
+  return { id: row.id, patch: decodePatch(row.patch) };
 }
+
+/** The patch of a stored `changes` row. A row that does not decode throws. */
+export const decodePatch = (text: string): readonly RowPatch[] =>
+  Schema.decodeUnknownSync(Patch)(JSON.parse(text));
 
 /** K-1506: a later change that touches a row of `change` blocks its undo, so an undo never reverts newer work. */
 export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
@@ -147,7 +160,32 @@ export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
   return sql
     .exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id", change.id)
     .toArray()
-    .some((row) =>
-      Schema.decodeUnknownSync(Patch)(JSON.parse(row.patch)).some((entry) => keys.has(rowKey(entry))),
-    );
+    .some((row) => decodePatch(row.patch).some((entry) => keys.has(rowKey(entry))));
+}
+
+/** True when deleting the row would drop or orphan rows that later changes made. */
+export function hasDependents(graph: Graph, entry: RowPatch): boolean {
+  switch (entry.table) {
+    case "rooms":
+      return (
+        [...graph.cards.values()].some((card) => card.roomId === entry.id) ||
+        [...graph.rooms.values()].some((room) => room.parentRoomId === entry.id) ||
+        (graph.wiresOn.get(targetKey(roomTarget(entry.id as RoomId)))?.length ?? 0) > 0
+      );
+    case "cards":
+      return (
+        [...graph.cards.values()].some((card) => card.placeId === entry.id) ||
+        (graph.wiresOn.get(targetKey(cardTarget(entry.id as CardId)))?.length ?? 0) > 0
+      );
+    case "members":
+      // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
+      return (
+        [...graph.wires.values()].some((wire) => wire.who === entry.id || wire.asks === entry.id) ||
+        [...graph.members.values()].some(
+          (member) => member.kind === "set" && member.memberIds.includes(entry.id as MemberId),
+        )
+      );
+    case "wires":
+      return false;
+  }
 }

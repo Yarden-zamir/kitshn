@@ -1403,6 +1403,7 @@ describe("everyone", () => {
       ["/api/asks/pending", {}],
       ["/asks/any", {}],
       ["/api/changes", {}],
+      ["/api/history", {}],
       ["/op/card.set_data", post],
       ["/op/passkey/card.set_data", post],
     ] as const)
@@ -1756,6 +1757,166 @@ describe("parity routes", () => {
     expect(await ids("ana")).toEqual(["j-app", "j-site"]);
     expect(await ids("bob")).toEqual(["j-site"]);
     expect(await ids("stranger")).toEqual([]);
+  });
+
+  type HistoryAnswer = {
+    items: {
+      key: string;
+      kind: string;
+      state?: string;
+      canceled?: boolean;
+      undoable?: boolean;
+      linkedAsk?: { askId: string; duration: string } | null;
+    }[];
+    next: string | null;
+    includeChanges: boolean;
+    counts: { running: number; failed: number };
+  };
+  const historyOf = async (object: string, who: Who, query = "") =>
+    (await getJson<HistoryAnswer>(object, who, `/api/history${query}`)).body;
+  const keysOf = async (object: string, who: Who, query = "") =>
+    (await historyOf(object, who, query)).items.map((item) => item.key);
+
+  /** Two changes, an Ask and two jobs, at fixed times: a job and a change share 3000, another pair 1000. */
+  async function seedHistory() {
+    const object = await seed();
+    const first = await op(object, "ana", "card.set_data", { cardId: "app", data: { note: "x" } });
+    const second = await op(object, "ana", "card.set_data", { cardId: "worker", data: { note: "x" } });
+    const asked = await op(object, "agent", "card.set_data", { cardId: "app", data: { note: "y" } });
+    const [c1, c2, askId] = [first.body.data?.changeId, second.body.data?.changeId, asked.body.askId];
+    await inDb(object, (sql) => {
+      putJob(sql, job("j-app", "app", "succeeded", 3000));
+      putJob(sql, job("j-site", "site", "failed", 1000));
+      sql.exec("UPDATE changes SET at = 1000 WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET at = 3000 WHERE id = ?", Number(c2));
+      sql.exec("UPDATE asks SET created_at = 2000 WHERE id = ?", askId);
+    });
+    return { object, c1: String(c1), c2: String(c2), askId: String(askId) };
+  }
+
+  it("GET /api/history: merges changes, jobs and Asks newest first, and pages with no gap", async () => {
+    const { object, c1, c2, askId } = await seedHistory();
+    const all = ["job:j-app", `change:${c2}`, `ask:${askId}`, "job:j-site", `change:${c1}`];
+    const full = await historyOf(object, "ana");
+    expect(full.items.map((item) => item.key)).toEqual(all);
+    expect([full.next, full.includeChanges, full.counts]).toEqual([null, true, { running: 1, failed: 1 }]);
+    const walked: string[] = [];
+    let before: string | null = null;
+    do {
+      const query: string = `?limit=2${before === null ? "" : `&before=${encodeURIComponent(before)}`}`;
+      const page = await historyOf(object, "ana", query);
+      walked.push(...page.items.map((item) => item.key));
+      before = page.next;
+    } while (before !== null);
+    expect(walked).toEqual(all);
+    for (const query of ["?limit=0", "?category=nope", "?status=nope", "?before=x", `?q=${"a".repeat(121)}`])
+      expect((await request(object, "ana", `/api/history${query}`)).status, query).toBe(400);
+  });
+
+  it("GET /api/history: filters by card, Room, actor, category, status and search", async () => {
+    const { object, c1, c2, askId } = await seedHistory();
+    expect(await keysOf(object, "ana", "?cardId=app")).toEqual(["job:j-app", `ask:${askId}`, `change:${c1}`]);
+    expect(await keysOf(object, "ana", "?roomId=lab")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "ana", "?actor=agent")).toEqual([`ask:${askId}`]);
+    expect(await keysOf(object, "ana", "?category=failures")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "ana", "?category=map")).toEqual([`change:${c2}`, `change:${c1}`]);
+    expect(await keysOf(object, "ana", "?category=deploys")).toEqual(["job:j-app", "job:j-site"]);
+    expect(await keysOf(object, "ana", "?status=running")).toEqual([`ask:${askId}`]);
+    expect(await keysOf(object, "ana", "?status=undoable")).toEqual([`change:${c2}`, `change:${c1}`]);
+    // The search matches the name of the card too, case-insensitive.
+    expect(await keysOf(object, "ana", "?q=WORKER")).toEqual([`change:${c2}`]);
+    // The counts keep the scope and ignore the category.
+    expect((await historyOf(object, "ana", "?roomId=lab&category=map")).counts).toEqual({
+      running: 0,
+      failed: 1,
+    });
+  });
+
+  it("GET /api/history: a viewer without change.read sees reachable jobs and own Asks, never changes", async () => {
+    const { object, c1, askId } = await seedHistory();
+    const bob = await historyOf(object, "bob");
+    expect([bob.includeChanges, bob.items.map((item) => item.key)]).toEqual([false, ["job:j-site"]]);
+    expect(await keysOf(object, "bob", "?status=undoable")).toEqual([]);
+    expect(await keysOf(object, "agent")).toContain(`ask:${askId}`);
+    expect((await keysOf(object, "agent")).some((key) => key.startsWith("change:"))).toBe(false);
+    expect(await keysOf(object, "stranger")).toEqual([]);
+    expect((await request(object, "bob", `/api/changes/${c1}`)).status).toBe(403);
+  });
+
+  it("GET /api/history: shows a timed approval once, as its change, and other answers as Asks", async () => {
+    const object = await seed();
+    const ask = async (name: string) =>
+      String((await op(object, "agent", "room.create", { name, parentRoomId: "team" })).body.askId);
+    const timed = await ask("a");
+    const once = await ask("b");
+    const denied = await ask("c");
+    const canceled = await ask("d");
+    const expired = await ask("e");
+    const approve = { answer: "approve", targetScope: "card", opScope: "op" };
+    await op(object, "ana", "ask.answer", { ...approve, askId: timed, duration: "1h" });
+    await op(object, "ana", "ask.answer", { ...approve, askId: once, duration: "once" });
+    await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
+    await op(object, "agent", "ask.cancel", { askId: canceled });
+    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
+    const items = (await historyOf(object, "ana")).items;
+    expect(items.some((item) => item.key === `ask:${timed}`)).toBe(false);
+    expect(items.find((item) => item.linkedAsk?.askId === timed)?.linkedAsk?.duration).toBe("1h");
+    const entry = (id: string) => items.find((item) => item.key === `ask:${id}`);
+    expect(entry(once)?.state).toBe("approved");
+    expect([entry(denied)?.state, entry(denied)?.canceled]).toEqual(["denied", false]);
+    expect([entry(canceled)?.state, entry(canceled)?.canceled]).toEqual(["denied", true]);
+    expect(entry(expired)?.state).toBe("expired");
+    // The caller reads no changes, so it sees its timed approval as an Ask.
+    const mine = (await historyOf(object, "agent")).items;
+    expect(mine.find((item) => item.key === `ask:${timed}`)?.state).toBe("approved");
+  });
+
+  it("GET /api/changes/<id>: the rows before and after a change, and why it cannot be undone", async () => {
+    const object = await seed();
+    const set = async (note: string) =>
+      String(
+        (await op(object, "ana", "card.set_data", { cardId: "app", data: { note } })).body.data?.changeId,
+      );
+    const first = await set("x");
+    const second = await set("y");
+    type Detail = {
+      undoable: boolean;
+      undoBlockedReason: string | null;
+      isLatestForRows: boolean;
+      entries: {
+        table: string;
+        id: string;
+        before: { body: unknown } | null;
+        after: { body: unknown } | null;
+      }[];
+    };
+    const detail = async (id: string) => (await getJson<Detail>(object, "ana", `/api/changes/${id}`)).body;
+    const older = await detail(first);
+    expect(older.entries).toEqual([
+      {
+        table: "cards",
+        id: "app",
+        before: expect.objectContaining({ body: { hostname: "app.example.com", name: "app.txt" } }),
+        after: expect.objectContaining({ body: expect.objectContaining({ note: "x" }) }),
+      },
+    ]);
+    expect([older.undoable, older.isLatestForRows, older.undoBlockedReason]).toEqual([
+      false,
+      false,
+      "A later change modified the same rows.",
+    ]);
+    const newer = await detail(second);
+    expect(newer.entries[0]?.after?.body).toMatchObject({ note: "y" });
+    expect([newer.undoable, newer.isLatestForRows]).toEqual([true, true]);
+    const undo = String((await op(object, "ana", "change.undo", { changeId: second })).body.data?.changeId);
+    expect((await detail(second)).undoBlockedReason).toBe(`Already undone by change #${undo}.`);
+    const items = (await historyOf(object, "ana")).items;
+    expect(items.map((item) => [item.key, item.undoable])).toEqual([
+      [`change:${undo}`, true],
+      [`change:${second}`, false],
+      [`change:${first}`, false],
+    ]);
+    expect((await request(object, "ana", "/api/changes/999")).status).toBe(404);
   });
 
   it("GET /api/notifications and POST /api/notifications/mute", async () => {

@@ -21,6 +21,7 @@ import { answerableAsks, askAudience, decodeSpec } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
+import { changeDetail, history } from "./history.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
@@ -84,6 +85,16 @@ export async function parityRoute(request: Request, path: string, context: Parit
 
   if (path === "/api/changes" && method === "GET")
     return ownerOnly("change.read", () => changes(request, context));
+  if (path.startsWith(CHANGE_PREFIX) && method === "GET")
+    return ownerOnly("change.read", () =>
+      changeDetail(context, decodeURIComponent(path.slice(CHANGE_PREFIX.length))),
+    );
+  if (path === "/api/history" && method === "GET")
+    return history(request, {
+      ...context,
+      includeChanges: holdsTopRoom(context.graph, context.viewer, "change.read", context.now),
+      reach: reachableCards(context).map((card) => card.id),
+    });
   if (path === "/api/jobs" && method === "GET") return jobs(request, context);
   if (path === "/api/notifications" && method === "GET") return notifications(context);
   if (path === "/api/notifications/mute" && method === "POST") return mute(request, context);
@@ -99,6 +110,8 @@ export async function parityRoute(request: Request, path: string, context: Parit
 }
 
 // ── History ─────────────────────────────────────────────────────────────────
+
+const CHANGE_PREFIX = "/api/changes/";
 
 /** History: `changeRows` with the query values `limit`, `before` and `cardId`, and the cursor of the next page. */
 function changes(request: Request, context: ParityContext): Response {

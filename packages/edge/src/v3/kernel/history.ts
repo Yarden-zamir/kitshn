@@ -1,0 +1,648 @@
+// The unified History of the map (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`). Both read
+// the `changes`, `jobs` and `asks` tables as they are: no migration and no write.
+import {
+  EVERYONE_MEMBER_ID,
+  JOB_STATES,
+  type CardId,
+  type Graph,
+  type JobState,
+  type MemberId,
+  type RoomId,
+} from "@kitshn/core";
+import * as store from "../db/store.ts";
+import {
+  HISTORY_CATEGORIES,
+  HISTORY_QUERY_MAX,
+  HISTORY_STATUSES,
+  changeOp,
+  hasStatus,
+  inCategory,
+  type ChangeDetail,
+  type ChangePatchDiff,
+  type HistoryAskItem,
+  type HistoryCategory,
+  type HistoryChangeItem,
+  type HistoryItem,
+  type HistoryJobItem,
+  type HistoryResponse,
+  type HistoryStatus,
+  type LinkedAsk,
+} from "../shared/history.ts";
+import { answersAsk, askState, decodeSpec } from "./asks.ts";
+import {
+  decodePatch,
+  hasDependents,
+  rowKey,
+  touchedLater,
+  type RowPatch,
+  type StoredChange,
+} from "./changes.ts";
+import { cardTitle, nameOf, toCard, toMember, toRoom, toWire } from "./graph.ts";
+import { error } from "./router.ts";
+
+/** What the History reads of the map and the viewer. `reach`: the cards that the viewer reaches. */
+export interface HistoryContext {
+  readonly sql: SqlStorage;
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
+  /** The viewer holds `change.read` on the top Room: it reads changes, every job and every Ask. */
+  readonly includeChanges: boolean;
+  readonly reach: readonly CardId[];
+}
+
+const PAGE_MAX = 200;
+const PAGE_DEFAULT = 50;
+/** Rows read per query while a filter in code skips some of them. */
+const CHUNK = 100;
+
+/** The order of the three sources at the same time: jobs, then Asks, then changes. */
+const RANK = { job: 0, ask: 1, change: 2 } as const;
+type Source = keyof typeof RANK;
+
+interface Cursor {
+  readonly at: number;
+  readonly rank: number;
+  readonly id: string;
+}
+
+const cursorOf = (item: HistoryItem): string => `${item.at}:${RANK[item.kind]}:${idOf(item)}`;
+const idOf = (item: HistoryItem) =>
+  item.kind === "change" ? item.changeId : item.kind === "job" ? item.job.jobId : item.askId;
+
+function parseCursor(text: string): Cursor | null {
+  const [at, rank, ...rest] = text.split(":");
+  const id = rest.join(":");
+  const atValue = Number(at);
+  const rankValue = Number(rank);
+  if (!Number.isSafeInteger(atValue) || ![0, 1, 2].includes(rankValue) || id === "") return null;
+  if (rankValue === RANK.change && !Number.isSafeInteger(Number(id))) return null;
+  return { at: atValue, rank: rankValue, id };
+}
+
+/** Newest first: by time, then jobs before Asks before changes, then the higher id. */
+function compare(a: HistoryItem, b: HistoryItem): number {
+  if (a.at !== b.at) return b.at - a.at;
+  if (a.kind !== b.kind) return RANK[a.kind] - RANK[b.kind];
+  if (a.kind === "change") return Number(idOf(b)) - Number(idOf(a));
+  return idOf(a) < idOf(b) ? 1 : idOf(a) > idOf(b) ? -1 : 0;
+}
+
+/**
+ * The rows of one source after the cursor: `at < bound.at`, or the same time with a lower id, or (`sameAt`) every
+ * row of the same time, for a source that sorts after the cursor's source.
+ */
+interface Bound {
+  readonly at: number;
+  readonly id: string | number | null;
+  readonly sameAt: boolean;
+}
+
+function boundFor(source: Source, cursor: Cursor | null): Bound | null {
+  if (cursor === null) return null;
+  const rank = RANK[source];
+  if (rank < cursor.rank) return { at: cursor.at, id: null, sameAt: false };
+  if (rank > cursor.rank) return { at: cursor.at, id: null, sameAt: true };
+  return { at: cursor.at, id: source === "change" ? Number(cursor.id) : cursor.id, sameAt: false };
+}
+
+/** The SQL condition of a bound on the time column `at` and the id column `id`, and its arguments. */
+const boundSql = (at: string, id: string, bound: Bound | null): [string, unknown[]] =>
+  bound === null
+    ? ["1", []]
+    : [
+        `(${at} < ? OR (${at} = ? AND (? = 1 OR ${id} < ?)))`,
+        [bound.at, bound.at, bound.sameAt ? 1 : 0, bound.id],
+      ];
+
+/** Reads one source page by page until `need` rows pass `keep`, or the rows run out. */
+function scan<R extends { readonly at: number; readonly id: string | number }>(
+  read: (bound: Bound | null) => R[],
+  toItem: (row: R) => HistoryItem | null,
+  keep: (item: HistoryItem) => boolean,
+  need: number,
+  first: Bound | null,
+): HistoryItem[] {
+  const out: HistoryItem[] = [];
+  let bound = first;
+  for (;;) {
+    const rows = read(bound);
+    for (const row of rows) {
+      const item = toItem(row);
+      if (item !== null && keep(item)) out.push(item);
+      if (out.length >= need) return out;
+    }
+    const last = rows.at(-1);
+    if (rows.length < CHUNK || last === undefined) return out;
+    bound = { at: last.at, id: last.id, sameAt: false };
+  }
+}
+
+// ── Scope: the card, Room, actor and search of a query ──────────────────────
+
+interface Scope {
+  readonly cardId: string | null;
+  /** The Room and its Folders. */
+  readonly rooms: ReadonlySet<string> | null;
+  readonly actor: string | null;
+  readonly q: string | null;
+}
+
+function scopeRooms(graph: Graph, roomId: string | null): ReadonlySet<string> | null {
+  if (roomId === null) return null;
+  const rooms = new Set([roomId]);
+  for (const room of graph.rooms.values()) if (room.parentRoomId === roomId) rooms.add(room.id);
+  return rooms;
+}
+
+/** What an entry is about, for the scope and the search. */
+interface Touches {
+  readonly cards: ReadonlySet<string>;
+  readonly rooms: ReadonlySet<string>;
+  /** The words that the search matches beyond the entry's own text: names of cards, Rooms and Members. */
+  readonly words: string;
+}
+
+function touchesOf(
+  graph: Graph,
+  cardIds: Iterable<string>,
+  roomIds: Iterable<string>,
+  extra: string[],
+): Touches {
+  const cards = new Set(cardIds);
+  const rooms = new Set(roomIds);
+  const words = [...extra];
+  for (const id of cards) {
+    const card = graph.cards.get(id as CardId);
+    if (card === undefined) continue;
+    rooms.add(card.roomId);
+    words.push(cardTitle(card));
+  }
+  for (const id of rooms) words.push(graph.rooms.get(id as RoomId)?.name ?? "");
+  return { cards, rooms, words: words.join(" ") };
+}
+
+function inScope(scope: Scope, actorId: string, touches: Touches, text: string): boolean {
+  if (scope.actor !== null && actorId !== scope.actor) return false;
+  if (scope.cardId !== null && !touches.cards.has(scope.cardId)) return false;
+  const rooms = scope.rooms;
+  if (rooms !== null && ![...touches.rooms].some((room) => rooms.has(room))) return false;
+  return scope.q === null || `${text} ${touches.words}`.toLowerCase().includes(scope.q);
+}
+
+// ── Changes ─────────────────────────────────────────────────────────────────
+
+type ChangeRow = {
+  id: number;
+  at: number;
+  member: string;
+  summary: string;
+  undoes: number | null;
+  undone_by: number | null;
+  patch: string;
+};
+
+const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,
+  (SELECT u.id FROM changes u WHERE u.undoes = c.id ORDER BY u.id LIMIT 1) AS undone_by`;
+
+/** The cards and Rooms that a patch touches: its rows, and the targets of its Wires before and now. */
+function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
+  const cards: string[] = [];
+  const rooms: string[] = [];
+  for (const entry of patch) {
+    switch (entry.table) {
+      case "cards":
+        cards.push(entry.id);
+        if (entry.before !== null) rooms.push(entry.before.roomId);
+        break;
+      case "rooms":
+        rooms.push(entry.id);
+        break;
+      case "wires":
+        for (const wire of [entry.before, graph.wires.get(entry.id as never) ?? null])
+          if (wire !== null) (wire.targetKind === "card" ? cards : rooms).push(wire.targetId);
+        break;
+      case "members":
+        break;
+    }
+  }
+  return { cards, rooms };
+}
+
+/**
+ * Whether a later change touched the rows of a change. Changes come newest first, so one pass over the later patches
+ * serves the whole page; a change out of that order reads `touchedLater` itself.
+ */
+function laterTouches(sql: SqlStorage) {
+  const keys = new Set<string>();
+  /** `keys` holds the rows of every change whose id is above `low`. */
+  let low: number | null = null;
+  return (change: StoredChange): boolean => {
+    if (low !== null && change.id > low) return touchedLater(sql, change);
+    for (const row of sql.exec<{ patch: string }>(
+      "SELECT patch FROM changes WHERE id > ? AND (? IS NULL OR id <= ?)",
+      change.id,
+      low,
+      low,
+    ))
+      for (const entry of decodePatch(row.patch)) keys.add(rowKey(entry));
+    low = change.id;
+    return change.patch.some((entry) => keys.has(rowKey(entry)));
+  };
+}
+
+function linkedAskOf(sql: SqlStorage, graph: Graph, summary: string): LinkedAsk | null {
+  const [, askId, duration] = summary.split(" ");
+  if (askId === undefined || duration === undefined) return null;
+  const ask = store.getAsk(sql, askId);
+  if (ask === null) return null;
+  const spec = decodeSpec(ask.spec);
+  return {
+    askId,
+    op: spec.op,
+    text: spec.text,
+    intent: spec.intent,
+    callerId: ask.caller,
+    callerName: nameOf(graph, ask.caller),
+    duration,
+  };
+}
+
+function changeItems(
+  context: HistoryContext,
+  scope: Scope,
+  keep: (item: HistoryItem) => boolean,
+  need: number,
+  cursor: Cursor | null,
+) {
+  const { sql, graph } = context;
+  const touched = laterTouches(sql);
+  return scan<ChangeRow>(
+    (bound) => {
+      const [where, args] = boundSql("c.at", "c.id", bound);
+      return sql
+        .exec<ChangeRow>(
+          `SELECT ${CHANGE_COLUMNS} FROM changes c WHERE ${where}
+           ORDER BY c.at DESC, c.id DESC LIMIT ?`,
+          ...args,
+          CHUNK,
+        )
+        .toArray();
+    },
+    (row): HistoryChangeItem | null => {
+      const patch = decodePatch(row.patch);
+      const { cards, rooms } = patchTouches(graph, patch);
+      const actorName = nameOf(graph, row.member);
+      const op = changeOp(row.summary);
+      const linkedAsk = op === "ask.answer" ? linkedAskOf(sql, graph, row.summary) : null;
+      const touches = touchesOf(graph, cards, rooms, [linkedAsk?.text ?? "", linkedAsk?.callerName ?? ""]);
+      if (!inScope(scope, row.member, touches, `${row.summary} ${actorName}`)) return null;
+      return {
+        kind: "change",
+        key: `change:${row.id}`,
+        at: row.at,
+        actorId: row.member,
+        actorName,
+        cardId: [...touches.cards][0] ?? null,
+        roomId: [...touches.rooms][0] ?? null,
+        changeId: String(row.id),
+        op,
+        summary: row.summary,
+        undoes: row.undoes === null ? null : String(row.undoes),
+        undoneBy: row.undone_by === null ? null : String(row.undone_by),
+        undoable: row.undone_by === null && patch.length > 0 && !touched({ id: row.id, patch }),
+        linkedAsk,
+      };
+    },
+    keep,
+    need,
+    boundFor("change", cursor),
+  );
+}
+
+// ── Jobs ────────────────────────────────────────────────────────────────────
+
+function jobItems(
+  context: HistoryContext,
+  scope: Scope,
+  keep: (item: HistoryItem) => boolean,
+  need: number,
+  cursor: Cursor | null,
+  states: readonly JobState[] = JOB_STATES,
+) {
+  const { sql, graph, viewer, includeChanges } = context;
+  const reach = JSON.stringify(context.reach);
+  return scan<{ id: string; at: number }>(
+    (bound) => {
+      const [where, args] = boundSql("created_at", "id", bound);
+      return sql
+        .exec<{ id: string; at: number }>(
+          // The rule of `GET /api/jobs`: jobs on cards and places that the viewer reaches, and the viewer's own.
+          `SELECT id, created_at AS at FROM jobs
+           WHERE (? = 1 OR card_id IN (SELECT value FROM json_each(?))
+                  OR place_id IN (SELECT value FROM json_each(?)) OR caller = ?)
+             AND state IN (SELECT value FROM json_each(?))
+             AND ${where}
+           ORDER BY created_at DESC, id DESC LIMIT ?`,
+          includeChanges ? 1 : 0,
+          reach,
+          reach,
+          viewer,
+          JSON.stringify(states),
+          ...args,
+          CHUNK,
+        )
+        .toArray();
+    },
+    (row): HistoryJobItem | null => {
+      const job = store.getJob(sql, row.id);
+      if (job === null) return null;
+      const callerName = nameOf(graph, job.caller);
+      const touches = touchesOf(
+        graph,
+        [job.cardId, job.placeId].filter((id) => id !== null),
+        [],
+        [],
+      );
+      if (!inScope(scope, job.caller, touches, `${job.kind} ${job.summary ?? ""} ${callerName}`)) return null;
+      const card = job.cardId === null ? undefined : graph.cards.get(job.cardId as CardId);
+      const progress = job.progress;
+      return {
+        kind: "job",
+        key: `job:${job.id}`,
+        at: job.createdAt,
+        actorId: job.caller,
+        actorName: callerName,
+        cardId: job.cardId,
+        roomId: card?.roomId ?? null,
+        job: {
+          jobId: job.id as never,
+          kind: job.kind,
+          state: job.state,
+          cardId: job.cardId as CardId | null,
+          placeId: job.placeId as CardId | null,
+          caller: job.caller as MemberId,
+          callerName,
+          summary: job.summary,
+          exitCode: job.exitCode ?? null,
+          signal: job.signal ?? null,
+          createdAt: job.createdAt,
+          endedAt: job.endedAt ?? null,
+          progress:
+            typeof progress === "object" && progress !== null && !Array.isArray(progress)
+              ? (progress as Record<string, unknown>)
+              : null,
+        },
+      };
+    },
+    keep,
+    need,
+    boundFor("job", cursor),
+  );
+}
+
+// ── Asks ────────────────────────────────────────────────────────────────────
+
+/** The Asks whose approval wrote an `ask.answer` change: that change shows them, once. */
+const answeredByChange = (sql: SqlStorage): ReadonlySet<string> =>
+  new Set(
+    sql
+      .exec<{ summary: string }>("SELECT summary FROM changes WHERE summary LIKE 'ask.answer %'")
+      .toArray()
+      .flatMap((row) => row.summary.split(" ")[1] ?? []),
+  );
+
+function askItems(
+  context: HistoryContext,
+  scope: Scope,
+  keep: (item: HistoryItem) => boolean,
+  need: number,
+  cursor: Cursor | null,
+  states: readonly store.Ask["state"][] = ["pending", "approved", "denied", "expired"],
+) {
+  const { sql, graph, viewer, now, includeChanges } = context;
+  const shownAsChange = includeChanges ? answeredByChange(sql) : new Set<string>();
+  return scan<{ id: string; at: number }>(
+    (bound) => {
+      const [where, args] = boundSql("created_at", "id", bound);
+      return sql
+        .exec<{ id: string; at: number }>(
+          `SELECT id, created_at AS at FROM asks WHERE state IN (SELECT value FROM json_each(?)) AND ${where}
+           ORDER BY created_at DESC, id DESC LIMIT ?`,
+          JSON.stringify(states),
+          ...args,
+          CHUNK,
+        )
+        .toArray();
+    },
+    (row): HistoryAskItem | null => {
+      if (shownAsChange.has(row.id)) return null;
+      const ask = store.getAsk(sql, row.id);
+      if (ask === null) return null;
+      // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
+      const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
+      if (!includeChanges && !own && !answersAsk(graph, ask, viewer, now)) return null;
+      const spec = decodeSpec(ask.spec);
+      const [main] =
+        spec.pending.length > 0 ? spec.pending.map((entry) => entry.requirement) : spec.requirements;
+      const cardId = main?.targetKind === "card" ? main.targetId : null;
+      const roomId = main?.targetKind === "room" ? main.targetId : null;
+      const callerName = nameOf(graph, ask.caller);
+      const approverName = nameOf(graph, ask.approver);
+      const touches = touchesOf(graph, cardId === null ? [] : [cardId], roomId === null ? [] : [roomId], [
+        approverName,
+      ]);
+      if (!inScope(scope, ask.caller, touches, `${spec.op} ${spec.text} ${spec.intent ?? ""} ${callerName}`))
+        return null;
+      const state = askState(ask, now);
+      return {
+        kind: "ask",
+        key: `ask:${ask.id}`,
+        at: ask.createdAt,
+        actorId: ask.caller,
+        actorName: callerName,
+        cardId,
+        roomId: roomId ?? (cardId === null ? null : (graph.cards.get(cardId)?.roomId ?? null)),
+        askId: ask.id,
+        state,
+        canceled: state === "denied" && spec.answer === null,
+        op: spec.op,
+        text: spec.text,
+        intent: spec.intent,
+        approverId: ask.approver,
+        approverName,
+        answeredBy: spec.answer?.by ?? null,
+        answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
+        requestedDuration: spec.requestedDuration,
+        chosenDuration: spec.answer?.duration ?? null,
+        expiresAt: ask.expiresAt,
+      };
+    },
+    keep,
+    need,
+    boundFor("ask", cursor),
+  );
+}
+
+// ── GET /api/history ────────────────────────────────────────────────────────
+
+const oneOf = <T extends string>(list: readonly T[], value: string | null, fallback: T): T | null =>
+  value === null ? fallback : (list as readonly string[]).includes(value) ? (value as T) : null;
+
+export function history(request: Request, context: HistoryContext): Response {
+  const url = new URL(request.url);
+  const param = (name: string) => {
+    const value = url.searchParams.get(name);
+    return value === null || value === "" ? null : value;
+  };
+  const rawLimit = param("limit");
+  const limit = rawLimit === null ? PAGE_DEFAULT : Number(rawLimit);
+  const category = oneOf<HistoryCategory>(HISTORY_CATEGORIES, param("category"), "all");
+  const status = oneOf<HistoryStatus>(HISTORY_STATUSES, param("status"), "all");
+  const before = param("before");
+  const cursor = before === null ? null : parseCursor(before);
+  const q = param("q");
+  if (
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > PAGE_MAX ||
+    category === null ||
+    status === null ||
+    (before !== null && cursor === null) ||
+    (q !== null && q.length > HISTORY_QUERY_MAX)
+  )
+    return error(
+      400,
+      "invalid",
+      `limit is 1 to ${PAGE_MAX}; category is one of ${HISTORY_CATEGORIES.join(", ")}; status is one of ` +
+        `${HISTORY_STATUSES.join(", ")}; before is the next cursor of a page; q is at most ${HISTORY_QUERY_MAX} characters.`,
+    );
+  const scope: Scope = {
+    cardId: param("cardId"),
+    rooms: scopeRooms(context.graph, param("roomId")),
+    actor: param("actor"),
+    q: q === null ? null : q.toLowerCase(),
+  };
+  const keep = (item: HistoryItem) => inCategory(item, category) && hasStatus(item, status);
+  const need = limit + 1;
+  const merged = [
+    ...(context.includeChanges ? changeItems(context, scope, keep, need, cursor) : []),
+    ...jobItems(context, scope, keep, need, cursor),
+    ...askItems(context, scope, keep, need, cursor),
+  ].sort(compare);
+  const items = merged.slice(0, limit);
+  const last = items.at(-1);
+  const all = () => true;
+  const answer: HistoryResponse = {
+    items,
+    next: merged.length > limit && last !== undefined ? cursorOf(last) : null,
+    includeChanges: context.includeChanges,
+    counts: {
+      running:
+        jobItems(context, scope, all, Infinity, null, ["queued", "running"]).length +
+        askItems(context, scope, (item) => hasStatus(item, "running"), Infinity, null, ["pending"]).length,
+      failed:
+        jobItems(context, scope, all, Infinity, null, ["failed", "lost"]).length +
+        askItems(context, scope, (item) => hasStatus(item, "failed"), Infinity, null, [
+          "pending",
+          "denied",
+          "expired",
+        ]).length,
+    },
+  };
+  return Response.json(answer);
+}
+
+// ── GET /api/changes/<id> ───────────────────────────────────────────────────
+
+/** The live row of a patch entry, in the shape of the graph. */
+function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
+  switch (entry.table) {
+    case "rooms": {
+      const row = store.getRoom(sql, entry.id);
+      return row === null ? null : toRoom(row);
+    }
+    case "cards": {
+      const row = store.getCard(sql, entry.id);
+      return row === null ? null : toCard(row);
+    }
+    case "wires": {
+      const row = store.getWire(sql, entry.id);
+      return row === null ? null : toWire(row);
+    }
+    case "members": {
+      const row = store.getMember(sql, entry.id);
+      return row === null ? null : toMember(row, store.membersOf(sql, entry.id));
+    }
+  }
+}
+
+/** A stored `before` row in the shape of the graph. */
+function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
+  if (entry.before === null) return null;
+  switch (entry.table) {
+    case "rooms":
+      return toRoom(entry.before);
+    case "cards":
+      return toCard(entry.before as store.Card);
+    case "wires":
+      return toWire(entry.before);
+    case "members":
+      return toMember(entry.before.member as store.Member, entry.before.memberIds);
+  }
+}
+
+/**
+ * One change with the state of each row before and after it. `after` is the `before` of the next change that touched
+ * the row, else the live row. Only `rooms`, `cards`, `wires` and `members` rows are ever in a patch, never a secret.
+ */
+export function changeDetail(context: Pick<HistoryContext, "sql" | "graph">, rawId: string): Response {
+  const { sql, graph } = context;
+  const id = Number(rawId);
+  const [row] = Number.isSafeInteger(id)
+    ? sql.exec<ChangeRow>(`SELECT ${CHANGE_COLUMNS} FROM changes c WHERE c.id = ?`, id).toArray()
+    : [];
+  if (row === undefined) return error(404, "not-found", `No change ${rawId}.`);
+  const patch = decodePatch(row.patch);
+  const keys = new Set(patch.map(rowKey));
+  const next = new Map<string, RowPatch>();
+  for (const later of sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? ORDER BY id", id))
+    for (const entry of decodePatch(later.patch)) {
+      const key = rowKey(entry);
+      if (keys.has(key) && !next.has(key)) next.set(key, entry);
+    }
+  const entries = patch.map((entry) => {
+    const later = next.get(rowKey(entry));
+    return {
+      table: entry.table,
+      id: entry.id,
+      before: graphRow(entry),
+      after: later === undefined ? liveRow(sql, entry) : graphRow(later),
+    } as ChangePatchDiff;
+  });
+  const undoneBy = row.undone_by === null ? null : String(row.undone_by);
+  const reason =
+    undoneBy !== null
+      ? `Already undone by change #${undoneBy}.`
+      : patch.length === 0
+        ? "This change wrote no rows."
+        : next.size > 0
+          ? "A later change modified the same rows."
+          : patch.some((entry) => entry.before === null && hasDependents(graph, entry))
+            ? "Later changes depend on rows this change created."
+            : null;
+  const detail: ChangeDetail = {
+    id: String(row.id),
+    at: row.at,
+    member: row.member,
+    memberName: nameOf(graph, row.member),
+    summary: row.summary,
+    undoes: row.undoes === null ? null : String(row.undoes),
+    undoneBy,
+    undoable: reason === null,
+    undoBlockedReason: reason,
+    isLatestForRows: next.size === 0,
+    entries,
+  };
+  return Response.json(detail);
+}
