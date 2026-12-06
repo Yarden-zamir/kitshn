@@ -118,6 +118,8 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly pushes: { endpoint: string; message: object }[] = [];
   /** The places whose daemon counts as connected; the kernel tests have no `/connect`. */
   readonly online = new Set<string>();
+  /** The Cloudflare Tunnel of each place; a place with none has no tunnel. */
+  readonly tunnels = new Map<string, string>();
 
   protected override masterKey(): string {
     return TEST_MASTER_KEY;
@@ -183,7 +185,7 @@ export class TestKitshnV3 extends KitshnV3 {
       client: this.cf,
       zoneId: "zone-1",
       edgeScript: "kitshn",
-      tunnelOf: () => null,
+      tunnelOf: (placeId) => this.tunnels.get(placeId) ?? null,
       teamName: "team",
       zone: null,
       reservedHosts: new Set(),

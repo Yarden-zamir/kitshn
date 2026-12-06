@@ -1727,14 +1727,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), the next timed Wire, the next
-   * daily backup run, or the end of the grace time of an offline machine. It never moves a pending alarm later, so
-   * frequent writes cannot push an earlier expiry away. A
-   * Wire expiry that is already past waits for `due`, so an expiry that keeps failing cannot spin the alarm. The daily
-   * run counts only with backups on and a card to back up, so an object without backups never wakes for it.
+   * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), now while a reconciler run is
+   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, or the end of the grace time of an
+   * offline machine. It only ever moves the alarm earlier. A due alarm may already be on its way to `alarm()`, and
+   * moving it cancels that run: a plugin op that asked for a reconciler run and then ended with no event pushed the
+   * alarm to a timed Wire, so a removed preview kept its Cloudflare objects. Inside `alarm()`, `getAlarm` reads
+   * null unless something set it during the run, so the run still sets its next time. A Wire expiry that is already
+   * past waits for `due`, so an expiry that keeps failing cannot spin the alarm. The daily run counts only with
+   * backups on and a card to back up, so an object without backups never wakes for it.
    */
-  private async scheduleAlarm(due: number | null): Promise<void> {
+  private async scheduleAlarm(requested: number | null): Promise<void> {
     const now = Date.now();
+    const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
     const sql = this.ctx.storage.sql;
     const expiry = store.nextWireExpiry(sql);
     // The run records its day before any step, so a past time here runs it once and then moves to tomorrow.
@@ -1760,7 +1764,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (times.length === 0) return;
     const next = Math.min(...times);
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || current <= now || next < current) await this.ctx.storage.setAlarm(next);
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */
@@ -1848,7 +1852,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (offlineError) {
         console.error("v3 offline pushes failed", offlineError);
       }
-      if (this.reconcileAgain) due = Date.now();
+      // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);
     } catch (alarmError) {
       console.error("v3 alarm failed", alarmError);
