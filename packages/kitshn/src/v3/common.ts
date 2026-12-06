@@ -1,0 +1,86 @@
+// What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
+import { CliError, fail } from "../cli-error.ts";
+import type { SignalName } from "./wire.ts";
+import {
+  askLink,
+  type CallOptions,
+  type Credentials,
+  type Fetch,
+  type OpAnswer,
+  type OpClient,
+} from "./client.ts";
+import type { LoginStore } from "./login.ts";
+import type { OpenSocket, Sink } from "./session.ts";
+import type { TryDeps } from "./try.ts";
+
+/**
+ * Exit codes: a refused or failed step is 1, bad arguments 2, and an op that waits for an Ask 3. `kitshn run` and
+ * `kitshn-ssh` exit with the code of the remote command, so their own failures exit 255, as ssh does.
+ */
+export const EXIT = { ok: 0, failed: 1, usage: 2, asked: 3, remote: 255 } as const;
+
+export class UsageError extends CliError {}
+export const usage = (text: string): never => {
+  throw new UsageError(text);
+};
+
+/** An op that waits for an Ask. The approver answers on `/ask/<askId>`; the same command then runs once (K-1714). */
+export class AskedError extends CliError {}
+
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The answer's data, or a `CliError` that names the Ask link or the error. */
+export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknown {
+  if (answer.ok) return answer.data;
+  if ("askId" in answer)
+    throw new AskedError(
+      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}`,
+    );
+  const hint = answer.error.code === "passkey" ? " Run it again with --passkey from a passkey session." : "";
+  return fail(`${name}: ${answer.error.message} (${answer.error.code}).${hint}`);
+}
+
+export async function callData(client: OpClient, name: string, input: unknown, options?: CallOptions) {
+  return dataOf(client, name, await client.call(name, input, options));
+}
+
+/** The signals that a local caller can send to a remote command. */
+export type LocalSignal = Extract<SignalName, "INT" | "TERM" | "HUP">;
+
+export interface CliIo {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly cwd: string;
+  /** Results: JSON, URLs and log lines. */
+  readonly out: (line: string) => void;
+  /** Progress, Ask links and errors. */
+  readonly err: (line: string) => void;
+  /** The stdout bytes of a remote command. A Session holds their credit until a returned promise resolves. */
+  readonly write: Sink;
+  /** The stderr bytes of a remote command; without it, `err` prints them as text. */
+  readonly writeErr?: Sink;
+  /** All of stdin as UTF-8 text, for `op --input -`. */
+  readonly stdin?: () => Promise<string>;
+  /** The bytes of stdin, for the stdin of a remote command. */
+  readonly input?: () => AsyncIterable<Uint8Array>;
+  /** Calls `handler` on each local signal until the returned function runs; the process does not exit on them then. */
+  readonly onSignal?: (handler: (name: LocalSignal) => void) => () => void;
+  readonly fetch?: Fetch;
+  /** The credentials of each call; by default `credentials` of `env`. A `fetch` that adds its own gives none here. */
+  readonly credentials?: Credentials;
+  /**
+   * The link proxy of the daemon (`linkSocket` of its status): an attested caller that cannot read machine.json opens
+   * its Sessions through it.
+   */
+  readonly linkSocket?: string;
+  /** Where `kitshn login` keeps its tokens; `systemStore` of `env` by default. */
+  readonly login?: LoginStore;
+  /** The browser login to one Access app, which answers its token; `cloudflaredLogin` by default. */
+  readonly accessLogin?: (url: string) => Promise<string>;
+  /** Opens the socket of a Session; the global WebSocket by default. */
+  readonly openSocket?: OpenSocket;
+  /** The command that runs `kitshn-ssh`, for the ProxyCommand of `kitshn ssh`; `kitshn-ssh` on the PATH by default. */
+  readonly sshCommand?: readonly string[];
+  /** The processes, signals and route check of `try`. */
+  readonly tryDeps?: TryDeps;
+}

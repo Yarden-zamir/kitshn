@@ -245,7 +245,7 @@ export interface PassClaims {
 
 const hex = (bytes: ArrayBuffer) =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-// The copy gives an ArrayBuffer-backed view, which the DOM types of the UI bundle require of `digest`.
+// The copy gives an ArrayBuffer-backed view, which both the DOM and the workerd types accept.
 const sha256 = (data: Uint8Array) => crypto.subtle.digest("SHA-256", new Uint8Array(data));
 
 /** A new Pass id: 32 random bytes in base64url. */
