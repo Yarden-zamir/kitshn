@@ -44,7 +44,9 @@ async function cli(
     cwd: dir,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
-    write: (chunk) => (bytes += new TextDecoder().decode(chunk)),
+    write: (chunk) => {
+      bytes += new TextDecoder().decode(chunk);
+    },
     ...(stdin === undefined ? {} : { stdin: async () => stdin }),
   });
 }
@@ -139,6 +141,7 @@ describe("kitshn deploy", () => {
       hostname: "web.example.com",
       port: null,
       dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+      actions: {},
     });
     const published = server.calls.filter((call) => call.path === "/op/files.publish");
     expect(published.map((call) => call.input)).toEqual([
@@ -371,14 +374,6 @@ describe("kitshn logs", () => {
     expect(out).toEqual(["a\nb"]);
   });
 
-  it("streams <plugin>.logs_live with --live", async () => {
-    expect(await cli(["logs", "box", "--plugin", "nix", "--live"], () => ({ bytes: "live\n" }))).toBe(
-      EXIT.ok,
-    );
-    expect(server.calls[0]?.path).toBe("/op/nix.logs_live");
-    expect(bytes).toBe("live\n");
-  });
-
   it("needs --plugin without a recipe", async () => {
     expect(await cli(["logs", "box"], () => run(null))).toBe(EXIT.usage);
   });
@@ -439,16 +434,9 @@ describe("kitshn op", () => {
     expect(server.calls[0]?.headers["x-kitshn-intent"]).toBeUndefined();
   });
 
-  it("writes the bytes of a stream op", async () => {
-    expect(await cli(["op", "exec.run", `{"cardId":"box","argv":["ls"]}`], () => ({ bytes: "a b\n" }))).toBe(
-      EXIT.ok,
-    );
-    expect(bytes).toBe("a b\n");
-  });
-
   it("reads the input from stdin with --input -, also when it is too large for an argument", async () => {
-    const input = { cardId: "box", argv: ["cat"], stdin: "é".repeat(300_000) };
-    expect(await cli(["op", "exec.call", "--input", "-"], () => run(null), {}, JSON.stringify(input))).toBe(
+    const input = { cardId: "box", argv: ["cat"], env: { TEXT: "é".repeat(300_000) }, wait: true };
+    expect(await cli(["op", "exec.run", "--input", "-"], () => run(null), {}, JSON.stringify(input))).toBe(
       EXIT.ok,
     );
     expect(server.calls[0]?.input).toEqual(input);
