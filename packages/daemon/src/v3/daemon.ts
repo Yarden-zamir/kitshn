@@ -177,11 +177,13 @@ export function shimLauncher(log: (text: string) => void): () => Promise<Argv> {
 }
 
 /**
- * Where the session endpoint listens: `session.sock` in the data folder, which only the tunnel of this user reaches,
- * or on Windows a loopback port that stays the same across starts (`session-port` in the data folder).
+ * Where the session endpoint listens: a loopback port that stays the same across starts (`session-port` in the data
+ * folder), on every platform. cloudflared refuses a WebSocket upgrade to a `unix:` origin ("http: no Host in request
+ * URL"), so a socket file would refuse every Session through the tunnel. Known limit: other users of the machine can
+ * reach the port, and the Pass and its key proof stop them (K-637). Revisit with a socket file when cloudflared
+ * upgrades WebSockets to `unix:` origins.
  */
-export async function sessionListen(data: string, platform = process.platform): Promise<SessionListen> {
-  if (platform !== "win32") return { unix: join(data, "session.sock") };
+export async function sessionListen(data: string): Promise<SessionListen> {
   const file = join(data, "session-port");
   const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
   const port =
