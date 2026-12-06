@@ -364,6 +364,35 @@ describe("the session endpoint", () => {
     expect(c.closed()).toBeNull();
   });
 
+  it("ends only the stream on which the client sends exit, and keeps the other streams", async () => {
+    let ended = 0;
+    const echo = createServer((socket) => {
+      socket.pipe(socket);
+      socket.on("close", () => (ended += 1));
+    });
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => void echo.close());
+    const port = (echo.address() as { port: number }).port;
+    const session = endpoint(() => ({ jobId: J("two"), spec: { kind: "forward", ports: [port] } }));
+    const c = await client(session.port);
+    await c.ready();
+    const ping = (stream: number, text: string) =>
+      c.send({ channel: "stdin", stream, bytes: new TextEncoder().encode(text) });
+    c.send({ channel: "dial", stream: 1, port });
+    c.send({ channel: "dial", stream: 2, port });
+    ping(1, "one");
+    await until(() => c.text("stdout", 1) === "one", "the echo on stream 1");
+    // The local socket of the client on stream 1 failed.
+    c.send({ channel: "exit", stream: 1, code: null, signal: null, error: "local socket reset" });
+    c.send({ channel: "close", stream: 1 });
+    await until(() => ended === 1, "the end of the TCP connection of stream 1");
+    const onOne = c.frames.filter((frame) => frame.stream === 1).length;
+    ping(2, "two");
+    await until(() => c.text("stdout", 2) === "two", "the echo on stream 2");
+    expect(c.frames.filter((frame) => frame.stream === 1)).toHaveLength(onOne);
+    expect(c.closed()).toBeNull();
+  });
+
   it("keeps carrying the client's bytes after the port finished writing, and frees the stream number", async () => {
     const got: string[] = [];
     const greeter = createServer({ allowHalfOpen: true }, (socket) => {

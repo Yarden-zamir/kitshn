@@ -235,6 +235,20 @@ describe("the command of a daemon v3 start", () => {
   });
 });
 
+describe("kitshn ssh-shim", () => {
+  it("runs the ProxyCommand of kitshn ssh with no identity of its own, and a machine named proxy as a host", async () => {
+    const m = joined();
+    const shim = (argv: string[]) => ({ ...m.app(argv), kind: "ssh-shim" as const });
+    // The proxy mode needs the Session of its parent `kitshn ssh`, not a login or a token. 255 is the failure of ssh.
+    expect(await runMachineCommand(shim(["--kitshn-proxy", "m1"]), m.io)).toBe(255);
+    expect(m.err.at(-1)).toContain("runs under kitshn ssh");
+    // `proxy` is a host like any other: the command runs there, and so it needs an identity.
+    expect(await runMachineCommand(shim(["proxy", "uptime"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("--as-machine");
+    expect(m.calls).toEqual([]);
+  });
+});
+
 describe("the start of a daemon v3", () => {
   const config = parseCommand(["run"], {}, "linux", "/h");
   if (config.kind !== "run") throw new Error("the test config does not parse");

@@ -437,8 +437,9 @@ interface DialStream {
 /**
  * TCP streams to loopback ports: each `dial` opens one to a port of the spec, and nothing else. A stream half-closes
  * (decision A3 of plan #401): a `close` says that its sender finished writing, so the receiver ends that direction and
- * keeps the other one, as TCP does. The stream ends when both sides sent `close`, or on an error: then the daemon sends
- * `exit` with the error and `close`, and drops the TCP connection. A refused `dial` gets the same `exit` and `close`.
+ * keeps the other one, as TCP does. The stream ends when both sides sent `close`, or on an error of either side: the
+ * side that failed sends `exit` with the error and `close`, and the daemon drops the TCP connection. A refused `dial`
+ * gets the same `exit` and `close`.
  */
 function dialSession(session: Session, ports: readonly number[]): SessionKind {
   const streams = new Map<number, DialStream>();
@@ -532,6 +533,17 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           entry.clientClosed = true;
           entry.socket.end();
           if (entry.sentClose) finish(frame.stream, entry);
+          return;
+        }
+        case "exit": {
+          // The local socket of the client failed (A3): it sends `exit` with the error, then `close`. Only that
+          // stream ends: its TCP connection goes, and nothing more goes back on it.
+          if (frame.stream === 0)
+            return session.close(SESSION_CLOSE.protocol, "a stream Session takes no exit on stream 0");
+          const entry = streams.get(frame.stream);
+          if (entry === undefined) return;
+          finish(frame.stream, entry);
+          entry.socket.destroy();
           return;
         }
         case "signal":
