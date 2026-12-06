@@ -587,6 +587,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               wires.push(wire);
             }
           }
+          if (
+            room !== null &&
+            "roomId" in room &&
+            room.roomId !== KITSHN_ROOM_ID &&
+            !current.rooms.has(room.roomId)
+          )
+            throw new PluginError(
+              "invalid",
+              `The approved Room ${room.roomId} was deleted meanwhile. Run the deploy again.`,
+            );
           if (placeId !== null && current.cards.get(placeId)?.kind !== PLACE_KIND)
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
           config.validateHostnames?.(cardId, hostnames);
@@ -621,7 +631,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               asks: null,
               endsAt: null,
             });
-            writeWires(sql, writer, current, { cardId, wires, now });
+            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now }));
             commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, now, null);
             return placed;
           });
@@ -780,7 +790,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             if (wires.length === 0) return;
             const writer = new Writer(sql);
-            writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now });
+            skipped.push(...writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now }));
             commit(
               sql,
               writer,

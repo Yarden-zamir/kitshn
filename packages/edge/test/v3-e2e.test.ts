@@ -3569,7 +3569,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       // With no user, the call takes the daemon's and answers it, so the client logs in as that user.
       const own = await op("owner", "exec.ssh", { cardId: "vps-1", sshPublicKey: userKey, key: thumbprint });
       expect([own.status, own.body.data]).toEqual([200, expect.objectContaining({ user: "deploy" })]);
-      for (const user of ["root", "kcw"]) {
+      for (const user of ["root", "other"]) {
         const refused = await op("owner", "exec.ssh", {
           cardId: "vps-1",
           user,

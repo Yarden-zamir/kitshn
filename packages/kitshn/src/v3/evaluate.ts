@@ -1,9 +1,12 @@
-// K-802, K-803: runs `kitshn.recipe.ts` in a short-lived Node child process and returns the compiled JSON. The child
-// gets the `kitshn` module from memory (`registerHooks`), so the single-file CLI needs no file beside it, and it reads
-// every `*.recipe.ts` as TypeScript ESM, so a repo with `"type": "commonjs"` works too. The child environment has no
+// K-802, K-803: runs `kitshn.recipe.ts` in a short-lived Node child process and returns the compiled JSON. The CLI
+// writes the `kitshn` module to a temporary folder that the child loads it from (`registerHooks`), so the single-file
+// CLI needs no file beside it, and the child reads every `*.recipe.ts` as TypeScript ESM, so a repo with
+// `"type": "commonjs"` works too. The module and the output go through files, not an env var or a pipe beyond stderr,
+// because Windows caps an env var at 32,767 characters and gives a child no fd above 2. The child environment has no
 // credential of the deploy, and the CLI checks the output for the values of its secrets before it sends anything.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fail } from "../cli-error.ts";
@@ -46,14 +49,13 @@ export function recipeChildEnv(env: Readonly<Record<string, string | undefined>>
   return out;
 }
 
-/** The child: registers the hooks, imports the recipe and writes its compiled apps as JSON to fd 3. */
+/** The child: registers the hooks, imports the recipe and writes its compiled apps as JSON to the output file. */
 const CHILD = String.raw`
 import { registerHooks } from "node:module";
-import { existsSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-const [recipeUrl, dir, inputsJson, runtimeFormat] = process.argv.slice(1);
-const runtime = process.env.KITSHN_RECIPE_RUNTIME_SOURCE;
-delete process.env.KITSHN_RECIPE_RUNTIME_SOURCE;
+const [recipeUrl, dir, inputsJson, runtimeFormat, runtimeFile, outputFile] = process.argv.slice(1);
+const runtime = readFileSync(runtimeFile, "utf8");
 if (typeof registerHooks !== "function") {
   console.error("kitshn.recipe.ts needs Node 24 or later (module.registerHooks).");
   process.exit(2);
@@ -77,7 +79,7 @@ if (typeof compile !== "function") {
   process.exit(2);
 }
 const apps = compile(JSON.parse(inputsJson), { exists: (path) => existsSync(join(dir, path)) });
-writeSync(3, JSON.stringify(apps));
+writeFileSync(outputFile, JSON.stringify(apps));
 `;
 
 /** The source and module format of the `kitshn` module: the bundle in a release, else the TypeScript source. */
@@ -109,6 +111,30 @@ export function evaluateRecipe(
         : `${file} does not exist.`,
     );
   const runtime = runtimeModule();
+  const temp = mkdtempSync(join(tmpdir(), "kitshn-recipe-"));
+  try {
+    const runtimeFile = join(temp, "kitshn.js");
+    const outputFile = join(temp, "recipe.json");
+    writeFileSync(runtimeFile, runtime.source);
+    return runChild(file, dir, inputs, env, runtime.format, runtimeFile, outputFile);
+  } finally {
+    try {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Transient Windows file locks on cleanup must not mask the evaluation result or error.
+    }
+  }
+}
+
+function runChild(
+  file: string,
+  dir: string,
+  inputs: Inputs,
+  env: Readonly<Record<string, string | undefined>>,
+  format: "module" | "module-typescript",
+  runtimeFile: string,
+  outputFile: string,
+): unknown {
   const result = spawnSync(
     nodeBinary(),
     [
@@ -119,12 +145,14 @@ export function evaluateRecipe(
       pathToFileURL(file).href,
       dir,
       JSON.stringify(inputs),
-      runtime.format,
+      format,
+      runtimeFile,
+      outputFile,
     ],
     {
       cwd: dir,
-      env: { ...recipeChildEnv(env), KITSHN_RECIPE_RUNTIME_SOURCE: runtime.source },
-      stdio: ["ignore", "pipe", "pipe", "pipe"],
+      env: recipeChildEnv(env),
+      stdio: ["ignore", "pipe", "pipe"],
       timeout: EVAL_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
     },
@@ -140,7 +168,7 @@ export function evaluateRecipe(
     );
   if (result.status !== 0) return fail(`${RECIPE_FILE} failed:\n${logs || `exit ${result.status}`}`);
   try {
-    return JSON.parse(text(3));
+    return JSON.parse(readFileSync(outputFile, "utf8"));
   } catch {
     return fail(`${RECIPE_FILE} wrote no recipe.${logs === "" ? "" : `\n${logs}`}`);
   }

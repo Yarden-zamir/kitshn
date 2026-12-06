@@ -1,8 +1,15 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluateRecipe, inputsFor, leakedSecrets, recipeChildEnv } from "./evaluate.ts";
+
+// A spy that still runs the child, so a test can read how evaluateRecipe spawns it.
+vi.mock("node:child_process", async (original) => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
 
 let dir: string;
 beforeEach(() => {
@@ -58,6 +65,32 @@ export default defineApp(site({ output: seen || "none" }));
     };
     expect(evaluateRecipe(dir, inputs(), env)).toEqual({ app: { site: { output: "KITSHN_SERVER" } } });
     expect(Object.keys(recipeChildEnv(env)).sort()).toEqual(["KITSHN_SERVER", "PATH"]);
+  });
+
+  it("spawns the child as Windows allows, and removes its temporary folder after a pass and a failure", () => {
+    const temp = mkdtempSync(join(tmpdir(), "kitshn-tmp-"));
+    const before = process.env["TMPDIR"];
+    process.env["TMPDIR"] = temp;
+    try {
+      writeFileSync(
+        join(dir, "kitshn.recipe.ts"),
+        `import { defineApp, site } from "kitshn";\nexport default defineApp(site({ output: "dist" }));\n`,
+      );
+      expect(evaluateRecipe(dir, inputs(), {})).toEqual({ app: { site: { output: "dist" } } });
+      const [, , options] = vi.mocked(spawnSync).mock.lastCall!;
+      // Windows gives a child no pipe above fd 2 and caps an env var at 32,767 characters.
+      expect(options?.stdio).toEqual(["ignore", "pipe", "pipe"]);
+      for (const value of Object.values(options?.env ?? {})) expect(value?.length ?? 0).toBeLessThan(4096);
+      expect(readdirSync(temp)).toEqual([]);
+
+      writeFileSync(join(dir, "kitshn.recipe.ts"), `throw new Error("broken recipe");\n`);
+      expect(() => evaluateRecipe(dir, inputs(), {})).toThrow("broken recipe");
+      expect(readdirSync(temp)).toEqual([]);
+    } finally {
+      if (before === undefined) delete process.env["TMPDIR"];
+      else process.env["TMPDIR"] = before;
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 
   it("names the rename when a repo still has kitshn.config.ts", () => {
