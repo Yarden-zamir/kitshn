@@ -1940,6 +1940,7 @@ describe("parity routes", () => {
     const grant = `change:${String(granted.body.data?.changeId)}`;
     expect(await keysOf(object, "ana", "?q=granted")).toEqual([grant]);
     expect(await keysOf(object, "ana", "?q=Everyone")).toEqual([grant]);
+    expect(await keysOf(object, "ana", "?q=granted%20everyone%20view")).toEqual([grant]);
     expect(await keysOf(object, "ana", "?q=failed")).toEqual(["job:j-site"]);
     expect(await keysOf(object, "ana", "?q=pending")).toEqual([`ask:${askId}`]);
     // A later page leaves the counts to the first page.

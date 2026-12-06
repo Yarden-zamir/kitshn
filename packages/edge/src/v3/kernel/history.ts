@@ -18,6 +18,7 @@ import {
   changeOp,
   hasStatus,
   inCategory,
+  matchesWords,
   type ChangeDetail,
   type ChangePatchDiff,
   type HistoryAskItem,
@@ -195,7 +196,7 @@ function inScope(scope: Scope, actorId: string, touches: Touches, text: string):
   if (scope.cardId !== null && !touches.cards.has(scope.cardId)) return false;
   const rooms = scope.rooms;
   if (rooms !== null && ![...touches.rooms].some((room) => rooms.has(room))) return false;
-  return scope.q === null || `${text} ${touches.words}`.toLowerCase().includes(scope.q);
+  return scope.q === null || matchesWords(`${text} ${touches.words}`, scope.q);
 }
 
 // ── Changes ─────────────────────────────────────────────────────────────────

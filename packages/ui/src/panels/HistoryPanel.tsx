@@ -115,7 +115,13 @@ interface Filter {
 type Feed =
   | { readonly status: "loading" }
   | { readonly status: "failed"; readonly message: string }
-  | { readonly status: "ready"; readonly page: HistoryResponse; readonly more: "idle" | "loading" };
+  | {
+      readonly status: "ready";
+      readonly page: HistoryResponse;
+      /** The search query that `page` answered, so typing never flashes the previous page unfiltered. */
+      readonly query: string;
+      readonly more: "idle" | "loading";
+    };
 
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
@@ -223,11 +229,12 @@ export function HistoryPanel(props: HistoryPanelProps) {
   const reads = useRef(0);
   useEffect(() => {
     const read = ++reads.current;
+    const loadedQuery = baseQuery.q ?? "";
     setFeed((before) => (before.status === "ready" ? before : { status: "loading" }));
     source.history(baseQuery).then(
       (page) => {
         if (read !== reads.current) return;
-        setFeed({ status: "ready", page, more: "idle" });
+        setFeed({ status: "ready", page, query: loadedQuery, more: "idle" });
         setStale(false);
       },
       (error: unknown) => read === reads.current && setFeed({ status: "failed", message: messageOf(error) }),
@@ -255,10 +262,10 @@ export function HistoryPanel(props: HistoryPanelProps) {
     else setStale(true);
   }, [liveTick]);
 
-  const loadMore = async (page: HistoryResponse) => {
+  const loadMore = async (page: HistoryResponse, loadedQuery: string) => {
     if (page.next === null) return;
     const read = reads.current;
-    setFeed({ status: "ready", page, more: "loading" });
+    setFeed({ status: "ready", page, query: loadedQuery, more: "loading" });
     try {
       const next = await source.history({ ...baseQuery, before: page.next });
       // The filter changed while the page loaded: the new first page wins.
@@ -267,11 +274,12 @@ export function HistoryPanel(props: HistoryPanelProps) {
         status: "ready",
         // A later page carries no counts: the first page's stay.
         page: { ...next, counts: page.counts, items: [...page.items, ...next.items] },
+        query: loadedQuery,
         more: "idle",
       });
     } catch (error) {
       if (read !== reads.current) return;
-      setFeed({ status: "ready", page, more: "idle" });
+      setFeed({ status: "ready", page, query: loadedQuery, more: "idle" });
       setNotice(`Could not load more: ${messageOf(error)}`);
     }
   };
@@ -304,9 +312,9 @@ export function HistoryPanel(props: HistoryPanelProps) {
   const page = feed.status === "ready" ? feed.page : null;
   const includeChanges = page?.includeChanges ?? admin;
   const needle = query.trim().toLowerCase();
-  // The Worker already searched this page for `serverQuery`, with words the map may not hold (a machine, an
-  // approver). Only text typed since then filters the loaded entries.
-  const searched = needle === serverQuery.toLowerCase();
+  // The Worker already searched `feed.page` for `feed.query`, with words the map may not hold (a machine, an
+  // approver). Keep filtering locally until the Worker answers for the current query.
+  const searched = feed.status === "ready" && needle === feed.query.toLowerCase();
   const shown = (page?.items ?? [])
     .map((item) => withLive(item, activities))
     .filter((item) => searched || matches(item, graph, needle));
@@ -650,7 +658,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
               <Button
                 size="sm"
                 disabled={feed.status === "ready" && feed.more === "loading"}
-                onClick={() => void loadMore(page)}
+                onClick={() => feed.status === "ready" && void loadMore(page, feed.query)}
               >
                 {feed.status === "ready" && feed.more === "loading" ? "Loading…" : "Load more"}
               </Button>

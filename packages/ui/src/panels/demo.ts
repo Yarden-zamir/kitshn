@@ -15,6 +15,7 @@ import {
   changeOp,
   hasStatus,
   inCategory,
+  matchesWords,
   type ChangeDetail,
   type ChangePatchDiff,
   type HistoryAskItem,
@@ -355,7 +356,7 @@ export function demoPanelsSource({
             (item.kind === "job" && item.job.placeId === query.cardId)) &&
           (rooms === null || (item.roomId !== null && rooms.has(item.roomId))) &&
           (!query.actor || item.actorId === query.actor) &&
-          (needle === "" || JSON.stringify(item).toLowerCase().includes(needle)),
+          (needle === "" || matchesWords(JSON.stringify(item), needle)),
       );
       const kept = scoped.filter(
         (item) => inCategory(item, query.category ?? "all") && hasStatus(item, query.status ?? "all"),

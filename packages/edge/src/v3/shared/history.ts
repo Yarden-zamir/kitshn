@@ -81,6 +81,14 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
 /** The op of a change: the first word of its summary, such as `card.move`. */
 export const changeOp = (summary: string) => summary.split(" ", 1)[0] ?? summary;
 
+/** True when every whitespace-separated word of `query` appears in `haystack` (case-insensitive). */
+export function matchesWords(haystack: string, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const lower = haystack.toLowerCase();
+  return words.every((word) => lower.includes(word));
+}
+
 const isDeployAsk = (op: string) => op.startsWith("deploy.") || DEPLOY_ASK_OPS.has(op);
 
 /** The categories (other than `all`) that one entry belongs to. */

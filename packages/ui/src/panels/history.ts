@@ -13,7 +13,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { categoriesOf, type ChangeDetail, type HistoryItem } from "@kitshn/edge/history";
+import { categoriesOf, matchesWords, type ChangeDetail, type HistoryItem } from "@kitshn/edge/history";
 import type { IconName } from "../primitives/Icons.tsx";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { formatChangeText } from "../rooms/EntityText.tsx";
@@ -156,7 +156,7 @@ export function searchText(item: HistoryItem, graph: Graph): string {
 }
 
 export const matches = (item: HistoryItem, graph: Graph, needle: string) =>
-  needle === "" || searchText(item, graph).includes(needle);
+  needle === "" || matchesWords(searchText(item, graph), needle);
 
 // ── The access diff of one change ───────────────────────────────────────────
 

@@ -122,6 +122,58 @@ const job = (
 });
 
 describe("over the Worker", () => {
+  it("History keeps the local filter active while a debounced search fetch is in flight", async () => {
+    const item = (id: string, summary: string) => ({
+      kind: "change" as const,
+      key: `change:${id}`,
+      at: NOW,
+      actorId: "you",
+      actorName: "you",
+      cardId: "riffle",
+      roomId: "home-lab",
+      changeId: id,
+      op: summary.split(" ")[0]!,
+      summary,
+      undoes: null,
+      undoneBy: null,
+      undoable: true,
+      linkedAsk: null,
+    });
+    const moved = item("2", "card.move riffle games");
+    const created = item("1", "room.create Games");
+    let resolveSearch!: (page: Awaited<ReturnType<typeof source.history>>) => void;
+    const heldSearch = new Promise<Awaited<ReturnType<typeof source.history>>>((resolve) => {
+      resolveSearch = resolve;
+    });
+    const calls: string[] = [];
+    const customSource = {
+      ...source,
+      history: async (query: Parameters<typeof source.history>[0]) => {
+        calls.push(query.q ?? "");
+        if ((query.q ?? "") === "")
+          return {
+            items: [moved, created],
+            next: null,
+            includeChanges: true,
+            counts: { running: 0, failed: 0 },
+          };
+        return heldSearch;
+      },
+    };
+    render(<HistoryPanel {...historyProps} source={customSource} />);
+    expect(await screen.findByRole("listitem", { name: "Created Room Games" })).toBeTruthy();
+
+    await userEvent.type(screen.getByRole("searchbox"), "moved");
+    // Before and after the 300ms debounce, while the Worker fetch is still pending, only the local match stays visible.
+    await waitFor(() => expect(calls).toEqual(["", "moved"]));
+    expect(screen.getByRole("listitem", { name: "Moved riffle to Games" })).toBeTruthy();
+    expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull();
+
+    resolveSearch({ items: [moved], next: null, includeChanges: true, counts: { running: 0, failed: 0 } });
+    await waitFor(() => expect(screen.getByRole("listitem", { name: "Moved riffle to Games" })).toBeTruthy());
+    expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull();
+  });
+
   it("History reads /api/history, loads a change on open, pages with the cursor, and undoes through the store", async () => {
     const changeItem = (id: string, summary: string, extra = {}) => ({
       kind: "change",
