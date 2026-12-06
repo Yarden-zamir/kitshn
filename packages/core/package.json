@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "The pure core of kitshn v3: the four nouns, the one audience engine and rule, the Access compiler, K-105 and the OpRegistry.",
   "license": "MIT",
   "exports": {
