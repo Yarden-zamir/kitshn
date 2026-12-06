@@ -58,12 +58,13 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
           try {
             return await upsert(path, id, record);
           } catch (error) {
-            // Adopt an existing kitshn-commented DNS record on Cloudflare 81053 (CNAME conflict) or 81057 (identical
-            // A/AAAA record already exists) instead of retrying a failing POST every hour.
+            // Adopt an existing kitshn-commented DNS record on Cloudflare 81053 (CNAME conflict), 81057 (identical
+            // A/AAAA record already exists) or 81058 (an identical record already exists) instead of retrying a
+            // failing POST every hour.
             const exists =
               error instanceof CfApiError &&
               error.status === 400 &&
-              (error.message.includes("81053") || error.message.includes("81057"));
+              ["81053", "81057", "81058"].some((code) => error.message.includes(code));
             if (id !== null || !exists) throw error;
             const existing = await api<readonly { id: string; type: string; comment?: string | null }[]>(
               "GET",
