@@ -303,7 +303,7 @@ interface Attachment {
   readonly protocol?: string;
   readonly version: string | null;
   readonly os?: string | null;
-  /** D4: the OS user of the daemon, from its `status`. */
+  /** K-638: the OS user of the daemon, from its `status`. */
   readonly user?: string | null;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
@@ -440,7 +440,7 @@ export class ConnectBridge {
     },
   ) {}
 
-  /** The hosts of kitshn itself, in lowercase: no daemon exposure and no Path A address may name one. */
+  /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
   private reservedHosts(): ReadonlySet<string> {
     return new Set(
       [...this.config.hosts, ...(this.config.reservedHosts ?? [])].map((host) => host.toLowerCase()),
@@ -466,7 +466,7 @@ export class ConnectBridge {
     return this.socketOf(placeId) !== null;
   }
 
-  /** D4: the OS user that the connected daemon of the place runs as, or null. */
+  /** K-638: the OS user that the connected daemon of the place runs as, or null. */
   osUser(placeId: CardId): string | null {
     return this.socketOf(placeId)?.attachment.user ?? null;
   }
@@ -1369,7 +1369,7 @@ function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[
 }
 
 /**
- * Path A: the cards on other machines that the place leaf reaches with a full, no-ask grant, the address of each, its
+ * The direct path (K-1609): the cards on other machines that the place leaf reaches with a full, no-ask grant, the address of each, its
  * kind, and the highest such level. The address is the hostname of the card's accepted daemon exposure (`tunnels`),
  * else the `address` or `hostname` of its body when that is a bare hostname inside the zone, no host of kitshn, and
  * held by this card (`claimed`). The link proxy sends the machine's credentials to the address, so a card body can

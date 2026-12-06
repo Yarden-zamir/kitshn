@@ -439,7 +439,7 @@ function canonicalSocketPath(path: string): string {
 }
 
 /**
- * Where the Path A link proxy listens. In group-socket mode, it sits next to `plugins.sock` in the group folder
+ * Where the link proxy (K-1609) listens. In group-socket mode, it sits next to `plugins.sock` in the group folder
  * instead of `data` (which stays 0700 for `machine.key`), so group plugins such as T3 and claude-proxy can reach peers.
  */
 export function linkSocketPath(
@@ -825,7 +825,7 @@ export async function startMachine(
   return stopAll;
 }
 
-/** D4: the OS user of this daemon for `status`, or nothing when the OS has no entry for it (`exec.ssh` stays off). */
+/** K-638: the OS user of this daemon for `status`, or nothing when the OS has no entry for it (`exec.ssh` stays off). */
 function osUser(): { readonly user?: string } {
   try {
     const { username } = userInfo();

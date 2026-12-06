@@ -384,7 +384,7 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
-    /** D11: the call that an approval of a new Ask starts (exec.ts). */
+    /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
   },
   paused: boolean,
@@ -949,7 +949,7 @@ async function answer(
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
     throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
   }
-  // D11: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
+  // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
   if (run !== undefined) {

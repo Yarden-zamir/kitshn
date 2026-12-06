@@ -20,7 +20,7 @@ export type ReachVerifier = (typeof REACH_VERIFIERS)[number];
 
 /**
  * The verifiers of Access policies and daemon grant rows: Access verifiers, and `place` for a machine that reaches a
- * card on another machine (Path A). Access names the machine's service token (K-107). The daemon maps that token to
+ * card on another machine (the direct path, K-1609). Access names the machine's service token (K-107). The daemon maps that token to
  * its place with the `places` of the push.
  */
 export const DAEMON_VERIFIERS = [...REACH_VERIFIERS, "place"] as const;

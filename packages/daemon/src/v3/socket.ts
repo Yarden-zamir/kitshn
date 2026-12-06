@@ -4,7 +4,7 @@
 // - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from
 //   the Worker to it, and pushes `reach-changed` with each new peer list.
 // - `check` verifies a visitor's Access token and answers from the grant table; `grants-changed` says when to ask again.
-// - `link` names the link proxy for a peer card (Path A). `state-set` and `state` carry the opaque desired state, of
+// - `link` names the link proxy for a peer card (K-1609). `state-set` and `state` carry the opaque desired state, of
 //   this machine or shared by the plugin on every machine.
 // - `attest` signs a token for one subject of the plugin; `call-op` calls `/op` as that subject, or, with no subject,
 //   only the plugin's own card lifecycle ops as the machine. `ask-status` reads an Ask that a `call-op` of a subject made.

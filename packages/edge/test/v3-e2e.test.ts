@@ -3271,7 +3271,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("starts a detached Job when its Ask is approved, once, and fails clearly while the machine is offline (D11)", async () => {
+  it("starts a detached Job when its Ask is approved, once, and fails clearly while the machine is offline (K-1780)", async () => {
     let daemon = await execDaemon();
     await askingWires(["exec.run", "stores.inject"]);
     try {
@@ -3433,7 +3433,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("gives the daemon the SSH CA, and signs a short certificate for the daemon's own user only (D4)", async () => {
+  it("gives the daemon the SSH CA, and signs a short certificate for the daemon's own user only (K-638)", async () => {
     const daemon = await execDaemon([], "deploy");
     try {
       const caLine = String(daemon.accepted["sshCaPublicKey"]);

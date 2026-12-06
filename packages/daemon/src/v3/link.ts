@@ -1,4 +1,4 @@
-// Path A (docs/v3/architecture.md section 3): the link proxy. A local plugin such as T3 reaches a card on another
+// The direct path (docs/v3/architecture.md section 3, K-1609): the link proxy. A local plugin such as T3 reaches a card on another
 // machine through this daemon, which adds the machine's Access service token. The plugin holds no credential.
 // A request to `/<cardId>/<path>` goes to `https://<address of the card>/<path>`, only for a card in the reach list
 // that the Worker pushed. HTTP streams both ways; a WebSocket upgrade becomes a byte tunnel. Ported from the K-1609

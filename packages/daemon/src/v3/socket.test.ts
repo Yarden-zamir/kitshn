@@ -757,7 +757,7 @@ describe("plugin socket access", () => {
   });
 });
 
-describe("Path A link proxy", () => {
+describe("the link proxy (K-1609)", () => {
   it("forwards to the peer with the machine token, never the caller's Access headers, and audits the call", async () => {
     const folder = tempFolder();
     const seen: Array<{ path: string; headers: Headers; body: string }> = [];

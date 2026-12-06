@@ -1,4 +1,4 @@
-// `exec.ssh` on this machine (plan #401): the Worker signs a short-lived SSH user certificate, and a Session carries
+// `exec.ssh` on this machine (K-638): the Worker signs a short-lived SSH user certificate, and a Session carries
 // the SSH bytes to the local sshd on 127.0.0.1:22. The daemon keeps the CA public key of kitshn from `accepted` in its
 // data folder. sshd trusts it only after `kitshn ssh install`, which root runs once: it copies the key to a file of
 // root and points `TrustedUserCAKeys` at that file. sshd never reads a file that the daemon user can change, because

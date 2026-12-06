@@ -193,7 +193,7 @@ describe("/connect handshake (K-1704)", () => {
     expect(answer.protocol).toBe(V3_PROTOCOL);
     expect(await verifyText(key!.x, connectText(worker.server, "m1", "c-123"), answer.signature)).toBe(true);
     const status = await worker.next("status");
-    // D4: the Worker signs `exec.ssh` certificates for this user only.
+    // K-638: the Worker signs `exec.ssh` certificates for this user only.
     expect(status.user).toBe("kitshn");
     expect(status.plugins).toEqual([
       {

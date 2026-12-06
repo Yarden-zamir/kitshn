@@ -40,7 +40,7 @@ export type JobEvent = Extract<DaemonV3Message, { type: "job-report" }>["event"]
 /** A new shim answers this fast, or its Job fails to start. */
 const SHIM_START_MS = 15_000;
 /**
- * An end sent this long before a connection dropped can be lost with it: the daemon notices a dead link only at a
+ * K-639: an end sent this long before a connection dropped can be lost with it: the daemon notices a dead link only at a
  * missed ping (two `KEEPALIVE_MS`), so the next accepted connection gets the ends of this window again.
  */
 const RESEND_MS = LEASE_MS;

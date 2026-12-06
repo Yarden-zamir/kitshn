@@ -61,7 +61,7 @@ import {
 
 /** The card kind of the `ports` machine plugin, which `ports.connect` targets. */
 export const PORT_KIND = "port";
-/** D4: `exec.ssh` dials sshd on this loopback port of the machine. */
+/** K-638: `exec.ssh` dials sshd on this loopback port of the machine. */
 export const SSH_PORT = 22;
 /** An SSH user certificate of `exec.ssh` holds this long. */
 export const SSH_CERT_TTL_MS = 5 * 60_000;
@@ -90,7 +90,7 @@ export interface ExecRuntime extends SessionHosts, RedeemDeps {
     from: { readonly out: number; readonly err: number },
     maxBytes: number,
   ) => Promise<unknown>;
-  /** D4: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
+  /** K-638: the OS user of the daemon of a place, the only principal of `exec.ssh`; null when it reported none. */
   readonly osUser: (placeId: CardId) => string | null;
   /** Signs an SSH user certificate (ssh.ts); null when kitshn has no SSH CA (no KITSHN_STORES_KEY). */
   readonly sshCertificate: ((request: SshCertRequest) => Promise<string>) | null;
@@ -259,7 +259,7 @@ interface Plan {
   readonly bound: unknown;
   readonly read: boolean;
   readonly lowersAccess: boolean;
-  /** D11: an approval starts the call, so its Ask keeps the call. */
+  /** K-1780: an approval starts the call, so its Ask keeps the call. */
   readonly runsOnApproval: { readonly placeId: CardId } | null;
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
@@ -271,7 +271,7 @@ interface Plan {
   readonly finish: () => Promise<unknown>;
 }
 
-/** The stored call of an Ask that an approval starts (D11): no raw environment, only store references. */
+/** The stored call of an Ask that an approval starts (K-1780): no raw environment, only store references. */
 export interface ApprovedRun {
   readonly op: string;
   readonly input: unknown;
@@ -281,7 +281,7 @@ export interface ApprovedRun {
 }
 
 /**
- * Runs one exec op. With `approved`, `ask.answer` starts the detached Job of an approved Ask (D11): the Ask is decided
+ * Runs one exec op. With `approved`, `ask.answer` starts the detached Job of an approved Ask (K-1780): the Ask is decided
  * and used already, so only a refusal of the rule stops it.
  */
 export async function runExec(
@@ -754,7 +754,7 @@ function launchPlan(input: LaunchInput): Plan {
     bound: input.bound,
     read: false,
     lowersAccess: false,
-    // D11: an approval starts a detached Job at once when the Ask holds all of it: no stdin, and no raw variable.
+    // K-1780: an approval starts a detached Job at once when the Ask holds all of it: no stdin, and no raw variable.
     runsOnApproval:
       options.detach === true && !options.stdin && Object.keys(options.env).length === 0 ? { placeId } : null,
     session: null,
@@ -896,7 +896,7 @@ function sessionPlan(input: SessionInput): Plan {
   };
 }
 
-/** D4: `exec.ssh` signs only for the OS user of the daemon, so `control` on a machine never means root. */
+/** K-638: `exec.ssh` signs only for the OS user of the daemon, so `control` on a machine never means root. */
 function sshCheck(runtime: ExecRuntime, placeId: CardId, user: string) {
   if (runtime.sshCertificate === null)
     throw new OpFailure("refused", "This kitshn has no SSH CA: set the Worker secret KITSHN_STORES_KEY.");

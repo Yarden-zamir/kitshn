@@ -1,4 +1,4 @@
-// Passes and Sessions on the Worker side (docs/v3/architecture.md section 3, plan #401). A `session` op stores a Pass
+// Passes and Sessions on the Worker side (docs/v3/architecture.md section 3, K-1779). A `session` op stores a Pass
 // and answers its grant; the daemon redeems the Pass over `/connect` when a client opens the Session, and gets the job
 // spec as the Worker stored it. A Pass lives `PASS_TTL_MS`, opens one Session, and only for the key that it names.
 import {

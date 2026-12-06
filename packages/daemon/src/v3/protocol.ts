@@ -139,7 +139,7 @@ const Rev = Text;
 const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9.-]{0,63}$/));
 
 /**
- * Path A: a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
+ * The direct path (K-1609): a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
  * level that this machine holds on it with no Ask. `kind` and `level` are optional on the wire, so a daemon still
  * reads the `reach` of a Worker from before them.
  */
@@ -492,7 +492,7 @@ export const DaemonV3Message = Schema.Union([
      * they can. `kitshn status` and the map show it.
      */
     sessionProblem: Schema.optionalKey(Schema.NullOr(Text)),
-    /** D4: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
+    /** K-638: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
     user: Schema.optionalKey(Text),
   }),
   Schema.Struct({
@@ -534,7 +534,7 @@ export const DaemonV3Message = Schema.Union([
     cardId: CardId,
     status: Schema.Literals(["online", "offline"]),
   }),
-  /** K-1610: a Path A call with an audit name, and the status of its answer. Never its body. */
+  /** K-1610: a call of the link proxy with an audit name, and the status of its answer. Never its body. */
   Schema.Struct({ type: Schema.Literal("link-audit"), cardId: CardId, name: Text, status: Schema.Int }),
   /**
    * A client opened a Session with this Pass and answered `nonce` with `proof` (`SessionProof` of
@@ -626,7 +626,7 @@ export const PluginMessage = Schema.Union([
     level: Level,
     headers: Schema.Record(Schema.String, Schema.String),
   }),
-  /** Path A: where the link proxy reaches a peer card. The plugin holds no credential. */
+  /** K-1609: where the link proxy reaches a peer card. The plugin holds no credential. */
   Schema.Struct({ type: Schema.Literal("link"), id: Text, cardId: CardId }),
   /** Capability 5: store the plugin's opaque desired state. `expectedRev` and `scope` as in the `/connect` message. */
   Schema.Struct({
@@ -800,7 +800,7 @@ export type DaemonToPlugin =
       readonly error: string;
       readonly askId: string;
     }
-  /** Path A: the new list of peer cards, each time the Worker pushes `reach`. */
+  /** K-1609: the new list of peer cards, each time the Worker pushes `reach`. */
   | { readonly type: "reach-changed"; readonly peers: readonly Peer[] }
   /**
    * A new `machineName` or `zone` of `Registered`, when an `accepted` of the Worker changes one. A plugin that

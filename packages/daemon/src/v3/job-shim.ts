@@ -36,7 +36,7 @@ export const JOB_FILES = {
 } as const;
 
 /**
- * The spool keeps this much of the start of stdout and of stderr. Known limit: a Session still gets every byte live,
+ * K-639: the spool keeps this much of the start of stdout and of stderr. Known limit: a Session still gets every byte live,
  * but `jobs.output` reads only the start of a longer output; revisit with a rotating spool when long-running Jobs need
  * their recent output there.
  */

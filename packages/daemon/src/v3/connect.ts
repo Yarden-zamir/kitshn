@@ -190,7 +190,7 @@ export interface ConnectionDeps {
   readonly identity: MachineIdentity;
   readonly version: string;
   readonly os: string;
-  /** D4: the OS user that the daemon runs as, the only principal of `exec.ssh`; missing when the OS names none. */
+  /** K-638: the OS user that the daemon runs as, the only principal of `exec.ssh`; missing when the OS names none. */
   readonly user?: string;
   readonly host: PluginHost;
   readonly grants: GrantTable;
@@ -611,7 +611,7 @@ export class Connection {
     });
   }
 
-  /** K-1610: the audit name of one Path A call; never its body. */
+  /** K-1610: the audit name of one call of the link proxy; never its body. */
   linkAudit(cardId: CardId, name: string, status: number) {
     if (this.#phase !== "accepted") return;
     this.#send({ type: "link-audit", cardId, name, status });

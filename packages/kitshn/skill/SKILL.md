@@ -146,7 +146,7 @@ A machine is a `place` card. Name it by its machine name or its card id. Each co
 | `kitshn jobs <machine\|card> [<jobId>] [--json]` | Lists the Jobs of a card, or shows one. |
 | `kitshn jobs logs\|attach\|stop <machine\|card> <jobId> [--follow] [--stdin]` | Reads the output of a Job (`--follow` until it ends), attaches to a running Job, or stops it. |
 | `kitshn asks [--json]` and `kitshn asks wait <askId\|link> [--timeout <s>]` | Lists your pending Asks, or waits for one: exits 0 approved, 1 denied or expired, 3 still waiting. |
-| `kitshn-ssh <host> <command...>` | An ssh for `GIT_SSH_COMMAND=kitshn-ssh` and `rsync -e kitshn-ssh`: runs the command through `kitshn run` with `sh -c`. |
+| `kitshn-ssh <host> <command...>` | An ssh for `GIT_SSH_COMMAND=kitshn-ssh` and `rsync -e kitshn-ssh`: runs the command through `kitshn run` with `sh -c`. On a joined machine, the daemon binary has the same shim as `kitshn ssh-shim` (`GIT_SSH_COMMAND="kitshn ssh-shim"`). |
 
 - `run`, `ssh` and `cp` exit with the remote exit code; a failure of kitshn itself exits 255, as ssh does. An Ask still exits 3.
 - The first Ctrl-C sends INT to the command; a second one closes the Session, which stops it.
@@ -193,7 +193,8 @@ Each command that calls kitshn needs one identity:
 
 - `KITSHN_ATTEST=<token>` or `KITSHN_ATTEST_FILE=<file>`: the attested agent that a plugin (such as T3 Code) gave you. kitshn acts as that agent alone, and the machine token only gets it through Access.
 - `KITSHN_TOKEN=<id>:<secret>`: that service token.
-- `--as-machine`: the whole machine (read commands only). Use it only when the task asks for it.
+- A person's `kitshn login`, for the commands of the app CLI above.
+- `--as-machine`: the whole machine. Use it only when the task asks for it.
 
 When you cannot read `machine.json`, a command with `KITSHN_ATTEST` goes through the daemon socket (`KITSHN_PLUGINS_SOCKET`, else `/run/kitshn-plugins/plugins.sock`).
 

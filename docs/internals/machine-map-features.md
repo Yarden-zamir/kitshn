@@ -17,10 +17,11 @@ kitshn replaced the machine map portal of the T3 Code fork. This file holds the 
 
 ## Links between machines
 
-- **K-1609** Path A, the link. The daemon serves a link proxy on `link.sock` (or a named pipe on Windows, K-621). A local plugin such as T3 reaches a card on another machine through it, and holds no credential. Rules:
+- **K-1609** The link, on the direct path between machines. The daemon serves a link proxy on `link.sock` (or a named pipe on Windows, K-621). A local plugin such as T3 reaches a card on another machine through it, and holds no credential. Rules:
   - A request to `/<cardId>/<path>` goes to the address of that card, only for a card in the reach list that the Worker pushed. HTTP streams both ways, and a WebSocket upgrade becomes a byte tunnel.
   - The proxy adds the Access service token of its own machine, so the other machine always sees the machine, never a person or an old session.
   - The proxy sends the machine's credentials to the address, so the daemon refuses an address that is no bare hostname.
+  - `/<placeId>/session?pass=<id>` goes to the session host of that place (K-637), so a caller with no credential of its own opens its Sessions through its daemon. The Pass still decides (K-1779).
 - **K-1610** The link proxy reports each forwarded call with an audit name and the status of its answer, never its body. The plugin names the call in a request header, which the proxy reads and never passes on. A name is one word of at most 100 characters. A call without a valid name still gets an event, named by its method and path, so leaving out the header never hides a call.
 - **K-1623** A host can carry Access applications that kitshn did not make, such as the path applications of the machine map portal. The reconciler reads the Access applications of the account at most every 10 minutes. In each tunnel, the paths of such applications come before their host, each with the check of its own application, or with no check for a Bypass application. A kept path rule keeps the AUD of its own application. Without that list, the reconciler leaves every tunnel as it is and tries again after 1 minute.
 

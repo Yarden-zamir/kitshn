@@ -10,7 +10,7 @@ import type { CardId, JobId, MemberId } from "./model.ts";
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
-/** A Pass lives this long: it opens one Session, so the client uses it at once. */
+/** K-1779: a Pass lives this long. It opens one Session, so the client uses it at once. */
 export const PASS_TTL_MS = 60_000;
 /** The bytes that a sender may send on one stream before the receiver grants more (`credit`). */
 export const INITIAL_CREDIT_BYTES = 64 * 1024;
@@ -23,7 +23,7 @@ export const LEASE_MS = 2 * 60_000;
 export const SESSION_PATH = "/session";
 /** The query parameter that carries the Pass id. */
 export const PASS_PARAM = "pass";
-/** The first label of every session host. Hostname checks reserve it, so no card can claim one. */
+/** K-637: the first label of every session host. Hostname checks reserve it, so no card can claim one. */
 export const SESSION_HOST_PREFIX = "kitshn-s-";
 
 /** The longest DNS label. */

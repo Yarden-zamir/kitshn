@@ -8,7 +8,7 @@ const reachOf = (address: string) => {
   return reach;
 };
 
-describe("linkTarget (Path A)", () => {
+describe("linkTarget (the direct path)", () => {
   it("goes to the bare hostname of the peer, with the path and query of the request", () => {
     expect(linkTarget(reachOf("peer.example.com"), new URL("http://link/peer/api/x?y=1"), "https")).toEqual({
       cardId: "peer",

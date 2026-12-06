@@ -72,7 +72,7 @@ const AskSpec = Schema.Struct({
     Schema.Struct({ repo: Schema.String, repoId: Schema.String, runId: Schema.String }),
   ),
   /**
-   * D11: the call that an approval starts at once, a detached Job with no stdin and no raw variable, so the caller
+   * K-1780: the call that an approval starts at once, a detached Job with no stdin and no raw variable, so the caller
    * need not send it again. `input` holds store references only, never a store value or a raw variable.
    */
   run: Schema.optionalKey(
