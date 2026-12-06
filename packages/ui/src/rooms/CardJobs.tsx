@@ -386,7 +386,8 @@ function JobOutput({
   return (
     <div className="job-output">
       <div className="card-panel-row">
-        <span className="label grow">Output of {job?.summary ?? jobId}</span>
+        <span className="label">Output</span>
+        <span className="mono clip grow">{job?.summary ?? jobId}</span>
         <Button size="sm" onClick={onClose}>
           Close
         </Button>
