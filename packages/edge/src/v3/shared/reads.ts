@@ -132,8 +132,11 @@ export const AskSummary = Schema.Struct({
 export const StateSummary = Schema.Struct({
   viewer: Schema.Struct({ memberId: Schema.String, name: Schema.String }),
   admin: Schema.Boolean,
-  /** The zone of kitshn, which every member reads: `kitshn login` opens the Access login of its session hosts. */
-  zone: Schema.NullOr(Schema.String),
+  /**
+   * The zone of kitshn, which every member reads: `kitshn login` opens the Access login of its session hosts. The
+   * Worker always answers it; an answer of a Worker from before has none.
+   */
+  zone: Schema.optionalKey(Schema.NullOr(Schema.String)),
   pauseMode: Schema.Literals(PAUSE_MODES),
   rooms: Schema.Array(RoomView),
   cards: Schema.Array(CardView),

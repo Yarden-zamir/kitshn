@@ -27,6 +27,7 @@ import {
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { RequirementSchema } from "./asks.ts";
 import { loadGraph } from "./graph.ts";
+import { PluginError } from "../plugins/contract.ts";
 import { OpFailure, pauseModeOf } from "./op.ts";
 
 /**
@@ -201,13 +202,38 @@ export async function redeemPass(
     return refuse("The proof does not come from the key of the Pass.");
   if ((await jobSpecHash(pass.spec)) !== pass.specHash) return refuse("The job spec of the Pass changed.");
   const context = Schema.decodeUnknownSync(PassContext)(pass.context);
+  const spec = pass.spec as JobSpec;
+  /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
+  const check = (graph: Graph): store.Job | string => {
+    if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
+    if (!gatePasses(graph, context, now)) return "The Wire of this Session is gone.";
+    const job = store.getJob(sql, pass.jobId);
+    if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
+      return "The Job of this Pass is not running.";
+    return job;
+  };
+  const early = check(loadGraph(sql));
+  if (typeof early === "string") return refuse(early);
+  // The store values come before the use of the Pass, so a refusal never leaves a used Pass with a queued Job.
+  let env: Readonly<Record<string, string>> | null = null;
+  if (context.stores.length > 0 && "env" in spec) {
+    try {
+      const values = await deps.inject(
+        { memberId: context.caller as MemberId, preview: context.preview },
+        context.stores as CardId[],
+      );
+      // A2: an Action gets only store keys, and none that steers the host. A command's own variables win over store
+      // keys of the same name.
+      env = spec.kind === "action" ? actionEnv(values) : { ...values, ...spec.env };
+    } catch (storeError) {
+      if (storeError instanceof OpFailure || storeError instanceof PluginError)
+        return refuse(storeError.message);
+      throw storeError;
+    }
+  }
   // No await from here to the write, so the rule and the use of the Pass see one graph.
-  const graph = loadGraph(sql);
-  if (pauseModeOf(sql) !== "off") return refuse("kitshn is paused, so it opens no Session.");
-  if (!gatePasses(graph, context, now)) return refuse("The Wire of this Session is gone.");
-  const job = store.getJob(sql, pass.jobId);
-  if (job === null || !(ACTIVE_JOB_STATES as readonly string[]).includes(job.state))
-    return refuse("The Job of this Pass is not running.");
+  const job = check(loadGraph(sql));
+  if (typeof job === "string") return refuse(job);
   const used = storage.transactionSync(() => {
     if (pass.usedNonce === null && !store.usePass(sql, hash, message.nonce)) return false;
     const gate: SessionGate = {
@@ -227,26 +253,9 @@ export async function redeemPass(
     return true;
   });
   if (!used) return refuse("The Pass was used.");
-  const spec = pass.spec as JobSpec;
-  if (context.stores.length === 0 || !("env" in spec))
-    return { ok: true, job: { jobId: pass.jobId as JobId, spec } };
-  const values = await deps.inject(
-    { memberId: context.caller as MemberId, preview: context.preview },
-    context.stores as CardId[],
-  );
-  if (spec.kind === "action") {
-    // A2: an Action gets only store keys, and none that steers the host.
-    try {
-      return { ok: true, job: { jobId: pass.jobId as JobId, spec: { ...spec, env: actionEnv(values) } } };
-    } catch (envError) {
-      if (envError instanceof OpFailure) return refuse(envError.message);
-      throw envError;
-    }
-  }
-  // The caller's own variables win over store keys of the same name.
   return {
     ok: true,
-    job: { jobId: pass.jobId as JobId, spec: { ...spec, env: { ...values, ...spec.env } } },
+    job: { jobId: pass.jobId as JobId, spec: env === null || !("env" in spec) ? spec : { ...spec, env } },
   };
 }
 

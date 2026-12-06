@@ -4195,6 +4195,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         ok: false,
         error: expect.stringContaining("LD_PRELOAD"),
       });
+      // The refusal comes before the use of the Pass, so its expiry still ends the Job.
+      expect(
+        await inObject((sql) =>
+          sql.exec("SELECT used_nonce FROM passes WHERE job_id = ?", grant.jobId).one(),
+        ),
+      ).toEqual({ used_nonce: null });
     } finally {
       await inObject((sql) => {
         putCard(sql, before!);

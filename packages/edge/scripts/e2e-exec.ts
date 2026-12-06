@@ -727,8 +727,6 @@ async function main() {
       });
       return listening ? true : null;
     });
-    // Known limit of the CLI (`bridgeDial`): a client that half-closes loses the rest of the answer, so each client
-    // writes, reads the whole echo, then closes.
     const roundTrip = (size: number) =>
       new Promise<boolean>((resolve, reject) => {
         const bytes = Buffer.from(Array.from({ length: size }, (_, i) => (i * 31 + size) & 0xff));
