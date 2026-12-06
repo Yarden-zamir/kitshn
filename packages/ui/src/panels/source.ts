@@ -1,6 +1,13 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
 import type { CardId } from "@kitshn/core/client";
+import {
+  historySearch,
+  type ChangeDetail,
+  type HistoryItem,
+  type HistoryQuery,
+  type HistoryResponse,
+} from "@kitshn/edge/history";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { callOp, callPluginOp, fetchWithAuthRedirect, OpTransportError, pluginData } from "../lib/op.ts";
@@ -152,9 +159,15 @@ export interface BackupActions {
   readonly restore: (cardId: CardId, point: RestorePoint) => Promise<void>;
 }
 
+export type { ChangeDetail, HistoryItem, HistoryQuery, HistoryResponse };
+
 export interface PanelsSource {
   /** The newest changes first; `cardId` keeps the ones that touch that card. */
   readonly changes: (cardId: CardId | null) => Promise<readonly Change[]>;
+  /** One page of the unified History: changes, jobs and Asks, newest first. */
+  readonly history: (query: HistoryQuery) => Promise<HistoryResponse>;
+  /** One change with the rows before and after it (admin only). */
+  readonly changeDetail: (changeId: string) => Promise<ChangeDetail>;
   readonly jobs: () => Promise<readonly Job[]>;
   readonly machines: () => Promise<readonly Machine[]>;
   readonly joinToken: (name: string | null) => Promise<JoinToken>;
@@ -204,6 +217,68 @@ function listOf<T>(body: unknown, key: string, path: string, shape: Readonly<Rec
     if (bad !== undefined) throw new Error(`${path}: a ${key} entry has a bad ${bad}`);
   }
   return list as T[];
+}
+
+const HISTORY_ITEM: Readonly<Record<HistoryItem["kind"], Readonly<Record<string, Check>>>> = {
+  change: {
+    changeId: str,
+    op: str,
+    summary: str,
+    undoes: orNull(str),
+    undoneBy: orNull(str),
+    undoable: bool,
+  },
+  job: { job: (value) => isRecord(value) && str(value.jobId) && str(value.kind) && str(value.state) },
+  ask: { askId: str, state: str, canceled: bool, op: str, text: str, intent: orNull(str), expiresAt: num },
+};
+
+/** Checks the frame of `GET /api/history` and the fields of each entry that the panel reads. */
+export function decodeHistory(body: unknown): HistoryResponse {
+  const path = "/api/history";
+  const items = listOf<HistoryItem>(body, "items", path, {
+    key: str,
+    kind: (value) => typeof value === "string" && value in HISTORY_ITEM,
+    at: num,
+    actorId: str,
+    actorName: str,
+    cardId: orNull(str),
+    roomId: orNull(str),
+  });
+  for (const item of items) {
+    const shape = HISTORY_ITEM[item.kind];
+    const bad = Object.keys(shape).find(
+      (field) => !shape[field]?.((item as unknown as Record<string, unknown>)[field]),
+    );
+    if (bad !== undefined) throw new Error(`${path}: a ${item.kind} entry has a bad ${bad}`);
+  }
+  const frame = isRecord(body) ? body : {};
+  const counts = frame.counts;
+  if (
+    !orNull(str)(frame.next) ||
+    !bool(frame.includeChanges) ||
+    !isRecord(counts) ||
+    !num(counts.running) ||
+    !num(counts.failed)
+  )
+    throw new Error(`${path}: bad next, includeChanges or counts`);
+  return body as HistoryResponse;
+}
+
+export function decodeChangeDetail(body: unknown): ChangeDetail {
+  const path = "/api/changes/<id>";
+  listOf(body, "entries", path, { table: str, id: str });
+  const frame = isRecord(body) ? body : {};
+  const shape: Readonly<Record<string, Check>> = {
+    id: str,
+    at: num,
+    summary: str,
+    undoable: bool,
+    undoBlockedReason: orNull(str),
+    isLatestForRows: bool,
+  };
+  const bad = Object.keys(shape).find((field) => !shape[field]?.(frame[field]));
+  if (bad !== undefined) throw new Error(`${path}: bad ${bad}`);
+  return body as ChangeDetail;
 }
 
 const isKind = (value: unknown): value is NotificationKind =>
@@ -340,6 +415,9 @@ export const httpPanelsSource: PanelsSource = {
       undoneBy: orNull(str),
     });
   },
+  history: async (query) => decodeHistory(await getJson(`/api/history${historySearch(query)}`)),
+  changeDetail: async (changeId) =>
+    decodeChangeDetail(await getJson(`/api/changes/${encodeURIComponent(changeId)}`)),
   jobs: async () =>
     listOf<Job>(await getJson("/api/jobs"), "jobs", "/api/jobs", {
       id: str,

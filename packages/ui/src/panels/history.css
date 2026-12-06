@@ -1,0 +1,495 @@
+/* The History panel. Only HistoryPanel.tsx imports this file, so the /ask bundle never carries it. */
+
+/* Wider than other panels by default, so a row scans on one line; the resize edge still sets its own width. */
+.overlay.overlay-history:not(.enlarged) {
+  width: min(var(--overlay-width, 33rem), calc(100% - 24px));
+}
+.overlay-history .panel-body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.history-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.history-layout.split {
+  display: grid;
+  grid-template-columns: minmax(22rem, 1fr) minmax(24rem, 1.15fr);
+}
+.history-feed {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.history-layout.split .history-feed {
+  border-right: var(--bw) solid var(--border);
+}
+.history-inspector {
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  background: var(--canvas);
+}
+
+/* Filters */
+.history-filters {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border-bottom: var(--bw) solid var(--border);
+}
+.history-search-row,
+.history-scope,
+.history-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.history-search {
+  flex: 1 1 11rem;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.history-search .field {
+  width: 100%;
+  padding-left: 28px;
+  padding-right: 32px;
+}
+.history-search-icon {
+  position: absolute;
+  left: 8px;
+  display: inline-flex;
+  color: var(--muted);
+  pointer-events: none;
+}
+.history-kbd,
+.history-search-clear {
+  position: absolute;
+  right: 6px;
+  padding: 0 5px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-tag);
+}
+.history-kbd {
+  color: var(--muted);
+  pointer-events: none;
+}
+.history-search-clear {
+  cursor: pointer;
+}
+.history-scope {
+  padding: 5px 8px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.history-cats {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.history-cat {
+  flex: none;
+}
+.history-badge {
+  margin-left: 5px;
+  padding: 0 4px;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  color: #19191b;
+  background: var(--coral);
+  border: 1px solid var(--border);
+  border-radius: var(--r-tag);
+}
+.history-status .history-badge {
+  background: var(--info);
+}
+.history-count {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.history-live {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--tint);
+  border-bottom: var(--bw) solid var(--border);
+}
+.history-notice {
+  margin: 8px 12px 0;
+}
+
+/* List */
+.history-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 14px;
+}
+.history-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.history-date {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  padding: 6px 2px 4px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--surface);
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.history-item {
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.history-item.active {
+  box-shadow: var(--shadow-sm);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.history-item.failed {
+  border-left: 4px solid var(--coral);
+}
+.history-item.running {
+  border-left: 4px solid var(--info);
+}
+.history-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+  padding: 8px 9px;
+  cursor: pointer;
+}
+.history-tile {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.history-tile.tone-info,
+.history-tile.tone-green,
+.history-tile.tone-coral,
+.history-tile.tone-warning,
+.history-tile.tone-violet,
+.history-tile.tone-accent {
+  color: #19191b;
+}
+.history-tile.tone-info {
+  background: var(--info);
+}
+.history-tile.tone-green {
+  background: var(--green);
+}
+.history-tile.tone-coral {
+  background: var(--coral);
+}
+.history-tile.tone-warning {
+  background: var(--warning);
+}
+.history-tile.tone-violet {
+  background: var(--violet);
+}
+.history-tile.tone-accent {
+  background: var(--accent);
+}
+.history-main {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.history-headline {
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.history-snippet {
+  max-width: 100%;
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-tag);
+}
+.history-snippet.err {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--coral) 16%, var(--surface));
+  border-color: var(--border);
+}
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.history-actor {
+  color: var(--ink);
+  font-weight: 700;
+}
+.history-time {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.history-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+.history-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.history-toggle {
+  width: 1.6rem;
+  height: 1.6rem;
+  display: inline-grid;
+  place-items: center;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+.history-toggle[aria-current="true"],
+.history-toggle[aria-expanded="true"] {
+  background: var(--accent);
+  color: #19191b;
+}
+.history-inline {
+  padding: 10px 10px 12px;
+  background: var(--canvas);
+  border-top: var(--bw) solid var(--border);
+  border-radius: 0 0 var(--r-card) var(--r-card);
+}
+.history-foot {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+  font-size: 0.76rem;
+}
+.history-empty {
+  margin: 16px 0;
+  text-align: center;
+}
+.history-menu-room {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Detail */
+.history-detail,
+.history-detail-body {
+  display: grid;
+  gap: 11px;
+  align-content: start;
+  min-width: 0;
+}
+.history-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.history-detail-kind {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.history-detail-time {
+  font-size: 0.72rem;
+}
+.history-detail-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  line-height: 1.4;
+}
+.history-section {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.history-section-head,
+.history-actions,
+.history-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.history-section-head .label {
+  flex: 1;
+}
+.history-code {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.history-code.err {
+  background: color-mix(in srgb, var(--coral) 14%, var(--surface));
+}
+.history-intent {
+  padding: 7px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: var(--raised);
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-ctl);
+}
+.history-intent p {
+  margin: 2px 0 0;
+}
+.history-note {
+  margin: 0;
+  font-size: 0.74rem;
+}
+.history-confirm {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.history-confirm p {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.field-diff {
+  display: grid;
+  overflow: hidden;
+  font-size: 0.74rem;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.field-diff-title {
+  padding: 4px 8px;
+  font-weight: 700;
+  background: var(--raised);
+  border-bottom: 1px solid var(--hairline);
+}
+.field-diff-row {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  border-bottom: 1px solid var(--hairline);
+}
+.field-diff-row:last-child {
+  border-bottom: 0;
+}
+.field-diff-key {
+  padding: 5px 8px;
+  font-weight: 700;
+  color: var(--muted);
+  border-right: 1px solid var(--hairline);
+  overflow-wrap: anywhere;
+}
+.field-diff-vals {
+  display: grid;
+  gap: 3px;
+  padding: 5px 8px;
+  overflow-wrap: anywhere;
+}
+.diff-del,
+.diff-add {
+  padding: 0 5px;
+  color: var(--ink);
+  border-radius: var(--r-tag);
+}
+.diff-del {
+  text-decoration: line-through;
+  background: color-mix(in srgb, var(--coral) 22%, var(--surface));
+}
+.diff-add {
+  text-decoration: none;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--green) 28%, var(--surface));
+}
+
+/* A phone: the panel is a bottom sheet; row metadata stacks under the headline. */
+@media (max-width: 720px) {
+  .history-row {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+  .history-tile {
+    width: 24px;
+    height: 24px;
+  }
+  .history-right {
+    grid-column: 2;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .history-cats {
+    flex-wrap: nowrap;
+  }
+  /* The filters scroll away with the list, so the short sheet shows entries first. */
+  .history-feed {
+    overflow-y: auto;
+  }
+  .history-scroll {
+    flex: none;
+    overflow: visible;
+  }
+  .history-kbd {
+    display: none;
+  }
+}

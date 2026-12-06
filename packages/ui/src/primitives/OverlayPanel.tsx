@@ -17,6 +17,10 @@ export interface OverlayPanelProps {
   readonly heading: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
+  /** An extra class on the panel, for a panel that styles its own width or layout. */
+  readonly className?: string;
+  /** Hears each press of Enlarge, for a panel whose layout changes when it is enlarged. */
+  readonly onEnlarge?: (enlarged: boolean) => void;
 }
 
 const STORAGE_KEY = "kitshn.panel.width";
@@ -66,7 +70,7 @@ interface Drag {
  * A non-modal panel that floats over the map, with Enlarge and Close. Escape closes it. The left edge resizes it
  * (drag, or the arrow keys on the focused edge), and the width persists in `localStorage`.
  */
-export function OverlayPanel({ heading, onClose, children }: OverlayPanelProps) {
+export function OverlayPanel({ heading, onClose, children, className, onEnlarge }: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
   const [width, setWidth] = useState<number | null>(() => readWidth());
   const [maxWidth, setMaxWidth] = useState(MIN_WIDTH);
@@ -152,7 +156,7 @@ export function OverlayPanel({ heading, onClose, children }: OverlayPanelProps) 
       aria-modal="false"
       aria-labelledby={headingId}
       tabIndex={-1}
-      className={cx("overlay", enlarged && "enlarged")}
+      className={cx("overlay", enlarged && "enlarged", className)}
       style={width !== null ? ({ "--overlay-width": `${width}px` } as CSSProperties) : undefined}
       data-resizing={drag ? "true" : undefined}
       onKeyDown={(event) => {
@@ -161,7 +165,14 @@ export function OverlayPanel({ heading, onClose, children }: OverlayPanelProps) 
     >
       <header className="panel-head">
         <h2 id={headingId}>{heading}</h2>
-        <Button size="sm" pressed={enlarged} onClick={() => setEnlarged(!enlarged)}>
+        <Button
+          size="sm"
+          pressed={enlarged}
+          onClick={() => {
+            setEnlarged(!enlarged);
+            onEnlarge?.(!enlarged);
+          }}
+        >
           Enlarge
         </Button>
         <Button size="sm" icon aria-label="Close" onClick={onClose}>

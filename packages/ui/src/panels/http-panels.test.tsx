@@ -5,6 +5,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
+import { httpJobs } from "../rooms/jobs.ts";
 import { BackupsPanel } from "./BackupsPanel.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
 import { LibraryPanel } from "./LibraryPanel.tsx";
@@ -88,16 +89,19 @@ function worker(routes: Readonly<Record<string, unknown>>) {
   return { sent, routes: () => sent.map((each) => each.route) };
 }
 
-const change = (id: string, summary: string, extra = {}) => ({
-  id,
-  at: NOW,
-  member: "ana",
-  memberName: "Ana",
-  summary,
-  undoes: null,
-  undoneBy: null,
-  ...extra,
-});
+/** The History panel over the Worker source, as App.tsx renders it for an admin. */
+const historyProps = {
+  source,
+  jobs: httpJobs,
+  graph,
+  viewer: "you" as never,
+  now: NOW,
+  gateOptions: { complete: true, pauseMode: "off" as const },
+  undo: async () => ({ ok: true as const, data: { changeId: "0" as never } }),
+  onShowCard: noop,
+  onOpenCard: noop,
+  onClose: noop,
+};
 const job = (
   id: string,
   kind: string,
@@ -118,23 +122,94 @@ const job = (
 });
 
 describe("over the Worker", () => {
-  it("History reads /api/changes, filters by card through ?cardId, and undoes through the store", async () => {
+  it("History reads /api/history, loads a change on open, pages with the cursor, and undoes through the store", async () => {
+    const changeItem = (id: string, summary: string, extra = {}) => ({
+      kind: "change",
+      key: `change:${id}`,
+      at: NOW,
+      actorId: "you",
+      actorName: "you",
+      cardId: "riffle",
+      roomId: "home-lab",
+      changeId: id,
+      op: summary.split(" ")[0],
+      summary,
+      undoes: null,
+      undoneBy: null,
+      undoable: true,
+      linkedAsk: null,
+      ...extra,
+    });
+    const page = (items: unknown[], next: string | null, includeChanges = true) => ({
+      items,
+      next,
+      includeChanges,
+      counts: { running: 0, failed: 1 },
+    });
     const http = worker({
-      "GET /api/changes": {
-        changes: [change("2", "card.move riffle to games"), change("1", "room.create Games")],
-        next: null,
+      "GET /api/history?limit=50": page([changeItem("2", "card.move riffle games")], "cursor-1"),
+      "GET /api/history?limit=50&before=cursor-1": page([changeItem("1", "room.create Games")], null),
+      "GET /api/changes/2": {
+        id: "2",
+        at: NOW,
+        member: "you",
+        memberName: "you",
+        summary: "card.move riffle games",
+        undoes: null,
+        undoneBy: null,
+        undoable: true,
+        undoBlockedReason: null,
+        isLatestForRows: true,
+        entries: [
+          {
+            table: "cards",
+            id: "riffle",
+            before: graph.cards.get("riffle" as never),
+            after: { ...graph.cards.get("riffle" as never), roomId: "games" },
+          },
+        ],
       },
-      "GET /api/changes?cardId=riffle": { changes: [change("2", "card.move riffle to games")], next: null },
     });
     const undo = vi.fn(async () => ({ ok: true as const, data: { changeId: "3" as never } }));
-    render(<HistoryPanel source={source} graph={graph} undo={undo} onShowCard={noop} onClose={noop} />);
+    render(<HistoryPanel {...historyProps} undo={undo} />);
+    const moved = await screen.findByRole("listitem", { name: "Moved riffle to Games" });
+    await userEvent.click(within(moved).getByRole("button", { name: "Details of Moved riffle to Games" }));
+    expect(await within(moved).findByRole("region", { name: "Access diff" })).toBeTruthy();
+    expect(within(moved).getByRole("region", { name: "Changed fields" }).textContent).toContain("roomId");
+    expect(http.routes()).toContain("GET /api/changes/2");
+
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByRole("listitem", { name: "Created Room Games" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Undo Created Room Games" }));
-    expect(undo).toHaveBeenCalledWith("1");
-    await userEvent.click(screen.getByRole("button", { name: "Card: all ▾" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "riffle" }));
-    await waitFor(() => expect(screen.queryByRole("listitem", { name: "Created Room Games" })).toBeNull());
-    expect(http.routes()).toContain("GET /api/changes?cardId=riffle");
+    expect(screen.getByText("End of history (30d jobs · 90d changes)")).toBeTruthy();
+
+    await userEvent.click(within(moved).getByRole("button", { name: "Undo this change" }));
+    await userEvent.click(within(moved).getByRole("button", { name: "Confirm Undo" }));
+    expect(undo).toHaveBeenCalledWith("2");
+  });
+
+  it("History hides Map & Cards and Undoable from a viewer who reads no changes", async () => {
+    worker({
+      "GET /api/history?limit=50": {
+        items: [],
+        next: null,
+        includeChanges: false,
+        counts: { running: 0, failed: 0 },
+      },
+    });
+    render(<HistoryPanel {...historyProps} />);
+    expect(await screen.findByText("No entry matches.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Map & Cards" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undoable" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Access & Wires" })).toBeTruthy();
+  });
+
+  it("History asks the Worker with the deep-link card and a waited search", async () => {
+    const http = worker({});
+    render(<HistoryPanel {...historyProps} initialFilter={{ cardId: "riffle" as never }} />);
+    await waitFor(() => expect(http.routes()).toContain("GET /api/history?limit=50&cardId=riffle"));
+    expect(screen.getByRole("button", { name: "Remove card filter riffle" })).toBeTruthy();
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search History" }), "deploy");
+    await waitFor(() => expect(http.routes()).toContain("GET /api/history?limit=50&cardId=riffle&q=deploy"));
   });
 
   it("Backups lists backup and restore runs from /api/jobs and starts backup.run and backup.restore over /op", async () => {

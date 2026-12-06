@@ -364,7 +364,7 @@ function JobRow({
   );
 }
 
-function JobOutput({
+export function JobOutput({
   source,
   cardId,
   jobId,
