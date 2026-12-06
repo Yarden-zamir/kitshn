@@ -1349,6 +1349,94 @@ describe("demo seed and /api/state", () => {
   });
 });
 
+describe("everyone", () => {
+  /** A request with no login, as a Bypass lets one through Access. */
+  const anonymous = (object: string, path: string, init: RequestInit = {}) =>
+    worker.fetch(
+      new Request(`https://kit.example.com${path}`, {
+        ...init,
+        headers: { [TEST_OBJECT_HEADER]: object, ...init.headers },
+      }),
+      testEnv,
+    );
+  const anonymousOp = async (object: string, name: string, input: unknown) => {
+    const response = await anonymous(object, `/op/${name}`, { method: "POST", body: JSON.stringify(input) });
+    return { status: response.status, body: (await response.json()) as OpAnswer };
+  };
+
+  it("gives a private kitshn's visitor with no login the 401 of a missing login", async () => {
+    const object = await seed();
+    expect((await anonymous(object, "/api/state")).status).toBe(401);
+    const refused = await anonymousOp(object, "card.set_data", { cardId: "app", data: { note: "x" } });
+    expect([refused.status, refused.body.error?.message]).toEqual([401, "Sign in first."]);
+    // Paths that never take a visitor as everyone still need a login.
+    expect((await anonymous(object, "/api/changes")).status).toBe(401);
+    expect(
+      (await anonymous(object, "/op/passkey/card.set_data", { method: "POST", body: "{}" })).status,
+    ).toBe(401);
+  });
+
+  it("lets a visitor with no login read what everyone views and call what everyone holds", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("w-everyone-app", { targetKind: "card", targetId: "app", who: "everyone", level: "view" }),
+      );
+      putWire(
+        sql,
+        wire("w-everyone-note", {
+          targetKind: "card",
+          targetId: "worker",
+          who: "everyone",
+          ops: ["card.set_data"],
+        }),
+      );
+    });
+    const state = (await (await anonymous(object, "/api/state")).json()) as V3State;
+    expect([state.viewer, state.admin]).toEqual(["everyone", false]);
+    expect(state.cards.map((card) => card.id).sort()).toEqual(["app", "worker"]);
+    expect(state.wires.map((each) => each.id).sort()).toEqual(["w-everyone-app", "w-everyone-note"]);
+    expect(state.members.map((member) => member.id)).toEqual(["everyone"]);
+    // A signed-in person holds the grants of everyone too.
+    const bobState = (await (await request(object, "bob", "/api/state")).json()) as V3State;
+    expect(bobState.cards.map((card) => card.id).sort()).toEqual(["app", "site", "worker"]);
+
+    const ran = await anonymousOp(object, "card.set_data", { cardId: "worker", data: { note: "x" } });
+    expect([ran.status, ran.body.ok]).toEqual([200, true]);
+    expect((await anonymousOp(object, "card.set_data", { cardId: "app", data: { note: "x" } })).status).toBe(
+      401,
+    );
+  });
+
+  it("keeps the built-in everyone Member as it is", async () => {
+    const object = await seed();
+    const set = (input: object) => op(object, "ana", "member.set", { name: "Anyone", ...input });
+    expect((await set({ memberId: "everyone", kind: "set", memberIds: [] })).body.error?.code).toBe(
+      "invalid",
+    );
+    expect(
+      (await set({ memberId: null, kind: "leaf", verifier: "everyone", externalId: "anyone" })).body.error
+        ?.code,
+    ).toBe("invalid");
+    // A set may hold everyone, as any other Member.
+    expect((await set({ memberId: null, kind: "set", memberIds: ["everyone", "bob"] })).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getMember(sql, "everyone"))).toMatchObject({ verifier: "everyone" });
+  });
+
+  it("clears the everyone Wire of a card that moves into Private, and Undo brings it back", async () => {
+    const object = await seed();
+    const shared = await op(object, "ana", "wire.set", share("app"));
+    const wireId = String(shared.body.data?.wireId);
+    const moved = await op(object, "ana", "card.move", { cardId: "app", toRoomId: PRIVATE_ROOM_ID });
+    expect(await inDb(object, (sql) => getWire(sql, wireId))).toBeNull();
+    expect((await op(object, "ana", "change.undo", { changeId: moved.body.data?.changeId })).body.ok).toBe(
+      true,
+    );
+    expect(await inDb(object, (sql) => getWire(sql, wireId))).toMatchObject({ who: "everyone" });
+  });
+});
+
 describe("Lockdown (K-1504)", () => {
   it("closes the cards that everyone views behind Access, keeps ops lowered, and shows the mode in /api/state", async () => {
     const object = await seed();

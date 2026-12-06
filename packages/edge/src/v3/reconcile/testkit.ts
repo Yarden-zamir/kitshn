@@ -131,7 +131,7 @@ export const plan = (
   exposures: readonly Exposure[],
   now = T0,
   pauseMode: PauseMode = "off",
-  more: Partial<Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions">> = {},
+  more: Partial<Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost">> = {},
 ) =>
   planDesired({
     teamName: "team",
