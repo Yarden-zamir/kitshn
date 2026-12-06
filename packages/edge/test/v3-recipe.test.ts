@@ -366,6 +366,21 @@ describe("stored compiled recipes (K-803)", () => {
       "not-found",
     );
     expect(await data(object, eve, "deploy.recipe_list", {})).toEqual({ recipes: [] });
+    // A deploy of one app keeps the cards of the other apps of the recipe.
+    await inDb(object, (sql) =>
+      putCard(sql, { id: "docs", kind: "file", placeId: null, roomId: "team", body: {} }),
+    );
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-shop-docs", { targetKind: "card", targetId: "docs", who: "repo:acme/shop" })),
+    );
+    const both = {
+      ...snapshot("three"),
+      apps: { ...snapshot("three").apps, docs: { file: { path: "a.html" } } },
+    };
+    await data(object, shop, "deploy.recipe_save", { ...both, cards: { docs: "docs" } });
+    expect(await data(object, bob, "deploy.recipe_read", { cardId: "web" })).toMatchObject({
+      current: { cards: { app: "web", docs: "docs" } },
+    });
     const invalid = await op(object, shop, "deploy.recipe_save", { ...snapshot("x"), apps: { Bad: {} } });
     expect(invalid.body.error?.code).toBe("invalid");
   });

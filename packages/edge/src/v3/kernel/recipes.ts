@@ -56,7 +56,10 @@ export const recipeCards = (sql: SqlStorage): CardId[] =>
     .toArray()
     .map((row) => row.scope_key as CardId);
 
-/** Stores a production snapshot: the last one becomes `previous`, and every card of it points at the repo. */
+/**
+ * Stores a production snapshot: the last one becomes `previous`, and every card of it points at the repo. A deploy of
+ * some apps only (`--app`) keeps the cards of the other apps that the recipe still has.
+ */
 export function saveRecipe(
   sql: SqlStorage,
   repoId: string,
@@ -64,12 +67,16 @@ export function saveRecipe(
   snapshot: RecipeSnapshot,
 ): StoredRecipeType {
   const before = recipeByRepoId(sql, repoId);
-  const stored: StoredRecipeType = { repoId, repo, current: snapshot, previous: before?.current ?? null };
+  const kept = Object.fromEntries(
+    Object.entries(before?.current.cards ?? {}).filter(([key]) => Object.hasOwn(snapshot.apps, key)),
+  );
+  const current: RecipeSnapshot = { ...snapshot, cards: { ...kept, ...snapshot.cards } };
+  const stored: StoredRecipeType = { repoId, repo, current, previous: before?.current ?? null };
   store.putPluginKv(sql, RECIPE_KIND, repoId, encode(stored));
   // A card that left the recipe keeps no index row, so it reads no stale env.
   for (const cardId of Object.values(before?.current.cards ?? {}))
     store.deletePluginKv(sql, RECIPE_CARD_KIND, cardId);
-  for (const cardId of Object.values(snapshot.cards))
+  for (const cardId of Object.values(current.cards))
     store.putPluginKv(sql, RECIPE_CARD_KIND, cardId, new TextEncoder().encode(repoId).buffer as ArrayBuffer);
   return stored;
 }
