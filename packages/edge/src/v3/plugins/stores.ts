@@ -4,7 +4,8 @@
 import { SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
 import { cardTarget, evaluateRule, type CardId, type Graph } from "@kitshn/core";
 import { Schema } from "effect";
-import { AppEnvCheck, KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/context.ts";
+import { AppEnvCheck } from "../../../../kitshn/src/v3/context.ts";
+import { StoreConsumers as Consumers } from "../shared/reads.ts";
 import {
   EnvBindings,
   EnvSchema,
@@ -130,33 +131,6 @@ export interface StoresConfig {
   readonly apps?: StoreApps;
 }
 
-const KeyStatus = Schema.Literals(KEY_STATUSES);
-const Consumers = Schema.Struct({
-  consumers: Schema.Array(
-    Schema.Struct({
-      cardId: Schema.String,
-      appKey: Schema.NullOr(Schema.String),
-      envKey: Schema.String,
-      storeKey: Schema.String,
-      kind: Schema.Literals(["secret", "value"]),
-      constraint: Schema.String,
-      via: Schema.Literals(KEY_VIA),
-      status: KeyStatus,
-      previewStatus: KeyStatus,
-      message: Schema.NullOr(Schema.String),
-    }),
-  ),
-  /** Keys that an app wants from this store: it is wired to the app or is its convention store, and lacks the key. */
-  wanted: Schema.Array(
-    Schema.Struct({
-      cardId: Schema.String,
-      appKey: Schema.NullOr(Schema.String),
-      envKey: Schema.String,
-      kind: Schema.Literals(["secret", "value"]),
-      constraint: Schema.String,
-    }),
-  ),
-});
 const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });
 
 const allowsPreview = (data: StoreData, key: string) =>
@@ -400,6 +374,20 @@ export function storesPlugin(config: StoresConfig): Plugin {
                       kind: spec.kind,
                       constraint: each.constraint,
                       via: source.via,
+                      status: each.status,
+                      previewStatus: each.previewStatus,
+                      message: each.message,
+                    });
+                  // A key that this store and another wired store both give, with no pin: the map offers a pin here.
+                  else if (each.status === "ambiguous" && each.candidates.includes(input.cardId))
+                    consumers.push({
+                      cardId: appCard,
+                      appKey: stored.appKey,
+                      envKey: each.key,
+                      storeKey: each.key,
+                      kind: spec.kind,
+                      constraint: each.constraint,
+                      via: "wired",
                       status: each.status,
                       previewStatus: each.previewStatus,
                       message: each.message,

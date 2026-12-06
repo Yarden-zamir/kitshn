@@ -273,3 +273,29 @@ export async function envValues(
   }
   return { values, missing, problems };
 }
+
+// The map UI reads the env ops through these, so it never imports a module that holds `effect`.
+export type {
+  AppEnvCheck,
+  KeyCheck,
+  KeySource,
+  RecipeSnapshot,
+  StoredRecipe,
+} from "../../../../kitshn/src/v3/context.ts";
+export type {
+  EnvBindings,
+  EnvSchema,
+  EnvSpec,
+  SecretSpec,
+  ValueSpec,
+} from "../../../../kitshn/src/v3/env.ts";
+export {
+  ENV_KEY,
+  KEY_STATUSES,
+  blocks,
+  conventionStore,
+  envConstraint,
+  envValueProblem,
+  storeKindOf,
+  type KeyStatus,
+} from "../../../../kitshn/src/v3/env-rules.ts";

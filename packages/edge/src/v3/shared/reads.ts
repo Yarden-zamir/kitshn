@@ -3,6 +3,7 @@
 // types without the Worker.
 import { LEVELS, PAUSE_MODES, VERIFIERS } from "@kitshn/core/client";
 import { Schema } from "effect";
+import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
 
 const Level = Schema.Literals(LEVELS);
 const OpListing = Schema.Struct({
@@ -224,3 +225,48 @@ export const SiteMeta = Schema.Struct({
   checkedAt: Schema.Number,
 });
 export type SiteMeta = typeof SiteMeta.Type;
+
+const KeyStatus = Schema.Literals(KEY_STATUSES);
+/** What `stores.consumers` answers: the app cards that take keys from a store, and the keys that apps want from it. */
+export const StoreConsumers = Schema.Struct({
+  consumers: Schema.Array(
+    Schema.Struct({
+      cardId: Schema.String,
+      appKey: Schema.NullOr(Schema.String),
+      envKey: Schema.String,
+      storeKey: Schema.String,
+      kind: Schema.Literals(["secret", "value"]),
+      constraint: Schema.String,
+      via: Schema.Literals(KEY_VIA),
+      status: KeyStatus,
+      previewStatus: KeyStatus,
+      message: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** Keys that an app wants from this store: it is wired to the app or is its convention store, and lacks the key. */
+  wanted: Schema.Array(
+    Schema.Struct({
+      cardId: Schema.String,
+      appKey: Schema.NullOr(Schema.String),
+      envKey: Schema.String,
+      kind: Schema.Literals(["secret", "value"]),
+      constraint: Schema.String,
+    }),
+  ),
+});
+export type StoreConsumers = typeof StoreConsumers.Type;
+
+/** What `deploy.recipe_list` answers: one line per stored compiled recipe that the caller may read. */
+export const RecipeList = Schema.Struct({
+  recipes: Schema.Array(
+    Schema.Struct({
+      repoId: Schema.String,
+      repo: Schema.String,
+      cards: Schema.Record(Schema.String, Schema.String),
+      commit: Schema.NullOr(Schema.String),
+      sha256: Schema.String,
+      at: Schema.Number,
+    }),
+  ),
+});
+export type RecipeList = typeof RecipeList.Type;

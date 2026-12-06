@@ -307,6 +307,8 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
         via: "alias",
         status: "valid",
       }),
+      // shared2 gives AMB too, so the store side can pin it.
+      expect.objectContaining({ cardId: "web", envKey: "AMB", status: "ambiguous", via: "wired" }),
     ]);
     expect(consumers["wanted"]).toEqual([]);
     const values = await data(object, ana, "stores.consumers", { cardId: "vals" });
@@ -317,7 +319,10 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       cardId: "shared",
       candidate: { key: "SMTP_PASS", value: null },
     });
-    expect(deleting["consumers"]).toEqual([expect.objectContaining({ envKey: "MAIL", status: "missing" })]);
+    expect(deleting["consumers"]).toEqual([
+      expect.objectContaining({ envKey: "MAIL", status: "missing" }),
+      expect.objectContaining({ envKey: "AMB", status: "ambiguous" }),
+    ]);
     // stores.check reads the stored env when the call names none.
     expect(statuses(await data(object, ana, "stores.check", { cardId: "web" }))).toMatchObject({
       MAIL: "valid/valid",

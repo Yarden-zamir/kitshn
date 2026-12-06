@@ -40,6 +40,7 @@ import {
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
 import { DeployContext, RecipeSnapshot, StoredRecipe } from "../../../../kitshn/src/v3/context.ts";
+import { RecipeList } from "../shared/reads.ts";
 import { opNames, routeOpNames } from "@kitshn/core";
 import { sqlValues } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
@@ -1052,18 +1053,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       recipe_list: callOp({
         description: "List the stored compiled recipes whose cards the caller sees.",
         input: Schema.Struct({}),
-        output: Schema.Struct({
-          recipes: Schema.Array(
-            Schema.Struct({
-              repoId: Schema.String,
-              repo: Schema.String,
-              cards: Schema.Record(Schema.String, Schema.String),
-              commit: Schema.NullOr(Schema.String),
-              sha256: Schema.String,
-              at: Schema.Number,
-            }),
-          ),
-        }),
+        output: RecipeList,
         level: "view",
         read: "caller",
         requires: () => [],
