@@ -121,8 +121,14 @@ const apiEnv = (before: boolean): EnvSchema => ({
 
 const snapshot = (before: boolean): RecipeSnapshot => ({
   source: before
-    ? { commit: "7e1f0aa94c1b2d3e5f60718293a4b5c6d7e8f901", sha256: "41aa07c9b2e8f".padEnd(64, "3") }
-    : { commit: "4c9e1a7d2b6f8e0112ab34cd56ef7890a1b2c3d4", sha256: "9f2c41d8e6a0b".padEnd(64, "7") },
+    ? {
+        commit: "7e1f0aa94c1b2d3e5f60718293a4b5c6d7e8f901",
+        sha256: "41aa07c9b2e8f05d6a1c3e9b7f24d8a0c6e1b93f5d7a2c4e8b0f6d1a3c5e7b9d",
+      }
+    : {
+        commit: "4c9e1a7d2b6f8e0112ab34cd56ef7890a1b2c3d4",
+        sha256: "9f2c41d8e6a0b7c3d5e1f9a2b4c6d8e0f1a3b5c7d9e2f4a6b8c0d1e3f5a7e07b",
+      },
   inputs: {
     zone: ZONE,
     zones: [ZONE, "kitshn.com"],

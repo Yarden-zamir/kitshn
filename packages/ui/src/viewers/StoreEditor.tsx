@@ -372,7 +372,9 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                           </span>
                         )}
                         <code className="muted">
-                          {ref.kind} · {ref.constraint} · {ref.via}
+                          {[ref.kind, ref.constraint === ref.kind ? null : ref.constraint, ref.via]
+                            .filter((part) => part !== null)
+                            .join(" · ")}
                         </code>
                         {ref.status === "ambiguous" ? (
                           <>

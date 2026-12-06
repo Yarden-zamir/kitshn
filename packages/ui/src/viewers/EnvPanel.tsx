@@ -624,9 +624,12 @@ function EnvRow(props: EnvRowProps) {
       listValue(list, source.storeKey, false)
     );
   })();
+  // The type is on the row already: the constraint text repeats it for a value with no other rule.
   const constraints = entry.constraint
     .split(", ")
-    .filter((part) => part !== entry.kind && part !== "constant");
+    .filter(
+      (part) => part !== entry.kind && part !== "constant" && (spec.kind !== "value" || part !== spec.type),
+    );
   const similar =
     spec.kind !== "literal" &&
     status === "missing" &&
@@ -747,7 +750,7 @@ function EnvRow(props: EnvRowProps) {
       </span>
       <span className="env-meta">
         {constraints.map((part) => (
-          <span key={part} className="tag ghost mono">
+          <span key={part} className="tag hollow mono">
             {part}
           </span>
         ))}

@@ -361,7 +361,7 @@ function Summary({
             changed={changed}
             extra={
               field === "suggest" ? (
-                <span className="tag ghost">read once, on the first deploy</span>
+                <span className="tag hollow">read once, on the first deploy</span>
               ) : undefined
             }
           >
@@ -411,7 +411,7 @@ function EnvTable({ rows }: { readonly rows: ReturnType<typeof envChanges> }) {
                 )}{" "}
                 <code>{specText(row.spec)}</code>
                 {row.change === "chg" && row.spec.kind === "literal" && (
-                  <span className="tag ghost">new each deploy</span>
+                  <span className="tag hollow">new each deploy</span>
                 )}
               </td>
               <td>{previewText(row.spec)}</td>

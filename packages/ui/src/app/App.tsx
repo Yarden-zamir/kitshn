@@ -517,6 +517,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               selection={selection}
               onSelect={selectCards}
               onOpenCard={openCardPanel}
+              envCheck={source.stores.check}
               removedApps={removedApps}
               onEditMember={editMember}
               onInviteDevice={inviteDevice}

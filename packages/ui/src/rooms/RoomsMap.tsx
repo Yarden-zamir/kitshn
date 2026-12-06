@@ -46,6 +46,8 @@ import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { kernelCall, newWireCall, publicCalls } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
+import { StoreConnectors } from "./StoreConnectors.tsx";
+import type { StoresSource } from "../viewers/stores.ts";
 import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
@@ -456,6 +458,8 @@ export interface RoomsMapProps {
   readonly onOpenInbox?: () => void;
   /** Opens the New Room dialog, for the canvas menu. */
   readonly onNewRoom?: () => void;
+  /** `stores.check`, for the store → app connectors and the env tag of app tiles. */
+  readonly envCheck?: StoresSource["check"];
   readonly ref?: Ref<RoomsMapHandle>;
 }
 
@@ -496,6 +500,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onAsksChanged,
     onOpenInbox,
     onNewRoom,
+    envCheck,
     ref,
   } = props;
   const viewport = useRef<HTMLDivElement>(null);
@@ -2788,6 +2793,7 @@ export function RoomsMap(props: RoomsMapProps) {
         })}
 
         <PendingMoveLayer places={pendingPlan.places} onOpen={setOpenMoveId} />
+        <StoreConnectors graph={graph} boxes={boxes} selection={selection} check={envCheck} />
 
         {folder && folderParent && windowPlace && folderPack && (
           <FolderWindow
