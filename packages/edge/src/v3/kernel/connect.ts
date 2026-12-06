@@ -49,7 +49,15 @@ import {
 import { pluginOwnsKind } from "../shared/attest.ts";
 import { connectText, newChallenge, verifyForHosts } from "../shared/machine.ts";
 import type { JobKind } from "../db/schema.ts";
-import { SESSION_HOST_PREFIX, sessionHostname } from "@kitshn/core";
+import {
+  SESSION_HOST_PREFIX,
+  jsonSchemaProblem,
+  sessionHostname,
+  validateJsonSchema,
+  type JsonSchema,
+} from "@kitshn/core";
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
@@ -96,6 +104,8 @@ export const KEY_CHANGED = 4005;
  * A machine op that gets no `result` in this time fails. Known limit: one fixed bound for every op; a long
  * `compose.deploy` that pulls big images can need more. Revisit when the daemon reports progress for an op.
  */
+/** The longest list of config issues that a refused deploy names, so a big config never makes a huge error. */
+const MAX_CONFIG_ISSUES_CHARS = 2000;
 export const MACHINE_CALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface ConnectConfig {
@@ -1184,13 +1194,37 @@ export class ConnectBridge {
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
     };
     const { job: _job, lowersAccess: _lowersAccess, ...sessionBase } = base;
+    // Capability 6: an external plugin that declares a recipe schema gets only a `config` that fits it on deploy.
+    const schema = plugin.external && short === "deploy" ? plugin.recipe?.schema : undefined;
+    // A schema that kitshn cannot read checks nothing, so the deploy fails closed instead of passing any config.
+    const schemaProblem = schema === undefined ? null : jsonSchemaProblem(schema);
+    const configIssues =
+      schema === undefined
+        ? []
+        : schemaProblem !== null
+          ? [
+              {
+                path: "",
+                message: `cannot be checked: the plugin declares a schema that kitshn does not read (${schemaProblem})`,
+              },
+            ]
+          : validateJsonSchema(schema as JsonSchema, isRecord(rawInput) ? rawInput["config"] : undefined);
+    const issuesText = configIssues
+      .map((issue) => `${issue.path || "config"} ${issue.message}`)
+      .join("; ")
+      .slice(0, MAX_CONFIG_ISSUES_CHARS);
     const op =
       spec.mode === "call"
         ? callOp({
             ...base,
             output: Schema.Unknown,
-            run: (context) =>
-              !plugin.external && name === COMPOSE_DEPLOY_OP
+            run: async (context) => {
+              if (configIssues.length > 0)
+                throw new PluginError(
+                  "invalid",
+                  `The config of ${kind} does not fit its schema: ${issuesText}.`,
+                );
+              return !plugin.external && name === COMPOSE_DEPLOY_OP
                 ? this.composeDeploy(
                     placeId,
                     cardId,
@@ -1198,7 +1232,8 @@ export class ConnectBridge {
                     { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
                     () => this.call(placeId, message(context.caller.memberId)),
                   )
-                : this.call(placeId, message(context.caller.memberId)),
+                : this.call(placeId, message(context.caller.memberId));
+            },
           })
         : callOp({
             // A `session` op answers a Pass and is never sent: the daemon gets it in the spec of the redeem. It writes

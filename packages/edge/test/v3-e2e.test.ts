@@ -3262,6 +3262,69 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("checks the config of an external plugin against its recipe schema, and lists the schema in deploy.context", async () => {
+    const schema = {
+      type: "object",
+      properties: { flake: { type: "string" }, system: { enum: ["x86_64-linux", "aarch64-linux"] } },
+      required: ["flake"],
+      additionalProperties: false,
+    };
+    const daemon = await execDaemon([
+      {
+        plugin: "nix",
+        version: "1.0.0",
+        external: true,
+        ops: [{ name: "nix.deploy", mode: "call", level: "control" }],
+        recipe: { schema, env: true, backup: false },
+      },
+    ]);
+    await inObject((sql) =>
+      putCard(sql, { id: "nix-box", kind: "nix", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+    );
+    daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
+    try {
+      await waitDaemonStatus("vps-1");
+      const context = await op("owner", "deploy.context", {});
+      expect(context.body.data).toMatchObject({ plugins: { nix: { schema, env: true, backup: false } } });
+      const bad = await op("owner", "nix.deploy", { cardId: "nix-box", config: { system: "arm", extra: 1 } });
+      expect(bad.status).toBe(400);
+      expect(JSON.stringify(bad.body)).toContain("flake is required");
+      expect(JSON.stringify(bad.body)).toContain("extra is not a known field");
+      expect(daemon.messages.some((message) => message.type === "op")).toBe(false);
+      const good = await op("owner", "nix.deploy", { cardId: "nix-box", config: { flake: ".#app" } });
+      expect(good).toEqual({ status: 200, body: { ok: true, data: { deployed: true } } });
+    } finally {
+      await inObject((sql) => sql.exec("DELETE FROM cards WHERE id = 'nix-box'"));
+      daemon.socket.close();
+    }
+  });
+
+  it("refuses every deploy of an external plugin whose recipe schema kitshn cannot read", async () => {
+    const daemon = await execDaemon([
+      {
+        plugin: "nix",
+        version: "1.0.0",
+        external: true,
+        ops: [{ name: "nix.deploy", mode: "call", level: "control" }],
+        recipe: { schema: { type: "string", pattern: "^a" }, env: false, backup: false },
+      },
+    ]);
+    await inObject((sql) =>
+      putCard(sql, { id: "nix-box", kind: "nix", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+    );
+    daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
+    try {
+      await waitDaemonStatus("vps-1");
+      const refused = await op("owner", "nix.deploy", { cardId: "nix-box", config: "anything" });
+      expect(refused.status).toBe(400);
+      expect(JSON.stringify(refused.body)).toContain("kitshn does not read");
+      expect(daemon.messages.some((message) => message.type === "op")).toBe(false);
+    } finally {
+      await inObject((sql) => sql.exec("DELETE FROM cards WHERE id = 'nix-box'"));
+      daemon.socket.close();
+    }
+  });
+
   it("refuses the re-send of an approved plugin op once its input changes, with its secret field hidden (K-1714)", async () => {
     const ask = { text: "run {argv} in {cwd} on {card}, stores {secrets}, stdin {stdin}", secret: ["env"] };
     const daemon = await execDaemon([

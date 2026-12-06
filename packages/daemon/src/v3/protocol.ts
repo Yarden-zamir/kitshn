@@ -507,11 +507,24 @@ export const BackupReport = Schema.Struct({
 });
 export type BackupReport = typeof BackupReport.Type;
 
+/**
+ * Capability 6 of an external plugin: the JSON Schema of the `config` of `plugin("<name>", config)`, in the subset of
+ * `jsonSchemaProblem` (@kitshn/core), and whether its `<name>.deploy` takes the `env` and the `backup` of the app.
+ * The Worker checks a deploy config against the schema, and `kitshn types` turns it into TypeScript.
+ */
+export const PluginRecipe = Schema.Struct({
+  schema: Schema.optionalKey(Unknown),
+  env: Schema.optionalKey(Schema.Boolean),
+  backup: Schema.optionalKey(Schema.Boolean),
+});
+export type PluginRecipe = typeof PluginRecipe.Type;
+
 export const PluginReport = Schema.Struct({
   plugin: PluginName,
   version: Text,
   external: Schema.Boolean,
   ops: Schema.Array(OpSpec),
+  recipe: Schema.optionalKey(PluginRecipe),
 });
 export type PluginReport = typeof PluginReport.Type;
 
@@ -658,6 +671,7 @@ export const PluginMessage = Schema.Union([
     plugin: PluginName,
     version: Text,
     ops: Schema.Array(OpSpec),
+    recipe: Schema.optionalKey(PluginRecipe),
   }),
   /** Capability 4: may the visitor with these identity headers reach the card at this level? */
   Schema.Struct({

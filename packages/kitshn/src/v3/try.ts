@@ -1,5 +1,5 @@
 // `kitshn try` of v3: builds nothing and calls no kitshn server or Cloudflare (K-815). It runs one compose, cf-app or
-// site app of `kitshn.config.ts` on 127.0.0.1, with local store values, and removes what it made on every exit.
+// site app of `kitshn.recipe.ts` on 127.0.0.1, with local env values, and removes what it made on every exit.
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { parseEnv } from "node:util";
 import { childEnv, insideRepo } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
+import { localEnvValue } from "./env.ts";
 import { pluginFieldOf, type App, type Apps } from "./recipe.ts";
 
 /** The socket of a Compose app in `$KITSHN_SOCKET_DIR`, as the `compose` machine plugin names it (K-607). */
@@ -105,19 +106,21 @@ export function nodeTryDeps(): TryDeps {
 }
 
 /**
- * The values that the stores of the app give in a deploy, from local sources: `.env.local`, then each `--env`. When
- * every store lists its keys, the app gets only those keys, as from `stores.inject`, and a missing key fails. Known
- * limit: one flat file for all stores, so `previews.stores` has no effect here. Revisit when a store needs its own file.
+ * The env of the app from local sources: `.env.local`, then each `--env`, checked against the `env` of the recipe with
+ * the rules of a deploy, and each `value.*` default for a key that neither gives. Every missing or wrong key fails
+ * before Docker or wrangler starts. With `stores` bags, every other local value goes to the app too. Known limit: one
+ * flat file for all stores, so `previews.stores` has no effect here. Revisit when a store needs its own file.
  */
-export function localStoreValues(
+export function localEnv(
   key: string,
   app: App,
   file: string | null,
   flags: readonly string[],
 ): Record<string, string> {
-  const stores = Object.values(app.stores ?? {});
-  if (stores.length === 0) {
-    if (flags.length > 0) fail(`${key} has no stores, so it takes no --env.`);
+  const env = app.env ?? {};
+  const bags = (app.stores ?? []).length > 0;
+  if (!bags && Object.keys(env).length === 0) {
+    if (flags.length > 0) fail(`${key} has no env, so it takes no --env.`);
     return {};
   }
   const values: Record<string, string> = {};
@@ -128,13 +131,19 @@ export function localStoreValues(
     if (equals < 1) fail(`--env takes KEY=VALUE; ${flag} is not.`);
     values[flag.slice(0, equals)] = flag.slice(equals + 1);
   }
-  const listed = stores.map((store) => store.keys);
-  if (listed.some((keys) => keys === undefined)) return values;
-  const keys = new Set(listed.flatMap((keys) => keys ?? []));
-  const missing = [...keys].filter((name) => !Object.hasOwn(values, name));
-  if (missing.length > 0)
-    fail(`the stores of ${key} list ${missing.join(", ")}, which neither ${LOCAL_ENV_FILE} nor --env gives.`);
-  return Object.fromEntries(Object.entries(values).filter(([name]) => keys.has(name)));
+  const out: Record<string, string> = bags ? { ...values } : {};
+  const problems: string[] = [];
+  for (const [name, spec] of Object.entries(env)) {
+    const local = localEnvValue(spec, values[name], false);
+    if ("problem" in local) problems.push(`${name} ${local.problem}`);
+    else if (local.value === null) delete out[name];
+    else out[name] = local.value;
+  }
+  if (problems.length > 0)
+    fail(
+      `the env of ${key} is not ready: ${problems.join("; ")}. Set the keys in ${LOCAL_ENV_FILE} or with --env.`,
+    );
+  return out;
 }
 
 /** The wrangler config of a site: its folder as static assets. */
@@ -337,12 +346,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   )
     return fail(`${key} listens on its recipe port ${app.compose!.port}; leave out --port.`);
   const envFile = join(options.dir, LOCAL_ENV_FILE);
-  const values = localStoreValues(
-    key,
-    app,
-    existsSync(envFile) && app.stores !== undefined ? readFileSync(envFile, "utf8") : null,
-    options.env,
-  );
+  const values = localEnv(key, app, existsSync(envFile) ? readFileSync(envFile, "utf8") : null, options.env);
   const needed = app.needs?.apps ?? [];
   if (needed.length > 0)
     io.err(`kitshn: try runs ${key} alone; it does not start ${needed.join(", ")}, which ${key} needs.`);

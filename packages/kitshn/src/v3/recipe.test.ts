@@ -1,27 +1,50 @@
 import { describe, expect, it } from "vitest";
+import { APP_FIELDS } from "../../../edge/src/v3/shared/kinds.ts";
 import {
   buildActionArgv,
   cardOf,
-  defineApps,
+  expiresInMs,
   pluginKindOf,
   validateRecipe,
+  APP_FIELD_NAMES,
   type Apps,
   type RecipeAction,
 } from "./recipe.ts";
 
-const valid = defineApps({
+const valid = {
   web: {
     compose: {
       file: "compose.yaml",
       hostname: "web.example.com",
       runsOn: ["docker", "os:linux", "arch:arm64"],
     },
-    room: "Games",
-    stores: {
-      "web-secrets": { kind: "secret-store", keys: ["DB_PASSWORD"] },
-      flags: { kind: "value-store" },
+    suggest: {
+      room: "Games",
+      wires: [
+        { who: { kind: "everyone" }, level: "view" },
+        { who: { kind: "email", email: "a@example.com" }, level: "use", needsPasskey: true, expiresIn: "7d" },
+        { who: { kind: "machine", labels: ["gpu"] }, level: "use", ops: ["compose.logs"], asks: "Owners" },
+        { who: { kind: "repo", repo: "Yarden-zamir/tick3d" }, level: "control" },
+        { who: { kind: "member", name: "Family" }, level: "view" },
+      ],
     },
-    previews: { stores: { "web-secrets": "web-preview-secrets", flags: null } },
+    env: {
+      DB_PASSWORD: { kind: "secret", minLength: 16, from: "web-secrets" },
+      LOG_LEVEL: {
+        kind: "value",
+        type: "oneOf",
+        values: ["debug", "info"],
+        default: "info",
+        preview: { value: "debug" },
+      },
+      BUILT_AT: { kind: "literal", value: "2026-12-06" },
+    },
+    stores: ["flags"],
+    previews: {
+      hostname: "web-pr-{pr}.example.com",
+      suggest: { room: "Previews" },
+      stores: { "web-secrets": "web-preview-secrets", flags: null },
+    },
     backup: { paths: [], dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"], service: "app" },
   },
   edge: { "cf-app": { main: "dist/worker.js", compatibilityDate: "2026-11-01" }, needs: { apps: ["web"] } },
@@ -34,10 +57,10 @@ const valid = defineApps({
   shell: {
     card: "nix-box",
     plugin: { kind: "nix", config: { flake: ".#app" } },
-    stores: { shared: { kind: "secret-store" } },
+    stores: ["shared"],
     backup: { paths: ["/var/lib/app"], dump: ["pg_dump", "-f", "/var/lib/app/dump.sql"] },
   },
-});
+} as const satisfies Apps;
 
 const issuesOf = (apps: unknown) => validateRecipe(apps).map((issue) => issue.path);
 const withApp = (app: unknown) => ({ app });
@@ -70,12 +93,31 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ ...valid.docs, ...valid.report }))).toEqual(["app"]);
   });
 
-  it("keeps custom plugins off built-in and kernel kinds", () => {
-    for (const kind of ["compose", "files", "stores", "card"])
-      expect(issuesOf(withApp({ plugin: { kind, config: null } }))).toEqual(["app.plugin.kind"]);
+  it("keeps custom plugins off built-in and kernel kinds, as the daemon does", () => {
+    for (const kind of [
+      "compose",
+      "files",
+      "stores",
+      "card",
+      "exec",
+      "github",
+      "localhost",
+      "device",
+      "change",
+      "env",
+    ])
+      expect([kind, issuesOf(withApp({ plugin: { kind, config: null } }))]).toEqual([
+        kind,
+        ["app.plugin.kind"],
+      ]);
+    expect(issuesOf(withApp({ plugin: { kind: "nix", config: null } }))).toEqual([]);
   });
 
-  it("checks preview store refs against the stores of the app", () => {
+  it("reserves every field of an app as a plugin name", () => {
+    expect([...APP_FIELDS].sort()).toEqual([...APP_FIELD_NAMES].sort());
+  });
+
+  it("checks preview store refs against the stores of the app, and env against the plugin", () => {
     const { backup: _backup, ...app } = valid.web;
     expect(issuesOf(withApp({ ...app, previews: { stores: { other: "x" } } }))).toEqual([
       "app.previews.stores.other",
@@ -83,7 +125,62 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ ...app, previews: { stores: { flags: "flags" } } }))).toEqual([
       "app.previews.stores.flags",
     ]);
-    expect(issuesOf(withApp({ ...valid.docs, stores: valid.web.stores }))).toEqual(["app.stores"]);
+    expect(issuesOf(withApp({ ...valid.docs, stores: valid.web.stores }))).toEqual(["app.env"]);
+    expect(
+      issuesOf(
+        withApp({ "cf-app": { assets: { folder: "s" } }, env: { A: { kind: "literal", value: "1" } } }),
+      ),
+    ).toEqual(["app.env"]);
+    expect(issuesOf(withApp({ ...valid.docs, previews: { hostname: "d-pr-{pr}.example.com" } }))).toEqual([
+      "app.previews",
+    ]);
+  });
+
+  it("checks the env: rules, defaults and preview values against their type, and Worker binding names", () => {
+    const compose = valid.web.compose;
+    expect(
+      issuesOf(
+        withApp({
+          compose,
+          env: {
+            A: { kind: "value", type: "int", min: 5, max: 1 },
+            B: { kind: "value", type: "int", default: "x" },
+            C: { kind: "value", type: "oneOf" },
+            D: { kind: "value", type: "url", preview: { value: "ftp://x" } },
+          },
+        }),
+      ).sort(),
+    ).toEqual(["app.env.A", "app.env.B", "app.env.C", "app.env.D"]);
+    // A secret takes no default, so no secret value lands in a recipe.
+    expect(
+      issuesOf(
+        withApp({
+          compose,
+          env: { E: { kind: "secret", pattern: "(" }, F: { kind: "secret", default: "leak" } },
+        }),
+      ),
+    ).toEqual(["app.env.E.pattern", "app.env.F.default"]);
+    expect(
+      issuesOf(
+        withApp({
+          "cf-app": { main: "w.js", compatibilityDate: "2026-11-01", kv: ["CACHE"] },
+          env: { CACHE: { kind: "literal", value: "x" } },
+        }),
+      ),
+    ).toEqual(["app.cf-app"]);
+  });
+
+  it("reads expiresIn of a suggested Wire", () => {
+    expect(expiresInMs("15m")).toBe(900_000);
+    expect(expiresInMs("7d")).toBe(604_800_000);
+    expect(
+      issuesOf(
+        withApp({
+          ...valid.web,
+          suggest: { wires: [{ who: { kind: "everyone" }, level: "view", expiresIn: "1w" }] },
+        }),
+      ),
+    ).toEqual(["app.suggest.wires.0.expiresIn"]);
   });
 
   it("checks backup hooks against what each plugin's deploy op takes", () => {
@@ -123,7 +220,7 @@ describe("validateRecipe", () => {
     expect(issuesOf({ a: valid.web, b: valid.web })).toEqual([]);
   });
 
-  it("checks runsOn labels, takes room only where a first deploy creates the card, and no public", () => {
+  it("checks runsOn labels, takes suggest only where a first deploy creates the card, and no room or public", () => {
     const compose = { file: "compose.yaml", hostname: "web.example.com" };
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: [] } }))).toEqual(["app.compose.runsOn"]);
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: ["Docker"] } }))).toEqual([
@@ -133,9 +230,10 @@ describe("validateRecipe", () => {
       "app.compose.runsOn",
     ]);
     expect(issuesOf(withApp({ compose, public: true }))).toEqual(["app.public"]);
-    expect(issuesOf(withApp({ compose, room: "" }))).toEqual(["app.room"]);
-    expect(issuesOf(withApp({ ...valid.docs, room: "Games" }))).toEqual(["app"]);
-    expect(issuesOf(withApp({ compose, card: "web", room: "Games" }))).toEqual(["app"]);
+    expect(issuesOf(withApp({ compose, room: "Games" }))).toEqual(["app.room"]);
+    expect(issuesOf(withApp({ compose, suggest: { room: "" } }))).toEqual(["app.suggest.room"]);
+    expect(issuesOf(withApp({ ...valid.docs, suggest: { room: "Games" } }))).toEqual(["app.suggest"]);
+    expect(issuesOf(withApp({ compose, card: "web", suggest: { room: "Games" } }))).toEqual(["app.suggest"]);
   });
 });
 

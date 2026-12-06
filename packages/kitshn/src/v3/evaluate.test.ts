@@ -1,0 +1,106 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { evaluateRecipe, inputsFor, leakedSecrets, recipeChildEnv } from "./evaluate.ts";
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "kitshn-eval-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const inputs = () => inputsFor(dir, { GITHUB_REPOSITORY: "Yarden-zamir/Me" }, ["example.com", "example.org"]);
+
+describe("evaluating kitshn.recipe.ts (K-803)", () => {
+  it("runs a recipe of a CommonJS repo as TypeScript ESM, with the kitshn module from memory", () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "commonjs" }));
+    writeFileSync(
+      join(dir, "kitshn.recipe.ts"),
+      `import { defineApps, cfApp } from "kitshn";
+const label: string = "cv";
+export default defineApps(({ repo, zones }) => ({
+  app: cfApp({ assets: "site", hostname: ["www", zones[1]!] }),
+  cv: cfApp({ assets: "cv", hostname: label, previews: true }),
+}));
+`,
+    );
+    expect(evaluateRecipe(dir, inputs(), {})).toEqual({
+      app: { "cf-app": { assets: { folder: "site" }, hostname: ["www.example.com", "example.org"] } },
+      cv: {
+        "cf-app": { assets: { folder: "cv" }, hostname: "cv.example.com" },
+        previews: { hostname: "me-cv-pr-{pr}.example.com" },
+      },
+    });
+  });
+
+  it("gives the recipe no credential of the deploy", () => {
+    writeFileSync(
+      join(dir, "kitshn.recipe.ts"),
+      `import { defineApp, site } from "kitshn";
+const seen = ["KITSHN_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "KITSHN_PARAMS_JSON", "KITSHN_SERVER", "CLOUDFLARE_API_TOKEN", "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]
+  .filter((name) => process.env[name] !== undefined).join(",");
+export default defineApp(site({ output: seen || "none" }));
+`,
+    );
+    const env = {
+      KITSHN_TOKEN: "a:b",
+      CLOUDFLARE_API_TOKEN: "cf",
+      NPM_TOKEN: "npm",
+      AWS_SECRET_ACCESS_KEY: "aws",
+      AWS_SESSION_TOKEN: "session",
+      GH_TOKEN: "x",
+      GITHUB_TOKEN: "y",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "z",
+      KITSHN_PARAMS_JSON: "/tmp/p",
+      KITSHN_SERVER: "https://k.example.com",
+      PATH: process.env["PATH"],
+    };
+    expect(evaluateRecipe(dir, inputs(), env)).toEqual({ app: { site: { output: "KITSHN_SERVER" } } });
+    expect(Object.keys(recipeChildEnv(env)).sort()).toEqual(["KITSHN_SERVER", "PATH"]);
+  });
+
+  it("names the rename when a repo still has kitshn.config.ts", () => {
+    writeFileSync(join(dir, "kitshn.config.ts"), "export default {};\n");
+    expect(() => evaluateRecipe(dir, inputs(), {})).toThrow(
+      "kitshn.config.ts was replaced by kitshn.recipe.ts",
+    );
+  });
+
+  it("fails with the message of a recipe that throws, and without a default export", () => {
+    writeFileSync(join(dir, "kitshn.recipe.ts"), `throw new Error("broken recipe");\n`);
+    expect(() => evaluateRecipe(dir, inputs(), { PATH: process.env["PATH"] })).toThrow("broken recipe");
+    writeFileSync(join(dir, "kitshn.recipe.ts"), `export const x = 1;\n`);
+    expect(() => evaluateRecipe(dir, inputs(), { PATH: process.env["PATH"] })).toThrow(
+      "export default defineApp",
+    );
+  });
+});
+
+describe("the output secret scan", () => {
+  const json = JSON.stringify({ app: { env: { A: { kind: "literal", value: 'pass"word-123' } } } });
+
+  it("finds a params secret or a credential of the environment, also JSON-escaped", () => {
+    expect(leakedSecrets(json, { secrets: { KITSHN_DB: 'pass"word-123' } }, {})).toEqual(["KITSHN_DB"]);
+    expect(leakedSecrets('{"t":"ghp_abcdef"}', {}, { GH_TOKEN: "ghp_abcdef" })).toEqual(["GH_TOKEN"]);
+    expect(leakedSecrets('{"t":"cf-token-1"}', {}, { CLOUDFLARE_API_TOKEN: "cf-token-1" })).toEqual([
+      "CLOUDFLARE_API_TOKEN",
+    ]);
+  });
+
+  it("never flags public config: KITSHN_SERVER, the artifact variables, the params file and short values", () => {
+    const text = JSON.stringify({
+      server: "https://k.example.com",
+      path: "dist",
+      params: "/tmp/p.json",
+      v: "1",
+      port: "8080123",
+    });
+    const env = {
+      KITSHN_SERVER: "https://k.example.com",
+      KITSHN_ARTIFACT_PATH: "dist",
+      KITSHN_PARAMS_JSON: "/tmp/p.json",
+    };
+    expect(leakedSecrets(text, { secrets: { KITSHN_FLAG: "1", KITSHN_PORT: "8080123" } }, env)).toEqual([]);
+  });
+});

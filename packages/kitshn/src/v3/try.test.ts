@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { App, Apps } from "./recipe.ts";
-import { localStoreValues, tryApp, type Proc, type TryDeps, type TryOptions } from "./try.ts";
+import { localEnv, tryApp, type Proc, type TryDeps, type TryOptions } from "./try.ts";
 
 let dir: string;
 let out: string[];
@@ -82,7 +82,7 @@ const options = (rest: Partial<TryOptions> = {}): TryOptions => ({
 const web: Apps = {
   web: {
     compose: { file: "compose.yaml", hostname: "web.example.com" },
-    stores: { secrets: { kind: "secret-store", keys: ["DB"] } },
+    env: { DB: { kind: "secret" } },
   },
 };
 
@@ -159,21 +159,35 @@ describe("kitshn try: which app runs how", () => {
   });
 });
 
-describe("kitshn try: local store values", () => {
-  const app = (keys?: string[]): App => ({
+describe("kitshn try: local env values", () => {
+  const typed: App = {
     compose: { file: "c.yaml", hostname: "w.example.com" },
-    stores: { secrets: { kind: "secret-store", ...(keys === undefined ? {} : { keys }) } },
+    env: {
+      DB: { kind: "secret", minLength: 4 },
+      LOG: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info" },
+      MAX: { kind: "value", type: "int", min: 1, max: 9 },
+      STRIPE: { kind: "secret", optional: true },
+      BUILT: { kind: "literal", value: "now" },
+    },
+  };
+  const bags: App = { compose: { file: "c.yaml", hostname: "w.example.com" }, stores: ["flags"] };
+
+  it("takes .env.local, then each --env, applies defaults and keeps only the env keys", () => {
+    expect(localEnv("web", typed, "DB=file1\nMAX=3\nX=1", ["DB=flag"])).toEqual({
+      DB: "flag",
+      LOG: "info",
+      MAX: "3",
+      BUILT: "now",
+    });
+    expect(localEnv("web", bags, "DB=file\nX=1", [])).toEqual({ DB: "file", X: "1" });
   });
 
-  it("takes .env.local, then each --env, and keeps only the listed keys", () => {
-    expect(localStoreValues("web", app(["DB"]), "DB=file\nX=1", ["DB=flag"])).toEqual({ DB: "flag" });
-    expect(localStoreValues("web", app(), "DB=file\nX=1", [])).toEqual({ DB: "file", X: "1" });
-  });
-
-  it("fails on a missing listed key, a bad flag, and --env for an app without stores", () => {
-    expect(() => localStoreValues("web", app(["DB"]), null, [])).toThrow("list DB");
-    expect(() => localStoreValues("web", app(), null, ["DB"])).toThrow("KEY=VALUE");
-    expect(() => localStoreValues("docs", { site: { output: "d" } }, null, ["A=1"])).toThrow("no stores");
+  it("names every missing or wrong key before anything starts", () => {
+    expect(() => localEnv("web", typed, "DB=ab\nLOG=trace", [])).toThrow(
+      "the env of web is not ready: DB needs at least 4 characters, has 2; LOG is not one of debug, info; MAX is missing",
+    );
+    expect(() => localEnv("web", bags, null, ["DB"])).toThrow("KEY=VALUE");
+    expect(() => localEnv("docs", { site: { output: "d" } }, null, ["A=1"])).toThrow("no env");
   });
 });
 
@@ -221,7 +235,7 @@ describe("kitshn try: Ctrl-C", () => {
 describe("kitshn try: the CLI", () => {
   it("runs try from the recipe and maps the result to the exit code", async () => {
     files({
-      "kitshn.config.ts": `import { defineApp } from "kitshn";\nexport default defineApp({ site: { output: "dist" } });\n`,
+      "kitshn.recipe.ts": `import { defineApp, site } from "kitshn";\nexport default defineApp(site({ output: "dist" }));\n`,
       "dist/index.html": "x",
     });
     const fake = fakeDeps();

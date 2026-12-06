@@ -259,9 +259,6 @@ importers:
 
   packages/kitshn:
     devDependencies:
-      '@babel/parser':
-        specifier: 8.1.5
-        version: 8.1.5
       '@kitshn/core':
         specifier: workspace:*
         version: link:../core

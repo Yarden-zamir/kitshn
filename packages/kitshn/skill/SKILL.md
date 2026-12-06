@@ -1,6 +1,6 @@
 ---
 name: kitshn
-description: Deploy an app repo with kitshn v3, write or fix its kitshn.config.ts, run an app locally with kitshn try, run commands on a kitshn machine (kitshn run, ssh, cp, forward, jobs), call kitshn ops through the CLI, /op or /mcp, or handle a kitshn approval (/ask link, exit code 3). Use when a repo has or needs kitshn.config.ts, when a task names kitshn, a kitshn card, room, wire, machine or deploy, or when a task asks how to host, deploy, share or reach something with kitshn.
+description: Deploy an app repo with kitshn v3, write or fix its kitshn.recipe.ts, run an app locally with kitshn try, run commands on a kitshn machine (kitshn run, ssh, cp, forward, jobs), call kitshn ops through the CLI, /op or /mcp, or handle a kitshn approval (/ask link, exit code 3). Use when a repo has or needs kitshn.recipe.ts, when a task names kitshn, a kitshn card, room, wire, machine or deploy, or when a task asks how to host, deploy, share or reach something with kitshn.
 license: MIT
 ---
 
@@ -12,79 +12,67 @@ The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir
 
 ## Choose how to ship
 
-| Need | Field in `kitshn.config.ts` | Target |
+| Need | Constructor in `kitshn.recipe.ts` | Target |
 | --- | --- | --- |
-| Docker Compose app (with or without `build:`) | `compose` | A placed `compose-app` card on a machine. |
-| Static website on Cloudflare (supports `_headers`, `_redirects`, multi-hostnames) | `"cf-app"` with `assets` | A `cf-app` card (Workers Static Assets). |
-| Cloudflare Worker (optional `assets`, `kv`, `durableObjects`, `crons`, `vars`) | `"cf-app"` with `main` | A `cf-app` card on the edge. |
-| Small folder or single file in R2 | `site` or `file` | A `site` or `file` card (`files.publish`). |
-| TCP or UDP game server port | `ports` | A `ports` card on a machine. |
-| Custom external plugin | `plugin` | `<kind>.deploy`. |
+| Docker Compose app (with or without `build:`) | `compose()` | A placed `compose-app` card on a machine. |
+| Static website on Cloudflare (supports `_headers`, `_redirects`, multi-hostnames) | `cfApp({ assets })` | A `cf-app` card (Workers Static Assets). |
+| Cloudflare Worker (optional `assets`, `kv`, `durableObjects`, `crons`, `env`) | `cfApp({ main, compatibilityDate })` | A `cf-app` card on the edge. |
+| Small folder or single file in R2 | `site()` or `file()` | A `site` or `file` card (`files.publish`). |
+| TCP or UDP game server port | `ports()` | A `ports` card on a machine. |
+| Custom external plugin | `plugin(kind, config, options?)` | `<kind>.deploy`. |
 
-## The recipe: `kitshn.config.ts`
+## The recipe: `kitshn.recipe.ts`
 
-The file holds values only: one object literal, with no loops, conditions, calls or other imports. kitshn reads it as data and never runs it.
+The recipe is TypeScript that the CLI runs (K-802, K-803). It declares what the app is and needs; kitshn supplies where it lives (zone, repo, Rooms, stores), so the same file works in any repo and on any kitshn. Write no domain, card id, Room id or store id unless you mean it.
 
 ```ts
-import { defineApps } from "kitshn";
+import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";
 
-export default defineApps({
-  web: {
-    compose: { file: "compose.yml", hostname: "web.example.com", runsOn: ["docker", "arch:arm64"] },
-    room: "Games",
-    previews: {
-      hostname: "web-pr-{pr}.example.com",
-      stores: { "web-secrets": "web-preview-secrets", flags: null },
+export default defineApps(({ repo }) => {
+  const web = compose({
+    previews: true,
+    suggest: { room: "Apps", wires: [{ who: "everyone", level: "view" }] },
+    env: {
+      DB_PASSWORD: secret.string({ minLength: 16 }),
+      STRIPE_KEY: secret.string({ optional: true, preview: false }),
+      MAIL_PASS: secret.string({ from: "shared-smtp", key: "SMTP_PASS" }),
+      LOG_LEVEL: value.oneOf(["debug", "info", "warn"], { default: "info", preview: "debug" }),
+      MAX_UPLOAD: value.int({ min: 1, max: 100, default: 10 }),
+      BUILT_AT: new Date().toISOString(),
     },
-    stores: {
-      "web-secrets": { kind: "secret-store", keys: ["DATABASE_URL"] },
-      flags: { kind: "value-store" },
+    backup: { service: "app", dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
+    actions: {
+      migrate: action({
+        title: "Migrate",
+        level: "control",
+        service: "app",
+        params: { version: param.int({ min: 1, max: 999 }) },
+        run: ({ version }) => ["bin/migrate", `--to=${version}`],
+      }),
     },
-    backup: { paths: [], service: "db", dump: ["sh", "-c", "pg_dump -U app app > /data/dump.sql"] },
-  },
-  docs: {
-    "cf-app": { assets: { folder: "dist" }, hostname: ["docs.example.com", "example.org"] },
-    previews: { hostname: "docs-pr-{pr}.example.com" },
-    needs: { apps: ["web"] },
-  },
-  api: {
-    "cf-app": {
-      main: "server/worker.ts",
-      compatibilityDate: "2026-10-01",
-      build: "npm ci && npm run build",
-      assets: { folder: "web/dist", runWorkerFirst: true },
-      durableObjects: { STORE: "AppStore" },
-      hostname: "api.example.com",
-    },
-  },
+  });
+  const api = cfApp({ main: "src/worker.ts", compatibilityDate: "2026-11-01", hostname: `${repo.slug}-api`, needs: [web] });
+  const docs = cfApp({ assets: "docs/dist", hostname: ["docs", "example.org"], previews: true });
+  return { web, api, docs };
 });
 ```
 
-- One app: `export default defineApp({ ... })`; its key is `app`. Several: `defineApps`, up to 10 apps.
-- Write no card ids for the apps. In GitHub Actions, a `compose` or `"cf-app"` app without `card` finds its card by repo and app key (`deploy.ensure_card`). The first deploy of a new app asks the Owner to create the card: see [Approvals](#approvals-askaskid-and-exit-code-3).
-- `card` (optional escape hatch): the card id that the app deploys to. Set it to deploy onto a named card, or to deploy a `compose` or `"cf-app"` app from outside GitHub Actions. Other apps (`site`, `file`, `ports`, `plugin`) deploy to the card with the app key as id when `card` is missing.
-- `room` (`compose` and `"cf-app"` without `card` only): the Room (name or id) of the card that a first deploy creates, Private without it. kitshn reads it only then; after that, the map decides. To open the card to everyone, pick a Room with an `everyone` Wire or wire `everyone` on the map.
-- `branch`: optional push branch filter in GitHub Actions (defaults to the repository's default branch).
-- `compose: { file, hostname, port?, build?, runsOn? }`:
-  - `runsOn`: the labels that a machine needs to run a new card, such as `["docker", "os:linux", "arch:arm64"]`. Default `["docker"]`. Labels are lowercase letters, digits, `.`, `_`, `:` and `-`.
-  - `hostname` accepts one hostname or up to 5 hostnames (`string | string[]`, extra zones via `KITSHN_ZONES`).
-  - Without `port`, the app serves HTTP on `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`).
-  - Every service gets these values in its environment, with no line in the Compose file: `KITSHN_RECIPE`, `KITSHN_ENVIRONMENT`, `KITSHN_DEPLOYMENT`, `KITSHN_DEFAULT_SOCKET`, `KITSHN_SOCKET_DIR`, `KITSHN_DATA_DIR`, `KITSHN_LOG_DIR`, `KITSHN_PARAMS_FILE`, `KITSHN_ACCESS_TEAM_DOMAIN`, `KITSHN_ACCESS_AUDIENCES`, and the secrets and variables below. A value that a service sets itself wins. The paths are paths on the machine: mount them, such as a volume `${KITSHN_SOCKET_DIR}:/run/app`. `${VAR}` in the Compose file reads the same values.
-  - When `file` uses `build:` (or `build: true`), kitshn uploads a source tar.gz (including `.git`, excluding `./node_modules`) to R2 and runs `docker compose -p <cardId> up -d --build` asynchronously on the target machine.
-- `"cf-app": { main?, compatibilityDate?, compatibilityFlags?, build?, assets?, kv?, durableObjects?, crons?, vars?, hostname? }`:
-  - Set `main` (Worker), `assets` (static site), or both. A Worker with `main` needs `compatibilityDate`. TypeScript `main` modules are bundled with esbuild automatically.
-  - Supports `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` from an earlier build job.
-- `previews`:
-  - `hostname`: pattern containing `{pr}` (e.g. `app-pr-{pr}.example.com`). Pull requests create an ephemeral preview card (`<base>-pr-<pr>`) on the same machine as the prod card, and closing the PR tears it down (including Compose volumes). The prod card must exist first: deploy the default branch once. Same-repo PR previews are trusted by default (`DEPLOY_PREVIEW_TRUST=same-repo`), and per-repo `repo` cards can override trust mode or allow/block actors in Ports & repos.
-  - `room`: the Room **id** (not a name, see `kitshn state`) of the preview. Without it, the preview goes to Private. The repo needs `control` on that Room, unless it is the Room of the prod card or Private. kitshn reads `room` only when it creates the preview card.
-  - `stores`: swap a store card for previews, or set `null` to leave it out.
-- Secrets and variables:
-  - `KITSHN_<NAME>` GitHub secrets and variables reach the app as `<NAME>`.
-  - `stores` keys are the ids of existing `secret-store` or `value-store` cards. kitshn does not create a store card: make it on the map first. `kind` names the store type. `keys` limits the values; without `keys`, the app takes every value of the store.
-  - Both go to `compose`, `"cf-app"` with `main`, and `plugin` apps. A store value wins over a `KITSHN_<NAME>` value with the same name.
-- `needs.apps`: deploy after those apps of the same file.
-- `actions` (`compose` only): named commands that callers run on the card with `kitshn do <card> <name> [param=value]...`. Each is `{ title, level: "use" | "control", run: [argv], service?, params? }`. A `{param}` in `run` takes its value inside that one argument, never splitting it. A param is `{ type: "int", min, max }`, `{ type: "enum", values }` or `{ type: "string", pattern, maxLength? }`; a string value cannot start with `-`. With `service`, the Action runs in that Compose service; without it, on the machine, which needs `exec.run` or full `control` on the machine to deploy. A `service` cannot start with `-`. A Wire grants one Action with `ops: ["action.<name>"]`, or all with `ops: ["action.*"]`. Each deploy writes the recipe's Actions to the card, so a dropped Action goes away.
-- `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths. Backups are off until the kitshn admin sets the Worker variable `KITSHN_V3_BACKUP=1` (with `KITSHN_BACKUP_KEY`). Then they run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
+- `defineApp(app)` is the app `app`; `defineApps({ key: app })` holds up to 10 apps (a key is a lowercase letter, then lowercase letters or digits). Either takes the apps or a function of `{ zone, zones, repo: { owner, name, slug } }`. `kitshn try` passes `zone: "localhost"`.
+- The CLI runs the file in a short-lived Node 24 child with no credential in its environment, serves `kitshn` from memory (no npm install), and refuses output that holds the value of a deploy secret. It reads `*.recipe.ts` as TypeScript ESM, so a repo with `"type": "commonjs"` works. In such a repo, name a TypeScript helper that the recipe imports `<name>.recipe.ts` (or `.mts`): Node reads any other `.ts` file there as CommonJS, and the import fails.
+- Hostnames: a label with no dot becomes `<label>.<zone>`; a name with a dot stays. A list takes up to 5, the first is the main one (extra zones via `KITSHN_ZONES`).
+- Defaults: `compose()` takes `compose.yaml`, else `compose.yml`, the hostname `<repo slug>` (`<repo slug>-<key>` for a key other than `app`) and `runsOn: ["docker"]`. `cfApp()` with no `hostname` has no address (a cron Worker); `hostname: true` takes the default name. `assets: "dir"` is `{ folder: "dir" }`.
+- `previews: true` gives pull requests a preview at `<repo slug>[-<key>]-pr-{pr}.<zone>`. `previews: { hostname?, suggest?, stores? }` sets each part; `stores` swaps a store card for previews, or `null` leaves it out. The prod card must exist first: deploy the default branch once. A preview gives everyone at most what its app gives them (a Room or Wire that gives more is skipped), unless an admin deploys it.
+- `suggest: { room?, wires? }` (only a first deploy reads it): the Room (a name; a missing one becomes the Owner's default to create) and the first Wires of the new card. `who` is `"everyone"`, a Member name, `{ email }`, `{ machine: name | { labels } }` or `{ repo: "owner/name" }`, with `level`, `ops?`, `needsPasskey?`, `asks?` and `expiresIn?` (`15m`, `1h`, `7d`). The Owner keeps, changes or drops each part in the Ask.
+- `env`: `secret.string({ minLength?, pattern?, optional?, preview?: boolean | "override", from?, key? })` has no default, so no secret lands in a recipe. `value.string|int|bool|oneOf|url({ default?, preview?: boolean | value, ... })` reads a `value-store`. A plain string is a constant. `preview: false` keeps a key out of previews; `"override"` gives previews only the store's `preview:<KEY>` value.
+- Where a key comes from: `from` (and `key`) names a store; else the stores that the Owner wires to the card on the map (with aliases and pins); else `<card id>-secrets` / `<card id>-values`; else the `KITSHN_<KEY>` GitHub secret or variable; else the default. Every source is checked with the same rules. `stores: ["flags"]` takes every key of a store as is.
+- `card` (optional escape hatch): the card id that the app deploys to. A `compose` or `cfApp` app without it finds its card by repo and key in GitHub Actions (`deploy.ensure_card`). Other apps deploy to the card with the app key as id.
+- `branch`: the push branch filter (default: the default branch). `needs: [otherApp]` deploys after those apps of the same recipe.
+- Compose services get `KITSHN_RECIPE`, `KITSHN_ENVIRONMENT`, `KITSHN_DEPLOYMENT`, `KITSHN_DEFAULT_SOCKET`, `KITSHN_SOCKET_DIR`, `KITSHN_DATA_DIR`, `KITSHN_LOG_DIR`, `KITSHN_PARAMS_FILE`, `KITSHN_ACCESS_TEAM_DOMAIN`, `KITSHN_ACCESS_AUDIENCES` and the env. Without `port`, the app serves HTTP on `$KITSHN_DEFAULT_SOCKET`. With `build:` in the Compose file, kitshn uploads a source tar.gz (with `.git`, without `./node_modules`) and builds on the machine.
+- A Worker gets literals and values as plain vars and secrets as secret bindings. TypeScript `main` modules are bundled with esbuild. `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` take a folder from an earlier build job.
+- `actions` (`compose` only): `action({ title, level, service?, params?, run })` with `param.int({ min, max })`, `param.oneOf([...])` or `param.string({ pattern, maxLength? })`. `run` gets a slot per param, which becomes `{name}` in its one argument. Callers run it with `kitshn do <card> <name> param=value`. A Wire grants one Action with `ops: ["action.<name>"]`.
+- `backup`: `compose({ backup: { service, dump } })` backs up every named volume after the dump; `ports` takes one path; `plugin` takes 1+ paths. Backups are off until the kitshn admin sets the Worker variable `KITSHN_V3_BACKUP=1` (with `KITSHN_BACKUP_KEY`). Then they run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
+- `plugin("nix", { flake: ".#app" }, { card?, env?, stores?, backup? })` passes `config` to `nix.deploy`. The app options stay in the third argument, so they never clash with config keys.
+- Editor types: `kitshn types` writes `kitshn-env.d.ts` (the module types and the services of the Compose file); with `--server`, also the Room and Member names, the store keys and the plugin configs of that kitshn, so `from`, `key` and `plugin()` configs are checked. Add `/// <reference path="./kitshn-env.d.ts" />` when no tsconfig includes it. It holds names only; keep it out of a public repo when its names are private.
 
 ## GitHub Actions workflow
 
@@ -116,15 +104,16 @@ jobs:
 
 | Command | What it does |
 | --- | --- |
-| `kitshn check [--dir <app>]` | Checks `kitshn.config.ts` and prints each app as `<key>: <plugin> → <card>`. Calls no server. |
+| `kitshn check [--dir <app>] [--server <url>]` | Runs and checks `kitshn.recipe.ts` and prints each app as `<key>: <plugin> → <card>`. With `--server`, it also checks plugin configs and every env key on the server (`stores.check`, never a value) and shows the diff to the stored recipe, after a warning when the repo owner is not trusted. |
+| `kitshn types [--dir <app>] [--server <url>]` | Writes `kitshn-env.d.ts` for the editor. |
 | `kitshn deploy [--dir <app>] [--app <key>]` | Deploys each app (or tears down closed PR previews) in `needs` order. |
 | `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or with `--live` follows `<plugin>.logs_live` in a Session. `--tail` is 1 to 5000, default 200. |
 | `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
-| `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Store values come from `.env.local` and `--env`. `--check` stops after the route check. |
+| `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Env values come from `.env.local` and `--env`, with the defaults of the recipe; every missing or wrong key fails before Docker or wrangler starts. `--check` stops after the route check. |
 | `kitshn op <name> [<json input> \| --input <file\|->] [--passkey] [--body <file>] [--intent <text>]` | Calls any kernel or plugin op. `--input` reads the JSON input from a file, or from stdin with `-`: use it for an input that is too large for an argument (keep the JSON small when combined with `--body`, because it travels in a header). |
 | `kitshn login [--passkey]` | Logs a person in through the browser (needs `cloudflared`) and keeps the Access tokens in the OS keychain, or in a 0600 file. `--passkey` also logs in to the passkey route. |
 
-- Every command but `check` and `try` needs `--server <url>` or `KITSHN_SERVER`.
+- Every command but `check`, `types` and `try` needs `--server <url>` or `KITSHN_SERVER`; those three call a server only with `--server`.
 - Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), the OIDC token of a GitHub Actions run with `id-token: write`, or a person's `kitshn login`.
 - `--intent <text>` on any command that calls an op tells the approver why, if the call waits for approval.
 - Exit codes: `0` ok, `1` refusal or failure, `2` bad arguments, `3` waiting for approval (`/ask/<askId>`).
@@ -154,7 +143,7 @@ A machine is a `place` card. Name it by its machine name or its card id. Each co
 
 When a wire requires approval, the CLI prints `<server>/ask/<askId>` on stderr and exits `3`. After approval, run the same command again. The apps that `needs` the waiting app do not deploy in that run.
 
-The first deploy of a `compose` or `"cf-app"` app without `card` is such an approval (`deploy.ensure_card`). For a `compose` app, the `/ask` page lists the live machines that carry every `runsOn` label (updating live if labels are added after the Ask was created), and the approver picks one. On approval, kitshn automatically reruns the GitHub Actions workflow, creates the card, grants a `control` Wire to the repo, and later deploys find it without an Ask.
+The first deploy of a `compose` or `cfApp` app without `card` is such an approval (`deploy.ensure_card`). The `/ask` page shows its `suggest` and env keys, and the approver decides each part on its own: the Room (a missing suggested Room is the default to create), the machine of a `compose` app (the live machines with every `runsOn` label), and each Wire (keep, change, drop, create a missing `{ email }` or `{ repo }` Member, or add one). Creating a Room or Member needs an approver who may do that on the Room kitshn, and no approved Wire may give more than the approver holds where the card lands. On approval, kitshn reruns the workflow and creates the Room, Members, card and Wires together; the repo gets `control` on the card, so later deploys find it without an Ask. Without an Ask (the repo holds the Room and machine), the CLI prints what it could not make.
 
 ## Call kitshn as an agent
 
@@ -200,10 +189,11 @@ When you cannot read `machine.json`, a command with `KITSHN_ATTEST` goes through
 
 | Message or sign | Cause and fix |
 | --- | --- |
-| `kitshn.config.ts has N issue(s)` | Run `kitshn check` and fix each named path. |
+| `kitshn.recipe.ts has N issue(s)` or `kitshn.recipe.ts failed` | Run `kitshn check` and fix each named path or the error of the recipe. |
+| `the env of <card> is not ready: <KEY> ...` | Set the key in a store wired to the card (or `<card>-secrets` / `<card>-values`), or as a `KITSHN_<KEY>` secret; `kitshn check --server` names where each key comes from. |
 | `Refused: needs control on ...` | Add a `control` Wire for `repo:<owner/name>` on the card in kitshn. |
 | `waits for approval` and exit 3 | Give the `/ask` link to the approver, then run the same command again. |
-| `kitshn finds the card of an app without card only in a GitHub Actions run` | Deploy from GitHub Actions, or set `card` in `kitshn.config.ts`. |
-| `skipped (no previews.hostname configured for pull requests)` | Add `previews.hostname` to preview that app. |
+| `kitshn finds the card of an app without card only in a GitHub Actions run` | Deploy from GitHub Actions, or set `card` in `kitshn.recipe.ts`. |
+| `skipped (the recipe sets no previews for it)` | Add `previews: true` to preview that app. |
 | A Compose app gives no answer | Mount `${KITSHN_SOCKET_DIR}` into the container and serve HTTP on `default.sock` in it, or set `port` in the recipe. |
 | A Compose container misses a value | Pass it on in the Compose file: `environment: { NAME: ${NAME} }`. |

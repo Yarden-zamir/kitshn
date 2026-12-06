@@ -1,26 +1,174 @@
 import { describe, expect, it } from "vitest";
-import { defineApp, defineApps } from "./index.ts";
+import {
+  action,
+  cfApp,
+  compose,
+  defineApp,
+  defineApps,
+  param,
+  plugin,
+  secret,
+  site,
+  value,
+  type Inputs,
+  type Recipe,
+} from "./index.ts";
+
+const inputs: Inputs = {
+  zone: "example.com",
+  zones: ["example.com", "example.org"],
+  repo: { owner: "Yarden-zamir", name: "Homebrew-Tap", slug: "homebrew-tap" },
+};
+const compile = (recipe: Recipe, files: readonly string[] = ["compose.yml"]) =>
+  recipe[Symbol.for("kitshn.recipe") as keyof Recipe](inputs, { exists: (path) => files.includes(path) });
 
 // The package typecheck runs this file, so each `@ts-expect-error` below must stay an error.
-describe("recipe types (K-804, K-820)", () => {
-  const site = { "cf-app": { assets: { folder: "site" } } } as const;
-
-  it("takes only the keys of the file in needs.apps", () => {
-    expect(Object.keys(defineApps({ app: site, cv: { ...site, needs: { apps: ["app"] } } }))).toEqual([
-      "app",
-      "cv",
-    ]);
-    // @ts-expect-error: no app of the file has the key "ap".
-    defineApps({ app: site, cv: { ...site, needs: { apps: ["ap"] } } });
-    // @ts-expect-error: one app has no other app to need.
-    defineApp({ ...site, needs: { apps: ["api"] } });
+describe("recipe constructors (K-801, K-804)", () => {
+  it("fills the conventions: Compose file, hostnames from the repo slug, and preview addresses", () => {
+    expect(compile(defineApp(compose({ previews: true })))).toEqual({
+      app: {
+        compose: { file: "compose.yml", hostname: "homebrew-tap.example.com" },
+        previews: { hostname: "homebrew-tap-pr-{pr}.example.com" },
+      },
+    });
+    expect(compile(defineApp(compose()), ["compose.yaml", "compose.yml"])).toMatchObject({
+      app: { compose: { file: "compose.yaml" } },
+    });
+    expect(() => compile(defineApp(compose()), [])).toThrow("no compose.yaml or compose.yml");
+    // A bare label takes the zone, a dotted name stays; previews follow the slug, not the main hostname.
+    expect(
+      compile(
+        defineApps({
+          app: compose({ hostname: ["brew", "brew.example.org"], previews: true }),
+          cv: cfApp({ assets: "site", hostname: "cv", previews: { suggest: { room: "Previews" } } }),
+          cron: cfApp({ main: "w.ts", compatibilityDate: "2026-11-01" }),
+          api: cfApp({ main: "w.ts", compatibilityDate: "2026-11-01", hostname: true }),
+        }),
+      ),
+    ).toEqual({
+      app: {
+        compose: { file: "compose.yml", hostname: ["brew.example.com", "brew.example.org"] },
+        previews: { hostname: "homebrew-tap-pr-{pr}.example.com" },
+      },
+      cv: {
+        "cf-app": { assets: { folder: "site" }, hostname: "cv.example.com" },
+        previews: { hostname: "homebrew-tap-cv-pr-{pr}.example.com", suggest: { room: "Previews" } },
+      },
+      cron: { "cf-app": { main: "w.ts", compatibilityDate: "2026-11-01" } },
+      api: {
+        "cf-app": { main: "w.ts", compatibilityDate: "2026-11-01", hostname: "homebrew-tap-api.example.com" },
+      },
+    });
   });
 
-  it("takes a recipe with no card id, with runsOn and room", () => {
-    const app = defineApp({
-      compose: { file: "compose.yml", hostname: "demo.example.com", runsOn: ["docker", "arch:arm64"] },
-      room: "Games",
+  it("compiles env, needs, suggest, backup, Actions and a custom plugin with its card", () => {
+    const recipe = defineApps(({ repo }) => {
+      const web = compose({
+        suggest: {
+          room: "Apps",
+          wires: [
+            { who: "everyone", level: "view" },
+            { who: { machine: { labels: ["gpu"] } }, level: "use" },
+          ],
+        },
+        env: {
+          DB: secret.string({ minLength: 16, preview: "override" }),
+          STRIPE: secret.string({ optional: true, preview: false }),
+          LOG: value.oneOf(["debug", "info"], { default: "info", preview: "debug" }),
+          AI: value.bool({ default: false, preview: true }),
+          MAX: value.int({ min: 1, max: 100, default: 10, preview: false }),
+          BUILT: `${repo.slug}@1`,
+        },
+        backup: { service: "app", dump: ["sqlite3", "/data/app.db"] },
+        actions: {
+          migrate: action({
+            title: "Migrate",
+            level: "control",
+            service: "app",
+            params: { version: param.int({ min: 1, max: 999 }), mode: param.oneOf(["up", "down"]) },
+            run: ({ version, mode }) => ["bin/migrate", `--to=${version}`, mode.toString()],
+          }),
+        },
+      });
+      const edge = cfApp({ main: "w.ts", compatibilityDate: "2026-11-01", needs: [web], env: { A: "1" } });
+      const proxy = plugin(
+        "claude-proxy",
+        { release: "latest" },
+        { card: "0b6f3a3e-1c1f-4a52-9c1b-1d1b3c3e9f00" },
+      );
+      return { web, edge, proxy };
     });
-    expect(app.compose.runsOn).toEqual(["docker", "arch:arm64"]);
+    const apps = compile(recipe) as Record<string, Record<string, unknown>>;
+    expect(apps["web"]!["env"]).toEqual({
+      DB: { kind: "secret", minLength: 16, preview: "override" },
+      STRIPE: { kind: "secret", optional: true, preview: "block" },
+      LOG: {
+        kind: "value",
+        type: "oneOf",
+        values: ["debug", "info"],
+        default: "info",
+        preview: { value: "debug" },
+      },
+      AI: { kind: "value", type: "bool", default: "false", preview: { value: "true" } },
+      MAX: { kind: "value", type: "int", min: 1, max: 100, default: "10", preview: "block" },
+      BUILT: { kind: "literal", value: "homebrew-tap@1" },
+    });
+    expect(apps["web"]!["suggest"]).toEqual({
+      room: "Apps",
+      wires: [
+        { who: { kind: "everyone" }, level: "view" },
+        { who: { kind: "machine", labels: ["gpu"] }, level: "use" },
+      ],
+    });
+    expect(apps["web"]!["backup"]).toEqual({ paths: [], service: "app", dump: ["sqlite3", "/data/app.db"] });
+    expect(apps["web"]!["actions"]).toEqual({
+      migrate: {
+        title: "Migrate",
+        level: "control",
+        service: "app",
+        run: ["bin/migrate", "--to={version}", "{mode}"],
+        params: {
+          version: { type: "int", min: 1, max: 999 },
+          mode: { type: "enum", values: ["up", "down"] },
+        },
+      },
+    });
+    expect(apps["edge"]!["needs"]).toEqual({ apps: ["web"] });
+    expect(apps["proxy"]).toEqual({
+      plugin: { kind: "claude-proxy", config: { release: "latest" } },
+      card: "0b6f3a3e-1c1f-4a52-9c1b-1d1b3c3e9f00",
+    });
+  });
+
+  it("refuses a needs of another recipe, the same app twice, and needs in defineApp", () => {
+    const other = site({ output: "x" });
+    expect(() => compile(defineApps({ a: site({ output: "d", needs: [other] }) }))).toThrow(
+      "not in this recipe",
+    );
+    const same = site({ output: "d" });
+    expect(() => compile(defineApps({ a: same, b: same }))).toThrow("same app");
+    expect(() => compile(defineApp(site({ output: "d", needs: [same] })))).toThrow(
+      "needs names no other app",
+    );
+  });
+
+  it("checks types: one plugin per constructor, static sites without env, and slots without math", () => {
+    // @ts-expect-error: a static cf-app takes no env.
+    cfApp({ assets: "site", env: { A: "1" } });
+    // @ts-expect-error: a Worker needs compatibilityDate.
+    cfApp({ main: "w.ts" });
+    // @ts-expect-error: compose has no field main.
+    compose({ main: "w.ts" });
+    // @ts-expect-error: a secret has no default.
+    secret.string({ default: "x" });
+    // @ts-expect-error: a default of value.oneOf is one of its values.
+    value.oneOf(["a", "b"], { default: "c" });
+    action({
+      title: "t",
+      level: "use",
+      params: { n: param.int({ min: 1, max: 2 }) },
+      // @ts-expect-error: a slot is no number.
+      run: ({ n }) => ["x", String(n * 2)],
+    });
   });
 });

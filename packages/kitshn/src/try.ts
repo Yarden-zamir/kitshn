@@ -18,9 +18,9 @@ export function pickApp<R>(
   const keys = Object.keys(apps);
   const picked = key ?? (keys.length === 1 ? keys[0] : undefined);
   if (picked === undefined)
-    return fail(`kitshn.config.ts has the apps ${keys.join(", ")}; name one with --app.`);
+    return fail(`kitshn.recipe.ts has the apps ${keys.join(", ")}; name one with --app.`);
   const recipe = Object.hasOwn(apps, picked) ? apps[picked] : undefined;
-  if (!recipe) return fail(`kitshn.config.ts has no app ${picked}; it has ${keys.join(", ")}.`);
+  if (!recipe) return fail(`kitshn.recipe.ts has no app ${picked}; it has ${keys.join(", ")}.`);
   return { key: picked, recipe };
 }
 

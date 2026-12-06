@@ -1,14 +1,14 @@
 name: kitshn site
 
-# Deploys the kitshn site (site/, kitshn.config.ts) with kitshn v3 itself. Only changes to the site deploy it,
+# Deploys the kitshn site (site/, kitshn.recipe.ts) with kitshn v3 itself. Only changes to the site deploy it,
 # so a pull request on the Worker gets no site preview.
 on:
   push:
     branches: [main]
-    paths: [site/**, kitshn.config.ts, .github/workflows/kitshn-site.yml]
+    paths: [site/**, kitshn.recipe.ts, .github/workflows/kitshn-site.yml]
   pull_request:
     types: [opened, synchronize, reopened, closed]
-    paths: [site/**, kitshn.config.ts, .github/workflows/kitshn-site.yml]
+    paths: [site/**, kitshn.recipe.ts, .github/workflows/kitshn-site.yml]
   workflow_dispatch:
 
 permissions:

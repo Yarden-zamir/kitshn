@@ -1,0 +1,219 @@
+// K-802, K-803: runs `kitshn.recipe.ts` in a short-lived Node child process and returns the compiled JSON. The child
+// gets the `kitshn` module from memory (`registerHooks`), so the single-file CLI needs no file beside it, and it reads
+// every `*.recipe.ts` as TypeScript ESM, so a repo with `"type": "commonjs"` works too. The child environment has no
+// credential of the deploy, and the CLI checks the output for the values of its secrets before it sends anything.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { fail } from "../cli-error.ts";
+import { repoSlug, type Inputs } from "../index.ts";
+
+/** The recipe file of an app repo. */
+export const RECIPE_FILE = "kitshn.recipe.ts";
+/** The recipe file before `kitshn.recipe.ts`, which the CLI no longer reads. */
+const LEGACY_RECIPE_FILE = "kitshn.config.ts";
+
+/** The JavaScript of the `kitshn` module, bundled into the release by scripts/build.ts. */
+declare const KITSHN_RECIPE_RUNTIME: string;
+
+/** How long a recipe may run. A recipe computes values; it does not build. */
+const EVAL_TIMEOUT_MS = 30_000;
+
+/** The credentials of the parent environment: the child never sees them, and a compiled recipe never holds them. */
+const SECRET_ENV = [
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  "KITSHN_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "CLOUDFLARE_API_TOKEN",
+  "NPM_TOKEN",
+  "NODE_AUTH_TOKEN",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+] as const;
+
+/**
+ * The variables that the child never sees: the credentials, the URL that mints GitHub OIDC tokens and the params file
+ * of the workflow. Defense in depth, as for builds (`childEnv`): the child runs as the same user.
+ */
+export const STRIPPED_ENV = [...SECRET_ENV, "ACTIONS_ID_TOKEN_REQUEST_URL", "KITSHN_PARAMS_JSON"] as const;
+
+export function recipeChildEnv(env: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env))
+    if (value !== undefined && !(STRIPPED_ENV as readonly string[]).includes(name)) out[name] = value;
+  return out;
+}
+
+/** The child: registers the hooks, imports the recipe and writes its compiled apps as JSON to fd 3. */
+const CHILD = String.raw`
+import { registerHooks } from "node:module";
+import { existsSync, writeSync } from "node:fs";
+import { join } from "node:path";
+const [recipeUrl, dir, inputsJson, runtimeFormat] = process.argv.slice(1);
+const runtime = process.env.KITSHN_RECIPE_RUNTIME_SOURCE;
+delete process.env.KITSHN_RECIPE_RUNTIME_SOURCE;
+if (typeof registerHooks !== "function") {
+  console.error("kitshn.recipe.ts needs Node 24 or later (module.registerHooks).");
+  process.exit(2);
+}
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "kitshn") return { url: "kitshn:recipe", format: runtimeFormat, shortCircuit: true };
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url === "kitshn:recipe") return { format: runtimeFormat, source: runtime, shortCircuit: true };
+    if (url.endsWith(".recipe.ts"))
+      return { ...next(url, { ...context, format: "module-typescript" }), format: "module-typescript" };
+    return next(url, context);
+  },
+});
+const recipe = (await import(recipeUrl)).default;
+const compile = recipe?.[Symbol.for("kitshn.recipe")];
+if (typeof compile !== "function") {
+  console.error("kitshn.recipe.ts needs export default defineApp(...) or defineApps(...) from \"kitshn\".");
+  process.exit(2);
+}
+const apps = compile(JSON.parse(inputsJson), { exists: (path) => existsSync(join(dir, path)) });
+writeSync(3, JSON.stringify(apps));
+`;
+
+/** The source and module format of the `kitshn` module: the bundle in a release, else the TypeScript source. */
+function runtimeModule(): { readonly source: string; readonly format: "module" | "module-typescript" } {
+  if (typeof KITSHN_RECIPE_RUNTIME === "string") return { source: KITSHN_RECIPE_RUNTIME, format: "module" };
+  return {
+    source: readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
+    format: "module-typescript",
+  };
+}
+
+/** The Node binary for the child: this one, unless the CLI runs on Bun, which has no `registerHooks`. */
+const nodeBinary = () => (process.versions["bun"] === undefined ? process.execPath : "node");
+
+/**
+ * The compiled apps of `<dir>/kitshn.recipe.ts`, unchecked: the caller validates them with `validateRecipe`. A recipe
+ * that throws, exits or runs too long fails with its own message.
+ */
+export function evaluateRecipe(
+  dir: string,
+  inputs: Inputs,
+  env: Readonly<Record<string, string | undefined>>,
+): unknown {
+  const file = join(dir, RECIPE_FILE);
+  if (!existsSync(file))
+    return fail(
+      existsSync(join(dir, LEGACY_RECIPE_FILE))
+        ? `${LEGACY_RECIPE_FILE} was replaced by ${RECIPE_FILE}: rename it and write it with defineApp or defineApps from "kitshn" (see the kitshn skill).`
+        : `${file} does not exist.`,
+    );
+  const runtime = runtimeModule();
+  const result = spawnSync(
+    nodeBinary(),
+    [
+      "--input-type=module",
+      "--no-warnings",
+      "--eval",
+      CHILD,
+      pathToFileURL(file).href,
+      dir,
+      JSON.stringify(inputs),
+      runtime.format,
+    ],
+    {
+      cwd: dir,
+      env: { ...recipeChildEnv(env), KITSHN_RECIPE_RUNTIME_SOURCE: runtime.source },
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+      timeout: EVAL_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
+  const text = (index: number) => result.output?.[index]?.toString("utf8") ?? "";
+  // What the recipe prints is for the person who runs the CLI, never part of the result.
+  const logs = `${text(1)}${text(2)}`.trim();
+  if (result.error !== undefined)
+    return fail(
+      (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT"
+        ? `${RECIPE_FILE} ran longer than ${EVAL_TIMEOUT_MS / 1000} s.`
+        : `${RECIPE_FILE} did not run: ${result.error.message}`,
+    );
+  if (result.status !== 0) return fail(`${RECIPE_FILE} failed:\n${logs || `exit ${result.status}`}`);
+  try {
+    return JSON.parse(text(3));
+  } catch {
+    return fail(`${RECIPE_FILE} wrote no recipe.${logs === "" ? "" : `\n${logs}`}`);
+  }
+}
+
+/** Secrets shorter than this match too much text by chance, so the scan skips them. */
+const MIN_SECRET_LENGTH = 8;
+
+/**
+ * The names of the secrets whose value the serialized recipe holds, as is or JSON-escaped. Only real secret values
+ * count: the params secrets of the workflow and the credentials of the environment, never `KITSHN_SERVER`, the
+ * artifact variables or the public params vars.
+ */
+export function leakedSecrets(
+  json: string,
+  params: { readonly secrets?: Readonly<Record<string, string>> },
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const secrets: [string, string][] = [
+    ...Object.entries(params.secrets ?? {}),
+    ...SECRET_ENV.flatMap((name): [string, string][] => {
+      const value = env[name];
+      return value === undefined ? [] : [[name, value]];
+    }),
+  ];
+  return [
+    ...new Set(
+      secrets
+        .filter(([, value]) => value.length >= MIN_SECRET_LENGTH)
+        .filter(([, value]) => json.includes(value) || json.includes(JSON.stringify(value).slice(1, -1)))
+        .map(([name]) => name),
+    ),
+  ];
+}
+
+/** The GitHub repo of an app folder: `GITHUB_REPOSITORY` in Actions, else the `origin` remote of git. */
+export function repoOf(
+  dir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly owner: string; readonly name: string } | null {
+  const fromEnv = env["GITHUB_REPOSITORY"];
+  const remote =
+    fromEnv ??
+    (() => {
+      try {
+        return execFileSync("git", ["config", "--get", "remote.origin.url"], {
+          cwd: dir,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
+        }).trim();
+      } catch {
+        return "";
+      }
+    })();
+  const path = remote
+    .replace(/\.git$/, "")
+    .replace(/^.*github\.com[:/]/, "")
+    .split("/");
+  const [owner, name] = path.slice(-2);
+  return owner && name && path.length >= 2 ? { owner, name } : null;
+}
+
+/** The inputs of a recipe run. Outside a repo with a GitHub remote, the repo is the folder name. */
+export function inputsFor(
+  dir: string,
+  env: Readonly<Record<string, string | undefined>>,
+  zones: readonly string[],
+): Inputs {
+  const [zone = "example.com", ...rest] = zones.map((each) => each.toLowerCase() as Lowercase<string>);
+  const repo = repoOf(dir, env) ?? {
+    owner: "local",
+    name: dir.split(/[\\/]/).filter(Boolean).pop() ?? "app",
+  };
+  return { zone, zones: [zone, ...rest], repo: { ...repo, slug: repoSlug(repo.name) } };
+}
