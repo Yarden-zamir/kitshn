@@ -241,8 +241,13 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       LOG: "hidden/hidden",
       BUILT: "constant/constant",
     });
-    for (const each of check["keys"] as { kind: string; message: unknown; source: unknown }[])
-      if (each.kind !== "literal") expect([each.message, each.source]).toEqual([null, null]);
+    expect(check["blocksDeploy"]).toEqual(expect.arrayContaining(["DB", "MAIL", "LOG"]));
+    for (const each of check["keys"] as { key: string; kind: string; message: unknown; source: unknown }[]) {
+      if (each.kind === "literal") continue;
+      expect(each.source).toBeNull();
+      if (each.key === "MAIL") expect(each.message).toBeNull();
+      else expect(each.message).toBe("a wired store is hidden from this caller");
+    }
     expect((await op(object, eve, "stores.check", { cardId: "web", env: ENV })).body.error?.code).toBe(
       "refused",
     );
@@ -266,8 +271,22 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
     const real = await probe("shared");
     expect(real).toEqual(await probe("no-such-store"));
     expect(real).toEqual(await probe("vals"));
-    for (const each of real as { status: string; message: unknown; candidates: unknown }[])
-      expect([each.status, each.message, each.candidates]).toEqual(["hidden", null, []]);
+    for (const each of real as { key: string; status: string; message: unknown; candidates: unknown }[])
+      expect([each.status, each.candidates]).toEqual(["hidden", []]);
+    // previewStores swap targets must not leak whether an arbitrary card id exists either.
+    const probeSwap = async (storeId: string) =>
+      (
+        await data(object, bob, "stores.check", {
+          cardId: "web",
+          env: { SEC: { kind: "secret" } },
+          bindings: {},
+          previewStores: { "web-secrets": storeId },
+        })
+      )["keys"];
+    const swappedReal = await probeSwap("shared");
+    expect(swappedReal).toEqual(await probeSwap("no-such-store"));
+    expect(swappedReal).toEqual(await probeSwap("vals"));
+    expect(swappedReal).toMatchObject([{ previewStatus: "hidden", previewMessage: null }]);
     // The owner sees every card, so it learns that a store does not exist.
     const owner = await data(object, ana, "stores.check", {
       cardId: "web",
