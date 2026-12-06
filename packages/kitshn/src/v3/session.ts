@@ -17,8 +17,7 @@ import {
   parseHandshake,
   proveSession,
   type SessionFrame,
-  type SignalName,
-} from "@kitshn/edge/session";
+} from "./wire.ts";
 import { CliError, errorText } from "../cli-error.ts";
 import type { Fetch } from "./client.ts";
 
@@ -43,7 +42,7 @@ export type SessionRoute =
 
 /** The URL and headers of one dial. The link proxy takes `/<cardId>/<path>` to the address of that card. */
 export function dialOf(
-  grant: Pick<SessionGrant, "direct" | "placeId">,
+  grant: { readonly direct: string; readonly placeId: string },
   route: SessionRoute,
 ): { readonly url: string; readonly headers: Readonly<Record<string, string>> } {
   if (route.kind === "direct") return { url: grant.direct, headers: route.headers };
@@ -119,6 +118,10 @@ type Handler = (frame: SessionFrame) => void;
 export class Session {
   readonly #socket: SessionSocket;
   readonly #streams = new Map<number, Handler>();
+  /** The frames of a stream that has had no handler yet, such as stream 0 between `ready` and its pump. */
+  readonly #early = new Map<number, SessionFrame[]>();
+  /** The streams that had a handler; a frame of one that `off` ended is dropped. */
+  readonly #known = new Set<number>();
   /** What this client may still send on each stream; a stream starts with `INITIAL_CREDIT_BYTES`. */
   readonly #credit = new Map<number, number>();
   readonly #waiting = new Set<() => void>();
@@ -163,7 +166,12 @@ export class Session {
             const hello = parseHandshake(message, "nonce");
             if (hello === null) return refuse("sent no nonce");
             phase = "ready";
-            const bound = { passId: grant.pass, jobId: grant.jobId, placeId: grant.placeId, nonce: hello.nonce };
+            const bound = {
+              passId: grant.pass,
+              jobId: grant.jobId,
+              placeId: grant.placeId,
+              nonce: hello.nonce,
+            };
             void proveSession(key.pair, bound).then(
               (proof) => session!.#socket.send(JSON.stringify(proof)),
               (error: unknown) => refuse(`cannot take the proof: ${errorText(error)}`),
@@ -216,6 +224,10 @@ export class Session {
   /** Routes the frames of `stream` to `handler`, but credit and keepalive, which the Session handles. */
   on(stream: number, handler: Handler) {
     this.#streams.set(stream, handler);
+    this.#known.add(stream);
+    const early = this.#early.get(stream) ?? [];
+    this.#early.delete(stream);
+    for (const frame of early) handler(frame);
   }
 
   off(stream: number) {
@@ -271,7 +283,10 @@ export class Session {
       this.#credit.set(frame.stream, credit + frame.bytes);
       return this.#wake();
     }
-    this.#streams.get(frame.stream)?.(frame);
+    const handler = this.#streams.get(frame.stream);
+    if (handler !== undefined) return handler(frame);
+    if (!this.#known.has(frame.stream))
+      this.#early.set(frame.stream, [...(this.#early.get(frame.stream) ?? []), frame]);
   }
 
   #wake() {

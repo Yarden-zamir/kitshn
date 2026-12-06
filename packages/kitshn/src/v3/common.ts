@@ -1,7 +1,14 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
 import { CliError, fail } from "../cli-error.ts";
-import type { SignalName } from "@kitshn/edge/session";
-import { askLink, type CallOptions, type Credentials, type Fetch, type OpAnswer, type OpClient } from "./client.ts";
+import type { SignalName } from "./wire.ts";
+import {
+  askLink,
+  type CallOptions,
+  type Credentials,
+  type Fetch,
+  type OpAnswer,
+  type OpClient,
+} from "./client.ts";
 import type { LoginStore } from "./login.ts";
 import type { OpenSocket, Sink } from "./session.ts";
 import type { TryDeps } from "./try.ts";

@@ -1,6 +1,6 @@
 ---
 name: kitshn
-description: Deploy an app repo with kitshn v3, write or fix its kitshn.config.ts, run an app locally with kitshn try, call kitshn ops through the CLI, /op or /mcp, or handle a kitshn approval (/ask link, exit code 3). Use when a repo has or needs kitshn.config.ts, when a task names kitshn, a kitshn card, room, wire or deploy, or when a task asks how to host, deploy or share something with kitshn.
+description: Deploy an app repo with kitshn v3, write or fix its kitshn.config.ts, run an app locally with kitshn try, run commands on a kitshn machine (kitshn run, ssh, cp, forward, jobs), call kitshn ops through the CLI, /op or /mcp, or handle a kitshn approval (/ask link, exit code 3). Use when a repo has or needs kitshn.config.ts, when a task names kitshn, a kitshn card, room, wire, machine or deploy, or when a task asks how to host, deploy, share or reach something with kitshn.
 license: MIT
 ---
 
@@ -85,6 +85,7 @@ export default defineApps({
   - `stores` keys are the ids of existing `secret-store` or `value-store` cards. kitshn does not create a store card: make it on the map first. `kind` names the store type. `keys` limits the values; without `keys`, the app takes every value of the store.
   - Both go to `compose`, `"cf-app"` with `main`, and `plugin` apps. A store value wins over a `KITSHN_<NAME>` value with the same name.
 - `needs.apps`: deploy after those apps of the same file.
+- `actions` (`compose` only): named commands that callers run on the card with `kitshn do <card> <name> [param=value]...`. Each is `{ title, level: "use" | "control", run: [argv], service?, params? }`. A `{param}` in `run` takes its value inside that one argument, never splitting it. A param is `{ type: "int", min, max }`, `{ type: "enum", values }` or `{ type: "string", pattern, maxLength? }`; a string value cannot start with `-`. With `service`, the Action runs in that Compose service; without it, on the machine, which also needs `control` on the machine. A Wire grants one Action with `ops: ["action.<name>"]`, or all with `ops: ["action.*"]`. Each deploy writes the recipe's Actions to the card, so a dropped Action goes away.
 - `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths. Backups run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
 
 ## GitHub Actions workflow
@@ -122,11 +123,34 @@ jobs:
 | `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or streams `<plugin>.logs_live`. `--tail` is 1 to 5000, default 200. |
 | `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
 | `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Store values come from `.env.local` and `--env`. `--check` stops after the route check. |
-| `kitshn op <name> [<json input> \| --input <file\|->] [--passkey] [--body <file>] [--intent <text>]` | Calls any kernel or plugin op. `--input` reads the JSON input from a file, or from stdin with `-`: use it for an input that is too large for an argument (keep the JSON small when combined with `--body`, because it travels in a header). `--intent` tells the approver why, if the call waits for approval. |
+| `kitshn op <name> [<json input> \| --input <file\|->] [--passkey] [--body <file>] [--intent <text>]` | Calls any kernel or plugin op. `--input` reads the JSON input from a file, or from stdin with `-`: use it for an input that is too large for an argument (keep the JSON small when combined with `--body`, because it travels in a header). |
+| `kitshn login [--passkey]` | Logs a person in through the browser (needs `cloudflared`) and keeps the Access tokens in the OS keychain, or in a 0600 file. `--passkey` also logs in to the passkey route. |
 
 - Every command but `check` and `try` needs `--server <url>` or `KITSHN_SERVER`.
-- Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), or the OIDC token of a GitHub Actions run with `id-token: write`.
+- Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), the OIDC token of a GitHub Actions run with `id-token: write`, or a person's `kitshn login`.
+- `--intent <text>` on any command that calls an op tells the approver why, if the call waits for approval.
 - Exit codes: `0` ok, `1` refusal or failure, `2` bad arguments, `3` waiting for approval (`/ask/<askId>`).
+
+## Machines: run, ssh, copy, forward
+
+A machine is a `place` card. Name it by its machine name or its card id. Each command calls one op under the one rule, so a Wire or an Ask gates it like any op.
+
+| Command | What it does |
+| --- | --- |
+| `kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] -- <command...>` | `exec.run`: runs the command with stdin, stdout and stderr byte for byte, and exits with its exit code (128 + the signal number when a signal ended it). `-n` sends no stdin. `--secrets` puts the keys of a store card in the environment (it needs `use` on the store). `--json` waits on kitshn and prints `{ exitCode, signal, stdout, stderr, truncated }`, with no stdin and output capped at 256 KiB. `--detach` prints the Job id and leaves the Job running. `--notify` pushes you when it ends. |
+| `kitshn do <card> <action> [<param>=<value>]... [--stdin] [--detach] [--json]` | Runs an Action of the card (`action.<name>`) with typed params. |
+| `kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]` | Runs OpenSSH with a short-lived key and certificate (`exec.ssh`), through kitshn: no open port and no key on the machine. |
+| `kitshn forward <machine> <port>[:<local>]` | Forwards a TCP port of the machine's loopback to `localhost` (`exec.forward`). Needs no sshd. Runs until Ctrl-C. |
+| `kitshn connect <port card> [--port <local>]` | Connects to a TCP `port` card on `localhost` (`ports.connect`) and prints `connect to localhost:<port>`. |
+| `kitshn cp <from> <to>` | Copies a file or folder into the folder `<to>` as a tar stream. One side or both are `<machine>:<path>`; between two machines, the bytes pass through this client. |
+| `kitshn jobs <machine\|card> [<jobId>] [--json]` | Lists the Jobs of a card, or shows one. |
+| `kitshn jobs logs\|attach\|stop <machine\|card> <jobId> [--follow] [--stdin]` | Reads the output of a Job (`--follow` until it ends), attaches to a running Job, or stops it. |
+| `kitshn asks [--json]` and `kitshn asks wait <askId\|link> [--timeout <s>]` | Lists your pending Asks, or waits for one: exits 0 approved, 1 denied or expired, 3 still waiting. |
+| `kitshn-ssh <host> <command...>` | An ssh for `GIT_SSH_COMMAND=kitshn-ssh` and `rsync -e kitshn-ssh`: runs the command through `kitshn run` with `sh -c`. |
+
+- `run`, `ssh` and `cp` exit with the remote exit code; a failure of kitshn itself exits 255, as ssh does. An Ask still exits 3.
+- The first Ctrl-C sends INT to the command; a second one closes the Session, which stops it.
+- Bytes flow in a Session: one WebSocket straight to the machine's session host (`kitshn-s-<placeId>.<zone>`). It needs `KITSHN_TOKEN` or a `kitshn login`; an attested agent on a joined machine goes through its daemon. A GitHub Actions run has no Session: use `kitshn run --json`. When the dial fails, the CLI says why (no session host yet, Access refused, the tunnel is down).
 
 ### Approvals: `/ask/<askId>` and exit code 3
 
@@ -148,7 +172,8 @@ Rules for all three:
 - The answer is `{ ok: true, data }`, `{ ok: false, error }`, or `{ ok: false, askId }`. With `askId`, give the approver `<server>/ask/<askId>`. Read `ask.read { askId }` until its `state` is `approved`, then make the exact same call again: it runs once. `denied` and `expired` mean that the same call does not run.
 - A `tools/call` result carries the same object. An Ask result also has `state: "pending"`, the full `askUrl` and a `message`, with `isError: false`.
 - Tell the approver why you ask: the `x-kitshn-intent` header (URI-encoded) on `/op`, `--intent` on the CLI, or the `_intent` argument on `/mcp`. Ask for a window with `x-kitshn-ask-duration` or `_duration` (`once`, `15m`, `1h`, `24h`, `forever`).
-- An op with a raw body (`files.publish`) or a byte stream (`*.logs_live`, `exec.run`) is not an MCP tool. Use `/op/<name>`, `kitshn share` or `kitshn logs --live`.
+- An op with a raw body (`files.publish`) is not an MCP tool: use `/op/<name>` or `kitshn share`.
+- An op that moves bytes (`exec.run`, `exec.ssh`, `exec.forward`, `ports.connect`, `jobs.attach`, `compose.logs_live`) answers a Pass for a Session, which the CLI opens: use the commands of [Machines](#machines-run-ssh-copy-forward). Over `/op` or `/mcp`, `exec.run` with `wait: true` answers the exit code and the output with no Session. `exec.call` is gone: use `exec.run` with `wait: true`.
 - A Wire with a passkey step needs `/op/passkey/<name>` (`--passkey`) from a passkey session. MCP has no passkey route: ask a person to do it on the map.
 - `/api/state` and the map are for people only. Read the map with the `state.read` op.
 

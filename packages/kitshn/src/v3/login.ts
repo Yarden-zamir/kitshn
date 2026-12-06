@@ -99,7 +99,8 @@ const macKeychain: Keychain = {
     const added = await tool("security", ["-i"], `${lines.join("\n")}\n`);
     // A delete of a missing item fails; check that each token reads back instead.
     for (const name of NAMES)
-      if (tokens[name] !== null && (await macKeychain.get(account(origin, name))) !== tokens[name]) return false;
+      if (tokens[name] !== null && (await macKeychain.get(account(origin, name))) !== tokens[name])
+        return false;
     return added.code !== -1;
   },
 };

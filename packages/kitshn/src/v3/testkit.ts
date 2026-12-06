@@ -11,7 +11,7 @@ import {
   sessionUrl,
   verifySessionProof,
   type SessionFrame,
-} from "@kitshn/edge/session";
+} from "./wire.ts";
 import type { CardId, JobId } from "@kitshn/core/client";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -130,7 +130,8 @@ export function fakeMachine(job: (input: Record<string, unknown>) => FakeJob): F
       });
     },
     open(url, headers, events) {
-      const pass = new URL(url.replace(/^ws\+unix:\/\/[^:]*:/, "wss://unix")).searchParams.get(PASS_PARAM) ?? "";
+      const pass =
+        new URL(url.replace(/^ws\+unix:\/\/[^:]*:/, "wss://unix")).searchParams.get(PASS_PARAM) ?? "";
       const minted = passes.get(pass);
       const nonce = newNonce();
       let ready = false;
@@ -150,13 +151,18 @@ export function fakeMachine(job: (input: Record<string, unknown>) => FakeJob): F
       };
       sessions.push(session);
       const handlers = minted === undefined ? {} : job(minted.input);
-      later(() => (minted === undefined ? session.close(4401, "no such pass") : events.text(JSON.stringify({ type: "nonce", nonce }))));
+      later(() =>
+        minted === undefined
+          ? session.close(4401, "no such pass")
+          : events.text(JSON.stringify({ type: "nonce", nonce })),
+      );
       return {
         send: (data) => {
           if (typeof data === "string") {
             const proof = parseHandshake(data, "proof");
             const key = minted?.input["key"];
-            if (proof === null || minted === undefined || typeof key !== "string") return session.close(4401, "bad proof");
+            if (proof === null || minted === undefined || typeof key !== "string")
+              return session.close(4401, "bad proof");
             void (async () => {
               const claims = {
                 jobId: minted.jobId as JobId,

@@ -24,16 +24,7 @@ import { isHiddenName } from "../names.ts";
 import { RecipeError, readApps } from "../parse.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import { credentials, opClient, type CallOptions, type OpClient } from "./client.ts";
-import {
-  AskedError,
-  EXIT,
-  UsageError,
-  callData,
-  dataOf,
-  isRecord,
-  usage,
-  type CliIo,
-} from "./common.ts";
+import { AskedError, EXIT, UsageError, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
 import { cloudflaredLogin, systemStore } from "./login.ts";
 import * as remote from "./remote.ts";
 import {
@@ -747,7 +738,10 @@ async function followSocket(url: string, io: CliIo, signal: AbortSignal | undefi
 
 async function logs(target: remote.Remote, cardId: string, kind: string, live: boolean, tail: number) {
   if (live) return remote.logsLive(target, kind, cardId, (url) => followSocket(url, target.io, undefined));
-  printLogs(target.io, await callData(target.client, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())));
+  printLogs(
+    target.io,
+    await callData(target.client, `${kind}.logs`, logsInput(kind, cardId, tail, Date.now())),
+  );
   return EXIT.ok;
 }
 
@@ -898,7 +892,9 @@ function envOf(pairs: readonly string[]): Record<string, string> {
 function timeoutOf(value: string | undefined): number | null {
   if (value === undefined) return null;
   const seconds = Number(value);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : usage("--timeout takes seconds.");
+  return Number.isFinite(seconds) && seconds >= 0
+    ? Math.round(seconds * 1000)
+    : usage("--timeout takes seconds.");
 }
 
 /** Runs one CLI command. Never throws a `CliError`: it prints it and returns the exit code. */
@@ -946,7 +942,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const fetcher = io.fetch ?? fetch;
     const store = io.login ?? systemStore(io.env);
     if (command === "login")
-      return await remote.login(server, io, fetcher, store, io.accessLogin ?? cloudflaredLogin, values.passkey ?? false);
+      return await remote.login(
+        server,
+        io,
+        fetcher,
+        store,
+        io.accessLogin ?? cloudflaredLogin,
+        values.passkey ?? false,
+      );
     const client = opClient(server, io.credentials ?? credentials(server, io.env, fetcher, store), fetcher);
     const call: CallOptions = {
       passkey: values.passkey ?? false,
@@ -983,7 +986,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           required("hostname"),
         );
       case "run":
-        return await remote.run(target, rest[0] ?? usage("run needs a machine."), [...rest.slice(1), ...tail], flags);
+        return await remote.run(
+          target,
+          rest[0] ?? usage("run needs a machine."),
+          [...rest.slice(1), ...tail],
+          flags,
+        );
       case "do":
         return await remote.doAction(
           target,

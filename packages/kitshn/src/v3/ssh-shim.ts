@@ -52,7 +52,12 @@ export function sshShimArgs(argv: readonly string[]): SshShimArgs {
     throw new CliError("kitshn-ssh runs a command; for a shell, run kitshn ssh <machine>.");
   const at = destination.lastIndexOf("@");
   // ssh joins the words of the command with spaces, and the remote shell reads them.
-  return { kind: "run", host: at < 0 ? destination : destination.slice(at + 1), command: command.join(" "), stdin };
+  return {
+    kind: "run",
+    host: at < 0 ? destination : destination.slice(at + 1),
+    command: command.join(" "),
+    stdin,
+  };
 }
 
 /** Joins stdin and stdout of this process to the socket that `kitshn ssh` serves. */

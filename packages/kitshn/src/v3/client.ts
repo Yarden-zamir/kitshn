@@ -26,7 +26,9 @@ export interface CallOptions {
 export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
 
 /** The credentials of one call. `passkey`: the call goes to the passkey route, which takes another Access token. */
-export type Credentials = (call?: { readonly passkey?: boolean }) => Promise<Readonly<Record<string, string>>>;
+export type Credentials = (call?: {
+  readonly passkey?: boolean;
+}) => Promise<Readonly<Record<string, string>>>;
 
 export interface OpClient {
   readonly server: string;
@@ -166,7 +168,9 @@ export function credentials(
       return async (call) => {
         const tokens = await loginTokens(login, new URL(server).origin);
         // The passkey route has its own Access app: without its token, Access sends the call to a login page.
-        const token = call?.passkey ? (liveToken(tokens.passkey) ?? fail("run kitshn login --passkey first.")) : tokens.kitshn;
+        const token = call?.passkey
+          ? (liveToken(tokens.passkey) ?? fail("run kitshn login --passkey first."))
+          : tokens.kitshn;
         return { [ACCESS_TOKEN_HEADER]: token };
       };
     return fail(
