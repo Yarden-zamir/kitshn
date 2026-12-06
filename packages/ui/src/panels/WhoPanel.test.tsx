@@ -1,5 +1,6 @@
 import { buildGraph, type GraphInput, type MemberId, type OpName, type OpResult } from "@kitshn/core/client";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
@@ -36,7 +37,7 @@ function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph
     onJumpRoom: vi.fn(),
     onClose: vi.fn(),
   };
-  render(
+  const element = (extra: Partial<WhoPanelProps>): ReactElement => (
     <WhoPanel
       graph={buildGraph(input)}
       snapshot={snapshot}
@@ -49,14 +50,25 @@ function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph
       nav={{}}
       {...handlers}
       {...props}
-    />,
+      {...extra}
+    />
   );
+  const { rerender } = render(element({}));
   const panel = screen.getByRole("dialog", { name: /^Who/ });
   const list = within(panel).getByRole("listbox", { name: "Members" });
   const inspector = within(panel).getByRole("region", { name: "Member Inspector" });
   const open = (name: string) =>
     userEvent.click(within(list).getByRole("option", { name: new RegExp(`^${name}`) }));
-  return { panel, list, inspector, open, store, devices, ...handlers };
+  return {
+    panel,
+    list,
+    inspector,
+    open,
+    store,
+    devices,
+    rerender: (extra: Partial<WhoPanelProps>) => rerender(element(extra)),
+    ...handlers,
+  };
 }
 
 const names = (list: HTMLElement) =>
@@ -213,6 +225,61 @@ describe("WhoPanel", () => {
     await userEvent.click(within(inspector).getByRole("button", { name: "+ Add to group" }));
     await userEvent.click(within(inspector).getByRole("button", { name: "+ New group with dana…" }));
     expect(onOpenNewMember).toHaveBeenLastCalledWith({ initialKind: "set", initialMemberIds: ["dana"] });
+  });
+
+  it("follows a new Member request while it is open", () => {
+    const { inspector, rerender } = setup({ initialNonce: 1 });
+    rerender({ initialMemberId: M("dana"), initialNonce: 2 });
+    expect(within(inspector).getByRole("heading", { name: "dana" })).toBeTruthy();
+  });
+
+  it("keeps the list in a narrow panel on arrow keys, and opens the Inspector on Enter", () => {
+    const { panel, list } = setup();
+    const split = panel.querySelector(".who-split");
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(split?.classList.contains("pane-directory")).toBe(true);
+    fireEvent.keyDown(list, { key: "Enter" });
+    expect(split?.classList.contains("pane-inspector")).toBe(true);
+  });
+
+  it("drops a group draft that is the same members again, and closes the tray on Escape", async () => {
+    const { inspector, open, onClose } = setup();
+    await open("family");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Remove dana" }));
+    expect(within(inspector).getByRole("group", { name: "Staged change" })).toBeTruthy();
+    await userEvent.click(within(inspector).getByRole("button", { name: "Keep" }));
+    expect(within(inspector).queryByRole("group", { name: "Staged change" })).toBeNull();
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ Add a member" }));
+    fireEvent.keyDown(within(inspector).getByRole("searchbox", { name: "Find a Member to add" }), {
+      key: "Escape",
+    });
+    expect(within(inspector).queryByRole("group", { name: "Add member" })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("warns before you delete yourself", async () => {
+    const input = demoGraph(NOW);
+    // Another permanent owner, and no Wire that asks you, so the delete itself may run.
+    const free: GraphInput = {
+      ...input,
+      wires: [
+        ...input.wires.filter((wire) => wire.asks !== M("you")),
+        {
+          ...input.wires.find((wire) => wire.id === "w-owner")!,
+          id: "w-owner-dana" as never,
+          who: M("dana"),
+          needsPasskey: false,
+        },
+      ],
+    };
+    const { inspector, open } = setup({}, free);
+    await open("you");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Delete member…" }));
+    const zone = within(inspector).getByRole("region", { name: "Danger zone" });
+    expect(zone.textContent).toContain("This is you");
+    expect(
+      (within(zone).getByRole("button", { name: "Delete for good" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 
   it("moves with arrow keys, closes an inline editor before the panel, and has no native title or select", async () => {

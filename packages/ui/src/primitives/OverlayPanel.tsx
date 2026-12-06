@@ -21,6 +21,8 @@ export interface OverlayPanelProps {
   readonly children: ReactNode;
   /** An extra class on the panel, for a panel that styles its own width or layout. */
   readonly className?: string;
+  /** false hides the resize edge, for a panel that holds a fixed width for a while. Default true. */
+  readonly resizable?: boolean;
   /** Hears each press of Enlarge, for a panel whose layout changes when it is enlarged. */
   readonly onEnlarge?: (enlarged: boolean) => void;
 }
@@ -78,6 +80,7 @@ export function OverlayPanel({
   onClose,
   children,
   className,
+  resizable = true,
   onEnlarge,
 }: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
@@ -190,7 +193,7 @@ export function OverlayPanel({
         </Button>
       </header>
       <div className="panel-body">{children}</div>
-      {!enlarged && (
+      {!enlarged && resizable && (
         <div
           className="overlay-resize"
           role="separator"

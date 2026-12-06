@@ -874,9 +874,10 @@ function GroupEditor(props: {
   const [draft, setDraft] = useState<readonly MemberId[]>(group.memberIds);
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
-  const dirty = draft.join(" ") !== group.memberIds.join(" ");
   const added = draft.filter((id) => !group.memberIds.includes(id));
   const removed = group.memberIds.filter((id) => !draft.includes(id));
+  // The same members in another order is no change.
+  const dirty = added.length > 0 || removed.length > 0;
   const impact = dirty ? groupEditImpact(graph, snapshot, group, draft, now) : null;
   const parents = memberGroupsOf(graph, group.id);
   const needle = search.trim().toLowerCase();
@@ -887,8 +888,15 @@ function GroupEditor(props: {
     .sort((a, b) => a.name.localeCompare(b.name));
   const nameOf = (id: MemberId) => graph.members.get(id)?.name ?? id;
   const rows = [...new Set([...group.memberIds, ...draft])];
+  /** Escape closes the tray, then drops the draft, before it reaches the panel. */
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Escape" || (!adding && !dirty)) return;
+    event.stopPropagation();
+    if (adding) setAdding(false);
+    else setDraft(group.memberIds);
+  };
   return (
-    <section className="who-section" aria-label="Members in this group">
+    <section className="who-section" aria-label="Members in this group" onKeyDown={onKeyDown}>
       <div className="who-sec-head">
         <span className="label">{`Members in this group (${draft.length})`}</span>
         <Button size="sm" pressed={adding} onClick={() => setAdding(!adding)}>
@@ -1047,19 +1055,28 @@ function DangerZone(props: {
       </section>
     );
   const impact = memberDeleteImpact(graph, snapshot, member, now);
-  const approves = impact.block?.kind === "approves" ? impact.block.wires : [];
+  const approves =
+    impact.block?.kind === "approves" || impact.block?.kind === "orphans" ? impact.block.wires : [];
   const blocked = impact.block !== null || impact.refusal !== null;
+  const self = member.id === snapshot.viewer;
   return (
     <section className="who-section who-danger" aria-label="Danger zone">
-      <div className="who-sub danger" role="alert">
+      <div className="who-sub danger" role="group" aria-label={verb}>
         <strong>{verb}</strong>
-        <p>
-          {`${member.name}, its Wires and its places in groups go. Undo brings ${token ? "the Member back, not its Access service token" : "them back"}.`}
+        <p role="alert">
+          {`${member.name}, its Wires and its places in groups go. Undo brings back the Member, its Wires and its group places${token ? ", not its Access service token" : ""}. Its pending Asks do not come back.`}
           {token && " kitshn also deletes its Cloudflare Access service token when an invite paired it."}
         </p>
+        {self && (
+          <p className="matrix-alert">This is you: you lose every access that this Member gives you, now.</p>
+        )}
         {approves.length > 0 && (
           <div className="matrix-alert">
-            <p>{`${member.name} approves ${plural(approves.length, "Wire")}. Change their approver first:`}</p>
+            <p>
+              {impact.block?.kind === "orphans"
+                ? `Without ${member.name}, nobody approves ${plural(approves.length, "Wire")}. Change their approver first:`
+                : `${member.name} approves ${plural(approves.length, "Wire")}. Change their approver first:`}
+            </p>
             <div className="who-chips">
               {approves.map((wire) => (
                 <button key={wire.id} type="button" className="chip" onClick={() => props.onSelectWire(wire)}>

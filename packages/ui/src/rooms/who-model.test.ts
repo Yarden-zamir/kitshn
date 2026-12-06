@@ -181,6 +181,25 @@ describe("memberDeleteImpact", () => {
     expect(memberDeleteImpact(graph, snapshot, member(EVERYONE_MEMBER_ID), NOW).block?.kind).toBe("everyone");
   });
 
+  it("blocks the delete of the last leaf of a set that approves a Wire", () => {
+    const { input } = demo();
+    const approvers: GraphInput = {
+      ...input,
+      members: [
+        ...input.members,
+        { kind: "set" as const, id: M("judges"), name: "judges", memberIds: [M("sam")] },
+      ],
+      wires: input.wires.map((wire) => (wire.id === "w-home-family" ? { ...wire, asks: M("judges") } : wire)),
+    };
+    const graph = buildGraph(approvers);
+    const sam = graph.members.get(M("sam"));
+    if (!sam) throw new Error("no sam");
+    expect(memberDeleteImpact(graph, snapshotOf(approvers), sam, NOW).block).toMatchObject({
+      kind: "orphans",
+      wires: [expect.objectContaining({ id: "w-home-family" })],
+    });
+  });
+
   it("previews what each Room loses", () => {
     const { graph, snapshot } = demo();
     const sam = graph.members.get(M("sam"));

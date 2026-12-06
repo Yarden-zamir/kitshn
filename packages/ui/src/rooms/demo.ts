@@ -3,6 +3,7 @@
 import {
   GraphError,
   buildGraph,
+  leavesOf,
   type Card,
   type CardId,
   type ChangeId,
@@ -297,7 +298,8 @@ type Failure = Extract<OpResult<OpName>, { error: unknown }>["error"];
 const refuse = (code: Failure["code"], message: string) => ({ ok: false, error: { code, message } }) as const;
 
 /** The delete gates of the Worker (packages/edge/src/v3/kernel/op.ts), with its words. */
-function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null {
+function demoDeleteRefusal(snapshot: RoomsSnapshot, call: Call): string | null {
+  const { graph } = snapshot;
   if (call.name === "room.delete") {
     const { roomId } = call.input;
     if (roomId === PRIVATE_ROOM_ID) return "The Private room stays.";
@@ -319,9 +321,20 @@ function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null 
       graph.cards.some((c) => c.id === member.externalId)
     )
       return `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`;
+    if (member.kind === "leaf" && member.verifier === "token")
+      return `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`;
     const approves = graph.wires.filter((wire) => wire.asks === memberId);
     if (approves.length > 0)
       return `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`;
+    // As the kernel: a Wire whose approver set loses its last leaf would ask nobody.
+    const before = buildGraph(graph);
+    const after = buildGraph(applyCall(snapshot, call, "probe").graph);
+    const orphaned = [...after.wires.values()].filter(
+      (wire) =>
+        wire.asks !== null && leavesOf(before, wire.asks).size > 0 && leavesOf(after, wire.asks).size === 0,
+    );
+    if (orphaned.length > 0)
+      return `Without ${member.name}, nobody approves the Wires ${orphaned.map((wire) => wire.id).join(", ")}. Change their approver first.`;
   }
   return null;
 }

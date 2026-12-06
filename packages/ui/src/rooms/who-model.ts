@@ -369,7 +369,9 @@ export function groupEditImpact(
 export type DeleteBlock =
   | { readonly kind: "everyone" }
   | { readonly kind: "place"; readonly card: Card }
-  | { readonly kind: "approves"; readonly wires: readonly Wire[] };
+  | { readonly kind: "approves"; readonly wires: readonly Wire[] }
+  /** The Member is the last leaf of a set that approves these Wires, which would then ask nobody. */
+  | { readonly kind: "orphans"; readonly wires: readonly Wire[] };
 
 /** The checks of `member.delete` (packages/edge op.ts `memberDelete`), which `device.revoke` shares but `place`. */
 export function deleteBlock(graph: Graph, member: Member): DeleteBlock | null {
@@ -393,5 +395,18 @@ export function memberDeleteImpact(
   const block = deleteBlock(graph, member);
   const call: Call = { name: "member.delete", input: { memberId: member.id } };
   const impact = callImpact(graph, snapshot, [call], reachedTargets(graph, member.id, now), now, true);
-  return { ...impact, block };
+  // `member.delete` refuses this too; `device.revoke` of a token does not, so a token keeps its kernel's rule.
+  const token = member.kind === "leaf" && member.verifier === "token";
+  const after = impact.after;
+  const orphans =
+    block !== null || token || after === null
+      ? []
+      : [...after.wires.values()].filter(
+          (wire) =>
+            wire.asks !== null &&
+            after.members.has(wire.asks) &&
+            (graph.leavesOf.get(wire.asks)?.size ?? 0) > 0 &&
+            leavesOf(after, wire.asks).size === 0,
+        );
+  return { ...impact, block: orphans.length > 0 ? { kind: "orphans", wires: orphans } : block };
 }

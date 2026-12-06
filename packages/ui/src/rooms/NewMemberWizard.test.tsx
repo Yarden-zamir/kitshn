@@ -262,6 +262,62 @@ describe("NewMemberWizard", () => {
     ]);
   });
 
+  it("keeps the spaces of a typed name", async () => {
+    const { dialog, store } = setup();
+    await pick(dialog, /^Group/);
+    await userEvent.type(within(dialog).getByLabelText("Display name"), "Home lab crew");
+    expect((within(dialog).getByLabelText("Display name") as HTMLInputElement).value).toBe("Home lab crew");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Just create" }));
+    expect(store.run).toHaveBeenCalledWith("member.set", expect.objectContaining({ name: "Home lab crew" }));
+  });
+
+  it("adds a made Member to the group that it was opened from, and reports a failed add", async () => {
+    const { dialog, store, onCreated } = setup({ addToSetId: "family" as MemberId });
+    store.runBatch.mockResolvedValueOnce([{ ok: false, error: { code: "refused", message: "No." } }]);
+    await pick(dialog, /^Person/);
+    await userEvent.type(within(dialog).getByLabelText("Email address"), "alex@example.com");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Just create" }));
+    expect(store.runBatch.mock.calls[0]?.[0]).toEqual([
+      {
+        name: "member.set",
+        input: { memberId: "family", name: "family", kind: "set", memberIds: ["dana", "sam", "new-1"] },
+      },
+    ]);
+    expect(within(dialog).getByRole("alert").textContent).toContain("adding it to family did not run");
+    // Closing still hands over the made Member.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(onCreated).toHaveBeenCalledWith("new-1");
+  });
+
+  it("pairs a device straight into the group that it was opened from, with no second group", async () => {
+    const { dialog, store, devices } = setup({ initialKind: "device", addToSetId: "family" as MemberId });
+    expect(within(dialog).queryByRole("button", { name: "New group for this device" })).toBeNull();
+    expect(within(dialog).getByText("The device joins the group family.")).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText("Device name"), "tab");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make invite" }));
+    expect(devices.invite).toHaveBeenCalledWith("tab", "family");
+    expect(store.run).not.toHaveBeenCalled();
+    expect(store.runBatch).not.toHaveBeenCalled();
+  });
+
+  it("locks the kind and details of a made device group after a failed invite", async () => {
+    const { dialog, store, devices } = setup({ initialKind: "device" });
+    vi.mocked(devices.invite).mockRejectedValueOnce(new Error("No Cloudflare token."));
+    await userEvent.type(within(dialog).getByLabelText("Device name"), "tab");
+    await userEvent.click(within(dialog).getByRole("button", { name: "New group for this device" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make invite without access" }));
+    expect(within(dialog).getByRole("alert").textContent).toContain("No Cloudflare token.");
+    expect((within(dialog).getByRole("button", { name: "← Back" }) as HTMLButtonElement).disabled).toBe(true);
+    // A disabled fieldset disables its inputs, which `:disabled` matches.
+    expect(within(dialog).getByLabelText("Device name").closest("fieldset")?.disabled).toBe(true);
+    expect((within(dialog).getByRole("button", { name: /1\s*Kind/ }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make invite without access" }));
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(devices.invite).toHaveBeenLastCalledWith("tab", "new-1");
+  });
+
   it("disables every create while kitshn is paused", async () => {
     const { dialog } = setup({ initialKind: "person" }, demoGraph(NOW), true);
     await userEvent.type(within(dialog).getByLabelText("Email address"), "alex@example.com");

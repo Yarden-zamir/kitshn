@@ -73,6 +73,11 @@ export interface NewMemberWizardProps {
   readonly initialLevel?: Level | undefined;
   /** Members that a new group starts with. */
   readonly initialMemberIds?: readonly MemberId[] | undefined;
+  /**
+   * A group that the made Member joins, with a `member.set` of the group after it. A device joins it directly: its
+   * token goes into that group, so no group is made.
+   */
+  readonly addToSetId?: MemberId | undefined;
   /** Opens the Machines panel from the step 1 helper link. */
   readonly onOpenMachines?: (() => void) | undefined;
   /** After the Member (or, for a device, its group) exists and its Wires ran. */
@@ -275,18 +280,28 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   const kindCards = useRef<HTMLDivElement>(null);
   const formId = useId();
 
+  const joinSet = sets.find((set) => set.id === props.addToSetId) ?? null;
+  /** Whether the made Member still has to join `joinSet`. A retry after a failed join sends only what is left. */
+  const [joinPending, setJoinPending] = useState(true);
   const isDevice = kind === "device";
-  const existing = isDevice && groupMode === "existing" && sets.length > 0;
-  const existingSet = existing ? (sets.find((set) => set.id === existingSetId) ?? null) : null;
+  const existing = isDevice && (joinSet !== null || (groupMode === "existing" && sets.length > 0));
+  const existingSet = !existing ? null : (joinSet ?? sets.find((set) => set.id === existingSetId) ?? null);
   const paused = snapshot.pauseMode !== "off";
 
   // ── Step 2: the identity and its checks ─────────────────────────────────────
   const repo = normalizeRepo(externalId);
   const identity = kind === "person" ? normalizeEmail(email) : kind === "repo" ? repo : externalId.trim();
-  const shownName = (
-    nameEdited ? name : kind === "person" ? (identity.split("@")[0] ?? "") : kind === "repo" ? repo : name
-  ).trim();
-  const deviceGroupName = (groupNameEdited ? groupName : name).trim();
+  // The fields show what the user typed; only the checks and the calls trim it.
+  const nameValue = nameEdited
+    ? name
+    : kind === "person"
+      ? (identity.split("@")[0] ?? "")
+      : kind === "repo"
+        ? repo
+        : name;
+  const shownName = nameValue.trim();
+  const groupNameValue = groupNameEdited ? groupName : name;
+  const deviceGroupName = groupNameValue.trim();
   const duplicate =
     kind === "person" || kind === "repo" || kind === "token" ? duplicateOf(graph, kind, identity) : null;
   const nameMax = isDevice ? MAX_DEVICE_NAME : MAX_NAME;
@@ -399,6 +414,32 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   })();
 
   // ── The runs ─────────────────────────────────────────────────────────────────
+  /** The caller hears of the made Member once, also when the user closes after a failed Wire. */
+  const notified = useRef(false);
+  const notify = (memberId: MemberId) => {
+    if (notified.current) return;
+    notified.current = true;
+    props.onCreated?.(memberId);
+  };
+  const close = () => {
+    if (createdId !== null) notify(createdId);
+    props.onClose();
+  };
+  /** The `member.set` that puts the made Member into `joinSet`, or null when it has nothing to join. */
+  const joinCall = (who: MemberId): Call | null =>
+    joinSet === null || isDevice || !joinPending || joinSet.memberIds.includes(who)
+      ? null
+      : {
+          name: "member.set",
+          input: {
+            memberId: joinSet.id,
+            name: joinSet.name,
+            kind: "set",
+            memberIds: [...joinSet.memberIds, who],
+          },
+        };
+  /** A join that still has to run, for the made Member. */
+  const joinPendingFor = () => createdId !== null && joinCall(createdId) !== null;
   const fail = (text: string) => {
     setAlert(text);
     setSending(null);
@@ -422,22 +463,33 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     }
     if (who === null) return fail("Pick a group for the device.");
     const wires = withWires ? drafts : [];
-    if (wires.length > 0) {
-      setSending("Granting…");
+    const join = joinCall(who);
+    if (join !== null || wires.length > 0) {
+      setSending(wires.length > 0 ? "Granting…" : "Adding to group…");
       const at = Date.now();
-      const results = await store.runBatch(wires.map((draft) => wireCall(draft, who, at)));
+      const results = await store.runBatch([
+        ...(join === null ? [] : [join]),
+        ...wires.map((draft) => wireCall(draft, who, at)),
+      ]);
       const done = results.filter((result) => result.ok).length;
-      if (done < wires.length) {
-        const failed = wires[done];
+      const offset = join === null ? 0 : 1;
+      if (join !== null && done >= 1) setJoinPending(false);
+      if (done < wires.length + offset) {
         const last = results.at(-1);
-        setDrafts(wires.slice(done));
-        const target = failed ? targetLabel(graph, failed.target) : "a target";
+        const reason = last === undefined ? "no answer." : (resultNotice(last) ?? "no answer.");
         const subject = isDevice ? (existingSet?.name ?? deviceGroupName) : shownName;
+        if (done < offset)
+          return fail(
+            `Created ${subject}, but adding it to ${joinSet?.name} did not run: ${reason} Retry or close.`,
+          );
+        const failed = wires[done - offset];
+        setDrafts(wires.slice(done - offset));
+        const target = failed ? targetLabel(graph, failed.target) : "a target";
         return fail(
-          `Created ${subject}, but the Wire on ${target} did not run: ${last === undefined ? "no answer." : (resultNotice(last) ?? "no answer.")} Retry the remaining Wires or close.`,
+          `Created ${subject}, but the Wire on ${target} did not run: ${reason} Retry the remaining Wires or close.`,
         );
       }
-      setDrafts([]);
+      if (withWires) setDrafts([]);
     }
     if (isDevice) {
       setSending("Making invite…");
@@ -447,7 +499,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
         setInvite(await devices.invite(name.trim(), own ? null : who));
         setStep("pair");
         setSending(null);
-        props.onCreated?.(who);
+        notify(who);
       } catch (error) {
         fail(error instanceof Error ? error.message : String(error));
       }
@@ -458,7 +510,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
         ? `Created ${shownName} with ${plural(wires.length, "Wire")}.`
         : `Created ${shownName}.`,
     );
-    props.onCreated?.(who);
+    notify(who);
     props.onClose();
   };
 
@@ -506,20 +558,21 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   const footer = (() => {
     if (step === "pair")
       return (
-        <Button variant="primary" onClick={props.onClose}>
+        <Button variant="primary" onClick={close}>
           Done
         </Button>
       );
     const back = (to: Step) => (
       <Button
         className="nmw-back"
-        disabled={sending !== null || (createdId !== null && to === "details")}
+        // A made Member keeps its kind and details.
+        disabled={sending !== null || createdId !== null}
         onClick={() => setStep(to)}
       >
         ← Back
       </Button>
     );
-    if (step === "kind") return <Button onClick={props.onClose}>Cancel</Button>;
+    if (step === "kind") return <Button onClick={close}>Cancel</Button>;
     if (step === "details") {
       const next = (
         <Button variant="primary" type="submit" form={formId} disabled={!detailsReady}>
@@ -574,7 +627,9 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
           ? "Make invite"
           : createdId === null
             ? "Create Member"
-            : "Done"
+            : joinPendingFor()
+              ? `Add to ${joinSet?.name}`
+              : "Done"
         : isDevice
           ? "Grant & make invite"
           : createdId === null
@@ -585,7 +640,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
         {back("details")}
         {drafts.length > 0 &&
           (createdId !== null && !isDevice ? (
-            <Button disabled={sending !== null} onClick={props.onClose}>
+            <Button disabled={sending !== null} onClick={close}>
               Close
             </Button>
           ) : (
@@ -598,7 +653,9 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
           variant="primary"
           disabled={blocked}
           onClick={() =>
-            drafts.length === 0 && createdId !== null && !isDevice ? props.onClose() : void create(true)
+            drafts.length === 0 && createdId !== null && !isDevice && !joinPendingFor()
+              ? close()
+              : void create(true)
           }
         >
           {sending ?? primary}
@@ -611,10 +668,10 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     <Dialog
       open
       className="member-wizard"
-      onClose={props.onClose}
+      onClose={close}
       heading={heading}
       headerActions={
-        <Button size="sm" icon aria-label="Close" onClick={props.onClose}>
+        <Button size="sm" icon aria-label="Close" onClick={close}>
           ✕
         </Button>
       }
@@ -691,205 +748,216 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
             if (detailsReady) setStep("access");
           }}
         >
-          <span className="label">{KIND_TITLE[kind]}</span>
-          {kind === "person" && (
-            <>
-              <Field
-                label="Email address"
-                type="email"
-                value={email}
-                placeholder="alex@example.com"
-                spellCheck={false}
-                autoFocus
-                error={errors.identity ?? errors.duplicate}
-                onChange={(event) => setEmail(event.target.value)}
-              />
-              {email.trim() !== normalizeEmail(email) && errors.identity === null && (
-                <p className="matrix-note">{`Stored as ${normalizeEmail(email)} to match Cloudflare Access.`}</p>
-              )}
-              <NameField
-                value={shownName}
-                max={MAX_NAME}
-                placeholder="alex"
-                error={errors.name}
-                onChange={(value) => {
-                  setName(value);
-                  setNameEdited(true);
-                }}
-              />
-            </>
-          )}
-          {kind === "repo" && (
-            <>
-              <Field
-                label="Repository (owner/name)"
-                value={externalId}
-                placeholder="owner/repo"
-                spellCheck={false}
-                autoFocus
-                error={errors.identity ?? errors.duplicate}
-                onChange={(event) => setExternalId(event.target.value)}
-              />
-              {externalId.trim() !== "" && repo !== externalId.trim() && errors.identity === null && (
-                <p className="matrix-note">{`Normalized to ${repo}`}</p>
-              )}
-              <NameField
-                value={shownName}
-                max={MAX_NAME}
-                placeholder="owner/repo"
-                error={errors.name}
-                onChange={(value) => {
-                  setName(value);
-                  setNameEdited(true);
-                }}
-              />
-              <p className="matrix-note">
-                GitHub Actions OIDC also makes a repo Member on its first deploy when the owner is trusted.
-                Add it here to wire its Rooms beforehand.
-              </p>
-            </>
-          )}
-          {(kind === "token" || kind === "place") && (
-            <>
-              <NameField
-                value={shownName}
-                max={MAX_NAME}
-                placeholder={kind === "token" ? "ci-bot" : "studio"}
-                error={errors.name}
-                autoFocus
-                onChange={(value) => {
-                  setName(value);
-                  setNameEdited(true);
-                }}
-              />
-              <Field
-                label={kind === "token" ? "Service token client id" : "Machine id"}
-                className="mono"
-                value={externalId}
-                placeholder={kind === "token" ? "abc123.access" : "<placeId>/<plugin>:<subject>"}
-                spellCheck={false}
-                error={errors.identity ?? errors.duplicate}
-                onChange={(event) => setExternalId(event.target.value)}
-              />
-              {kind === "token" && (
-                <>
-                  <Field
-                    label="Access service token id (optional)"
-                    className="mono"
-                    value={serviceTokenId}
-                    placeholder="tok-1"
-                    spellCheck={false}
-                    error={errors.tokenId}
-                    onChange={(event) => setServiceTokenId(event.target.value)}
-                  />
-                  <p className="matrix-note">
-                    Needed to open Access-protected apps and sites (K-402). Leave blank for op-only or /mcp
-                    tokens.
-                  </p>
-                </>
-              )}
-              {kind === "place" && (
-                <p className="matrix-note">
-                  A machine that joins through the Machines panel gets its identity by itself. Use this only
-                  to register an attested sub-identity before it calls.
-                </p>
-              )}
-            </>
-          )}
-          {kind === "set" && (
-            <>
-              <NameField
-                value={shownName}
-                max={MAX_NAME}
-                placeholder="family"
-                error={errors.name}
-                autoFocus
-                onChange={(value) => {
-                  setName(value);
-                  setNameEdited(true);
-                }}
-              />
-              {sets.some((set) => set.name === shownName) && (
-                <p className="matrix-note">Another group has this name already.</p>
-              )}
-              <GroupPicker
-                graph={graph}
-                picked={picked}
-                onPicked={setPicked}
-                search={pickSearch}
-                onSearch={setPickSearch}
-              />
-              {errors.picks !== null && <span className="field-error">{errors.picks}</span>}
-            </>
-          )}
-          {isDevice && (
-            <>
-              <NameField
-                value={name}
-                max={MAX_DEVICE_NAME}
-                label="Device name"
-                placeholder="Pixel 9"
-                error={errors.name}
-                autoFocus
-                onChange={(value) => {
-                  setName(value);
-                  setNameEdited(true);
-                }}
-              />
-              <p className="matrix-note">
-                A paired device gets a one-time service token inside a group and inherits that group&apos;s
-                Wires.
-              </p>
-              {sets.length > 0 && (
-                <Segmented
-                  label="Device group"
-                  options={[
-                    { value: "existing", label: "Join existing group" },
-                    { value: "new", label: "New group for this device" },
-                  ]}
-                  value={groupMode}
-                  onChange={setGroupMode}
-                />
-              )}
-              {existing ? (
-                <div className="pick" role="group" aria-label="Group">
-                  {sets.map((set) => (
-                    <Button
-                      key={set.id}
-                      size="sm"
-                      pressed={set.id === existingSetId}
-                      onClick={() => setExistingSetId(set.id)}
-                    >
-                      <Icon name="people" /> {`${set.name} · ${plural(roomCounts.get(set.id) ?? 0, "room")}`}
-                    </Button>
-                  ))}
-                </div>
-              ) : (
+          {/* A made Member keeps its kind and details: a retry only sends what is left. */}
+          <fieldset className="nmw-fields" disabled={createdId !== null}>
+            <span className="label">{KIND_TITLE[kind]}</span>
+            {kind === "person" && (
+              <>
                 <Field
-                  label="New group name"
-                  value={deviceGroupName}
-                  maxLength={MAX_NAME}
-                  placeholder="Pixel 9"
-                  error={errors.group}
-                  onChange={(event) => {
-                    setGroupName(event.target.value);
-                    setGroupNameEdited(true);
+                  label="Email address"
+                  type="email"
+                  value={email}
+                  placeholder="alex@example.com"
+                  spellCheck={false}
+                  autoFocus
+                  error={errors.identity ?? errors.duplicate}
+                  onChange={(event) => setEmail(event.target.value)}
+                />
+                {email.trim() !== normalizeEmail(email) && errors.identity === null && (
+                  <p className="matrix-note">{`Stored as ${normalizeEmail(email)} to match Cloudflare Access.`}</p>
+                )}
+                <NameField
+                  value={nameValue}
+                  max={MAX_NAME}
+                  placeholder="alex"
+                  error={errors.name}
+                  onChange={(value) => {
+                    setName(value);
+                    setNameEdited(true);
                   }}
                 />
-              )}
-            </>
-          )}
+              </>
+            )}
+            {kind === "repo" && (
+              <>
+                <Field
+                  label="Repository (owner/name)"
+                  value={externalId}
+                  placeholder="owner/repo"
+                  spellCheck={false}
+                  autoFocus
+                  error={errors.identity ?? errors.duplicate}
+                  onChange={(event) => setExternalId(event.target.value)}
+                />
+                {externalId.trim() !== "" && repo !== externalId.trim() && errors.identity === null && (
+                  <p className="matrix-note">{`Normalized to ${repo}`}</p>
+                )}
+                <NameField
+                  value={nameValue}
+                  max={MAX_NAME}
+                  placeholder="owner/repo"
+                  error={errors.name}
+                  onChange={(value) => {
+                    setName(value);
+                    setNameEdited(true);
+                  }}
+                />
+                <p className="matrix-note">
+                  GitHub Actions OIDC also makes a repo Member on its first deploy when the owner is trusted.
+                  Add it here to wire its Rooms beforehand.
+                </p>
+              </>
+            )}
+            {(kind === "token" || kind === "place") && (
+              <>
+                <NameField
+                  value={nameValue}
+                  max={MAX_NAME}
+                  placeholder={kind === "token" ? "ci-bot" : "studio"}
+                  error={errors.name}
+                  autoFocus
+                  onChange={(value) => {
+                    setName(value);
+                    setNameEdited(true);
+                  }}
+                />
+                <Field
+                  label={kind === "token" ? "Service token client id" : "Machine id"}
+                  className="mono"
+                  value={externalId}
+                  placeholder={kind === "token" ? "abc123.access" : "<placeId>/<plugin>:<subject>"}
+                  spellCheck={false}
+                  error={errors.identity ?? errors.duplicate}
+                  onChange={(event) => setExternalId(event.target.value)}
+                />
+                {kind === "token" && (
+                  <>
+                    <Field
+                      label="Access service token id (optional)"
+                      className="mono"
+                      value={serviceTokenId}
+                      placeholder="tok-1"
+                      spellCheck={false}
+                      error={errors.tokenId}
+                      onChange={(event) => setServiceTokenId(event.target.value)}
+                    />
+                    <p className="matrix-note">
+                      Needed to open Access-protected apps and sites (K-402). Leave blank for op-only or /mcp
+                      tokens.
+                    </p>
+                  </>
+                )}
+                {kind === "place" && (
+                  <p className="matrix-note">
+                    A machine that joins through the Machines panel gets its identity by itself. Use this only
+                    to register an attested sub-identity before it calls.
+                  </p>
+                )}
+              </>
+            )}
+            {kind === "set" && (
+              <>
+                <NameField
+                  value={nameValue}
+                  max={MAX_NAME}
+                  placeholder="family"
+                  error={errors.name}
+                  autoFocus
+                  onChange={(value) => {
+                    setName(value);
+                    setNameEdited(true);
+                  }}
+                />
+                {sets.some((set) => set.name === shownName) && (
+                  <p className="matrix-note">Another group has this name already.</p>
+                )}
+                <GroupPicker
+                  graph={graph}
+                  picked={picked}
+                  onPicked={setPicked}
+                  search={pickSearch}
+                  onSearch={setPickSearch}
+                />
+                {errors.picks !== null && <span className="field-error">{errors.picks}</span>}
+              </>
+            )}
+            {isDevice && (
+              <>
+                <NameField
+                  value={name}
+                  max={MAX_DEVICE_NAME}
+                  label="Device name"
+                  placeholder="Pixel 9"
+                  error={errors.name}
+                  autoFocus
+                  onChange={(value) => {
+                    setName(value);
+                    setNameEdited(true);
+                  }}
+                />
+                <p className="matrix-note">
+                  A paired device gets a one-time service token inside a group and inherits that group&apos;s
+                  Wires.
+                </p>
+                {joinSet !== null ? (
+                  <p className="matrix-note">{`The device joins the group ${joinSet.name}.`}</p>
+                ) : (
+                  sets.length > 0 && (
+                    <Segmented
+                      label="Device group"
+                      options={[
+                        { value: "existing", label: "Join existing group" },
+                        { value: "new", label: "New group for this device" },
+                      ]}
+                      value={groupMode}
+                      onChange={setGroupMode}
+                    />
+                  )
+                )}
+                {joinSet !== null ? null : existing ? (
+                  <div className="pick" role="group" aria-label="Group">
+                    {sets.map((set) => (
+                      <Button
+                        key={set.id}
+                        size="sm"
+                        pressed={set.id === existingSetId}
+                        onClick={() => setExistingSetId(set.id)}
+                      >
+                        <Icon name="people" />{" "}
+                        {`${set.name} · ${plural(roomCounts.get(set.id) ?? 0, "room")}`}
+                      </Button>
+                    ))}
+                  </div>
+                ) : (
+                  <Field
+                    label="New group name"
+                    value={groupNameValue}
+                    maxLength={MAX_NAME}
+                    placeholder="Pixel 9"
+                    error={errors.group}
+                    onChange={(event) => {
+                      setGroupName(event.target.value);
+                      setGroupNameEdited(true);
+                    }}
+                  />
+                )}
+              </>
+            )}
+          </fieldset>
         </form>
       )}
 
       {step === "access" && kind !== null && (
         <div className="nmw-access">
+          {joinSet !== null && !isDevice && (
+            <p className="matrix-note">{`After it is made, ${shownName} joins the group ${joinSet.name}.`}</p>
+          )}
           {existingSet !== null && (
             <div className="panel-note nmw-widen" role="note">
               <p>
                 {`Wires added here go on the group ${existingSet.name}, so all ${plural(leavesOf(graph, existingSet.id).size, "member")} of ${existingSet.name} get them too.`}
               </p>
-              {createdId === null && (
+              {createdId === null && joinSet === null && (
                 <Button size="sm" onClick={() => setGroupMode("new")}>
                   {`Switch to new group "${name.trim()}"`}
                 </Button>

@@ -139,7 +139,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
   - `room.move` (Folder reparent): requires `control` on the Folder and destination Room.
   - `wire.set`: requires `control` on the target Room/Card.
   - `card.delete` / `room.delete`: requires `control` on the target. A place that still runs cards, and a non-empty Room or Folder stay.
-  - `member.set`, `member.delete`, `pause.set`, a new top-level Room and `room.turn_into_room`: require `control` on `kitshn`. `member.delete` also deletes the Wires of the Member and its place in Member sets; it keeps `everyone`, a machine whose place card exists, and a Member that approves a Wire (`asks`).
+  - `member.set`, `member.delete`, `pause.set`, a new top-level Room and `room.turn_into_room`: require `control` on `kitshn`. `member.delete` also deletes the Wires of the Member and its place in Member sets; it keeps `everyone`, a machine whose place card exists, a token (`device.revoke` also deletes its Access service token), and a Member that approves a Wire (`asks`), also as the last leaf of an approver set. Undo brings back the Member, its Wires and its set places, not its Asks.
   - Approvers cannot grant above their own level.
 - **Two guardrails:**
   1. Tokens, repos, machines and `everyone` on a `needsPasskey: true` Wire get nothing from it.

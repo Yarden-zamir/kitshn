@@ -131,6 +131,39 @@ export class Writer {
   }
 }
 
+/**
+ * Why the `before` row of `entry` cannot come back now, or null. A later change can take the identity of a deleted
+ * leaf, or remove a row that the old row names: a member of a set, or the target, Member or approver of a Wire. The
+ * check reads the store, so rows that the same Undo restored before this one count.
+ */
+export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null {
+  if (entry.before === null) return null;
+  const member = (id: string) => store.getMember(sql, id) !== null;
+  switch (entry.table) {
+    case "members": {
+      const { member: row, memberIds } = entry.before;
+      if (row.kind === "leaf") {
+        const holder = store.leafIdOf(sql, row.verifier, row.externalId);
+        if (holder !== null && holder !== row.id)
+          return `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
+      }
+      const gone = memberIds.filter((id) => !member(id));
+      return gone.length > 0 ? `The members ${gone.join(", ")} of set ${row.id} are gone.` : null;
+    }
+    case "wires": {
+      const { targetKind, targetId, who, asks } = entry.before;
+      const target = targetKind === "room" ? store.getRoom(sql, targetId) : store.getCard(sql, targetId);
+      if (target === null) return `The ${targetKind} ${targetId} of Wire ${entry.id} is gone.`;
+      if (!member(who)) return `Member ${who} of Wire ${entry.id} is gone.`;
+      if (asks !== null && !member(asks)) return `The approver ${asks} of Wire ${entry.id} is gone.`;
+      return null;
+    }
+    case "rooms":
+    case "cards":
+      return null;
+  }
+}
+
 export const encodePatch = (patch: readonly RowPatch[]): store.Json => Schema.encodeSync(Patch)(patch);
 
 export interface StoredChange {

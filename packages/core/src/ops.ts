@@ -205,7 +205,7 @@ export const kernelOps = {
     input: Schema.Struct({ memberId: MemberId }),
     output: Changed,
     description:
-      "Delete a Member, its Wires and its place in Member sets. The everyone Member, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
+      "Delete a person, repo or set Member, its Wires and its place in Member sets. Revoke a token with device.revoke. The everyone Member, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
     ask: { text: "delete the Member {memberId}" },
   }),
   "place.set_labels": defineOp({

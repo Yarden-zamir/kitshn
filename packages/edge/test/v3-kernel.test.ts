@@ -1612,6 +1612,72 @@ describe("member.delete", () => {
     expect(await inDb(object, (sql) => getMember(sql, "ci"))).not.toBeNull();
   });
 
+  it("refuses a token and the last leaf of a set that approves a Wire", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "approvers", kind: "set", body: { name: "approvers" } });
+      addMemberEdge(sql, "approvers", "bob");
+      putWire(sql, wire("w-asked", { targetId: "lab", who: "ci", level: "view", asks: "approvers" }));
+    });
+    const refusal = async (memberId: string) =>
+      (await op(object, "ana", "member.delete", { memberId })).body.error?.message;
+    expect(await refusal("agent")).toContain("device.revoke");
+    expect(await refusal("bob")).toContain("w-asked");
+    expect(await inDb(object, (sql) => membersOf(sql, "approvers"))).toEqual(["bob"]);
+  });
+
+  it("undoes the Undo of a delete, so the Member is gone again", async () => {
+    const object = await seedSets();
+    const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
+    const undone = await op(object, "ana", "change.undo", { changeId: deleted.body.data?.changeId });
+    expect(undone.body.ok).toBe(true);
+    const again = await op(object, "ana", "change.undo", { changeId: undone.body.data?.changeId });
+    expect(again.body.ok).toBe(true);
+    expect(await inDb(object, (sql) => [getMember(sql, "bob"), getWire(sql, "w-lab")])).toEqual([null, null]);
+  });
+
+  it("refuses an Undo that a later change made impossible, as invalid", async () => {
+    const undoCode = async (object: string, changeId: unknown) =>
+      (await op(object, "ana", "change.undo", { changeId })).body.error;
+
+    // The identity of the deleted leaf belongs to a new Member now.
+    const taken = await seedSets();
+    const bob = await op(taken, "ana", "member.delete", { memberId: "bob" });
+    const remade = await op(taken, "ana", "member.set", {
+      memberId: null,
+      name: "Bob again",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "bob@example.com",
+    });
+    expect(remade.body.ok).toBe(true);
+    expect(await undoCode(taken, bob.body.data?.changeId)).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("bob@example.com"),
+    });
+
+    // A member of the deleted set is gone.
+    const child = await seedSets();
+    const crew = await op(child, "ana", "member.delete", { memberId: "crew" });
+    expect((await op(child, "ana", "member.delete", { memberId: "ci" })).body.ok).toBe(true);
+    expect(await undoCode(child, crew.body.data?.changeId)).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("ci"),
+    });
+
+    // The card of a deleted Wire is gone.
+    const card = await seed();
+    await inDb(card, (sql) =>
+      putWire(sql, wire("w-site", { targetKind: "card", targetId: "site", who: "ci" })),
+    );
+    const ci = await op(card, "ana", "member.delete", { memberId: "ci" });
+    expect((await op(card, "ana", "card.delete", { cardId: "site" })).body.ok).toBe(true);
+    expect(await undoCode(card, ci.body.data?.changeId)).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("site"),
+    });
+  });
+
   it("runs during a Pause, since it only lowers access", async () => {
     const object = await seed();
     expect((await op(object, "ana", "pause.set", { paused: true })).body.ok).toBe(true);

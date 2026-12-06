@@ -179,6 +179,16 @@
   cursor: pointer;
 }
 
+/* Step 2. The fieldset only locks the fields of a made Member. */
+.nmw-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 /* Step 2: the group picker. */
 .nmw-picks {
   display: grid;

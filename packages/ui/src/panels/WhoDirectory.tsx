@@ -17,7 +17,8 @@ export interface WhoDirectoryProps {
   readonly filter: WhoFilter;
   readonly onFilter: (filter: WhoFilter) => void;
   readonly selected: MemberId | null;
-  readonly onSelect: (memberId: MemberId) => void;
+  /** `open: false` for the arrow keys, which keep the focus in the list. */
+  readonly onSelect: (memberId: MemberId, open?: boolean) => void;
   /** Enter on a row: the Inspector takes the focus. */
   readonly onOpen: () => void;
   readonly searchRef: RefObject<HTMLInputElement | null>;
@@ -70,7 +71,7 @@ export function WhoDirectory(props: WhoDirectoryProps) {
     event.preventDefault();
     const row = ordered[next];
     if (row) {
-      props.onSelect(row.member.id);
+      props.onSelect(row.member.id, false);
       document.getElementById(optionId(row.member.id))?.scrollIntoView?.({ block: "nearest" });
     }
   };
@@ -114,7 +115,11 @@ export function WhoDirectory(props: WhoDirectoryProps) {
         role="listbox"
         tabIndex={0}
         aria-label="Members"
-        aria-activedescendant={selected === null ? undefined : optionId(selected)}
+        aria-activedescendant={
+          selected !== null && ordered.some((row) => row.member.id === selected)
+            ? optionId(selected)
+            : undefined
+        }
         onKeyDown={onKeyDown}
       >
         {ordered.length === 0 && <p className="muted who-empty">No Member matches.</p>}

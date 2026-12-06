@@ -153,8 +153,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [memberEdit, setMemberEdit] = useState<MemberId | null>(null);
   /** The New Member wizard and how it opened. */
   const [wizard, setWizard] = useState<NewMemberLaunch | null>(null);
-  /** The Member that the Who panel opens on. */
-  const [whoInit, setWhoInit] = useState<MemberId | null>(null);
+  /** The Member that the Who panel shows: each request has a new `nonce`, so an open panel follows it too. */
+  const [whoInit, setWhoInit] = useState<{ readonly memberId: MemberId | null; readonly nonce: number }>({
+    memberId: null,
+    nonce: 0,
+  });
   /** The Member that the map highlights, mirrored from the map for the Who panel lens. */
   const [mapWho, setMapWho] = useState<MemberId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -266,7 +269,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setOpenCard(null);
     setSelection(NO_CARDS);
     setHistoryInit(null);
-    if (name === "who") setWhoInit(mapWho);
+    if (name === "who") setWhoInit((before) => ({ memberId: mapWho, nonce: before.nonce + 1 }));
     setPanel(name);
   };
   /** Opens the History on one card, Room or Member. */
@@ -315,9 +318,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setOpenCard(null);
     setSelection(NO_CARDS);
     setSpotlight(null);
-    setWhoInit(memberId);
+    setWhoInit((before) => ({ memberId, nonce: before.nonce + 1 }));
     setPanel("who");
   }, []);
+  /** `+ New Member…` of a Wire editor: the wizard starts with that target and level. */
+  const newMemberFor = useCallback(
+    (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
+    [],
+  );
   const openInbox = () => {
     closePanel();
     setOpenCard(null);
@@ -373,18 +381,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
 
   const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
-  /** After the wizard made a Member: the group of `addToSetId` takes it, then the caller hears of it. */
-  const created = async (launch: NewMemberLaunch, memberId: MemberId) => {
-    const group = launch.addToSetId === undefined ? undefined : ready?.members.get(launch.addToSetId);
-    if (group?.kind === "set" && !group.memberIds.includes(memberId))
-      await store.run("member.set", {
-        memberId: group.id,
-        name: group.name,
-        kind: "set",
-        memberIds: [...group.memberIds, memberId],
-      });
-    launch.onCreated?.(memberId);
-  };
 
   const paletteEntries = (graph: Graph): PaletteEntry[] => [
     { id: "new-room", group: "Action", label: "New Room", run: () => setNewRoom(true) },
@@ -610,7 +606,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onOpenHistory={openHistory}
               onHighlightChange={setMapWho}
               onInspectMember={inspectMember}
-              onNewMember={(target, level) => setWizard({ initialTarget: target, initialLevel: level })}
+              onNewMember={newMemberFor}
               ref={map}
             />
             {panel === "who" && (
@@ -621,7 +617,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 store={store}
                 devices={source.devices}
                 asks={whoAsks}
-                initialMemberId={whoInit}
+                initialMemberId={whoInit.memberId}
+                initialNonce={whoInit.nonce}
                 focused={mapWho}
                 onFocusMember={(memberId) => map.current?.highlight(memberId)}
                 onOpenNewMember={setWizard}
@@ -737,7 +734,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 nav={entityNav}
                 onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
-                onNewMember={(target, level) => setWizard({ initialTarget: target, initialLevel: level })}
+                onNewMember={newMemberFor}
                 onClose={closeCardPanel}
               />
             )}
@@ -781,6 +778,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             initialTarget={wizard.initialTarget}
             initialLevel={wizard.initialLevel}
             initialMemberIds={wizard.initialMemberIds}
+            addToSetId={wizard.addToSetId}
             onOpenMachines={
               snapshot.admin
                 ? () => {
@@ -789,7 +787,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                   }
                 : undefined
             }
-            onCreated={(memberId) => void created(wizard, memberId)}
+            onCreated={wizard.onCreated}
             onClose={() => setWizard(null)}
           />
         )}
