@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Button } from "./Button.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { Field } from "./Field.tsx";
@@ -154,6 +154,173 @@ describe("primitives", () => {
     fireEvent.keyDown(panel, { key: "Escape" });
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  describe("OverlayPanel resize", () => {
+    const KEY = "kitshn.panel.width";
+    const DEFAULT_RENDERED = 429;
+    // happy-dom has no layout: mimic `.overlay:not(.enlarged)` (`min(var(--overlay-width, 26rem), calc(100% - 24px))`).
+    const renderPanel = (viewport = 1024) => {
+      Object.defineProperty(window, "innerWidth", { value: viewport, configurable: true, writable: true });
+      const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (this.getAttribute("role") !== "dialog") return { width: 0 } as DOMRect;
+        const raw = Number.parseFloat(this.style.getPropertyValue("--overlay-width"));
+        const target = Number.isFinite(raw) ? raw : DEFAULT_RENDERED;
+        return { width: Math.min(target, window.innerWidth - 24) } as DOMRect;
+      });
+      const view = render(
+        <OverlayPanel heading="Logs" onClose={() => {}}>
+          lines
+        </OverlayPanel>,
+      );
+      const panel = screen.getByRole("dialog", { name: "Logs" });
+      return {
+        ...view,
+        panel,
+        handle: screen.getByRole("separator", { name: "Resize panel" }),
+        restore: () => rectSpy.mockRestore(),
+      };
+    };
+    const width = (panel: HTMLElement) => panel.style.getPropertyValue("--overlay-width");
+    const dragBy = (handle: HTMLElement, dx: number) => {
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 500 + dx });
+      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 500 + dx });
+    };
+
+    beforeEach(() => localStorage.clear());
+
+    it("measures the rendered default width and clamps drag to min/max", () => {
+      const { panel, handle, restore } = renderPanel();
+      try {
+        expect(width(panel)).toBe("");
+        expect(handle.getAttribute("aria-valuenow")).toBe("429");
+        expect(handle.getAttribute("aria-valuemin")).toBe("320");
+        expect(handle.getAttribute("aria-valuemax")).toBe("1000");
+
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+        expect(panel.dataset["resizing"]).toBe("true");
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 400 });
+        expect(width(panel)).toBe("529px");
+        fireEvent.pointerUp(handle, { pointerId: 1, clientX: 400 });
+        expect(panel.dataset["resizing"]).toBeUndefined();
+        expect(localStorage.getItem(KEY)).toBe("529");
+
+        dragBy(handle, 50);
+        expect(width(panel)).toBe("479px");
+        dragBy(handle, 400);
+        expect(width(panel)).toBe("320px");
+        dragBy(handle, -2000);
+        expect(width(panel)).toBe("1000px");
+        expect(handle.getAttribute("aria-valuenow")).toBe("1000");
+      } finally {
+        restore();
+      }
+    });
+
+    it("does not commit on a plain click and reverts on pointercancel", () => {
+      const { panel, handle, restore } = renderPanel();
+      try {
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+        fireEvent.pointerUp(handle, { pointerId: 1, clientX: 500 });
+        expect(width(panel)).toBe("");
+        expect(localStorage.getItem(KEY)).toBeNull();
+
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 440 });
+        expect(width(panel)).toBe("489px");
+        fireEvent.pointerCancel(handle, { pointerId: 1, clientX: 440 });
+        expect(panel.dataset["resizing"]).toBeUndefined();
+        expect(width(panel)).toBe("");
+        expect(localStorage.getItem(KEY)).toBeNull();
+      } finally {
+        restore();
+      }
+    });
+
+    it("ignores non-primary pointer buttons and bad stored values", () => {
+      for (const bad of ["abc", "-50", "0", "", "NaN", "Infinity"]) {
+        localStorage.setItem(KEY, bad);
+        const { panel, handle, unmount, restore } = renderPanel();
+        try {
+          expect(width(panel)).toBe("");
+          fireEvent.pointerDown(handle, { button: 2, pointerId: 1, clientX: 500 });
+          fireEvent.pointerMove(handle, { pointerId: 1, clientX: 300 });
+          expect(width(panel)).toBe("");
+          expect(panel.dataset["resizing"]).toBeUndefined();
+        } finally {
+          unmount();
+          restore();
+        }
+      }
+    });
+
+    it("clamps ARIA and narrows on the first ArrowRight when stored width exceeds viewport", () => {
+      localStorage.setItem(KEY, "900.4");
+      const { panel, handle, restore } = renderPanel(800);
+      try {
+        expect(width(panel)).toBe("900px");
+        expect(handle.getAttribute("aria-valuemax")).toBe("776");
+        expect(handle.getAttribute("aria-valuenow")).toBe("776");
+
+        // A plain click does not overwrite the stored 900 preference with the clamped 776.
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+        fireEvent.pointerUp(handle, { pointerId: 1, clientX: 500 });
+        expect(localStorage.getItem(KEY)).toBe("900.4");
+
+        // First ArrowRight narrows immediately from the rendered 776px.
+        fireEvent.keyDown(handle, { key: "ArrowRight" });
+        expect(width(panel)).toBe("752px");
+        expect(localStorage.getItem(KEY)).toBe("752");
+      } finally {
+        restore();
+      }
+    });
+
+    it("restores the stored width on remount and resets on double click or Home", () => {
+      const first = renderPanel();
+      try {
+        dragBy(first.handle, -71);
+        expect(width(first.panel)).toBe("500px");
+      } finally {
+        first.unmount();
+        first.restore();
+      }
+
+      const second = renderPanel();
+      try {
+        expect(width(second.panel)).toBe("500px");
+        fireEvent.doubleClick(second.handle);
+        expect(width(second.panel)).toBe("");
+        expect(localStorage.getItem(KEY)).toBeNull();
+
+        fireEvent.keyDown(second.handle, { key: "ArrowLeft" });
+        expect(width(second.panel)).toBe("453px");
+        fireEvent.keyDown(second.handle, { key: "ArrowLeft", shiftKey: true });
+        expect(width(second.panel)).toBe("533px");
+        fireEvent.keyDown(second.handle, { key: "ArrowRight", shiftKey: true });
+        expect(width(second.panel)).toBe("453px");
+        fireEvent.keyDown(second.handle, { key: "Home" });
+        expect(width(second.panel)).toBe("");
+        expect(localStorage.getItem(KEY)).toBeNull();
+      } finally {
+        second.restore();
+      }
+    });
+
+    it("hides the handle while enlarged and places it after header controls in Tab order", async () => {
+      const { panel, handle, restore } = renderPanel();
+      try {
+        const focusables = [...panel.querySelectorAll("button, [role='separator']")];
+        expect(focusables.at(-1)).toBe(handle);
+        await userEvent.click(screen.getByRole("button", { name: "Enlarge" }));
+        expect(screen.queryByRole("separator")).toBeNull();
+      } finally {
+        restore();
+      }
+    });
   });
 
   it("Tooltip shows 300 ms after hover, at once on focus, from a portal", () => {
