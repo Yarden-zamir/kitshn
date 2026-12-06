@@ -49,7 +49,7 @@ import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { NO_ASK_HINT, machineZoneRefusal, type Caller } from "../src/v3/kernel/op.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
-import { syncZoneCards } from "../src/v3/kernel/zones.ts";
+import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
 import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
   MACHINE_OFFLINE_GRACE_MS,
@@ -4177,6 +4177,25 @@ describe("machine.join (an op on the Room of the new machine)", () => {
   });
 });
 
+describe("machine.join for everyone", () => {
+  it("refuses everyone, even with a Wire on the Room", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => putWire(sql, wire("w-everyone-team", { who: "everyone" })));
+    const response = await worker.fetch(
+      new Request("https://kit.example.com/public/op/machine.join", {
+        method: "POST",
+        headers: { [TEST_OBJECT_HEADER]: object },
+        body: JSON.stringify({ roomId: "team" }),
+      }),
+      testEnv,
+    );
+    expect(response.status).toBe(403);
+    expect(
+      await inDb(object, (sql) => sql.exec("SELECT * FROM plugin_kv WHERE plugin_kind = 'join'").toArray()),
+    ).toEqual([]);
+  });
+});
+
 describe("room.create gives its creator the new top-level Room", () => {
   const wiresOn = (object: string, roomId: string) =>
     inDb(object, (sql) => [...loadGraph(sql).wires.values()].filter((each) => each.targetId === roomId));
@@ -4202,6 +4221,52 @@ describe("room.create gives its creator the new top-level Room", () => {
       expect(checkK105(loadGraph(sql), Date.now()).ok).toBe(true);
     });
     expect(await wiresOn(object, roomId)).toEqual([]);
+  });
+
+  it('adds none for a creator that already runs every op on kitshn, timed or ops: ["*"]', async () => {
+    const object = await seed();
+    const endsAt = Date.now() + HOUR;
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-agent-all", { targetId: KITSHN_ROOM_ID, who: "agent", ops: ["*"] }));
+      putWire(sql, wire("w-bob-timed", { targetId: KITSHN_ROOM_ID, who: "bob", endsAt }));
+    });
+    const byAgent = await op(object, "agent", "room.create", { name: "Agent's", parentRoomId: null });
+    expect(byAgent.status).toBe(200);
+    expect(await wiresOn(object, String(byAgent.body.data?.roomId))).toEqual([]);
+    const byBob = await op(object, "bob", "room.create", { name: "Bob's", parentRoomId: null });
+    expect(byBob.status).toBe(200);
+    expect(await wiresOn(object, String(byBob.body.data?.roomId))).toEqual([]);
+  });
+
+  it("never gives a creator Wire that lasts longer or needs less login than the grant behind it", async () => {
+    const object = await seed();
+    const endsAt = Date.now() + HOUR;
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-bob-rooms", {
+          targetId: KITSHN_ROOM_ID,
+          who: "bob",
+          ops: ["room.create"],
+          needsPasskey: true,
+          endsAt,
+        }),
+      ),
+    );
+    const created = await op(
+      object,
+      "bob",
+      "room.create",
+      { name: "Bob's", parentRoomId: null },
+      {
+        passkeyRoute: true,
+        passkeyApp: true,
+      },
+    );
+    expect(created.status).toBe(200);
+    expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
+      { who: "bob", level: "control", ops: null, needsPasskey: true, endsAt },
+    ]);
   });
 
   it("adds none for an owner or for a Folder", async () => {
@@ -4316,6 +4381,77 @@ describe("zone cards", () => {
         })
       ).status,
     ).toBe(200);
+  });
+
+  it("refuses previewOf from card ops, and a preview's app counts only for a controller of it", async () => {
+    const object = await seed();
+    await withZones(object, ["example.com"]);
+    const set = await op(object, "ci", "card.set_data", { cardId: "app", data: { previewOf: "site" } });
+    expect(set.body.error?.code).toBe("invalid");
+    const made = await op(object, "ci", "card.create", {
+      kind: "file",
+      roomId: "team",
+      placeId: null,
+      body: { previewOf: "site" },
+    });
+    expect(made.body.error?.code).toBe("invalid");
+    expect(
+      (await op(object, "ana", "card.set_data", { cardId: "site", data: { hostname: "site.example.com" } }))
+        .status,
+    ).toBe(200);
+    const claim = (previewOf: string) =>
+      inDb(object, (sql) => {
+        const graph = loadGraph(sql);
+        return zoneClaimRefusal(
+          graph,
+          claimedHostnames(sql, graph),
+          [{ memberId: "ci" as MemberId, passkey: false }],
+          { cardId: "worker" as CardId, hostnames: ["worker.example.com"], previewOf: previewOf as CardId },
+          "cf-app.deploy",
+          Date.now(),
+        );
+      });
+    // ci controls no card in lab, so site's zone gives it nothing; it controls app, which holds app.example.com.
+    expect(await claim("site")).toContain(ZONE);
+    expect(await claim("app")).toBeNull();
+  });
+
+  it("lets a machine claim through its joiner's passkey Wire, or through a Wire of its own", async () => {
+    const object = await seed();
+    await withZones(object, ["example.com"]);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true })),
+    );
+    const passkey = { passkeyRoute: true, passkeyApp: true };
+    const place = await joinWith(
+      object,
+      String((await op(object, "ana", "machine.join", {}, passkey)).body.data?.token),
+    );
+    const refusal = () =>
+      inDb(object, (sql) => {
+        const graph = loadGraph(sql);
+        return machineZoneRefusal(
+          graph,
+          claimedHostnames(sql, graph),
+          place.id as CardId,
+          { cardId: place.id as CardId, hostnames: ["t3.example.com"] },
+          "zone.expose",
+          Date.now(),
+        );
+      });
+    expect(await refusal()).toBeNull();
+    // The joiner leaves: the machine claims nothing until an owner wires it to the zone card.
+    await inDb(object, (sql) => {
+      const card = getCard(sql, place.id)!;
+      const body = card.body as { machine: { [key: string]: Json } };
+      putCard(sql, { ...card, body: { ...body, machine: { ...body.machine, joinedBy: "gone" } } });
+    });
+    expect(await refusal()).toContain(ZONE);
+    const leaf = await inDb(object, (sql) => findLeaf(loadGraph(sql), "place", place.id));
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-machine-zone", { targetKind: "card", targetId: ZONE, who: leaf!, level: "use" })),
+    );
+    expect(await refusal()).toBeNull();
   });
 
   it("lets a machine claim a new hostname only as far as the Member that joined it may", async () => {

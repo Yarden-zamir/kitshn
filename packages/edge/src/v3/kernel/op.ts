@@ -12,6 +12,7 @@ import {
   PAUSE_MODES,
   PLACE_KIND,
   ZONE_KIND,
+  EVERY_OP,
   asTarget,
   callerLeaves,
   cardTarget,
@@ -50,10 +51,12 @@ import {
   type OpResult,
   type PauseMode,
   type Refuse,
+  type Ask as AskVerdict,
   type Requirement,
   type RoomId,
   type Run,
   type Target,
+  type Wire,
   type WireId,
   UnknownPlaceholder,
   askBinding,
@@ -84,7 +87,7 @@ import {
 import { Writer, encodePatch, hasDependents, readChange, restoreConflict, touchedLater } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
-import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
@@ -195,9 +198,11 @@ export function pluginCardRefusal(
 
 /**
  * Why a machine may not claim these hostnames for a card of its own (a bare plugin call or a daemon exposure), or null.
- * A machine acts with the zone grants of the Member that joined it, so a machine that a non-owner joins into a Room
- * claims no more of a zone than that Member may. A machine with no recorded joiner joined before joins took a Room,
- * through the owner-only route, so it keeps claiming as before.
+ * It may when its own place leaf holds a standing `use` Wire on the zone card (an owner can wire a machine whose joiner
+ * left), or when the Member that joined it does. The joiner counts a passkey: a daemon cannot tap one for each
+ * exposure, and the joiner proved one when its Wire asked for it at `machine.join`. So a machine that a non-owner joins
+ * into a Room claims no more of a zone than that Member may. A machine with no recorded joiner joined before joins took
+ * a Room, through the owner-only route, so it keeps claiming as before.
  */
 export function machineZoneRefusal(
   graph: Graph,
@@ -209,7 +214,12 @@ export function machineZoneRefusal(
 ): string | null {
   const joinedBy = placeMachines(graph).get(placeId)?.joinedBy;
   if (joinedBy === undefined) return null;
-  return zoneClaimRefusal(graph, claimed, joinedBy as MemberId, false, claim, op, now);
+  const leaf = findLeaf(graph, "place", placeId);
+  const claimers = [
+    ...(leaf === null ? [] : [{ memberId: leaf, passkey: false }]),
+    { memberId: joinedBy as MemberId, passkey: true },
+  ];
+  return zoneClaimRefusal(graph, claimed, claimers, claim, op, now);
 }
 
 /** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
@@ -352,6 +362,10 @@ async function run(
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
   if (setsActions(call)) throw invalid("The actions of a card come from its deploy.");
+  if (setsBodyKey(call, PREVIEW_OF))
+    throw invalid("A preview card and its app come from deploy.preview_ensure, not from an op.");
+  if (call.op === "machine.join" && caller.memberId === EVERYONE_MEMBER_ID)
+    throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
   const text = renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {});
@@ -368,7 +382,6 @@ async function run(
   // Before the gate too: a Wire that gives more than the caller holds is refused whoever approves it.
   if (call.op === "wire.set") capWire(graph, caller, call.input, now);
 
-  if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
   // Only the ops that write a card body read the hostnames that cards hold.
   const claimed = writesCardBody(call) ? claimedHostnames(sql, graph) : new Map<string, CardId>();
   if (caller.plugin !== null) {
@@ -389,6 +402,8 @@ async function run(
       ? ({ kind: "run", approval: null } as const)
       : gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
+  // After the rule, so a caller without control learns nothing of the zone settings.
+  if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
   const used = gated.approval;
   if (call.op === "machine.join") {
     if (joinCode === null) throw new Error("machine.join needs its code");
@@ -758,14 +773,14 @@ function pickApprover(pending: readonly { readonly approvers: readonly MemberId[
 
 /** A granted Wire needs a passkey when every `asks` Wire that covers the caller does, so no grant lowers that bar. */
 function needsPasskey(graph: Graph, caller: Caller, requirement: Requirement, now: number) {
-  return effectiveAudience(graph, asTarget(requirement), now)
-    .grants.filter(
-      (grant) =>
-        callerLeaves(caller.memberId).has(grant.leafId) &&
-        grant.asks !== null &&
-        covers(grant, requirement, caller.passkey),
-    )
-    .every((grant) => grant.needsPasskey);
+  const asking = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
+    (grant) =>
+      callerLeaves(caller.memberId).has(grant.leafId) &&
+      grant.asks !== null &&
+      covers(grant, requirement, caller.passkey),
+  );
+  // A zone requirement that joins a first deploy's Ask (`gateDeployEnsure`) has no asks Wire of the caller.
+  return asking.length > 0 && asking.every((grant) => grant.needsPasskey);
 }
 
 function createAsk(
@@ -890,6 +905,11 @@ export async function gateDeployEnsure(
     readonly deploy?: AskSpec["deploy"];
     /** Input that the approval binds besides `text`, such as the suggestion of a first deploy. */
     readonly bind?: Readonly<Record<string, unknown>>;
+    /**
+     * Requirements that the caller may lack outright and still ask for, under the approvers of the rest: the zone cards
+     * of a first deploy, so one Ask covers the card and its hostnames. The approver must hold them (`evaluateAnswer`).
+     */
+    readonly askable?: readonly Requirement[];
     readonly now: number;
   },
 ): Promise<{ readonly chosenPlaceId: CardId | null; readonly answer: AskSpec["answer"] }> {
@@ -904,11 +924,7 @@ export async function gateDeployEnsure(
     ask: NO_ASK_HINT,
     plugin: null,
   };
-  const verdict = evaluateRule(
-    graph,
-    { caller: memberId, passkey: false, requirements: options.requirements },
-    options.now,
-  );
+  const verdict = askableVerdict(graph, memberId, options.requirements, options.askable ?? [], options.now);
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (approval !== null) {
@@ -936,6 +952,33 @@ export async function gateDeployEnsure(
     options.now,
   );
   throw new AskPendingSignal(outcome);
+}
+
+/**
+ * The rule for `requirements`, where a caller that lacks only some of `askable` still asks: those join the Ask under
+ * the approvers of the other pending requirements. A caller that runs the rest outright has no approver to ask, so it
+ * stays refused, as for a missing Room.
+ */
+function askableVerdict(
+  graph: Graph,
+  caller: MemberId,
+  requirements: readonly Requirement[],
+  askable: readonly Requirement[],
+  now: number,
+): Run | AskVerdict | Refuse {
+  const verdict = evaluateRule(graph, { caller, passkey: false, requirements }, now);
+  if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
+  if (!verdict.missing.every(({ requirement }) => askable.includes(requirement))) return verdict;
+  const lacking = verdict.missing.map(({ requirement }) => requirement);
+  const rest = requirements.filter((requirement) => !lacking.includes(requirement));
+  const others =
+    rest.length === 0 ? null : evaluateRule(graph, { caller, passkey: false, requirements: rest }, now);
+  if (others?.verdict !== "ask") return verdict;
+  const approvers = [...new Set(others.pending.flatMap((entry) => entry.approvers))];
+  return {
+    verdict: "ask",
+    pending: [...others.pending, ...lacking.map((requirement) => ({ requirement, approvers }))],
+  };
 }
 
 async function answer(
@@ -1056,6 +1099,8 @@ async function answer(
   const memberRequirement: Requirement | null = createsMembers(approvedWires)
     ? { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "member.set" }
     : null;
+  const isZoneCard = (requirement: Requirement) =>
+    requirement.targetKind === "card" && graph.cards.get(requirement.targetId)?.kind === ZONE_KIND;
   // The machine that the approver chooses replaces any machine that the Ask named when it was made, and so does a Room.
   const isPlace = (requirement: Requirement) =>
     requirement.targetKind === "card" && graph.cards.get(requirement.targetId)?.kind === PLACE_KIND;
@@ -1086,12 +1131,14 @@ async function answer(
     input.duration === "once"
       ? []
       : pendingWithChoice.map((entry) => ({
-          // A grant on the chosen machine stays on that card: its Room is not the Room of the app.
+          // A grant on the chosen machine or on a zone card stays on that card: its Room is not the Room of the app.
           shape: grantShape(
             graph,
             spec,
             entry,
-            entry.requirement === chosenRequirement ? { ...input, targetScope: "card" } : input,
+            entry.requirement === chosenRequirement || isZoneCard(entry.requirement)
+              ? { ...input, targetScope: "card" }
+              : input,
             endsAt,
           ),
         }));
@@ -1379,9 +1426,17 @@ function topLevelRoom(graph: Graph, id: RoomId) {
  * A1: the Actions of a card come only from a recipe deploy, which checks who may define them (`checkHostActions`), so
  * no kernel op writes `actions` into a card body.
  */
-const setsActions = (call: AnyCall): boolean =>
-  (call.op === "card.create" && Object.hasOwn(call.input.body, "actions")) ||
-  (call.op === "card.set_data" && Object.hasOwn(call.input.data, "actions"));
+const setsActions = (call: AnyCall): boolean => setsBodyKey(call, "actions");
+
+/**
+ * The body key of a preview card that names its app (deploy.ts). Recipes, backups and the zone rule trust it, so only
+ * `deploy.preview_ensure`, which checks `control` on that app, writes it.
+ */
+const PREVIEW_OF = "previewOf";
+
+const setsBodyKey = (call: AnyCall, key: string): boolean =>
+  (call.op === "card.create" && Object.hasOwn(call.input.body, key)) ||
+  (call.op === "card.set_data" && Object.hasOwn(call.input.data, key));
 
 function changesTopRoom(call: AnyCall): boolean {
   switch (call.op) {
@@ -1417,27 +1472,43 @@ function joinMachine(
 }
 
 /**
- * Whether the creator of a new top-level Room needs a direct `control` Wire on it: its own Wires on the top Room give it
- * no permanent full `control` there (an owner's do), so without one it could not see or manage the Room it made.
- * `everyone` gets none, so a Room never turns public by itself.
+ * The direct `control` Wire that the creator of a new top-level Room gets, or null. A creator whose Wires on the top
+ * Room already run every op there (`ops: null` or `ops: ["*"]` at `control`, timed or not) reaches the new Room through
+ * them and gets none. Any other creator (a holder of `ops: ["room.create"]`, or of an approved Ask) gets full `control`
+ * of the Room it made, but never longer or with a weaker login than the grants that let it create the Room: the Wire
+ * ends when the last of them ends and needs a passkey when all of them do. `everyone` gets none, so a Room never turns
+ * public by itself.
  */
-function needsCreatorWire(sql: SqlStorage, caller: Caller, roomId: RoomId, now: number): boolean {
-  if (caller.memberId === EVERYONE_MEMBER_ID) return false;
-  const grant = {
-    ...roomTarget(roomId),
-    level: "control",
-    ops: null,
-    needsPasskey: false,
-    asks: null,
-    endsAt: null,
-  } as const;
-  return !holdsGrant(loadGraph(sql), caller.memberId, caller.passkey, grant, now);
+function creatorWire(
+  graph: Graph,
+  caller: MemberId,
+  roomId: RoomId,
+  now: number,
+): Pick<Wire, "needsPasskey" | "endsAt"> | null {
+  if (caller === EVERYONE_MEMBER_ID) return null;
+  const leaves = callerLeaves(caller);
+  const mine = effectiveAudience(graph, roomTarget(roomId), now).grants.filter((grant) =>
+    leaves.has(grant.leafId),
+  );
+  const everyOp: Requirement = { ...roomTarget(roomId), level: "control", op: EVERY_OP };
+  if (mine.some((grant) => grant.asks === null && covers(grant, everyOp, true))) return null;
+  // The grants that let the caller create the Room: those that run it at once, else those of an approved Ask.
+  const create: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
+  const authorizing = mine.filter((grant) => covers(grant, create, true));
+  const direct = authorizing.filter((grant) => grant.asks === null);
+  const used = direct.length > 0 ? direct : authorizing;
+  if (used.length === 0) return null;
+  const ends = used.map((grant) => grant.endsAt);
+  return {
+    needsPasskey: used.every((grant) => grant.needsPasskey),
+    endsAt: ends.includes(null) ? null : Math.max(...ends.filter((end): end is number => end !== null)),
+  };
 }
 
 function execute(
   sql: SqlStorage,
   graph: Graph,
-  { memberId: caller, ...session }: Caller,
+  { memberId: caller }: Caller,
   call: AnyCall,
   now: number,
 ): OpOutput<OpName> {
@@ -1530,7 +1601,8 @@ function execute(
       const roomId = crypto.randomUUID() as RoomId;
       writer.room(roomId, { id: roomId, parentRoomId, name });
       // A Folder inherits its parent Room, which the creator controls; a top-level Room inherits only the top Room.
-      if (parentRoomId === null && needsCreatorWire(sql, { memberId: caller, ...session }, roomId, now)) {
+      const extra = parentRoomId === null ? creatorWire(loadGraph(sql), caller, roomId, now) : null;
+      if (extra !== null) {
         const wireId = crypto.randomUUID() as WireId;
         writer.wire(wireId, {
           id: wireId,
@@ -1539,9 +1611,8 @@ function execute(
           who: caller,
           level: "control",
           ops: null,
-          needsPasskey: false,
           asks: null,
-          endsAt: null,
+          ...extra,
         });
       }
       return { roomId, changeId: done(`room.create ${name}`) };

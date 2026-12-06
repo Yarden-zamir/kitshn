@@ -732,7 +732,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (claimant === undefined) return;
     const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
     const { memberId, passkey, op, now } = claimant;
-    const refused = zoneClaimRefusal(graph, claimed, memberId, passkey, claim, op, now);
+    const refused = zoneClaimRefusal(graph, claimed, [{ memberId, passkey }], claim, op, now);
     if (refused !== null) throw new PluginError("refused", `Refused: ${refused}.`);
   }
 

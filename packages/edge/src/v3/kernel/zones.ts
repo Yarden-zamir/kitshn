@@ -108,27 +108,42 @@ export const zoneRequirements = (
 ): Requirement[] =>
   newZoneCards(graph, claimed, claim).map((zone) => ({ ...cardTarget(zone), level: "use", op }));
 
+/** A Member that may claim, and whether its claim counts a passkey (a joiner proved one when it made the code). */
+export interface Claimer {
+  readonly memberId: MemberId;
+  readonly passkey: boolean;
+}
+
 /**
- * Why `memberId` may not claim these hostnames now, or null. For a path that cannot make an Ask: only a Wire that runs
- * the op at once counts. A Member that the graph no longer holds claims nothing.
+ * Why none of `claimers` may claim these hostnames now, or null. For a path that cannot make an Ask: only a standing
+ * Wire that runs the op at once counts, never one that asks. A Member that the graph no longer holds claims nothing. A
+ * preview's app (`claim.previewOf`) counts only for a claimer that controls that app card, so naming another card's id
+ * never borrows its zones.
  */
 export function zoneClaimRefusal(
   graph: Graph,
   claimed: ReadonlyMap<string, CardId>,
-  memberId: MemberId,
-  passkey: boolean,
+  claimers: readonly Claimer[],
   claim: HostClaim,
   op: string,
   now: number,
 ): string | null {
-  const requirements = zoneRequirements(graph, claimed, claim, op);
-  if (requirements.length === 0) return null;
+  const runs = (claimer: Claimer, requirements: readonly Requirement[]) =>
+    graph.members.has(claimer.memberId) &&
+    evaluateRule(graph, { caller: claimer.memberId, passkey: claimer.passkey, requirements }, now).verdict ===
+      "run";
+  const parent = claim.previewOf ?? null;
+  const controlsParent = (claimer: Claimer) =>
+    parent !== null &&
+    graph.cards.has(parent) &&
+    runs(claimer, [{ ...cardTarget(parent), level: "control", op }]);
+  const allowed = (claimer: Claimer) => {
+    const own = controlsParent(claimer) ? claim : { ...claim, previewOf: null };
+    const requirements = zoneRequirements(graph, claimed, own, op);
+    return requirements.length === 0 || runs(claimer, requirements);
+  };
+  const requirements = zoneRequirements(graph, claimed, { ...claim, previewOf: null }, op);
+  if (requirements.length === 0 || claimers.some(allowed)) return null;
   const zones = requirements.map((need) => zoneOfCard(need.targetId as CardId)).join(", ");
-  if (!graph.members.has(memberId)) return `a new hostname in ${zones} needs use on the zone card`;
-  const verdict = evaluateRule(graph, { caller: memberId, passkey, requirements }, now).verdict;
-  return verdict === "run"
-    ? null
-    : `a new hostname in ${zones} needs use on the zone card (${requirements
-        .map((need) => need.targetId)
-        .join(", ")})`;
+  return `a new hostname in ${zones} needs use on the zone card (${requirements.map((need) => need.targetId).join(", ")})`;
 }

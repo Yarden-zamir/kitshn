@@ -7,6 +7,7 @@ import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "../s
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
+  deleteWire,
   getCard,
   getRoom,
   putCard,
@@ -995,23 +996,31 @@ describe("zone cards on deploys", () => {
       instance.zoneNames = ["example.com", "other.org"];
       syncZoneCards(state.storage.sql, ["example.com", "other.org"]);
     });
-    // In Private only the owners reach the zone card, so the repo's Wire on Deployments gives no hostname in it.
-    const refused = await op(object, shop, "deploy.ensure_card", input);
-    expect(refused.status).toBe(403);
-    expect(refused.body.error?.message).toContain(ZONE);
-
-    // An owner moves the zone card into Deployments: the repo's asks Wire there now covers it, in one Ask.
-    expect((await op(object, ana, "card.move", { cardId: ZONE, toRoomId: "deployments" })).status).toBe(200);
+    // In Private the repo holds nothing on the zone card: the zone joins the first deploy's Ask, and a timed approval
+    // grants it on the zone card itself, not on Private.
     const asked = await op(object, shop, "deploy.ensure_card", input);
     expect(asked.status).toBe(202);
-    expect((await op(object, ana, "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    const view = await askView(object, ana, asked.body.askId!);
+    expect(view.text).toContain("shop.example.com");
+    const approved = await op(object, ana, "ask.answer", {
+      ...approveOnce(asked.body.askId!),
+      duration: "1h",
+      targetScope: "room",
+    });
+    expect(approved.body.ok).toBe(true);
     expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
       cardId: shopCard,
       created: true,
     });
+    await inDb(object, (sql) => {
+      const zoneWires = [...loadGraph(sql).wires.values()].filter((each) => each.targetId === ZONE);
+      expect(zoneWires).toMatchObject([
+        { targetKind: "card", who: "repo:acme/shop", level: "use", ops: ["deploy.ensure_card"] },
+      ]);
+      for (const each of zoneWires) deleteWire(sql, each.id);
+    });
 
     // Without any zone grant, the app keeps deploying: its card holds its hostname, and a preview shares its zone.
-    expect((await op(object, ana, "card.move", { cardId: ZONE, toRoomId: "private" })).status).toBe(200);
     expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
       cardId: shopCard,
       created: false,

@@ -4,6 +4,7 @@
 import {
   KITSHN_ROOM_ID,
   PLACE_KIND,
+  ZONE_KIND,
   callerLeaves,
   cardTarget,
   effectiveAudience,
@@ -107,7 +108,7 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
     name: "kernel",
     scope: "edge",
     enabled: true,
-    cardKinds: [PLACE_KIND],
+    cardKinds: [PLACE_KIND, ZONE_KIND],
     ops: opNames.map((name) => ({ name, level: kernelOpLevel(name), mode: "call" })),
   };
   const edgePlugins = [...registry.plugins.values()].map((plugin): typeof EdgePlugin.Type => ({
