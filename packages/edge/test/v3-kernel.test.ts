@@ -1152,6 +1152,7 @@ describe("alarm after an op that asks for the reconciler", () => {
       expect([ensured.ok, (ensured.alarm ?? Infinity) <= Date.now()]).toEqual([true, true]);
       await until(async () => (await objectsOf(object, previewId, hostname)).length === kinds.length);
       expect(await objectsOf(object, previewId, hostname)).toEqual(kinds);
+      if (cardId === "shop") expect(await ingressHosts(object)).toContain(hostname);
       await until(async () => (await alarmAt(object)) === endsAt);
       await cfTake(object);
 

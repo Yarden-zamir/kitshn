@@ -1729,12 +1729,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), now while a reconciler run is
    * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, or the end of the grace time of an
-   * offline machine. It only ever moves the alarm earlier. A due alarm may already be on its way to `alarm()`, and
-   * moving it cancels that run: a plugin op that asked for a reconciler run and then ended with no event pushed the
-   * alarm to a timed Wire, so a removed preview kept its Cloudflare objects. Inside `alarm()`, `getAlarm` reads
-   * null unless something set it during the run, so the run still sets its next time. A Wire expiry that is already
-   * past waits for `due`, so an expiry that keeps failing cannot spin the alarm. The daily run counts only with
-   * backups on and a card to back up, so an object without backups never wakes for it.
+   * offline machine. It only ever moves the alarm earlier: a due alarm may already be dispatching to `alarm()`, and
+   * moving it later cancels that dispatch. Inside `alarm()`, `getAlarm` reads null unless something set it during
+   * the run, so the run still sets its next time. A Wire expiry that is already past waits for `due`, so an expiry
+   * that keeps failing cannot spin the alarm. The daily run counts only with backups on and a card to back up, so
+   * an object without backups never wakes for it.
    */
   private async scheduleAlarm(requested: number | null): Promise<void> {
     const now = Date.now();
