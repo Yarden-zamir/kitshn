@@ -41,10 +41,15 @@ export const JOB_FILES = {
  * their recent output there.
  */
 export const SPOOL_MAX_BYTES = 16 * 1024 * 1024;
-/** No frame on the shim socket is longer: the shim reads at most 64 KiB of a pipe at a time. */
+/** The reader of the shim socket refuses a longer frame and drops the connection. */
 const WIRE_MAX_BYTES = 1024 * 1024;
+/**
+ * One output frame carries at most this much. A read of a pipe returns all that Bun read ahead of the shim: megabytes
+ * when the daemon connected late or the machine is busy.
+ */
+const OUTPUT_FRAME_BYTES = 64 * 1024;
 /** After the program ends, a program that it left in the background can hold its pipes: a read waits this long. */
-const PIPE_GRACE_MS = 1000;
+export const PIPE_GRACE_MS = 1000;
 /** A daemon that went away before it connected leaves the shim to spool on its own after this time. */
 const FIRST_CONNECTION_MS = 5000;
 
@@ -209,7 +214,7 @@ export async function runJobShim(folder: string): Promise<void> {
   let current: Socket | null = null;
   let ended: ShimExit | null = null;
   let firstConnection = () => {};
-  /** The daemon connects right after `ready`; until then the pipes keep the output, so its Session sees all of it. */
+  /** The daemon connects right after `ready`; until then the output waits, so its Session sees all of it. */
   const connected = new Promise<void>((resolve) => {
     firstConnection = resolve;
     setTimeout(resolve, FIRST_CONNECTION_MS);
@@ -314,7 +319,8 @@ export async function runJobShim(folder: string): Promise<void> {
         const chunk = read.value;
         const room = SPOOL_MAX_BYTES - kept[file];
         if (room > 0) kept[file] += writeSync(spool[file], chunk, 0, Math.min(room, chunk.byteLength));
-        await send({ channel, stream: 0, bytes: chunk });
+        for (let start = 0; start < chunk.byteLength; start += OUTPUT_FRAME_BYTES)
+          await send({ channel, stream: 0, bytes: chunk.subarray(start, start + OUTPUT_FRAME_BYTES) });
       }
     } catch {
       // The pipe broke.

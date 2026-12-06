@@ -4,8 +4,16 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { selfCommand } from "./self.ts";
 import { createServer } from "node:net";
-import { JOB_FILES, type ShimExit, shimSocket, wireFrame, writeJsonFile } from "./job-shim.ts";
-import { type JobEvent, type JobSink, Jobs, utf8Prefix } from "./jobs.ts";
+import {
+  JOB_FILES,
+  PIPE_GRACE_MS,
+  type ShimExit,
+  type ShimSpec,
+  shimSocket,
+  wireFrame,
+  writeJsonFile,
+} from "./job-shim.ts";
+import { type JobEvent, JobHandle, type JobSink, Jobs, utf8Prefix } from "./jobs.ts";
 import { SHIM, tempFolder, until } from "./testkit.ts";
 
 const J = (id: string) => id as JobId;
@@ -140,8 +148,30 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(existsSync(join(data, "jobs"))).toBe(true);
   });
 
-  it("hands a slow client all the output, even when it drains for longer than the pipe grace", async () => {
-    const { jobs } = jobsIn();
+  it("hands all the output to a daemon that connects after the program wrote it, and drains past the pipe grace", async () => {
+    // A busy daemon connects late. Bun reads the pipe ahead of the shim, so the program writes all of its output and
+    // ends first, and the shim then reads megabytes at once.
+    const folder = tempFolder();
+    const written = join(folder, "written");
+    const shim = Bun.spawn([...selfCommand(), "job-shim", folder], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    onTestFinished(() => void shim.kill());
+    const spec: ShimSpec = { jobId: "late", ...sh(`head -c 2000000 /dev/zero; touch ${written}`) };
+    shim.stdin.write(JSON.stringify(spec));
+    await shim.stdin.end();
+    const answer = shim.stdout.getReader();
+    let line = "";
+    while (!line.includes("\n")) {
+      const read = await answer.read();
+      if (read.done) break;
+      line += new TextDecoder().decode(read.value);
+    }
+    expect(JSON.parse(line)).toEqual({ ready: true });
+    await until(() => existsSync(written), "the end of the output", SHIM.waitMs);
+
     let size = 0;
     let release = () => {};
     const stalled = new Promise<void>((resolve) => (release = resolve));
@@ -153,11 +183,15 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       exit() {},
       replaced() {},
     };
-    // The program ends at once; the output that it left behind still flows while the client reads it.
-    const handle = await jobs.start(J("slow"), sh("head -c 2000000 /dev/zero & exit 0"), sink);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    release();
+    const logs: string[] = [];
+    const handle = new JobHandle(J("late"), folder, (text) => logs.push(text));
+    handle.attach(sink);
+    expect(await handle.connect()).toBe(true);
+    // The client takes nothing for longer than the grace while the program has ended. A slower machine only makes
+    // the wait longer, so it never makes the test pass or fail.
+    setTimeout(release, PIPE_GRACE_MS * 1.5);
     expect(await handle.ended).toMatchObject({ code: 0 });
+    expect(logs).toEqual([]);
     expect(size).toBe(2_000_000);
   });
 
