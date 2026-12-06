@@ -37,7 +37,6 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
-import { execPlugin } from "./plugins/exec.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Runner, bunRunner } from "./run.ts";
@@ -424,7 +423,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     composePlugin({ data, runner, access }),
     localhost,
     portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
-    execPlugin({ runner, machineId: identity.machineId }),
   ]);
   const env: BackupEnv = {
     runner,

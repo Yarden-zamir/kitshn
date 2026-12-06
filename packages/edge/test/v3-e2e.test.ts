@@ -38,7 +38,7 @@ import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "../src/v3/shared/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
-import { V3_PROTOCOL, encodeFrame } from "../../daemon/src/v3/protocol.ts";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
@@ -275,11 +275,11 @@ describe("/connect", () => {
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    const accepted = await answer(daemon, key, "3.0.0");
+    const accepted = await answer(daemon, key, V3_PROTOCOL);
     expect(accepted).toMatchObject({ protocol: V3_PROTOCOL, fingerprint: await fingerprintOf(key.x) });
     const grants = await daemon.next("grants");
     const tables = grants["tables"] as { cardId: string; public: boolean }[];
-    expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft"]);
+    expect(tables.map((table) => table.cardId).sort()).toEqual(["groceries", "minecraft", "vps-1"]);
 
     const seen = daemon.messages.length;
     expect((await op("owner", "card.set_public", { cardId: "minecraft", public: true })).status).toBe(200);
@@ -308,7 +308,7 @@ describe("/connect", () => {
     await refused.next("challenge");
     refused.socket.close();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     expect(await episode()).toBeLessThan(start);
     daemon.socket.close();
     let at = 0;
@@ -323,7 +323,7 @@ describe("/connect", () => {
 
     // An accepted socket closing while a sibling socket is still mid-challenge still starts an offline episode.
     const live = await connect();
-    await answer(live, key, "3.0.0");
+    await answer(live, key, V3_PROTOCOL);
     const pending = await connect();
     await pending.next("challenge");
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -350,6 +350,17 @@ describe("/connect", () => {
     daemon.socket.close();
   });
 
+  it("gives a daemon of protocol 3, from before Sessions, only its update job", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, "3.1.0");
+    daemon.send({ type: "status", version: "0123456789ab", os: "linux", plugins: [] });
+    const job = await daemon.next("job");
+    expect(job["command"]).toEqual({ kind: "update", version: v3Env.KITSHN_VERSION });
+    expect(daemon.messages.some((message) => message.type === "grants")).toBe(false);
+    daemon.socket.close();
+  });
+
   it("refuses a daemon whose answer carries a wrong signature", async () => {
     await seedWithMachine();
     const daemon = await connect();
@@ -361,10 +372,10 @@ describe("/connect", () => {
     expect(daemon.messages.some((message) => message.type === "accepted")).toBe(false);
   });
 
-  it("forwards machine ops after the one rule, and streams their bytes", async () => {
+  it("forwards machine ops after the one rule", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     daemon.send({
       type: "status",
       version: "3.0.0",
@@ -376,7 +387,6 @@ describe("/connect", () => {
           external: false,
           ops: [
             { name: "compose.logs", mode: "call", level: "use" },
-            { name: "compose.logs_live", mode: "stream", level: "use" },
             { name: "compose.remove", mode: "call", level: "control" },
           ],
         },
@@ -392,11 +402,6 @@ describe("/connect", () => {
           ok: true,
           data: { text: `logs of ${String(message["cardId"])}` },
         });
-      if (message.type === "stream-open") {
-        const stream = Number(message["stream"]);
-        daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
-        daemon.send({ type: "stream-end", stream, error: null });
-      }
     });
     await daemon.next("grants");
     await waitDaemonStatus("vps-1");
@@ -411,14 +416,6 @@ describe("/connect", () => {
       caller: { leafId: "partner", verifier: "person", externalId: "partner@example.com" },
       input: { cardId: "groceries", tail: 10 },
     });
-
-    const live = await send("partner", "/op/compose.logs_live", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cardId: "groceries" }),
-    });
-    expect(live.status).toBe(200);
-    expect(new TextDecoder().decode(await live.arrayBuffer())).toBe("line 1\n");
 
     // `control` is more than `use`: the rule refuses before anything reaches the daemon.
     const ops = daemon.messages.filter((message) => message.type === "op").length;
@@ -446,7 +443,7 @@ describe("/connect", () => {
       }),
     );
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     const remove = { mode: "call", level: "control", lowersAccess: true } as const;
     daemon.send({
       type: "status",
@@ -502,7 +499,7 @@ describe("plugins.list and state.read on the production Worker", () => {
   it("names the plugins that are off and why, the connected daemon with its plugins, and the runtime", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     daemon.send({
       type: "status",
       version: "3.0.0",
@@ -875,7 +872,7 @@ describe("backup.run and backup.restore", () => {
   it("records a job, sends it over /connect, and ends it with the daemon's jobResult", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
 
     const started = await op("owner", "backup.run", { cardId: "groceries" });
@@ -938,7 +935,7 @@ describe("backup.run and backup.restore", () => {
   it("lists the restore points that the repository keeps, at `use`, also during a pause (backup.list)", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
     /** Runs one backup and ends it with a report that keeps `kept` plus its own run. */
     const backup = async (kept: (runId: string) => string[]) => {
@@ -1024,7 +1021,7 @@ describe("backup.run and backup.restore", () => {
     // The run of the real day happens first with no daemon, so the alarm starts no job in this test.
     await daily(Date.now());
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
     await v3Env.BUCKET!.put("test/daily-size.bin", new Uint8Array(4321));
     let r2Bytes = 0;
@@ -1210,7 +1207,7 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
     expect((await layout("owner")).status).toBe(200);
   });
 
-  it("serves an Ask with the names, reason and window that /ask/<askId> shows", async () => {
+  it("serves an Ask with the names, intent and window that /ask/<askId> shows", async () => {
     await state("dev");
     const ask = await (await send("owner", "/api/asks/ask-groceries-public")).json();
     expect(ask).toMatchObject({
@@ -1218,7 +1215,7 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
       callerVerifier: "token",
       cardId: "groceries",
       roomName: "Family",
-      reason: "Share the shopping list with the family for the weekend.",
+      intent: "Share the shopping list with the family for the weekend.",
       requestedDuration: "1h",
       approverName: "Owner",
       chosenDuration: null,
@@ -1235,7 +1232,7 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
       ).machines;
     expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: false })]);
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     expect(await machines()).toEqual([expect.objectContaining({ id: "vps-1", online: true })]);
     daemon.socket.close();
     expect((await send("partner", "/api/machines")).status).toBe(403);
@@ -1904,7 +1901,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await refused("owner", valid)).toContain("service token");
   });
 
-  it("puts the attested labels and the reason on an Ask", async () => {
+  it("puts the attested labels and the intent on an Ask", async () => {
     const key = await seedWithMachine();
     const token = await attest(key, "asker");
     await call("machine", "room.rename", { roomId: "family", name: "x" }, { "x-kitshn-attest": token });
@@ -1924,7 +1921,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await view.json()).toMatchObject({
       caller: leafId,
       callerVerifier: "place",
-      reason: "tidy the map",
+      intent: "tidy the map",
       labels: { agent: "codex" },
     });
     // The subject reads its own Ask with its attestation (`ask-status` of the plugin socket).
@@ -2139,7 +2136,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await wire("w-vps1-dev-peer", "vps-1", "dev");
     await wire("w-vps2-family", "vps-2", "family");
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     const grants = await daemon.next("grants");
     expect(grants["places"]).toEqual([{ placeId: "vps-2", clientId: "vps-2.access" }]);
     const groceries = (grants["tables"] as { cardId: string; rows: { verifier: string }[] }[]).find(
@@ -2178,7 +2175,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
   it("stores plugin state per machine with a revision, and gives it to the next connection", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     daemon.send({ type: "state-set", requestId: "r1", plugin: "t3", blob: { threads: 1 } });
     expect(await daemon.next("request-answer")).toEqual({
       type: "request-answer",
@@ -2208,7 +2205,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     );
     daemon.socket.close();
     const next = await connect();
-    await answer(next, key, "3.0.0");
+    await answer(next, key, V3_PROTOCOL);
     expect(await next.next("state")).toEqual({
       type: "state",
       plugin: "t3",
@@ -2223,9 +2220,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const key1 = await seedWithMachine();
     const key2 = await addSecondMachine();
     const one = await connect();
-    await answer(one, key1, "3.0.0");
+    await answer(one, key1, V3_PROTOCOL);
     const two = await connect("machine2");
-    await answer(two, key2, "3.0.0", "vps-2");
+    await answer(two, key2, V3_PROTOCOL, "vps-2");
     const states = (daemon: typeof one) =>
       daemon.messages.filter((message) => message.type === "state" && message["plugin"] === "board");
     one.send({ type: "state-set", requestId: "r1", plugin: "board", blob: { owners: 1 }, scope: "shared" });
@@ -2270,7 +2267,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     two.socket.close();
     // The next connection of vps-1 gets the shared state, and not the machine state of vps-2.
     const again = await connect();
-    await answer(again, key1, "3.0.0");
+    await answer(again, key1, V3_PROTOCOL);
     await again.next("state");
     expect(states(again)).toEqual([{ ...shared, blob: { owners: 2 }, rev: "2" }]);
     again.socket.close();
@@ -2377,7 +2374,10 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     });
     try {
       const daemon = await connect();
-      expect(await answer(daemon, key, "3.0.0")).toMatchObject({ machineName: "vps-1", zone: "example.com" });
+      expect(await answer(daemon, key, V3_PROTOCOL)).toMatchObject({
+        machineName: "vps-1",
+        zone: "example.com",
+      });
       await daemon.next("grants");
       const tunnel = (cardId: string, hostname: string) => ({
         kind: "tunnel",
@@ -2488,7 +2488,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       });
     });
     const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
+    await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
     const tunnel = (cardId: string, hostname: string) => ({
       kind: "tunnel",
@@ -2570,9 +2570,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect(await stored(scope)).toBe(present);
     };
-    // A daemon of protocol 3.0 holds the hostname first. It cannot read `exposure-result`, so it gets none.
+    // Another machine holds the hostname first.
     const old = await connect("machine2");
-    await answer(old, key2, "3.0.0", "vps-2");
+    await answer(old, key2, V3_PROTOCOL, "vps-2");
     old.send({ type: "exposures", plugin: "t3", exposures: [tunnel("t3-far", "shared.example.com")] });
     await waitStored("vps-2/t3", true);
 
@@ -2610,189 +2610,8 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       ],
       dropped: [],
     });
-    expect(old.messages.filter((message) => message.type === "exposure-result")).toEqual([]);
     old.socket.close();
     daemon.socket.close();
-  });
-
-  it("records an exec.call job like exec.run", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
-    daemon.send({
-      type: "status",
-      version: "3.0.0",
-      os: "linux",
-      plugins: [
-        {
-          plugin: "exec",
-          version: "3.1.0",
-          external: false,
-          ops: [{ name: "exec.call", mode: "call", level: "control" }],
-        },
-      ],
-    });
-    daemon.socket.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
-      const message = JSON.parse(event.data) as Message;
-      if (message.type === "op")
-        daemon.send({
-          type: "result",
-          id: message["id"],
-          ok: true,
-          data: { exitCode: 0, stdout: "hi", stderr: "", truncated: false },
-        });
-    });
-    await daemon.next("grants");
-    await waitDaemonStatus("vps-1");
-    const ran = await op("owner", "exec.call", { cardId: "vps-1", argv: ["echo", "hi"], cwd: null, env: {} });
-    expect(ran).toEqual({
-      status: 200,
-      body: { ok: true, data: { exitCode: 0, stdout: "hi", stderr: "", truncated: false } },
-    });
-    // exec runs only on the place card: a grant on a card of that machine never runs a command.
-    const sent = daemon.messages.filter((message) => message.type === "op").length;
-    const elsewhere = await op("owner", "exec.call", {
-      cardId: "groceries",
-      argv: ["id"],
-      cwd: null,
-      env: {},
-    });
-    expect(elsewhere.status).toBe(404);
-    expect(daemon.messages.filter((message) => message.type === "op")).toHaveLength(sent);
-    const jobs = await inDurable((sql) =>
-      sql
-        .exec<{ kind: string; state: string }>("SELECT kind, state FROM jobs WHERE card_id = 'vps-1'")
-        .toArray(),
-    );
-    expect(jobs).toEqual([{ kind: "exec.run", state: "succeeded" }]);
-    daemon.socket.close();
-  });
-
-  it("ends an exec.run job with its stream, not when the stream opens (#400)", async () => {
-    const key = await seedWithMachine();
-    const daemon = await connect();
-    await answer(daemon, key, "3.0.0");
-    daemon.send({
-      type: "status",
-      version: "3.0.0",
-      os: "linux",
-      plugins: [
-        {
-          plugin: "exec",
-          version: "3.1.0",
-          external: false,
-          ops: [{ name: "exec.run", mode: "stream", level: "control" }],
-        },
-      ],
-    });
-    await daemon.next("grants");
-    await waitDaemonStatus("vps-1");
-    type WithPublish = { publish: (events: readonly { event: { type: string } }[]) => void };
-    const updates: { state: string; summary: string | null }[] = [];
-    let originalPublish: WithPublish["publish"] | null = null;
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
-      const target = instance as unknown as WithPublish;
-      originalPublish = target.publish;
-      const bound = target.publish.bind(target);
-      target.publish = (events) => {
-        for (const { event } of events)
-          if (event.type === "job.updated" && (event as { kind?: string }).kind === "exec.run")
-            updates.push(event as unknown as (typeof updates)[number]);
-        bound(events);
-      };
-    });
-    try {
-      // Jobs of earlier tests stay in this shared store; only the jobs of this test count.
-      const allJobs = () =>
-        inDurable((sql) =>
-          sql
-            .exec<{
-              state: string;
-              summary: string | null;
-            }>("SELECT state, summary FROM jobs WHERE kind = 'exec.run' ORDER BY rowid")
-            .toArray(),
-        );
-      const before = (await allJobs()).length;
-      const jobStates = async () => (await allJobs()).slice(before);
-      const run = async () => {
-        const seen = daemon.messages.length;
-        const response = await send("owner", "/op/exec.run", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ cardId: "vps-1", argv: ["tail", "-f", "log"], cwd: null, env: {} }),
-        });
-        expect(response.status).toBe(200);
-        const stream = Number((await daemon.next("stream-open", seen))["stream"]);
-        const reader = response.body!.getReader();
-        daemon.socket.send(encodeFrame(stream, new TextEncoder().encode("line 1\n")));
-        expect(new TextDecoder().decode((await reader.read()).value)).toBe("line 1\n");
-        return { stream, reader };
-      };
-      const lastState = async (state: string) => {
-        for (let i = 0; i < 200; i++) {
-          const rows = await jobStates();
-          if (rows.at(-1)?.state === state) return rows;
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-        throw new Error(`the last job did not reach ${state}`);
-      };
-
-      // A clean stream-end ends the job as succeeded.
-      const clean = await run();
-      expect(await jobStates()).toEqual([{ state: "running", summary: null }]);
-      daemon.send({ type: "stream-end", stream: clean.stream, error: null });
-      expect((await clean.reader.read()).done).toBe(true);
-      expect((await lastState("succeeded")).at(-1)).toEqual({ state: "succeeded", summary: null });
-
-      // A stream-end with an error ends the job as failed, with the daemon's reason.
-      const broken = await run();
-      expect((await jobStates()).at(-1)?.state).toBe("running");
-      daemon.send({ type: "stream-end", stream: broken.stream, error: "exit code 1" });
-      await expect(broken.reader.read()).rejects.toThrow();
-      expect((await lastState("failed")).at(-1)).toEqual({ state: "failed", summary: "vps-1: exit code 1" });
-
-      // A caller who closes the stream early cancels the job, and the daemon stops the command.
-      const left = await run();
-      expect((await jobStates()).at(-1)?.state).toBe("running");
-      const closes = daemon.messages.length;
-      await left.reader.cancel();
-      expect(await daemon.next("stream-close", closes)).toMatchObject({ stream: left.stream });
-      expect((await lastState("canceled")).at(-1)).toEqual({
-        state: "canceled",
-        summary: "The stream was closed before it finished.",
-      });
-      // A late stream-end of the closed stream changes nothing.
-      daemon.send({ type: "stream-end", stream: left.stream, error: null });
-
-      // A machine disconnect mid-stream ends the job as failed with the disconnect summary.
-      const dropped = await run();
-      expect((await jobStates()).at(-1)?.state).toBe("running");
-      daemon.socket.close();
-      await expect(dropped.reader.read()).rejects.toThrow();
-      expect((await lastState("failed")).at(-1)).toEqual({
-        state: "failed",
-        summary: "The machine vps-1 disconnected.",
-      });
-
-      // Each job publishes running, then exactly one end state.
-      expect(updates.map((update) => update.state)).toEqual([
-        "running",
-        "succeeded",
-        "running",
-        "failed",
-        "running",
-        "canceled",
-        "running",
-        "failed",
-      ]);
-      expect(await jobStates()).toHaveLength(4);
-    } finally {
-      daemon.socket.close();
-      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (instance) => {
-        if (originalPublish !== null) (instance as unknown as WithPublish).publish = originalPublish;
-      });
-    }
   });
 });
 

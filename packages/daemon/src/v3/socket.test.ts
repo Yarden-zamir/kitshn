@@ -9,7 +9,7 @@ import { ExposureOutcomes, MachineInfo, PluginStates, type Connection } from "./
 import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
-import { PluginHost, type StreamSink } from "./plugin.ts";
+import { PluginHost } from "./plugin.ts";
 import { type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
 import { OWNER_ONLY, type SocketAccess, exposureProblem, servePlugins, socketAccess } from "./socket.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
@@ -129,7 +129,7 @@ const t3 = {
   version: "0.9.0",
   ops: [
     { name: "t3code.logs", mode: "call", level: "use" },
-    { name: "t3code.logs_live", mode: "stream", level: "use" },
+    { name: "t3code.logs_live", mode: "session", level: "use" },
   ],
 };
 
@@ -432,7 +432,7 @@ describe("local plugin socket", () => {
     expect(exposureProblem("t3code", table(), C("c"))).toContain("until kitshn upgrades");
   });
 
-  it("routes Worker ops and streams to the plugin process", async () => {
+  it("routes Worker ops to the plugin process", async () => {
     const { path, host } = await setup();
     const client = pluginClient(path);
     client.send(t3);
@@ -442,29 +442,6 @@ describe("local plugin socket", () => {
     expect(op).toMatchObject({ op: "t3code.logs", cardId: "t3", input: { tail: 5 } });
     client.send({ type: "result", id: op["id"], ok: true, data: { text: "hello" } });
     expect(await answer).toEqual({ text: "hello" });
-
-    const chunks: string[] = [];
-    const controller = new AbortController();
-    const sink: StreamSink = {
-      write: (bytes) => chunks.push(new TextDecoder().decode(bytes)),
-      signal: controller.signal,
-    };
-    const streamed = host.stream("t3code.logs_live", { cardId: C("t3"), caller: owner, input: null }, sink);
-    const open = await client.next("stream-open");
-    client.send({
-      type: "stream-data",
-      stream: open["stream"],
-      data: Buffer.from("line 1\n").toString("base64"),
-    });
-    client.send({ type: "stream-end", stream: open["stream"], error: null });
-    await streamed;
-    expect(chunks).toEqual(["line 1\n"]);
-
-    const followed = host.stream("t3code.logs_live", { cardId: C("t3"), caller: owner, input: null }, sink);
-    await until(() => client.received.filter((message) => message["type"] === "stream-open").length === 2);
-    controller.abort();
-    await followed;
-    expect(await client.next("stream-close")).toMatchObject({ type: "stream-close" });
   });
 
   it("names the link proxy only for a reached card, and relays exposures and state", async () => {

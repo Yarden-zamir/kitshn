@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { cardOf, defineApps, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
+import {
+  buildActionArgv,
+  cardOf,
+  defineApps,
+  pluginKindOf,
+  validateRecipe,
+  type Apps,
+  type RecipeAction,
+} from "./recipe.ts";
 
 const valid = defineApps({
   web: {
@@ -129,5 +137,93 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ compose, room: "" }))).toEqual(["app.room"]);
     expect(issuesOf(withApp({ ...valid.docs, room: "Games" }))).toEqual(["app"]);
     expect(issuesOf(withApp({ compose, card: "web", public: true }))).toEqual(["app"]);
+  });
+});
+
+describe("Actions", () => {
+  const restart = {
+    title: "Restart a service",
+    level: "control",
+    run: ["docker", "compose", "restart", "--timeout={seconds}", "{service}"],
+    params: {
+      seconds: { type: "int", min: 1, max: 60 },
+      service: { type: "enum", values: ["web", "worker"] },
+    },
+  } as const;
+  const grep = {
+    title: "Search the log",
+    level: "use",
+    service: "web",
+    run: ["grep", "-F", "--", "{text}", "/var/log/app.log"],
+    params: { text: { type: "string", pattern: "[a-z0-9 ;-]+" } },
+  } as const;
+  const compose = { file: "compose.yaml", hostname: "web.example.com" };
+
+  it("builds the argv: a value fills part of its one element and never splits it", () => {
+    expect(buildActionArgv(restart, { seconds: 5, service: "web" })).toEqual({
+      ok: true,
+      argv: ["docker", "compose", "restart", "--timeout=5", "web"],
+    });
+    expect(buildActionArgv(restart, { seconds: "30", service: "worker" })).toMatchObject({
+      argv: ["docker", "compose", "restart", "--timeout=30", "worker"],
+    });
+    expect(buildActionArgv(grep, { text: "a b; rm -rf" })).toEqual({
+      ok: true,
+      argv: ["grep", "-F", "--", "a b; rm -rf", "/var/log/app.log"],
+    });
+  });
+
+  it("refuses a value that does not fit its param, and a missing or extra param", () => {
+    const refused = (action: RecipeAction, params: Record<string, string | number>) =>
+      buildActionArgv(action, params).ok;
+    expect(refused(restart, { seconds: 61, service: "web" })).toBe(false);
+    expect(refused(restart, { seconds: 1.5, service: "web" })).toBe(false);
+    expect(refused(restart, { seconds: "5s", service: "web" })).toBe(false);
+    expect(refused(restart, { seconds: 5, service: "db" })).toBe(false);
+    expect(refused(restart, { seconds: 5 })).toBe(false);
+    expect(refused(restart, { seconds: 5, service: "web", extra: "x" })).toBe(false);
+    expect(refused(grep, { text: "-rf" })).toBe(false);
+    expect(refused(grep, { text: "UPPER" })).toBe(false);
+    expect(refused(grep, { text: "a\nb" })).toBe(false);
+    expect(refused(grep, { text: "x".repeat(257) })).toBe(false);
+    expect(refused(grep, { text: 5 })).toBe(false);
+  });
+
+  it("matches a string param against its whole pattern", () => {
+    const anchored = { ...grep, params: { text: { type: "string", pattern: "ok|fine" } } } as const;
+    expect(buildActionArgv(anchored, { text: "fine" }).ok).toBe(true);
+    expect(buildActionArgv(anchored, { text: "not ok" }).ok).toBe(false);
+  });
+
+  it("accepts Actions on a compose app, and checks their params against run", () => {
+    expect(validateRecipe(withApp({ compose, actions: { restart, grep } }))).toEqual([]);
+    expect(issuesOf(withApp({ site: { output: "dist" }, actions: { restart } }))).toEqual(["app.actions"]);
+    expect(
+      issuesOf(
+        withApp({
+          compose,
+          actions: {
+            restart: { ...restart, run: ["restart", "{unknown}"] },
+            grep: { ...grep, params: { text: { type: "string", pattern: "(" } } },
+            ranged: {
+              title: "r",
+              level: "use",
+              run: ["x", "{n}"],
+              params: { n: { type: "int", min: 5, max: 1 } },
+            },
+          },
+        }),
+      ).sort(),
+    ).toEqual([
+      "app.actions.grep.params.text.pattern",
+      "app.actions.ranged.params.n",
+      "app.actions.restart.params.seconds",
+      "app.actions.restart.params.service",
+      "app.actions.restart.run",
+    ]);
+    expect(issuesOf(withApp({ compose, actions: { Restart: restart } }))).toHaveLength(1);
+    expect(issuesOf(withApp({ compose, actions: { restart: { ...restart, level: "view" } } }))).toHaveLength(
+      1,
+    );
   });
 });

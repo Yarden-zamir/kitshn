@@ -9,7 +9,8 @@ const OpListing = Schema.Struct({
   name: Schema.String,
   /** null: the kernel gates the op by a record outside the graph (an Ask). */
   level: Schema.NullOr(Level),
-  mode: Schema.Literals(["call", "stream"]),
+  /** `stream`: an edge plugin op that streams its answer, until the edge drops the mode (#401). */
+  mode: Schema.Literals(["call", "stream", "session"]),
 });
 export const EdgePlugin = Schema.Struct({
   name: Schema.String,

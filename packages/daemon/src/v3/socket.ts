@@ -33,7 +33,7 @@ import type { Connection, ExposureOutcomes, MachineIdentity, MachineInfo, Plugin
 import { type AccessTable, type GrantTable, accessKeys, verifyVisitor } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import { logsBridgeProblem } from "./logs-bridge.ts";
-import type { ExternalPlugin, OpContext, PluginHost, StreamSink } from "./plugin.ts";
+import type { ExternalPlugin, OpContext, PluginHost } from "./plugin.ts";
 import {
   type AskStatus,
   type Attested,
@@ -197,7 +197,6 @@ function refusal(what: string, body: unknown, status: number): KitshnError {
 }
 
 type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => void };
-type OpenStream = { sink: StreamSink; resolve: () => void; reject: (error: Error) => void };
 
 /** One connected plugin process. */
 class PluginSession {
@@ -205,7 +204,6 @@ class PluginSession {
   #buffer = "";
   #nextId = 1;
   readonly #pending = new Map<string, Pending>();
-  readonly #streams = new Map<number, OpenStream>();
   readonly #cleanups: Array<() => void> = [];
   #forward: Forward | null = null;
 
@@ -307,17 +305,10 @@ class PluginSession {
           else pending.reject(new Error(message.error));
           return;
         }
-        case "stream-data":
-          this.#streams.get(message.stream)?.sink.write(Buffer.from(message.data, "base64"));
+        case "session-frame":
+        case "session-close":
+          // Known limit: the daemon opens no plugin Session yet, so it drops these until the Session handlers land.
           return;
-        case "stream-end": {
-          const open = this.#streams.get(message.stream);
-          if (open === undefined) return;
-          this.#streams.delete(message.stream);
-          if (message.error === null) open.resolve();
-          else open.reject(new Error(message.error));
-          return;
-        }
       }
     } catch (error) {
       if (!("id" in message)) return;
@@ -343,7 +334,6 @@ class PluginSession {
       version: message.version,
       ops: message.ops,
       call: (op, context) => this.#callPlugin(op, context),
-      stream: (op, context, sink) => this.#streamPlugin(op, context, sink),
     };
     try {
       this.deps.host.registerExternal(external);
@@ -647,34 +637,12 @@ class PluginSession {
     });
   }
 
-  #streamPlugin(op: string, context: OpContext, sink: StreamSink): Promise<void> {
-    const stream = this.#nextId++;
-    return new Promise((resolve, reject) => {
-      this.#streams.set(stream, { sink, resolve, reject });
-      sink.signal.addEventListener("abort", () => {
-        if (!this.#streams.delete(stream)) return;
-        this.#send({ type: "stream-close", stream });
-        resolve();
-      });
-      this.#send({
-        type: "stream-open",
-        stream,
-        op,
-        cardId: context.cardId,
-        caller: context.caller,
-        input: context.input,
-      });
-    });
-  }
-
   #closed() {
     this.#forward?.abort.abort();
     for (const cleanup of this.#cleanups) cleanup();
     const gone = new Error(`the plugin ${this.#name ?? ""} closed its socket`);
     for (const pending of this.#pending.values()) pending.reject(gone);
-    for (const open of this.#streams.values()) open.reject(gone);
     this.#pending.clear();
-    this.#streams.clear();
   }
 }
 

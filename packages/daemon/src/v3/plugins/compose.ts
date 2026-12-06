@@ -481,18 +481,6 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
           };
         },
       },
-      "compose.logs_live": {
-        mode: "stream",
-        level: "use",
-        async run(context, sink) {
-          const cardId = cardOf(context, "compose.logs_live");
-          await runner.stream(
-            [...compose(cardId, "logs", "--no-color", "--follow", "--tail", "100")],
-            sink.write,
-            sink.signal,
-          );
-        },
-      },
       "compose.remove": {
         mode: "call",
         level: "control",

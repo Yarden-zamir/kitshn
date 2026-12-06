@@ -131,9 +131,11 @@ export type ServerToDaemon =
 
 const ED25519 = { name: "Ed25519" } as const;
 
-const base64url = (data: Uint8Array) =>
+/** Base64url with no padding, as JWK and the machine wire use it. */
+export const base64url = (data: Uint8Array) =>
   base64(data).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-const unbase64url = (text: string) => unbase64(text.replaceAll("-", "+").replaceAll("_", "/"));
+/** Throws on text that is no base64url. */
+export const unbase64url = (text: string) => unbase64(text.replaceAll("-", "+").replaceAll("_", "/"));
 
 /** K-822: what an app needs to check kitshn's Access logins itself. */
 export interface AppAccess {

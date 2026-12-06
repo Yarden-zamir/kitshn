@@ -15,18 +15,18 @@ export interface OpContext {
   readonly signal?: AbortSignal;
 }
 
-/** Where a stream op writes its bytes. The bytes go out live and are never stored. */
-export interface StreamSink {
-  write(bytes: Uint8Array): void;
-  /** Aborts when the viewer leaves. */
-  readonly signal: AbortSignal;
-}
-
-/** `lowersAccess`: the op only takes access away, so it also runs during a Pause (K-1504). */
-export type OpHandler = { readonly level: Level; readonly lowersAccess?: boolean } & (
-  | { readonly mode: "call"; run(context: OpContext): Promise<unknown> }
-  | { readonly mode: "stream"; run(context: OpContext, sink: StreamSink): Promise<void> }
-);
+/**
+ * `lowersAccess`: the op only takes access away, so it also runs during a Pause (K-1504). Known limit: built-in
+ * plugins offer `call` ops only until the Session handlers of `session` ops land (#401).
+ */
+export type OpHandler = {
+  readonly level: Level;
+  readonly lowersAccess?: boolean;
+  readonly mode: "call";
+  /** What the approver reads when a call makes an Ask (`OpSpec.ask`). */
+  readonly ask?: OpSpec["ask"];
+  run(context: OpContext): Promise<unknown>;
+};
 
 export interface MachinePlugin {
   readonly name: string;
@@ -45,7 +45,6 @@ export interface ExternalPlugin {
   readonly version: string;
   readonly ops: readonly OpSpec[];
   call(op: string, context: OpContext): Promise<unknown>;
-  stream(op: string, context: OpContext, sink: StreamSink): Promise<void>;
 }
 
 export type HostChange = "plugins" | "exposures";
@@ -142,6 +141,7 @@ export class PluginHost {
         mode: handler.mode,
         level: handler.level,
         ...(handler.lowersAccess === true ? { lowersAccess: true } : {}),
+        ...(handler.ask === undefined ? {} : { ask: handler.ask }),
       })),
     }));
     const externals = [...this.#externals.values()].map(({ plugin }) => ({
@@ -177,7 +177,7 @@ export class PluginHost {
 
   #route(
     op: string,
-    mode: OpHandler["mode"],
+    mode: OpSpec["mode"],
   ): { kind: "builtIn"; handler: OpHandler } | { kind: "external"; plugin: ExternalPlugin } {
     const name = pluginOf(op);
     const builtIn = this.#builtIns.get(name);
@@ -199,18 +199,10 @@ export class PluginHost {
     const route = this.#route(op, "call");
     try {
       if (route.kind === "external") return await route.plugin.call(op, context);
-      if (route.handler.mode !== "call") throw new Error(`${op} is not a call op`);
       return await route.handler.run(context);
     } finally {
       this.#exposuresMaybeChanged();
     }
-  }
-
-  async stream(op: string, context: OpContext, sink: StreamSink): Promise<void> {
-    const route = this.#route(op, "stream");
-    if (route.kind === "external") return route.plugin.stream(op, context, sink);
-    if (route.handler.mode !== "stream") throw new Error(`${op} is not a stream op`);
-    return route.handler.run(context, sink);
   }
 
   /** The backup hook of a card, from the first built-in plugin that owns it. */

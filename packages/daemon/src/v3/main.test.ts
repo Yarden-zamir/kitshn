@@ -1161,7 +1161,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
         text: "card.set_public groceries",
         cardId: "groceries",
         roomId: "photos",
-        reason: null,
+        intent: null,
         createdAt: 1,
         expiresAt: 2,
       },

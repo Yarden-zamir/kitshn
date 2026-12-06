@@ -1,8 +1,13 @@
 // The v3 recipe and CLI. The package root moves here at the cutover (docs/v3/architecture.md section 7).
 export {
+  buildActionArgv,
   defineApp,
   defineApps,
   validateRecipe,
+  RecipeAction,
+  RecipeActions,
+  type ActionParam,
+  type ActionParamValue,
   type App,
   type Apps,
   type Backup,

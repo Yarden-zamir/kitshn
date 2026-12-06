@@ -22,19 +22,14 @@ import { readIdentity } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
-import {
-  V3_PROTOCOL,
-  decodeDaemonMessage,
-  decodeFrame,
-  type DaemonV3Message,
-  type JobCommand,
-} from "./protocol.ts";
+import { V3_PROTOCOL, decodeDaemonMessage, type DaemonV3Message, type JobCommand } from "./protocol.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
 
 /** A Worker that records what the daemon sends and lets the test send to it. */
 function fakeWorker() {
   const texts: DaemonV3Message[] = [];
-  const frames: Array<{ stream: number; text: string }> = [];
+  /** Binary messages: protocol 4 sends none on `/connect`. */
+  let binary = 0;
   const seen: { headers: Headers | null; closed: number | null } = { headers: null, closed: null };
   let socket: ServerWebSocket<unknown> | null = null;
   const server = Bun.serve({
@@ -50,10 +45,7 @@ function fakeWorker() {
       },
       message(_ws, message) {
         if (typeof message === "string") texts.push(decodeDaemonMessage(JSON.parse(message)));
-        else {
-          const { stream, bytes } = decodeFrame(new Uint8Array(message));
-          frames.push({ stream, text: new TextDecoder().decode(bytes) });
-        }
+        else binary += 1;
       },
       close(_ws, code) {
         seen.closed = code;
@@ -64,7 +56,7 @@ function fakeWorker() {
   return {
     server: `http://127.0.0.1:${server.port}`,
     texts,
-    frames,
+    binary: () => binary,
     seen,
     send: (message: unknown) => socket!.send(JSON.stringify(message)),
     open: () => socket !== null,
@@ -113,16 +105,6 @@ const demo: MachinePlugin = {
       level: "use",
       run: async () => {
         throw new Error("it broke");
-      },
-    },
-    "demo.tail": {
-      mode: "stream",
-      level: "use",
-      async run(context, sink) {
-        sink.write(new TextEncoder().encode("one\n"));
-        sink.write(new TextEncoder().encode("two\n"));
-        if ((context.input as { follow: boolean }).follow)
-          await new Promise((resolve) => sink.signal.addEventListener("abort", resolve));
       },
     },
   },
@@ -196,7 +178,6 @@ describe("/connect handshake (K-1704)", () => {
           { name: "demo.echo", mode: "call", level: "use" },
           { name: "demo.wait", mode: "call", level: "use" },
           { name: "demo.fail", mode: "call", level: "use" },
-          { name: "demo.tail", mode: "stream", level: "use" },
         ],
       },
     ]);
@@ -308,7 +289,6 @@ describe("/connect after accepted", () => {
       version: "1.0.0",
       ops: [],
       call: async () => null,
-      stream: async () => {},
     };
     host.registerExternal(external);
     // Registering without calling expose sends no empty bucket that would wipe stored Worker routes.
@@ -352,7 +332,6 @@ describe("/connect after accepted", () => {
       version: "1.0.0",
       ops: [],
       call: async () => null,
-      stream: async () => {},
     });
     host.setExternalExposures("t3", [
       {
@@ -398,7 +377,6 @@ describe("/connect after accepted", () => {
       version: "1.0.0",
       ops: [],
       call: async () => null,
-      stream: async () => {},
     };
     const route = {
       kind: "tunnel" as const,
@@ -503,39 +481,6 @@ describe("/connect after accepted", () => {
     expect(waits.aborted).not.toContain("waiting");
     connection().close();
     await until(() => waits.aborted.includes("waiting"), "the op to stop");
-  });
-
-  it("multiplexes streams as binary frames, ends them, and stops a stream that the Worker closes", async () => {
-    const { worker } = await setup();
-    await handshake(worker);
-    worker.send({
-      type: "stream-open",
-      stream: 7,
-      op: "demo.tail",
-      cardId: "app",
-      caller: owner,
-      input: { follow: false },
-    });
-    worker.send({
-      type: "stream-open",
-      stream: 8,
-      op: "demo.tail",
-      cardId: "app",
-      caller: owner,
-      input: { follow: true },
-    });
-    const end = await worker.next("stream-end");
-    expect(end).toEqual({ type: "stream-end", stream: 7, error: null });
-    await until(() => worker.frames.filter((frame) => frame.stream === 8).length === 2);
-    expect(worker.frames.filter((frame) => frame.stream === 7).map((frame) => frame.text)).toEqual([
-      "one\n",
-      "two\n",
-    ]);
-    worker.send({ type: "stream-close", stream: 8 });
-    worker.send({ type: "op", id: "after", op: "demo.echo", cardId: null, caller: owner, input: null });
-    await until(() => worker.texts.some((message) => message.type === "result"));
-    // A stream that the Worker closed gets no end.
-    expect(worker.texts.filter((message) => message.type === "stream-end")).toHaveLength(1);
   });
 
   it("runs jobs one after another and reports each result", async () => {

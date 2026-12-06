@@ -1,9 +1,10 @@
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
-// 2. A daemon of protocol 3 gets `accepted`, then `grants`, `access` and `reach` on accept and after each graph or
-//    reconciler change (K-706), its stored plugin `state`, and the machine plugin ops that passed the one rule. A daemon of another protocol gets the legacy subset only: `accepted`
-//    and one `update` job to the release of this Worker, so no machine is stranded at the cutover (K-627, K-724).
-// 3. A daemon of protocol 3 on another release than this Worker gets one `update` job per release too (K-627).
+// 2. A daemon of this major protocol (`V3_PROTOCOL`) gets `accepted`, then `grants`, `access` and `reach` on accept
+//    and after each graph or reconciler change (K-706), its stored plugin `state`, and the machine plugin ops that
+//    passed the one rule. A daemon of another major gets the upgrade subset only (`UpgradeDaemonMessage`): `accepted`
+//    and one `update` job to the release of this Worker, so no machine is stranded (K-627, K-724).
+// 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import {
   PLACE_KIND,
@@ -28,7 +29,7 @@ import {
   isRelease,
   speaksExposureResult,
   decodeDaemonMessage,
-  decodeFrame,
+  decodeUpgradeMessage,
   type CardAccess,
   type DaemonV3Message,
   type Exposure as ReportedExposure,
@@ -47,7 +48,7 @@ import { JOB_KINDS } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
-import { CardIdSchema, PluginError, callOp, streamOp, type Plugin } from "../plugins/contract.ts";
+import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { argsHash } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
@@ -330,17 +331,7 @@ const AnswerMessage = Schema.Struct({
   /** A daemon before K-724 names no protocol; it reads as protocol 2. */
   protocol: Schema.optionalKey(Schema.String),
 });
-/** The only legacy messages that the Worker reads (K-724): the version in `status` and the `jobResult` of the update. */
-const LegacyMessage = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("status"), status: Schema.Struct({ version: Schema.String }) }),
-  Schema.Struct({
-    type: Schema.Literal("jobResult"),
-    id: Schema.Number,
-    result: Schema.Struct({ ok: Schema.Boolean, output: Schema.String }),
-  }),
-]);
 const decodeAnswer = Schema.decodeUnknownOption(AnswerMessage);
-const decodeLegacy = Schema.decodeUnknownOption(LegacyMessage);
 
 const majorOf = (protocol: string) => protocol.split(".")[0];
 const V3_MAJOR = majorOf(V3_PROTOCOL);
@@ -380,15 +371,10 @@ interface PendingCall {
 
 /**
  * The daemon sockets of one Durable Object. Socket state lives in attachments, so it survives hibernation. Waiting
- * calls and open streams live in memory: a request that waits on them keeps the object awake.
+ * calls live in memory: a request that waits on them keeps the object awake.
  */
 export class ConnectBridge {
   private readonly calls = new Map<string, PendingCall>();
-  private readonly streams = new Map<
-    number,
-    { placeId: CardId; controller: ReadableStreamDefaultController<Uint8Array> }
-  >();
-  private nextStream = 1;
 
   constructor(
     private readonly ctx: DurableObjectState,
@@ -479,10 +465,8 @@ export class ConnectBridge {
   async message(socket: WebSocket, data: string | ArrayBuffer, graph: () => Graph): Promise<void> {
     const attachment = attachmentOf(socket);
     if (attachment === null) return;
-    if (typeof data !== "string") {
-      if (attachment.phase !== "v3") return refuse(socket, "A binary frame came before a v3 accept.");
-      return this.frame(socket, new Uint8Array(data));
-    }
+    // Protocol 4 carries no bytes on `/connect`: they flow in Sessions.
+    if (typeof data !== "string") return refuse(socket, "A binary message on /connect.");
     const json = parse(data);
     switch (attachment.phase) {
       case "challenged": {
@@ -551,7 +535,7 @@ export class ConnectBridge {
 
   /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
   private legacy(socket: WebSocket, attachment: Attachment, json: unknown) {
-    const message = decodeLegacy(json);
+    const message = decodeUpgradeMessage(json);
     if (Option.isNone(message)) return;
     if (message.value.type === "jobResult") {
       const { ok, output } = message.value.result;
@@ -560,7 +544,7 @@ export class ConnectBridge {
       );
       return;
     }
-    const version = message.value.status.version;
+    const version = "status" in message.value ? message.value.status.version : message.value.version;
     // K-1708: a machine with no key reports status only and gets no job. One `update` job per release and socket.
     const update =
       this.config.upgradeLegacy !== false &&
@@ -599,14 +583,6 @@ export class ConnectBridge {
         clearTimeout(pending.timer);
         if (message.ok) pending.resolve(message.data);
         else pending.reject(new PluginError("internal", `${attachment.placeId}: ${message.error}`));
-        return;
-      }
-      case "stream-end": {
-        const stream = this.streams.get(message.stream);
-        if (stream === undefined || stream.placeId !== attachment.placeId) return;
-        this.streams.delete(message.stream);
-        if (message.error === null) stream.controller.close();
-        else stream.controller.error(new PluginError("internal", `${attachment.placeId}: ${message.error}`));
         return;
       }
       case "state-set":
@@ -794,21 +770,7 @@ export class ConnectBridge {
     return true;
   }
 
-  private frame(socket: WebSocket, frame: Uint8Array) {
-    const attachment = attachmentOf(socket);
-    let decoded;
-    try {
-      decoded = decodeFrame(frame);
-    } catch (error) {
-      return refuse(socket, String(error));
-    }
-    const stream = this.streams.get(decoded.stream);
-    // A frame of a stream that the viewer closed meanwhile goes nowhere.
-    if (stream === undefined || stream.placeId !== attachment?.placeId) return;
-    stream.controller.enqueue(decoded.bytes.slice());
-  }
-
-  /** The socket closed: every call and stream of its place fails. */
+  /** The socket closed: every call of its place fails. */
   closed(socket: WebSocket) {
     const attachment = attachmentOf(socket);
     if (attachment === null) return;
@@ -827,11 +789,6 @@ export class ConnectBridge {
         this.calls.delete(id);
         clearTimeout(pending.timer);
         pending.reject(new PluginError("internal", gone.message));
-      }
-    for (const [id, stream] of this.streams)
-      if (stream.placeId === attachment.placeId) {
-        this.streams.delete(id);
-        stream.controller.error(new PluginError("internal", gone.message));
       }
   }
 
@@ -1017,17 +974,13 @@ export class ConnectBridge {
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
     };
-    const op =
-      spec.mode === "call"
-        ? callOp({
-            ...base,
-            output: Schema.Unknown,
-            run: (context) => this.call(placeId, message(context.caller.memberId)),
-          })
-        : streamOp({
-            ...base,
-            run: async (context) => this.stream(placeId, message(context.caller.memberId)),
-          });
+    // Known limit: a `session` op answers a Pass once the edge Session path lands (#401); until then it is no op.
+    if (spec.mode !== "call") return null;
+    const op = callOp({
+      ...base,
+      output: Schema.Unknown,
+      run: (context) => this.call(placeId, message(context.caller.memberId)),
+    });
     return { kind, ops: { [short]: op } };
   }
 
@@ -1042,32 +995,6 @@ export class ConnectBridge {
       }, MACHINE_CALL_TIMEOUT_MS);
       this.calls.set(id, { placeId, resolve, reject, timer });
       send(connected.socket, { type: "op", id, ...message });
-    });
-  }
-
-  /**
-   * The bytes of a stream op. Known limit: frames queue without backpressure, as on the daemon side; revisit when a
-   * stream op carries bulk data.
-   */
-  private stream(
-    placeId: CardId,
-    message: Omit<Extract<WorkerMessage, { type: "stream-open" }>, "type" | "stream">,
-  ): ReadableStream<Uint8Array> {
-    const connected = this.socketOf(placeId);
-    if (connected === null) throw new PluginError("not-found", `The machine ${placeId} is not connected.`);
-    const stream = this.nextStream;
-    this.nextStream = stream >= 0xffff_ffff ? 1 : stream + 1;
-    return new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        this.streams.set(stream, { placeId, controller });
-        send(connected.socket, { type: "stream-open", stream, ...message });
-      },
-      cancel: () => {
-        // The viewer left: the daemon stops the stream and sends no `stream-end`.
-        if (!this.streams.delete(stream)) return;
-        if (connected.socket.readyState === WebSocket.OPEN)
-          send(connected.socket, { type: "stream-close", stream });
-      },
     });
   }
 }

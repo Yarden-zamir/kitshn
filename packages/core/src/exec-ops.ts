@@ -27,7 +27,7 @@ const Argv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
  * A record whose every key has the form of `name`. A pattern on the key schema of a record drops the other keys
  * without a word, so the keys are checked on the whole record instead.
  */
-const keysMatch = (name: RegExp, what: string) =>
+export const keysMatch = (name: RegExp, what: string) =>
   Schema.makeFilter(
     (record: Readonly<Record<string, unknown>>) =>
       Object.keys(record).every((key) => name.test(key)) || `${what} names of the form ${name.source}`,

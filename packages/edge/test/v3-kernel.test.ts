@@ -621,6 +621,50 @@ describe("the top Room", () => {
   });
 });
 
+describe("wire.set grant cap", () => {
+  it("refuses a Wire that gives more than the caller holds on its target", async () => {
+    const object = await seed();
+    const wireOn = (targetId: string, who: string, fields: Record<string, unknown>) => ({
+      wireId: null,
+      targetKind: "room",
+      targetId,
+      who,
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+      ...fields,
+    });
+    // Every op on the top Room covers wire.set, but not the full level.
+    expect((await op(object, "ana", "wire.set", wireOn("kitshn", "stranger", { ops: ["*"] }))).body.ok).toBe(
+      true,
+    );
+    const full = await op(object, "stranger", "wire.set", wireOn("kitshn", "stranger", {}));
+    expect(full.body.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("more than you hold"),
+    });
+    expect((await op(object, "stranger", "wire.set", wireOn("team", "bob", {}))).body.error?.code).toBe(
+      "refused",
+    );
+    expect(
+      (await op(object, "stranger", "wire.set", wireOn("team", "bob", { ops: ["exec.*"] }))).body.ok,
+    ).toBe(true);
+    // A Wire narrowed to leave exec out cannot pass exec on.
+    expect(
+      (await op(object, "ana", "wire.set", wireOn("kitshn", "agent", { ops: ["wire.set", "card.*"] }))).body
+        .ok,
+    ).toBe(true);
+    expect(
+      (await op(object, "agent", "wire.set", wireOn("team", "ci", { ops: ["exec.*"] }))).body.error?.code,
+    ).toBe("refused");
+    expect(
+      (await op(object, "agent", "wire.set", wireOn("team", "ci", { ops: ["card.move"] }))).body.ok,
+    ).toBe(true);
+  });
+});
+
 describe("room.delete and card.delete", () => {
   const undo = async (object: string, change: { body: OpAnswer }) =>
     (await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok;

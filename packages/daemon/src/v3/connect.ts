@@ -1,14 +1,14 @@
 // `/connect`: the one WebSocket from the daemon to the Worker (docs/v3/architecture.md sections 1 and 3).
 // 1. The Worker sends `challenge`; the daemon signs `connectText` with its machine key (K-1704) and names V3_PROTOCOL.
 // 2. After `accepted`, the daemon sends `status` and `exposures`, and the Worker pushes `grants`, `access`, `reach`
-//    and plugin `state`. Ops arrive as `op` (JSON answer) or `stream-open` (binary frames, then `stream-end`).
+//    and plugin `state`. Ops arrive as `op` and get a JSON `result`. No bytes cross this link: they flow in Sessions.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
 import type { CardId, DaemonGrants } from "@kitshn/core/client";
 import type { BackupReport, ExposureOutcome } from "./protocol.ts";
 import type { AccessTable, GrantTable } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
-import type { PluginHost, StreamSink } from "./plugin.ts";
+import type { PluginHost } from "./plugin.ts";
 import {
   type DaemonV3Message,
   type JobCommand,
@@ -16,7 +16,6 @@ import {
   V3_PROTOCOL,
   type WorkerMessage,
   decodeWorkerMessage,
-  encodeFrame,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -215,7 +214,6 @@ export const PROTOCOL_ERROR = 4400;
 
 export class Connection {
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
-  readonly #streams = new Map<number, AbortController>();
   /** The ops that run now; each stops when the WebSocket closes, as nobody waits for its answer. */
   readonly #calls = new Set<AbortController>();
   readonly #requests = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
@@ -361,13 +359,6 @@ export class Connection {
       case "op":
         void this.#call(message);
         return;
-      case "stream-open":
-        void this.#stream(message);
-        return;
-      case "stream-close":
-        this.#streams.get(message.stream)?.abort();
-        this.#streams.delete(message.stream);
-        return;
       case "job":
         // Jobs run one after another, as in kitshn 2, so two backups never compete for the disk.
         if (deps.jobHub) deps.jobHub.enqueue(deps.jobs, message.id, message.command);
@@ -387,32 +378,6 @@ export class Connection {
     } finally {
       this.#calls.delete(controller);
     }
-  }
-
-  async #stream(message: Extract<WorkerMessage, { type: "stream-open" }>) {
-    if (this.#streams.has(message.stream))
-      return this.#refuse(`the Worker opened stream ${message.stream} twice`);
-    const controller = new AbortController();
-    this.#streams.set(message.stream, controller);
-    // Known limit: frames go out without waiting for the WebSocket buffer to drain. A log or exec stream is small
-    // against the link; revisit when a stream op carries bulk data.
-    const sink: StreamSink = {
-      write: (bytes) => {
-        if (!controller.signal.aborted && this.#phase !== "closed")
-          this.transport.send(encodeFrame(message.stream, bytes));
-      },
-      signal: controller.signal,
-    };
-    let error: string | null = null;
-    try {
-      await this.deps.host.stream(message.op, message, sink);
-    } catch (failed) {
-      error = errorText(failed);
-    }
-    // A stream that the Worker closed gets no end: the viewer is gone.
-    if (controller.signal.aborted) return;
-    this.#streams.delete(message.stream);
-    this.#send({ type: "stream-end", stream: message.stream, error });
   }
 
   async #job(message: Extract<WorkerMessage, { type: "job" }>) {
@@ -486,8 +451,7 @@ export class Connection {
     this.#phase = "closed";
     this.deps.jobHub?.detach(this);
     this.#unsubscribe();
-    for (const controller of [...this.#streams.values(), ...this.#calls]) controller.abort();
-    this.#streams.clear();
+    for (const controller of this.#calls) controller.abort();
     this.#calls.clear();
     for (const pending of this.#requests.values())
       pending.reject(new Error("the connection to kitshn closed"));

@@ -1,6 +1,16 @@
-import { ASK_STATES, KITSHN_ROOM_ID, PRIVATE_ROOM_ID, type AskState } from "@kitshn/core/client";
+import {
+  ACTIVE_JOB_STATES,
+  ASK_STATES,
+  JOB_KINDS,
+  JOB_STATES,
+  KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
+  type AskState,
+  type JobKind,
+  type JobState,
+} from "@kitshn/core/client";
 
-export { ASK_STATES, type AskState };
+export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 
 /**
@@ -13,15 +23,10 @@ import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 export const LEVELS = ["view", "use", "control"] as const;
 export const TARGET_KINDS = ["room", "card"] as const;
 export const MEMBER_KINDS = ["leaf", "set"] as const;
-export const JOB_KINDS = ["deploy", "backup", "restore", "exec.run", "teardown"] as const;
-export const JOB_STATES = ["queued", "running", "succeeded", "failed", "canceled"] as const;
-export const ACTIVE_JOB_STATES = ["queued", "running"] as const satisfies ReadonlyArray<JobState>;
 
 export type Level = (typeof LEVELS)[number];
 export type TargetKind = (typeof TARGET_KINDS)[number];
 export type MemberKind = (typeof MEMBER_KINDS)[number];
-export type JobKind = (typeof JOB_KINDS)[number];
-export type JobState = (typeof JOB_STATES)[number];
 
 /** A SQL list of constant strings, for `IN (...)` checks. The values are our own constants, never input. */
 export const sqlList = (values: ReadonlyArray<string>) => values.map((value) => `'${value}'`).join(", ");
@@ -84,6 +89,8 @@ export const TABLES = {
     ${json("patch")},
     undoes INTEGER REFERENCES changes (id) ON DELETE SET NULL
   ) STRICT`,
+  // Known limit: a store made before schema 3 keeps the CHECK lists of its migration 1, without the Session job
+  // kinds and `lost`. The schema 3 migration rebuilds this table with the current lists (exec redesign, #401).
   jobs: `CREATE TABLE jobs (
     id TEXT PRIMARY KEY,
     place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,

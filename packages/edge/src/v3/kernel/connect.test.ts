@@ -5,11 +5,13 @@ import { acceptExposures } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 
 const id = (text: string) => text as CardId;
-/** `acceptExposures` reads only the place of each card. */
+/** `acceptExposures` reads only the id, kind and place of each card. */
 const graph = {
   cards: new Map([
-    ["app", { placeId: "vps" }],
-    ["web", { placeId: "vps" }],
+    ["app", { id: "app", kind: "compose-app", placeId: "vps" }],
+    ["web", { id: "web", kind: "compose-app", placeId: "vps" }],
+    ["vps", { id: "vps", kind: "place", placeId: null }],
+    ["far", { id: "far", kind: "place", placeId: null }],
   ]),
 } as unknown as Graph;
 const tunnel = (cardId: string, hostname: string): Exposure => ({
@@ -50,6 +52,21 @@ describe("acceptExposures", () => {
         reason: "taken.example.com belongs to the card other",
       },
       { cardId: "app", hostname: "kit.example.com", reason: "kit.example.com is a host of kitshn itself" },
+    ]);
+  });
+
+  it("takes an exposure of the machine's own place card, its Session host, and of no other place", () => {
+    const { accepted, dropped } = acceptExposures(
+      graph,
+      id("vps"),
+      [tunnel("vps", "kitshn-s-vps.example.com"), tunnel("far", "kitshn-s-far.example.com")],
+      rules,
+    );
+    expect(accepted.map((each) => `${each.cardId} ${each.hostname}`)).toEqual([
+      "vps kitshn-s-vps.example.com",
+    ]);
+    expect(dropped).toEqual([
+      { cardId: "far", hostname: "kitshn-s-far.example.com", reason: "the card far does not run on vps" },
     ]);
   });
 

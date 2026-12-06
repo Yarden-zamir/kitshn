@@ -3,6 +3,7 @@
 import {
   cardTarget,
   kernelOps,
+  type AskTemplate,
   type CardId,
   type Level,
   type MemberId,
@@ -159,6 +160,11 @@ interface OpBase<I extends Schema.Top> {
   readonly body?: "bytes";
   /** The kernel records a `jobs` row for each call of this op. */
   readonly job?: JobKind;
+  /**
+   * What the approver reads when a call makes an Ask (`renderAsk`), with the input fields that it hides. Without it the
+   * Ask shows the op and its targets, and the approval still binds the whole input.
+   */
+  readonly ask?: AskTemplate;
 }
 
 export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {
