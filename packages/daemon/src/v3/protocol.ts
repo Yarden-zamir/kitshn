@@ -494,6 +494,11 @@ export const DaemonV3Message = Schema.Union([
     sessionProblem: Schema.optionalKey(Schema.NullOr(Text)),
     /** K-638: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
     user: Schema.optionalKey(Text),
+    /**
+     * A random id that this daemon process makes when it starts. A new id after a reconnect means the daemon restarted,
+     * so the Worker marks the running Jobs of this place that have no job-shim (dial and op Sessions) `lost`.
+     */
+    bootId: Schema.optionalKey(Text),
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),
