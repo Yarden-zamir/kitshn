@@ -9,11 +9,11 @@ kitshn is a personal-to-team self-hosted cloud map on the Cloudflare free plan. 
 - Live logs, Job output and peer links flow in Sessions and on the direct path, never through `/connect` and never into SQLite.
 
 ## 2. Four nouns, one rule
-- The entire permission and organization model is **four nouns** plus one boolean:
-  1. **Card** — a workload, machine (`place`), repo, store, file, or port on the map (`roomId`, `public: boolean`).
+- The entire permission and organization model is **four nouns**:
+  1. **Card** — a workload, machine (`place`), repo, store, file, or port on the map (`roomId`).
   2. **Room** (and **Folder** = child Room with `parentRoomId != null`, max depth 1) — a permission boundary holding Wires.
   3. **Wire** — `{ targetId, who, level, ops?, needsPasskey, asks, endsAt }`. Additive-only inheritance from parent Room → Folder → Card.
-  4. **Member** — a verified leaf (`person`, `token`, `repo`, future SSO) or a cycle-free named set of Members.
+  4. **Member** — a verified leaf (`person`, `token`, `repo`, future SSO) or a cycle-free named set of Members. The built-in leaf `everyone` stands for anyone, signed in or not: public access is an ordinary Wire to it.
 - One pure function — `effectiveAudience(card, now)` in `packages/core` — drives the `/op` rule, Cloudflare Access compilation, daemon grant tables, game-port doors, and the K-105 lockout guard. A property test proves they never disagree.
 
 ## 3. Exact agent parity
@@ -38,4 +38,4 @@ kitshn is a personal-to-team self-hosted cloud map on the Cloudflare free plan. 
 1. **Deploy from GitHub repos** with OIDC auth, secrets in CI, and zero manual `gh secret set` (K-001, K-002).
 2. **Share a localhost server** as a temporary card that goes offline and comes back cleanly.
 3. **Forward game servers** (TCP/UDP ports, DNS/SRV records, per-person nftables doors).
-4. **Share any file** (HTML previews, large videos) in seconds with stable update-in-place names and one-flag public sharing.
+4. **Share any file** (HTML previews, large videos) in seconds with stable update-in-place names and one-Wire public sharing (`everyone`).

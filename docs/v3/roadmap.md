@@ -10,7 +10,7 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 
 ## WP1 — Core, schema, OpRegistry and importer
 
-- **WP1.1 Pure core (`packages/core`): Shipped.** 4 nouns and `public: boolean`, `effectiveAudience`, the rule, the Access compiler, the K-105 guard, and a property test that keeps them in agreement.
+- **WP1.1 Pure core (`packages/core`): Shipped.** 4 nouns (public access is a Wire of the built-in `everyone` Member), `effectiveAudience`, the rule, the Access compiler, the K-105 guard, and a property test that keeps them in agreement.
 - **WP1.2 Typed `OpRegistry`: Shipped.** Kernel ops with Effect Schema on the server and type-only client exports.
 - **WP1.3 Relational SQLite schema: Shipped.** `packages/edge/src/v3/db/`.
 - **WP1.4 In-place v2 → v3 importer: Shipped.** `packages/edge/src/v3/migrate/` (`importV2` and the audience diff). It ran on the live Durable Object at cutover.
