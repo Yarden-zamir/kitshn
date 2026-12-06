@@ -19,9 +19,6 @@ export function ownerEmails(raw: string | undefined): string[] {
   return [...new Set(emails)];
 }
 
-const isEmpty = (sql: SqlStorage, table: "members" | "cards") =>
-  sql.exec<{ id: string }>(`SELECT id FROM ${table} LIMIT 1`).toArray().length === 0;
-
 /**
  * Seeds the owners into a store with no member and no card, in one transaction that K-105 checks.
  */
@@ -29,7 +26,7 @@ export function seedOwners(storage: Storage, emails: readonly string[], now: num
   if (emails.length === 0) throw new Error("The owner bootstrap needs at least one email");
   const sql = storage.sql;
   storage.transactionSync(() => {
-    if (!isEmpty(sql, "members") || !isEmpty(sql, "cards"))
+    if (store.holdsMembers(sql) || sql.exec("SELECT id FROM cards LIMIT 1").toArray().length > 0)
       throw new Error("The owner bootstrap needs an empty store.");
     store.putMember(sql, { id: OWNERS_SET_ID, kind: "set", body: { name: "Owners" } });
     for (const email of emails) {

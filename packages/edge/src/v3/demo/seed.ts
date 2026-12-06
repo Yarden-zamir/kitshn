@@ -107,18 +107,8 @@ const wires = (now: number) => [
 const ASKS = [
   {
     id: "ask-groceries-public",
-    op: "wire.set",
-    input: {
-      wireId: null,
-      targetKind: "card",
-      targetId: "groceries",
-      who: EVERYONE_MEMBER_ID,
-      level: "view",
-      ops: null,
-      needsPasskey: false,
-      asks: null,
-      endsAt: null,
-    },
+    op: "card.set_data",
+    input: { cardId: "groceries", data: { sharedWith: "family" } },
     intent: "Share the shopping list with the family for the weekend.",
     requestedDuration: "1h",
   },
@@ -149,10 +139,7 @@ export async function seedDemoV3(
   const hashes = await Promise.all(calls.map(({ call, text }) => askBinding(askKey, text, call.input)));
   const sql = storage.sql;
   storage.transactionSync(() => {
-    const [existing] = sql
-      .exec<{ id: string }>("SELECT id FROM members WHERE id != ? LIMIT 1", EVERYONE_MEMBER_ID)
-      .toArray();
-    if (existing !== undefined) throw new Error("The demo seed needs an empty store.");
+    if (store.holdsMembers(sql)) throw new Error("The demo seed needs an empty store.");
     for (const value of ROOMS) store.putRoom(sql, value);
     for (const value of CARDS) store.putCard(sql, value);
     for (const value of LEAVES) store.putMember(sql, value);

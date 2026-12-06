@@ -1259,7 +1259,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path === STATE_PATH || path === LAYOUT_PATH) {
       if (!canReadState(graph, memberId, now))
-        return error(403, "refused", "The map is for people; agents call /op and /mcp.");
+        return memberId === EVERYONE_MEMBER_ID
+          ? error(401, "refused", "Sign in first.")
+          : error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
         return Response.json(readState(sql, graph, memberId, now));

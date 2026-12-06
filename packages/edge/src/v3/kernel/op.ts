@@ -157,9 +157,6 @@ export function pluginCardRefusal(
       if (!owns(kind)) return refuse(`creates only cards of the kind ${name} or ${name}-<name>.`);
       if (call.input.placeId !== placeId) return refuse(`creates cards only on its own machine ${placeId}.`);
       if (roomId !== PRIVATE_ROOM_ID) return refuse(`creates cards only in ${PRIVATE_ROOM_ID}.`);
-      // `card.create` takes no `public`: a card starts private. A caller that asks for more is refused, not ignored.
-      if (isRecord(rawInput) && rawInput["public"] !== undefined && rawInput["public"] !== false)
-        return refuse("creates only cards that are not public.");
       const taken = takenHost(call.input.body, null);
       return taken === undefined ? null : refuse(`cannot name ${taken}: another card holds it.`);
     }

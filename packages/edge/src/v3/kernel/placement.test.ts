@@ -8,13 +8,12 @@ import {
   type PlaceRuntimeInfo,
 } from "./placement.ts";
 
-const room = { id: "r" as RoomId, parentRoomId: null, name: "r", public: false };
+const room = { id: "r" as RoomId, parentRoomId: null, name: "r" };
 const card = (id: string, kind: string, body: unknown): Card => ({
   id: id as CardId,
   kind,
   placeId: null,
   roomId: room.id,
-  public: false,
   body,
 });
 const graphOf = (...cards: Card[]) => buildGraph({ rooms: [room], cards, wires: [], members: [] });

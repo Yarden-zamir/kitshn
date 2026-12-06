@@ -5,6 +5,7 @@
 import { contentSecurityPolicy } from "./kernel/library.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
+import { holdsMembers } from "./db/store.ts";
 import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
@@ -350,7 +351,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   private async seedOnce(request: Request): Promise<void> {
     const sql = this.ctx.storage.sql;
-    if (sql.exec("SELECT id FROM members LIMIT 1").toArray().length > 0) {
+    if (holdsMembers(sql)) {
       this.seeded = true;
       return;
     }

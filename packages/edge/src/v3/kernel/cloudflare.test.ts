@@ -7,14 +7,13 @@ const place = (id: string, body: unknown) => ({
   kind: "place",
   placeId: null,
   roomId: "private" as RoomId,
-  public: false,
   body,
 });
 
 describe("sessionsAccess", () => {
   it("admits every person, token and machine, and the relay, at the session host of each joined machine", () => {
     const graph = buildGraph({
-      rooms: [{ id: "private" as RoomId, parentRoomId: null, name: "Private", public: false }],
+      rooms: [{ id: "private" as RoomId, parentRoomId: null, name: "Private" }],
       cards: [
         place("mac", { machine: { clientId: "mac.access", serviceTokenId: "st-mac" } }),
         // A machine that never joined has no session host; an id that is no DNS label gets none either.

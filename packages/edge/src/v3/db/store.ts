@@ -1,3 +1,4 @@
+import { EVERYONE_MEMBER_ID } from "@kitshn/core/client";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
@@ -17,7 +18,7 @@ import {
 } from "./schema.ts";
 
 /**
- * Typed reads and writes over the v3 tables of `schema.ts`. Ids stay plain strings here; `src/core` owns the
+ * Typed reads and writes over the v3 tables of `schema.ts`. Ids stay plain strings here; `packages/core` owns the
  * domain types and maps these rows. Writes use UPSERT, never `INSERT OR REPLACE`: a replace deletes the old row
  * first, and that delete would cascade to the Wires and set members of the row.
  */
@@ -200,6 +201,10 @@ export const getMember = (sql: SqlStorage, id: string): Member | null => {
   const row = first(sql.exec<MemberRow>("SELECT * FROM members WHERE id = ?", id).toArray());
   return row === null ? null : member(row);
 };
+
+/** Whether the store holds a Member besides the built-in `everyone` (schema 4), which every store holds. */
+export const holdsMembers = (sql: SqlStorage): boolean =>
+  sql.exec("SELECT id FROM members WHERE id != ? LIMIT 1", EVERYONE_MEMBER_ID).toArray().length > 0;
 
 export const deleteMember = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM members WHERE id = ?", id);

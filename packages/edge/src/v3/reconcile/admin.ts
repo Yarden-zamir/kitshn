@@ -135,7 +135,9 @@ export async function syncAdminApp(input: {
       (each) => each.domain.toLowerCase() === host && each.name.startsWith(ACCESS_NAME_PREFIX),
     );
     if (app?.id === undefined) {
-      console.warn(`v3 found no kitshn Access application on ${host}; the bootstrap script makes it (K-1204)`);
+      console.warn(
+        `v3 found no kitshn Access application on ${host}; the bootstrap script makes it (K-1204)`,
+      );
       return { known: { at: now, appId: null, people: null, bypass: null }, settled: true };
     }
     const policies = await client.listAccessPolicies();
@@ -150,8 +152,9 @@ export async function syncAdminApp(input: {
       ).id;
     let bypassId = live(ADMIN_BYPASS_NAME)?.id ?? null;
     if (desired.bypass && bypassId === null)
-      bypassId = (await client.put({ kind: "access_policy", key: ADMIN_BYPASS_NAME, body: BYPASS_POLICY }, null))
-        .id;
+      bypassId = (
+        await client.put({ kind: "access_policy", key: ADMIN_BYPASS_NAME, body: BYPASS_POLICY }, null)
+      ).id;
     const listed = (app.policies ?? []).toSorted((a, b) => (a.precedence ?? 0) - (b.precedence ?? 0));
     const current = listed.flatMap((policy) => (policy.id === undefined ? [] : [policy.id]));
     if (current.length !== listed.length)
