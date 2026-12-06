@@ -50,7 +50,7 @@ coordinator thread ── briefs ──► one agent per area (own worktree, own
 - The clone uses a bare + worktree layout (`.bare/`, `_shared/`, and one folder per branch).
 - Each agent works only in its own isolated worktree (`delegate_task` with `isolation: "worktree"` or `git --git-dir ../.bare worktree add ../<name> -b <type>/<name> origin/main`).
 - Branch names and commits use conventional commits (`feat/`, `fix/`, `docs/`, `ci/`, `test/`, `refactor/`). Never credit an AI, model, or tool in commits.
-- After a batch of merges, remove merged worktrees with `scripts/prune-worktrees.sh main` (`--dry-run` first).
+- After every merge, fast-forward local `main` and remove merged worktrees with `scripts/prune-worktrees.sh main` (`--dry-run` first).
 
 **kitshn v3:**
 - All feature and fix PRs target `main` (`--base main`).
