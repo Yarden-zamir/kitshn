@@ -3,9 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { DEVICE_INVITE_TTL_MS, demoRoomsSource } from "./demo.ts";
-import { buildGraph } from "@kitshn/core/client";
-import { DeviceInviteDialog, timeLeft } from "./DeviceInviteDialog.tsx";
-import { demoGraph } from "./demo.ts";
+import { InviteShown, timeLeft } from "./InviteShown.tsx";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -29,13 +27,13 @@ describe("device invites", () => {
     const { invite } = renderApp();
     const who = await openWho();
     await userEvent.click(within(who).getByRole("button", { name: "+ Device" }));
-    const form = await screen.findByRole("dialog", { name: "Invite a device" });
+    const form = await screen.findByRole("dialog", { name: "New Member" });
     await userEvent.type(within(form).getByLabelText("Device name"), "Pixel 9");
-    await userEvent.click(within(form).getByRole("button", { name: "family" }));
+    await userEvent.click(within(form).getByRole("button", { name: /^family · / }));
     await userEvent.click(within(form).getByRole("button", { name: "Make invite" }));
     expect(invite).toHaveBeenCalledWith("Pixel 9", "family");
 
-    const shown = await screen.findByRole("dialog", { name: "Invite of Pixel 9" });
+    const shown = await screen.findByRole("dialog", { name: "Pair Pixel 9" });
     const code = within(shown).getByLabelText("Invite code").textContent ?? "";
     expect(code).toMatch(/^[0-9a-f]{32}$/);
     expect(within(shown).getByLabelText("Invite link").textContent).toBe(
@@ -47,15 +45,16 @@ describe("device invites", () => {
     expect(within(shown).getByText(/^Expires in 1[45]:\d\d/)).toBeTruthy();
   });
 
-  it("leaves the set to the Worker when the inviter keeps My set", async () => {
+  it("leaves the set to the Worker when the inviter keeps their own group", async () => {
     const { invite } = renderApp();
     const who = await openWho();
     await userEvent.click(within(who).getByRole("button", { name: "+ Device" }));
-    const form = await screen.findByRole("dialog", { name: "Invite a device" });
-    await userEvent.type(within(form).getByLabelText("Device name"), "laptop{Enter}");
+    const form = await screen.findByRole("dialog", { name: "New Member" });
+    await userEvent.type(within(form).getByLabelText("Device name"), "laptop");
+    await userEvent.click(within(form).getByRole("button", { name: "Make invite" }));
     expect(invite).toHaveBeenCalledWith("laptop", null);
     expect(
-      within(await screen.findByRole("dialog", { name: "Invite of laptop" })).getByText("owners"),
+      within(await screen.findByRole("dialog", { name: "Pair laptop" })).getByText("owners"),
     ).toBeTruthy();
   });
 
@@ -116,25 +115,24 @@ describe("device invites", () => {
 });
 
 describe("the invite countdown", () => {
-  const shown = async (expiresAt: number) => {
-    const devices = {
-      invite: async () => ({
-        code: "0".repeat(32),
-        link: null,
-        name: "tab",
-        memberSetId: "family" as never,
-        memberSetName: "family",
-        expiresAt,
-      }),
-      revoke: async () => ({ changeId: "c", serviceTokenDeleted: true }),
-    };
-    render(<DeviceInviteDialog graph={buildGraph(demoGraph(0))} devices={devices} onClose={() => {}} />);
-    await userEvent.type(screen.getByLabelText("Device name"), "tab{Enter}");
-    return screen.findByRole("dialog", { name: "Invite of tab" });
+  const shown = (expiresAt: number) => {
+    const { container } = render(
+      <InviteShown
+        invite={{
+          code: "0".repeat(32),
+          link: null,
+          name: "tab",
+          memberSetId: "family" as never,
+          memberSetName: "family",
+          expiresAt,
+        }}
+      />,
+    );
+    return container;
   };
 
   it("keeps the ticking count out of the live region", async () => {
-    const dialog = await shown(Date.now() + DEVICE_INVITE_TTL_MS);
+    const dialog = shown(Date.now() + DEVICE_INVITE_TTL_MS);
     expect(
       within(dialog)
         .getByText(/^Expires in/)
@@ -143,7 +141,7 @@ describe("the invite countdown", () => {
   });
 
   it("speaks the end of the invite", async () => {
-    const dialog = await shown(Date.now() - 1);
+    const dialog = shown(Date.now() - 1);
     expect(
       within(dialog)
         .getByText(/^Expired at/)

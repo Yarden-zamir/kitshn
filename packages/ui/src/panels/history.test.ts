@@ -172,6 +172,7 @@ describe("CHANGE_WORDS", () => {
       "wire.set": "wire.set w-mc-sam on card:minecraft",
       "wire.delete": "wire.delete w-mc-sam",
       "member.set": "member.set sam",
+      "member.delete": "member.delete gone-id Old friend",
       "pause.set": "pause.set off",
       "ask.answer": "ask.answer a1 1h",
       "change.undo": "change.undo 4",

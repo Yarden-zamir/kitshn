@@ -8,8 +8,10 @@ import {
   type CardId,
   type ChangeId,
   type Graph,
+  type Level,
   type MemberId,
   type RoomId,
+  type Target,
 } from "@kitshn/core/client";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNow } from "../ask/AskApp.tsx";
@@ -44,8 +46,8 @@ import { CardChip, EntityText, RoomColors, type EntityNav } from "../rooms/Entit
 import { cardFace } from "../rooms/face.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
-import { DeviceInviteDialog } from "../rooms/DeviceInviteDialog.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
+import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
@@ -69,6 +71,7 @@ import { PluginsPanel } from "../panels/PluginsPanel.tsx";
 import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels/PauseDialog.tsx";
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
+import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 
@@ -95,6 +98,11 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 
 /** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
 const PANELS = {
+  who: {
+    label: "Who",
+    admin: false,
+    keywords: "members people groups sets devices tokens repos machines everyone access",
+  },
   history: { label: "History", admin: false, keywords: "changes undo jobs runs asks approvals audit" },
   backups: { label: "Backups", admin: false, keywords: "restore snapshot jobs" },
   machines: { label: "Machines", admin: true, keywords: "join add machine daemon reset key rekey" },
@@ -141,9 +149,17 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
   const [newRoom, setNewRoom] = useState(false);
-  /** The Member editor: `member: null` makes a new Member. */
-  const [memberEdit, setMemberEdit] = useState<{ readonly member: MemberId | null } | null>(null);
-  const [deviceInvite, setDeviceInvite] = useState(false);
+  /** The Member editor of an existing Member. */
+  const [memberEdit, setMemberEdit] = useState<MemberId | null>(null);
+  /** The New Member wizard and how it opened. */
+  const [wizard, setWizard] = useState<NewMemberLaunch | null>(null);
+  /** The Member that the Who panel shows: each request has a new `nonce`, so an open panel follows it too. */
+  const [whoInit, setWhoInit] = useState<{ readonly memberId: MemberId | null; readonly nonce: number }>({
+    memberId: null,
+    nonce: 0,
+  });
+  /** The Member that the map highlights, mirrored from the map for the Who panel lens. */
+  const [mapWho, setMapWho] = useState<MemberId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [panel, setPanel] = useState<PanelName | null>(null);
   /** Where a deep link opened the History (a card, Room or Member); null from the Panels menu. */
@@ -253,6 +269,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setOpenCard(null);
     setSelection(NO_CARDS);
     setHistoryInit(null);
+    if (name === "who") setWhoInit((before) => ({ memberId: mapWho, nonce: before.nonce + 1 }));
     setPanel(name);
   };
   /** Opens the History on one card, Room or Member. */
@@ -289,8 +306,26 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setSpotlight(null);
     setInboxOpen(false);
   }, []);
-  const editMember = useCallback((member: MemberId | null) => setMemberEdit({ member }), []);
-  const inviteDevice = useCallback(() => setDeviceInvite(true), []);
+  /** `null`: the New Member wizard; an id: the editor of that Member. */
+  const editMember = useCallback((member: MemberId | null) => {
+    if (member === null) setWizard({});
+    else setMemberEdit(member);
+  }, []);
+  const inviteDevice = useCallback(() => setWizard({ initialKind: "device" }), []);
+  /** Opens the Who panel on a Member, or on the first one. */
+  const inspectMember = useCallback((memberId: MemberId | null) => {
+    setInboxOpen(false);
+    setOpenCard(null);
+    setSelection(NO_CARDS);
+    setSpotlight(null);
+    setWhoInit((before) => ({ memberId, nonce: before.nonce + 1 }));
+    setPanel("who");
+  }, []);
+  /** `+ New Member…` of a Wire editor: the wizard starts with that target and level. */
+  const newMemberFor = useCallback(
+    (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
+    [],
+  );
   const openInbox = () => {
     closePanel();
     setOpenCard(null);
@@ -344,9 +379,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     [activities],
   );
 
+  const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
+  const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
+
   const paletteEntries = (graph: Graph): PaletteEntry[] => [
     { id: "new-room", group: "Action", label: "New Room", run: () => setNewRoom(true) },
-    { id: "new-member", group: "Action", label: "New Member", run: () => setMemberEdit({ member: null }) },
+    { id: "new-member", group: "Action", label: "New Member", run: () => setWizard({}) },
+    {
+      id: "invite-device",
+      group: "Action",
+      label: "Invite device",
+      keywords: "pair phone app",
+      run: () => setWizard({ initialKind: "device" }),
+    },
     {
       id: "pause",
       group: "Action",
@@ -410,6 +455,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     onHighlightMember(memberId) {
       map.current?.highlight(memberId);
     },
+    onInspectMember: inspectMember,
   };
 
   return (
@@ -462,6 +508,15 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             }}
           >
             Panels ▾
+          </Button>
+          <Button
+            size="sm"
+            aria-label="Who"
+            pressed={panel === "who"}
+            disabled={ready === null}
+            onClick={() => (panel === "who" ? closePanel() : inspectMember(mapWho))}
+          >
+            <Icon name="people" /> <span className="top-label">Who</span>
           </Button>
           <span className="btn-pair">
             <Button
@@ -549,8 +604,31 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onOpenInbox={openInbox}
               onNewRoom={() => setNewRoom(true)}
               onOpenHistory={openHistory}
+              onHighlightChange={setMapWho}
+              onInspectMember={inspectMember}
+              onNewMember={newMemberFor}
               ref={map}
             />
+            {panel === "who" && (
+              <WhoPanel
+                graph={ready}
+                snapshot={snapshot}
+                now={now}
+                store={store}
+                devices={source.devices}
+                asks={whoAsks}
+                initialMemberId={whoInit.memberId}
+                initialNonce={whoInit.nonce}
+                focused={mapWho}
+                onFocusMember={(memberId) => map.current?.highlight(memberId)}
+                onOpenNewMember={setWizard}
+                onEditMember={setMemberEdit}
+                onOpenInbox={openInbox}
+                onJumpRoom={(roomId) => map.current?.focusRoom(roomId)}
+                nav={entityNav}
+                onClose={closePanel}
+              />
+            )}
             {panel === "history" && (
               <HistoryPanel
                 // A new deep link starts the panel fresh with its filter.
@@ -656,6 +734,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 nav={entityNav}
                 onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
+                onNewMember={newMemberFor}
                 onClose={closeCardPanel}
               />
             )}
@@ -676,20 +755,41 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
-        {ready && snapshot && memberEdit && (
+        {ready && snapshot && editedMember && (
           <MemberEditor
-            key={memberEdit.member ?? "new"}
+            key={editedMember.id}
             graph={ready}
             snapshot={snapshot}
-            member={memberEdit.member === null ? null : (ready.members.get(memberEdit.member) ?? null)}
+            member={editedMember}
             runCall={store.runCall}
             devices={source.devices}
             onNotice={store.setNotice}
             onClose={() => setMemberEdit(null)}
           />
         )}
-        {ready && deviceInvite && (
-          <DeviceInviteDialog graph={ready} devices={source.devices} onClose={() => setDeviceInvite(false)} />
+        {ready && snapshot && wizard && (
+          <NewMemberWizard
+            graph={ready}
+            snapshot={snapshot}
+            now={now}
+            store={store}
+            devices={source.devices}
+            initialKind={wizard.initialKind}
+            initialTarget={wizard.initialTarget}
+            initialLevel={wizard.initialLevel}
+            initialMemberIds={wizard.initialMemberIds}
+            addToSetId={wizard.addToSetId}
+            onOpenMachines={
+              snapshot.admin
+                ? () => {
+                    setWizard(null);
+                    openPanel("machines");
+                  }
+                : undefined
+            }
+            onCreated={wizard.onCreated}
+            onClose={() => setWizard(null)}
+          />
         )}
         {snapshot && pauseOpen && (
           <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />
@@ -703,11 +803,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               setPanelMenu(null);
               if (refocus) panelButton.current?.focus();
             }}
-            items={shownPanels.map((name) => ({
-              id: name,
-              label: PANELS[name].label,
-              onSelect: () => openPanel(name),
-            }))}
+            // Who has its own topbar button; ⌘K still lists it.
+            items={shownPanels
+              .filter((name) => name !== "who")
+              .map((name) => ({
+                id: name,
+                label: PANELS[name].label,
+                onSelect: () => openPanel(name),
+              }))}
           />
         )}
         {ready && paletteOpen && (
@@ -760,6 +863,8 @@ interface CardPanelProps {
   /** Opens the History on this card. */
   readonly onHistory: () => void;
   readonly onAppRemoved: (cardId: CardId) => void;
+  /** Opens the New Member wizard from the Wire editor of the card's Access Matrix. */
+  readonly onNewMember: (target: Target, level: Level) => void;
   readonly onClose: () => void;
 }
 
@@ -780,6 +885,7 @@ function CardPanel({
   nav,
   onHistory,
   onAppRemoved,
+  onNewMember,
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
@@ -838,6 +944,7 @@ function CardPanel({
           runBatch={store.runBatch}
           store={store}
           onMove={(toRoomId, intent) => void moveCards(store, graph, [card], toRoomId, { intent })}
+          onNewMember={onNewMember}
           dropTier={null}
           highlight={null}
           nav={nav}

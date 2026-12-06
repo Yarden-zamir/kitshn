@@ -25,6 +25,8 @@ export interface EntityNav {
   readonly onFocusRoom?: (roomId: RoomId) => void;
   /** Highlights where the Member reaches on the map. */
   readonly onHighlightMember?: (memberId: MemberId) => void;
+  /** Opens the Who panel on the Member. A Member chip prefers it to the highlight. */
+  readonly onInspectMember?: (memberId: MemberId) => void;
 }
 
 export function CardChip({
@@ -135,14 +137,15 @@ export function MemberChip({
       <span className="clip">{member.name}</span>
     </>
   );
-  if (nav?.onHighlightMember) {
+  const open = nav?.onInspectMember ?? nav?.onHighlightMember;
+  if (open) {
     return (
       <button
         type="button"
         className={cx("entity-chip entity-member", className)}
         onClick={(event) => {
           event.stopPropagation();
-          nav.onHighlightMember?.(member.id);
+          open(member.id);
         }}
       >
         {content}
@@ -383,6 +386,14 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       return ["Removed access grant"];
     case "member.set":
       if (parts.length >= 2) return ["Updated Member ", memberPart(parts[1]!)];
+      break;
+    case "member.delete":
+      // `member.delete <id> <name>`: the Member is gone, so its name comes from the summary.
+      if (parts.length >= 2)
+        return [
+          "Deleted Member ",
+          resolveKey("member", parts[1]!, graph) ?? (parts.slice(2).join(" ") || parts[1]!),
+        ];
       break;
     case "pause.set":
       return ["Changed pause state"];

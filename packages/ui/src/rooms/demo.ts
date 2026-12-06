@@ -3,6 +3,7 @@
 import {
   GraphError,
   buildGraph,
+  leavesOf,
   type Card,
   type CardId,
   type ChangeId,
@@ -297,7 +298,8 @@ type Failure = Extract<OpResult<OpName>, { error: unknown }>["error"];
 const refuse = (code: Failure["code"], message: string) => ({ ok: false, error: { code, message } }) as const;
 
 /** The delete gates of the Worker (packages/edge/src/v3/kernel/op.ts), with its words. */
-function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null {
+function demoDeleteRefusal(snapshot: RoomsSnapshot, call: Call): string | null {
+  const { graph } = snapshot;
   if (call.name === "room.delete") {
     const { roomId } = call.input;
     if (roomId === PRIVATE_ROOM_ID) return "The Private room stays.";
@@ -308,6 +310,32 @@ function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null 
   }
   if (call.name === "card.delete" && graph.cards.some((each) => each.placeId === call.input.cardId))
     return `Card ${call.input.cardId} runs cards. Move or delete them first.`;
+  if (call.name === "member.delete") {
+    const { memberId } = call.input;
+    const member = graph.members.find((each) => each.id === memberId);
+    if (memberId === EVERYONE_MEMBER_ID) return "The built-in everyone Member stays.";
+    if (member === undefined) return `No member ${memberId}.`;
+    if (
+      member.kind === "leaf" &&
+      member.verifier === "place" &&
+      graph.cards.some((c) => c.id === member.externalId)
+    )
+      return `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`;
+    if (member.kind === "leaf" && member.verifier === "token")
+      return `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`;
+    const approves = graph.wires.filter((wire) => wire.asks === memberId);
+    if (approves.length > 0)
+      return `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`;
+    // As the kernel: a Wire whose approver set loses its last leaf would ask nobody.
+    const before = buildGraph(graph);
+    const after = buildGraph(applyCall(snapshot, call, "probe").graph);
+    const orphaned = [...after.wires.values()].filter(
+      (wire) =>
+        wire.asks !== null && leavesOf(before, wire.asks).size > 0 && leavesOf(after, wire.asks).size === 0,
+    );
+    if (orphaned.length > 0)
+      return `Without ${member.name}, nobody approves the Wires ${orphaned.map((wire) => wire.id).join(", ")}. Change their approver first.`;
+  }
   return null;
 }
 
@@ -500,8 +528,19 @@ export function demoRoomsSource({
     emit({ type: "graph.changed", changeId });
     return changeId;
   };
-  const commit = (next: RoomsSnapshot, call: Call): ChangeId =>
-    record(next, describe(call), call.name === "change.undo" ? call.input.changeId : null);
+  const commit = (next: RoomsSnapshot, call: Call): ChangeId => {
+    const entry = describe(call);
+    // As the kernel: the summary keeps the name of a deleted Member, which the graph no longer has.
+    const gone =
+      call.name === "member.delete"
+        ? snapshot.graph.members.find((each) => each.id === call.input.memberId)
+        : undefined;
+    return record(
+      next,
+      gone === undefined ? entry : { ...entry, summary: `${entry.summary} ${gone.name}` },
+      call.name === "change.undo" ? call.input.changeId : null,
+    );
+  };
 
   const values = new Map(
     Object.entries(DEMO_VALUES).map(([id, rows]) => [id, new Map(Object.entries(rows))]),

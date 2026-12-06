@@ -24,6 +24,7 @@ import {
   getCard,
   getRoom,
   isOpName,
+  leavesOf,
   kernelOps,
   kernelRequirements,
   roomTarget,
@@ -76,7 +77,7 @@ import {
   unusedApproval,
   type AskSpec,
 } from "./asks.ts";
-import { Writer, encodePatch, hasDependents, readChange, touchedLater } from "./changes.ts";
+import { Writer, encodePatch, hasDependents, readChange, restoreConflict, touchedLater } from "./changes.ts";
 import type { Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
@@ -249,6 +250,7 @@ const allowedWhilePaused = (call: AnyCall) =>
   kernelOps[call.op].read !== undefined ||
   call.op === "pause.set" ||
   call.op === "wire.delete" ||
+  call.op === "member.delete" ||
   call.op === "ask.cancel" ||
   (call.op === "ask.answer" && call.input.answer === "deny") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
@@ -1165,8 +1167,11 @@ function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeI
     );
   const writer = new Writer(sql);
   for (const entry of [...change.patch].reverse()) {
-    if (entry.before === null && hasDependents(graph, entry))
+    // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
+    if (entry.before === null && hasDependents(loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
+    const conflict = restoreConflict(sql, entry);
+    if (conflict !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${conflict}`);
     writer.restore(entry);
   }
   return { changeId: commit(sql, writer, caller, `change.undo ${changeId}`, now, change.id) };
@@ -1380,6 +1385,8 @@ function execute(
     }
     case "member.set":
       return memberSet(sql, writer, graph, call.input, done);
+    case "member.delete":
+      return memberDelete(sql, writer, graph, call.input.memberId, done);
     case "pause.set": {
       const { paused, lockdown = false } = call.input;
       if (lockdown && !paused) throw invalid("Lockdown is a pause: send paused: true with it.");
@@ -1448,6 +1455,59 @@ function memberSet(
     memberIds: input.kind === "set" ? input.memberIds : [],
   });
   return { memberId, changeId: done(`member.set ${memberId}`) };
+}
+
+/**
+ * Deletes a Member with its Wires and its edges in Member sets, all through the Writer so Undo brings those rows back.
+ * A machine's place leaf goes with its place card, a token goes through `device.revoke`, and a Member that approves a
+ * Wire, or the last leaf of a set that does, stays until the Wire names another approver. K-105 runs in `commit`.
+ * Like `device.revoke`, the Asks of the Member go with it (ON DELETE CASCADE), and Undo does not bring them back.
+ */
+function memberDelete(
+  sql: SqlStorage,
+  writer: Writer,
+  graph: Graph,
+  memberId: MemberId,
+  done: (summary: string) => ChangeId,
+): OpOutput<"member.delete"> {
+  if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
+  const member = found(graph.members.get(memberId) ?? null, "member", memberId);
+  if (member.kind === "leaf" && member.verifier === "place" && graph.cards.has(member.externalId as CardId))
+    throw invalid(
+      `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`,
+    );
+  // device.revoke also deletes the Access service token of a paired device, which a delete would leave behind.
+  if (member.kind === "leaf" && member.verifier === "token")
+    throw invalid(
+      `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`,
+    );
+  const approves = [...graph.wires.values()].filter((wire) => wire.asks === memberId);
+  if (approves.length > 0)
+    throw invalid(
+      `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+    );
+  for (const wire of graph.wires.values()) if (wire.who === memberId) writer.wire(wire.id, null);
+  for (const set of graph.members.values()) {
+    if (set.kind !== "set" || !set.memberIds.includes(memberId)) continue;
+    writer.member(set.id, {
+      member: found(store.getMember(sql, set.id), "member", set.id),
+      memberIds: set.memberIds.filter((id) => id !== memberId),
+    });
+  }
+  writer.member(memberId, null);
+  // A Wire whose approver set loses its last leaf asks nobody, so it could never run.
+  const after = loadGraph(sql);
+  const orphaned = [...after.wires.values()].filter(
+    (wire) =>
+      wire.asks !== null &&
+      (graph.leavesOf.get(wire.asks)?.size ?? 0) > 0 &&
+      leavesOf(after, wire.asks).size === 0,
+  );
+  if (orphaned.length > 0)
+    throw invalid(
+      `Without ${member.name}, nobody approves the Wires ${orphaned.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+    );
+  return { changeId: done(`member.delete ${memberId} ${member.name}`) };
 }
 
 /**

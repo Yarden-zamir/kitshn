@@ -81,11 +81,11 @@ describe("Member editor", () => {
     const who = await openWho();
     await userEvent.click(within(who).getByRole("button", { name: "+ Member" }));
     const form = await dialog("New Member");
-    await userEvent.click(within(form).getByRole("button", { name: "Token" }));
-    await userEvent.type(within(form).getByLabelText("Name"), "ci-bot");
+    await userEvent.click(within(form).getByRole("button", { name: /Service token/ }));
+    await userEvent.type(within(form).getByLabelText("Display name"), "ci-bot");
     await userEvent.type(within(form).getByLabelText("Service token client id"), "abc.access");
     await userEvent.type(within(form).getByLabelText(/Access service token id/), "tok-1");
-    await userEvent.click(within(form).getByRole("button", { name: "Add Member" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Just create" }));
     expect(call).toHaveBeenCalledWith("member.set", {
       memberId: null,
       name: "ci-bot",
@@ -102,11 +102,11 @@ describe("Member editor", () => {
     const who = await openWho();
     await userEvent.click(within(who).getByRole("button", { name: "+ Member" }));
     const form = await dialog("New Member");
-    await userEvent.click(within(form).getByRole("button", { name: "Set" }));
-    await userEvent.type(within(form).getByLabelText("Name"), "everyone");
-    await userEvent.click(within(form).getByRole("checkbox", { name: "family" }));
-    await userEvent.click(within(form).getByRole("checkbox", { name: "you" }));
-    await userEvent.click(within(form).getByRole("button", { name: "Add Member" }));
+    await userEvent.click(within(form).getByRole("button", { name: /^Group/ }));
+    await userEvent.type(within(form).getByLabelText("Display name"), "everyone");
+    await userEvent.click(within(form).getByRole("checkbox", { name: /^family/ }));
+    await userEvent.click(within(form).getByRole("checkbox", { name: /^you/ }));
+    await userEvent.click(within(form).getByRole("button", { name: "Just create" }));
     expect(call).toHaveBeenCalledWith(
       "member.set",
       expect.objectContaining({ kind: "set", name: "everyone", memberIds: ["family", "you"] }),

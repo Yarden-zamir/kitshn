@@ -414,6 +414,12 @@ describe("kernelRequirements", () => {
     ]);
   });
 
+  it("member.delete needs control on the top Room, as member.set", () => {
+    expect(
+      targets(kernelRequirements(graph, { op: "member.delete", input: { memberId: M("bob") } })),
+    ).toEqual(["room:kitshn:control:member.delete"]);
+  });
+
   it("wire.set needs control on the new target and on the old target of a moved Wire", () => {
     const fields = {
       who: M("bob"),

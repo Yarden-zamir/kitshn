@@ -251,6 +251,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "wire.delete":
       return [control(asTarget(getWire(graph, call.input.wireId)))];
     case "member.set":
+    case "member.delete":
     case "pause.set":
       return [admin()];
   }

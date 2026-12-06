@@ -8,6 +8,7 @@ import {
   leavesOf,
   type Graph,
   type Level,
+  type Member,
   type MemberId,
   type Target,
   type Wire,
@@ -74,6 +75,102 @@ const fieldsOf = ({ who, level, ops, needsPasskey, asks, endsAt }: Wire) => ({
   endsAt,
 });
 
+/** The `ops` scope of a Wire: chips, a text input and quick-add buttons. Empty means the full level. */
+export function OpsField({
+  graph,
+  ops,
+  onChange,
+}: {
+  readonly graph: Graph;
+  readonly ops: readonly string[];
+  readonly onChange: (ops: readonly string[]) => void;
+}) {
+  const [opText, setOpText] = useState("");
+  const opError =
+    opText.trim() === "" || OP_NAME.test(opText.trim())
+      ? ops.length >= MAX_OPS
+        ? `A Wire names at most ${MAX_OPS} ops.`
+        : null
+      : "An op name looks like compose.logs. card.* names every card op, and * every op.";
+  const addOp = (name: string) => {
+    if (OP_NAME.test(name) && !ops.includes(name) && ops.length < MAX_OPS) onChange([...ops, name]);
+  };
+  return (
+    <>
+      <span className="label">Ops · empty means the full level</span>
+      <div className="chips" role="list" aria-label="Ops">
+        {ops.map((name) => (
+          <span key={name} role="listitem" className="chip op-chip">
+            <span className="mono">{name}</span>
+            <button
+              type="button"
+              className="chip-x"
+              aria-label={`Remove ${name}`}
+              onClick={() => onChange(ops.filter((each) => each !== name))}
+            >
+              ✕
+            </button>
+          </span>
+        ))}
+        <input
+          className="field op-input"
+          aria-label="Add an op"
+          aria-invalid={opError === null ? undefined : true}
+          placeholder="compose.logs"
+          value={opText}
+          onChange={(event) => setOpText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== ",") return;
+            event.preventDefault();
+            const name = opText.trim();
+            if (OP_NAME.test(name)) {
+              addOp(name);
+              setOpText("");
+            }
+          }}
+        />
+      </div>
+      {opError !== null && <span className="field-error">{opError}</span>}
+      <div className="pick" role="group" aria-label="Common ops">
+        {opSuggestions(graph)
+          .filter((name) => !ops.includes(name))
+          .map((name) => (
+            <Button key={name} size="sm" className="mono" onClick={() => addOp(name)}>
+              + {name}
+            </Button>
+          ))}
+      </div>
+    </>
+  );
+}
+
+/** Who approves each call of a Wire: nobody (it runs at once) or one Member. */
+export function AsksPicker({
+  members,
+  asks,
+  onChange,
+}: {
+  readonly members: readonly Member[];
+  readonly asks: MemberId | null;
+  readonly onChange: (asks: MemberId | null) => void;
+}) {
+  return (
+    <>
+      <span className="label">Asks</span>
+      <div className="pick" role="group" aria-label="Asks">
+        <Button size="sm" pressed={asks === null} onClick={() => onChange(null)}>
+          Runs at once
+        </Button>
+        {members.map((member) => (
+          <Button key={member.id} size="sm" pressed={member.id === asks} onClick={() => onChange(member.id)}>
+            {member.name}
+          </Button>
+        ))}
+      </div>
+    </>
+  );
+}
+
 export interface WireEditorProps {
   readonly graph: Graph;
   readonly target: Target;
@@ -85,6 +182,8 @@ export interface WireEditorProps {
   readonly memberIcon: (id: MemberId) => IconName;
   readonly onSend: (call: Call) => void;
   readonly onClose: () => void;
+  /** Opens the New Member wizard with this target and level, from the end of the Who picker. */
+  readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
 }
 
 export function WireEditor(props: WireEditorProps) {
@@ -93,22 +192,12 @@ export function WireEditor(props: WireEditorProps) {
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
   const [expiry, setExpiry] = useState<Expiry>(wire ? "keep" : "permanent");
   const [ops, setOps] = useState<readonly string[]>(wire?.ops ?? []);
-  const [opText, setOpText] = useState("");
   const [asks, setAsks] = useState<MemberId | null>(wire?.asks ?? null);
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
 
   const members = [...graph.members.values()].sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
   const passkeyOk = who !== null && passkeyHelps(graph, who);
-  const opError =
-    opText.trim() === "" || OP_NAME.test(opText.trim())
-      ? ops.length >= MAX_OPS
-        ? `A Wire names at most ${MAX_OPS} ops.`
-        : null
-      : "An op name looks like compose.logs. card.* names every card op, and * every op.";
-  const addOp = (name: string) => {
-    if (OP_NAME.test(name) && !ops.includes(name) && ops.length < MAX_OPS) setOps([...ops, name]);
-  };
 
   const save = () => {
     if (who === null) return;
@@ -157,6 +246,11 @@ export function WireEditor(props: WireEditorProps) {
                 <Icon name={props.memberIcon(member.id)} /> {member.name}
               </Button>
             ))}
+            {props.onNewMember && (
+              <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
+                + New Member…
+              </Button>
+            )}
           </div>
         </>
       ) : (
@@ -191,61 +285,8 @@ export function WireEditor(props: WireEditorProps) {
           </div>
         )}
 
-        <span className="label">Ops · empty means the full level</span>
-        <div className="chips" role="list" aria-label="Ops">
-          {ops.map((name) => (
-            <span key={name} role="listitem" className="chip op-chip">
-              <span className="mono">{name}</span>
-              <button
-                type="button"
-                className="chip-x"
-                aria-label={`Remove ${name}`}
-                onClick={() => setOps(ops.filter((each) => each !== name))}
-              >
-                ✕
-              </button>
-            </span>
-          ))}
-          <input
-            className="field op-input"
-            aria-label="Add an op"
-            aria-invalid={opError === null ? undefined : true}
-            placeholder="compose.logs"
-            value={opText}
-            onChange={(event) => setOpText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== ",") return;
-              event.preventDefault();
-              const name = opText.trim();
-              if (OP_NAME.test(name)) {
-                addOp(name);
-                setOpText("");
-              }
-            }}
-          />
-        </div>
-        {opError !== null && <span className="field-error">{opError}</span>}
-        <div className="pick" role="group" aria-label="Common ops">
-          {opSuggestions(graph)
-            .filter((name) => !ops.includes(name))
-            .map((name) => (
-              <Button key={name} size="sm" className="mono" onClick={() => addOp(name)}>
-                + {name}
-              </Button>
-            ))}
-        </div>
-
-        <span className="label">Asks</span>
-        <div className="pick" role="group" aria-label="Asks">
-          <Button size="sm" pressed={asks === null} onClick={() => setAsks(null)}>
-            Runs at once
-          </Button>
-          {members.map((member) => (
-            <Button key={member.id} size="sm" pressed={member.id === asks} onClick={() => setAsks(member.id)}>
-              {member.name}
-            </Button>
-          ))}
-        </div>
+        <OpsField graph={graph} ops={ops} onChange={setOps} />
+        <AsksPicker members={members} asks={asks} onChange={setAsks} />
 
         <Checkbox
           label="Needs a passkey"

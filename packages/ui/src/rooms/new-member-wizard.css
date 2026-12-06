@@ -1,0 +1,311 @@
+/* The New Member wizard. Only NewMemberWizard.tsx imports this file, so the /ask bundle stays small. */
+.dialog.member-wizard {
+  max-width: min(38rem, calc(100vw - 24px));
+}
+.dialog.member-wizard[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+}
+.member-wizard .panel-body {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+.member-wizard .panel-head h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.nmw-context {
+  display: inline-flex;
+}
+.nmw-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+.nmw-back {
+  margin-right: auto;
+}
+
+/* The step strip. A done step is a button back to it. */
+.nmw-steps {
+  position: sticky;
+  top: -12px;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -12px -12px 0;
+  padding: 8px 12px;
+  list-style: none;
+  background: var(--surface);
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.nmw-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 3px;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+.nmw-step:disabled {
+  cursor: default;
+}
+.nmw-step[data-done="true"] {
+  color: var(--ink);
+}
+.nmw-step[aria-current="step"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+.nmw-step-n {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.2rem;
+  height: 1.2rem;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+
+/* Step 1: the kind cards. */
+.nmw-kinds {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.nmw-kind {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 4px 10px;
+  padding: 10px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring),
+    background 120ms;
+}
+.nmw-kind:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow);
+}
+.nmw-kind:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.nmw-kind[aria-pressed="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+.nmw-kind[aria-pressed="true"] .muted {
+  color: var(--accent-fg);
+}
+.nmw-kind > .tag {
+  grid-column: 2;
+  justify-self: start;
+}
+.nmw-kind-icon {
+  display: grid;
+  place-items: center;
+  grid-row: span 2;
+  width: 32px;
+  height: 32px;
+  color: #19191b;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.nmw-kind-icon.k-person {
+  background: color-mix(in srgb, var(--accent) 55%, var(--surface));
+}
+.nmw-kind-icon.k-set {
+  background: color-mix(in srgb, var(--violet) 52%, var(--surface));
+}
+.nmw-kind-icon.k-device,
+.nmw-kind-icon.k-token {
+  background: color-mix(in srgb, var(--info) 46%, var(--surface));
+}
+.nmw-kind-icon.k-repo {
+  background: color-mix(in srgb, var(--pink) 48%, var(--surface));
+}
+.nmw-kind-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 0.8rem;
+}
+.nmw-kind-text strong {
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+.nmw-machines {
+  margin: 0;
+  font-size: 0.8rem;
+}
+.nmw-link {
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: underline;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+/* Step 2. The fieldset only locks the fields of a made Member. */
+.nmw-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Step 2: the group picker. */
+.nmw-picks {
+  display: grid;
+  gap: 4px;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 8px;
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.nmw-pick > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nmw-resolve {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8rem;
+}
+
+/* Step 3: draft Wires, the target picker and the preview. */
+.nmw-access {
+  display: grid;
+  gap: 10px;
+}
+.nmw-access > .btn {
+  justify-self: start;
+}
+.nmw-widen .btn {
+  justify-self: start;
+}
+.nmw-drafts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nmw-draft {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.nmw-draft-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nmw-draft-target {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.nmw-options {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.nmw-options > .seg {
+  justify-self: start;
+  flex-wrap: wrap;
+}
+.nmw-targets {
+  display: grid;
+  gap: 8px;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 8px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.nmw-preview {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  background: var(--canvas);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.nmw-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+.nmw-pair {
+  display: grid;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .nmw-kinds {
+    grid-template-columns: 1fr;
+  }
+  .nmw-draft-target {
+    flex-basis: 100%;
+  }
+  .nmw-back {
+    margin-right: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nmw-kind {
+    transition: none;
+  }
+}

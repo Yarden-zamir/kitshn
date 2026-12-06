@@ -26,6 +26,8 @@ interface View {
  * buttons and Jobs of riffle. `logs`: its live logs over a Session. `job`: the output of a failed Job, with its exit.
  * `gated`: the output of another caller's Job on studio, which waits for your passkey. `history`: the History panel
  * with the access diff of a change open. `history-split`: History enlarged, with the failed run in the inspector.
+ * `who`: the Who panel on sam. `who-lens`: sam focused on the map. `who-group`: family with `you` staged in, and the
+ * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
  */
 type Shot =
   | "fit"
@@ -39,7 +41,11 @@ type Shot =
   | "job"
   | "gated"
   | "history"
-  | "history-split";
+  | "history-split"
+  | "who"
+  | "who-lens"
+  | "who-group"
+  | "wizard";
 const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
 
 const VIEWS: readonly View[] = [
@@ -48,14 +54,26 @@ const VIEWS: readonly View[] = [
     width: 1440,
     height: 900,
     themes: ["light", "dark"],
-    shots: ["fit", "full", "overview", "settings", ...EXEC_SHOTS, "history", "history-split"],
+    shots: [
+      "fit",
+      "full",
+      "overview",
+      "settings",
+      ...EXEC_SHOTS,
+      "history",
+      "history-split",
+      "who",
+      "who-lens",
+      "who-group",
+      "wizard",
+    ],
   },
   {
     name: "mobile",
     width: 390,
     height: 844,
     themes: ["light", "dark"],
-    shots: ["fit", ...EXEC_SHOTS, "history"],
+    shots: ["fit", ...EXEC_SHOTS, "history", "who", "who-group", "wizard"],
   },
 ];
 
@@ -224,7 +242,41 @@ async function shootHistory(page: Page, split: boolean) {
   }
 }
 
+async function shootWho(page: Page, shot: "who" | "who-lens" | "who-group" | "wizard") {
+  await page.locator(".topbar").getByRole("button", { name: "Who", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: /^Who/ });
+  const list = panel.getByRole("listbox", { name: "Members" });
+  if (shot === "wizard") {
+    await panel.getByRole("button", { name: "+ Add member" }).click();
+    const wizard = page.getByRole("dialog", { name: /^New Member/ });
+    await wizard.getByRole("button", { name: /^Person/ }).click();
+    await wizard.getByLabel("Email address").fill("Alex@Example.com");
+    await wizard.getByRole("button", { name: /^Next: Grant access/ }).click();
+    await wizard.getByRole("button", { name: "+ Add Room or card" }).click();
+    await wizard
+      .getByRole("group", { name: "Add a target" })
+      .getByRole("button", { name: /^Games/ })
+      .click();
+    await wizard.getByRole("group", { name: "Level on Games" }).getByRole("button", { name: "USE" }).click();
+    await wizard.getByRole("region", { name: "Access of Games" }).waitFor();
+    return;
+  }
+  const member = shot === "who-group" ? "family" : "sam";
+  await list.getByRole("option", { name: new RegExp(`^${member}`) }).click();
+  const inspector = panel.getByRole("region", { name: "Member Inspector" });
+  if (shot === "who-lens") await inspector.getByRole("button", { name: "Focus on map" }).click();
+  if (shot === "who-group") {
+    await inspector.getByRole("button", { name: "+ Add a member" }).click();
+    await inspector.getByRole("group", { name: "Add member" }).getByRole("button", { name: /^you/ }).click();
+    await inspector.getByRole("group", { name: "Staged change" }).scrollIntoViewIfNeeded();
+  }
+}
+
 async function shoot(page: Page, shot: Shot) {
+  if (shot === "who" || shot === "who-lens" || shot === "who-group" || shot === "wizard") {
+    await shootWho(page, shot);
+    return page.waitForTimeout(400);
+  }
   if (shot === "history" || shot === "history-split") {
     await shootHistory(page, shot === "history-split");
     return page.waitForTimeout(400);
