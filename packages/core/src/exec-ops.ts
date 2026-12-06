@@ -150,7 +150,8 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
   /**
    * The Ask text. Besides the input fields, the Worker fills `{card}` (the title and id of the target card), for
    * `exec.run` `{envNames}` (the variable names, never their values), and for an Action `{action}` and `{argv}` (the
-   * argv that the Action builds).
+   * argv that the Action builds). `exec.ssh` with no `user` gets the daemon's user in its input before the Ask, so
+   * the text shows it and the approval binds it.
    */
   readonly ask?: AskTemplate;
   readonly read?: true;
@@ -182,12 +183,17 @@ export const execOps = {
     ask: RUN_ASK,
   }),
   "exec.ssh": defineExecOp({
-    input: Schema.Struct({ cardId: CardId, user: PosixUser, sshPublicKey: SshPublicKey, key: KeyThumbprint }),
-    output: Schema.Struct({ ...SessionGrant.fields, cert: Text }),
+    input: Schema.Struct({
+      cardId: CardId,
+      user: Schema.optionalKey(PosixUser),
+      sshPublicKey: SshPublicKey,
+      key: KeyThumbprint,
+    }),
+    output: Schema.Struct({ ...SessionGrant.fields, cert: Text, user: PosixUser }),
     level: "control",
     target: "place",
     description:
-      "Open an SSH shell on a machine: a Pass for a Session to its sshd, and a short-lived SSH certificate for sshPublicKey as user.",
+      "Open an SSH shell on a machine: a Pass for a Session to its sshd, and a short-lived SSH certificate for sshPublicKey as user. The only user is the one that the machine's daemon runs as; with no user, the call takes it and answers it.",
     ask: { text: "open an SSH shell as {user} on {card}" },
   }),
   "exec.forward": defineExecOp({

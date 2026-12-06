@@ -267,8 +267,6 @@ interface Plan {
   readonly runsOnApproval: { readonly placeId: CardId } | null;
   /** The spec of the Pass of a `session` call. */
   readonly session: JobSpec | null;
-  /** Checks before the rule, so nobody is asked to approve a call that can only fail: the SSH key and user. */
-  readonly precheck: () => void;
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
   /** The writes of the call, in the transaction that uses its approval. */
@@ -307,7 +305,6 @@ export async function runExec(
     throw new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
   const sql = storage.sql;
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, runtime, plugins.publish);
-  plan.precheck();
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
@@ -438,16 +435,21 @@ function planOf(
       );
       const placeId = machineOf(card);
       const requirements = [need(card.id, def.level, op)];
+      let bound: unknown = input;
       let spec: JobSpec;
       let summary: string;
       let check = () => {};
       let extra = async (_jobId: JobId): Promise<Record<string, unknown>> => ({});
       if (op === "exec.ssh") {
-        const ssh = input as ExecOpInput<"exec.ssh">;
+        const requested = input as ExecOpInput<"exec.ssh">;
+        // Before the rule, so nobody approves a call that can only fail. The Ask text and the binding take the user
+        // that the call gets, so the approver sees the user that the approval binds when the call names none.
+        const ssh = { ...requested, user: sshUser(runtime, placeId, requested) };
+        bound = ssh;
         spec = { kind: "ssh", ports: [SSH_PORT] };
         summary = `ssh as ${ssh.user}`;
-        check = () => sshCheck(runtime, placeId, ssh);
-        extra = async (jobId) => ({ cert: await sshCertificate(runtime, ssh, jobId, now) });
+        check = () => void sshUser(runtime, placeId, ssh);
+        extra = async (jobId) => ({ cert: await sshCertificate(runtime, ssh, jobId, now), user: ssh.user });
       } else if (op === "exec.forward") {
         const port = (input as ExecOpInput<"exec.forward">).port;
         spec = { kind: "forward", ports: [port] };
@@ -468,12 +470,11 @@ function planOf(
         placeId,
         spec,
         requirements,
-        text: textOf(input, card, requirements),
-        bound: input,
+        text: textOf(bound, card, requirements),
+        bound,
         summary,
         keyThumbprint: input.key,
         job: null,
-        precheck: check,
         check,
         extra,
         now,
@@ -496,7 +497,6 @@ function planOf(
         lowersAccess: false,
         runsOnApproval: null,
         session: null,
-        precheck: () => {},
         check: () => {},
         write: () => {},
         finish: async () => {
@@ -564,7 +564,6 @@ function planOf(
           summary: job.summary ?? op,
           keyThumbprint: (input as ExecOpInput<"jobs.attach">).key,
           job,
-          precheck: () => {},
           check: () => {},
           extra: async () => ({}),
           now,
@@ -581,7 +580,6 @@ function planOf(
         lowersAccess: op === "jobs.stop",
         runsOnApproval: null,
         session: null,
-        precheck: () => {},
         check: () => {
           if (!runtime.connected(placeId)) throw offline(placeId);
         },
@@ -751,7 +749,6 @@ function launchPlan(input: LaunchInput): Plan {
       stores: options.secrets,
       notify: options.notify ?? false,
       job: null,
-      precheck: () => {},
       check: () => {},
       extra: async () => ({}),
       now,
@@ -787,7 +784,6 @@ function launchPlan(input: LaunchInput): Plan {
         ? { placeId }
         : null,
     session: null,
-    precheck: () => {},
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
     },
@@ -851,7 +847,6 @@ interface SessionInput {
   readonly notify?: boolean;
   /** `jobs.attach`: the Job of the Session exists already. */
   readonly job: store.Job | null;
-  readonly precheck: () => void;
   readonly check: () => void;
   /** More fields of the answer, such as the SSH certificate of `exec.ssh`. */
   readonly extra: (jobId: JobId) => Promise<Record<string, unknown>>;
@@ -893,7 +888,6 @@ function sessionPlan(input: SessionInput): Plan {
     lowersAccess: false,
     runsOnApproval: null,
     session: input.spec,
-    precheck: input.precheck,
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
       input.check();
@@ -930,13 +924,13 @@ function sessionPlan(input: SessionInput): Plan {
 }
 
 /**
- * K-638: `exec.ssh` signs only for the OS user of the daemon and never for root, so `control` on a machine never means
- * root. It runs before the rule and again before the write; a key that kitshn cannot sign fails before any row.
+ * K-638: the user of an `exec.ssh` call. kitshn signs only for the OS user of the daemon, the default when the call
+ * names none, and never for root, so `control` on a machine never means root. It runs before the rule and again before
+ * the write; a key that kitshn cannot sign fails before any row.
  */
-function sshCheck(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec.ssh">) {
+function sshUser(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec.ssh">): string {
   if (runtime.sshCertificate === null)
     throw new OpFailure("refused", "This kitshn has no SSH CA: set the Worker secret KITSHN_STORES_KEY.");
-  if (input.user === "root") throw new OpFailure("refused", "exec.ssh never logs in as root.");
   try {
     parsePublicKey(input.sshPublicKey);
   } catch (keyError) {
@@ -946,13 +940,16 @@ function sshCheck(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exe
   const own = runtime.osUser(placeId);
   if (own === null)
     throw new OpFailure("refused", `The daemon of ${placeId} reports no OS user, so exec.ssh is off.`);
-  if (own !== input.user)
-    throw new OpFailure("refused", `exec.ssh logs in as the daemon's user ${own} only, not ${input.user}.`);
+  const user = input.user ?? own;
+  if (user === "root") throw new OpFailure("refused", "exec.ssh never logs in as root.");
+  if (user !== own)
+    throw new OpFailure("refused", `exec.ssh logs in as the daemon's user ${own} only, not ${user}.`);
+  return user;
 }
 
 async function sshCertificate(
   runtime: ExecRuntime,
-  input: ExecOpInput<"exec.ssh">,
+  input: ExecOpInput<"exec.ssh"> & { readonly user: string },
   jobId: JobId,
   now: number,
 ): Promise<string> {

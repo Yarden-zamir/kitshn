@@ -1,7 +1,7 @@
 import { INITIAL_CREDIT_BYTES, type SessionGrant } from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect as netConnect, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,15 +108,16 @@ async function cli(
   extra: Partial<CliIo> = {},
 ) {
   server = await fakeKitshn((call) => (call.path === "/op/state.read" ? run(state) : answer(call)));
+  const { env, ...rest } = extra;
   return runCli(argv, {
-    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret" },
+    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
     cwd: dir,
     out: (line) => lines.push(line),
     err: (line) => lines.push(line),
     write: (bytes) => void stdout.push(Buffer.from(bytes)),
     writeErr: (bytes) => void stderr.push(Buffer.from(bytes)),
     ...(machine === null ? {} : { openSocket: machine.open }),
-    ...extra,
+    ...rest,
   });
 }
 
@@ -363,7 +364,13 @@ describe("kitshn ssh", () => {
 
   it("passes the key, the certificate and a ProxyCommand that a POSIX shell reads back word for word", () => {
     const words = ["/usr/bin/node", '/opt/it\'s "kitshn" 100%/kitshn-ssh.mjs', "$HOME `id`"];
-    const args = sshArgs({ ...options, dir: "/tmp/k 5%", sshCommand: words, platform: "linux" });
+    const args = sshArgs({
+      ...options,
+      dir: "/tmp/k 5%",
+      knownHosts: '/home/me/.config/my "kitshn" 5%/known_hosts',
+      sshCommand: words,
+      platform: "linux",
+    });
     expect(args).toEqual([
       "-i",
       "/tmp/k 5%%/id",
@@ -375,6 +382,11 @@ describe("kitshn ssh", () => {
       `ProxyCommand='/usr/bin/node' '/opt/it'\\''s "kitshn" 100%%/kitshn-ssh.mjs' '$HOME \`id\`' '${SSH_PROXY_FLAG}' 'place-1'`,
       "-o",
       "HostKeyAlias=kitshn-place-1",
+      // Trust on first use, in a file of kitshn: ssh has no host key for the alias anywhere else.
+      "-o",
+      'UserKnownHostsFile="/home/me/.config/my \\"kitshn\\" 5%%/known_hosts"',
+      "-o",
+      "StrictHostKeyChecking=accept-new",
       "-l",
       "me",
       "place-1",
@@ -390,10 +402,12 @@ describe("kitshn ssh", () => {
     const args = sshArgs({
       ...options,
       dir: "C:\\Temp\\k",
+      knownHosts: "C:\\Users\\me\\AppData\\Roaming\\kitshn\\known_hosts",
       sshCommand: ["C:\\Program Files\\nodejs\\node.exe", 'C:\\a "b"\\', "100%"],
       platform: "win32",
     });
     expect(args[3]).toBe('CertificateFile="C:/Temp/k/id-cert.pub"');
+    expect(args[11]).toBe('UserKnownHostsFile="C:/Users/me/AppData/Roaming/kitshn/known_hosts"');
     expect(args[7]).toBe(
       `ProxyCommand="C:\\Program Files\\nodejs\\node.exe" "C:\\a \\"b\\"\\\\" "100%%" "${SSH_PROXY_FLAG}" "place-1"`,
     );
@@ -415,6 +429,39 @@ describe("kitshn ssh", () => {
     expect(code).toBe(130);
     expect(op("exec.ssh")?.input).toMatchObject({ cardId: "place-1", user: "me" });
     expect(machine.sessions).toEqual([]);
+  });
+
+  it("with no user, logs in as the user that exec.ssh answers, with the host key in the known hosts of kitshn", async () => {
+    // An OpenSSH on the PATH that writes down its arguments.
+    const bin = join(dir, "bin");
+    const written = join(dir, "ssh-args");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "ssh"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${written}'\n`, { mode: 0o755 });
+    const path = process.env["PATH"];
+    process.env["PATH"] = `${bin}:${path}`;
+    try {
+      const machine = fakeMachine(() => ({}));
+      const code = await cli(
+        ["ssh", "box", "--", "whoami"],
+        (call) => {
+          const grant = (machine.grant(call).json as { data: object }).data;
+          return run({ ...grant, cert: "ssh-ed25519-cert-v01@openssh.com AAAA", user: "kitshn" });
+        },
+        machine,
+        { env: { XDG_CONFIG_HOME: join(dir, "config") } },
+      );
+      expect(code).toBe(EXIT.ok);
+      expect(op("exec.ssh")?.input).not.toHaveProperty("user");
+      const args = readFileSync(written, "utf8").split("\n").slice(0, -1);
+      expect(args.slice(args.indexOf("-l"))).toEqual(["-l", "kitshn", "place-1", "whoami"]);
+      const knownHosts = join(dir, "config", "kitshn", "known_hosts");
+      expect(args).toContain(`UserKnownHostsFile="${knownHosts}"`);
+      expect(args).toContain("StrictHostKeyChecking=accept-new");
+      // ssh writes the file on first use, but not its folder.
+      expect(statSync(join(dir, "config", "kitshn")).isDirectory()).toBe(true);
+    } finally {
+      process.env["PATH"] = path;
+    }
   });
 });
 

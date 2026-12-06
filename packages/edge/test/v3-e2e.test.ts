@@ -3227,14 +3227,24 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         sql.exec("UPDATE wires SET ops = '[\"exec.ssh\"]' WHERE id = 'w-partner-asks'"),
       );
       const sshKey = (n: string) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${n.repeat(43)} me@laptop`;
-      const ssh = { cardId: "vps-1", user: "kitshn", sshPublicKey: sshKey("A"), key: thumbprint };
+      // A call with no user: the Ask shows the daemon's user, and the approval binds it.
+      const ssh = { cardId: "vps-1", sshPublicKey: sshKey("A"), key: thumbprint };
       const askedSsh = await op("partner", "exec.ssh", ssh);
       expect(askedSsh.status).toBe(202);
+      const sshView = (await (
+        await send("owner", `/api/asks/${String(askedSsh.body["askId" as "ok"])}`)
+      ).json()) as { text: string };
+      expect(sshView.text).toBe("open an SSH shell as kitshn on vps-1");
       expect((await approveOnce((askedSsh.body as { askId?: string }).askId)).status).toBe(200);
-      expect(
-        (await op("partner", "exec.ssh", { ...ssh, sshPublicKey: sshKey("B"), key: fresh.thumbprint }))
-          .status,
-      ).toBe(200);
+      const resentSsh = await op("partner", "exec.ssh", {
+        ...ssh,
+        sshPublicKey: sshKey("B"),
+        key: fresh.thumbprint,
+      });
+      expect([resentSsh.status, resentSsh.body.data]).toEqual([
+        200,
+        expect.objectContaining({ user: "kitshn" }),
+      ]);
     } finally {
       await dropWires();
       daemon.socket.close();
@@ -3481,17 +3491,20 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(ssh.body.data).toMatchObject({
         kind: "session",
         cert: expect.stringMatching(/^ssh-ed25519-cert-v01@openssh.com /),
+        user: "deploy",
       });
-      expect(
-        (
-          await op("owner", "exec.ssh", {
-            cardId: "vps-1",
-            user: "root",
-            sshPublicKey: userKey,
-            key: thumbprint,
-          })
-        ).status,
-      ).toBe(403);
+      // With no user, the call takes the daemon's and answers it, so the client logs in as that user.
+      const own = await op("owner", "exec.ssh", { cardId: "vps-1", sshPublicKey: userKey, key: thumbprint });
+      expect([own.status, own.body.data]).toEqual([200, expect.objectContaining({ user: "deploy" })]);
+      for (const user of ["root", "kcw"]) {
+        const refused = await op("owner", "exec.ssh", {
+          cardId: "vps-1",
+          user,
+          sshPublicKey: userKey,
+          key: thumbprint,
+        });
+        expect([user, refused.status]).toEqual([user, 403]);
+      }
       // The same CA on the next connection.
       const again = await execDaemon([], "deploy");
       expect(again.accepted["sshCaPublicKey"]).toBe(caLine);
