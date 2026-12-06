@@ -954,11 +954,18 @@ async function answer(
     const problem = approvedWireProblem(graph, wire);
     if (problem !== null) throw new OpFailure("invalid", problem);
     // As `wire.set`: nobody gives more than they hold where the Wire lands.
-    if (!holdsGrant(graph, caller.memberId, caller.passkey, wireGrant(landsIn, wire, now), now))
+    const grant = wireGrant(landsIn, wire, now);
+    if (!holdsGrant(graph, caller.memberId, caller.passkey, grant, now)) {
+      if (!caller.passkey && holdsGrant(graph, caller.memberId, true, grant, now))
+        throw new OpFailure(
+          "passkey",
+          "Approving these Wires needs a passkey: retry on /op/passkey/ask.answer.",
+        );
       throw new OpFailure(
         "refused",
         `Refused: a Wire for ${"memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId} gives more than you hold on ${targetKey(landsIn)} (its level, ops, approver, passkey or end).`,
       );
+    }
   }
   const memberRequirement: Requirement | null = createsMembers(approvedWires)
     ? { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "member.set" }

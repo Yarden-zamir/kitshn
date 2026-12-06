@@ -538,6 +538,44 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     ).toBe(EXIT.ok);
     expect(calls()).toHaveLength(0);
   });
+
+  it("strips production KITSHN_<KEY> params from previews for preview:false and optional preview:override keys", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ app: compose({ card: "app-demo-1-prod", file: "compose.yml", hostname: "demo", previews: true, env: { STRIPE: secret.string({ optional: true, preview: false }), OAUTH: secret.string({ optional: true, preview: "override" }), KEEP: value.string({ default: "ok" }) } }) }`,
+      ),
+      "compose.yml": "services: { app: { image: nginx } }\n",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 44 } }));
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(
+      paramsFile,
+      JSON.stringify({
+        vars: {},
+        secrets: { KITSHN_STRIPE: "prod-stripe-key", KITSHN_OAUTH: "prod-oauth-key" },
+      }),
+    );
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/deploy.preview_ensure"
+          ? run({ cardId: "app-demo-1-pr-44", skipped: [] })
+          : call.path === "/op/stores.env"
+            ? run({ values: { KEEP: "ok" }, missing: ["OAUTH"], problems: [] })
+            : run({}),
+      {
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventFile,
+        KITSHN_PARAMS_JSON: paramsFile,
+      },
+    );
+    expect(code).toBe(EXIT.ok);
+    const sentEnv = (op("compose.deploy")?.input as { env?: Record<string, string> })?.env ?? {};
+    expect(sentEnv["KEEP"]).toBe("ok");
+    expect(sentEnv["STRIPE"]).toBeUndefined();
+    expect(sentEnv["OAUTH"]).toBeUndefined();
+  });
 });
 
 describe("kitshn logs", () => {

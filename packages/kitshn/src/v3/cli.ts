@@ -233,6 +233,16 @@ async function appEnv(
     if ("problem" in local) problems.push(`${key} ${local.problem}`);
     else if (local.value !== null) values[key] = local.value;
   }
+  if (preview) {
+    // A preview never falls back to a production `KITSHN_<KEY>` param when the recipe blocks or requires an override.
+    const fromStores = data.values ?? {};
+    for (const [key, spec] of Object.entries(env)) {
+      if (spec.kind === "literal") continue;
+      if (spec.preview === "block") delete values[key];
+      else if (spec.kind === "secret" && spec.preview === "override" && !Object.hasOwn(fromStores, key))
+        delete values[key];
+    }
+  }
   if (problems.length > 0)
     return fail(
       `the env of ${cardId} is not ready: ${problems.join("; ")}. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.`,

@@ -86,10 +86,14 @@ export function resolveKey(
 
   // Two stores that previews swap to one store are one candidate.
   const bound = [...new Set((bindings.stores ?? []).map(swapped))].filter((storeId) => storeId !== null);
-  const convention = bindings.noConvention === true ? null : swapped(conventionStore(cardId, spec.kind));
-  // Known limit: a convention store that does not exist counts as absent for every caller, so a viewer of the app card
-  // learns whether `<cardId>-secrets` exists. Revisit if a store name ever carries more than its app card tells.
-  const conventionSeen = convention === null || stores.visible(convention) || stores.missing(convention);
+  const rawConvention = bindings.noConvention === true ? null : conventionStore(cardId, spec.kind);
+  const conventionSwapped = rawConvention !== null && swap !== null && Object.hasOwn(swap, rawConvention);
+  const convention = rawConvention === null ? null : swapped(rawConvention);
+  // Known limit: an unswapped convention store that does not exist counts as absent for every caller, so a viewer of
+  // the app card learns whether `<cardId>-secrets` exists. A preview swap target is treated like a named store so
+  // `previewStores` cannot probe whether an arbitrary card id exists.
+  const conventionSeen =
+    convention === null || stores.visible(convention) || (!conventionSwapped && stores.missing(convention));
   const gives = (storeId: string | null): storeId is string =>
     storeId !== null && stores.visible(storeId) && stores.kind(storeId) === kind && stores.has(storeId, key);
   const wired = bound.filter(gives);
@@ -100,7 +104,17 @@ export function resolveKey(
     return { source: { storeId: swapped(pin)!, storeKey: key, via: "pin" }, candidates, trouble: null };
   }
   // A store that the caller may not see could give the key too, so kitshn cannot tell where it comes from.
-  if (bound.some((storeId) => !stores.visible(storeId)) || !conventionSeen) return { ...hidden, candidates };
+  const unseenBound = bound.filter((storeId) => !stores.visible(storeId));
+  if (unseenBound.length > 0 || !conventionSeen) {
+    return {
+      source: null,
+      candidates,
+      trouble: {
+        status: "hidden",
+        message: unseenBound.length > 0 ? "a wired store is hidden from this caller" : null,
+      },
+    };
+  }
   if (wired.length > 1)
     return {
       source: null,
@@ -215,6 +229,8 @@ export interface EnvCheckInput {
 /** Every key of an app in both modes, as `stores.check` answers it. */
 export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Promise<AppEnvCheck> {
   const keys: KeyCheck[] = [];
+  const blocksDeploy: string[] = [];
+  const breaksPreviews: string[] = [];
   for (const [key, spec] of Object.entries(input.env)) {
     if (spec.kind === "literal") {
       keys.push({
@@ -245,17 +261,18 @@ export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Prom
       source: prod.source,
       candidates: [...prod.candidates],
     });
+    // A resolver `hidden` (source === null) means an unseen store stopped resolution, which `stores.env` also refuses.
+    if (blocks(now.status) || (now.status === "hidden" && prod.source === null)) blocksDeploy.push(key);
+    if (breaksPreview(spec, later.status) || (later.status === "hidden" && previewResolved.source === null))
+      breaksPreviews.push(key);
   }
-  const specOf = (key: string) => input.env[key]!;
   return {
     cardId: input.cardId,
     appKey: input.appKey,
     bindings: input.bindings,
     keys,
-    blocksDeploy: keys.filter((each) => blocks(each.status)).map((each) => each.key),
-    breaksPreviews: keys
-      .filter((each) => breaksPreview(specOf(each.key), each.previewStatus))
-      .map((each) => each.key),
+    blocksDeploy,
+    breaksPreviews,
   };
 }
 

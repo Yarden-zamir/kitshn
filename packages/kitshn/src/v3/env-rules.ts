@@ -14,15 +14,15 @@ export const conventionStore = (cardId: string, kind: "secret" | "value") =>
 export const storeKindOf = (kind: "secret" | "value") => (kind === "secret" ? "secret-store" : "value-store");
 
 /** The longest value that kitshn runs a `pattern` on; a longer value fails its check unrun. */
-export const PATTERN_MAX_INPUT = 1024;
-/** The most `*`, `+` and `{n,}` that a pattern may hold, so no overlap of them backtracks far. */
-const PATTERN_MAX_UNBOUNDED = 3;
+export const PATTERN_MAX_INPUT = 256;
+/** The most variable-length quantifiers (`*`, `+`, `{n,}`, `{n,m}` with `n !== m`) a pattern may hold. */
+const PATTERN_MAX_VARIABLE = 3;
 
 /**
  * Why kitshn does not run a pattern, or null. The Worker runs patterns inside the Durable Object, so a pattern that
  * backtracks without bound (`^(a+)+$`) would stall it. It refuses a repeated group that holds a quantifier or a `|`,
- * a backreference, a lookaround, and more than a few unbounded quantifiers. It also refuses some safe patterns, such
- * as `^[a-z]+(\.[a-z]+)*$`; write those with a character class. Revisit if workerd gets a linear-time regex engine.
+ * a backreference, a lookaround, and more than a few variable-length quantifiers. It also refuses some safe patterns,
+ * such as `^[a-z]+(\.[a-z]+)*$`; write those with a character class. Revisit if workerd gets a linear-time regex engine.
  */
 export function patternProblem(pattern: string): string | null {
   try {
@@ -32,13 +32,13 @@ export function patternProblem(pattern: string): string | null {
   }
   type Group = { quantified: boolean; alternation: boolean };
   const stack: Group[] = [{ quantified: false, alternation: false }];
-  let unbounded = 0;
-  /** The quantifier at `at`: its length, and whether it repeats (anything but `?`) and has no upper bound. */
-  const quantifierAt = (at: number): { length: number; repeats: boolean; unbounded: boolean } | null => {
+  let variable = 0;
+  /** The quantifier at `at`: its length, whether it repeats (anything but `?`), and whether its length varies. */
+  const quantifierAt = (at: number): { length: number; repeats: boolean; variable: boolean } | null => {
     const char = pattern[at];
     const lazy = (length: number) => (pattern[at + length] === "?" ? length + 1 : length);
-    if (char === "?") return { length: lazy(1), repeats: false, unbounded: false };
-    if (char === "*" || char === "+") return { length: lazy(1), repeats: true, unbounded: true };
+    if (char === "?") return { length: lazy(1), repeats: false, variable: false };
+    if (char === "*" || char === "+") return { length: lazy(1), repeats: true, variable: true };
     if (char !== "{") return null;
     const close = pattern.indexOf("}", at);
     if (close === -1) return null;
@@ -46,7 +46,8 @@ export function patternProblem(pattern: string): string | null {
     const [low, high] = body.split(",");
     if (low === undefined || !/^[0-9]+$/.test(low) || (high !== undefined && !/^[0-9]*$/.test(high)))
       return null;
-    return { length: lazy(close - at + 1), repeats: true, unbounded: high === "" };
+    const fixed = high === undefined || high === low;
+    return { length: lazy(close - at + 1), repeats: true, variable: !fixed };
   };
   let at = 0;
   while (at < pattern.length) {
@@ -60,7 +61,7 @@ export function patternProblem(pattern: string): string | null {
     } else if (char === "[") {
       let end = at + 1;
       if (pattern[end] === "^") end += 1;
-      if (pattern[end] === "]") end += 1;
+      // In JS regexes `[]` and `[^]` are complete classes: an unescaped `]` always closes the class.
       while (end < pattern.length && pattern[end] !== "]") end += pattern[end] === "\\" ? 2 : 1;
       atomEnd = end + 1;
     } else if (char === "(") {
@@ -84,14 +85,14 @@ export function patternProblem(pattern: string): string | null {
     if (quantifier !== null) {
       if (quantifier.repeats && group !== null && (group.quantified || group.alternation))
         return "repeats a group that holds a quantifier or a |, which can backtrack without bound";
-      if (quantifier.unbounded) unbounded += 1;
+      if (quantifier.variable) variable += 1;
       frame.quantified = true;
     }
     if (group !== null && group.quantified) frame.quantified = true;
     at = atomEnd + (quantifier?.length ?? 0);
   }
-  if (unbounded > PATTERN_MAX_UNBOUNDED)
-    return `has more than ${PATTERN_MAX_UNBOUNDED} unbounded quantifiers (*, +, {n,})`;
+  if (variable > PATTERN_MAX_VARIABLE)
+    return `has more than ${PATTERN_MAX_VARIABLE} variable-length quantifiers (*, +, {n,m})`;
   return null;
 }
 

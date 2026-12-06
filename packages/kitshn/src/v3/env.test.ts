@@ -13,6 +13,8 @@ describe("env patterns (K-808)", () => {
       "(\\w+)\\1",
       "(?=a)b",
       "^.*.*.*.*$",
+      "^[^](a+)+[^]$",
+      "^a{0,999}a{0,999}a{0,999}a{0,999}a{0,999}a{0,999}$",
     ])
       expect([pattern, patternProblem(pattern)]).toEqual([pattern, expect.any(String)]);
     for (const pattern of ["^[0-9a-f]{64}$", "^sk_[A-Za-z0-9]+$", "^https?://[a-z0-9.-]+(:[0-9]+)?(/.*)?$"])
@@ -25,7 +27,7 @@ describe("env patterns (K-808)", () => {
   it("never runs an unsafe pattern or a pattern on a long value", () => {
     const slow = envValueProblem({ kind: "secret", pattern: "^(a+)+$" }, `${"a".repeat(64)}!`);
     expect(slow).toContain("does not run");
-    expect(envValueProblem({ kind: "secret", pattern: "^a+$" }, "a".repeat(2000))).toContain("at most 1024");
+    expect(envValueProblem({ kind: "secret", pattern: "^a+$" }, "a".repeat(300))).toContain("at most 256");
     expect(envValueProblem({ kind: "secret", pattern: "^sk_[A-Za-z0-9]+$" }, "sk_abc")).toBeNull();
   });
 });
