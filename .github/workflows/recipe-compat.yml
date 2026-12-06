@@ -1,0 +1,28 @@
+name: app recipes
+
+# Runs this PR's `kitshn check` on the recipe of every public app repo of the owner, so a change to the recipe rules
+# cannot break a live app unnoticed. The script finds the repos with the GitHub API; no repo list lives here.
+on:
+  pull_request:
+    paths: [packages/kitshn/**, packages/core/**, pnpm-lock.yaml, scripts/check-app-recipes.ts, .github/workflows/recipe-compat.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Every public app recipe passes kitshn check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/check-app-recipes.ts
