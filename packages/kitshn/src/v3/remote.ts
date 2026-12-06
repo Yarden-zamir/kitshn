@@ -6,14 +6,13 @@ import type { SessionGrant } from "@kitshn/core/client";
 import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
+import { hasOidc, opClient, serviceToken, type Fetch, type OpClient } from "./client.ts";
 import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, jwtClaims, liveToken, type LoginStore } from "./login.ts";
 import {
@@ -36,8 +35,6 @@ export interface Remote {
   readonly io: CliIo;
   readonly fetch: Fetch;
   readonly login: LoginStore;
-  /** `--intent` and `--passkey` of the command, for each op that it calls. */
-  readonly call: CallOptions;
 }
 
 // ── Machines and cards ──────────────────────────────────────────────────────
@@ -88,6 +85,8 @@ async function readState(client: OpClient) {
     })),
     myAsks: asks(state["myAsks"]),
     asksToAnswer: asks(state["asksToAnswer"]),
+    /** The zone of the session hosts, which every member reads. */
+    zone: typeof state["zone"] === "string" ? state["zone"] : null,
   };
 }
 
@@ -247,7 +246,14 @@ export interface RunFlags {
   readonly notify: boolean;
   /** Wait on kitshn for the end (`wait: true`), with no Session, and print the result as JSON. */
   readonly json: boolean;
+  /** How long kitshn waits for the end; it goes with `json` only. */
   readonly timeoutMs: number | null;
+}
+
+/** Refuses a flag that `exec.run` and `action.<name>` would ignore, before any call. */
+function checkRunFlags(flags: RunFlags) {
+  if (flags.timeoutMs !== null && (!flags.json || flags.detach))
+    usage("--timeout goes with --json, and not with --detach: it limits how long kitshn waits for the end.");
 }
 
 /** The input fields of `exec.run` and `action.<name>` besides the target, and the Session key when one opens. */
@@ -260,7 +266,7 @@ async function runInput(flags: RunFlags) {
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
     stdin: session && flags.stdin,
     ...(flags.detach ? { detach: true } : flags.json ? { wait: true } : {}),
-    ...(flags.json && !flags.detach && flags.timeoutMs !== null ? { timeoutMs: flags.timeoutMs } : {}),
+    ...(flags.timeoutMs === null ? {} : { timeoutMs: flags.timeoutMs }),
     ...(flags.notify ? { notify: true } : {}),
     ...(key === null ? {} : { key: key.thumbprint }),
   };
@@ -306,10 +312,11 @@ async function finishRun(
 /** `kitshn run <machine|card> -- <command...>`: `exec.run` on the place card. */
 export async function run(remote: Remote, target: string, argv: readonly string[], flags: RunFlags) {
   if (argv.length === 0) return usage("run needs a command after --, such as kitshn run box -- uname -a.");
+  checkRunFlags(flags);
   const cardId = await placeOf(remote.client, target);
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
   const { input, key } = await runInput(flags);
-  const data = await callData(remote.client, "exec.run", { cardId, argv, ...input }, remote.call);
+  const data = await callData(remote.client, "exec.run", { cardId, argv, ...input });
   return finishRun(remote, "exec.run", cardId, data, key, route, flags);
 }
 
@@ -323,6 +330,9 @@ export async function doAction(
 ) {
   // The name goes into the op path, so it must never carry `/` or `#`.
   if (!ACTION_NAME.test(action)) return usage(`${action} is no Action name (${ACTION_NAME.source}).`);
+  if (Object.keys(flags.env).length > 0)
+    return usage("An Action takes no --env: it gets its environment from its --secrets stores only.");
+  checkRunFlags(flags);
   const params: Record<string, string> = {};
   for (const pair of pairs) {
     const equals = pair.indexOf("=");
@@ -332,7 +342,7 @@ export async function doAction(
   const name = `action.${action}`;
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
   const { input, key } = await runInput(flags);
-  const data = await callData(remote.client, name, { cardId, params, ...input }, remote.call);
+  const data = await callData(remote.client, name, { cardId, params, ...input });
   return finishRun(remote, name, cardId, data, key, route, flags);
 }
 
@@ -340,11 +350,47 @@ export async function doAction(
 
 /** The port that `kitshn ssh` dials. The daemon allows only the ports of the job spec, which for `exec.ssh` is sshd. */
 export const SSH_PORT = 22;
-/** The variable that tells `kitshn-ssh proxy` the socket of its `kitshn ssh`. */
+/** The variable that tells `kitshn-ssh --kitshn-proxy` the socket of its `kitshn ssh`. */
 export const SSH_SOCKET_ENV = "KITSHN_SSH_SOCKET";
+/**
+ * The first argument of `kitshn-ssh` as the ProxyCommand of `kitshn ssh`. It starts with `-`, so no host of an ssh
+ * call, such as a machine named `proxy`, can take its place.
+ */
+export const SSH_PROXY_FLAG = "--kitshn-proxy";
 
-/** One word of a ProxyCommand: in double quotes, with `%` escaped, because ssh expands `%h` and its kin. */
-const proxyWord = (word: string) => `"${word.replaceAll("%", "%%").replaceAll('"', '\\"')}"`;
+/** ssh expands `%h` and its kin in ProxyCommand, CertificateFile and `-i`, so a literal `%` is `%%`. */
+const sshPercent = (word: string) => word.replaceAll("%", "%%");
+
+/** One word for a Windows command line, as the C runtime reads it: a backslash before a quote doubles. */
+function windowsWord(word: string): string {
+  let quoted = '"';
+  let slashes = 0;
+  for (const char of word) {
+    if (char === "\\") {
+      slashes++;
+      continue;
+    }
+    quoted += char === '"' ? `${"\\".repeat(slashes * 2 + 1)}"` : `${"\\".repeat(slashes)}${char}`;
+    slashes = 0;
+  }
+  return `${quoted}${"\\".repeat(slashes * 2)}"`;
+}
+
+/**
+ * One word of a ProxyCommand. OpenSSH runs it with `$SHELL -c` on POSIX, so the word goes in single quotes. Windows
+ * OpenSSH starts it with no shell, and the program reads its command line by the rules of the C runtime.
+ */
+const proxyWord = (word: string, platform: NodeJS.Platform) =>
+  platform === "win32" ? windowsWord(sshPercent(word)) : `'${sshPercent(word).replaceAll("'", "'\\''")}'`;
+
+/**
+ * A path as the value of an ssh option: OpenSSH splits it with quotes and backslash escapes. Windows paths take `/`,
+ * which needs no escape and which OpenSSH releases before 8.7 also read.
+ */
+function optionPath(path: string, platform: NodeJS.Platform): string {
+  const plain = platform === "win32" ? path.replaceAll("\\", "/") : path;
+  return `"${sshPercent(plain).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
 
 /** The arguments of the system `ssh` for `kitshn ssh`: the short-lived key and certificate, and the ProxyCommand. */
 export function sshArgs(options: {
@@ -353,17 +399,19 @@ export function sshArgs(options: {
   readonly user: string;
   readonly sshCommand: readonly string[];
   readonly command: readonly string[];
+  readonly platform?: NodeJS.Platform;
 }): string[] {
-  const { dir, placeId } = options;
+  const { dir, placeId, platform = process.platform } = options;
+  const proxy = [...options.sshCommand, SSH_PROXY_FLAG, placeId].map((word) => proxyWord(word, platform));
   return [
     "-i",
-    join(dir, "id"),
+    sshPercent(join(dir, "id")),
     "-o",
-    `CertificateFile="${join(dir, "id-cert.pub")}"`,
+    `CertificateFile=${optionPath(join(dir, "id-cert.pub"), platform)}`,
     "-o",
     "IdentitiesOnly=yes",
     "-o",
-    `ProxyCommand=${[...options.sshCommand, "proxy", placeId].map(proxyWord).join(" ")}`,
+    `ProxyCommand=${proxy.join(" ")}`,
     // The host key of the machine, under a name that no other host shares.
     "-o",
     `HostKeyAlias=kitshn-${placeId}`,
@@ -401,10 +449,18 @@ function listen(server: Server, at: string | { readonly host: string; readonly p
   });
 }
 
+/** A local signal that came before the system ssh started. */
+class Interrupted extends Error {
+  constructor(readonly signal: LocalSignal) {
+    super(`SIG${signal}`);
+  }
+}
+
 /**
  * `kitshn ssh [user@]<machine> [-- command...]`: a short-lived key, `exec.ssh` for its certificate and a Pass, then the
- * system `ssh` with `kitshn-ssh proxy` as ProxyCommand. The proxy reaches this process on a private socket, and each
- * of its connections becomes a `dial` stream to sshd.
+ * system `ssh` with `kitshn-ssh --kitshn-proxy` as ProxyCommand. The proxy reaches this process on a private socket,
+ * and each of its connections becomes a `dial` stream to sshd. A local signal before ssh starts stops the command, and
+ * after that goes to ssh.
  */
 export async function ssh(remote: Remote, target: string, user: string | null, command: readonly string[]) {
   const at = target.lastIndexOf("@");
@@ -412,29 +468,39 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
   const placeId = await placeOf(remote.client, at > 0 ? target.slice(at + 1) : target);
   const route = await sessionRoute(remote);
   const dir = mkdtempSync(join(tmpdir(), "kitshn-ssh-"));
-  let session: Session | null = null;
-  const server = createServer((socket) => {
-    if (session !== null) bridgeDial(session, socket, SSH_PORT, remote.io.err);
-    else socket.destroy();
+  let child: ChildProcess | null = null;
+  let interrupt: (signal: LocalSignal) => void = () => {};
+  const interrupted = new Promise<never>((_, reject) => {
+    interrupt = (signal) => reject(new Interrupted(signal));
   });
-  const stop = remote.io.onSignal?.(() => {}) ?? (() => {});
+  interrupted.catch(() => {});
+  const step = <T>(work: Promise<T>) => Promise.race([work, interrupted]);
+  const stop =
+    remote.io.onSignal?.((signal) =>
+      child === null ? interrupt(signal) : void child.kill(`SIG${signal}`),
+    ) ?? (() => {});
+  let opening: Promise<Session> | null = null;
+  let dials: DialServer | null = null;
   try {
-    await tool("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "kitshn", "-f", join(dir, "id")]);
-    const key = await sessionKey();
+    await step(tool("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "kitshn", "-f", join(dir, "id")]));
+    const key = await step(sessionKey());
     const sshPublicKey = readFileSync(join(dir, "id.pub"), "utf8").trim();
-    const data = await callData(
-      remote.client,
-      "exec.ssh",
-      { cardId: placeId, user: login, sshPublicKey, key: key.thumbprint },
-      remote.call,
+    const data = await step(
+      callData(remote.client, "exec.ssh", {
+        cardId: placeId,
+        user: login,
+        sshPublicKey,
+        key: key.thumbprint,
+      }),
     );
     const cert = isRecord(data) ? data["cert"] : undefined;
     if (typeof cert !== "string" || cert === "") return fail("exec.ssh answered no certificate.");
     writeFileSync(join(dir, "id-cert.pub"), `${cert.trim()}\n`, { mode: 0o600 });
-    session = await openSession(remote, grantOf("exec.ssh", data), key, route);
+    opening = openSession(remote, grantOf("exec.ssh", data), key, route);
+    dials = dialServer(await step(opening), SSH_PORT, remote.io.err);
     const socket =
       process.platform === "win32" ? `\\\\.\\pipe\\kitshn-ssh-${randomUUID()}` : join(dir, "proxy.sock");
-    await listen(server, socket);
+    await step(listen(dials.server, socket));
     const args = sshArgs({
       dir,
       placeId,
@@ -442,42 +508,73 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
       sshCommand: remote.io.sshCommand ?? ["kitshn-ssh"],
       command,
     });
-    const child = spawn("ssh", args, { stdio: "inherit", env: { ...process.env, [SSH_SOCKET_ENV]: socket } });
+    child = spawn("ssh", args, { stdio: "inherit", env: { ...process.env, [SSH_SOCKET_ENV]: socket } });
     return await exitOf(child, "kitshn ssh needs OpenSSH: install ssh.");
+  } catch (error) {
+    if (error instanceof Interrupted) return exitCodeOf({ code: null, signal: error.signal });
+    throw error;
   } finally {
     stop();
-    server.close();
-    session?.close();
+    dials?.close();
+    void opening?.then(
+      (session) => session.close(),
+      () => {},
+    );
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 // ── forward and connect ─────────────────────────────────────────────────────
 
+interface DialServer {
+  readonly server: Server;
+  /** Stops listening and destroys each local connection. */
+  close(): void;
+}
+
+/**
+ * A local server whose each connection is a `dial` stream to `port`, half-open as the stream is (`bridgeDial`). Each
+ * local connection ends when the Session ends, or at `close`.
+ */
+function dialServer(session: Session, port: number, log: (line: string) => void): DialServer {
+  const sockets = new Set<Socket>();
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    bridgeDial(session, socket, port, log);
+  });
+  const close = () => {
+    server.close();
+    for (const socket of sockets) socket.destroy();
+  };
+  void session.ended.then(close);
+  return { server, close };
+}
+
 /** Serves local TCP connections on `local`, each one a `dial` to `port`, until a local signal or the Session ends. */
 async function serveDials(io: CliIo, session: Session, port: number, local: number, fallback: boolean) {
-  const server = createServer((socket) => bridgeDial(session, socket, port, io.err));
-  try {
-    await listen(server, { host: "127.0.0.1", port: local });
-  } catch (error) {
-    if (!fallback || (error as NodeJS.ErrnoException).code !== "EADDRINUSE") {
-      session.close();
-      return fail(`cannot listen on localhost:${local}: ${errorText(error)}`);
-    }
-    await listen(server, { host: "127.0.0.1", port: 0 });
-  }
-  const address = server.address();
-  io.out(`connect to localhost:${typeof address === "object" && address !== null ? address.port : local}`);
+  const dials = dialServer(session, port, io.err);
   let stop = () => {};
-  const signal = new Promise<"signal">((done) => (stop = io.onSignal?.(() => done("signal")) ?? (() => {})));
   try {
+    try {
+      await listen(dials.server, { host: "127.0.0.1", port: local });
+    } catch (error) {
+      if (!fallback || (error as NodeJS.ErrnoException).code !== "EADDRINUSE")
+        return fail(`cannot listen on localhost:${local}: ${errorText(error)}`);
+      await listen(dials.server, { host: "127.0.0.1", port: 0 });
+    }
+    const address = dials.server.address();
+    io.out(`connect to localhost:${typeof address === "object" && address !== null ? address.port : local}`);
+    const signal = new Promise<"signal">(
+      (done) => (stop = io.onSignal?.(() => done("signal")) ?? (() => {})),
+    );
     const end = await Promise.race([signal, session.ended]);
     if (end === "signal") return EXIT.ok;
     io.err(`kitshn: ${closeText(end.code, end.reason)}`);
     return EXIT.failed;
   } finally {
     stop();
-    server.close();
+    dials.close();
     session.close();
   }
 }
@@ -497,12 +594,7 @@ export async function forward(remote: Remote, target: string, ports: string) {
   const cardId = await placeOf(remote.client, target);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(
-    remote.client,
-    "exec.forward",
-    { cardId, port, key: key.thumbprint },
-    remote.call,
-  );
+  const data = await callData(remote.client, "exec.forward", { cardId, port, key: key.thumbprint });
   const session = await openSession(remote, grantOf("exec.forward", data), key, route);
   return serveDials(remote.io, session, port, local, false);
 }
@@ -517,7 +609,7 @@ export async function connect(remote: Remote, cardId: string, local: number | nu
     typeof body["port"] === "number" ? body["port"] : fail(`the port card ${cardId} names no port.`);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
-  const data = await callData(remote.client, "ports.connect", { cardId, key: key.thumbprint }, remote.call);
+  const data = await callData(remote.client, "ports.connect", { cardId, key: key.thumbprint });
   const session = await openSession(remote, grantOf("ports.connect", data), key, route);
   return serveDials(remote.io, session, port, local ?? port, local === null);
 }
@@ -555,20 +647,39 @@ export const tarExtract = (dir: string) => [
   dir,
 ];
 
-/** Bytes that one side pushes and the other reads, one chunk at a time: a push resolves when the chunk is taken. */
+/**
+ * Bytes that one side pushes and the other reads, one chunk at a time: a push resolves when the chunk is taken. A
+ * reader that ends early calls `stop`, which fails each waiting push and each later one, so the writer stops too.
+ */
 function channel() {
-  const items: Array<{ readonly bytes: Uint8Array; readonly taken: () => void }> = [];
+  type Item = {
+    readonly bytes: Uint8Array;
+    readonly taken: () => void;
+    readonly dropped: (error: Error) => void;
+  };
+  const items: Item[] = [];
   let ended = false;
+  let stopped = false;
   let wake: (() => void) | null = null;
+  const dropped = () => new CliError("the copy stopped, because the side that unpacks it ended first.");
   return {
     push: (bytes: Uint8Array) =>
-      new Promise<void>((taken) => {
-        items.push({ bytes, taken });
+      new Promise<void>((taken, drop) => {
+        if (stopped) return drop(dropped());
+        items.push({ bytes, taken, dropped: drop });
         wake?.();
       }),
     end: () => {
       ended = true;
       wake?.();
+    },
+    /** Ends the channel from the side that takes the bytes. True when the side that pushes had not ended yet. */
+    stop: () => {
+      const cut = !ended;
+      stopped = ended = true;
+      for (const item of items.splice(0)) item.dropped(dropped());
+      wake?.();
+      return cut;
     },
     async *[Symbol.asyncIterator]() {
       for (;;) {
@@ -586,14 +697,38 @@ function channel() {
   };
 }
 
+/** Resolves when `into` can take more, or is gone. */
+const drained = (into: Writable) =>
+  new Promise<void>((done) => {
+    const resume = () => {
+      into.off("drain", resume);
+      into.off("close", resume);
+      done();
+    };
+    into.on("drain", resume);
+    into.on("close", resume);
+  });
+
+/** Writes `bytes` into `into`. A reader that exits early breaks the pipe (EPIPE): the writes stop, and its exit says why. */
 async function writeAll(bytes: AsyncIterable<Uint8Array>, into: Writable) {
-  for await (const chunk of bytes) if (!into.write(chunk)) await once(into, "drain");
-  into.end();
+  into.on("error", () => {});
+  for await (const chunk of bytes) {
+    if (into.destroyed) break;
+    if (!into.write(chunk)) await drained(into);
+  }
+  if (!into.destroyed) into.end();
+}
+
+/** The value of a settled promise, or its error thrown. */
+function valueOf<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === "rejected") throw result.reason;
+  return result.value;
 }
 
 /**
  * `kitshn cp <from> <to>`: copies a file or a folder into the folder `to`, as a tar stream. Each machine side is one
- * `exec.run` Session. Known limit: from one machine to another, the bytes pass through this client; revisit with a
+ * `exec.run` Session. When the side that unpacks ends first, the side that packs stops, and only the code of the side
+ * that unpacks counts. Known limit: from one machine to another, the bytes pass through this client; revisit with a
  * direct stream between the two machines if large copies need it.
  */
 export async function cp(remote: Remote, from: string, to: string) {
@@ -607,7 +742,7 @@ export async function cp(remote: Remote, from: string, to: string) {
     const cardId = await placeOf(remote.client, target);
     const key = await sessionKey();
     const input = { cardId, argv, stdin, key: key.thumbprint };
-    return { key, grant: grantOf("exec.run", await callData(remote.client, "exec.run", input, remote.call)) };
+    return { key, grant: grantOf("exec.run", await callData(remote.client, "exec.run", input)) };
   };
   const reading = source.kind === "remote" ? await start(source.target, tarCreate(source.path), false) : null;
   const writing = sink.kind === "remote" ? await start(sink.target, tarExtract(sink.path), true) : null;
@@ -626,18 +761,24 @@ export async function cp(remote: Remote, from: string, to: string) {
     const writeSession = await open(writing);
     const bytes = channel();
     let produced: Promise<number>;
+    let stopReading: () => void;
     if (readSession === null) {
       const tar = spawn("tar", ["-cf", "-", "-C", dirname(source.path), basename(source.path)], {
         stdio: ["ignore", "pipe", "inherit"],
       });
       produced = exitOf(tar, missingTar);
+      stopReading = () => void tar.kill();
       void (async () => {
         for await (const chunk of tar.stdout!) await bytes.push(chunk as Uint8Array);
-      })().finally(bytes.end);
-    } else
+      })()
+        .catch(stopReading)
+        .finally(bytes.end);
+    } else {
       produced = pumpJob(readSession, { stdout: bytes.push, stderr, stdin: null })
         .then(exitCodeOf)
         .finally(bytes.end);
+      stopReading = () => readSession.close(SESSION_CLOSE.ended, "the copy stopped");
+    }
     let consumed: Promise<number>;
     if (writeSession === null) {
       mkdirSync(sink.path, { recursive: true });
@@ -645,8 +786,18 @@ export async function cp(remote: Remote, from: string, to: string) {
       consumed = Promise.all([exitOf(tar, missingTar), writeAll(bytes, tar.stdin!)]).then(([code]) => code);
     } else
       consumed = pumpJob(writeSession, { stdout: remote.io.write, stderr, stdin: bytes }).then(exitCodeOf);
-    const [read, written] = await Promise.all([produced, consumed]);
-    return read !== 0 ? read : written;
+    let cut = false;
+    const [read, written] = await Promise.allSettled([
+      produced,
+      consumed.finally(() => {
+        cut = bytes.stop();
+        if (cut) stopReading();
+      }),
+    ]);
+    // The side that packs stopped because the side that unpacks ended first, so only the side that unpacks counts.
+    if (cut) return valueOf(written);
+    const code = valueOf(read);
+    return code !== 0 ? code : valueOf(written);
   } finally {
     for (const session of sessions) session.close();
   }
@@ -659,7 +810,7 @@ type JobCommand = (typeof JOB_COMMANDS)[number];
 export const isJobCommand = (value: string | undefined): value is JobCommand =>
   JOB_COMMANDS.some((command) => command === value);
 
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** How often `jobs logs --follow` and `asks wait` read again. */
 const POLL_MS = 2000;
@@ -707,13 +858,13 @@ export async function jobs(
       io.out(JSON.stringify(await callData(client, "jobs.get", { cardId, jobId }), null, 2));
       return EXIT.ok;
     case "stop":
-      await callData(client, "jobs.stop", { cardId, jobId }, remote.call);
+      await callData(client, "jobs.stop", { cardId, jobId });
       io.err(`kitshn: stopped ${jobId}.`);
       return EXIT.ok;
     case "attach": {
       const route = await sessionRoute(remote);
       const key = await sessionKey();
-      const data = await callData(client, "jobs.attach", { cardId, jobId, key: key.thumbprint }, remote.call);
+      const data = await callData(client, "jobs.attach", { cardId, jobId, key: key.thumbprint });
       return runJobSession(
         io,
         await openSession(remote, grantOf("jobs.attach", data), key, route),
@@ -725,7 +876,7 @@ export async function jobs(
       const stderr = stderrOf(io);
       let from = { out: 0, err: 0 };
       for (;;) {
-        const data = await callData(client, "jobs.output", { cardId, jobId, from }, remote.call);
+        const data = await callData(client, "jobs.output", { cardId, jobId, from });
         if (!isRecord(data) || !isRecord(data["next"])) return fail("jobs.output answered no output.");
         const out = text(data["out"]);
         const err = text(data["err"]);
@@ -735,7 +886,7 @@ export async function jobs(
         if (data["done"] === true) return EXIT.ok;
         if (out === "" && err === "") {
           if (!flags.follow) return EXIT.ok;
-          await sleep(POLL_MS);
+          await (io.sleep ?? wait)(POLL_MS);
         }
       }
     }
@@ -765,33 +916,38 @@ export async function asks(remote: Remote, json: boolean) {
 
 /**
  * `kitshn asks wait <askId|link> [--timeout <s>]`: reads `ask.read` until the Ask is answered. Exits 0 when approved
- * (run the same command again), 1 when denied or expired, and 3 when it still waits at the timeout.
+ * (run the same command again), 1 when denied or expired, and 3 when it still waits at `--timeout`. Without
+ * `--timeout`, it reads until kitshn says the Ask is no longer pending, which kitshn says once the Ask expires.
  */
 export async function waitAsk(remote: Remote, value: string, timeoutMs: number | null, json: boolean) {
   const askId = askIdOf(value);
   const until = timeoutMs === null ? null : Date.now() + timeoutMs;
+  const sleep = remote.io.sleep ?? wait;
   for (;;) {
     const data = await callData(remote.client, "ask.read", { askId });
     const state = isRecord(data) ? text(data["state"]) : "";
-    const expiresAt = isRecord(data) && typeof data["expiresAt"] === "number" ? data["expiresAt"] : 0;
-    const deadline = Math.min(until ?? expiresAt, expiresAt);
-    if (state !== "pending" || Date.now() >= deadline) {
+    if (state !== "pending" || (until !== null && Date.now() >= until)) {
       remote.io.out(json ? JSON.stringify(data) : `${state}: ${isRecord(data) ? text(data["next"]) : ""}`);
       return state === "approved" ? EXIT.ok : state === "pending" ? EXIT.asked : EXIT.failed;
     }
-    await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())));
+    await sleep(until === null ? POLL_MS : Math.min(POLL_MS, Math.max(0, until - Date.now())));
   }
 }
 
 // ── login ───────────────────────────────────────────────────────────────────
 
-/** The session host of the first machine that has one: any of them gives the token of the `kitshn sessions` app. */
-function anySessionHost(plugins: unknown): string | null {
-  if (!isRecord(plugins) || !isRecord(plugins["runtime"])) return null;
-  const zone = plugins["runtime"]["zone"];
-  if (typeof zone !== "string") return null;
-  for (const machine of list(plugins["machines"])) {
-    const host = sessionHostname(text(machine["placeId"]), zone);
+/**
+ * The session host of a machine that this person reaches: any of them gives the token of the `kitshn sessions` app.
+ * The place cards come first, then the machines of the other cards, such as the machine of a port card.
+ */
+function anySessionHost(state: Awaited<ReturnType<typeof readState>>): string | null {
+  if (state.zone === null) return null;
+  const placeIds = [
+    ...state.places.map((place) => place.placeId),
+    ...state.cards.map((card) => card.placeId),
+  ];
+  for (const placeId of placeIds) {
+    const host = placeId === null || placeId === "" ? null : sessionHostname(placeId, state.zone);
     if (host !== null) return host;
   }
   return null;
@@ -813,7 +969,7 @@ export async function login(
   io.err(`kitshn: log in to ${origin} in the browser.`);
   const kitshn = await accessLogin(`${origin}/`);
   const client = opClient(server, async () => ({ [ACCESS_TOKEN_HEADER]: kitshn }), fetcher);
-  const host = anySessionHost(await callData(client, "plugins.list", {}));
+  const host = anySessionHost(await readState(client));
   const sessions = host === null ? null : await accessLogin(`https://${host}/`);
   const passkeyToken = passkey ? await accessLogin(`${origin}/op/passkey/`) : null;
   const where = await store.write(origin, { kitshn, sessions, passkey: passkeyToken });
@@ -823,7 +979,7 @@ export async function login(
   );
   if (host === null)
     io.err(
-      "kitshn: no machine has a session host yet. Run kitshn login again after one joins, to open Sessions.",
+      "kitshn: you reach no machine with a session host yet. Run kitshn login again once you do, to open Sessions.",
     );
   return EXIT.ok;
 }
@@ -842,7 +998,7 @@ export async function logsLive(
 ) {
   const name = `${kind}.logs_live`;
   const key = await sessionKey();
-  const data = await callData(remote.client, name, { cardId, key: key.thumbprint }, remote.call);
+  const data = await callData(remote.client, name, { cardId, key: key.thumbprint });
   if (isRecord(data) && data["kind"] === "session") {
     const session = await openSession(remote, grantOf(name, data), key, await sessionRoute(remote));
     return runJobSession(remote.io, session, false);
