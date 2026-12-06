@@ -4,7 +4,16 @@
 // root and points `TrustedUserCAKeys` at that file. sshd never reads a file that the daemon user can change, because
 // the holder of the CA key file could log in as any user.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { join, posix, win32 } from "node:path";
 import { type Platform, pathsFor, windowsElevated } from "../service.ts";
@@ -129,6 +138,94 @@ export function trustedCaOf(effective: string): string | null {
   return null;
 }
 
+/**
+ * Whether the CA file that `sshd -T` names is `caPath`. Windows paths ignore case and take either slash, so
+ * `c:/programdata/ssh/x.pub` is `C:\ProgramData\ssh\x.pub` there. Known limit: no Windows machine has checked how its
+ * `sshd -T` prints the path; revisit if `kitshn ssh install` on Windows refuses its own CA file as another one.
+ */
+export function sameCaPath(trusted: string, caPath: string, platform: Platform): boolean {
+  const unquoted = (path: string) =>
+    path.length > 1 && path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path;
+  if (platform !== "win32") return unquoted(trusted) === caPath;
+  const normal = (path: string) => unquoted(path).split("\\").join("/").toLowerCase();
+  return normal(trusted) === normal(caPath);
+}
+
+/** What `installSshTrust` touches on the machine. */
+export interface SshTrustIo {
+  readonly platform: Platform;
+  readonly paths: Pick<ReturnType<typeof sshdPaths>, "config" | "dropIns" | "ca">;
+  /** Runs sshd with `-T` (the effective config) or `-t` (a check of the config). */
+  readonly sshd: (args: readonly string[]) => { readonly ok: boolean; readonly output: string };
+  /** Makes a file that kitshn wrote belong to root (`chown 0:0`), so no other user can change what sshd trusts. */
+  readonly own: (file: string) => void;
+}
+
+/**
+ * Makes sshd trust `ca`, the CA key line of kitshn: the CA file (root, 0644), then the config line (`sshdConfigChange`),
+ * then `sshd -t`. It refuses when sshd trusts another CA file, since sshd takes one `TrustedUserCAKeys`, and when a
+ * file that it would write is a symlink, which could point the write of root anywhere. When a step fails, every file
+ * and folder that it wrote comes back as it was, so a broken config never stops sshd. Throws with the reason.
+ */
+export function installSshTrust(ca: string, io: SshTrustIo): void {
+  const { paths, platform } = io;
+  const effective = io.sshd(["-T"]);
+  if (!effective.ok) throw new Error(`sshd -T failed: ${effective.output.slice(-500)}`);
+  const trusted = trustedCaOf(effective.output);
+  if (trusted !== null && !sameCaPath(trusted, paths.ca, platform))
+    throw new Error(
+      `sshd already trusts the CA file ${trusted}. Add this line to that file yourself, then reload sshd:\n${ca}`,
+    );
+  const main = readText(paths.config) ?? "";
+  const change = sshdConfigChange(main, paths.ca, paths.dropIns);
+  const dropIn = paths.dropIns === null ? null : join(paths.dropIns, "00-kitshn.conf");
+  for (const file of [paths.ca, ...(change?.file === "drop-in" && dropIn !== null ? [dropIn] : [])])
+    if (isLink(file)) throw new Error(`${file} is a symlink. Remove it, then run this again.`);
+
+  /** The files as they were before, to put back on a failure; null: the file did not exist. */
+  const before = new Map<string, string | null>();
+  let madeFolder: string | undefined;
+  const write = (file: string, text: string) => {
+    if (!before.has(file)) before.set(file, readText(file));
+    writeFileSync(file, text, { mode: 0o644 });
+  };
+  const restore = () => {
+    for (const [file, text] of before)
+      try {
+        if (text === null) rmSync(file, { force: true });
+        else writeFileSync(file, text);
+      } catch {
+        // Best effort: the error that made the install fail is the one to show.
+      }
+    if (madeFolder !== undefined) rmSync(madeFolder, { recursive: true, force: true });
+  };
+  try {
+    write(paths.ca, `${ca}\n`);
+    // A file that existed keeps its mode and owner through a write, so both are set each time.
+    if (platform !== "win32") chmodSync(paths.ca, 0o644);
+    io.own(paths.ca);
+    if (change?.file === "drop-in" && dropIn !== null && paths.dropIns !== null) {
+      madeFolder = mkdirSync(paths.dropIns, { recursive: true, mode: 0o755 });
+      write(dropIn, change.text);
+      io.own(dropIn);
+    } else if (change?.file === "main") write(paths.config, change.text);
+    const checked = io.sshd(["-t"]);
+    if (!checked.ok)
+      throw new Error(`sshd -t refused the config, so kitshn put it back: ${checked.output.slice(-500)}`);
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+const isLink = (file: string) => {
+  try {
+    return lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
 /** The home folder of a user, from /etc/passwd on Linux and /Users on macOS. */
 function homeOf(user: string, platform: Platform): string {
   if (platform === "darwin") return posix.join("/Users", user);
@@ -175,24 +272,17 @@ export function sshInstall(platform: Platform, args: readonly string[], env = pr
   const paths = sshdPaths(platform, env);
   const sshd = paths.sshd.find((file) => existsSync(file));
   if (sshd === undefined) fail("this machine has no OpenSSH server (sshd). Install it first.");
-  const effective = run([sshd, "-T"]);
-  if (!effective.ok) fail(`sshd -T failed: ${effective.output.slice(-500)}`);
-  const trusted = trustedCaOf(effective.output);
-  if (trusted !== null && trusted !== paths.ca)
-    fail(
-      `sshd already trusts the CA file ${trusted}. Add this line to that file yourself, then reload sshd:\n${ca}`,
-    );
-  const main = readText(paths.config) ?? "";
-  writeFileSync(paths.ca, `${ca}\n`, { mode: 0o644 });
-  const change = sshdConfigChange(main, paths.ca, paths.dropIns);
-  const dropIn = paths.dropIns === null ? null : join(paths.dropIns, "00-kitshn.conf");
-  if (change?.file === "drop-in" && dropIn !== null) writeFileSync(dropIn, change.text, { mode: 0o644 });
-  else if (change?.file === "main") writeFileSync(paths.config, change.text);
-  const checked = run([sshd, "-t"]);
-  if (!checked.ok) {
-    // The old config comes back, so a broken line never stops sshd.
-    if (change?.file === "main") writeFileSync(paths.config, main);
-    fail(`sshd -t refused the config, so kitshn put it back: ${checked.output.slice(-500)}`);
+  try {
+    installSshTrust(ca, {
+      platform,
+      paths,
+      sshd: (args) => run([sshd, ...args]),
+      // Known limit: Windows has no chown, so the files take the ACL of the sshd folder, which OpenSSH keeps for
+      // administrators and SYSTEM. Revisit if sshd on Windows refuses the CA file for its permissions.
+      own: platform === "win32" ? () => {} : (file) => chownSync(file, 0, 0),
+    });
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
   }
   const reloaded =
     platform === "darwin"
