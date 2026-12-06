@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Button } from "./Button.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { Field } from "./Field.tsx";
@@ -154,6 +154,111 @@ describe("primitives", () => {
     fireEvent.keyDown(panel, { key: "Escape" });
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  describe("OverlayPanel resize", () => {
+    const KEY = "kitshn.panel.width";
+    // happy-dom has no layout: the panel measures 416px and the window is 1024px, so the widest panel is 1000px.
+    const renderPanel = (props: Partial<Parameters<typeof OverlayPanel>[0]> = {}) => {
+      const view = render(
+        <OverlayPanel heading="Logs" onClose={() => {}} {...props}>
+          lines
+        </OverlayPanel>,
+      );
+      const panel = screen.getByRole("dialog", { name: "Logs" });
+      vi.spyOn(panel, "getBoundingClientRect").mockReturnValue({ width: 416 } as DOMRect);
+      return { ...view, panel, handle: screen.getByRole("separator", { name: "Resize panel" }) };
+    };
+    const width = (panel: HTMLElement) => panel.style.getPropertyValue("--overlay-width");
+    const dragBy = (handle: HTMLElement, dx: number) => {
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 500 + dx });
+      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 500 + dx });
+    };
+
+    beforeEach(() => localStorage.clear());
+
+    it("widens on a drag to the left, narrows on a drag to the right, and clamps", () => {
+      const { panel, handle } = renderPanel();
+      expect(width(panel)).toBe("");
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 500 });
+      expect(panel.dataset["resizing"]).toBe("true");
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 400 });
+      expect(width(panel)).toBe("516px");
+      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 400 });
+      expect(panel.dataset["resizing"]).toBeUndefined();
+      expect(localStorage.getItem(KEY)).toBe("516");
+
+      dragBy(handle, 50);
+      expect(width(panel)).toBe("366px");
+      dragBy(handle, 400);
+      expect(width(panel)).toBe("320px");
+      dragBy(handle, -2000);
+      expect(width(panel)).toBe("1000px");
+      expect(handle.getAttribute("aria-valuenow")).toBe("1000");
+      expect(handle.getAttribute("aria-valuemin")).toBe("320");
+      expect(handle.getAttribute("aria-valuemax")).toBe("1000");
+    });
+
+    it("ignores a drag with another button than the primary one", () => {
+      const { panel, handle } = renderPanel();
+      fireEvent.pointerDown(handle, { button: 2, pointerId: 1, clientX: 500 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 300 });
+      expect(width(panel)).toBe("");
+      expect(panel.dataset["resizing"]).toBeUndefined();
+    });
+
+    it("restores the stored width on the next mount", () => {
+      const first = renderPanel();
+      dragBy(first.handle, -84);
+      first.unmount();
+      const { panel } = renderPanel();
+      expect(width(panel)).toBe("500px");
+    });
+
+    it("resets to the default width on a double click and on Home", () => {
+      const { panel, handle } = renderPanel({ defaultWidth: 360 });
+      expect(width(panel)).toBe("360px");
+      dragBy(handle, -100);
+      expect(width(panel)).toBe("516px");
+      fireEvent.doubleClick(handle);
+      expect(width(panel)).toBe("360px");
+      expect(localStorage.getItem(KEY)).toBeNull();
+
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(localStorage.getItem(KEY)).toBe("384");
+      fireEvent.keyDown(handle, { key: "Home" });
+      expect(width(panel)).toBe("360px");
+      expect(localStorage.getItem(KEY)).toBeNull();
+    });
+
+    it("resizes with the arrow keys, in bigger steps with Shift", () => {
+      const { panel, handle } = renderPanel({ storageKey: "test.width" });
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(width(panel)).toBe("440px");
+      fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
+      expect(width(panel)).toBe("520px");
+      fireEvent.keyDown(handle, { key: "ArrowRight" });
+      expect(width(panel)).toBe("496px");
+      fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+      expect(width(panel)).toBe("416px");
+      expect(localStorage.getItem("test.width")).toBe("416");
+      expect(localStorage.getItem(KEY)).toBeNull();
+    });
+
+    it("hides the handle while enlarged", async () => {
+      renderPanel();
+      await userEvent.click(screen.getByRole("button", { name: "Enlarge" }));
+      expect(screen.queryByRole("separator")).toBeNull();
+    });
+
+    it("renders headerActions before Enlarge and adds className", () => {
+      const { panel } = renderPanel({ className: "wide", headerActions: <Button size="sm">Pin</Button> });
+      expect(panel.classList.contains("overlay")).toBe(true);
+      expect(panel.classList.contains("wide")).toBe(true);
+      const names = screen.getAllByRole("button").map((button) => button.textContent);
+      expect(names).toEqual(["Pin", "Enlarge", "✕"]);
+    });
   });
 
   it("Tooltip shows 300 ms after hover, at once on focus, from a portal", () => {

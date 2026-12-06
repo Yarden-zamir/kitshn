@@ -1,0 +1,58 @@
+/* The resizable width of OverlayPanel. Only OverlayPanel.tsx imports this file, so the /ask bundle stays small. */
+.overlay:not(.enlarged) {
+  width: min(var(--overlay-width, 26rem), calc(100% - 24px));
+}
+.overlay[data-resizing="true"] {
+  user-select: none;
+  cursor: ew-resize;
+}
+
+/* A 12px hit target that straddles the left border, with a small grip in the middle. */
+.overlay-resize {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: -6px;
+  width: 12px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.overlay-resize::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 6px;
+  height: 40px;
+  translate: 0 -50%;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  transition: background 120ms;
+}
+.overlay-resize:hover::before,
+.overlay[data-resizing="true"] .overlay-resize::before {
+  background: var(--accent);
+}
+/* The focus ring of tokens.css goes on the grip, not on the whole edge. */
+.overlay-resize:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.overlay-resize:focus-visible::before {
+  background: var(--accent);
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--focus);
+}
+
+/* On a phone a panel is a bottom sheet with the full width. */
+@media (max-width: 720px) {
+  .overlay:not(.enlarged) {
+    width: auto;
+  }
+  .overlay-resize {
+    display: none;
+  }
+}
