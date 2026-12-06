@@ -397,8 +397,9 @@ async function ensureCard(
   key: string,
   field: EnsuredField,
   app: App,
-  inActions: boolean,
+  io: CliIo,
 ): Promise<string> {
+  const inActions = io.env["GITHUB_ACTIONS"] === "true";
   const hostname = field === "compose" ? app.compose!.hostname : app["cf-app"]!.hostname;
   const answer = await client.call("deploy.ensure_card", {
     key,
@@ -417,7 +418,14 @@ async function ensureCard(
   const data = dataOf(client, "deploy.ensure_card", answer);
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
+  printSkipped(io, key, data["skipped"]);
   return data["cardId"];
+}
+
+/** The parts of a `suggest` that kitshn did not make, so the owner can make them on the map. */
+function printSkipped(io: CliIo, key: string, skipped: unknown) {
+  for (const line of Array.isArray(skipped) ? skipped : [])
+    io.err(`kitshn: ${key}: suggest: not made: ${String(line)}.`);
 }
 
 /** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
@@ -453,7 +461,7 @@ async function deployApp(
         "pull_request run has no pull request number in GITHUB_EVENT_PATH; refusing to deploy to production.",
       );
     if (previewPattern === undefined) {
-      io.out(`kitshn: ${label}skipped (no previews.hostname configured for pull requests).`);
+      io.out(`kitshn: ${label}skipped (the recipe sets no previews for it).`);
       return null;
     }
   }
@@ -462,7 +470,7 @@ async function deployApp(
   const prodCardId =
     ownCardId ??
     (isEnsuredField(field)
-      ? await ensureCard(client, key, field, app, io.env["GITHUB_ACTIONS"] === "true")
+      ? await ensureCard(client, key, field, app, io)
       : fail(`unreachable: ${key} has no card.`));
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
@@ -490,7 +498,8 @@ async function deployApp(
       pr,
       hostname: previewHostname,
       suggest: app.previews?.suggest ?? null,
-    })) as { cardId: string };
+    })) as { cardId: string; skipped?: unknown };
+    printSkipped(io, key, ensured.skipped);
     targetCardId = ensured.cardId;
   }
 

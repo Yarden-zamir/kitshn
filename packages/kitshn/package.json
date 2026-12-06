@@ -33,7 +33,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "build": "rm -rf dist && node scripts/build.ts && tsc -p tsconfig.build.json"
+    "build": "rm -rf dist && node scripts/build.ts"
   },
   "devDependencies": {
     "@kitshn/core": "workspace:*",

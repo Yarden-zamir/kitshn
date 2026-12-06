@@ -19,7 +19,7 @@ name: kitshn deploy
 # recipes). The closing of a pull request builds nothing and tears down its ephemeral preview card.
 #
 # KITSHN_<NAME> GitHub secrets and variables are forwarded to Compose and Worker apps as <NAME>, merged with any
-# `stores` values in `kitshn.config.ts`.
+# the typed `env` of `kitshn.recipe.ts`, which comes first.
 on:
   workflow_call:
     inputs:

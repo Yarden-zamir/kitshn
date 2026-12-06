@@ -104,20 +104,21 @@
           <li class="card step" data-card="recipe">
             <div class="step-main">
               <h3>Add a recipe</h3>
-              <p>Put <code>kitshn.config.ts</code> at the root of your repo. This one deploys a static site that everyone can open, and gives each pull request its own address. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/kitshn/skill/SKILL.md">recipe guide</a> for Compose apps, Workers and game ports.</p>
-              <div class="code"><button type="button" class="copy">Copy</button><pre><code>import { defineApp } from "kitshn";
+              <p>Put <code>kitshn.recipe.ts</code> at the root of your repo. This one deploys a static site at <code>site.&lt;your zone&gt;</code> that everyone can open, and gives each pull request its own address. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/kitshn/skill/SKILL.md">recipe guide</a> for Compose apps, Workers and game ports.</p>
+              <div class="code"><button type="button" class="copy">Copy</button><pre><code>import { cfApp, defineApp } from "kitshn";
 
-export default defineApp({
-  "cf-app": {
+export default defineApp(
+  cfApp({
     build: "npm ci &amp;&amp; npm run build",
-    assets: { folder: "dist" },
-    hostname: "site.example.com",
-  },
-  previews: { hostname: "site-pr-{pr}.example.com" },
-});</code></pre></div>
+    assets: "dist",
+    hostname: "site",
+    previews: true,
+    suggest: { wires: [{ who: "everyone", level: "view" }] },
+  }),
+);</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="recipe" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-tree"><p>your-repo/</p><p class="in on">kitshn.config.ts</p><p class="in">package.json</p><p class="in">src/</p></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-tree"><p>your-repo/</p><p class="in on">kitshn.recipe.ts</p><p class="in">package.json</p><p class="in">src/</p></div></div></figure>
           </li>
           <li class="card step" data-card="workflow">
             <div class="step-main">
@@ -139,7 +140,7 @@ jobs:
     secrets: inherit</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="workflow" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-tree"><p>your-repo/</p><p class="in">.github/</p><p class="in2">workflows/</p><p class="in3 on">kitshn.yml</p><p class="in">kitshn.config.ts</p></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-tree"><p>your-repo/</p><p class="in">.github/</p><p class="in2">workflows/</p><p class="in3 on">kitshn.yml</p><p class="in">kitshn.recipe.ts</p></div></div></figure>
           </li>
           <li class="card step" data-card="allow">
             <div class="step-main">
@@ -237,7 +238,7 @@ jobs:
         <h2>Move an app from KitSHn 1</h2>
         <p>
           KitSHn 1 deployed over SSH to one VPS with Caddy. kitshn replaces it. To move an app, replace
-          <code>.kitshn.yaml</code> with <code>kitshn.config.ts</code>, and point the workflow at
+          <code>.kitshn.yaml</code> with <code>kitshn.recipe.ts</code>, and point the workflow at
           <code>kitshn-deploy.yml</code>. A <code>compose.yml</code> of KitSHn 1 keeps working, within the safety checks that kitshn runs on Compose files.
         </p>
         <p>

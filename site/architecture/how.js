@@ -178,7 +178,7 @@ const JOURNEYS = {
     steps: [
       {
         t: "You push",
-        d: "A push to main starts GitHub Actions. kitshn deploy reads kitshn.config.ts as data, and kitshn never runs your recipe.",
+        d: "A push to main starts GitHub Actions. kitshn deploy runs kitshn.recipe.ts in a child with no credentials, checks its JSON, and stores it, so nothing else runs your recipe.",
         lit: ["github"],
         say: { github: "git push" },
       },

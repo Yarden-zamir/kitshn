@@ -315,34 +315,28 @@
         <div class="head">
           <h2>A keyless pipeline, with a gate at every stage</h2>
           <p class="lede">
-            A declarative <code>kitshn.config.ts</code> in each repo defines up to 10 apps. A push to
+            A typed <code>kitshn.recipe.ts</code> in each repo defines up to 10 apps. A push to
             <code>main</code> deploys production, and each pull request gets an ephemeral preview. Repo code never runs
-            inside kitshn.
+            inside kitshn: the CLI runs it in the deploy job and kitshn stores only its checked JSON.
           </p>
         </div>
         <ol class="pipe">
           <li class="card"><span class="pipe-n">1</span><h3>Authenticate</h3><p>The run presents a GitHub OIDC token. Only allowlisted owners pass. A pull request from an untrusted author waits until an owner approves its preview.</p></li>
           <li class="card"><span class="pipe-n">2</span><h3>Authorize</h3><p>The repo needs a <code>control</code> Wire on its card. The first deploy of a new app opens an Ask, and its approval makes the card, wires the repo and reruns the workflow.</p></li>
-          <li class="card"><span class="pipe-n">3</span><h3>Parse</h3><p>The recipe is data with no card ids. kitshn refuses loops, conditions, calls and imports, and never runs it.</p></li>
+          <li class="card"><span class="pipe-n">3</span><h3>Compile</h3><p>The recipe names no card ids, domains or stores. The CLI runs it with no credentials, refuses output that holds a secret, and the Worker checks the JSON against the schema.</p></li>
           <li class="card"><span class="pipe-n">4</span><h3>Place</h3><p>A container lands only on a machine with every <code>runsOn</code> label. The approver picks that machine on the Ask.</p></li>
           <li class="card"><span class="pipe-n">5</span><h3>Preview</h3><p>Each pull request gets its own card on the same machine, in the same Room as its app. Closing the pull request removes it.</p></li>
-          <li class="card"><span class="pipe-n">6</span><h3>Release</h3><p>The card starts in the Room that the recipe names, or in Private. After that, the map decides who reaches it.</p></li>
+          <li class="card"><span class="pipe-n">6</span><h3>Release</h3><p>The card starts in the Room that the recipe suggests and the approver confirms, or in Private. After that, the map decides who reaches it.</p></li>
         </ol>
         <figure class="card ent-code">
-          <figcaption><span>kitshn.config.ts</span><span class="sticker ok">check ✓</span></figcaption>
-          <pre><code><span class="c-kw">import</span> { defineApps } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
+          <figcaption><span>kitshn.recipe.ts</span><span class="sticker ok">check ✓</span></figcaption>
+          <pre><code><span class="c-kw">import</span> { cfApp, compose, defineApps, secret } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
 
 <span class="c-kw">export default</span> defineApps({
-  <span class="c-key">docs</span>: {
-    <span class="c-str">"cf-app"</span>: { build: <span class="c-str">"npm run build"</span>, assets: { folder: <span class="c-str">"dist"</span> }, hostname: <span class="c-str">"docs.acme.com"</span> },
-    room: <span class="c-str">"Engineering"</span>,
-    previews: { hostname: <span class="c-str">"docs-pr-{pr}.acme.com"</span> },
-  },
-  <span class="c-key">billing</span>: {
-    compose: { file: <span class="c-str">"compose.yaml"</span>, hostname: <span class="c-str">"billing.acme.com"</span>, runsOn: [<span class="c-str">"docker"</span>, <span class="c-str">"prod"</span>] },
-    room: <span class="c-str">"Finance"</span>,
-    stores: { <span class="c-str">"billing-secrets"</span>: { kind: <span class="c-str">"secret-store"</span>, keys: [<span class="c-str">"DATABASE_URL"</span>] } },
-  },
+  <span class="c-key">docs</span>: cfApp({ build: <span class="c-str">"npm run build"</span>, assets: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"docs"</span>, previews: <span class="c-kw">true</span>,
+    suggest: { room: <span class="c-str">"Engineering"</span> } }),
+  <span class="c-key">billing</span>: compose({ runsOn: [<span class="c-str">"docker"</span>, <span class="c-str">"prod"</span>], suggest: { room: <span class="c-str">"Finance"</span> },
+    env: { DATABASE_URL: secret.string({ minLength: <span class="c-str">16</span> }) } }),
 });</code></pre>
         </figure>
         <figure class="card ent-code">
