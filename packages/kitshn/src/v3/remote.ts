@@ -785,7 +785,11 @@ export async function cp(remote: Remote, from: string, to: string) {
     if (writeSession === null) {
       mkdirSync(sink.path, { recursive: true });
       const tar = spawn("tar", ["-xf", "-", "-C", sink.path], { stdio: ["pipe", "inherit", "inherit"] });
-      consumed = Promise.all([exitOf(tar, missingTar), writeAll(bytes, tar.stdin!)]).then(([code]) => code);
+      const written = writeAll(bytes, tar.stdin!);
+      // The exit of tar decides the copy. A tar that failed reads nothing more, so the copy ends at once and the
+      // reading side stops; its broken input fails too, and this handler keeps that quiet.
+      written.catch(() => {});
+      consumed = exitOf(tar, missingTar).then((code) => (code === 0 ? written.then(() => code) : code));
     } else
       consumed = pumpJob(writeSession, { stdout: remote.io.write, stderr, stdin: bytes }).then(exitCodeOf);
     let cut = false;

@@ -612,8 +612,15 @@ export class ConnectBridge {
       ...(sshCaPublicKey === null ? {} : { sshCaPublicKey }),
     });
     await this.pushTo(socket, current, Date.now());
-    for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
-    // A6: a Wire that went away, or a lockdown that began, while this daemon was away still closes its Sessions.
+    // The daemon can go during the push. `message` never throws, so a closed socket ends the answer here.
+    if (socket.readyState !== WebSocket.OPEN) return;
+    try {
+      for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
+    } catch (sendError) {
+      console.warn(`v3 plugin states not sent to ${attachment.placeId}`, sendError);
+      return;
+    }
+    // A Wire that went away, or a lockdown that began, while this daemon was away still closes its Sessions.
     this.closeSessions(graph(), Date.now(), attachment.placeId);
   }
 
