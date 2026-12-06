@@ -23,7 +23,7 @@ import { Button } from "../primitives/Button.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
 import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
-import { MenuPopover, type MenuAnchor } from "../primitives/Menu.tsx";
+import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
@@ -42,15 +42,18 @@ import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
-import { CardChip, EntityText, RoomColors, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace } from "../rooms/face.ts";
+import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
+import { cardFace, kindLabel } from "../rooms/face.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
+import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
+import { memberIcon } from "../rooms/MatrixDiff.tsx";
+import { glyph } from "../rooms/RoomCard.tsx";
 import { pendingMoves } from "../rooms/pending-moves.ts";
 import { publicCalls } from "../rooms/apply.ts";
 import { publicGate } from "../rooms/impact.ts";
@@ -102,23 +105,45 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 const PANELS = {
   who: {
     label: "Who",
+    icon: "people",
     admin: false,
     keywords: "members people groups sets devices tokens repos machines everyone access",
   },
-  history: { label: "History", admin: false, keywords: "changes undo jobs runs asks approvals audit" },
-  backups: { label: "Backups", admin: false, keywords: "restore snapshot jobs" },
-  machines: { label: "Machines", admin: true, keywords: "join add machine daemon reset key rekey" },
-  plugins: { label: "Plugins", admin: true, keywords: "plugins ops runtime daemon external edge" },
-  library: { label: "Library", admin: false, keywords: "files sites" },
-  ports: { label: "Ports & repos", admin: false, keywords: "door port repo preview runs allow" },
+  history: {
+    label: "History",
+    icon: "clock",
+    admin: false,
+    keywords: "changes undo jobs runs asks approvals audit",
+  },
+  backups: { label: "Backups", icon: "database", admin: false, keywords: "restore snapshot jobs" },
+  machines: {
+    label: "Machines",
+    icon: "machine",
+    admin: true,
+    keywords: "join add machine daemon reset key rekey",
+  },
+  plugins: {
+    label: "Plugins",
+    icon: "box",
+    admin: true,
+    keywords: "plugins ops runtime daemon external edge",
+  },
+  library: { label: "Library", icon: "file", admin: false, keywords: "files sites" },
+  ports: {
+    label: "Ports & repos",
+    icon: "plug",
+    admin: false,
+    keywords: "door port repo preview runs allow",
+  },
   settings: {
     label: "Settings",
+    icon: "sliders",
     admin: false,
     keywords: "push notifications mute snooze sign out everywhere preferences theme favicons runtime",
   },
 } as const satisfies Record<
   string,
-  { readonly label: string; readonly admin: boolean; readonly keywords: string }
+  { readonly label: string; readonly icon: IconName; readonly admin: boolean; readonly keywords: string }
 >;
 type PanelName = keyof typeof PANELS;
 const PANEL_NAMES = Object.keys(PANELS) as PanelName[];
@@ -151,6 +176,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
   const [newRoom, setNewRoom] = useState(false);
+  const [newCard, setNewCard] = useState(false);
+  /** The `+` menu of the topbar: New Room, New Card, New Member. */
+  const [createMenu, setCreateMenu] = useState<MenuAnchor | null>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
   /** The Member editor of an existing Member. */
   const [memberEdit, setMemberEdit] = useState<MemberId | null>(null);
   /** The New Member wizard and how it opened. */
@@ -384,43 +413,114 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
+  /** What `+` of the topbar and the palette create. */
+  const creates = [
+    { id: "new-room", label: "New Room", icon: "folder", keywords: "add room", run: () => setNewRoom(true) },
+    {
+      id: "new-card",
+      label: "New Card",
+      icon: "card",
+      keywords: "add card secret value store file site",
+      run: () => setNewCard(true),
+    },
+    {
+      id: "new-member",
+      label: "New Member",
+      icon: "person",
+      keywords: "add member person",
+      run: () => setWizard({}),
+    },
+  ] as const satisfies readonly {
+    id: string;
+    label: string;
+    icon: IconName;
+    keywords: string;
+    run: () => void;
+  }[];
+  const createItems: MenuItem[] = creates.map(({ id, label, icon, run }) => ({
+    id,
+    label: (
+      <span className="create-item">
+        <Icon name={icon} />
+        {label}
+      </span>
+    ),
+    onSelect: run,
+  }));
+
   const paletteEntries = (graph: Graph): PaletteEntry[] => [
-    { id: "new-room", group: "Action", label: "New Room", run: () => setNewRoom(true) },
-    { id: "new-member", group: "Action", label: "New Member", run: () => setWizard({}) },
+    ...creates.map(({ id, label, icon, keywords, run }): PaletteEntry => ({
+      id,
+      group: "Action",
+      label,
+      icon: <Icon name={icon} />,
+      keywords,
+      run,
+    })),
     {
       id: "invite-device",
       group: "Action",
       label: "Invite device",
+      icon: <Icon name="phone" />,
       keywords: "pair phone app",
       run: () => setWizard({ initialKind: "device" }),
     },
+    ...(store.canUndo
+      ? [
+          {
+            id: "undo",
+            group: "Action",
+            label: "Undo",
+            icon: <Icon name="undo" />,
+            keywords: "revert last change",
+            run: store.undo,
+          } satisfies PaletteEntry,
+        ]
+      : []),
     {
       id: "pause",
       group: "Action",
       label: pauseMode === "off" ? "Pause or lock down" : "Resume",
+      icon: <Icon name="pause" />,
       keywords: "pause lockdown resume big red button",
       run: () => setPauseOpen(true),
     },
-    ...shownPanels.map((name): PaletteEntry => ({
-      id: `panel:${name}`,
+    {
+      id: "fit",
       group: "Action",
-      label: `Open ${PANELS[name].label}`,
-      keywords: PANELS[name].keywords,
-      run: () => openPanel(name),
-    })),
-    { id: "inbox", group: "Action", label: "Open Inbox", keywords: "asks", run: openInbox },
-    { id: "fit", group: "Action", label: "Fit map", run: () => map.current?.fit() },
+      label: "Fit map",
+      icon: <Icon name="fit" />,
+      run: () => map.current?.fit(),
+    },
     {
       id: "theme",
       group: "Action",
       label: "Toggle theme",
+      icon: <Icon name={THEMES[otherTheme(theme)].icon} />,
       keywords: "dark light",
       run: () => changeTheme(otherTheme(theme)),
+    },
+    ...shownPanels.map((name): PaletteEntry => ({
+      id: `panel:${name}`,
+      group: "Panel",
+      label: `Open ${PANELS[name].label}`,
+      icon: <Icon name={PANELS[name].icon} />,
+      keywords: PANELS[name].keywords,
+      run: () => openPanel(name),
+    })),
+    {
+      id: "inbox",
+      group: "Panel",
+      label: "Open Inbox",
+      icon: <Icon name="bell" />,
+      keywords: "asks approvals",
+      run: openInbox,
     },
     ...mapRooms(graph).map((room): PaletteEntry => ({
       id: `room:${room.id}`,
       group: "Room",
       label: roomLabel(graph, room),
+      icon: <RoomSwatch room={room} />,
       run: () => map.current?.focusRoom(room.id),
     })),
     ...[...graph.cards.values()].map((each): PaletteEntry => {
@@ -429,6 +529,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         id: `card:${each.id}`,
         group: "Card",
         label: face.title,
+        icon: glyph(face.icon),
+        hint: kindLabel(each.kind),
         keywords: `${each.kind} ${face.address ?? ""}`,
         run: () => {
           map.current?.focusRoom(each.roomId);
@@ -440,7 +542,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       id: `member:${member.id}`,
       group: "Member",
       label: member.name,
-      keywords: member.kind === "set" ? "set" : member.verifier,
+      icon: <Icon name={memberIcon(member)} />,
+      hint: member.kind === "set" ? "set" : member.verifier,
       run: () => map.current?.highlight(member.id),
     })),
   ];
@@ -495,8 +598,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             </Button>
           </Tooltip>
           <span className="grow" />
-          <Button size="sm" variant="primary" disabled={ready === null} onClick={() => setNewRoom(true)}>
-            + Room
+          <Button
+            ref={createButton}
+            size="sm"
+            variant="primary"
+            aria-label="Create"
+            aria-haspopup="menu"
+            aria-expanded={createMenu !== null}
+            disabled={ready === null}
+            onClick={() => {
+              const rect = createButton.current?.getBoundingClientRect();
+              setCreateMenu(createMenu || !rect ? null : { x: rect.left, y: rect.bottom + 4 });
+            }}
+          >
+            <Icon name="plus" /> <span className="top-label">New</span>
           </Button>
           <Button
             ref={panelButton}
@@ -758,6 +873,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
+        {ready && newCard && (
+          <NewCardDialog
+            graph={ready}
+            run={store.run}
+            onCreated={(cardId) => entityNav.onOpenCard?.(cardId)}
+            onClose={() => setNewCard(false)}
+          />
+        )}
         {ready && snapshot && editedMember && (
           <MemberEditor
             key={editedMember.id}
@@ -796,6 +919,18 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
         {snapshot && pauseOpen && (
           <PauseDialog mode={pauseMode} setPause={setPause} onClose={() => setPauseOpen(false)} />
+        )}
+        {createMenu && (
+          <MenuPopover
+            label="Create"
+            anchor={createMenu}
+            opener={createButton}
+            onClose={(refocus) => {
+              setCreateMenu(null);
+              if (refocus) createButton.current?.focus();
+            }}
+            items={createItems}
+          />
         )}
         {panelMenu && (
           <MenuPopover

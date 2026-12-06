@@ -30,12 +30,19 @@ function renderApp() {
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
 const tile = (name: RegExp) => screen.getByRole("button", { name });
 const dialog = (name: string | RegExp) => screen.findByRole("dialog", { name });
+/** Picks one item of the topbar `+` menu. */
+async function openCreate(item: "New Room" | "New Card" | "New Member") {
+  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  await userEvent.click(
+    within(screen.getByRole("menu", { name: "Create" })).getByRole("menuitem", { name: item }),
+  );
+}
 
 describe("New Room and Room controls", () => {
   it("makes a public top-level Room from the topbar dialog", async () => {
     const { call } = renderApp();
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
+    await openCreate("New Room");
     const form = await dialog("New Room");
     await userEvent.type(within(form).getByLabelText("Name"), "Garden");
     await userEvent.click(within(form).getByRole("switch", { name: /Public/ }));
@@ -300,7 +307,7 @@ describe("deletes", () => {
     expect(privateDelete.textContent).toContain("The Private room stays.");
     await userEvent.click(screen.getByRole("button", { name: "Room Private actions" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
+    await openCreate("New Room");
     const form = await dialog("New Room");
     await userEvent.type(within(form).getByLabelText("Name"), "Garden");
     await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
@@ -390,6 +397,59 @@ describe("card menu", () => {
   });
 });
 
+describe("topbar + menu", () => {
+  it("opens New Room, New Card and New Member from one + menu", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(
+      within(screen.getByRole("menu", { name: "Create" }))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["New Room", "New Card", "New Member"]);
+    await userEvent.keyboard("{Escape}");
+    await openCreate("New Member");
+    expect(await dialog("New Member")).toBeTruthy();
+  });
+
+  it("creates a card of a chosen kind in a chosen Room and opens its panel", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    await openCreate("New Card");
+    const form = await dialog("New Card");
+    await userEvent.click(
+      within(within(form).getByRole("group", { name: "Kind" })).getByRole("button", { name: "Value store" }),
+    );
+    await userEvent.type(within(form).getByLabelText("Name"), "flags");
+    await userEvent.click(
+      within(within(form).getByRole("group", { name: "Room" })).getByRole("button", { name: "Games" }),
+    );
+    await userEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    expect(call).toHaveBeenCalledWith("card.create", {
+      kind: "value-store",
+      roomId: "games",
+      placeId: null,
+      body: { title: "flags" },
+    });
+    expect(await dialog("flags")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "New Card" })).toBeNull();
+  });
+
+  it("checks the kind name of Other kind before it sends", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    await openCreate("New Card");
+    const form = await dialog("New Card");
+    await userEvent.click(within(form).getByRole("button", { name: "Other kind" }));
+    await userEvent.type(within(form).getByLabelText("Kind name"), "Bad Kind");
+    await userEvent.type(within(form).getByLabelText("Name"), "x");
+    expect((within(form).getByRole("button", { name: "Create card" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(call).not.toHaveBeenCalledWith("card.create", expect.anything());
+  });
+});
+
 describe("⌘K palette", () => {
   it("opens with ⌘K, filters Rooms, cards, Members and actions, and runs the highlighted one", async () => {
     renderApp();
@@ -403,7 +463,7 @@ describe("⌘K palette", () => {
       within(palette)
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["New RoomAction"]);
+    ).toEqual(["New Room"]);
     await userEvent.keyboard("{Enter}");
     expect(await dialog("New Room")).toBeTruthy();
   });
@@ -418,11 +478,30 @@ describe("⌘K palette", () => {
       within(palette)
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["Open PluginsAction"]);
+    ).toEqual(["Open Plugins"]);
     await userEvent.keyboard("{Enter}");
     const panel = await dialog("Plugins");
     expect(await within(panel).findByRole("region", { name: "Edge plugins" })).toBeTruthy();
     expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
+  });
+
+  it("groups the entries under headings, each with an icon", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await dialog("Command palette");
+    const groups = within(palette)
+      .getAllByRole("group")
+      .map((group) => group.getAttribute("aria-label"));
+    expect(groups).toEqual(["Quick actions", "Panels", "Rooms", "Cards", "Members"]);
+    for (const option of within(palette).getAllByRole("option"))
+      expect(option.querySelector(".palette-icon")?.firstElementChild).toBeTruthy();
+    await userEvent.type(within(palette).getByRole("combobox"), "sam");
+    expect(
+      within(palette)
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label")),
+    ).toEqual(["Members"]);
   });
 
   it("moves with the arrow keys and highlights a Member", async () => {
@@ -503,7 +582,7 @@ describe("live jobs and file drop", () => {
     call.mockRejectedValueOnce(
       new Error("Passkey confirmation needed: allow popups or open /op/passkey/start in a new tab."),
     );
-    await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
+    await openCreate("New Room");
     const form = await dialog("New Room");
     await userEvent.type(within(form).getByLabelText("Name"), "Locked");
     await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
@@ -551,6 +630,6 @@ it("renders no native title and no <select> in the new dialogs and editors", asy
   await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
   await userEvent.click(screen.getByRole("button", { name: "+ Member" }));
   await dialog("New Member");
-  await userEvent.click(screen.getByRole("button", { name: "+ Room" }));
+  await openCreate("New Room");
   expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
 });

@@ -1,16 +1,29 @@
-// The `⌘K` / `Ctrl+K` command palette: one list of actions, Rooms, cards and Members, filtered by every word of the
-// query. Arrow keys move, Enter runs, Escape closes.
-import { useEffect, useId, useRef, useState } from "react";
+// The `⌘K` / `Ctrl+K` command palette: one list of actions, panels, Rooms, cards and Members, filtered by every word of
+// the query and shown under a heading per group. Arrow keys move, Enter runs, Escape closes.
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../primitives/Dialog.tsx";
-import { Tag } from "../primitives/Tag.tsx";
 
-export const PALETTE_GROUPS = ["Action", "Room", "Card", "Member"] as const;
+/** The groups in the order the palette shows them. */
+export const PALETTE_GROUPS = ["Action", "Panel", "Room", "Card", "Member"] as const;
+export type PaletteGroup = (typeof PALETTE_GROUPS)[number];
+
+const GROUP_HEADING: Record<PaletteGroup, string> = {
+  Action: "Quick actions",
+  Panel: "Panels",
+  Room: "Rooms",
+  Card: "Cards",
+  Member: "Members",
+};
 
 export interface PaletteEntry {
   /** Unique across the list. */
   readonly id: string;
-  readonly group: (typeof PALETTE_GROUPS)[number];
+  readonly group: PaletteGroup;
   readonly label: string;
+  /** The icon before the label: a glyph, a Room swatch or a Member icon. */
+  readonly icon: ReactNode;
+  /** A short muted note after the label, such as the card kind. */
+  readonly hint?: string;
   /** More words to match, such as a card kind or address. */
   readonly keywords?: string;
   readonly run: () => void;
@@ -19,14 +32,15 @@ export interface PaletteEntry {
 const MAX_SHOWN = 50;
 const STEP: Partial<Record<string, number>> = { ArrowDown: 1, ArrowUp: -1 };
 
-/** The entries whose label, group or keywords hold every word of the query, at most `MAX_SHOWN`. */
+/** The entries whose label, group, hint or keywords hold every word of the query, by group, at most `MAX_SHOWN`. */
 export function matching(entries: readonly PaletteEntry[], query: string): PaletteEntry[] {
   const words = query.toLowerCase().split(" ").filter(Boolean);
   return entries
     .filter((entry) => {
-      const text = `${entry.label} ${entry.group} ${entry.keywords ?? ""}`.toLowerCase();
+      const text = `${entry.label} ${entry.group} ${entry.hint ?? ""} ${entry.keywords ?? ""}`.toLowerCase();
       return words.every((word) => text.includes(word));
     })
+    .toSorted((a, b) => PALETTE_GROUPS.indexOf(a.group) - PALETTE_GROUPS.indexOf(b.group))
     .slice(0, MAX_SHOWN);
 }
 
@@ -42,6 +56,10 @@ export function Palette({ entries, onClose }: PaletteProps) {
   const listId = useId();
   const shown = matching(entries, query);
   const current = Math.min(active, shown.length - 1);
+  const groups = PALETTE_GROUPS.flatMap((group) => {
+    const items = shown.flatMap((entry, index) => (entry.group === group ? [{ entry, index }] : []));
+    return items.length === 0 ? [] : [{ group, items }];
+  });
 
   useEffect(() => input.current?.focus(), []);
   useEffect(() => {
@@ -55,7 +73,7 @@ export function Palette({ entries, onClose }: PaletteProps) {
   };
 
   return (
-    <Dialog open onClose={onClose} heading="Command palette">
+    <Dialog open onClose={onClose} heading="Command palette" className="palette-dialog">
       <div className="palette">
         <input
           ref={input}
@@ -84,19 +102,35 @@ export function Palette({ entries, onClose }: PaletteProps) {
           }}
         />
         <ul id={listId} role="listbox" aria-label="Results" className="palette-list">
-          {shown.length === 0 && <li className="muted palette-none">Nothing matches.</li>}
-          {shown.map((entry, index) => (
-            <li
-              key={entry.id}
-              id={`${listId}-${index}`}
-              role="option"
-              aria-selected={index === current}
-              className="palette-option"
-              onPointerMove={() => setActive(index)}
-              onClick={() => run(entry)}
-            >
-              <span className="clip">{entry.label}</span>
-              <Tag>{entry.group}</Tag>
+          {shown.length === 0 && (
+            <li role="presentation" className="muted palette-none">
+              Nothing matches.
+            </li>
+          )}
+          {groups.map(({ group, items }) => (
+            <li key={group} role="group" aria-label={GROUP_HEADING[group]} className="palette-group">
+              <span className="palette-heading" aria-hidden="true">
+                {GROUP_HEADING[group]}
+              </span>
+              <ul role="presentation" className="palette-items">
+                {items.map(({ entry, index }) => (
+                  <li
+                    key={entry.id}
+                    id={`${listId}-${index}`}
+                    role="option"
+                    aria-selected={index === current}
+                    className="palette-option"
+                    onPointerMove={() => setActive(index)}
+                    onClick={() => run(entry)}
+                  >
+                    <span className="palette-icon" aria-hidden="true">
+                      {entry.icon}
+                    </span>
+                    <span className="clip">{entry.label}</span>
+                    {entry.hint !== undefined && <span className="palette-hint-text clip">{entry.hint}</span>}
+                  </li>
+                ))}
+              </ul>
             </li>
           ))}
         </ul>

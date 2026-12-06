@@ -2669,3 +2669,66 @@ button.chip:hover .chip-tag {
 .dialog:has(.move-picker) {
   margin-top: 10vh;
 }
+
+/* --- New Card dialog (NewCardDialog.tsx) ---------------------------------------------------------------------- */
+.new-card-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.new-card-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: 6px;
+}
+.new-card-kind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring);
+}
+.new-card-kind:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow);
+}
+.new-card-kind:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.new-card-kind:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.new-card-kind[aria-pressed="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+.new-card-kind-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+.new-card-kind[aria-pressed="true"] .new-card-kind-icon {
+  color: var(--accent-fg);
+  background: var(--surface);
+}

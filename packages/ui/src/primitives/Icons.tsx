@@ -134,6 +134,9 @@ const ICONS = {
     </>
   ),
   plus: <path d="M8 3v10M3 8h10" />,
+  undo: <path d="M5.5 3.25 2.25 6.5 5.5 9.75M2.5 6.5h6.75a3.75 3.75 0 0 1 0 7.5H6.5" />,
+  pause: <path d="M5.75 3.25v9.5M10.25 3.25v9.5" />,
+  fit: <path d="M2.25 6V2.25H6M10 2.25h3.75V6M13.75 10v3.75H10M6 13.75H2.25V10" />,
   x: <path d="m4 4 8 8M12 4l-8 8" />,
   down: <path d="m4 6 4 4 4-4" />,
 } as const satisfies Record<string, ReactNode>;

@@ -130,29 +130,88 @@ body,
 .palette-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  max-height: min(22rem, 55vh);
+  gap: 6px;
+  max-height: min(24rem, 58vh);
   overflow: auto;
   margin: 0;
   padding: 0;
   list-style: none;
 }
+.palette-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+}
+.palette-heading {
+  padding: 2px 9px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.palette-items {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .palette-option {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1.4rem minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 6px 9px;
+  min-width: 0;
+  padding: 5px 9px;
   font-size: 0.85rem;
   font-weight: 700;
   border: var(--bw) solid transparent;
   border-radius: var(--r-ctl);
   cursor: pointer;
 }
+.palette-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+.palette-icon .icon {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+.palette-icon .entity-chip-swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+}
+.palette-icon .glyph-text {
+  font-size: 0.75rem;
+  line-height: 1;
+}
+.palette-hint-text {
+  max-width: 10rem;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 400;
+  color: var(--muted);
+}
 .palette-option[aria-selected="true"] {
   color: var(--accent-fg);
   background: var(--accent);
   border-color: var(--border);
+}
+.palette-option[aria-selected="true"] .palette-icon {
+  color: var(--accent-fg);
+  background: var(--surface);
+}
+.palette-option[aria-selected="true"] .palette-hint-text {
+  color: var(--accent-fg);
 }
 .palette-none {
   padding: 6px 9px;
@@ -203,4 +262,11 @@ body,
   height: var(--bw);
   background: currentColor;
   rotate: -45deg;
+}
+
+/* The items of the topbar `+` menu: an icon before each label. */
+.create-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
