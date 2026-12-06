@@ -13,7 +13,7 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 3. **Follow the specs & skills:**
    - Architecture & pillars: `docs/v3/pillars.md`, `docs/v3/architecture.md`, `docs/v3/roadmap.md`.
    - UI changes: follow `.claude/skills/kitshn-ui/SKILL.md` strictly, and attach Playwright screenshots (desktop + mobile, light + dark) via `gh-pr-images`.
-   - Keep `src/core` pure and keep `effect` out of the client UI bundle.
+   - Keep `packages/core` pure and keep `effect` out of the client UI bundle.
 4. **Conventional commits:** use `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`. Never credit an AI, model, or tool.
 5. **Run full checks before every push:**
    ```bash
@@ -28,7 +28,7 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 7. **Mark ready, get reviewed, then queue:**
    - Delete `PLAN.md` if still present, push final commit, verify `pnpm run check` is green.
    - Run `gh pr ready <n>`.
-   - **Do not queue or enable auto-merge before coordinator go-ahead** (see `.claude/skills/kitshn-coordinate/SKILL.md` for the 1× Neon medium review policy). Delegated children end with `FINAL REPORT` naming the PR URL, head SHA, and checks state so the coordinator can review and merge or give go-ahead.
+   - **Do not queue or enable auto-merge before coordinator go-ahead** (the coordinator runs the cross-model review of `.claude/skills/kitshn-coordinate/SKILL.md`). Delegated children end with `FINAL REPORT` naming the PR URL, head SHA, and checks state so the coordinator can review and merge or give go-ahead.
    - If fixes are pushed after queueing, dequeue the PR first via GraphQL `dequeuePullRequest`, push the fixes, and let the coordinator decide whether another review round is warranted before re-queueing.
    - Once approved/cleared, the coordinator (or the author after explicit coordinator go-ahead) runs `scripts/queue-pr.sh <n>` (enables auto-merge and handles GitHub merge-queue quirks). Do not use `--admin` (coordinator only).
    - Call `watch_pull_request` on the PR URL (unless you are a delegated child — children never watch).
@@ -44,4 +44,10 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 ## Merge queue traps
 
 - An `UNMERGEABLE` queue entry conflicts with a PR ahead of it in the queue, not with base. Check with `git merge-tree`.
-- Pushing to a branch that is currently in a merge queue fails (`protected branch hook declined`). Dequeue it first via GraphQL `dequeuePullRequest`, push the fixes, and get coordinator go-ahead (with a fresh Neon medium review if warranted) before re-running `scripts/queue-pr.sh <n>`.
+- Pushing to a branch that is currently in a merge queue fails (`protected branch hook declined`). Dequeue it first via GraphQL `dequeuePullRequest`, push the fixes, and get coordinator go-ahead (with a fresh cross-model review if warranted) before re-running `scripts/queue-pr.sh <n>`.
+
+## CI and build traps
+
+- **The `/ask/<askId>` budget:** `packages/ui/bundle-guard.ts` fails the build when the route-own code of `ask.html` passes 15 KB gzip (JS + CSS). `primitives.css` loads in every entry, so CSS that only the map uses goes in `app/app.css` or a map component file. The Vite runtime modules stay in the `vendor` chunk (`vite.config.ts`), or they count as route-own code. `pnpm run check` does not build the UI, so run `pnpm --filter @kitshn/ui build` when you change UI code or CSS.
+- **`workerd lockstep`:** `wrangler`, `@cloudflare/vitest-plugin` and `miniflare` each pin a `workerd`. The `workerd lockstep` step of `edge.yml` fails when `pnpm-lock.yaml` holds two `workerd` versions. Update the Cloudflare packages together, as the `cloudflare` group of `.github/dependabot.yml` does.
+- **Young versions:** `pnpm install` refuses a version that is younger than `minimumReleaseAge` (1440 minutes, `pnpm-workspace.yaml`). Dependabot waits 2 days (`cooldown`) to stay clear of it. When you bump a package by hand, pick a version that is older than 1 day.

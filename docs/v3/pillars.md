@@ -14,7 +14,7 @@ kitshn is a personal-to-team self-hosted cloud map on the Cloudflare free plan. 
   2. **Room** (and **Folder** = child Room with `parentRoomId != null`, max depth 1) — a permission boundary holding Wires.
   3. **Wire** — `{ targetId, who, level, ops?, needsPasskey, asks, endsAt }`. Additive-only inheritance from parent Room → Folder → Card.
   4. **Member** — a verified leaf (`person`, `token`, `repo`, future SSO) or a cycle-free named set of Members.
-- One pure function — `effectiveAudience(card, now)` in `src/core` — drives the `/op` rule, Cloudflare Access compilation, daemon grant tables, game-port doors, and the K-105 lockout guard. A property test proves they never disagree.
+- One pure function — `effectiveAudience(card, now)` in `packages/core` — drives the `/op` rule, Cloudflare Access compilation, daemon grant tables, game-port doors, and the K-105 lockout guard. A property test proves they never disagree.
 
 ## 3. Exact agent parity
 - Every owner ability has an agent path through the same `/op/<plugin>.<op>` endpoint (used by the React UI, CLI, and native MCP server).
