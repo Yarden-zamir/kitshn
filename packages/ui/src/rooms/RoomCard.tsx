@@ -28,7 +28,7 @@ import {
 } from "./grid.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
-import type { PendingMove } from "./pending-moves.ts";
+import type { FlightMove, PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
@@ -51,8 +51,11 @@ interface TileProps {
   readonly reach: Level | null | undefined;
   readonly target: boolean;
   readonly directWires: number;
-  /** A move of this card or Folder waits for an approval: it shows dimmed where it still is, with a sticker. */
-  readonly pendingMove?: PendingMove | undefined;
+  /**
+   * A move of this card or Folder waits for an approval, or for the Worker (a move of this tab under way): it shows
+   * dimmed where it still is, with a sticker.
+   */
+  readonly pendingMove?: PendingMove | FlightMove | undefined;
   /** A click on the pending sticker: opens the dialog of the move. */
   readonly onOpenMove?: OpenMove | undefined;
 }
@@ -105,30 +108,40 @@ export const wirePill = (count: number, on: "card" | "Folder", tips = true) =>
   );
 
 /** `Pending move to Home lab (asks dana)`: the tooltip and the accessible name of the pending sticker. */
-export const pendingText = (move: PendingMove) =>
-  `Pending move to ${move.to.name} (${move.mine ? `asks ${move.ask.approver}` : `from ${move.ask.caller.name}`})`;
+export const pendingText = (move: PendingMove | FlightMove) =>
+  "flight" in move
+    ? `Moving to ${move.to.name}${move.flight.passkey ? " (waits for your passkey)" : ""}`
+    : `Pending move to ${move.to.name} (${move.mine ? `asks ${move.ask.approver}` : `from ${move.ask.caller.name}`})`;
 
 /**
  * The `⏳ → Home lab` sticker of a pending move, in the marks of its card or Folder tile next to the Wire pill. It is
  * no focus stop: a control inside the tile button would be a nested control. The ghost card is the keyboard path to
  * the same dialog, and the tile name says that a move waits.
  */
-const pendingSticker = (move: PendingMove | undefined, onOpen: OpenMove | undefined, tips: boolean) =>
+const pendingSticker = (
+  move: PendingMove | FlightMove | undefined,
+  onOpen: OpenMove | undefined,
+  tips: boolean,
+) =>
   move &&
   tip(
     tips,
     pendingText(move),
     <span
-      className={cx("pending-sticker", move.mine && "mine")}
-      data-pending-ask={move.ask.id}
+      className={cx(
+        "pending-sticker",
+        ("flight" in move || move.mine) && "mine",
+        "flight" in move && "flight",
+      )}
+      data-pending-ask={"ask" in move ? move.ask.id : undefined}
       aria-hidden="true"
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation();
-        onOpen?.(move.ask.id);
+        if ("ask" in move) onOpen?.(move.ask.id);
       }}
     >
-      ⏳
+      {"flight" in move && move.flight.passkey ? "🔑" : "⏳"}
       <span className="pending-to">
         {" "}
         → <span className="clip">{move.to.name}</span>

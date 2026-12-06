@@ -2636,6 +2636,15 @@ button.chip:hover .chip-tag {
   background: var(--info);
   color: #19191b;
 }
+/* A move of this tab under way (FlightMoveLayer): the blue of your own move, and nothing to click. */
+.pending-ghost.flight,
+.pending-sticker.flight {
+  cursor: default;
+}
+.pending-ghost.flight:hover {
+  translate: none;
+  box-shadow: none;
+}
 .pending-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

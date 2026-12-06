@@ -23,11 +23,11 @@ import { endsIn } from "./Impact.tsx";
 import { folderMoveDiff, moveDiff } from "./impact.ts";
 import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import type { RoomBox } from "./model.ts";
-import { subjectName, type PendingMove } from "./pending-moves.ts";
+import { subjectName, type FlightMove, type MovePath, type PendingMove } from "./pending-moves.ts";
 
 /** One pending move on the world plane: where it starts, where its ghost sits, and the connector between them. */
-export interface MovePlace {
-  readonly move: PendingMove;
+export interface MovePlace<M extends MovePath = PendingMove> {
+  readonly move: M;
   readonly origin: Box;
   readonly ghost: Box;
   readonly path: string;
@@ -70,15 +70,15 @@ export const itemBox = (box: RoomBox, rect: { col: number; row: number; w: numbe
  * Where each pending move draws, and the extra rows that each top-level Room takes for its incoming ghosts. A card in
  * a Folder starts at the Folder tile; a move into a Folder lands its ghost in the Folder's Room.
  */
-export function placeMoves(
+export function placeMoves<M extends MovePath>(
   graph: Graph,
   boxes: readonly RoomBox[],
-  moves: readonly PendingMove[],
-): { readonly places: MovePlace[]; readonly extraRows: ReadonlyMap<RoomId, number> } {
+  moves: readonly M[],
+): { readonly places: MovePlace<M>[]; readonly extraRows: ReadonlyMap<RoomId, number> } {
   const topOf = (roomId: RoomId) => graph.rooms.get(roomId)?.parentRoomId ?? roomId;
   const boxOf = (roomId: RoomId) => boxes.find((each) => each.room.id === topOf(roomId));
   const incoming = new Map<RoomId, number>();
-  const places: MovePlace[] = [];
+  const places: MovePlace<M>[] = [];
   for (const move of moves) {
     const { subject } = move;
     const fromBox = boxOf(move.from.id);
@@ -194,6 +194,58 @@ export function PendingMoveLayer({
             <span className="tag pending-tag clip">{move.mine ? "⏳ Yours" : "✋ Approve?"}</span>
             <span className="pending-ghost-who clip">{whoLine(move)}</span>
           </button>
+        );
+      })}
+    </>
+  );
+}
+
+/**
+ * The card moves of this tab that wait for the Worker, drawn as pending moves of the viewer: the connector and a ghost
+ * that says what it waits for. Neither takes a click: the move ends by itself, landed or refused.
+ */
+export function FlightMoveLayer({ places }: { readonly places: readonly MovePlace<FlightMove>[] }) {
+  if (places.length === 0) return null;
+  return (
+    <>
+      <svg className="pending-links" aria-hidden="true">
+        <defs>
+          <marker
+            id="flight-arrow"
+            viewBox="-1 -1 12 12"
+            refX="7"
+            refY="5"
+            markerWidth="5"
+            markerHeight="5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 0 L 10 5 L 0 10 z" className="pending-arrow mine" />
+          </marker>
+        </defs>
+        {places.map(({ move, path }) => (
+          <g key={`${move.flight.batch}-${move.flight.cardId}`} className="pending-link mine flight">
+            <path d={path} className="pending-case" />
+            <path d={path} className="pending-line" markerEnd="url(#flight-arrow)" />
+          </g>
+        ))}
+      </svg>
+      {places.map(({ move, ghost }) => {
+        const name = subjectName(move.subject);
+        const waits = move.flight.passkey ? "waits for your passkey" : "is moving";
+        return (
+          <div
+            key={`${move.flight.batch}-${move.flight.cardId}`}
+            role="status"
+            className="pending-ghost mine flight"
+            style={at(ghost)}
+            aria-label={`${name} ${waits} into ${move.to.name}`}
+          >
+            <span className="pending-ghost-title clip">{name}</span>
+            {move.to.parentRoomId !== null && (
+              <span className="pending-ghost-into clip">into {move.to.name}</span>
+            )}
+            <span className="tag pending-tag clip">{move.flight.passkey ? "🔑 Passkey…" : "⏳ Moving…"}</span>
+          </div>
         );
       })}
     </>

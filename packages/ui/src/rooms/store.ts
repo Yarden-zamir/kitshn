@@ -1,6 +1,6 @@
 // The Rooms store: the server snapshot, the optimistic view over it (`useOptimistic`), the session Undo stack,
 // and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
-import type { Card, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
+import type { Card, CardId, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { OpTransportError, resultNotice } from "../lib/op.ts";
@@ -45,6 +45,18 @@ const unreached = (error: unknown): OpResult<OpName> =>
         error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
       };
 
+/**
+ * A `card.move` that waits for the Worker: the map draws it as a pending move until the answer lands. `passkey`: the
+ * move waits for the viewer's passkey (K-1723).
+ */
+export interface Flight {
+  readonly cardId: CardId;
+  readonly toRoomId: RoomId;
+  /** The batch that sends it, so two moves of the same card stay apart. */
+  readonly batch: number;
+  readonly passkey: boolean;
+}
+
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
@@ -56,6 +68,8 @@ async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
   { intent }: BatchOptions,
+  /** The batch retries through the passkey app from here on. */
+  onPasskey: () => void,
 ): Promise<OpResult<OpName>[]> {
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
@@ -73,6 +87,7 @@ async function sendCalls(
     if (!usePasskey && !result.ok && "error" in result && result.error.code === "passkey") {
       // Retry once through the passkey Access app (K-1723) and reuse it for the rest of the batch.
       usePasskey = true;
+      onPasskey();
       result = await send(call, true);
     }
     results.push(result);
@@ -105,8 +120,29 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [live, setLive] = useState<LiveStatus>("connecting");
   const [view, addOptimistic] = useOptimistic(
     snapshot,
-    (current: RoomsSnapshot | null, { call, batch, index }: Pending) =>
-      current === null ? null : applyCall(current, call, optimisticId(call, batch, index)),
+    (current: RoomsSnapshot | null, { call, batch, index }: Pending) => {
+      if (current === null) return null;
+      // A card move stays where it is until the Worker answers: `flights` draws it as a pending move meanwhile, so a
+      // move that waits for a passkey or a slow answer never looks done before it is.
+      if (call.name === "card.move") return current;
+      // A Folder that such a move empties goes once the move lands, so no card points at a Room that is gone.
+      if (
+        call.name === "room.delete" &&
+        current.graph.cards.some((card) => card.roomId === call.input.roomId)
+      )
+        return current;
+      return applyCall(current, call, optimisticId(call, batch, index));
+    },
+  );
+  /** The card moves under way, which the map draws as pending moves. They end with their batch, landed or refused. */
+  const [flights, addFlight] = useOptimistic(
+    [] as readonly Flight[],
+    (current: readonly Flight[], change: Flight | { readonly passkeyBatch: number }) =>
+      "passkeyBatch" in change
+        ? current.map((flight) =>
+            flight.batch === change.passkeyBatch ? { ...flight, passkey: true } : flight,
+          )
+        : [...current, change],
   );
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
@@ -215,8 +251,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           }
         };
         const execute = async () => {
-          calls.forEach((call, index) => addOptimistic({ call, batch, index }));
-          const results = await sendCalls(source, calls, options);
+          calls.forEach((call, index) => {
+            addOptimistic({ call, batch, index });
+            if (call.name === "card.move")
+              addFlight({ cardId: call.input.cardId, toRoomId: call.input.toRoomId, batch, passkey: false });
+          });
+          const results = await sendCalls(source, calls, options, () =>
+            startTransition(() => addFlight({ passkeyBatch: batch })),
+          );
           const batchChangeIds: string[] = [];
           for (const result of results) {
             if (!result.ok) continue;
@@ -286,6 +328,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   return {
     snapshot: view,
+    flights,
     load,
     live,
     reload,

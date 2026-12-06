@@ -708,6 +708,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               spotlight={spotlight}
               now={now}
               store={store}
+              flights={store.flights}
               activity={cardActivity}
               selection={selection}
               onSelect={selectCards}

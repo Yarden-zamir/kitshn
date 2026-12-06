@@ -287,7 +287,7 @@ describe("useRooms", () => {
 });
 
 describe("moveCards", () => {
-  it("shows a whole selection moved at once, and reloads once at the end of the batch", async () => {
+  it("shows a whole selection in flight until the batch lands, and reloads once at the end", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const hook = renderHook(() => useRooms(source, () => {}));
     await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
@@ -313,9 +313,14 @@ describe("moveCards", () => {
     });
     const view = () => hook.result.current.snapshot?.graph;
     const roomOf = (id: string) => view()?.cards.find((card) => card.id === id)?.roomId;
-    expect(MOVED.map(roomOf)).toEqual(["games", "games", "games"]);
-    // The Folder that the move empties goes in the same step.
-    expect(view()?.rooms.some((room) => room.id === "previews")).toBe(false);
+    const before = MOVED.map(roomOf);
+    // In flight: the cards stay where they are, and each move waits as a flight to Games.
+    expect(before).not.toContain("games");
+    expect(hook.result.current.flights.map(({ cardId, toRoomId }) => [cardId, toRoomId])).toEqual(
+      MOVED.map((id) => [id, "games"]),
+    );
+    // The Folder that the move empties stays until its cards are out.
+    expect(view()?.rooms.some((room) => room.id === "previews")).toBe(true);
 
     release();
     await act(async () => {
@@ -329,5 +334,68 @@ describe("moveCards", () => {
     ]);
     expect(load).toHaveBeenCalledTimes(1);
     expect(MOVED.map(roomOf)).toEqual(["games", "games", "games"]);
+    expect(view()?.rooms.some((room) => room.id === "previews")).toBe(false);
+    expect(hook.result.current.flights).toEqual([]);
+  });
+
+  it("ends a refused move's flight and leaves the card where it was", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(
+      hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
+    );
+    const card = graph.cards.get("docs" as CardId);
+    if (!card) throw new Error("no docs card");
+    const gate = held<void>();
+    vi.spyOn(source, "call").mockImplementationOnce(async () => {
+      await gate.promise;
+      return { ok: false, error: { code: "refused", message: "Needs control on Games." } };
+    });
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+    });
+    expect(hook.result.current.flights).toHaveLength(1);
+    gate.release();
+    await act(async () => {
+      await done;
+    });
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      card.roomId,
+    );
+    expect(hook.result.current.notice).toBe("Needs control on Games.");
+  });
+
+  it("marks a flight that waits for the passkey, and ends it when the passkey retry lands", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(
+      hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
+    );
+    const card = graph.cards.get("docs" as CardId);
+    if (!card) throw new Error("no docs card");
+    const gate = held<void>();
+    const send = source.call;
+    vi.spyOn(source, "call")
+      .mockImplementationOnce(async () => ({
+        ok: false,
+        error: { code: "passkey", message: "This op needs a passkey." },
+      }))
+      .mockImplementationOnce(async (name, input) => {
+        await gate.promise;
+        return send(name, input);
+      });
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+    });
+    await waitFor(() => expect(hook.result.current.flights.map((flight) => flight.passkey)).toEqual([true]));
+    gate.release();
+    await act(async () => {
+      await done;
+    });
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "games",
+    );
   });
 });

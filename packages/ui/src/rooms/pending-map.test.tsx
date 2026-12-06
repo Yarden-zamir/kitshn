@@ -5,6 +5,8 @@ import {
   buildGraph,
   roomTarget,
   type CardId,
+  type OpName,
+  type OpResult,
   type RoomId,
   type WireId,
 } from "@kitshn/core/client";
@@ -45,6 +47,55 @@ async function pick(element: Element, item: string | RegExp) {
   fireEvent.contextMenu(element, { clientX: 40, clientY: 40 });
   await userEvent.click(await screen.findByRole("menuitem", { name: item }));
 }
+
+describe("card moves in flight", () => {
+  /** Moves notes.html to Games from its card panel while the Worker holds the answer, and returns its release. */
+  async function moveHeld(answer?: OpResult<OpName>) {
+    const { source, call } = renderApp();
+    await room("Games");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const send = source.call;
+    call.mockImplementationOnce(async (name, input) => {
+      await held;
+      return answer ?? send(name, input);
+    });
+    fireEvent.keyDown(screen.getByRole("button", { name: /^notes\.html/ }), { key: "Enter" });
+    const panel = screen.getByRole("dialog", { name: "notes.html" });
+    await userEvent.click(within(panel).getByRole("button", { name: /^Move/ }));
+    await userEvent.click(
+      within(within(panel).getByRole("group", { name: "Move to" })).getByRole("button", { name: /^Games/ }),
+    );
+    return release;
+  }
+  const ghost = () => screen.queryByRole("status", { name: "notes.html is moving into Games" });
+  const origin = () => screen.getByRole("button", { name: /^notes\.html, / });
+
+  it("draws a move under way as a pending move, and lands it when the Worker answers", async () => {
+    const release = await moveHeld();
+    expect(ghost()).toBeTruthy();
+    expect(origin().classList.contains("pending-out")).toBe(true);
+    expect(origin().getAttribute("aria-label")).toContain("Moving to Games");
+    expect(document.querySelector(".pending-link.flight")).toBeTruthy();
+    release();
+    expect(await within(await room("Games")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
+    await waitFor(() => expect(ghost()).toBeNull());
+    expect(origin().classList.contains("pending-out")).toBe(false);
+    expect(document.querySelector(".pending-link.flight")).toBeNull();
+  });
+
+  it("clears a refused move and leaves the card where it was", async () => {
+    const release = await moveHeld({
+      ok: false,
+      error: { code: "refused", message: "Needs control on Games." },
+    });
+    expect(ghost()).toBeTruthy();
+    release();
+    await waitFor(() => expect(ghost()).toBeNull());
+    expect(origin().classList.contains("pending-out")).toBe(false);
+    expect(within(await room("Games")).queryByRole("button", { name: /^notes\.html/ })).toBeNull();
+  });
+});
 
 describe("pending moves on the map", () => {
   it("shows an Ask to answer as a ghost in its destination, and Approve moves the card", async () => {
