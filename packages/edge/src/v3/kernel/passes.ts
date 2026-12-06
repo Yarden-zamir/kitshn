@@ -21,7 +21,7 @@ import {
   sessionHostname,
   sessionUrl,
   verifySessionProof,
-} from "../shared/session.ts";
+} from "@kitshn/core";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { RequirementSchema } from "./asks.ts";
 import { loadGraph } from "./graph.ts";

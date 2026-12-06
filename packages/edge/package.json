@@ -28,8 +28,7 @@
     "./attest": "./src/v3/shared/attest.ts",
     "./kinds": "./src/v3/shared/kinds.ts",
     "./reads": "./src/v3/shared/reads.ts",
-    "./backups": "./src/v3/shared/backups.ts",
-    "./session": "./src/v3/shared/session.ts"
+    "./backups": "./src/v3/shared/backups.ts"
   },
   "version": "0.0.0"
 }

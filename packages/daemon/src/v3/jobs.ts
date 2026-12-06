@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { type Socket, connect } from "node:net";
 import { join } from "node:path";
-import { LEASE_MS, type SignalName } from "@kitshn/edge/session";
+import { LEASE_MS, type SignalName } from "@kitshn/core/client";
 import {
   JOB_FILES,
   type ShimExit,

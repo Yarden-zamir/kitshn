@@ -22,7 +22,7 @@ import {
   newNonce,
   parseHandshake,
   sessionHostname,
-} from "@kitshn/edge/session";
+} from "@kitshn/core/client";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
 import { type Socket, connect as connectTcp } from "node:net";

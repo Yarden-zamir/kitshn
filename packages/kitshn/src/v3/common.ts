@@ -1,6 +1,6 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
 import { CliError, fail } from "../cli-error.ts";
-import type { SignalName } from "./wire.ts";
+import type { SignalName } from "@kitshn/core/client";
 import {
   askLink,
   type CallOptions,

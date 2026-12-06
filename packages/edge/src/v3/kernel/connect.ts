@@ -49,7 +49,7 @@ import {
 import { pluginOwnsKind } from "../shared/attest.ts";
 import { connectText, newChallenge, verifyForHosts } from "../shared/machine.ts";
 import type { JobKind } from "../db/schema.ts";
-import { SESSION_HOST_PREFIX, sessionHostname } from "../shared/session.ts";
+import { SESSION_HOST_PREFIX, sessionHostname } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";

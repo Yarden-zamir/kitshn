@@ -1,6 +1,6 @@
 // The wire contract of daemon v3 (docs/v3/architecture.md sections 1.2, 3 and 4). Two links use it:
 // 1. `/connect`: one WebSocket from the daemon to the Worker, with JSON text messages only. Bytes never cross it:
-//    they flow in Sessions, which clients open on the session endpoint of the daemon (`@kitshn/edge/session`).
+//    they flow in Sessions, which clients open on the session endpoint of the daemon (`session.ts` of `@kitshn/core`).
 // 2. The local plugin socket: newline-delimited JSON between the daemon and external plugin processes.
 // Both sides decode with these schemas.
 import { DAEMON_VERIFIERS, LEVELS, VERIFIERS, type DaemonGrants } from "@kitshn/core/client";
@@ -255,7 +255,7 @@ const ProcessSpec = {
   stdin: Schema.Boolean,
 };
 /**
- * What a Job does, as the Worker stored it with its Pass (`jobSpecHash` of `@kitshn/edge/session` names it):
+ * What a Job does, as the Worker stored it with its Pass (`jobSpecHash` of `session.ts` of `@kitshn/core` names it):
  * - `run`: `exec.run`. `action`: an Action of `cardId`, in its Compose `service` or on the host (null).
  * - `ssh`, `forward`, `connect`: the Session carries TCP streams, each opened by a `dial` frame, to these loopback
  *   `ports` only (sshd, the forwarded port, the port of the port card).
@@ -323,7 +323,7 @@ export const CONNECT_PONG = '{"type":"pong"}';
 
 /**
  * The bucket of the session endpoint in `exposures`. The daemon reports one tunnel exposure for its own place card:
- * `sessionHostname(placeId, zone)` of `@kitshn/edge/session`, to its session endpoint.
+ * `sessionHostname(placeId, zone)` of `session.ts` of `@kitshn/core`, to its session endpoint.
  */
 export const SESSION_EXPOSURE_PLUGIN = "exec";
 
@@ -538,7 +538,7 @@ export const DaemonV3Message = Schema.Union([
   Schema.Struct({ type: Schema.Literal("link-audit"), cardId: CardId, name: Text, status: Schema.Int }),
   /**
    * A client opened a Session with this Pass and answered `nonce` with `proof` (`SessionProof` of
-   * `@kitshn/edge/session`). The Worker checks the Pass, the proof, this machine and the rule again, marks the Pass
+   * `session.ts` of `@kitshn/core`). The Worker checks the Pass, the proof, this machine and the rule again, marks the Pass
    * used, and answers `session-redeemed`. During a Worker deploy the daemon retries for about 30 s.
    */
   Schema.Struct({
@@ -685,7 +685,7 @@ export const PluginMessage = Schema.Union([
   /** The answer to an `op` of the daemon. */
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(false), error: Text }),
-  /** One Session frame (`encodeFrame` of `@kitshn/edge/session`) of a Session that the daemon opened with `session-open`. */
+  /** One Session frame (`encodeFrame` of `session.ts` of `@kitshn/core`) of a Session that the daemon opened with `session-open`. */
   Schema.Struct({ type: Schema.Literal("session-frame"), session: SessionId, frame: Base64 }),
   /** The plugin ends the Session; `error` says why it failed. */
   Schema.Struct({ type: Schema.Literal("session-close"), session: SessionId, error: Schema.NullOr(Text) }),

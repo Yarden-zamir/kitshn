@@ -6,7 +6,7 @@
 // A Session (plan #401) goes through it too: `/<placeId>/session?pass=<id>` reaches the session host of that machine,
 // so an agent with no machine token opens Sessions. Access sees this machine; the Pass decides.
 import type { CardId } from "@kitshn/core/client";
-import { SESSION_PATH, sessionHostname } from "@kitshn/edge/session";
+import { SESSION_PATH, sessionHostname } from "@kitshn/core/client";
 import { once } from "node:events";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";

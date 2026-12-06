@@ -1,6 +1,6 @@
 // The client side of a Session (docs/v3/architecture.md section 3, plan #401). A `call` op answers a Pass
 // (`SessionGrant`); the CLI opens one WebSocket with it, proves that it holds the key that the Pass names, then sends and
-// receives the frames of `@kitshn/edge/session`, with credit and keepalive. The CLI dials the session host of the
+// receives the frames of `session.ts` of `@kitshn/core`, with credit and keepalive. The CLI dials the session host of the
 // machine direct, or through the link proxy of its daemon for an attested user without machine.json. There is no
 // relay for the CLI: when the direct dial fails, `directProblem` says why.
 import type { SessionGrant } from "@kitshn/core/client";
@@ -17,7 +17,7 @@ import {
   parseHandshake,
   proveSession,
   type SessionFrame,
-} from "./wire.ts";
+} from "@kitshn/core/client";
 import { CliError, errorText } from "../cli-error.ts";
 import type { Fetch } from "./client.ts";
 

@@ -3,7 +3,7 @@
 // (session.ts). A machine name resolves to its place card through `state.read`.
 import { ACTION_NAME } from "@kitshn/core";
 import type { SessionGrant } from "@kitshn/core/client";
-import { SESSION_CLOSE, sessionHostname } from "./wire.ts";
+import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";

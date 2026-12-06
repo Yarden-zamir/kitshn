@@ -50,7 +50,7 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { isExecOp, type ExecRuntime } from "./exec.ts";
 import { redeemPass } from "./passes.ts";
-import { passHash, sessionHostname } from "../shared/session.ts";
+import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,

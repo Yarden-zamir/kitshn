@@ -1,6 +1,6 @@
 // The browser side of a Session (docs/v3/architecture.md section 3): an op answers a Pass, and the page opens the
 // Worker proxy on its own origin (`/session?pass=…`), proves that it holds the key that the Pass names, and reads the
-// frames of the Job. `@kitshn/edge/session` holds the wire; this file holds what a browser does with it.
+// frames of the Job. `session.ts` of `@kitshn/core` holds the wire; this file holds what a browser does with it.
 import type { SessionGrant } from "@kitshn/core/client";
 import {
   KEEPALIVE_MS,
@@ -15,7 +15,7 @@ import {
   newSessionKey,
   parseHandshake,
   proveSession,
-} from "@kitshn/edge/session";
+} from "@kitshn/core/client";
 
 /** The Session key of this page and the thumbprint that op inputs name (`key`). */
 export interface PageKey {

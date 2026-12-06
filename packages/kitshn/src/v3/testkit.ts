@@ -11,7 +11,7 @@ import {
   sessionUrl,
   verifySessionProof,
   type SessionFrame,
-} from "./wire.ts";
+} from "@kitshn/core/client";
 import type { CardId, JobId } from "@kitshn/core/client";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";

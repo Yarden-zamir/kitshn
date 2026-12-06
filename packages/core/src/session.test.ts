@@ -1,4 +1,4 @@
-import type { CardId, JobId } from "@kitshn/core/client";
+import type { CardId, JobId } from "./model.ts";
 import { describe, expect, it } from "vitest";
 import {
   CHANNELS,

@@ -1,6 +1,6 @@
 import { signAttestation, verifyAttestation, verifyPluginCall } from "@kitshn/edge/attest";
 import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
-import { decodeFrame, encodeFrame } from "@kitshn/edge/session";
+import { decodeFrame, encodeFrame } from "@kitshn/core/client";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";

@@ -1,5 +1,5 @@
 // @vitest-environment node
-// The browser side of a Session against the wire of `@kitshn/edge/session`: the endpoint checks the proof with the
+// The browser side of a Session against the wire of `session.ts` of `@kitshn/core`: the endpoint checks the proof with the
 // same `verifySessionProof` that the daemon runs, so a drift in the handshake fails here.
 import type { CardId, JobId } from "@kitshn/core/client";
 import {
@@ -12,7 +12,7 @@ import {
   exportSessionJwk,
   passHash,
   verifySessionProof,
-} from "@kitshn/edge/session";
+} from "@kitshn/core/client";
 import { describe, expect, it, vi } from "vitest";
 import { closeReason, openSession, relayUrl, type SessionEnd } from "./session.ts";
 

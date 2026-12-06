@@ -8,7 +8,7 @@ import {
   newSessionKey,
   parseHandshake,
   proveSession,
-} from "@kitshn/edge/session";
+} from "@kitshn/core/client";
 import { createServer } from "node:net";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { selfCommand } from "./main.ts";

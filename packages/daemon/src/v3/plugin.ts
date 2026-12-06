@@ -31,7 +31,7 @@ export interface SessionIo {
 
 /** The client side of the Session of an external plugin: the daemon passes whole Session frames both ways. */
 export interface ExternalSessionPeer {
-  /** A frame of the plugin for the client (`encodeFrame` of `@kitshn/edge/session`). */
+  /** A frame of the plugin for the client (`encodeFrame` of `session.ts` of `@kitshn/core`). */
   send(frame: Uint8Array): void;
   /** The plugin ended the Session; `error` says why it failed. */
   end(error: string | null): void;

@@ -7,6 +7,8 @@ export * from "./compile.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";
 export * from "./jobs.ts";
+export * from "./base64.ts";
+export * from "./session.ts";
 export type {
   ActionOpInput,
   ExecOpInput,

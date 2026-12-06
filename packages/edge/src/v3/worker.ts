@@ -42,7 +42,7 @@ import { rerunWorkflowRun } from "./plugins/github-app.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "./plugins/sql.ts";
 import { storesPlugin } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
-import { PASS_PARAM, SESSION_PATH } from "./shared/session.ts";
+import { PASS_PARAM, SESSION_PATH } from "@kitshn/core";
 
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */

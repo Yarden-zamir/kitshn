@@ -3,7 +3,7 @@
 // start gate.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
-import { LEASE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/edge/session";
+import { LEASE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import {
   type Stats,

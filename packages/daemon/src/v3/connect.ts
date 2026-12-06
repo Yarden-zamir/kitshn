@@ -9,7 +9,7 @@
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
 import type { CardId, DaemonGrants, JobId } from "@kitshn/core/client";
-import { KEEPALIVE_MS, type SignalName } from "@kitshn/edge/session";
+import { KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
 import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";

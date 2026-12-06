@@ -5,7 +5,7 @@
 //    `shim.json` and answers one line on stdout: `{"ready":true}` or `{"error":"..."}`. It writes nothing more there.
 // 2. It writes the first `SPOOL_MAX_BYTES` of stdout and stderr to the spool files `out` and `err` (mode 0600), and
 //    the end of the program to `exit.json`, then it exits.
-// 3. Both sides of the socket send Session frames (`@kitshn/edge/session`), each after its length as a u32. The shim
+// 3. Both sides of the socket send Session frames (`session.ts` of `@kitshn/core`), each after its length as a u32. The shim
 //    sends `stdout`, `stderr` and `exit`; the daemon sends `stdin`, `close` (the end of stdin) and `signal`. One
 //    connection at a time: a new one replaces the old. A slow reader slows the program down, as a pipe does.
 // The environment, with the store values that `secrets` named, comes only on stdin and never touches the disk.
@@ -15,7 +15,7 @@ import {
   SessionFrameError,
   decodeFrame,
   encodeFrame,
-} from "@kitshn/edge/session";
+} from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";

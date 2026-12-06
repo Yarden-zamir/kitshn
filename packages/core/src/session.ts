@@ -4,8 +4,9 @@
 // that the Pass names (DPoP style). Then binary frames flow, in the layout of Kubernetes `v5.channel.k8s.io` with a
 // stream id after the channel byte.
 // Pure and free of `effect`: the UI bundle imports it. WebCrypto only, so browsers, workerd and Bun all run it.
-import { canonicalJson, type CardId, type JobId, type MemberId } from "@kitshn/core/client";
-import { base64url, unbase64url } from "./machine.ts";
+import { canonicalJson } from "./ask.ts";
+import { base64url, unbase64url } from "./base64.ts";
+import type { CardId, JobId, MemberId } from "./model.ts";
 
 // ── Constants ───────────────────────────────────────────────────────────────
 

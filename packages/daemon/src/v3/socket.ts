@@ -26,7 +26,7 @@ import {
   verifyAttestation,
 } from "@kitshn/edge/attest";
 import { isReservedPluginName } from "@kitshn/edge/kinds";
-import { decodeFrame } from "@kitshn/edge/session";
+import { decodeFrame } from "@kitshn/core/client";
 import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
 import { chmodSync, chownSync, rmSync } from "node:fs";

@@ -27,7 +27,7 @@ import {
   type SessionsAccess,
 } from "../reconcile/plan.ts";
 import { isSessionHost, placeMachines, tunnelHostProblem } from "./connect.ts";
-import { sessionHostname } from "../shared/session.ts";
+import { sessionHostname } from "@kitshn/core";
 import { cardHostnames, daemonTunnels, zoneIdForHost, type DaemonTunnel, type Zone } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";

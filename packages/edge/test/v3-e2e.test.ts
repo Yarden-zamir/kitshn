@@ -41,7 +41,7 @@ import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { putBundleRecord } from "../src/v3/kernel/deploy.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession } from "../src/v3/shared/session.ts";
+import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession } from "@kitshn/core";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
