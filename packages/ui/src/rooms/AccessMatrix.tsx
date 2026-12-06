@@ -66,15 +66,14 @@ import {
   opensToAnyone,
   rollup,
 } from "./model.ts";
-import { RoomLine, RoomPicker, movePreview, useTouchPress } from "./MoveTo.tsx";
+import { RequiresRow } from "./Impact.tsx";
+import { RoomLine, RoomPicker, movePreview } from "./MoveTo.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
 import { WireEditor } from "./WireEditor.tsx";
 
 /** How far a press on a Wire chip moves before it is a drag and not a click. */
 const DRAG_SLOP = 5;
-/** How long the pointer rests on Hoist or New Room before the matrix previews it, so a pointer that only crosses the footer changes nothing. */
-const PREVIEW_DWELL_MS = 120;
 const MAX_ROOM_NAME = 80;
 const TIER_HELP = "One Member can hold several tiers. Click a chip to edit it, or drag it to another tier.";
 
@@ -163,17 +162,15 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 }
 
 /**
- * Hoist or New Room, previewed in the matrix before it runs. A hover or keyboard focus starts a preview that ends
- * when the pointer leaves the matrix. `sticky`: a tap, a click, a drop or the menu started it, so it stays until it
- * runs, or until Cancel or Escape.
+ * Hoist or New Room, previewed in the matrix before it runs. A hover or keyboard focus starts a preview at once that
+ * ends when the pointer leaves the matrix. `sticky`: a tap, a click, a drop or the menu started it, so the preview
+ * stays with a Confirm bar until Confirm runs it, or until Cancel or Escape.
  */
 type Action =
   | {
       readonly kind: "hoist";
       /** The grants to hoist (`grantKey`). null: every direct Wire of the card. */
       readonly keys: readonly string[] | null;
-      /** A hoist that widens access was clicked once: the next click runs it. */
-      readonly confirm: boolean;
       readonly sticky: boolean;
     }
   | {
@@ -252,9 +249,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   const around = useRef<HTMLDivElement | null>(null);
   /** A drag just ended on a chip: its click must not open the editor. */
   const dragged = useRef(false);
-  const dwell = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actions = useRef<HTMLDivElement | null>(null);
-  const press = useTouchPress();
   /** Where the footer was before a preview opened its strip, so the footer stays under the pointer. */
   const footTop = useRef<number | null>(null);
   useLayoutEffect(() => {
@@ -373,35 +368,26 @@ export const AccessMatrix = memo(function AccessMatrix({
       : null;
   const moveShown = moving && action === null ? movePreview(moving, moveTo) : null;
 
-  const clearDwell = () => {
-    if (dwell.current !== null) clearTimeout(dwell.current);
-    dwell.current = null;
-  };
-  /** Starts a preview from a hover (after a short rest) or from keyboard focus (at once). */
-  const preview = (next: Action["kind"], rest: boolean) => {
-    clearDwell();
-    const start = () => {
-      footTop.current = actions.current?.querySelector(".matrix-footer")?.getBoundingClientRect().top ?? null;
-      setAction((current) =>
-        current?.kind === next
-          ? current
-          : next === "hoist"
-            ? { kind: "hoist", keys: null, confirm: false, sticky: false }
-            : { kind: "room", taken: NO_WIRES, sticky: false },
-      );
-    };
-    if (rest) dwell.current = setTimeout(start, PREVIEW_DWELL_MS);
-    else start();
+  /**
+   * Starts a preview from a hover or keyboard focus, at once. A sticky preview (one with a Confirm bar) stays as it is,
+   * so a pointer that crosses the other footer button does not swap what Confirm runs.
+   */
+  const preview = (next: Action["kind"]) => {
+    if (action?.kind === next || action?.sticky) return;
+    footTop.current = actions.current?.querySelector(".matrix-footer")?.getBoundingClientRect().top ?? null;
+    setAction(
+      next === "hoist"
+        ? { kind: "hoist", keys: null, sticky: false }
+        : { kind: "room", taken: NO_WIRES, sticky: false },
+    );
   };
   /** Ends a preview that a hover or focus started. `kind`: only that preview. */
   const endPreview = (only?: Action["kind"]) => {
-    clearDwell();
     setAction((current) =>
       current === null || current.sticky || (only !== undefined && current.kind !== only) ? current : null,
     );
   };
   const cancel = () => {
-    clearDwell();
     setAction(null);
     setMoveTo(null);
   };
@@ -412,38 +398,63 @@ export const AccessMatrix = memo(function AccessMatrix({
     cancel();
   };
 
-  /** Hoists the grants of `keys` (null: all). A hoist that widens access runs on the second click. */
+  /**
+   * Hoists the grants of `keys` (null: all). `confirmed`: Confirm ran it. Else a hoist that widens access stops at the
+   * Confirm bar first; one that keeps access (the ↑ of one chip, a drop on the Room) runs at once.
+   */
   const runHoist = (keys: readonly string[] | null, confirmed: boolean) => {
     if (!card || !store) return;
     const plan = cardHoist(snapshot, graph, card, keys === null ? null : new Set(keys), now);
     if (plan === null) return;
     if (plan.widens && !confirmed) {
-      setAction({ kind: "hoist", keys, confirm: true, sticky: true });
+      setAction({ kind: "hoist", keys, sticky: true });
       return;
     }
     setAction(null);
     void hoistToParent(store, snapshot, graph, plan.room, plan.items, Date.now());
   };
-  const clickHoist = (touch: boolean) => {
-    const armed = action?.kind === "hoist" ? action : null;
-    if (touch && armed === null) {
-      // The first tap previews. On a hoist that widens access it also counts as the first click.
-      const all = card ? cardHoist(snapshot, graph, card, null, now) : null;
-      setAction({ kind: "hoist", keys: null, confirm: all?.widens ?? false, sticky: true });
-      return;
+  /** A click on `↑ Hoist to` or `New Room` keeps its preview with a Confirm bar; only Confirm runs it. */
+  const arm = (kindOf: Action["kind"]) =>
+    setAction((current) =>
+      current?.kind === kindOf
+        ? { ...current, sticky: true }
+        : kindOf === "hoist"
+          ? { kind: "hoist", keys: null, sticky: true }
+          : { kind: "room", taken: NO_WIRES, sticky: true },
+    );
+  const confirmAction = () => {
+    if (action?.kind === "hoist") runHoist(action.keys, true);
+    if (action?.kind === "room" && card && store && roomMade) {
+      const plan = roomMade;
+      setAction(null);
+      void extractToRoom(store, graph, plan.plan, roomName, true, plan.taken);
     }
-    runHoist(armed?.keys ?? null, armed?.confirm ?? false);
   };
-  const clickRoom = (touch: boolean) => {
-    if (!card || !store || !roomMade) return;
-    if (touch && action?.kind !== "room") {
-      setAction({ kind: "room", taken: NO_WIRES, sticky: true });
-      return;
+
+  /** What the Confirm bar names: the gate of the armed action, and the K-105 refusal of a hoist that locks the owner out. */
+  const armed = (() => {
+    if (!action?.sticky) return null;
+    if (hoisting) {
+      const refusal = hoisting.calls
+        .map((call) => localRefusal(snapshot, call, now))
+        .find((each) => each !== null);
+      return {
+        label: "Confirm hoist",
+        gate: worstGate(hoisting.calls.map(gateOf)),
+        refusal: refusal ?? null,
+        widens: hoisting.widens,
+      };
     }
-    const plan = roomMade;
-    setAction(null);
-    void extractToRoom(store, graph, plan.plan, roomName, true, plan.taken);
-  };
+    if (making && roomGate)
+      return {
+        label: "Confirm new Room",
+        gate: roomGate,
+        refusal: null,
+        widens:
+          diffWidens(making.diff) || making.plan.grants.some(({ fields }) => fields.level === "control"),
+      };
+    return null;
+  })();
 
   const shown = ((): Preview | null => {
     if (!card) return null;
@@ -676,13 +687,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   ];
 
   /** A footer button with the glyph of its gate. A blocked one is disabled, with the reason in a tooltip. */
-  const actionButton = (
-    kindOf: Action["kind"],
-    gate: Gate,
-    label: ReactNode,
-    /** `touch`: a finger made the click, so the first one previews. */
-    onClick: (touch: boolean) => void,
-  ) => {
+  const actionButton = (kindOf: Action["kind"], gate: Gate, label: ReactNode) => {
     const button = (
       <Button
         size="sm"
@@ -690,13 +695,12 @@ export const AccessMatrix = memo(function AccessMatrix({
         className="matrix-action"
         disabled={gate.kind === "deny"}
         onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") preview(kindOf, true);
+          if (event.pointerType !== "touch") preview(kindOf);
         }}
-        onPointerLeave={clearDwell}
         onFocus={(event) => {
-          if (event.currentTarget.matches(":focus-visible")) preview(kindOf, false);
+          if (event.currentTarget.matches(":focus-visible")) preview(kindOf);
         }}
-        onClick={() => onClick(press.take())}
+        onClick={() => arm(kindOf)}
       >
         {label}
         {gate.kind !== "allow" && (
@@ -1004,11 +1008,34 @@ export const AccessMatrix = memo(function AccessMatrix({
               {shown.strip}
             </div>
           )}
-          <footer
-            className="matrix-footer"
-            onPointerDown={press.onPointerDown}
-            onPointerCancel={press.onPointerCancel}
-          >
+          {armed && (
+            <div className="matrix-confirm" role="group" aria-label={armed.label}>
+              {armed.refusal !== null ? (
+                <span className="tier-block" role="alert">
+                  {armed.refusal}
+                </span>
+              ) : armed.gate.kind === "allow" ? (
+                <span className="muted move-no-gate">No gate</span>
+              ) : (
+                <RequiresRow graph={graph} gate={armed.gate} />
+              )}
+              <span className="matrix-confirm-actions">
+                <Button size="sm" onClick={cancel}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant={armed.widens ? "danger" : "primary"}
+                  autoFocus
+                  disabled={armed.refusal !== null || armed.gate.kind === "deny"}
+                  onClick={confirmAction}
+                >
+                  Confirm
+                </Button>
+              </span>
+            </div>
+          )}
+          <footer className="matrix-footer">
             <span className="tag plain">
               {shown
                 ? LEVELS.reduce(
@@ -1023,23 +1050,9 @@ export const AccessMatrix = memo(function AccessMatrix({
               direct
             </span>
             <span className="matrix-footer-actions">
-              {action?.sticky && (
-                <Button size="sm" onClick={cancel}>
-                  Cancel
-                </Button>
-              )}
-              {canHoist &&
-                hoistGate &&
-                actionButton(
-                  "hoist",
-                  hoistGate,
-                  action?.kind === "hoist" && action.confirm
-                    ? "Hoist anyway"
-                    : `↑ Hoist to ${canHoist.room.name}`,
-                  clickHoist,
-                )}
+              {canHoist && hoistGate && actionButton("hoist", hoistGate, `↑ Hoist to ${canHoist.room.name}`)}
               <span className="split">
-                {actionButton("room", roomGate, "⇪ New Room", clickRoom)}
+                {actionButton("room", roomGate, "⇪ New Room")}
                 <Button
                   size="sm"
                   icon

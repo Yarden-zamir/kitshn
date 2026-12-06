@@ -2388,6 +2388,26 @@ button.chip:hover .chip-tag {
 .matrix-strip > * + * {
   margin-left: 5px;
 }
+/* The Confirm bar of a clicked Hoist or New Room: its gate, then Cancel and Confirm. */
+.matrix-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 10px;
+  background: var(--tint);
+  border-top: var(--bw) solid var(--border);
+}
+.matrix-confirm > .impact-row {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.matrix-confirm-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
 .move-summary .impact-why {
   flex: 1 1 10rem;
 }
