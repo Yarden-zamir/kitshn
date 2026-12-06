@@ -5,6 +5,7 @@
 //
 // It runs the `?demo=1` UI on `vite dev` (as capture.ts does) with longer Member, repo and host names than the demo has,
 // opens every view and fails with the elements that stick out. With --out it also saves a PNG of every view.
+// Needs Playwright's Chromium (`pnpm --filter @kitshn/ui exec playwright install chromium`).
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -251,6 +252,7 @@ const CHECKS: readonly Check[] = [
 function measure(): string[] {
   const BOXES =
     ".panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar";
+  const ALLOWED_SCROLL = ".history-cats, .stream-lines, pre";
   const describe = (el: Element) => {
     const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);
     const cls =
@@ -260,6 +262,7 @@ function measure(): string[] {
     return `${el.tagName.toLowerCase()}${cls} "${text}" (${Math.round(el.getBoundingClientRect().width)}px)`;
   };
   const found: string[] = [];
+  const seenScroll = new Set<Element>();
   const root = document.documentElement;
   if (root.scrollWidth > root.clientWidth)
     found.push(`page scrolls sideways: ${root.scrollWidth} > ${root.clientWidth}`);
@@ -286,6 +289,18 @@ function measure(): string[] {
       return childOut;
     };
     walk(box);
+    for (const pane of box.querySelectorAll("*")) {
+      if (pane.matches(ALLOWED_SCROLL) || seenScroll.has(pane)) continue;
+      const r = pane.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const ox = getComputedStyle(pane).overflowX;
+      if ((ox === "auto" || ox === "scroll") && pane.scrollWidth > pane.clientWidth + 1) {
+        seenScroll.add(pane);
+        found.push(
+          `nested pane ${describe(pane).slice(0, 80)} scrolls ${pane.scrollWidth} > ${pane.clientWidth}`,
+        );
+      }
+    }
     if (!wide && !offscreen && leaves.length === 0) continue;
     const why = [
       wide && `scrolls ${box.scrollWidth} > ${box.clientWidth}`,
@@ -315,11 +330,15 @@ const here = process.env["INIT_CWD"] ?? process.cwd();
 const out = values.out === undefined ? null : resolve(here, values.out);
 if (out !== null) mkdirSync(out, { recursive: true });
 
+const matchedNames = new Set<string>();
 async function lengthenNames(context: BrowserContext) {
   await context.route(/\/src\/(rooms|panels|ask)\/demo[^/]*\.ts(\?|$)/, async (route) => {
     const response = await route.fetch();
     let body = await response.text();
-    for (const [short, long] of LONG_NAMES) body = body.replaceAll(short, long);
+    for (const [short, long] of LONG_NAMES) {
+      if (body.includes(short)) matchedNames.add(short);
+      body = body.replaceAll(short, long);
+    }
     await route.fulfill({ response, body });
   });
 }
@@ -374,6 +393,12 @@ try {
   await browser.close();
   await server.stop();
 }
+if (only === null) {
+  for (const [short] of LONG_NAMES) {
+    if (!matchedNames.has(short)) failures.push(`stress name replacement never matched: ${short}`);
+  }
+}
+if (checked === 0) failures.push("0 views matched (--only filter matched nothing).");
 console.log(failures.join("\n\n"));
 console.log(`\n${checked} views checked, ${failures.length} with sideways overflow or not opened.`);
 if (failures.length > 0) process.exitCode = 1;

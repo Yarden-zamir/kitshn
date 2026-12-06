@@ -86,11 +86,13 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  max-width: 100%;
   padding: 0 3px;
   font-family: var(--mono);
   font-size: 0.68rem;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--ink);
   background: var(--surface);
   border-radius: var(--r-tag);
@@ -222,15 +224,13 @@
   row-gap: 2px;
   height: auto;
   min-height: 26px;
-}
-.tier-chips .chip > .clip,
-.tier-chips .chip-tag {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  text-align: left;
 }
 .tier-chips .chip > .clip {
   flex: none;
+  max-width: calc(100% - 18px);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .matrix-diff.mini .tier-chips .chip {
   min-height: 22px;

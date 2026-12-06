@@ -113,7 +113,7 @@ body {
 }
 .ask-scope {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, auto));
   gap: 6px;
 }
 .ask-hint {
@@ -284,6 +284,7 @@ body.ask-page .toasts {
 }
 /* The two scope strips share one row on a phone: a label wraps inside its button instead of widening the page. */
 .ask-scope .seg button {
+  flex: 1 1 auto;
   min-width: 0;
   white-space: normal;
 }
