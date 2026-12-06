@@ -65,7 +65,14 @@ const CARDS = [
 ];
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 const MEMBERS = ["you", "sam", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
-const ASKS = ["ask-deploy", "ask-prune", "ask-secret", "ask-move-docs"];
+const ASKS = [
+  "ask-deploy",
+  "ask-prune",
+  "ask-secret",
+  "ask-move-docs",
+  "ask-first-deploy",
+  "ask-first-deploy-sites",
+];
 
 /** Opens the card panel of `title`, as capture.ts does. */
 async function openCard(page: Page, title: string) {
@@ -136,6 +143,13 @@ const CHECKS: readonly Check[] = [
     await panel.getByRole("button", { name: "Add a Member at USE" }).click();
     await panel.locator(".wire-editor").scrollIntoViewIfNeeded();
   }),
+  ...["Env & Stores", "Recipe"].map((tab) =>
+    map(`card-riffle-${tab}`, async (page) => {
+      const panel = await openCard(page, "riffle");
+      await panel.getByRole("tab", { name: tab }).click();
+      await panel.getByRole("tabpanel").waitFor();
+    }),
+  ),
   map("card-riffle-move", async (page) => {
     const panel = await openCard(page, "riffle");
     await panel.getByRole("button", { name: "Move ▾" }).click();

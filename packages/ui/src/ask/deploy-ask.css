@@ -21,6 +21,7 @@
 }
 .deploy-wires {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -77,6 +78,7 @@
 }
 .deploy-adding {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 8px;
   border: var(--bw) dashed var(--border);
