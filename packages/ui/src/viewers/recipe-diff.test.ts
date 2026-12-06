@@ -36,4 +36,14 @@ describe("recipe diff", () => {
     ]);
     expect(envChanges({ A: { kind: "secret" } }, null)[0]!.change).toBe("same");
   });
+
+  it("bounds large diffs without allocating a quadratic table", () => {
+    const before = ["head", ...Array.from({ length: 700 }, (_, i) => `old-${i}`), "tail"];
+    const after = ["head", ...Array.from({ length: 700 }, (_, i) => `new-${i}`), "tail"];
+    const lines = lineDiff(before, after);
+    expect(lines[0]).toEqual({ kind: "same", text: "head", line: 1 });
+    expect(lines.at(-1)).toEqual({ kind: "same", text: "tail", line: 702 });
+    expect(lines.filter((line) => line.kind === "del")).toHaveLength(700);
+    expect(lines.filter((line) => line.kind === "add")).toHaveLength(700);
+  });
 });

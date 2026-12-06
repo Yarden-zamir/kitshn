@@ -1,4 +1,9 @@
 /* The first-deploy parts of the /ask page (DeployAsk.tsx). The page loads this file with that module only. */
+.caret {
+  margin-left: 2px;
+  font-size: 0.7em;
+  line-height: 1;
+}
 .deploy-row {
   display: flex;
   flex-wrap: wrap;

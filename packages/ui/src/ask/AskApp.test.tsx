@@ -134,6 +134,26 @@ describe("AskApp", () => {
     expect(screen.getByText("You cannot grant control.")).toBeTruthy();
   });
 
+  it("offers a passkey retry action when kitshn answers passkey on a non-passkey approval", async () => {
+    const { source } = await mount([makeAsk()]);
+    source.answer
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: "passkey", message: "Confirm with a passkey to create this Wire." },
+      })
+      .mockResolvedValueOnce({ ok: true, data: { wireId: null } });
+    await press(/^Approve/);
+    await wait(UNDO_MS);
+    expect(status()).toBe("PENDING");
+    expect(screen.getByText("Confirm with a passkey to create this Wire.")).toBeTruthy();
+    await press("Confirm with passkey");
+    expect(source.answer).toHaveBeenLastCalledWith(
+      expect.objectContaining({ askId: "ask-1", answer: "approve" }),
+      { passkey: true, keepalive: false },
+    );
+    expect(status()).toBe("APPROVED");
+  });
+
   it("renders no native title and no <select>", async () => {
     await mount([makeAsk()]);
     expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);

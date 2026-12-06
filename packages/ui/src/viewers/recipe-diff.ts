@@ -7,33 +7,58 @@ export type DiffLine =
   | { readonly kind: "del"; readonly text: string }
   | { readonly kind: "gap"; readonly count: number };
 
+/** Cap the quadratic DP table so a large compiled recipe (up to 256 KB) never freezes the browser tab. */
+const MAX_DIFF_CELLS = 400_000;
+
 /**
- * The longest-common-subsequence diff of two texts by line. Known limit: it is quadratic in lines, fine for a recipe
- * of a few hundred lines (the Worker caps a stored recipe); revisit if recipes grow past a few thousand lines.
+ * The longest-common-subsequence diff of two texts by line. Common prefix and suffix trim in linear time; if the
+ * differing middle still exceeds `MAX_DIFF_CELLS`, it falls back to a linear delete+add block instead of quadratic DP.
  */
 export function lineDiff(before: readonly string[], after: readonly string[]): DiffLine[] {
   const n = before.length;
   const m = after.length;
-  const table = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--)
-    for (let j = m - 1; j >= 0; j--)
-      table[i]![j] =
-        before[i] === after[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
+  let prefix = 0;
+  while (prefix < n && prefix < m && before[prefix] === after[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < n - prefix && suffix < m - prefix && before[n - 1 - suffix] === after[m - 1 - suffix])
+    suffix++;
+
   const out: DiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && before[i] === after[j]) {
-      out.push({ kind: "same", text: after[j]!, line: j + 1 });
-      i++;
-      j++;
-    } else if (j >= m || (i < n && table[i + 1]![j]! >= table[i]![j + 1]!)) {
-      out.push({ kind: "del", text: before[i]! });
-      i++;
-    } else {
-      out.push({ kind: "add", text: after[j]!, line: j + 1 });
-      j++;
+  for (let k = 0; k < prefix; k++) out.push({ kind: "same", text: after[k]!, line: k + 1 });
+
+  const bMid = before.slice(prefix, n - suffix);
+  const aMid = after.slice(prefix, m - suffix);
+  const bn = bMid.length;
+  const am = aMid.length;
+  if (bn * am > MAX_DIFF_CELLS) {
+    for (let i = 0; i < bn; i++) out.push({ kind: "del", text: bMid[i]! });
+    for (let j = 0; j < am; j++) out.push({ kind: "add", text: aMid[j]!, line: prefix + j + 1 });
+  } else if (bn > 0 || am > 0) {
+    const table = Array.from({ length: bn + 1 }, () => new Uint16Array(am + 1));
+    for (let i = bn - 1; i >= 0; i--)
+      for (let j = am - 1; j >= 0; j--)
+        table[i]![j] =
+          bMid[i] === aMid[j] ? table[i + 1]![j + 1]! + 1 : Math.max(table[i + 1]![j]!, table[i]![j + 1]!);
+    let i = 0;
+    let j = 0;
+    while (i < bn || j < am) {
+      if (i < bn && j < am && bMid[i] === aMid[j]) {
+        out.push({ kind: "same", text: aMid[j]!, line: prefix + j + 1 });
+        i++;
+        j++;
+      } else if (j >= am || (i < bn && table[i + 1]![j]! >= table[i]![j + 1]!)) {
+        out.push({ kind: "del", text: bMid[i]! });
+        i++;
+      } else {
+        out.push({ kind: "add", text: aMid[j]!, line: prefix + j + 1 });
+        j++;
+      }
     }
+  }
+
+  for (let k = 0; k < suffix; k++) {
+    const index = m - suffix + k;
+    out.push({ kind: "same", text: after[index]!, line: index + 1 });
   }
   return out;
 }

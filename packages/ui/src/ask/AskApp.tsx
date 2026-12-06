@@ -20,8 +20,12 @@ export const UNDO_MS = 5_000;
 
 type Decision = "undo" | "commit" | "flush";
 type UndoWindow = { readonly askId: AskId; readonly decide: (decision: Decision) => void };
-/** `undoFor`: the Ask whose Undo window this toast offers. */
-type ToastState = { readonly text: string; readonly undoFor: AskId | null } | null;
+/** `undoFor`: the Ask whose Undo window this toast offers. `passkeyRetry`: retry the answer over the passkey route. */
+type ToastState = {
+  readonly text: string;
+  readonly undoFor: AskId | null;
+  readonly passkeyRetry?: AskAnswer;
+} | null;
 type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
@@ -116,8 +120,13 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
       const result = await source.answer(input, { passkey, keepalive });
       startTransition(() => {
         const message = failure(result);
-        if (message !== null) setToast({ text: message, undoFor: null });
-        else
+        if (message !== null) {
+          const passkeyRetry =
+            !passkey && !result.ok && "error" in result && result.error.code === "passkey"
+              ? input
+              : undefined;
+          setToast({ text: message, undoFor: null, ...(passkeyRetry ? { passkeyRetry } : {}) });
+        } else
           dispatch({
             type: "answered",
             id: input.askId,
@@ -214,7 +223,19 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
             action={
               toast.undoFor !== null
                 ? { label: "Undo", onClick: () => undo.current?.decide("undo") }
-                : undefined
+                : toast.passkeyRetry !== undefined
+                  ? {
+                      label: "Confirm with passkey",
+                      onClick: () => {
+                        const retry = toast.passkeyRetry!;
+                        setToast(null);
+                        startBusy(async () => {
+                          addOptimistic({ id: retry.askId, state: answerState(retry, null, Date.now()) });
+                          await send(retry, true, false);
+                        });
+                      },
+                    }
+                  : undefined
             }
             onDismiss={toast.undoFor !== null ? undefined : () => setToast(null)}
           >

@@ -40,7 +40,8 @@ const WHO_ICON: Record<SuggestedWire["whoKind"], IconName> = {
 };
 
 export type RoomPick =
-  { readonly kind: "create"; readonly name: string } | { readonly kind: "pick"; readonly roomId: RoomId };
+  | { readonly kind: "create"; readonly name: string; readonly custom?: boolean }
+  | { readonly kind: "pick"; readonly roomId: RoomId };
 
 /** One Wire of the approval: a suggested one, or one that the approver added. */
 export interface WireDraft {
@@ -97,11 +98,21 @@ export function approvedWires(wires: readonly WireDraft[]): ApprovedWire[] {
 export const approvedRoom = (room: RoomPick): ApprovedRoom =>
   room.kind === "create" ? { create: room.name.trim() } : { roomId: room.roomId };
 
-/** The Room that the strip starts at: create the missing suggested Room, else the Room that the Ask names. */
-export const defaultRoom = (deploy: DeployPart): RoomPick =>
-  deploy.missingRoom !== null
+/** The Room that the strip starts at: the approved Room once answered, else create a missing suggested Room, else the Ask's Room. */
+export function defaultRoom(deploy: DeployPart): RoomPick {
+  if (deploy.approvedRoom !== null) {
+    return "create" in deploy.approvedRoom
+      ? {
+          kind: "create",
+          name: deploy.approvedRoom.create,
+          custom: deploy.approvedRoom.create !== deploy.missingRoom,
+        }
+      : { kind: "pick", roomId: deploy.approvedRoom.roomId };
+  }
+  return deploy.missingRoom !== null
     ? { kind: "create", name: deploy.missingRoom }
     : { kind: "pick", roomId: deploy.roomId };
+}
 
 const roomName = (deploy: DeployPart, room: RoomPick) =>
   room.kind === "create"
@@ -258,7 +269,9 @@ export default function DeployAsk(props: DeployAskProps) {
     onDeny,
     loadMap,
   } = props;
-  const [room, setRoom] = useState<RoomPick>(() => defaultRoom(deploy));
+  const [roomState, setRoom] = useState<RoomPick>(() => defaultRoom(deploy));
+  // An answered Ask shows the Room that was approved even if the answer landed while this card was open.
+  const room = !open && deploy.approvedRoom !== null ? defaultRoom(deploy) : roomState;
   const [wires, setWires] = useState<readonly WireDraft[]>(() => deploy.wires.map(draftOf));
   const [adding, setAdding] = useState<{
     readonly who: "member" | "email" | "repo";
@@ -310,7 +323,7 @@ export default function DeployAsk(props: DeployAskProps) {
     {
       id: "other",
       label: "New Room with another name…",
-      onSelect: () => setRoom({ kind: "create", name: "" }),
+      onSelect: () => setRoom({ kind: "create", name: "", custom: true }),
     },
   ];
   const addWire = () => {
@@ -373,17 +386,17 @@ export default function DeployAsk(props: DeployAskProps) {
               {room.kind === "create" ? `Create new Room “${room.name || "…"}”` : roomName(deploy, room)}
             </MenuButton>
           </div>
-          {room.kind === "create" && room.name !== deploy.missingRoom && (
+          {room.kind === "create" && room.custom === true && (
             <Field
               label="Name of the new Room"
               value={room.name}
               disabled={!open}
-              onChange={(event) => setRoom({ kind: "create", name: event.target.value })}
+              onChange={(event) => setRoom({ kind: "create", name: event.target.value, custom: true })}
             />
           )}
           <p className="deploy-hint">
             {room.kind === "create"
-              ? room.name === deploy.missingRoom
+              ? room.custom !== true && room.name === deploy.missingRoom
                 ? `Not on this kitshn yet: Approve creates it with the card, with no Wires.`
                 : "Approve creates this Room with the card, with no Wires."
               : pickRoom !== undefined && !pickRoom.canPlace
@@ -405,8 +418,15 @@ export default function DeployAsk(props: DeployAskProps) {
             <Button
               size="sm"
               className="deploy-add"
-              disabled={!open || adding !== null || deploy.members.length === 0}
-              onClick={() => setAdding({ who: "member", memberId: null, text: "", level: "view" })}
+              disabled={!open || adding !== null}
+              onClick={() =>
+                setAdding({
+                  who: deploy.members.length > 0 ? "member" : "email",
+                  memberId: null,
+                  text: "",
+                  level: "view",
+                })
+              }
             >
               <Icon name="plus" />
               Add wire
@@ -512,7 +532,11 @@ export default function DeployAsk(props: DeployAskProps) {
               <Choice
                 label="Who"
                 value={adding.who}
-                options={["member", "email", "repo"] as const}
+                options={
+                  deploy.members.length > 0
+                    ? (["member", "email", "repo"] as const)
+                    : (["email", "repo"] as const)
+                }
                 onChange={(who) => setAdding({ ...adding, who, memberId: null, text: "" })}
               />
               {adding.who === "member" ? (

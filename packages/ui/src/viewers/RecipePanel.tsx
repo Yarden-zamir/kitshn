@@ -257,7 +257,9 @@ function Summary({
   const env = envChanges(app.env, diffOn ? (before?.env ?? {}) : null);
   const changedEnv = env.filter((each) => each.change !== "same");
   // Every field of the app in the order the recipe compiled it; env and actions get tables, the rest key and value.
-  const fields = [...new Set([...Object.keys(app.fields), ...Object.keys(before?.fields ?? {})])];
+  const fields = diffOn
+    ? [...new Set([...Object.keys(app.fields), ...Object.keys(before?.fields ?? {})])]
+    : Object.keys(app.fields);
   const changedFields = diffOn
     ? fields.filter((field) => !same(app.fields[field], before?.fields[field]))
     : [];

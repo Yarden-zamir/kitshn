@@ -1,6 +1,6 @@
 // The tabs of an app card panel: Overview (the panel as it always was: address, access, display, ops, logs), Env &
 // Stores and Recipe. The card panel keeps its own content and hides it when another tab shows.
-import type { Card, CardId, Graph } from "@kitshn/core/client";
+import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -9,7 +9,7 @@ import { EnvPanel } from "./EnvPanel.tsx";
 import { previewOnly } from "./env-model.ts";
 import { RecipePanel } from "./RecipePanel.tsx";
 import type { RecipesSource } from "./recipes.ts";
-import type { StoresSource } from "./stores.ts";
+import { canCheckEnv, type StoresSource } from "./stores.ts";
 import "./env.css";
 
 export type AppTab = "overview" | "env" | "recipe";
@@ -22,6 +22,8 @@ const TABS: readonly { readonly id: AppTab; readonly label: string }[] = [
 export interface AppTabsProps {
   readonly card: Card;
   readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
   readonly stores: StoresSource;
   readonly recipes: RecipesSource;
   readonly nav?: EntityNav | undefined;
@@ -37,7 +39,7 @@ export function requestEnvFocus(cardId: CardId, key: string) {
   pendingFocus = { cardId, key };
 }
 
-export function AppTabs({ card, graph, stores, recipes, nav, tab, onTab }: AppTabsProps) {
+export function AppTabs({ card, graph, viewer, now, stores, recipes, nav, tab, onTab }: AppTabsProps) {
   const id = useId();
   const [summary, setSummary] = useState<Summary>(null);
   const [focusKey] = useState(() => {
@@ -49,6 +51,8 @@ export function AppTabs({ card, graph, stores, recipes, nav, tab, onTab }: AppTa
     if (focusKey !== null) onTab("env");
   }, []);
   useEffect(() => {
+    // Do not fire a passive `stores.check` when the viewer's rule requires an Ask or a passkey.
+    if (!canCheckEnv(graph, viewer, card.id, now)) return;
     let live = true;
     // A card with no stored recipe has no env yet: no badge, and the Env tab says why.
     stores.check({ cardId: card.id }).then(

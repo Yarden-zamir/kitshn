@@ -13,6 +13,7 @@ function renderStore(cardId: string) {
   const card = graph.cards.get(cardId as CardId)!;
   const run = vi.fn(async () => ({ ok: true as const, data: {} }));
   const setBindings = vi.spyOn(source.stores, "setBindings");
+  const read = vi.spyOn(source.stores, "read");
   const del = vi.spyOn(source.stores, "delete");
   const set = vi.spyOn(source.stores, "set");
   render(
@@ -24,7 +25,7 @@ function renderStore(cardId: string) {
       nav={{ onOpenCard: vi.fn() }}
     />,
   );
-  return { setBindings, del, set };
+  return { setBindings, read, del, set };
 }
 
 const key = (name: string) => screen.findByRole("listitem", { name });
@@ -63,8 +64,8 @@ describe("Store editor consumers", () => {
     expect(within(db).getByText(/Saving this breaks notes/)).toBeTruthy();
   });
 
-  it("lists the apps that a delete breaks, then deletes with Undo", async () => {
-    const { del, set } = renderStore("notes-secrets");
+  it("lists the apps that a secret delete breaks and deletes without reading plaintext", async () => {
+    const { read, del } = renderStore("notes-secrets");
     const db = await key("DB_PASSWORD");
     await waitFor(() => expect(db.textContent).toContain("ok for 1 app"));
     await userEvent.click(within(db).getByRole("button", { name: "Edit" }));
@@ -73,9 +74,21 @@ describe("Store editor consumers", () => {
     expect(dialog.textContent).toContain("notes · DB_PASSWORD");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete anyway" }));
     await waitFor(() => expect(del).toHaveBeenCalledWith("notes-secrets", "DB_PASSWORD", false));
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("offers Undo when deleting a value-store key using the listed value", async () => {
+    const { read, del, set } = renderStore("flags");
+    const maxUpload = await key("MAX_UPLOAD");
+    await waitFor(() => expect(maxUpload.textContent).toContain("ok for 2 apps"));
+    await userEvent.click(within(maxUpload).getByRole("button", { name: "Edit" }));
+    await userEvent.click(within(maxUpload).getByRole("button", { name: "Delete key" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete MAX_UPLOAD?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("flags", "MAX_UPLOAD", false));
+    expect(read).not.toHaveBeenCalled();
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
-    await waitFor(() =>
-      expect(set).toHaveBeenCalledWith("notes-secrets", "DB_PASSWORD", "Xq7pLm2vR9tK4wZ8eN3s", false),
-    );
+    await waitFor(() => expect(set).toHaveBeenCalledWith("flags", "MAX_UPLOAD", "25", false));
   });
 });

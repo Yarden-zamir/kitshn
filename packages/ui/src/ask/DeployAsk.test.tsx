@@ -98,6 +98,49 @@ describe("first-deploy Ask", () => {
     expect(onAnswer.mock.lastCall?.[0]).toMatchObject({ room: { roomId: "sites" } });
   });
 
+  it("keeps the custom Room name input open while typing through the missing suggested Room name", async () => {
+    const onAnswer = renderDeploy(missingRoom);
+    await userEvent.click(screen.getByRole("button", { name: /^Room:/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "New Room with another name…" }));
+    const input = screen.getByLabelText("Name of the new Room");
+    await userEvent.type(input, "Homelab 2");
+    expect((screen.getByLabelText("Name of the new Room") as HTMLInputElement).value).toBe("Homelab 2");
+    await userEvent.click(screen.getByRole("button", { name: /^Approve/ }));
+    expect(onAnswer.mock.lastCall?.[0]).toMatchObject({ room: { create: "Homelab 2" } });
+  });
+
+  it("allows adding an email or repo Wire when no existing Members are listed, and shows approvedRoom once answered", async () => {
+    const noMembers: AskView = {
+      ...missingRoom,
+      deploy: { ...missingRoom.deploy!, members: [] },
+    };
+    const onAnswer = renderDeploy(noMembers);
+    await userEvent.click(screen.getByRole("button", { name: "Add wire" }));
+    const adding = screen.getByRole("group", { name: "New Wire" });
+    await userEvent.type(within(adding).getByLabelText(/Email/), "new@example.com");
+    await userEvent.click(within(adding).getByRole("button", { name: "Add Wire" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Approve/ }));
+    expect(onAnswer.mock.lastCall?.[0].wires).toContainEqual(
+      expect.objectContaining({ who: { create: { verifier: "person", externalId: "new@example.com" } } }),
+    );
+  });
+
+  it("shows the approved Room on an already answered first-deploy Ask", () => {
+    const answered: AskView = {
+      ...missingRoom,
+      state: {
+        status: "approved",
+        by: "yarden",
+        byYou: true,
+        choice: { duration: "once", targetScope: "card", opScope: "op" },
+        wire: { kind: "none" },
+      },
+      deploy: { ...missingRoom.deploy!, approvedRoom: { roomId: "sites" as never } },
+    };
+    renderDeploy(answered);
+    expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();
+  });
+
   it("starts at the existing suggested Room and warns when everyone gets more than a view", async () => {
     renderDeploy(existingRoom);
     expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();

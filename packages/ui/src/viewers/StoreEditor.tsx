@@ -21,6 +21,7 @@ import { STATUS, pin } from "./env-model.ts";
 import {
   SECRET_STORE,
   STORE_KEY,
+  VALUE_STORE,
   allowsPreview,
   bindingsOf,
   storeData,
@@ -174,13 +175,16 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
       hide(current.key);
     });
 
-  /** Deletes a key, with Undo: the value is read first, so Undo puts it back. */
+  /** Deletes a key. Value stores offer Undo from the listed value; secret stores never pull plaintext into memory. */
   const deleteKey = (key: string) =>
     void change(async () => {
+      const old =
+        !secret && load.status === "ready" && load.list.kind === VALUE_STORE
+          ? (load.list.values[key] ?? null)
+          : null;
       setEdit(null);
       setDeleting(null);
       hide(key);
-      const old = await stores.read(card.id, key).catch(() => null);
       await stores.delete(card.id, key, false);
       if (old !== null)
         offerUndo(`Deleted ${key}.`, () => change(() => stores.set(card.id, key, old, false)));
@@ -306,6 +310,7 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
             const refs = usage?.consumers.filter((each) => each.storeKey === key) ?? [];
             const failing = refs.filter((each) => each.status === "invalid");
             const ambiguous = refs.some((each) => each.status === "ambiguous");
+            const hidden = refs.some((each) => each.status === "hidden");
             const broken = edit?.key === key && guard !== null ? breaks(refs, guard) : [];
             return (
               <li
@@ -329,6 +334,8 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                       </Tag>
                     ) : ambiguous ? (
                       <Tag tone="warning">ambiguous</Tag>
+                    ) : hidden ? (
+                      <Tag tone="stone">not checked</Tag>
                     ) : (
                       <Tag tone="green">
                         ok for {new Set(refs.map((each) => each.cardId)).size}{" "}
@@ -384,7 +391,9 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                               Make this win
                             </Button>
                           </>
-                        ) : ref.status === "valid" || ref.status === "hidden" ? (
+                        ) : ref.status === "hidden" ? (
+                          <Tag tone="stone">not checked</Tag>
+                        ) : ref.status === "valid" ? (
                           <Tag tone="green">passes</Tag>
                         ) : (
                           <Tag tone={STATUS[ref.status].tone}>
@@ -438,7 +447,9 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                           {guard.map((each) => (
                             <li
                               key={`${each.cardId}.${each.envKey}`}
-                              className={each.status === "valid" || each.status === "hidden" ? "ok" : "bad"}
+                              className={
+                                each.status === "valid" ? "ok" : each.status === "hidden" ? "idle" : "bad"
+                              }
                             >
                               {each.cardId} · {each.envKey} · {each.constraint}
                               {each.message !== null && ` · ${each.message}`}

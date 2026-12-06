@@ -814,7 +814,8 @@ function useSimulated(props: EnvRowProps, next: EnvBindings | null) {
 
 function PassTag({ status }: { readonly status: KeyCheck["status"] | null }) {
   if (status === null) return <Tag tone="plain">checking</Tag>;
-  return status === "valid" || status === "hidden" ? (
+  if (status === "hidden") return <Tag tone="stone">not checked</Tag>;
+  return status === "valid" ? (
     <Tag tone="green">passes</Tag>
   ) : (
     <Tag tone="coral">{status === "invalid" ? "fails" : STATUS[status].text.toLowerCase()}</Tag>

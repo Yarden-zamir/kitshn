@@ -2793,7 +2793,14 @@ export function RoomsMap(props: RoomsMapProps) {
         })}
 
         <PendingMoveLayer places={pendingPlan.places} onOpen={setOpenMoveId} />
-        <StoreConnectors graph={graph} boxes={boxes} selection={selection} check={envCheck} />
+        <StoreConnectors
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          boxes={boxes}
+          selection={selection}
+          check={envCheck}
+        />
 
         {folder && folderParent && windowPlace && folderPack && (
           <FolderWindow

@@ -771,6 +771,8 @@ function CardPanel({
         <AppTabs
           card={card}
           graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
           stores={source.stores}
           recipes={source.recipes}
           nav={nav}

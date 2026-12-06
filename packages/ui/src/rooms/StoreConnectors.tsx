@@ -3,11 +3,18 @@
 // a key of the store fails the app's rules. Amber: the store and another wired store give the same key. Each line
 // carries the count of keys that the app takes from the store. An app card with keys that stop its next deploy gets an
 // `env` tag, and a Private store that an app reads blooms like a card that gained a Wire.
-import { cardTarget, targetKey, type Card, type CardId, type Graph } from "@kitshn/core/client";
+import {
+  cardTarget,
+  targetKey,
+  type Card,
+  type CardId,
+  type Graph,
+  type MemberId,
+} from "@kitshn/core/client";
 import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
 import { useEffect, useMemo, useState } from "react";
 import { cx } from "../primitives/cx.ts";
-import { bindingsOf, isStoreCard, type StoresSource } from "../viewers/stores.ts";
+import { bindingsOf, canCheckEnv, isStoreCard, type StoresSource } from "../viewers/stores.ts";
 import { appKindOf } from "./app-ops.ts";
 import { PRIVATE_ROOM_ID, type RoomBox } from "./model.ts";
 import { connectorPath, itemBox } from "./PendingMoves.tsx";
@@ -65,28 +72,38 @@ const boxOfCard = (boxes: readonly RoomBox[], card: Card): Box | null => {
 
 export interface StoreConnectorsProps {
   readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
   readonly boxes: readonly RoomBox[];
   /** The selected cards: one selected card shows its connectors as hover does. */
   readonly selection: ReadonlySet<CardId>;
   readonly check?: StoresSource["check"] | undefined;
 }
 
-export function StoreConnectors({ graph, boxes, selection, check }: StoreConnectorsProps) {
+export function StoreConnectors({ graph, viewer, now, boxes, selection, check }: StoreConnectorsProps) {
   const links = useMemo(() => storeLinks(graph), [graph]);
   const [hover, setHover] = useState<CardId | null>(null);
   const [checks, setChecks] = useState<ReadonlyMap<CardId, AppEnvCheck>>(new Map());
 
-  // One `stores.check` per app card after each map change. Known limit: N calls for N apps; revisit with a batch read
-  // if maps grow past a few dozen apps. A card with no stored recipe answers not-found and draws no tag.
+  // One `stores.check` per app card that the viewer may check with no Ask or passkey, after each map change. Known
+  // limit: N calls for N apps; revisit with a batch read if maps grow past a few dozen apps. A card with no stored
+  // recipe answers not-found and draws no tag.
   const apps = useMemo(
     () => [...graph.cards.values()].filter((card) => appKindOf(card.kind) !== null).map((card) => card.id),
     [graph],
   );
+  // Keyed by the checkable app ids so clock ticks (`now`) and layout changes do not re-fire `stores.check`.
+  const checkableKey = apps.filter((cardId) => canCheckEnv(graph, viewer, cardId, now)).join("\0");
   useEffect(() => {
     if (check === undefined) return;
+    if (checkableKey === "") {
+      setChecks(new Map());
+      return;
+    }
+    const checkable = checkableKey.split("\0") as CardId[];
     let live = true;
     void Promise.all(
-      apps.map((cardId) =>
+      checkable.map((cardId) =>
         check({ cardId }).then(
           (answer) => [cardId, answer] as const,
           () => null,
@@ -98,7 +115,7 @@ export function StoreConnectors({ graph, boxes, selection, check }: StoreConnect
     return () => {
       live = false;
     };
-  }, [graph, check]);
+  }, [graph, check, checkableKey]);
 
   // The pointer on a store or an app tile shows its connectors; this layer never takes pointer events itself.
   useEffect(() => {
