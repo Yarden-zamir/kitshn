@@ -347,6 +347,7 @@ export async function storeConsumers(
 }
 
 // The map UI reads the env ops through these, so it never imports a module that holds `effect`.
+export type { StoreConsumers } from "./reads.ts";
 export type {
   AppEnvCheck,
   KeyCheck,

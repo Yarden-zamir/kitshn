@@ -128,6 +128,12 @@ export const httpStores: StoresSource = {
     ),
 };
 
+/** The `envBindings` of an app card body, as `stores.set_bindings` writes it. The Worker decoded it on write. */
+export function bindingsOf(card: Card): EnvBindings {
+  const body = isRecord(card.body) ? card.body : {};
+  return isRecord(body.envBindings) ? (body.envBindings as EnvBindings) : {};
+}
+
 /** The `allowInPreviews` data of a store card body, as `card.set_data` writes it. */
 export interface StoreData {
   readonly allowInPreviews: boolean;

@@ -17,6 +17,9 @@ export interface OverlayPanelProps {
   readonly heading: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
+  /** A wider default width (44rem) for a panel with tables, such as an app or store card. A width that the viewer
+   * dragged still wins. */
+  readonly wide?: boolean;
 }
 
 const STORAGE_KEY = "kitshn.panel.width";
@@ -66,7 +69,7 @@ interface Drag {
  * A non-modal panel that floats over the map, with Enlarge and Close. Escape closes it. The left edge resizes it
  * (drag, or the arrow keys on the focused edge), and the width persists in `localStorage`.
  */
-export function OverlayPanel({ heading, onClose, children }: OverlayPanelProps) {
+export function OverlayPanel({ heading, onClose, children, wide = false }: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
   const [width, setWidth] = useState<number | null>(() => readWidth());
   const [maxWidth, setMaxWidth] = useState(MIN_WIDTH);
@@ -152,7 +155,7 @@ export function OverlayPanel({ heading, onClose, children }: OverlayPanelProps) 
       aria-modal="false"
       aria-labelledby={headingId}
       tabIndex={-1}
-      className={cx("overlay", enlarged && "enlarged")}
+      className={cx("overlay", enlarged && "enlarged", wide && "wide")}
       style={width !== null ? ({ "--overlay-width": `${width}px` } as CSSProperties) : undefined}
       data-resizing={drag ? "true" : undefined}
       onKeyDown={(event) => {

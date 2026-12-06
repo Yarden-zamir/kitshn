@@ -60,6 +60,8 @@ import { FileViewer, formatBytes } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
+import { AppTabs, type AppTab } from "../viewers/AppTabs.tsx";
+import { appKindOf } from "../rooms/app-ops.ts";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
 import { HistoryPanel } from "../panels/HistoryPanel.tsx";
@@ -760,9 +762,22 @@ function CardPanel({
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
+  const [tab, setTab] = useState<AppTab>("overview");
+  const app = appKindOf(card.kind) !== null;
   return (
-    <OverlayPanel heading={face.title} onClose={onClose}>
-      <div className="card-panel">
+    <OverlayPanel heading={face.title} onClose={onClose} wide={app || isStoreCard(card)}>
+      {app && (
+        <AppTabs
+          card={card}
+          graph={graph}
+          stores={source.stores}
+          recipes={source.recipes}
+          nav={nav}
+          tab={tab}
+          onTab={setTab}
+        />
+      )}
+      <div className="card-panel" hidden={app && tab !== "overview"}>
         <div className="card-panel-row">
           <Tag>{card.kind}</Tag>
           <Dot state={face.status} />
@@ -818,7 +833,9 @@ function CardPanel({
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
           onRemoved={onAppRemoved}
         />
-        {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
+        {isStoreCard(card) && (
+          <StoreEditor card={card} stores={source.stores} run={store.run} graph={graph} nav={nav} />
+        )}
         {logs && (
           <SessionViewer
             source={logs}

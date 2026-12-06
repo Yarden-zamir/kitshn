@@ -15,7 +15,7 @@ import type { Call } from "./source.ts";
 import { isRecord } from "../lib/kernel.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { appOfCard, recipeApps, type RecipesSource } from "../viewers/recipes.ts";
-import { allowsPreview, isStoreCard, storeData, type StoresSource } from "../viewers/stores.ts";
+import { allowsPreview, bindingsOf, isStoreCard, storeData, type StoresSource } from "../viewers/stores.ts";
 import { PRIVATE_ROOM_ID, EVERYONE_MEMBER_ID } from "./model.ts";
 
 const ZONE = "example.com";
@@ -181,12 +181,6 @@ export function demoRecipes(wait: () => Promise<unknown>): RecipesSource {
       };
     },
   };
-}
-
-/** The `envBindings` of a card body. */
-export function bindingsOf(card: Card): EnvBindings {
-  const body = isRecord(card.body) ? card.body : {};
-  return isRecord(body.envBindings) ? (body.envBindings as EnvBindings) : {};
 }
 
 interface DemoEnvDeps {

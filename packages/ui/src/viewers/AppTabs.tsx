@@ -1,0 +1,133 @@
+// The tabs of an app card panel: Overview (the panel as it always was: address, access, display, ops, logs), Env &
+// Stores and Recipe. The card panel keeps its own content and hides it when another tab shows.
+import type { Card, CardId, Graph } from "@kitshn/core/client";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { Button } from "../primitives/Button.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import type { EntityNav } from "../rooms/EntityText.tsx";
+import { EnvPanel } from "./EnvPanel.tsx";
+import { previewOnly } from "./env-model.ts";
+import { RecipePanel } from "./RecipePanel.tsx";
+import type { RecipesSource } from "./recipes.ts";
+import type { StoresSource } from "./stores.ts";
+import "./env.css";
+
+export type AppTab = "overview" | "env" | "recipe";
+const TABS: readonly { readonly id: AppTab; readonly label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "env", label: "Env & Stores" },
+  { id: "recipe", label: "Recipe" },
+];
+
+export interface AppTabsProps {
+  readonly card: Card;
+  readonly graph: Graph;
+  readonly stores: StoresSource;
+  readonly recipes: RecipesSource;
+  readonly nav?: EntityNav | undefined;
+  readonly tab: AppTab;
+  readonly onTab: (tab: AppTab) => void;
+}
+
+type Summary = { readonly blocks: number; readonly previews: number } | null;
+
+/** A key that the next app panel opens on (a store panel links to the Env row of an app that reads it). */
+let pendingFocus: { readonly cardId: CardId; readonly key: string } | null = null;
+export function requestEnvFocus(cardId: CardId, key: string) {
+  pendingFocus = { cardId, key };
+}
+
+export function AppTabs({ card, graph, stores, recipes, nav, tab, onTab }: AppTabsProps) {
+  const id = useId();
+  const [summary, setSummary] = useState<Summary>(null);
+  const [focusKey] = useState(() => {
+    const wanted = pendingFocus?.cardId === card.id ? pendingFocus.key : null;
+    pendingFocus = null;
+    return wanted;
+  });
+  useEffect(() => {
+    if (focusKey !== null) onTab("env");
+  }, []);
+  useEffect(() => {
+    let live = true;
+    // A card with no stored recipe has no env yet: no badge, and the Env tab says why.
+    stores.check({ cardId: card.id }).then(
+      (check) => {
+        if (live) setSummary({ blocks: check.blocksDeploy.length, previews: previewOnly(check).length });
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+    // Once per card; the Env tab reports every later change through `onSummary`.
+  }, []);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    const at = TABS.findIndex((each) => each.id === tab);
+    const next = TABS[(at + step + TABS.length) % TABS.length]!;
+    onTab(next.id);
+    document.getElementById(`${id}-${next.id}`)?.focus();
+  };
+
+  return (
+    <>
+      <div className="app-tabs" role="tablist" aria-label="Card sections" onKeyDown={onKeyDown}>
+        {TABS.map((each) => (
+          <button
+            key={each.id}
+            id={`${id}-${each.id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === each.id}
+            aria-controls={tab === each.id && tab !== "overview" ? `${id}-panel` : undefined}
+            tabIndex={tab === each.id ? 0 : -1}
+            onClick={() => onTab(each.id)}
+          >
+            {each.label}
+            {each.id === "env" && summary !== null && summary.blocks > 0 && (
+              <Tag tone="coral">{summary.blocks}</Tag>
+            )}
+            {each.id === "env" && summary !== null && summary.blocks === 0 && summary.previews > 0 && (
+              <Tag tone="warning">{summary.previews}</Tag>
+            )}
+          </button>
+        ))}
+      </div>
+      {tab === "overview" && summary !== null && summary.blocks + summary.previews > 0 && (
+        <p className="app-overview-env" role="status">
+          <Tag tone={summary.blocks > 0 ? "coral" : "warning"}>env</Tag>
+          <span>
+            {summary.blocks > 0 &&
+              `${summary.blocks} env ${summary.blocks === 1 ? "key blocks" : "keys block"} the next deploy. `}
+            {summary.previews > 0 &&
+              `${summary.previews} ${summary.previews === 1 ? "key breaks" : "keys break"} PR previews.`}
+          </span>
+          <Button size="sm" variant="primary" onClick={() => onTab("env")}>
+            Open Env & Stores
+          </Button>
+        </p>
+      )}
+      {tab !== "overview" && (
+        <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${tab}`}>
+          {tab === "env" ? (
+            <EnvPanel
+              card={card}
+              graph={graph}
+              stores={stores}
+              recipes={recipes}
+              nav={nav}
+              focusKey={focusKey}
+              onSummary={setSummary}
+            />
+          ) : (
+            <RecipePanel cardId={card.id} recipes={recipes} nav={nav} graph={graph} />
+          )}
+        </div>
+      )}
+    </>
+  );
+}
