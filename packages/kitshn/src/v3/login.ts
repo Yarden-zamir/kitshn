@@ -71,7 +71,7 @@ function tool(command: string, args: readonly string[], input?: string): Promise
 }
 
 /** One keychain of the OS: read a token, or replace the tokens of one origin. */
-interface Keychain {
+export interface Keychain {
   readonly name: string;
   get(account: string): Promise<string | null>;
   set(origin: string, tokens: LoginTokens): Promise<boolean>;
@@ -133,7 +133,13 @@ const secretTool: Keychain = {
 export function fileStore(file: string): LoginStore {
   const all = (): Record<string, unknown> => {
     if (!existsSync(file)) return {};
-    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      // A broken file holds no login; the next kitshn login writes it again.
+      return {};
+    }
     return isRecord(parsed) ? parsed : {};
   };
   return {
@@ -153,27 +159,36 @@ export function fileStore(file: string): LoginStore {
   };
 }
 
-/** The keychain of the OS when it works, else the file. */
-export function systemStore(env: Readonly<Record<string, string | undefined>>): LoginStore {
+const osKeychain = (): Keychain | null =>
+  process.platform === "darwin" ? macKeychain : process.platform === "linux" ? secretTool : null;
+
+/** When the kitshn token of a login ends, as the order of two logins. */
+const endOf = (token: string) => jwtClaims(token).exp ?? 0;
+
+/**
+ * The keychain of the OS when it works, else the file. A login that the keychain refused goes to the file and leaves
+ * the keychain with the tokens of an older login, so a read takes the newer of the two.
+ */
+export function systemStore(
+  env: Readonly<Record<string, string | undefined>>,
+  keychain: Keychain | null = osKeychain(),
+): LoginStore {
   const config =
     env["XDG_CONFIG_HOME"] ??
     (process.platform === "win32" ? (env["APPDATA"] ?? join(homedir(), "AppData", "Roaming")) : null) ??
     join(homedir(), ".config");
   const file = fileStore(join(config, "kitshn", "login.json"));
-  const keychain =
-    process.platform === "darwin" ? macKeychain : process.platform === "linux" ? secretTool : null;
   return {
     async read(origin) {
-      if (keychain !== null) {
-        const kitshn = await keychain.get(account(origin, "kitshn"));
-        if (kitshn !== null)
-          return {
-            kitshn,
-            sessions: await keychain.get(account(origin, "sessions")),
-            passkey: await keychain.get(account(origin, "passkey")),
-          };
-      }
-      return file.read(origin);
+      const saved = await file.read(origin);
+      const kitshn = keychain === null ? null : await keychain.get(account(origin, "kitshn"));
+      if (keychain === null || kitshn === null || (saved !== null && endOf(saved.kitshn) >= endOf(kitshn)))
+        return saved;
+      return {
+        kitshn,
+        sessions: await keychain.get(account(origin, "sessions")),
+        passkey: await keychain.get(account(origin, "passkey")),
+      };
     },
     async write(origin, tokens) {
       if (keychain !== null && (await keychain.set(origin, tokens))) return keychain.name;

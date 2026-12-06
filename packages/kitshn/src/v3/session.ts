@@ -230,9 +230,11 @@ export class Session {
     for (const frame of early) handler(frame);
   }
 
+  /** Ends `stream` on this side: its later frames are dropped, and each `write` that waits on it rejects. */
   off(stream: number) {
     this.#streams.delete(stream);
     this.#credit.delete(stream);
+    this.#wake();
   }
 
   send(frame: SessionFrame) {
@@ -244,12 +246,13 @@ export class Session {
     if (bytes > 0) this.send({ channel: "credit", stream, bytes });
   }
 
-  /** Sends `bytes` as `stdin` on `stream`, within the credit of the stream. Rejects when the Session ends. */
+  /** Sends `bytes` as `stdin` on `stream`, within the credit of the stream. Rejects when the Session or the stream ends. */
   async write(stream: number, bytes: Uint8Array) {
     let offset = 0;
     while (offset < bytes.byteLength) {
-      const credit = this.#credit.get(stream) ?? INITIAL_CREDIT_BYTES;
       if (this.#end !== null) throw new SessionError(closeText(this.#end.code, this.#end.reason));
+      if (!this.#streams.has(stream)) throw new SessionError(`the stream ${stream} of the Session ended.`);
+      const credit = this.#credit.get(stream) ?? INITIAL_CREDIT_BYTES;
       if (credit === 0) {
         await new Promise<void>((wake) => this.#waiting.add(wake));
         continue;
@@ -279,6 +282,8 @@ export class Session {
     }
     if (frame.channel === "keepalive") return;
     if (frame.channel === "credit") {
+      // A stream that ended here takes no more credit.
+      if (!this.#streams.has(frame.stream)) return;
       const credit = this.#credit.get(frame.stream) ?? INITIAL_CREDIT_BYTES;
       this.#credit.set(frame.stream, credit + frame.bytes);
       return this.#wake();
@@ -414,7 +419,7 @@ async function sendStdin(session: Session, source: AsyncIterable<Uint8Array>, st
   }
 }
 
-/** A TCP connection as the dial bridge uses it: `net.Socket` fits. */
+/** A TCP connection as the dial bridge uses it: `net.Socket` with `allowHalfOpen: true` fits. */
 export interface DialSocket {
   write(bytes: Uint8Array, done: () => void): void;
   end(): void;
@@ -427,9 +432,10 @@ export interface DialSocket {
 }
 
 /**
- * Carries one local connection over a new stream of `session` to `port` on the machine (`dial`). Close semantics are
- * whole: either side's `close` ends the stream both ways. Known limit: a client that half-closes its connection and
- * still waits for an answer loses it; revisit if a forwarded protocol needs half-close.
+ * Carries one local connection over a new stream of `session` to `port` on the machine (`dial`), with half-close: a
+ * `close` frame means that its side wrote its last byte, so the socket of the other side ends while the other direction
+ * still flows. The stream ends when both sides sent `close`, or at the first error, which sends `exit` with the error,
+ * then `close`. The caller destroys the socket when the Session ends.
  */
 export function bridgeDial(
   session: Session,
@@ -438,27 +444,41 @@ export function bridgeDial(
   log: (line: string) => void,
 ): number {
   const stream = session.nextStream();
-  let open = true;
-  const end = (notify: boolean) => {
-    if (!open) return;
-    open = false;
+  /** The `stdin` frames in flight. This side sends `close` only after them, so an upload is never cut short. */
+  let writes: Promise<void> = Promise.resolve();
+  let sentClose = false;
+  let gotClose = false;
+  let over = false;
+  const finish = () => {
+    if (over) return false;
+    over = true;
     session.off(stream);
-    if (notify) session.send({ channel: "close", stream });
+    return true;
+  };
+  const fail = (error: string) => {
+    if (!finish()) return;
+    session.send({ channel: "exit", stream, code: null, signal: null, error });
+    session.send({ channel: "close", stream });
+    socket.destroy();
   };
   session.on(stream, (frame) => {
     switch (frame.channel) {
       case "stdout": {
         const size = frame.bytes.byteLength;
-        socket.write(frame.bytes, () => session.grant(stream, size));
+        socket.write(frame.bytes, () => {
+          if (!over) session.grant(stream, size);
+        });
         return;
       }
       case "exit":
         if (frame.error !== undefined) log(`kitshn: the machine cannot reach port ${port}: ${frame.error}`);
-        end(false);
+        finish();
         return socket.destroy();
       case "close":
-        end(false);
-        return socket.end();
+        gotClose = true;
+        socket.end();
+        if (sentClose) finish();
+        return;
       default:
         return;
     }
@@ -466,13 +486,25 @@ export function bridgeDial(
   session.send({ channel: "dial", stream, port });
   socket.on("data", (bytes) => {
     socket.pause();
-    session.write(stream, bytes).then(
-      () => socket.resume(),
-      () => socket.destroy(),
-    );
+    writes = writes
+      .then(() => session.write(stream, bytes))
+      .then(
+        () => socket.resume(),
+        (error: unknown) => fail(errorText(error)),
+      );
   });
-  socket.on("end", () => end(true));
-  socket.on("close", () => end(true));
-  socket.on("error", () => end(true));
+  socket.on("end", () => {
+    writes = writes.then(() => {
+      if (over) return;
+      sentClose = true;
+      session.send({ channel: "close", stream });
+      if (gotClose) finish();
+    });
+  });
+  socket.on("error", (error) => fail(`the local connection failed: ${error.message}`));
+  // A socket that closes before both sides sent `close`, such as one that this client destroyed.
+  socket.on("close", () => {
+    writes = writes.then(() => fail("the local connection closed"));
+  });
   return stream;
 }

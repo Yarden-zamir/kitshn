@@ -24,4 +24,5 @@ export {
 } from "./client.ts";
 export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, type CliIo } from "./cli.ts";
 export { runSshShim } from "./ssh-shim.ts";
+export { SSH_PROXY_FLAG } from "./remote.ts";
 export { liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";

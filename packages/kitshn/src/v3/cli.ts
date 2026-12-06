@@ -58,11 +58,12 @@ kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [
                                                call any kernel or plugin op; --input reads the JSON input
                                                from a file, or from stdin with -; --intent tells the
                                                approver why, if the call waits for approval
-kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json]
-           [--timeout <s>] -- <command...>     run a command with stdin, stdout, stderr and its exit code;
+kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify]
+           [--json [--timeout <s>]] -- <command...>
+                                               run a command with stdin, stdout, stderr and its exit code;
                                                --json waits on kitshn and prints the result, with no stdin
-kitshn do <card> <action> [<param>=<value>]... [--stdin] [--detach] [--notify] [--json]
-                                               run an Action of a card
+kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify]
+          [--json [--timeout <s>]]             run an Action of a card
 kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]
                                                OpenSSH with a short-lived certificate, through kitshn
 kitshn forward <machine> <port>[:<local>]      forward a TCP port of a machine to localhost
@@ -950,12 +951,18 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         io.accessLogin ?? cloudflaredLogin,
         values.passkey ?? false,
       );
-    const client = opClient(server, io.credentials ?? credentials(server, io.env, fetcher, store), fetcher);
+    // Every op of the command goes with its --passkey and --intent.
     const call: CallOptions = {
       passkey: values.passkey ?? false,
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
-    const target: remote.Remote = { client, io, fetch: fetcher, login: store, call };
+    const client = opClient(
+      server,
+      io.credentials ?? credentials(server, io.env, fetcher, store),
+      fetcher,
+      call,
+    );
+    const target: remote.Remote = { client, io, fetch: fetcher, login: store };
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     const flags: remote.RunFlags = {
       cwd: values.cwd ?? null,
@@ -1050,7 +1057,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           return usage("--input - reads stdin, so --body - cannot: give --body a file path.");
         const json = values.input === undefined ? rest[1] : await inputText(io, values.input);
         const body = values.body === undefined ? undefined : await openAsBlob(resolve(io.cwd, values.body));
-        return await op(client, io, name, json, { ...call, ...(body === undefined ? {} : { body }) });
+        return await op(client, io, name, json, body === undefined ? {} : { body });
       }
     }
   } catch (error) {
