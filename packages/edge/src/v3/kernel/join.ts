@@ -46,6 +46,8 @@ const JoinRecord = Schema.Struct({
   /** The Room of the place card; missing: Private. Optional so a code made before Rooms took codes stays valid. */
   roomId: Schema.optionalKey(Schema.String),
   createdBy: Schema.String,
+  /** Whether the joiner proved a passkey when making this code. Optional for pre-existing codes. */
+  createdPasskey: Schema.optionalKey(Schema.Boolean),
   createdAt: Schema.Int,
   expiresAt: Schema.Int,
 });
@@ -142,7 +144,12 @@ export async function newJoinCode(): Promise<{ readonly token: string; readonly 
 export function storeJoin(
   sql: SqlStorage,
   code: { readonly hash: string },
-  join: { readonly name: string | null; readonly roomId: RoomId | null; readonly createdBy: MemberId },
+  join: {
+    readonly name: string | null;
+    readonly roomId: RoomId | null;
+    readonly createdBy: MemberId;
+    readonly createdPasskey: boolean;
+  },
   now: number,
 ): number {
   const expiresAt = now + JOIN_TOKEN_TTL_MS;
@@ -150,6 +157,7 @@ export function storeJoin(
     name: join.name,
     ...(join.roomId === null ? {} : { roomId: join.roomId }),
     createdBy: join.createdBy,
+    createdPasskey: join.createdPasskey,
     createdAt: now,
     expiresAt,
   };
@@ -172,7 +180,7 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number):
     graph,
     {
       caller: record.createdBy as MemberId,
-      passkey: true,
+      passkey: record.createdPasskey ?? true,
       requirements: [{ ...roomTarget(roomId ?? KITSHN_ROOM_ID), level: "control", op: "machine.join" }],
     },
     now,
@@ -290,8 +298,9 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
         body: {
           name,
           machine: {
-            // The Member that made the code: a new hostname of this machine's plugins needs its grant (hosts.ts).
+            // The Member that made the code and whether it proved a passkey: a new hostname of this machine's plugins needs its grant (hosts.ts).
             joinedBy: record.createdBy,
+            joinedPasskey: record.createdPasskey ?? true,
             clientId: token.client_id,
             serviceTokenId: token.id,
             tunnelId: tunnel.id,

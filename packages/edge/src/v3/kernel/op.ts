@@ -199,10 +199,10 @@ export function pluginCardRefusal(
 /**
  * Why a machine may not claim these hostnames for a card of its own (a bare plugin call or a daemon exposure), or null.
  * It may when its own place leaf holds a standing `use` Wire on the zone card (an owner can wire a machine whose joiner
- * left), or when the Member that joined it does. The joiner counts a passkey: a daemon cannot tap one for each
- * exposure, and the joiner proved one when its Wire asked for it at `machine.join`. So a machine that a non-owner joins
- * into a Room claims no more of a zone than that Member may. A machine with no recorded joiner joined before joins took
- * a Room, through the owner-only route, so it keeps claiming as before.
+ * left), or when the Member that joined it does under the passkey state it proved at `machine.join` (`joinedPasskey`).
+ * So a machine that a non-owner joins into a Room claims no more of a zone than that Member proved at join time. A
+ * machine with no recorded joiner joined before joins took a Room, through the owner-only route, so it keeps claiming
+ * as before.
  */
 export function machineZoneRefusal(
   graph: Graph,
@@ -212,12 +212,13 @@ export function machineZoneRefusal(
   op: string,
   now: number,
 ): string | null {
-  const joinedBy = placeMachines(graph).get(placeId)?.joinedBy;
+  const machine = placeMachines(graph).get(placeId);
+  const joinedBy = machine?.joinedBy;
   if (joinedBy === undefined) return null;
   const leaf = findLeaf(graph, "place", placeId);
   const claimers = [
     ...(leaf === null ? [] : [{ memberId: leaf, passkey: false }]),
-    { memberId: joinedBy as MemberId, passkey: true },
+    { memberId: joinedBy as MemberId, passkey: machine?.joinedPasskey ?? false },
   ];
   return zoneClaimRefusal(graph, claimed, claimers, claim, op, now);
 }
@@ -409,7 +410,7 @@ async function run(
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
-      return joinMachine(sql, graph, caller.memberId, call.input, joinCode, now);
+      return joinMachine(sql, graph, caller, call.input, joinCode, now);
     });
     // A join code changes no row of the map until a machine trades it.
     return { result: { ok: true, data: joined }, events: [] } satisfies OpOutcome;
@@ -1460,14 +1461,19 @@ function changesTopRoom(call: AnyCall): boolean {
 function joinMachine(
   sql: SqlStorage,
   graph: Graph,
-  caller: MemberId,
+  caller: Caller,
   input: OpInput<"machine.join">,
   code: { readonly token: string; readonly hash: string },
   now: number,
 ): OpOutput<"machine.join"> {
   const roomId = input.roomId ?? null;
   if (roomId !== null) getRoom(graph, roomId);
-  const expiresAt = storeJoin(sql, code, { name: input.name ?? null, roomId, createdBy: caller }, now);
+  const expiresAt = storeJoin(
+    sql,
+    code,
+    { name: input.name ?? null, roomId, createdBy: caller.memberId, createdPasskey: caller.passkey },
+    now,
+  );
   return { token: code.token, expiresAt, roomId: roomId ?? PRIVATE_ROOM_ID };
 }
 
@@ -1475,43 +1481,47 @@ function joinMachine(
  * The direct `control` Wire that the creator of a new top-level Room gets, or null. A creator whose Wires on the top
  * Room already run every op there (`ops: null` or `ops: ["*"]` at `control`, timed or not) reaches the new Room through
  * them and gets none. Any other creator (a holder of `ops: ["room.create"]`, or of an approved Ask) gets full `control`
- * of the Room it made, but never longer or with a weaker login than the grants that let it create the Room: the Wire
- * ends when the last of them ends and needs a passkey when all of them do. `everyone` gets none, so a Room never turns
- * public by itself.
+ * of the Room it made, capped to one grant that actually covered `room.create` in this session (so `needsPasskey` and
+ * `endsAt` always come from one held grant and never exceed it). `everyone` gets none, so a Room never turns public by
+ * itself.
  */
 function creatorWire(
   graph: Graph,
-  caller: MemberId,
+  caller: Caller,
   roomId: RoomId,
   now: number,
 ): Pick<Wire, "needsPasskey" | "endsAt"> | null {
-  if (caller === EVERYONE_MEMBER_ID) return null;
-  const leaves = callerLeaves(caller);
+  if (caller.memberId === EVERYONE_MEMBER_ID) return null;
+  const leaves = callerLeaves(caller.memberId);
   const mine = effectiveAudience(graph, roomTarget(roomId), now).grants.filter((grant) =>
     leaves.has(grant.leafId),
   );
   const everyOp: Requirement = { ...roomTarget(roomId), level: "control", op: EVERY_OP };
   if (mine.some((grant) => grant.asks === null && covers(grant, everyOp, true))) return null;
-  // The grants that let the caller create the Room: those that run it at once, else those of an approved Ask.
+  // The grants that let the caller create the Room in this session: those that run it at once, else those of an Ask.
   const create: Requirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
-  const authorizing = mine.filter((grant) => covers(grant, create, true));
+  const authorizing = mine.filter((grant) => covers(grant, create, caller.passkey));
   const direct = authorizing.filter((grant) => grant.asks === null);
   const used = direct.length > 0 ? direct : authorizing;
   if (used.length === 0) return null;
-  const ends = used.map((grant) => grant.endsAt);
-  return {
-    needsPasskey: used.every((grant) => grant.needsPasskey),
-    endsAt: ends.includes(null) ? null : Math.max(...ends.filter((end): end is number => end !== null)),
-  };
+  // Take both fields from a single covering grant so mixed grants cannot combine permanent with no-passkey.
+  const best = used.reduce((a, b) => {
+    if (a.endsAt === null && b.endsAt !== null) return a;
+    if (b.endsAt === null && a.endsAt !== null) return b;
+    if (a.endsAt !== b.endsAt) return (a.endsAt ?? Infinity) > (b.endsAt ?? Infinity) ? a : b;
+    return !a.needsPasskey ? a : b;
+  });
+  return { needsPasskey: best.needsPasskey, endsAt: best.endsAt };
 }
 
 function execute(
   sql: SqlStorage,
   graph: Graph,
-  { memberId: caller }: Caller,
+  callerSession: Caller,
   call: AnyCall,
   now: number,
 ): OpOutput<OpName> {
+  const caller = callerSession.memberId;
   const writer = new Writer(sql);
   const done = (summary: string) => commit(sql, writer, caller, summary, now, null);
   switch (call.op) {
@@ -1601,7 +1611,7 @@ function execute(
       const roomId = crypto.randomUUID() as RoomId;
       writer.room(roomId, { id: roomId, parentRoomId, name });
       // A Folder inherits its parent Room, which the creator controls; a top-level Room inherits only the top Room.
-      const extra = parentRoomId === null ? creatorWire(loadGraph(sql), caller, roomId, now) : null;
+      const extra = parentRoomId === null ? creatorWire(loadGraph(sql), callerSession, roomId, now) : null;
       if (extra !== null) {
         const wireId = crypto.randomUUID() as WireId;
         writer.wire(wireId, {

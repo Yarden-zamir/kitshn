@@ -4269,6 +4269,51 @@ describe("room.create gives its creator the new top-level Room", () => {
     ]);
   });
 
+  it("caps a creator Wire to one grant of the calling session when mixed grants exist", async () => {
+    const object = await seed();
+    const endsAt = Date.now() + HOUR;
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("w-bob-perm-pk", {
+          targetId: KITSHN_ROOM_ID,
+          who: "bob",
+          ops: ["room.create"],
+          needsPasskey: true,
+          endsAt: null,
+        }),
+      );
+      putWire(
+        sql,
+        wire("w-bob-timed-nopk", {
+          targetId: KITSHN_ROOM_ID,
+          who: "bob",
+          ops: ["room.create"],
+          needsPasskey: false,
+          endsAt,
+        }),
+      );
+    });
+    // Without a passkey, only the timed no-passkey grant covers the call: never permanent + no-passkey.
+    const noPk = await op(object, "bob", "room.create", { name: "Timed", parentRoomId: null });
+    expect(noPk.status).toBe(200);
+    expect(await wiresOn(object, String(noPk.body.data?.roomId))).toMatchObject([
+      { who: "bob", level: "control", ops: null, needsPasskey: false, endsAt },
+    ]);
+    // With a passkey, the permanent passkey grant wins as a single grant (keeps needsPasskey: true).
+    const withPk = await op(
+      object,
+      "bob",
+      "room.create",
+      { name: "Perm", parentRoomId: null },
+      { passkeyRoute: true, passkeyApp: true },
+    );
+    expect(withPk.status).toBe(200);
+    expect(await wiresOn(object, String(withPk.body.data?.roomId))).toMatchObject([
+      { who: "bob", level: "control", ops: null, needsPasskey: true, endsAt: null },
+    ]);
+  });
+
   it("adds none for an owner or for a Folder", async () => {
     const object = await seed();
     const owned = await op(object, "ana", "room.create", { name: "Ana's", parentRoomId: null });
@@ -4452,6 +4497,59 @@ describe("zone cards", () => {
       putWire(sql, wire("w-machine-zone", { targetKind: "card", targetId: ZONE, who: leaf!, level: "use" })),
     );
     expect(await refusal()).toBeNull();
+  });
+
+  it("does not let a machine joined without a passkey satisfy a passkey-gated zone Wire", async () => {
+    const object = await seed();
+    await withZones(object, ["example.com"]);
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("w-bob-team", { targetId: "team", who: "bob", level: "control", needsPasskey: false }),
+      );
+      putWire(
+        sql,
+        wire("w-bob-zone-pk", {
+          targetKind: "card",
+          targetId: ZONE,
+          who: "bob",
+          level: "use",
+          needsPasskey: true,
+        }),
+      );
+    });
+    const noPasskeyPlace = await joinWith(
+      object,
+      String((await op(object, "bob", "machine.join", { roomId: "team" })).body.data?.token),
+    );
+    const passkeyPlace = await joinWith(
+      object,
+      String(
+        (
+          await op(
+            object,
+            "bob",
+            "machine.join",
+            { roomId: "team" },
+            { passkeyRoute: true, passkeyApp: true },
+          )
+        ).body.data?.token,
+      ),
+    );
+    const refusal = (placeId: string) =>
+      inDb(object, (sql) => {
+        const graph = loadGraph(sql);
+        return machineZoneRefusal(
+          graph,
+          claimedHostnames(sql, graph),
+          placeId as CardId,
+          { cardId: placeId as CardId, hostnames: ["t3.example.com"] },
+          "zone.expose",
+          Date.now(),
+        );
+      });
+    expect(await refusal(noPasskeyPlace.id)).toContain(ZONE);
+    expect(await refusal(passkeyPlace.id)).toBeNull();
   });
 
   it("lets a machine claim a new hostname only as far as the Member that joined it may", async () => {

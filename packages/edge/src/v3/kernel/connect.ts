@@ -249,6 +249,8 @@ const PlaceMachine = Schema.Struct({
     clientId: Schema.String,
     /** The Member that made the join code (join.ts). Machines that joined before it was recorded have none. */
     joinedBy: Schema.optionalKey(Schema.String),
+    /** Whether the joiner proved a passkey when creating the join code. */
+    joinedPasskey: Schema.optionalKey(Schema.Boolean),
     /** K-107: the Access service token of the machine, which Access policies name. */
     serviceTokenId: Schema.optionalKey(Schema.String),
     /** K-603: the remotely managed tunnel of the machine. */

@@ -1041,4 +1041,27 @@ describe("zone cards on deploys", () => {
     expect(elsewhere.status).toBe(403);
     expect(elsewhere.body.error?.message).toContain("zone-other_org");
   });
+
+  it("refuses a first-deploy Ask approval when the approver lacks use on the zone card", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.zoneNames = ["example.com"];
+      syncZoneCards(state.storage.sql, ["example.com"]);
+    });
+    await inDb(object, (sql) => {
+      addMemberEdge(sql, "approvers", "bob");
+      putWire(sql, wire("w-bob-deployments", { targetId: "deployments", who: "bob" }));
+    });
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.status).toBe(202);
+    // Bob controls Deployments and is in approvers, but lacks use on the zone card in Private.
+    const refused = await op(object, bob, "ask.answer", approveOnce(asked.body.askId!));
+    expect(refused.status).toBe(403);
+    // Once Bob holds use on the zone card, he can approve once.
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-bob-zone", { targetKind: "card", targetId: ZONE, who: "bob", level: "use" }));
+    });
+    const approved = await op(object, bob, "ask.answer", approveOnce(asked.body.askId!));
+    expect(approved.body.ok).toBe(true);
+  });
 });
