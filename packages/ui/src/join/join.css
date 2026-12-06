@@ -4,6 +4,7 @@ body {
 }
 .join {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   max-width: 30rem;
   margin: 0 auto;
@@ -15,6 +16,7 @@ body {
 }
 .join-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 14px;
   background: var(--surface);

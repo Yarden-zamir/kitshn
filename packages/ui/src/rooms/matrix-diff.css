@@ -11,7 +11,7 @@
 }
 .tier {
   display: grid;
-  grid-template-columns: 68px 1fr auto;
+  grid-template-columns: 68px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
@@ -86,11 +86,13 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  max-width: 100%;
   padding: 0 3px;
   font-family: var(--mono);
   font-size: 0.68rem;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--ink);
   background: var(--surface);
   border-radius: var(--r-tag);
@@ -116,6 +118,7 @@
 /* --- the read-only matrix diff --------------------------------------------------------------------------- */
 .matrix-diff {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 .matrix-diff .tier:last-child {
@@ -185,7 +188,7 @@
   overflow: hidden;
 }
 .matrix-diff.mini .tier {
-  grid-template-columns: 50px 1fr;
+  grid-template-columns: 50px minmax(0, 1fr);
   gap: 6px;
   padding: 3px 8px 3px 6px;
   border-bottom-width: 1px;
@@ -208,21 +211,26 @@
 /* A pending move: its headline over its mini matrix (the map dialog, the Inbox and /ask). */
 .pending-diff {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
   font-size: 0.82rem;
 }
 
-/* A chip in a tier row never hides its Member: in a narrow matrix its tags wrap to a second line instead. */
+/* A chip in a tier row never hides its Member: in a narrow matrix its tags wrap to a second line, and a long name
+   wraps inside the chip instead of widening the panel. */
 .tier-chips .chip {
   flex-wrap: wrap;
   row-gap: 2px;
   height: auto;
   min-height: 26px;
+  text-align: left;
 }
 .tier-chips .chip > .clip {
   flex: none;
-  max-width: 100%;
+  max-width: calc(100% - 18px);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .matrix-diff.mini .tier-chips .chip {
   min-height: 22px;

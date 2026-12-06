@@ -9,8 +9,10 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
-.address a {
+.address .clip {
   min-width: 0;
+}
+.address a {
   color: inherit;
   font-weight: 600;
   text-decoration: none;
@@ -21,6 +23,7 @@
 
 .stream {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .stream-bar {
@@ -93,6 +96,7 @@
 
 .files {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .drop {
@@ -114,6 +118,7 @@
 }
 .file-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .file-meta {
@@ -173,6 +178,7 @@
 /* --- secret and value stores ----------------------------------------------------------------------------- */
 .store {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .store-head {
@@ -184,6 +190,7 @@
 }
 .store-keys {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -218,6 +225,7 @@
 .store-edit {
   grid-column: 1 / -1;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding-top: 6px;
   border-top: var(--bw) solid var(--hairline);
@@ -235,7 +243,7 @@
 }
 @media (max-width: 720px) {
   .store-add {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .stream-note {

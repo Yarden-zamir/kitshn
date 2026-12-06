@@ -10,7 +10,8 @@
     "build": "vite build && vite build --config vite.join.config.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "capture": "node scripts/capture.ts"
+    "capture": "node scripts/capture.ts",
+    "overflow": "node scripts/overflow.ts"
   },
   "dependencies": {
     "@kitshn/core": "workspace:*",

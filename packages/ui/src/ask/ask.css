@@ -43,6 +43,7 @@ body {
 /* Does, They say, Who and where (AskParts.tsx). */
 .ask-part {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
 }
 .ask-part-note {
@@ -104,6 +105,7 @@ body {
 }
 .ask-strips {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .ask-strips .seg {
@@ -111,7 +113,7 @@ body {
 }
 .ask-scope {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, auto));
   gap: 6px;
 }
 .ask-hint {
@@ -134,10 +136,12 @@ body {
 }
 .ask-places {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .ask-place {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   padding: 8px 10px;
   text-align: left;
@@ -277,4 +281,10 @@ body {
 }
 body.ask-page .toasts {
   bottom: calc(76px + env(safe-area-inset-bottom));
+}
+/* The two scope strips share one row on a phone: a label wraps inside its button instead of widening the page. */
+.ask-scope .seg button {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
 }

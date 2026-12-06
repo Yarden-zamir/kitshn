@@ -42,6 +42,7 @@
 /* Filters */
 .history-filters {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px 12px;
   background: var(--surface);
@@ -151,6 +152,7 @@
 }
 .history-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -233,6 +235,7 @@
 .history-main {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
 }
 .history-headline {
@@ -326,6 +329,7 @@
 .history-detail,
 .history-detail-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 11px;
   align-content: start;
   min-width: 0;
@@ -355,6 +359,7 @@
 }
 .history-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
 }
@@ -400,6 +405,7 @@
 }
 .history-confirm {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 8px 10px;
   background: var(--tint);
@@ -413,6 +419,7 @@
 }
 .field-diff {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   font-size: 0.74rem;
   background: var(--surface);
@@ -442,6 +449,7 @@
 }
 .field-diff-vals {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   padding: 5px 8px;
   overflow-wrap: anywhere;
