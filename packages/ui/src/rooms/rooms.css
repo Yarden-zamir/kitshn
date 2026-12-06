@@ -2402,6 +2402,7 @@ button.chip:hover .chip-tag {
 .matrix-confirm > .impact-row {
   flex: 1 1 12rem;
   min-width: 0;
+  font-size: 0.78rem;
 }
 .matrix-confirm-actions {
   display: inline-flex;
