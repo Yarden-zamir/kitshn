@@ -1,6 +1,7 @@
 // The answers of the recipe ops that the CLI and the map both read (`deploy.context`, `stores.check`,
 // `deploy.recipe_read`). The Worker declares its op outputs with these schemas, so the three never drift. Pure.
 import { Schema } from "effect";
+import { KEY_STATUSES, KEY_VIA } from "./env-rules.ts";
 import { EnvBindings } from "./env.ts";
 
 /** The facts of a kitshn that a recipe and `kitshn types` may use, as far as the caller may see them. Never a value. */
@@ -31,31 +32,7 @@ export const DeployContext = Schema.Struct({
 });
 export type DeployContext = typeof DeployContext.Type;
 
-/**
- * The state of one env key:
- * - `valid`: a store gives a value that fits. `default`: no store gives it, the recipe default does. `constant`: a literal.
- * - `missing`: nothing gives it. `optional`: nothing gives it and the app deploys without it.
- * - `invalid`: the value breaks the rules of the key. `ambiguous`: two wired stores give it and no pin says which.
- * - `wrong-kind`: the store of `from` or of a binding is of the other store kind.
- * - `hidden`: a store gives it, but the caller may not use that store, so kitshn checks only that it is there.
- * - `preview-off`: previews get no value (`preview: false`, or the store keeps it out with no preview value).
- */
-export const KEY_STATUSES = [
-  "valid",
-  "default",
-  "constant",
-  "missing",
-  "optional",
-  "invalid",
-  "ambiguous",
-  "wrong-kind",
-  "hidden",
-  "preview-off",
-] as const;
-export type KeyStatus = (typeof KEY_STATUSES)[number];
-
-/** How a key found its store. */
-export const KEY_VIA = ["from", "alias", "pin", "wired", "convention"] as const;
+export { KEY_STATUSES, KEY_VIA, blocks, type KeyStatus } from "./env-rules.ts";
 
 export const KeySource = Schema.Struct({
   storeId: Schema.String,
@@ -92,10 +69,6 @@ export const AppEnvCheck = Schema.Struct({
   breaksPreviews: Schema.Array(Schema.String),
 });
 export type AppEnvCheck = typeof AppEnvCheck.Type;
-
-/** A key status that stops a deploy of that mode. */
-export const blocks = (status: KeyStatus) =>
-  status === "missing" || status === "invalid" || status === "ambiguous" || status === "wrong-kind";
 
 /** One compiled recipe as a prod deploy stored it. */
 export const RecipeSnapshot = Schema.Struct({

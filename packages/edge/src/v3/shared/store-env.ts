@@ -1,24 +1,19 @@
 // Where each typed env key of an app finds its value (docs/internals/deploys.md K-808), for `stores.check`,
 // `stores.env` and `stores.consumers`: an explicit `from`, a map alias, a pin, the store cards wired to the app card,
 // then the convention stores `<cardId>-secrets` and `<cardId>-values`. A key that none of them gives falls back to the
-// `KITSHN_<KEY>` params of the deploy, then to its default. The answers name stores and keys, never a value.
+// `KITSHN_<KEY>` params of the deploy, then to its default. The answers name stores and keys, never a value. It holds
+// no `effect`, so the map demo runs this same resolver (`@kitshn/edge/store-env`).
 import type { CardId } from "@kitshn/core";
+import type { AppEnvCheck, KeyCheck, KeySource } from "../../../../kitshn/src/v3/context.ts";
+import type { EnvBindings, EnvSchema, EnvSpec } from "../../../../kitshn/src/v3/env.ts";
 import {
   blocks,
-  type AppEnvCheck,
-  type KeyCheck,
-  type KeySource,
-  type KeyStatus,
-} from "../../../../kitshn/src/v3/context.ts";
-import {
   conventionStore,
   envConstraint,
   envValueProblem,
   storeKindOf,
-  type EnvBindings,
-  type EnvSchema,
-  type EnvSpec,
-} from "../../../../kitshn/src/v3/env.ts";
+  type KeyStatus,
+} from "../../../../kitshn/src/v3/env-rules.ts";
 
 /** What the resolver reads of the stores. `value` opens a secret, so it runs only where the caller may use the store. */
 export interface StoreView {

@@ -12,7 +12,7 @@ import {
   storeKindOf,
   type EnvBindings as EnvBindingsType,
 } from "../../../../kitshn/src/v3/env.ts";
-import { checkAppEnv, envValues, resolveKey, type StoreView } from "./store-env.ts";
+import { checkAppEnv, envValues, resolveKey, type StoreView } from "../shared/store-env.ts";
 import type { StoreValue } from "../db/store.ts";
 import {
   CardIdSchema,
