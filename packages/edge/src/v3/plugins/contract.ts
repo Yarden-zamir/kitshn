@@ -103,6 +103,8 @@ export function readCard<T>(
 export interface PluginCaller {
   readonly memberId: MemberId;
   readonly preview: boolean;
+  /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
+  readonly passkey?: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
   readonly oidcPr?: number | null;
   /** Verified pull request head branch (`head_ref`) from a GitHub Actions OIDC token, when present. */

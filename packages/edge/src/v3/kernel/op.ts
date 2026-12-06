@@ -514,6 +514,7 @@ async function runPlugin(
     caller: {
       memberId: caller.memberId,
       preview: caller.preview,
+      passkey: caller.passkey,
       ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
       ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
       ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),

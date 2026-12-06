@@ -1,7 +1,15 @@
 import { kernelOps, opNames, type AskId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { INTENT_MAX_CHARS } from "@kitshn/core";
-import { MCP_PASSKEY_MESSAGE, handleMcp, kernelTools, type McpAskHint, type McpRun } from "./mcp.ts";
+import {
+  MCP_PASSKEY_MESSAGE,
+  execTools,
+  handleMcp,
+  kernelTools,
+  mcpTools,
+  type McpAskHint,
+  type McpRun,
+} from "./mcp.ts";
 import type { AnyOpResult } from "./op.ts";
 
 /** A run that records each call and answers with `result`. */
@@ -36,6 +44,32 @@ describe("kernel tools", () => {
       expect("_intent" in properties).toBe(!read);
     }
     expect(kernelTools.find((tool) => tool.name === "ask.read")?.annotations.readOnlyHint).toBe(true);
+  });
+});
+
+describe("exec tools", () => {
+  it("offer the exec ops that need no Session, as static tools beside the kernel ops", () => {
+    expect(execTools.map((tool) => tool.name)).toEqual([
+      "exec.run",
+      "action.run",
+      "jobs.list",
+      "jobs.get",
+      "jobs.output",
+      "jobs.stop",
+    ]);
+    expect(mcpTools(null).map((tool) => tool.name)).toEqual([
+      ...opNames,
+      ...execTools.map((tool) => tool.name),
+    ]);
+    const properties = (tool: string) => {
+      const schema = execTools.find((each) => each.name === tool)?.inputSchema as
+        { properties?: Record<string, unknown> } | undefined;
+      return Object.keys(schema?.properties ?? {});
+    };
+    expect(properties("action.run")).toEqual(
+      expect.arrayContaining(["cardId", "action", "params", "_intent"]),
+    );
+    expect(properties("jobs.list")).not.toContain("_intent");
   });
 });
 

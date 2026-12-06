@@ -1138,6 +1138,7 @@ export class ConnectBridge {
               this.sessionOp(placeId, cardId, name, rawInput, {
                 memberId: context.caller.memberId,
                 preview: context.caller.preview,
+                passkey: context.caller.passkey ?? false,
                 requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
                 spec: { kind: "op", ...message(context.caller.memberId) },
               }),
@@ -1157,6 +1158,7 @@ export class ConnectBridge {
     call: {
       readonly memberId: MemberId;
       readonly preview: boolean;
+      readonly passkey: boolean;
       readonly requirements: readonly Requirement[];
       readonly spec: JobSpec;
     },
@@ -1201,8 +1203,7 @@ export class ConnectBridge {
           context: {
             caller: call.memberId,
             requirements: call.requirements,
-            // A passkey call goes through `/op/passkey/*`, which machine ops of the registry do not see here.
-            passkey: false,
+            passkey: call.passkey,
             stores: [],
             preview: call.preview,
           },
