@@ -494,7 +494,7 @@ async function runPlugin(
   const text = pluginAskText(loadGraph(storage.sql), call, rawInput);
   // The rule and the use of an approval below run with no await between them, as in `run`. The binding covers the raw
   // input: a machine op gets every field of it, not only the target that the registry decodes.
-  const hash = await askBinding(plugins.askKey, text, rawInput);
+  const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -585,6 +585,12 @@ export function cardLabel(graph: Graph, cardId: CardId): string {
   if (card === undefined) return cardId;
   const title = cardTitle(card);
   return title === card.id ? card.id : `${showValue(title)} (${card.id})`;
+}
+
+/** The input without the fields that an approval does not bind (`OpBase.unbound`, the Session key of exec ops). */
+export function withoutFields(input: unknown, fields: readonly string[]): unknown {
+  if (fields.length === 0 || !isRecord(input)) return input;
+  return Object.fromEntries(Object.entries(input).filter(([field]) => !fields.includes(field)));
 }
 
 /** Renders an Ask text. A placeholder that nothing fills is input that the op cannot take. */

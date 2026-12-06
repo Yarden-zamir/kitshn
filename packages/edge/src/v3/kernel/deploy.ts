@@ -22,7 +22,7 @@ import {
 import { Schema } from "effect";
 import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
-import { RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
+import { RecipeActions, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { holdsTopRoom } from "./state.ts";
@@ -181,6 +181,34 @@ export function readJobOutput(sql: SqlStorage, jobId: string, since = 0): { outp
   if (since <= startOffset) return { output: text, offset };
   return { output: text.slice(since - startOffset), offset };
 }
+
+/**
+ * Plan #401, section 5: a deploy defines the Actions of its card. A Compose Action (with `service`) runs inside the
+ * project's containers, which the deploy controls already. A host Action runs on the machine itself, so only a caller
+ * who controls the machine defines one. Known limit: a passkey Wire on the machine does not count here, as a deploy
+ * comes from the CLI or a workflow; revisit if a host Action needs a passkey owner.
+ */
+export function checkHostActions(
+  graph: Graph,
+  caller: MemberId,
+  placeId: CardId,
+  actions: Readonly<Record<string, RecipeAction>> | undefined,
+  now: number,
+): void {
+  const host = Object.entries(actions ?? {}).filter(([, action]) => action.service === undefined);
+  if (host.length === 0) return;
+  const requirements: Requirement[] = [
+    { ...cardTarget(placeId), level: "control", op: "deploy.compose_start" },
+  ];
+  if (evaluateRule(graph, { caller, passkey: false, requirements }, now).verdict !== "run")
+    throw new PluginError(
+      "refused",
+      `The Actions ${host.map(([name]) => name).join(", ")} run on the host, so they need control on the machine ${placeId}. Give them a service, or deploy as a member who controls the machine.`,
+    );
+}
+
+/** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
+export const DeployActions = Schema.Struct({ actions: Schema.optionalKey(RecipeActions) });
 
 export interface DeployPluginConfig {
   readonly sql: SqlStorage;
@@ -630,29 +658,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (card.placeId === null)
             throw new PluginError("invalid", `Card ${input.cardId} runs on no machine.`);
           config.validateHostnames?.(input.cardId, input.hostnames);
-          // A host Action (no `service`) runs on the machine itself, so only who controls the machine defines one. A
-          // Compose Action runs inside the project's containers, which the deploy controls already.
-          const hostActions = Object.entries(input.actions ?? {}).filter(
-            ([, action]) => action.service === undefined,
+          checkHostActions(
+            loadGraph(sql),
+            context.caller.memberId,
+            card.placeId as CardId,
+            input.actions,
+            context.now,
           );
-          if (hostActions.length > 0) {
-            const request = {
-              caller: context.caller.memberId,
-              passkey: false,
-              requirements: [
-                {
-                  ...cardTarget(card.placeId as CardId),
-                  level: "control" as const,
-                  op: "deploy.compose_start",
-                },
-              ],
-            };
-            if (evaluateRule(loadGraph(sql), request, context.now).verdict !== "run")
-              throw new PluginError(
-                "refused",
-                `The Actions ${hostActions.map(([name]) => name).join(", ")} run on the host, so they need control on the machine ${card.placeId}. Give them a service, or deploy as a member who controls the machine.`,
-              );
-          }
           const bundle = getBundleRecord(sql, input.bundleId);
           if (bundle === null || bundle.cardId !== input.cardId || bundle.placeId !== card.placeId)
             throw new PluginError("invalid", `Bundle ${input.bundleId} does not belong to ${input.cardId}.`);

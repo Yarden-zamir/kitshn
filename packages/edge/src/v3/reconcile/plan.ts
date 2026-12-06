@@ -526,7 +526,12 @@ export function planDesired({
             service: target.service,
             ...(target.httpHostHeader === undefined ? {} : { httpHostHeader: target.httpHostHeader }),
             // K-403: a Bypass application issues no token, so its rule gets no check.
-            check: access === null ? { app: SESSIONS_APP_KEY } : access.bypass ? null : { app: appKey(cardId, hostname) },
+            check:
+              access === null
+                ? { app: SESSIONS_APP_KEY }
+                : access.bypass
+                  ? null
+                  : { app: appKey(cardId, hostname) },
           },
         ]);
         objects.push(dns("CNAME", `${target.tunnelId}.cfargotunnel.com`));

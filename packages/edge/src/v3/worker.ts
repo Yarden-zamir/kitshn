@@ -657,8 +657,12 @@ export async function relaySession(
   verify: Verify,
 ): Promise<Response> {
   const refuse = (status: number, message: string) =>
-    Response.json({ ok: false, error: { code: status === 503 ? "offline" : "refused", message } }, { status });
-  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return refuse(426, "Expected a WebSocket.");
+    Response.json(
+      { ok: false, error: { code: status === 503 ? "offline" : "refused", message } },
+      { status },
+    );
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+    return refuse(426, "Expected a WebSocket.");
   const pass = new URL(request.url).searchParams.get(PASS_PARAM);
   if (pass === null || pass === "") return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
   const identity = await verify(request);
@@ -673,7 +677,9 @@ export async function relaySession(
   headers.set("cf-access-client-id", target.clientId);
   headers.set("cf-access-client-secret", target.clientSecret);
   // The 101 answer and its socket go back to the browser as they are.
-  return fetch(`https://${target.host}${SESSION_PATH}?${PASS_PARAM}=${encodeURIComponent(pass)}`, { headers });
+  return fetch(`https://${target.host}${SESSION_PATH}?${PASS_PARAM}=${encodeURIComponent(pass)}`, {
+    headers,
+  });
 }
 
 export default {

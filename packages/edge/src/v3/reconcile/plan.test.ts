@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CardId } from "@kitshn/core/client";
 import {
   ACCESS_NAME_PREFIX,
+  SESSIONS_APP_KEY,
   SESSION_STEP_MS,
   planDesired,
   type AccessAppListing,
@@ -14,6 +15,65 @@ const ofKind = <K extends DesiredCfObject["kind"]>(objects: readonly DesiredCfOb
   objects.filter((object): object is Extract<DesiredCfObject, { kind: K }> => object.kind === kind);
 
 describe("planDesired", () => {
+  it("guards every session host with the one kitshn sessions app, which admits each member, and no card app", () => {
+    const session = exposure(
+      { kind: "tunnel", tunnelId: "tun-1", service: "unix:/run/kitshn/session.sock", offline: false },
+      "kitshn-s-site.example.com",
+    );
+    const { objects } = plan(world([wire("w", { room: "work" }, "alice")]), [session], T0, "off", {
+      sessions: {
+        hostnames: ["kitshn-s-site.example.com", "KITSHN-S-mac.example.com"],
+        people: ["Alice@example.com", "bob@example.com"],
+        tokenIds: ["token-ci", "token-relay"],
+      },
+    });
+    expect(ofKind(objects, "access_app")).toEqual([
+      {
+        kind: "access_app",
+        key: SESSIONS_APP_KEY,
+        body: {
+          name: "kitshn sessions",
+          type: "self_hosted",
+          domain: "kitshn-s-mac.example.com",
+          destinations: [
+            { type: "public", uri: "kitshn-s-mac.example.com" },
+            { type: "public", uri: "kitshn-s-site.example.com" },
+          ],
+          session_duration: "720h",
+          same_site_cookie_attribute: "lax",
+          policyKeys: [`${SESSIONS_APP_KEY}:people`, `${SESSIONS_APP_KEY}:tokens`],
+        },
+      },
+    ]);
+    expect(ofKind(objects, "access_policy").map((policy) => [policy.body.name, policy.body.include])).toEqual(
+      [
+        [
+          "kitshn sessions people",
+          [{ email: { email: "alice@example.com" } }, { email: { email: "bob@example.com" } }],
+        ],
+        [
+          "kitshn sessions tokens",
+          [{ service_token: { token_id: "token-ci" } }, { service_token: { token_id: "token-relay" } }],
+        ],
+      ],
+    );
+    expect(ofKind(objects, "tunnel_ingress")[0]?.body.ingress).toEqual([
+      {
+        hostname: "kitshn-s-site.example.com",
+        service: "unix:/run/kitshn/session.sock",
+        check: { app: SESSIONS_APP_KEY },
+      },
+    ]);
+    // With no session host, there is no app.
+    expect(
+      ofKind(
+        plan(world([]), [], T0, "off", { sessions: { hostnames: [], people: ["a@b.c"], tokenIds: [] } })
+          .objects,
+        "access_app",
+      ),
+    ).toEqual([]);
+  });
+
   it("compiles only full-level, no-ask Wires into Access policies", () => {
     const { objects } = plan(
       world([

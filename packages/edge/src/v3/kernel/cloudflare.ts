@@ -462,7 +462,10 @@ export function sessionsAccess(
     if (member.kind !== "leaf") continue;
     if (member.verifier === "person") people.push(member.externalId);
     // A `place` leaf of an attested subject has no service token: only a machine's own leaf does.
-    else if (member.verifier === "token" || (member.verifier === "place" && machines.has(member.externalId as CardId))) {
+    else if (
+      member.verifier === "token" ||
+      (member.verifier === "place" && machines.has(member.externalId as CardId))
+    ) {
       const tokenId = serviceTokenId({ verifier: member.verifier, externalId: member.externalId });
       if (tokenId !== null) tokenIds.push(tokenId);
     }

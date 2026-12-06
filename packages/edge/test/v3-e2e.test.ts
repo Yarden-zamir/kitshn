@@ -39,6 +39,7 @@ import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "../src/v3/shared/machine.ts";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { putBundleRecord } from "../src/v3/kernel/deploy.ts";
+import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession } from "../src/v3/shared/session.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
@@ -2158,6 +2159,8 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         kind: "t3-app",
         level: "control",
       },
+      // Every other machine at its session host, so an agent opens a Session there through its own daemon (#401).
+      { cardId: "vps-2", machineId: "vps-2", address: "kitshn-s-vps-2.example.com", kind: "place" },
     ]);
     // A graph change that leaves them alone sends no second access or reach push.
     const seen = daemon.messages.length;
@@ -3184,8 +3187,24 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         const resent = await op("partner", "exec.run", { ...base, ...changed });
         expect([JSON.stringify(changed), resent.status]).toEqual([JSON.stringify(changed), 202]);
       }
-      expect((await op("partner", "exec.run", base)).status).toBe(200);
+      // Each call sends its own Session key: the Pass binds it, the approval does not.
+      const fresh = await sessionKey();
+      expect((await op("partner", "exec.run", { ...base, key: fresh.thumbprint })).status).toBe(200);
       expect((await op("partner", "exec.run", base)).status).toBe(202);
+
+      // exec.ssh: neither the Session key nor the SSH key of the re-send is bound.
+      await inObject((sql) =>
+        sql.exec("UPDATE wires SET ops = '[\"exec.ssh\"]' WHERE id = 'w-partner-asks'"),
+      );
+      const sshKey = (n: string) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${n.repeat(43)} me@laptop`;
+      const ssh = { cardId: "vps-1", user: "kitshn", sshPublicKey: sshKey("A"), key: thumbprint };
+      const askedSsh = await op("partner", "exec.ssh", ssh);
+      expect(askedSsh.status).toBe(202);
+      expect((await approveOnce((askedSsh.body as { askId?: string }).askId)).status).toBe(200);
+      expect(
+        (await op("partner", "exec.ssh", { ...ssh, sshPublicKey: sshKey("B"), key: fresh.thumbprint }))
+          .status,
+      ).toBe(200);
     } finally {
       await dropWires();
       daemon.socket.close();
@@ -3562,6 +3581,100 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect((await op("partner", "action.reboot", { cardId: "groceries", wait: true })).status).toBe(403);
     } finally {
       await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("writes the Actions of compose.deploy to the card once the daemon deployed, and checks host Actions first", async () => {
+    const daemon = await execDaemon([
+      {
+        plugin: "compose",
+        version: "3.0.0",
+        external: false,
+        ops: [{ name: "compose.deploy", mode: "call", level: "control" }],
+      },
+    ]);
+    daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
+    const restart = { title: "Restart", level: "use", run: ["docker", "compose", "restart"], service: "web" };
+    const reboot = { title: "Reboot", level: "control", run: ["sudo", "reboot"] };
+    const deploy = (who: Who, actions: unknown) =>
+      op(who, "compose.deploy", { cardId: "groceries", compose: "services: {}", actions });
+    try {
+      await waitDaemonStatus("vps-1");
+      await inObject((sql) =>
+        putWire(sql, {
+          id: "w-partner-asks",
+          targetKind: "card",
+          targetId: "groceries",
+          who: "partner",
+          level: "control",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+      const ops = () => daemon.messages.filter((message) => message.type === "op").length;
+      expect((await deploy("partner", { restart, reboot })).status).toBe(403);
+      expect(ops()).toBe(0);
+      expect(await deploy("partner", { restart })).toEqual({
+        status: 200,
+        body: { ok: true, data: { deployed: true } },
+      });
+      expect(ops()).toBe(1);
+      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
+        actions: { restart },
+      });
+      expect((await deploy("partner", {})).status).toBe(200);
+      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({ actions: {} });
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("relays a browser Session to the session host of the Pass, with the relay token and none of the browser's credentials", async () => {
+    const daemon = await execDaemon();
+    const relayed: Request[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      relayed.push(new Request(input, init));
+      return new Response("relayed");
+    });
+    try {
+      await inObject(async (sql) =>
+        writeSecret(
+          sql,
+          await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
+          "session-relay-token",
+          JSON.stringify({ id: "st-relay", clientId: "relay.access", clientSecret: "relay-secret" }),
+        ),
+      );
+      const { thumbprint } = await sessionKey();
+      const grant = (
+        await op("owner", "exec.run", { cardId: "vps-1", argv: ["sh"], stdin: true, key: thumbprint })
+      ).body.data as { pass: string };
+      const path = `/session?pass=${encodeURIComponent(grant.pass)}`;
+      const upgrade = {
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        cookie: "CF_Authorization=x",
+      };
+      expect((await send("owner", path)).status).toBe(426);
+      // Only the caller of the Pass gets the relay.
+      expect((await send("partner", path, { headers: upgrade })).status).toBe(404);
+      expect(relayed).toEqual([]);
+      expect(await (await send("owner", path, { headers: upgrade })).text()).toBe("relayed");
+      const [out] = relayed;
+      expect(out?.url).toBe(`https://kitshn-s-vps-1.example.com${path}`);
+      expect(Object.fromEntries(out!.headers)).toEqual({
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "cf-access-client-id": "relay.access",
+        "cf-access-client-secret": "relay-secret",
+      });
+    } finally {
+      spy.mockRestore();
+      await inObject((sql) => sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'"));
       daemon.socket.close();
     }
   });

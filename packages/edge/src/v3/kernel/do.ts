@@ -70,6 +70,7 @@ import {
   OFFLINE,
   machineMember,
   placeKey,
+  isSessionHost,
   placeOfClient,
   tunnelHostProblem,
   type ConnectConfig,
@@ -179,7 +180,11 @@ export const RELAY_TOKEN_NAME = "kitshn sessions proxy";
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
 type RelayToken = typeof RelayToken.Type;
-const ServiceTokenAnswer = Schema.Struct({ id: Schema.String, client_id: Schema.String, client_secret: Schema.String });
+const ServiceTokenAnswer = Schema.Struct({
+  id: Schema.String,
+  client_id: Schema.String,
+  client_secret: Schema.String,
+});
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
@@ -473,7 +478,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           duration: "forever",
         }),
       );
-      const value: RelayToken = { id: token.id, clientId: token.client_id, clientSecret: token.client_secret };
+      const value: RelayToken = {
+        id: token.id,
+        clientId: token.client_id,
+        clientSecret: token.client_secret,
+      };
       await writeSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET, JSON.stringify(value));
       return value;
     } catch (tokenError) {
@@ -499,7 +508,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const memberId = findLeaf(graph, identity.verifier, identity.externalId);
     const pass = store.getPass(sql, await passHash(passId));
     const now = Date.now();
-    if (memberId === null || pass === null || pass.caller !== memberId || pass.expiresAt <= now || pass.usedNonce !== null)
+    if (
+      memberId === null ||
+      pass === null ||
+      pass.caller !== memberId ||
+      pass.expiresAt <= now ||
+      pass.usedNonce !== null
+    )
       return { ok: false, status: 404, message: "No such Pass for you." };
     const zone = this.deployment()?.zone ?? null;
     const host = zone === null ? null : sessionHostname(pass.placeId, zone);
@@ -658,6 +673,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const claimed = claimedHostnames(sql, loadGraph(sql));
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
+      // Only the daemon of a machine holds its session host (plan #401), also where the reconciler is off.
+      if (isSessionHost(host))
+        throw new PluginError("refused", `Hostname ${host} is a session host of a machine (kitshn-s-*).`);
       if (cf !== null) {
         if (cf.reservedHosts.has(host))
           throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);

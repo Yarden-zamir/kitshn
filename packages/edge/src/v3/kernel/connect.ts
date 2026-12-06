@@ -56,11 +56,12 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
+import { DeployActions, checkHostActions } from "./deploy.ts";
 import { endJob, jobEvent, startedJob } from "./exec.ts";
 import { pauseModeOf } from "./op.ts";
 import { preparePass, revokedJobs, sessionUrls, storePass, type RedeemResult } from "./passes.ts";
 import type { Broadcast } from "./events.ts";
-import { cardTitle, findLeaf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import {
   DAEMON_EXPOSURES_KIND,
   claimedHostnames,
@@ -407,6 +408,9 @@ export interface SessionHooks {
   /** The OpenSSH public key line of the SSH CA, made once; null when kitshn keeps no secret. */
   readonly sshCaPublicKey: () => Promise<string | null>;
 }
+
+/** The Compose deploy of a machine, which also writes the Actions of its recipe to the card. */
+const COMPOSE_DEPLOY_OP = "compose.deploy";
 
 /** The close reason of the Sessions of a Job whose Wire went away, and of every Session in a lockdown. */
 export const REVOKED_REASON = "revoked";
@@ -1117,12 +1121,18 @@ export class ConnectBridge {
         ? callOp({
             ...base,
             output: Schema.Unknown,
-            run: (context) => this.call(placeId, message(context.caller.memberId)),
+            run: (context) =>
+              !plugin.external && name === COMPOSE_DEPLOY_OP
+                ? this.composeDeploy(placeId, cardId, rawInput, context.caller.memberId, () =>
+                    this.call(placeId, message(context.caller.memberId)),
+                  )
+                : this.call(placeId, message(context.caller.memberId)),
           })
         : callOp({
             // A `session` op answers a Pass and is never sent: the daemon gets it in the spec of the redeem. It writes
-            // a Job and a Pass, so it waits for Resume like any op that is no read.
+            // a Job and a Pass, so it waits for Resume like any op that is no read. Each call sends its own key.
             ...sessionBase,
+            unbound: ["key"],
             output: Schema.Unknown,
             run: (context) =>
               this.sessionOp(placeId, cardId, name, rawInput, {
@@ -1203,6 +1213,35 @@ export class ConnectBridge {
     });
     this.publish([jobEvent(job)]);
     return grant;
+  }
+
+  /**
+   * `compose.deploy` with the Actions of its recipe (plan #401, section 5): the Worker checks who may define them before
+   * the daemon deploys, and writes them to the card body after it deployed. The daemon cannot write a card of a
+   * built-in kind.
+   */
+  private async composeDeploy(
+    placeId: CardId,
+    cardId: CardId,
+    rawInput: unknown,
+    caller: MemberId,
+    deploy: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const decoded = Schema.decodeUnknownOption(DeployActions)(rawInput);
+    if (Option.isNone(decoded))
+      throw new PluginError("invalid", "The actions of the deploy do not match the recipe.");
+    const { actions } = decoded.value;
+    const sql = this.ctx.storage.sql;
+    checkHostActions(loadGraph(sql), caller, placeId, actions, Date.now());
+    const result = await deploy();
+    const card = store.getCard(sql, cardId);
+    if (actions !== undefined && card !== null) {
+      const body =
+        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
+      store.putCard(sql, { ...card, body: { ...body, actions: actions as store.Json } });
+      this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    }
+    return result;
   }
 
   /** `job-start`: starts a Job with no Session. Resolves with the `result` data: `{}`, or `WaitResult` with `wait`. */
@@ -1356,12 +1395,27 @@ function reachOf(
   for (const card of graph.cards.values()) {
     const machineId = ownerPlace(card);
     if (machineId === null || machineId === placeId) continue;
-    const address = tunnels.get(card.id) ?? bodyAddress(card);
-    if (address === null) continue;
     const level = daemonGrants(graph, card.id, now)
       .rows.filter((row) => row.leafId === leaf)
       .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
-    if (level !== null) peers.push({ cardId: card.id, machineId, address, kind: card.kind, level });
+    if (card.kind === PLACE_KIND) {
+      // Plan #401: an agent opens a Session of another machine through its own daemon (`/<placeId>/session?pass=…` on
+      // the link socket). The Pass decides and Access admits every machine, so each machine with a session host is a
+      // peer at that host, with the level that this machine holds on it, if any.
+      const address = rules.zone === null ? null : sessionHostname(card.id, rules.zone);
+      if (address !== null)
+        peers.push({
+          cardId: card.id,
+          machineId,
+          address,
+          kind: card.kind,
+          ...(level === null ? {} : { level }),
+        });
+      continue;
+    }
+    const address = tunnels.get(card.id) ?? bodyAddress(card);
+    if (address !== null && level !== null)
+      peers.push({ cardId: card.id, machineId, address, kind: card.kind, level });
   }
   return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }

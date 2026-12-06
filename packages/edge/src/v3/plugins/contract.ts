@@ -166,6 +166,11 @@ interface OpBase<I extends Schema.Top> {
    * its targets. Either way the approval binds the whole input (`askBinding`).
    */
   readonly ask?: AskTemplate;
+  /**
+   * Top-level input fields that an approval does not bind (K-1714), because each call sends its own: the Session key
+   * (`key`) of an op that answers a Pass. The Pass binds that key instead.
+   */
+  readonly unbound?: readonly string[];
 }
 
 export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {

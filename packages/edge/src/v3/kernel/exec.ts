@@ -48,6 +48,7 @@ import {
   type Caller,
   type OpOutcome,
   type PluginRun,
+  withoutFields,
 } from "./op.ts";
 import {
   preparePass,
@@ -66,6 +67,8 @@ export const SSH_PORT = 22;
 export const SSH_CERT_TTL_MS = 5 * 60_000;
 /** An SSH certificate starts this much before its signing, so a machine clock that runs a little behind takes it. */
 const SSH_CLOCK_SKEW_MS = 60_000;
+/** The input fields that each call sends anew, which an approval does not bind (K-1714). */
+const PER_CALL_FIELDS = ["key", "sshPublicKey"];
 /** The newest Jobs that `jobs.list` answers. */
 export const JOBS_LIST_MAX = 50;
 
@@ -297,7 +300,8 @@ export async function runExec(
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, runtime, plugins.publish);
   const [pass, hash] = await Promise.all([
     plan.session === null ? null : preparePass(plan.session),
-    askBinding(plugins.askKey, plan.text, plan.bound),
+    // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
+    askBinding(plugins.askKey, plan.text, withoutFields(plan.bound, PER_CALL_FIELDS)),
   ]);
   // No await from here to the write: the rule, the approval and the rows see one graph.
   const graph = loadGraph(sql);
