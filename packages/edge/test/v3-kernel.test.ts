@@ -1396,6 +1396,7 @@ describe("everyone", () => {
   it("answers 401 with no login on every route but /public/op, also when everyone holds Wires", async () => {
     const object = await seedPublic();
     const post = { method: "POST", body: JSON.stringify({ cardId: "worker", data: { note: "x" } }) };
+    // `/` and `/ask/<id>` are static assets served behind Access; every kernel data/op route rejects unauthenticated calls.
     for (const [path, init] of [
       ["/api/state", {}],
       ["/api/cards/app/meta", {}],
@@ -1412,12 +1413,14 @@ describe("everyone", () => {
     const object = await seedPublic();
     const ran = await publicOp(object, "card.set_data", { cardId: "worker", data: { note: "x" } });
     expect([ran.status, ran.body.ok]).toEqual([200, true]);
-    // A refusal names nothing of the map.
-    const refused = await publicOp(object, "card.set_data", { cardId: "app", data: { note: "x" } });
-    expect([refused.status, refused.body.error?.message]).toEqual([
-      403,
-      "Everyone holds no such call. Sign in and call /op instead.",
-    ]);
+    // A refusal (and a missing card id) names nothing of the map.
+    for (const cardId of ["app", "no-such-card"]) {
+      const refused = await publicOp(object, "card.set_data", { cardId, data: { note: "x" } });
+      expect([refused.status, refused.body.error?.message], cardId).toEqual([
+        403,
+        "Everyone holds no such call. Sign in and call /op instead.",
+      ]);
+    }
     // The login of ana does not count on /public/op: the call runs as everyone.
     expect(
       (await publicOp(object, "card.set_data", { cardId: "app", data: { note: "y" } }, "ana")).status,
@@ -1461,10 +1464,16 @@ describe("everyone", () => {
     expect(await pending("stranger")).toEqual([]);
     expect((await op(object, "ana", "ask.read", { askId })).body.ok).toBe(true);
     expect((await op(object, "stranger", "ask.read", { askId })).body.error?.code).toBe("not-found");
-    // everyone neither reads, nor denies, nor cancels an Ask.
-    expect((await publicOp(object, "ask.read", { askId })).status).toBe(404);
-    expect((await publicOp(object, "ask.answer", { askId, answer: "deny" })).status).toBe(404);
+    // everyone neither reads, nor denies, nor cancels an Ask (all masked as fixed 403 on /public/op).
+    expect((await publicOp(object, "ask.read", { askId })).status).toBe(403);
+    expect((await publicOp(object, "ask.answer", { askId, answer: "deny" })).status).toBe(403);
     expect((await publicOp(object, "ask.cancel", { askId })).status).toBe(403);
+    // An anonymous Ask never appears in another visitor's `/public/op/state.read` `myAsks`.
+    const anonAsk = await publicOp(object, "card.set_data", { cardId: "vault", data: { note: "anon" } });
+    expect(anonAsk.status).toBe(202);
+    const anonState = await publicOp(object, "state.read", {});
+    expect(anonState.status).toBe(200);
+    expect((anonState.body.data as { myAsks?: unknown[] })?.myAsks).toEqual([]);
     const other = await op(object, "bob", "card.set_data", { cardId: "app", data: { note: "no" } });
     expect((await op(object, "ana", "ask.answer", { askId: other.body.askId, answer: "deny" })).body.ok).toBe(
       true,

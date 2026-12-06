@@ -7,7 +7,6 @@ import {
   cardTarget,
   effectiveAudience,
   everyoneViews,
-  leavesOf,
   type Card,
   type CardId,
   type Graph,
@@ -18,7 +17,7 @@ import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
-import { answerableAsks, decodeSpec } from "./asks.ts";
+import { answerableAsks, askAudience, decodeSpec } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { ACCESS_KIND } from "./kinds.ts";
@@ -464,7 +463,7 @@ export function askPushTargets(
   ask: store.Ask,
   now: number,
 ): PushDeviceTarget[] {
-  return [...leavesOf(graph, ask.approver as MemberId)]
+  return askAudience(graph, ask, now)
     .filter((viewer) => viewer !== ask.caller && activeMutes(readMutes(sql, viewer), now).ask === undefined)
     .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
 }

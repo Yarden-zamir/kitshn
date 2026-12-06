@@ -296,3 +296,10 @@ export function askAudience(graph: Graph, ask: store.Ask, now: number): MemberId
 /** The pending Asks that this viewer can answer: the queue of the Approval UI and the count of `/api/state`. */
 export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): store.Ask[] =>
   pendingAsks(sql, now).filter((ask) => ask.caller !== viewer && answersAsk(graph, ask, viewer, now));
+
+/**
+ * The viewer's own pending Asks, for `/api/asks/mine` and `state.read`. Every visitor with no login shares
+ * `everyone`, so none of them owns the Asks of `everyone`.
+ */
+export const callerAsks = (sql: SqlStorage, viewer: MemberId, now: number): store.Ask[] =>
+  viewer === EVERYONE_MEMBER_ID ? [] : pendingAsks(sql, now).filter((ask) => ask.caller === viewer);

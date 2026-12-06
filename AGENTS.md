@@ -5,7 +5,7 @@ kitshn v3 is live on `main`. KitSHn 1 lives in `Yarden-zamir/kitshn-1`.
 ## Read first
 
 - [docs/v3/pillars.md](docs/v3/pillars.md): the values that every change keeps.
-- [docs/v3/architecture.md](docs/v3/architecture.md): the source of truth. It covers the 4 nouns and `public: boolean`, the plugin contract, the SQLite Durable Object schema, the typed `OpRegistry`, the UI, and the `/ask/<askId>` approval page.
+- [docs/v3/architecture.md](docs/v3/architecture.md): the source of truth. It covers the 4 nouns (including the built-in `everyone` Member), the plugin contract, the SQLite Durable Object schema, the typed `OpRegistry`, the UI, and the `/ask/<askId>` approval page.
 - [docs/v3/roadmap.md](docs/v3/roadmap.md): what shipped and what is open.
 - [docs/v3/WORKFLOW.md](docs/v3/WORKFLOW.md): agents, worktrees, test tiers and the merge flow.
 - [docs/README.md](docs/README.md): the index of all docs and of the numbered `K-` rules.

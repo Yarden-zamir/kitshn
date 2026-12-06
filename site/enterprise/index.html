@@ -325,7 +325,7 @@
           <li class="card"><span class="pipe-n">2</span><h3>Authorize</h3><p>The repo needs a <code>control</code> Wire on its card. The first deploy of a new app opens an Ask, and its approval makes the card, wires the repo and reruns the workflow.</p></li>
           <li class="card"><span class="pipe-n">3</span><h3>Parse</h3><p>The recipe is data with no card ids. kitshn refuses loops, conditions, calls and imports, and never runs it.</p></li>
           <li class="card"><span class="pipe-n">4</span><h3>Place</h3><p>A container lands only on a machine with every <code>runsOn</code> label. The approver picks that machine on the Ask.</p></li>
-          <li class="card"><span class="pipe-n">5</span><h3>Preview</h3><p>Each pull request gets its own card on the same machine, in the same Room unless the recipe makes it public. Closing the pull request removes it.</p></li>
+          <li class="card"><span class="pipe-n">5</span><h3>Preview</h3><p>Each pull request gets its own card on the same machine, in the same Room as its app. Closing the pull request removes it.</p></li>
           <li class="card"><span class="pipe-n">6</span><h3>Release</h3><p>The card starts in the Room that the recipe names, or in Private. After that, the map decides who reaches it.</p></li>
         </ol>
         <figure class="card ent-code">

@@ -46,7 +46,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
-import { answerableAsks, answersAsk, askUrl, askView, pendingAsks, sha256Hex, type AskSpec } from "./asks.ts";
+import { answerableAsks, answersAsk, askUrl, askView, callerAsks, sha256Hex, type AskSpec } from "./asks.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
@@ -298,7 +298,9 @@ const answer = (outcome: OpOutcome) => Response.json(outcome.result, { status: s
 const anonymousAnswer = (outcome: OpOutcome) =>
   !outcome.result.ok &&
   !("askId" in outcome.result) &&
-  (outcome.result.error.code === "refused" || outcome.result.error.code === "passkey")
+  (outcome.result.error.code === "refused" ||
+    outcome.result.error.code === "passkey" ||
+    outcome.result.error.code === "not-found")
     ? error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.")
     : answer(outcome);
 
@@ -1293,10 +1295,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }
     if (path === "/api/asks/mine" && request.method === "GET") {
-      // The viewer's own pending Asks, so the map shows a change of theirs that waits for an approval.
-      // Every visitor with no login is `everyone`, so none of them owns the Asks of `everyone`.
-      const asks =
-        memberId === EVERYONE_MEMBER_ID ? [] : pendingAsks(sql, now).filter((ask) => ask.caller === memberId);
+      const asks = callerAsks(sql, memberId, now);
       const options = { viewer: memberId, machineStatus: (id: CardId) => this.machineStatus(id) };
       return Response.json({ asks: asks.map((ask) => askView(ask, graph, now, options)) });
     }

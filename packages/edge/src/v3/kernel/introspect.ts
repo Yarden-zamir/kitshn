@@ -38,7 +38,7 @@ import {
 import * as store from "../db/store.ts";
 import { CardIdSchema, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
-import { answerableAsks, askView, pendingAsks } from "./asks.ts";
+import { answerableAsks, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
@@ -304,9 +304,7 @@ export function readStateSummary(
       memberIds: member.kind === "set" ? [...member.memberIds] : [],
     })),
     asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now)),
-    myAsks: pendingAsks(source.sql, now)
-      .filter((ask) => ask.caller === viewer)
-      .map((ask) => askSummary(ask, graph, now)),
+    myAsks: callerAsks(source.sql, viewer, now).map((ask) => askSummary(ask, graph, now)),
   };
 }
 

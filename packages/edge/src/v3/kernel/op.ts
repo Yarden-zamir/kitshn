@@ -445,6 +445,8 @@ export function gate(
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
   // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
+  // Known limit: when `caller` is `everyone`, a "once" approval matches the next anonymous visitor sending that exact
+  // call hash (shared identity). Revisit if anonymous callers get per-request approval tokens.
   const approval = unusedApproval(
     storage.sql,
     { caller: caller.memberId, op: call.op, argsHash: call.hash },
@@ -847,6 +849,8 @@ async function answer(
   now: number,
   plugins: PluginRun,
 ): Promise<OpOutcome> {
+  // A visitor with no login never answers an Ask: refuse before reading so decided vs missing ids never leak.
+  if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("not-found", `No Ask ${input.askId}.`);
   const sql = storage.sql;
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
@@ -856,8 +860,6 @@ async function answer(
     event: { type: "ask.answered", askId, state },
     to: askAudience(graph, ask, now),
   });
-  // A visitor with no login never answers an Ask: the Ask reads as missing, as `ask.read` says.
-  if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("not-found", `No Ask ${askId}.`);
 
   if (input.answer === "deny") {
     if (!answersAsk(graph, ask, caller.memberId, now))
