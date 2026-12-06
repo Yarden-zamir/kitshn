@@ -49,33 +49,49 @@ export const isReservedPluginName = (name: string) =>
   [...BUILT_IN_CARD_KINDS].some((kind) => pluginOwnsKind(name, kind));
 
 /**
- * The names that no external plugin takes, because a recipe or the kernel already uses them: the fields of an app,
- * the built-in plugins and their deploy namespaces. The daemon refuses them in `register`, so `plugin("<kind>", ...)`
- * and `<kind>.deploy` never mean two things. The caller adds the namespaces of the kernel ops.
+ * The plugins that kitshn itself serves: the edge and kernel plugins of the Worker, and the built-in machine plugins of
+ * the daemon. A Worker test checks that every plugin of the registry is here or a kernel namespace.
  */
-export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([
-  "card",
-  "branch",
-  "needs",
-  "env",
+export const BUILT_IN_PLUGINS: readonly string[] = [
   "stores",
+  "files",
+  CF_APP_KIND,
+  "github",
+  "cf-access",
+  "deploy",
+  "device",
   "backup",
-  "previews",
-  "suggest",
-  "actions",
+  "plugins",
+  "state",
+  "diagnostics",
+  ...Object.keys(MACHINE_PLUGIN_KINDS),
+];
+
+/** The fields of an app of a recipe (`App` of packages/kitshn/src/v3/recipe.ts, whose test checks this list). */
+export const APP_FIELDS: readonly string[] = [
   "compose",
   "cf-app",
   "site",
   "file",
-  "files",
   "ports",
   "plugin",
-  "deploy",
-  "exec",
-  "localhost",
-  "github",
-  "cf-access",
-]);
+  "card",
+  "suggest",
+  "branch",
+  "needs",
+  "env",
+  "stores",
+  "previews",
+  "backup",
+  "actions",
+];
+
+/**
+ * The names that no external plugin takes, because a recipe or kitshn already uses them: the fields of an app and the
+ * built-in plugins. The daemon refuses them in `register` and a recipe in `plugin.kind`, so `plugin("<kind>", ...)` and
+ * `<kind>.deploy` never mean two things. `pluginNameProblem` adds the namespaces of the kernel ops.
+ */
+export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([...APP_FIELDS, ...BUILT_IN_PLUGINS]);
 
 /** Why an external plugin cannot take this name, or null. `kernelNamespaces`: the namespaces of the kernel ops. */
 export function pluginNameProblem(name: string, kernelNamespaces: ReadonlySet<string>): string | null {

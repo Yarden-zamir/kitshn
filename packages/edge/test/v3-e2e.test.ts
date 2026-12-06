@@ -3299,6 +3299,32 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("refuses every deploy of an external plugin whose recipe schema kitshn cannot read", async () => {
+    const daemon = await execDaemon([
+      {
+        plugin: "nix",
+        version: "1.0.0",
+        external: true,
+        ops: [{ name: "nix.deploy", mode: "call", level: "control" }],
+        recipe: { schema: { type: "string", pattern: "^a" }, env: false, backup: false },
+      },
+    ]);
+    await inObject((sql) =>
+      putCard(sql, { id: "nix-box", kind: "nix", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+    );
+    daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
+    try {
+      await waitDaemonStatus("vps-1");
+      const refused = await op("owner", "nix.deploy", { cardId: "nix-box", config: "anything" });
+      expect(refused.status).toBe(400);
+      expect(JSON.stringify(refused.body)).toContain("kitshn does not read");
+      expect(daemon.messages.some((message) => message.type === "op")).toBe(false);
+    } finally {
+      await inObject((sql) => sql.exec("DELETE FROM cards WHERE id = 'nix-box'"));
+      daemon.socket.close();
+    }
+  });
+
   it("refuses the re-send of an approved plugin op once its input changes, with its secret field hidden (K-1714)", async () => {
     const ask = { text: "run {argv} in {cwd} on {card}, stores {secrets}, stdin {stdin}", secret: ["env"] };
     const daemon = await execDaemon([

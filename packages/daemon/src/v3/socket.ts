@@ -26,7 +26,7 @@ import {
   verifyAttestation,
 } from "@kitshn/edge/attest";
 import { isReservedPluginName, pluginNameProblem } from "@kitshn/edge/kinds";
-import { opNames, routeOpNames } from "@kitshn/core";
+import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { jsonSchemaProblem } from "@kitshn/core/client";
 import { decodeFrame } from "@kitshn/core/client";
 import { Schema } from "effect";
@@ -67,10 +67,6 @@ export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"]
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 
 /** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
-/** The namespaces of the kernel ops, which no external plugin takes as its name. */
-const KERNEL_NAMESPACES: ReadonlySet<string> = new Set(
-  [...opNames, ...routeOpNames].map((name) => name.split(".")[0]!),
-);
 
 const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
 

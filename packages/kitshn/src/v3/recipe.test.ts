@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { APP_FIELDS } from "../../../edge/src/v3/shared/kinds.ts";
 import {
   buildActionArgv,
   cardOf,
   expiresInMs,
   pluginKindOf,
   validateRecipe,
+  APP_FIELD_NAMES,
   type Apps,
   type RecipeAction,
 } from "./recipe.ts";
@@ -91,9 +93,28 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ ...valid.docs, ...valid.report }))).toEqual(["app"]);
   });
 
-  it("keeps custom plugins off built-in and kernel kinds", () => {
-    for (const kind of ["compose", "files", "stores", "card"])
-      expect(issuesOf(withApp({ plugin: { kind, config: null } }))).toEqual(["app.plugin.kind"]);
+  it("keeps custom plugins off built-in and kernel kinds, as the daemon does", () => {
+    for (const kind of [
+      "compose",
+      "files",
+      "stores",
+      "card",
+      "exec",
+      "github",
+      "localhost",
+      "device",
+      "change",
+      "env",
+    ])
+      expect([kind, issuesOf(withApp({ plugin: { kind, config: null } }))]).toEqual([
+        kind,
+        ["app.plugin.kind"],
+      ]);
+    expect(issuesOf(withApp({ plugin: { kind: "nix", config: null } }))).toEqual([]);
+  });
+
+  it("reserves every field of an app as a plugin name", () => {
+    expect([...APP_FIELDS].sort()).toEqual([...APP_FIELD_NAMES].sort());
   });
 
   it("checks preview store refs against the stores of the app, and env against the plugin", () => {

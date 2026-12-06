@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
 import { bundleWorker, insideRepo, runBuild } from "../build.ts";
@@ -50,8 +51,10 @@ import {
   hostnamesOf,
   pluginFieldOf,
   pluginKindOf,
+  validateRecipe,
   type App,
 } from "./recipe.ts";
+import { StoredRecipe } from "./context.ts";
 import { nodeTryDeps, tryApp } from "./try.ts";
 
 export { EXIT, type CliIo };
@@ -835,16 +838,34 @@ async function logs(target: remote.Remote, cardId: string, kind: string, live: b
   return EXIT.ok;
 }
 
-/** The plugin kind of a card: `--plugin`, else the app of the recipe in `dir` that deploys to the card. */
-function kindOfCard(dir: string, cardId: string, flag: string | undefined): string {
+/**
+ * The plugin kind of a card: `--plugin`, else the app of the stored recipe that deploys to the card, else the app of
+ * the recipe in `dir`. Only the last runs repo code, so it warns first about a repo whose owner kitshn does not trust.
+ */
+async function kindOfCard(
+  client: OpClient,
+  io: CliIo,
+  dir: string,
+  cardId: string,
+  flag: string | undefined,
+): Promise<string> {
   // The kind goes into the op path, so `card.delete#` must never reach /op/card.delete.
   if (flag !== undefined)
     return PLUGIN_KIND.test(flag)
       ? flag
       : usage(`--plugin takes a plugin kind, such as compose, not ${flag}.`);
+  const answer = await client.call("deploy.recipe_read", { cardId });
+  const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
+  if (Option.isSome(stored)) {
+    const { cards, apps } = stored.value.current;
+    const key = Object.keys(cards).find((each) => cards[each] === cardId);
+    const app = key === undefined ? undefined : apps[key];
+    if (key !== undefined && validateRecipe({ [key]: app }).length === 0) return pluginKindOf(app as App);
+  }
   if (!existsSync(join(dir, RECIPE_FILE)))
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
-  const apps = loadRecipe(dir, { env: process.env }, offlineZones(process.env)).apps;
+  await warnUntrusted(dir, io, await deployContext(client));
+  const apps = loadRecipe(dir, io, offlineZones(io.env)).apps;
   const entry = Object.entries(apps).find(([key, app]) => cardOf(key, app) === cardId);
   if (entry === undefined)
     return usage(`No app of ${RECIPE_FILE} deploys to ${cardId}. Name it with --plugin.`);
@@ -1084,7 +1105,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const tail = Number(values.tail ?? "200");
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000)
           return usage("--tail takes a number from 1 to 5000.");
-        return await logs(target, cardId, kindOfCard(dir, cardId, values.plugin), values.live ?? false, tail);
+        const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
+        return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "share":
         return await share(

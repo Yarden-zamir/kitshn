@@ -6,10 +6,11 @@ import {
   UnknownPlaceholder,
   fillPlaceholders,
   kernelOps,
+  KERNEL_NAMESPACES,
   keysMatch,
-  opNames,
   placeholdersOf,
 } from "@kitshn/core";
+import { pluginNameProblem } from "../../../edge/src/v3/shared/kinds.ts";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
 import { EnvSchema, envSchemaIssues } from "./env.ts";
@@ -371,6 +372,8 @@ const App = Schema.Struct({
 });
 /** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
 export type App = typeof App.Encoded;
+/** The field names of an app, which `RECIPE_RESERVED_NAMES` of the Worker keeps from external plugins. */
+export const APP_FIELD_NAMES: readonly string[] = Object.keys(App.fields);
 export type Apps = { readonly [key: string]: App };
 
 const AppsSchema = Schema.Record(AppKey, App).check(Schema.isMinProperties(1), Schema.isMaxProperties(10));
@@ -421,14 +424,6 @@ export function pluginKindOf(app: App): string {
 }
 
 const COMPOSE_PROJECT = /^[a-z0-9][a-z0-9_-]*$/;
-
-/** The kinds that a custom plugin cannot take: the kernel's op namespaces and the built-in plugins. */
-const TAKEN_KINDS: ReadonlySet<string> = new Set([
-  ...opNames.map((name) => name.split(".")[0]!),
-  ...Object.values(FIELD_TARGETS).map((target) => target.kind),
-  "stores",
-  "deploy",
-]);
 
 function backupIssues(field: PluginField, backup: Backup, issue: (path: string, message: string) => void) {
   if ((backup.quiesce === undefined) !== (backup.resume === undefined))
@@ -490,8 +485,9 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   for (const { key: name, message } of envSchemaIssues(app.env ?? {})) issue(`env.${name}`, message);
   if (app.previews !== undefined && !isEnsuredField(field))
     issue("previews", "Only a compose or cf-app app has previews.");
-  if (app.plugin !== undefined && TAKEN_KINDS.has(app.plugin.kind))
-    issue("plugin.kind", `"${app.plugin.kind}" is a built-in kind: use its typed field.`);
+  // The same names that the daemon refuses for an external plugin.
+  const kindProblem = app.plugin === undefined ? null : pluginNameProblem(app.plugin.kind, KERNEL_NAMESPACES);
+  if (kindProblem !== null) issue("plugin.kind", `"${app.plugin!.kind}" is taken: ${kindProblem}.`);
 
   const stores = app.stores ?? [];
   const takesEnv = stores.length > 0 || Object.keys(app.env ?? {}).length > 0;

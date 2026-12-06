@@ -2,9 +2,17 @@
 // value of a `value-store` with a typed default, or a literal. The CLI (`check`, `try`, `deploy`) and the Worker
 // (`stores.check`, `stores.env`) check a value with these same functions, so they never disagree. Pure.
 import { Schema } from "effect";
-import { ENV_KEY, envValueProblem } from "./env-rules.ts";
+import { ENV_KEY, envValueProblem, patternProblem } from "./env-rules.ts";
 
-export { ENV_KEY, conventionStore, envConstraint, envValueProblem, storeKindOf } from "./env-rules.ts";
+export {
+  ENV_KEY,
+  PATTERN_MAX_INPUT,
+  conventionStore,
+  envConstraint,
+  envValueProblem,
+  patternProblem,
+  storeKindOf,
+} from "./env-rules.ts";
 
 const EnvKey = Schema.String.check(Schema.isPattern(ENV_KEY));
 const StoreId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/));
@@ -13,12 +21,8 @@ const Pattern = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(256),
   Schema.makeFilter((pattern) => {
-    try {
-      new RegExp(pattern, "u");
-      return undefined;
-    } catch {
-      return "the pattern is no regular expression";
-    }
+    const problem = patternProblem(pattern);
+    return problem === null ? undefined : `the pattern ${problem}`;
   }),
 );
 const Length = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 32 * 1024 }));
@@ -121,6 +125,11 @@ export function localEnvValue(
 ): { readonly value: string | null } | { readonly problem: string } {
   if (spec.kind === "literal") return { value: spec.value };
   if (preview && spec.preview === "block") return { value: null };
+  // A preview gets only the `preview:<KEY>` value of a store, never the production value of a param.
+  if (preview && spec.kind === "secret" && spec.preview === "override")
+    return spec.optional === true
+      ? { value: null }
+      : { problem: "needs its preview value (preview:<KEY>) in a store; a preview never gets its param" };
   if (preview && spec.kind === "value" && typeof spec.preview === "object")
     return { value: spec.preview.value };
   const value = given ?? (spec.kind === "value" ? spec.default : undefined);

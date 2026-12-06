@@ -104,6 +104,8 @@ export const KEY_CHANGED = 4005;
  * A machine op that gets no `result` in this time fails. Known limit: one fixed bound for every op; a long
  * `compose.deploy` that pulls big images can need more. Revisit when the daemon reports progress for an op.
  */
+/** The longest list of config issues that a refused deploy names, so a big config never makes a huge error. */
+const MAX_CONFIG_ISSUES_CHARS = 2000;
 export const MACHINE_CALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 export interface ConnectConfig {
@@ -1194,10 +1196,23 @@ export class ConnectBridge {
     const { job: _job, lowersAccess: _lowersAccess, ...sessionBase } = base;
     // Capability 6: an external plugin that declares a recipe schema gets only a `config` that fits it on deploy.
     const schema = plugin.external && short === "deploy" ? plugin.recipe?.schema : undefined;
+    // A schema that kitshn cannot read checks nothing, so the deploy fails closed instead of passing any config.
+    const schemaProblem = schema === undefined ? null : jsonSchemaProblem(schema);
     const configIssues =
-      schema === undefined || jsonSchemaProblem(schema) !== null
+      schema === undefined
         ? []
-        : validateJsonSchema(schema as JsonSchema, isRecord(rawInput) ? rawInput["config"] : undefined);
+        : schemaProblem !== null
+          ? [
+              {
+                path: "",
+                message: `cannot be checked: the plugin declares a schema that kitshn does not read (${schemaProblem})`,
+              },
+            ]
+          : validateJsonSchema(schema as JsonSchema, isRecord(rawInput) ? rawInput["config"] : undefined);
+    const issuesText = configIssues
+      .map((issue) => `${issue.path || "config"} ${issue.message}`)
+      .join("; ")
+      .slice(0, MAX_CONFIG_ISSUES_CHARS);
     const op =
       spec.mode === "call"
         ? callOp({
@@ -1207,7 +1222,7 @@ export class ConnectBridge {
               if (configIssues.length > 0)
                 throw new PluginError(
                   "invalid",
-                  `The config of ${kind} does not fit its schema: ${configIssues.map((issue) => `${issue.path || "config"} ${issue.message}`).join("; ")}.`,
+                  `The config of ${kind} does not fit its schema: ${issuesText}.`,
                 );
               return !plugin.external && name === COMPOSE_DEPLOY_OP
                 ? this.composeDeploy(

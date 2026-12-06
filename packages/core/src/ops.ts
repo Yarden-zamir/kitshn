@@ -321,6 +321,11 @@ export const routeOpNames = [
 ] as const;
 export type RouteOpName = (typeof routeOpNames)[number];
 
+/** The namespaces of the kernel ops and routes, which no plugin takes as its name. */
+export const KERNEL_NAMESPACES: ReadonlySet<string> = new Set(
+  [...opNames, ...routeOpNames].map((name) => name.split(".")[0]!),
+);
+
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 
 /** Decodes the input of a kernel op. Throws a `SchemaError` on input that does not match. */

@@ -169,7 +169,11 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   for (const [key, app] of Object.entries(loaded.apps)) {
     const cardId = cardOf(key, app) ?? current?.cards[key] ?? null;
     if (cardId === null || app.env === undefined) continue;
-    const checked = await client.call("stores.check", { cardId, env: app.env });
+    const checked = await client.call("stores.check", {
+      cardId,
+      env: app.env,
+      previewStores: app.previews?.stores ?? {},
+    });
     if (!checked.ok) {
       io.err(
         `kitshn: ${key}: stores.check: ${"error" in checked ? checked.error.message : "waits for approval"}`,
@@ -188,7 +192,14 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
     if (result.keys.some((each) => blocks(each.status))) ok = false;
   }
   if (current !== null) {
-    const diff = jsonDiff(current.apps, loaded.apps);
+    // The stored recipe names no `suggest` (only a first deploy reads it) and only the apps whose cards the caller sees.
+    const comparable = Object.fromEntries(
+      Object.entries(loaded.apps).map(([key, app]) => {
+        const { suggest: _suggest, ...rest } = app;
+        return [key, rest];
+      }),
+    );
+    const diff = jsonDiff(current.apps, comparable);
     io.out(
       diff.length === 0
         ? "The recipe is the same as the stored one."
