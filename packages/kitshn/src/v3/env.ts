@@ -8,16 +8,94 @@ export const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const EnvKey = Schema.String.check(Schema.isPattern(ENV_KEY));
 const StoreId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/));
 const Description = Schema.String.check(Schema.isMaxLength(500));
+/** The longest value that kitshn runs a `pattern` on; a longer value fails its check unrun. */
+export const PATTERN_MAX_INPUT = 1024;
+/** The most `*`, `+` and `{n,}` that a pattern may hold, so no overlap of them backtracks far. */
+const PATTERN_MAX_UNBOUNDED = 3;
+
+/**
+ * Why kitshn does not run a pattern, or null. The Worker runs patterns inside the Durable Object, so a pattern that
+ * backtracks without bound (`^(a+)+$`) would stall it. It refuses a repeated group that holds a quantifier or a `|`,
+ * a backreference, a lookaround, and more than a few unbounded quantifiers. It also refuses some safe patterns, such
+ * as `^[a-z]+(\.[a-z]+)*$`; write those with a character class. Revisit if workerd gets a linear-time regex engine.
+ */
+export function patternProblem(pattern: string): string | null {
+  try {
+    new RegExp(pattern, "u");
+  } catch {
+    return "is no regular expression";
+  }
+  type Group = { quantified: boolean; alternation: boolean };
+  const stack: Group[] = [{ quantified: false, alternation: false }];
+  let unbounded = 0;
+  /** The quantifier at `at`: its length, and whether it repeats (anything but `?`) and has no upper bound. */
+  const quantifierAt = (at: number): { length: number; repeats: boolean; unbounded: boolean } | null => {
+    const char = pattern[at];
+    const lazy = (length: number) => (pattern[at + length] === "?" ? length + 1 : length);
+    if (char === "?") return { length: lazy(1), repeats: false, unbounded: false };
+    if (char === "*" || char === "+") return { length: lazy(1), repeats: true, unbounded: true };
+    if (char !== "{") return null;
+    const close = pattern.indexOf("}", at);
+    if (close === -1) return null;
+    const body = pattern.slice(at + 1, close);
+    const [low, high] = body.split(",");
+    if (low === undefined || !/^[0-9]+$/.test(low) || (high !== undefined && !/^[0-9]*$/.test(high)))
+      return null;
+    return { length: lazy(close - at + 1), repeats: true, unbounded: high === "" };
+  };
+  let at = 0;
+  while (at < pattern.length) {
+    const char = pattern[at]!;
+    let atomEnd = at + 1;
+    let group: Group | null = null;
+    if (char === "\\") {
+      const next = pattern[at + 1] ?? "";
+      if (/[1-9]/.test(next) || next === "k") return "has a backreference";
+      atomEnd = at + 2;
+    } else if (char === "[") {
+      let end = at + 1;
+      if (pattern[end] === "^") end += 1;
+      if (pattern[end] === "]") end += 1;
+      while (end < pattern.length && pattern[end] !== "]") end += pattern[end] === "\\" ? 2 : 1;
+      atomEnd = end + 1;
+    } else if (char === "(") {
+      if (/^\(\?<?[=!]/.test(pattern.slice(at, at + 4))) return "has a lookahead or lookbehind";
+      stack.push({ quantified: false, alternation: false });
+      // Skip the `(`, `(?:` or `(?<name>` that opens it; the RegExp above already checked its syntax.
+      if (pattern[at + 1] !== "?") at += 1;
+      else if (pattern[at + 2] === "<") at = pattern.indexOf(">", at) + 1;
+      else at += 3;
+      continue;
+    } else if (char === ")") {
+      group = stack.pop() ?? null;
+      if (group === null || stack.length === 0) return "is no regular expression";
+    } else if (char === "|") {
+      stack.at(-1)!.alternation = true;
+      at += 1;
+      continue;
+    }
+    const quantifier = quantifierAt(atomEnd);
+    const frame = stack.at(-1)!;
+    if (quantifier !== null) {
+      if (quantifier.repeats && group !== null && (group.quantified || group.alternation))
+        return "repeats a group that holds a quantifier or a |, which can backtrack without bound";
+      if (quantifier.unbounded) unbounded += 1;
+      frame.quantified = true;
+    }
+    if (group !== null && group.quantified) frame.quantified = true;
+    at = atomEnd + (quantifier?.length ?? 0);
+  }
+  if (unbounded > PATTERN_MAX_UNBOUNDED)
+    return `has more than ${PATTERN_MAX_UNBOUNDED} unbounded quantifiers (*, +, {n,})`;
+  return null;
+}
+
 const Pattern = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(256),
   Schema.makeFilter((pattern) => {
-    try {
-      new RegExp(pattern, "u");
-      return undefined;
-    } catch {
-      return "the pattern is no regular expression";
-    }
+    const problem = patternProblem(pattern);
+    return problem === null ? undefined : `the pattern ${problem}`;
   }),
 );
 const Length = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 32 * 1024 }));
@@ -103,8 +181,14 @@ export function envValueProblem(spec: SecretSpec | ValueSpec, value: string): st
     return `needs at least ${spec.minLength} characters, has ${value.length}`;
   if (spec.kind === "value" && spec.maxLength !== undefined && value.length > spec.maxLength)
     return `takes at most ${spec.maxLength} characters, has ${value.length}`;
-  if (spec.pattern !== undefined && !new RegExp(spec.pattern, "u").test(value))
-    return `does not match ${spec.pattern}`;
+  if (spec.pattern !== undefined) {
+    // The schema refuses such a pattern already; this guards a spec that skipped its decoder.
+    const problem = patternProblem(spec.pattern);
+    if (problem !== null) return `has a pattern that kitshn does not run: it ${problem}`;
+    if (value.length > PATTERN_MAX_INPUT)
+      return `has ${value.length} characters, and kitshn checks a pattern on at most ${PATTERN_MAX_INPUT}`;
+    if (!new RegExp(spec.pattern, "u").test(value)) return `does not match ${spec.pattern}`;
+  }
   if (spec.kind === "secret") return null;
   switch (spec.type) {
     case "string":
@@ -178,6 +262,11 @@ export function localEnvValue(
 ): { readonly value: string | null } | { readonly problem: string } {
   if (spec.kind === "literal") return { value: spec.value };
   if (preview && spec.preview === "block") return { value: null };
+  // A preview gets only the `preview:<KEY>` value of a store, never the production value of a param.
+  if (preview && spec.kind === "secret" && spec.preview === "override")
+    return spec.optional === true
+      ? { value: null }
+      : { problem: "needs its preview value (preview:<KEY>) in a store; a preview never gets its param" };
   if (preview && spec.kind === "value" && typeof spec.preview === "object")
     return { value: spec.preview.value };
   const value = given ?? (spec.kind === "value" ? spec.default : undefined);

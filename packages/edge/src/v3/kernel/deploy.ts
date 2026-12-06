@@ -16,6 +16,8 @@ import {
   cardTarget,
   effectiveAudience,
   evaluateRule,
+  holdsGrant,
+  leavesOf,
   roomTarget,
   targetKey,
   type CardId,
@@ -23,6 +25,7 @@ import {
   type MemberId,
   type Requirement,
   type RoomId,
+  type WireGrant,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -40,12 +43,12 @@ import {
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
 import { DeployContext, RecipeSnapshot, StoredRecipe } from "../../../../kitshn/src/v3/context.ts";
-import { opNames, routeOpNames } from "@kitshn/core";
+import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { commit } from "./op.ts";
 import { recipeByCard, recipeByRepo, recipeByRepoId, saveRecipe, RECIPE_KIND } from "./recipes.ts";
-import { cardRooms, defaultWires, resolveSuggest, writeRoom, writeWires } from "./suggest.ts";
+import { cardRooms, defaultWires, resolveSuggest, wireGrant, writeRoom, writeWires } from "./suggest.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -260,10 +263,6 @@ export interface DeployPluginConfig {
   readonly machinePlugins?: (placeId: CardId) => readonly PluginReport[];
 }
 
-/** The namespaces of the kernel ops, which no external plugin takes as its name. */
-const KERNEL_NAMESPACES: ReadonlySet<string> = new Set(
-  [...opNames, ...routeOpNames].map((name) => name.split(".")[0]!),
-);
 /** A stored recipe holds at most this much JSON. */
 const RECIPE_MAX_BYTES = 256 * 1024;
 const EnvSummary = Schema.Array(
@@ -316,21 +315,35 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       },
       now,
     ).verdict === "run";
-  /** Whether the caller may read a stored recipe: it sees one of its cards. */
-  const readsRecipe = (graph: Graph, memberId: MemberId, stored: StoredRecipe, now: number) =>
-    Object.values(stored.current.cards).some(
-      (cardId) =>
-        graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now),
-    );
-  /** Whether everyone reaches a target, at any level and with no Ask. */
-  const reachesEveryone = (
+  /**
+   * A stored recipe as the caller may read it: only the apps whose cards it sees, in both snapshots, with no `suggest`
+   * (it names people and Rooms that the map owns now). Null when it sees none of the current cards.
+   */
+  const recipeFor = (
     graph: Graph,
-    target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>,
+    memberId: MemberId,
+    stored: StoredRecipe,
     now: number,
-  ) =>
-    effectiveAudience(graph, target, now).grants.some(
-      (grant) => grant.leafId === EVERYONE_MEMBER_ID && grant.asks === null,
-    );
+  ): StoredRecipe | null => {
+    if (memberId === EVERYONE_MEMBER_ID) return null;
+    const seen = (cardId: string) =>
+      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now);
+    const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
+      const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
+      const apps = Object.fromEntries(
+        Object.keys(cards).flatMap((key) => {
+          const app = snapshot.apps[key];
+          if (!isRecord(app)) return [];
+          const { suggest: _suggest, ...rest } = app;
+          return [[key, rest]];
+        }),
+      );
+      return { ...snapshot, cards, apps };
+    };
+    const current = trim(stored.current);
+    if (Object.keys(current.cards).length === 0) return null;
+    return { ...stored, current, previous: stored.previous === null ? null : trim(stored.previous) };
+  };
 
   return {
     kind: DEPLOY_PLUGIN,
@@ -516,8 +529,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "invalid",
               `The Room of ${cardId} changed meanwhile. Run the deploy again.`,
             );
-          // What the approver picked wins. With no Ask, the caller makes what it may: a new Room or Member only with
-          // `control` on the Room `kitshn`, and every Wire on its own new card.
+          // What the approver picked wins: `ask.answer` checked it and stored the exact Wires. With no Ask, the caller
+          // makes what it may: a new Room or Member only as `room.create` or `member.set` on the Room `kitshn` allow,
+          // and a Wire only when it gives no more than the caller holds where the card lands.
           const skipped = suggestion.wires.flatMap((wire) =>
             wire.skipped === null ? [] : [`the Wire for ${wire.label}: ${wire.skipped}`],
           );
@@ -527,27 +541,49 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             room = answer.room ?? null;
             wires = answer.wires === undefined ? defaultWires(suggestion.wires) : [...answer.wires];
           } else {
-            const holdsTop = holdsTopRoom(current, caller.memberId, ENSURE_OP, now);
-            room = suggestion.missingRoom !== null && holdsTop ? { create: suggestion.missingRoom } : null;
-            if (suggestion.missingRoom !== null && !holdsTop)
+            const createsRoom = holdsTopRoom(current, caller.memberId, "room.create", now);
+            const createsMember = holdsTopRoom(current, caller.memberId, "member.set", now);
+            room = suggestion.missingRoom !== null && createsRoom ? { create: suggestion.missingRoom } : null;
+            if (suggestion.missingRoom !== null && !createsRoom)
               skipped.push(
                 `the new Room "${suggestion.missingRoom}": it needs control on kitshn, so the card went to ${roomName}`,
               );
-            wires = defaultWires(suggestion.wires);
-            for (const wire of suggestion.wires) {
-              if (wire.skipped !== null || wire.create === null) continue;
-              if (!holdsTop) {
-                skipped.push(`the Wire for ${wire.label}: a new Member needs control on kitshn`);
+            // A new top-level Room inherits the Room kitshn, so a Wire there must fit what the caller holds on kitshn.
+            const landsIn = roomTarget(room === null ? roomId : KITSHN_ROOM_ID);
+            wires = [];
+            for (const view of suggestion.wires) {
+              const who: ApprovedWire["who"] | null =
+                view.memberId !== null
+                  ? { memberId: view.memberId as MemberId }
+                  : view.create === null
+                    ? null
+                    : { create: view.create };
+              if (view.skipped !== null || who === null) continue;
+              if ("create" in who && !createsMember) {
+                skipped.push(`the Wire for ${view.label}: a new Member needs control on kitshn`);
                 continue;
               }
-              wires.push({
-                who: { create: wire.create },
-                level: wire.level,
-                ops: wire.ops,
-                needsPasskey: wire.needsPasskey,
-                asks: wire.asks as MemberId | null,
-                expiresIn: wire.expiresIn,
-              });
+              const wire: ApprovedWire = {
+                who,
+                level: view.level,
+                ops: view.ops,
+                needsPasskey: view.needsPasskey,
+                asks: view.asks as MemberId | null,
+                expiresIn: view.expiresIn,
+              };
+              if (
+                !holdsGrant(
+                  current,
+                  caller.memberId,
+                  caller.passkey ?? false,
+                  wireGrant(landsIn, wire, now),
+                  now,
+                )
+              ) {
+                skipped.push(`the Wire for ${view.label}: it gives more than the deploy holds there`);
+                continue;
+              }
+              wires.push(wire);
             }
           }
           if (placeId !== null && current.cards.get(placeId)?.kind !== PLACE_KIND)
@@ -616,126 +652,143 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (existingParent !== input.cardId)
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
-          const graph = loadGraph(sql);
-          // The check names this op, so a Wire with `ops: ["*"]` on the top Room passes it.
-          const isAdmin = holdsTopRoom(
-            graph,
-            context.caller.memberId,
-            `${DEPLOY_PLUGIN}.preview_ensure`,
-            context.now,
-          );
           config.validateHostnames?.(previewId, [input.hostname]);
-          // Preview guard: a preview opens to everyone only when its app does, or when an admin deploys it.
-          const opens = isAdmin || reachesEveryone(graph, cardTarget(input.cardId), context.now);
           const skipped: string[] = [];
-          const suggestion = existing === null ? resolveSuggest(graph, input.suggest) : null;
-          const requested = suggestion?.roomId ?? null;
-          if (suggestion?.missingRoom != null)
-            skipped.push(`the Room "${suggestion.missingRoom}": a preview creates no Room`);
-          let targetRoomId: RoomId;
-          if (existing !== null) {
-            targetRoomId = existing.roomId as RoomId;
-          } else if (
-            requested !== null &&
-            !opens &&
-            reachesEveryone(graph, roomTarget(requested), context.now)
-          ) {
-            skipped.push(
-              `the Room ${graph.rooms.get(requested)?.name ?? requested}: it opens to everyone, and the app does not`,
+          // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
+          storage.transactionSync(() => {
+            const graph = loadGraph(sql);
+            // The check names this op, so a Wire with `ops: ["*"]` on the top Room passes it.
+            const isAdmin = holdsTopRoom(
+              graph,
+              context.caller.memberId,
+              `${DEPLOY_PLUGIN}.preview_ensure`,
+              context.now,
             );
-            targetRoomId = PRIVATE_ROOM_ID;
-          } else if (requested !== null) {
-            const allowedRoom =
-              requested === (parent.roomId as RoomId) ||
-              requested === PRIVATE_ROOM_ID ||
+            // Preview guard: a preview gives everyone at most what its app gives them, unless an admin deploys it.
+            const withinApp = (grant: Omit<WireGrant, "targetKind" | "targetId">) =>
               isAdmin ||
-              effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
-                (grant) =>
-                  callerLeaves(context.caller.memberId).has(grant.leafId) &&
-                  grant.level === "control" &&
-                  grant.ops === null &&
-                  grant.asks === null,
-              );
-            if (!allowedRoom)
-              throw new PluginError(
-                "refused",
-                `Caller cannot place preview ${previewId} in room ${requested}.`,
-              );
-            targetRoomId = requested;
-          } else {
-            targetRoomId = PRIVATE_ROOM_ID;
-          }
-          const parentCard = graph.cards.get(input.cardId);
-          const parentName = parentCard ? cardTitle(parentCard) : input.cardId;
-          const title = `${parentName} pr-${input.pr}`;
-          const prevBody = existing !== null && isRecord(existing.body) ? existing.body : {};
-          const body: store.Json = {
-            ...prevBody,
-            name: title,
-            title,
-            status: "online",
-            address: input.hostname,
-            hostnames: [input.hostname],
-            previewOf: input.cardId,
-            pr: input.pr,
-            ...(context.caller.oidcHeadRef ? { headRef: context.caller.oidcHeadRef } : {}),
-            ...(kind === CF_APP_KIND ? { script: defaultScriptName(previewId) } : {}),
-            ...(kind === COMPOSE_APP_KIND ? { project: previewId } : {}),
-          } as store.Json;
-          store.putCard(sql, {
-            id: previewId,
-            kind,
-            placeId: parent.placeId,
-            roomId: targetRoomId,
-            body,
-          });
-          // Ensure the calling member holds `control` on the preview card so subsequent deploy/teardown ops pass the one rule.
-          const after = loadGraph(sql);
-          const audience = effectiveAudience(after, cardTarget(previewId), context.now);
-          const alreadyControls = audience.grants.some(
-            (grant) =>
-              callerLeaves(context.caller.memberId).has(grant.leafId) &&
-              grant.level === "control" &&
-              grant.ops === null &&
-              grant.asks === null,
-          );
-          if (!alreadyControls) {
-            store.putWire(sql, {
-              id: previewWireId(previewId, context.caller.memberId),
-              targetKind: "card",
-              targetId: previewId,
-              who: context.caller.memberId,
-              level: "control",
-              ops: null,
-              needsPasskey: false,
-              asks: null,
-              endsAt: null,
-            });
-          }
-          // The Wires of a new preview: only for Members that exist, and to everyone only past the preview guard.
-          if (existing === null && suggestion !== null) {
-            const wires = defaultWires(suggestion.wires).filter((wire) => {
-              const everyone = "memberId" in wire.who && wire.who.memberId === EVERYONE_MEMBER_ID;
-              if (everyone && !opens)
-                skipped.push("the Wire for everyone: the app does not open to everyone");
-              return !everyone || opens;
-            });
-            for (const wire of suggestion.wires)
-              if (wire.skipped !== null || wire.create !== null)
-                skipped.push(`the Wire for ${wire.label}: ${wire.skipped ?? "a preview creates no Member"}`);
-            if (wires.length > 0) {
-              const writer = new Writer(sql);
-              writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now });
-              commit(
-                sql,
-                writer,
-                context.caller.memberId,
-                `deploy.preview_ensure ${previewId}`,
+              holdsGrant(
+                graph,
+                EVERYONE_MEMBER_ID,
+                false,
+                { ...cardTarget(input.cardId), ...grant },
                 context.now,
-                null,
               );
+            const roomWithinApp = (roomId: RoomId) =>
+              effectiveAudience(graph, roomTarget(roomId), context.now)
+                .grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID)
+                .every((grant) => withinApp(grant));
+            const suggestion = existing === null ? resolveSuggest(graph, input.suggest) : null;
+            const requested = suggestion?.roomId ?? null;
+            if (suggestion?.missingRoom != null)
+              skipped.push(`the Room "${suggestion.missingRoom}": a preview creates no Room`);
+            let targetRoomId: RoomId;
+            if (existing !== null) {
+              targetRoomId = existing.roomId as RoomId;
+            } else if (requested !== null && !roomWithinApp(requested)) {
+              skipped.push(
+                `the Room ${graph.rooms.get(requested)?.name ?? requested}: it gives everyone more than the app does`,
+              );
+              targetRoomId = PRIVATE_ROOM_ID;
+            } else if (requested !== null) {
+              const allowedRoom =
+                requested === (parent.roomId as RoomId) ||
+                requested === PRIVATE_ROOM_ID ||
+                isAdmin ||
+                effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
+                  (grant) =>
+                    callerLeaves(context.caller.memberId).has(grant.leafId) &&
+                    grant.level === "control" &&
+                    grant.ops === null &&
+                    grant.asks === null,
+                );
+              if (!allowedRoom)
+                throw new PluginError(
+                  "refused",
+                  `Caller cannot place preview ${previewId} in room ${requested}.`,
+                );
+              targetRoomId = requested;
+            } else {
+              targetRoomId = PRIVATE_ROOM_ID;
             }
-          }
+            const parentCard = graph.cards.get(input.cardId);
+            const parentName = parentCard ? cardTitle(parentCard) : input.cardId;
+            const title = `${parentName} pr-${input.pr}`;
+            const prevBody = existing !== null && isRecord(existing.body) ? existing.body : {};
+            const body: store.Json = {
+              ...prevBody,
+              name: title,
+              title,
+              status: "online",
+              address: input.hostname,
+              hostnames: [input.hostname],
+              previewOf: input.cardId,
+              pr: input.pr,
+              ...(context.caller.oidcHeadRef ? { headRef: context.caller.oidcHeadRef } : {}),
+              ...(kind === CF_APP_KIND ? { script: defaultScriptName(previewId) } : {}),
+              ...(kind === COMPOSE_APP_KIND ? { project: previewId } : {}),
+            } as store.Json;
+            store.putCard(sql, {
+              id: previewId,
+              kind,
+              placeId: parent.placeId,
+              roomId: targetRoomId,
+              body,
+            });
+            // The caller controls the preview card, so later deploy and teardown ops pass the one rule.
+            const after = loadGraph(sql);
+            const audience = effectiveAudience(after, cardTarget(previewId), context.now);
+            const alreadyControls = audience.grants.some(
+              (grant) =>
+                callerLeaves(context.caller.memberId).has(grant.leafId) &&
+                grant.level === "control" &&
+                grant.ops === null &&
+                grant.asks === null,
+            );
+            if (!alreadyControls) {
+              store.putWire(sql, {
+                id: previewWireId(previewId, context.caller.memberId),
+                targetKind: "card",
+                targetId: previewId,
+                who: context.caller.memberId,
+                level: "control",
+                ops: null,
+                needsPasskey: false,
+                asks: null,
+                endsAt: null,
+              });
+            }
+            if (existing !== null || suggestion === null) return;
+            // The Wires of a new preview: only for Members that exist, and to everyone (or a set that holds everyone)
+            // only within the preview guard.
+            const wires: ApprovedWire[] = [];
+            for (const view of suggestion.wires) {
+              if (view.skipped !== null || view.create !== null) {
+                skipped.push(`the Wire for ${view.label}: ${view.skipped ?? "a preview creates no Member"}`);
+                continue;
+              }
+              for (const wire of defaultWires([view])) {
+                const reachesEveryone =
+                  "memberId" in wire.who && leavesOf(graph, wire.who.memberId).has(EVERYONE_MEMBER_ID);
+                if (reachesEveryone && !withinApp(wireGrant(cardTarget(input.cardId), wire, context.now))) {
+                  skipped.push(`the Wire for ${view.label}: it gives everyone more than the app does`);
+                  continue;
+                }
+                wires.push(wire);
+              }
+            }
+            if (wires.length === 0) return;
+            const writer = new Writer(sql);
+            writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now });
+            commit(
+              sql,
+              writer,
+              context.caller.memberId,
+              `deploy.preview_ensure ${previewId}`,
+              context.now,
+              null,
+            );
+          });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
           return { cardId: previewId, skipped };
@@ -932,8 +985,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         read: "caller",
         requires: () => [],
         async run(context) {
-          const graph = loadGraph(sql);
           const memberId = context.caller.memberId;
+          // The zones and the trusted owners describe this kitshn, so a visitor with no login gets none of them.
+          if (memberId === EVERYONE_MEMBER_ID)
+            throw new PluginError("refused", "Sign in to read what a recipe may use on this kitshn.");
+          const graph = loadGraph(sql);
           const facts = config.context?.() ?? { zone: null, zones: [], trustedOwners: [] };
           const rooms = cardRooms(graph)
             .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now))
@@ -1044,9 +1100,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 ? recipeByRepoId(sql, input.repoId)
                 : recipeByRepo(sql, input.repo);
           // A recipe that the caller may not read answers as one that does not exist.
-          if (stored === null || !readsRecipe(graph, context.caller.memberId, stored, context.now))
-            throw new PluginError("not-found", "No stored recipe.");
-          return stored;
+          const visible =
+            stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+          if (visible === null) throw new PluginError("not-found", "No stored recipe.");
+          return visible;
         },
       }),
       recipe_list: callOp({
@@ -1074,9 +1131,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             .toArray()
             .flatMap((row) => {
               const stored = recipeByRepoId(sql, row.scope_key);
-              return stored !== null && readsRecipe(graph, context.caller.memberId, stored, context.now)
-                ? [stored]
-                : [];
+              const visible =
+                stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+              return visible === null ? [] : [visible];
             })
             .map((stored) => ({
               repoId: stored.repoId,

@@ -548,6 +548,34 @@ describe("kitshn logs", () => {
     expect(out).toEqual(["a\nb"]);
   });
 
+  it("takes the plugin from the stored recipe, so it runs no repo code", async () => {
+    const stored = {
+      repoId: "1",
+      repo: "acme/shop",
+      current: {
+        source: { commit: null, sha256: "a".repeat(64) },
+        inputs: {
+          zone: "example.com",
+          zones: ["example.com"],
+          repo: { owner: "acme", name: "shop", slug: "shop" },
+        },
+        apps: { app: { "cf-app": { assets: { folder: "site" }, hostname: "shop.example.com" } } },
+        cards: { app: "box" },
+        at: 1,
+      },
+      previous: null,
+    };
+    // The recipe in the folder would throw if the CLI ran it.
+    files({ "kitshn.recipe.ts": `throw new Error("repo code ran");\n` });
+    expect(
+      await cli(["logs", "box"], (call) =>
+        call.path === "/op/deploy.recipe_read" ? run(stored) : run({ lines: [] }),
+      ),
+    ).toBe(EXIT.ok);
+    expect(op("deploy.recipe_read")?.input).toEqual({ cardId: "box" });
+    expect(op("cf-app.logs")?.input).toMatchObject({ cardId: "box" });
+  });
+
   it("needs --plugin without a recipe", async () => {
     expect(await cli(["logs", "box"], () => run(null))).toBe(EXIT.usage);
   });

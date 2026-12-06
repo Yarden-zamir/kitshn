@@ -28,6 +28,9 @@ import {
   kernelRequirements,
   roomTarget,
   targetKey,
+  holdsGrant,
+  type ApprovedRoom,
+  type ApprovedWire,
   validateGraph,
   type AnswerRequest,
   type AskDuration,
@@ -84,7 +87,7 @@ import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
-import { approvedWireProblem, createsMembers } from "./suggest.ts";
+import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -914,28 +917,51 @@ async function answer(
     chosenRequirement = { ...cardTarget(chosenPlaceId), level: "control", op: spec.op };
   }
   // A first deploy: the approver may put the card in another Room, a new one included, and pick its exact Wires. A new
-  // Room and a new Member each need `control` on the Room `kitshn`, as `room.create` and `member.set` do.
+  // Room needs what `room.create` needs on the Room `kitshn`, and a new Member what `member.set` needs there. With no
+  // `room`, the approval takes the default that the Ask shows: the suggested Room that does not exist yet, else its Room.
   if ((input.room !== undefined || input.wires !== undefined) && spec.deploy === undefined)
     throw new OpFailure("invalid", "Only the Ask of a first deploy takes room and wires.");
+  const deploy = spec.deploy;
+  const approvedRoom: ApprovedRoom | undefined =
+    input.room ?? (deploy?.missingRoom == null ? undefined : { create: deploy.missingRoom });
   let roomRequirement: Requirement | null = null;
-  if (input.room !== undefined) {
-    if ("create" in input.room) {
+  if (approvedRoom !== undefined) {
+    if ("create" in approvedRoom) {
       if (input.duration !== "once")
-        throw new OpFailure("invalid", "A new Room exists only after the approval: approve it once.");
-      roomRequirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: spec.op };
+        throw new OpFailure(
+          "invalid",
+          `A new Room exists only after the approval: approve it once, or pick an existing Room.`,
+        );
+      roomRequirement = { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "room.create" };
     } else {
-      const { roomId } = input.room;
+      const { roomId } = approvedRoom;
       if (roomId === KITSHN_ROOM_ID || !graph.rooms.has(roomId))
         throw new OpFailure("invalid", `No Room ${roomId} that holds cards.`);
       roomRequirement = { ...roomTarget(roomId), level: "control", op: spec.op };
     }
   }
-  for (const wire of input.wires ?? []) {
+  // The exact Wires that the deploy writes, kept with the approval: the deploy never resolves names again.
+  const approvedWires: readonly ApprovedWire[] | undefined =
+    deploy === undefined ? undefined : (input.wires ?? defaultWires(deploy.wires));
+  const landsIn =
+    approvedRoom === undefined
+      ? roomTarget((deploy?.roomId ?? KITSHN_ROOM_ID) as RoomId)
+      : "create" in approvedRoom
+        ? // A new top-level Room inherits the Room kitshn.
+          roomTarget(KITSHN_ROOM_ID)
+        : roomTarget(approvedRoom.roomId);
+  for (const wire of approvedWires ?? []) {
     const problem = approvedWireProblem(graph, wire);
     if (problem !== null) throw new OpFailure("invalid", problem);
+    // As `wire.set`: nobody gives more than they hold where the Wire lands.
+    if (!holdsGrant(graph, caller.memberId, caller.passkey, wireGrant(landsIn, wire, now), now))
+      throw new OpFailure(
+        "refused",
+        `Refused: a Wire for ${"memberId" in wire.who ? nameOf(graph, wire.who.memberId) : wire.who.create.externalId} gives more than you hold on ${targetKey(landsIn)} (its level, ops, approver, passkey or end).`,
+      );
   }
-  const memberRequirement: Requirement | null = createsMembers(input.wires)
-    ? { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: spec.op }
+  const memberRequirement: Requirement | null = createsMembers(approvedWires)
+    ? { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "member.set" }
     : null;
   // The machine that the approver chooses replaces any machine that the Ask named when it was made, and so does a Room.
   const isPlace = (requirement: Requirement) =>
@@ -1019,8 +1045,8 @@ async function answer(
       by: caller.memberId,
       duration: input.duration,
       ...(chosenPlaceId === null ? {} : { choice: chosenPlaceId }),
-      ...(input.room === undefined ? {} : { room: input.room }),
-      ...(input.wires === undefined ? {} : { wires: input.wires }),
+      ...(approvedRoom === undefined ? {} : { room: approvedRoom }),
+      ...(approvedWires === undefined ? {} : { wires: [...approvedWires] }),
     });
     if (grants.length === 0) return [];
     const writer = new Writer(sql);

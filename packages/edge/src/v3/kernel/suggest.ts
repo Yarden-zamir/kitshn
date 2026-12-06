@@ -12,6 +12,8 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
+  type Target,
+  type WireGrant,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
@@ -209,6 +211,16 @@ export function approvedWireProblem(graph: Graph, wire: ApprovedWire): string | 
   return null;
 }
 
+/** What an approved Wire gives on `target`, for `holdsGrant`. Its end counts from `now`. */
+export const wireGrant = (target: Target, wire: ApprovedWire, now: number): WireGrant => ({
+  ...target,
+  level: wire.level,
+  ops: wire.ops,
+  needsPasskey: wire.needsPasskey,
+  asks: wire.asks,
+  endsAt: wire.expiresIn === null ? null : now + expiresInMs(wire.expiresIn),
+});
+
 /** Whether an approval writes a new Member, which needs `control` on the Room `kitshn`. */
 export const createsMembers = (wires: readonly ApprovedWire[] | undefined) =>
   (wires ?? []).some((wire) => "create" in wire.who);
@@ -231,17 +243,20 @@ export function writeWires(
   graph: Graph,
   options: { readonly cardId: CardId; readonly wires: readonly ApprovedWire[]; readonly now: number },
 ): void {
+  // Two Wires for one new person or repo make one leaf: `graph` predates this loop, so it does not have it.
+  const made = new Map<string, MemberId>();
   for (const wire of options.wires) {
     let who: MemberId;
     if ("memberId" in wire.who) who = wire.who.memberId;
     else {
       const { verifier, externalId: raw } = wire.who.create;
       const externalId = raw.toLowerCase();
-      const found = findLeaf(graph, verifier, externalId);
+      const found = findLeaf(graph, verifier, externalId) ?? made.get(`${verifier}:${externalId}`) ?? null;
       if (found !== null) who = found;
       else {
         // A repo leaf takes the id and the owner set that its verifier gives it, so its first deploy finds it.
         who = (verifier === "repo" ? `repo:${externalId}` : crypto.randomUUID()) as MemberId;
+        made.set(`${verifier}:${externalId}`, who);
         writer.member(who, {
           member: { id: who, kind: "leaf", verifier, externalId, body: { name: externalId } },
           memberIds: [],

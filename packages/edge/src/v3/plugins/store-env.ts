@@ -20,9 +20,17 @@ import {
   type EnvSpec,
 } from "../../../../kitshn/src/v3/env.ts";
 
-/** What the resolver reads of the stores. `value` opens a secret, so it runs only where the caller may use the store. */
+/**
+ * What the resolver reads of the stores. It reads nothing of a store that the caller may not see (`visible`), so a
+ * check never tells whether such a store exists, its kind or its keys. `value` opens a secret, so it runs only where the
+ * caller may use the store.
+ */
 export interface StoreView {
-  /** The kind of a store card, or null when the card is no store or does not exist. */
+  /** The caller views or uses the store. A card that is no store or does not exist is visible only to who sees all. */
+  visible(storeId: string): boolean;
+  /** No card has this id. Only the convention store of an app card asks it (see `resolveKey`). */
+  missing(storeId: string): boolean;
+  /** The kind of a visible store card, or null when the card is no store or does not exist. */
   kind(storeId: string): "secret-store" | "value-store" | null;
   has(storeId: string, key: string): boolean;
   /** Whether previews get the key from the store itself (`allowInPreviews`). */
@@ -38,8 +46,9 @@ export interface Resolved {
   readonly candidates: readonly string[];
   /** Why the key has no usable source although a binding names one. */
   readonly trouble: {
-    readonly status: "ambiguous" | "wrong-kind" | "missing";
-    readonly message: string;
+    readonly status: "ambiguous" | "wrong-kind" | "missing" | "hidden";
+    /** Null for `hidden`: the caller learns nothing of a store that it may not see. */
+    readonly message: string | null;
   } | null;
 }
 
@@ -55,9 +64,11 @@ export function resolveKey(
   const kind = storeKindOf(spec.kind);
   const swapped = (storeId: string) =>
     swap !== null && Object.hasOwn(swap, storeId) ? swap[storeId]! : storeId;
+  const hidden: Resolved = { source: null, candidates: [], trouble: { status: "hidden", message: null } };
   const named = (storeId: string, storeKey: string, via: KeySource["via"]): Resolved => {
     const target = swapped(storeId);
     if (target === null) return { source: null, candidates: [], trouble: null };
+    if (!stores.visible(target)) return hidden;
     const found = stores.kind(target);
     if (found === null)
       return {
@@ -77,16 +88,23 @@ export function resolveKey(
   const alias = bindings.aliases?.[key];
   if (alias !== undefined) return named(alias.storeId, alias.key, "alias");
 
-  const gives = (storeId: string | null): storeId is string =>
-    storeId !== null && stores.kind(storeId) === kind && stores.has(storeId, key);
-  const wired = (bindings.stores ?? []).map(swapped).filter(gives);
+  // Two stores that previews swap to one store are one candidate.
+  const bound = [...new Set((bindings.stores ?? []).map(swapped))].filter((storeId) => storeId !== null);
   const convention = bindings.noConvention === true ? null : swapped(conventionStore(cardId, spec.kind));
+  // Known limit: a convention store that does not exist counts as absent for every caller, so a viewer of the app card
+  // learns whether `<cardId>-secrets` exists. Revisit if a store name ever carries more than its app card tells.
+  const conventionSeen = convention === null || stores.visible(convention) || stores.missing(convention);
+  const gives = (storeId: string | null): storeId is string =>
+    storeId !== null && stores.visible(storeId) && stores.kind(storeId) === kind && stores.has(storeId, key);
+  const wired = bound.filter(gives);
   const fallback = gives(convention) ? convention : null;
   const candidates = [...new Set([...wired, ...(fallback === null ? [] : [fallback])])];
   const pin = bindings.pins?.[key];
   if (pin !== undefined && candidates.includes(swapped(pin) ?? "")) {
     return { source: { storeId: swapped(pin)!, storeKey: key, via: "pin" }, candidates, trouble: null };
   }
+  // A store that the caller may not see could give the key too, so kitshn cannot tell where it comes from.
+  if (bound.some((storeId) => !stores.visible(storeId)) || !conventionSeen) return { ...hidden, candidates };
   if (wired.length > 1)
     return {
       source: null,
@@ -118,10 +136,10 @@ async function checkMode(
     spec.optional === true
       ? { status: "optional", message: null, value: null }
       : { status, message, value: null };
-  if (preview && spec.preview === "block")
-    return { status: "preview-off", message: "the recipe keeps it out of previews", value: null };
-  if (preview && spec.kind === "value" && typeof spec.preview === "object")
-    return { status: "valid", message: null, value: spec.preview.value };
+  if (recipeDecides(spec, preview))
+    return spec.kind === "value" && typeof spec.preview === "object"
+      ? { status: "valid", message: null, value: spec.preview.value }
+      : { status: "preview-off", message: "the recipe keeps it out of previews", value: null };
   if (resolved.trouble !== null)
     return { status: resolved.trouble.status, message: resolved.trouble.message, value: null };
   const source = resolved.source;
@@ -132,10 +150,17 @@ async function checkMode(
   }
   const isCandidate =
     candidate !== null && candidate.storeId === source.storeId && candidate.key === source.storeKey;
-  if (isCandidate && candidate.value === null)
-    return optionalOr("missing", `${source.storeId} would no longer give it`);
-  if (!isCandidate && !stores.has(source.storeId, source.storeKey))
-    return optionalOr("missing", `${source.storeId} has no key ${source.storeKey}`);
+  // Only a `from` or an alias names a store that may lack the key: as with no store, the default stands in.
+  if (isCandidate ? candidate.value === null : !stores.has(source.storeId, source.storeKey)) {
+    if (spec.kind === "value" && spec.default !== undefined)
+      return { status: "default", message: null, value: spec.default };
+    return optionalOr(
+      "missing",
+      isCandidate
+        ? `${source.storeId} would no longer give it`
+        : `${source.storeId} has no key ${source.storeKey}`,
+    );
+  }
   let usePreviewValue = false;
   if (preview) {
     const override = stores.hasPreviewValue(source.storeId, source.storeKey);
@@ -168,6 +193,10 @@ async function checkMode(
     ? { status: "valid", message: null, value }
     : { status: "invalid", message: problem, value: null };
 }
+
+/** A preview takes the key from the recipe itself (`preview: "block"` or a preview value), whatever the stores hold. */
+const recipeDecides = (spec: Exclude<EnvSpec, { kind: "literal" }>, preview: boolean) =>
+  preview && (spec.preview === "block" || (spec.kind === "value" && typeof spec.preview === "object"));
 
 /** A preview loses a key it needs: the store or the recipe keeps it out, and the app does not run without it. */
 const breaksPreview = (spec: EnvSpec, status: KeyStatus) =>
@@ -263,6 +292,15 @@ export async function envValues(
       stores,
       preview ? input.previewSwap : null,
     );
+    // A binding that names a store which is missing, hidden, of the other kind or ambiguous stops the deploy, as it does
+    // in `stores.check`, instead of falling back to the params.
+    if (!recipeDecides(spec, preview) && resolved.trouble !== null) {
+      problems.push({
+        key,
+        message: resolved.trouble.message ?? "comes from a store that this deploy may not see",
+      });
+      continue;
+    }
     if (resolved.source !== null && !stores.usable(resolved.source.storeId)) {
       problems.push({ key, message: `comes from ${resolved.source.storeId}, which this deploy may not use` });
       continue;

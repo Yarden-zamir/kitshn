@@ -11,6 +11,8 @@ import { repoSlug, type Inputs } from "../index.ts";
 
 /** The recipe file of an app repo. */
 export const RECIPE_FILE = "kitshn.recipe.ts";
+/** The recipe file before `kitshn.recipe.ts`, which the CLI no longer reads. */
+const LEGACY_RECIPE_FILE = "kitshn.config.ts";
 
 /** The JavaScript of the `kitshn` module, bundled into the release by scripts/build.ts. */
 declare const KITSHN_RECIPE_RUNTIME: string;
@@ -18,21 +20,24 @@ declare const KITSHN_RECIPE_RUNTIME: string;
 /** How long a recipe may run. A recipe computes values; it does not build. */
 const EVAL_TIMEOUT_MS = 30_000;
 
-/**
- * The variables that the child never sees: what mints GitHub OIDC tokens, the kitshn token, the params file of the
- * workflow and the GitHub tokens. Defense in depth, as for builds (`childEnv`): the child runs as the same user.
- */
-export const STRIPPED_ENV = [
-  "ACTIONS_ID_TOKEN_REQUEST_URL",
+/** The credentials of the parent environment: the child never sees them, and a compiled recipe never holds them. */
+const SECRET_ENV = [
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
   "KITSHN_TOKEN",
-  "KITSHN_PARAMS_JSON",
   "GITHUB_TOKEN",
   "GH_TOKEN",
+  "CLOUDFLARE_API_TOKEN",
+  "NPM_TOKEN",
+  "NODE_AUTH_TOKEN",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
 ] as const;
 
-/** The secret values of the parent environment that a compiled recipe must never hold. */
-const SECRET_ENV = ["KITSHN_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] as const;
+/**
+ * The variables that the child never sees: the credentials, the URL that mints GitHub OIDC tokens and the params file
+ * of the workflow. Defense in depth, as for builds (`childEnv`): the child runs as the same user.
+ */
+export const STRIPPED_ENV = [...SECRET_ENV, "ACTIONS_ID_TOKEN_REQUEST_URL", "KITSHN_PARAMS_JSON"] as const;
 
 export function recipeChildEnv(env: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
@@ -97,7 +102,12 @@ export function evaluateRecipe(
   env: Readonly<Record<string, string | undefined>>,
 ): unknown {
   const file = join(dir, RECIPE_FILE);
-  if (!existsSync(file)) return fail(`${file} does not exist.`);
+  if (!existsSync(file))
+    return fail(
+      existsSync(join(dir, LEGACY_RECIPE_FILE))
+        ? `${LEGACY_RECIPE_FILE} was replaced by ${RECIPE_FILE}: rename it and write it with defineApp or defineApps from "kitshn" (see the kitshn skill).`
+        : `${file} does not exist.`,
+    );
   const runtime = runtimeModule();
   const result = spawnSync(
     nodeBinary(),
@@ -137,7 +147,7 @@ export function evaluateRecipe(
 }
 
 /** Secrets shorter than this match too much text by chance, so the scan skips them. */
-const MIN_SECRET_LENGTH = 6;
+const MIN_SECRET_LENGTH = 8;
 
 /**
  * The names of the secrets whose value the serialized recipe holds, as is or JSON-escaped. Only real secret values

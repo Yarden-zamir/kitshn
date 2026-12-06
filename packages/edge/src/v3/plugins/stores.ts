@@ -2,7 +2,16 @@
 // outside the Durable Object) and `value-store` cards (plain). `view` lists, `use` reads and injects, `control` writes.
 // A pull request preview (section 2.4) gets a key only when its store allows previews, or its preview override value.
 import { SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
-import { cardTarget, evaluateRule, type CardId, type Graph } from "@kitshn/core";
+import {
+  EVERYONE_MEMBER_ID,
+  KITSHN_ROOM_ID,
+  cardTarget,
+  evaluateRule,
+  roomTarget,
+  type CardId,
+  type Graph,
+  type Target,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { AppEnvCheck, KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/context.ts";
 import {
@@ -208,31 +217,56 @@ export function storesPlugin(config: StoresConfig): Plugin {
       throw new PluginError("refused", "A pull request preview cannot change a store.");
   };
 
-  /** The stores as the caller of an env op sees them: it opens a value only of a store that the caller may use. */
+  /**
+   * The stores as the caller of an env op sees them: nothing of a store that it neither views nor uses, so `env`,
+   * `bindings` and `from` never probe which stores or keys exist. It opens a value only of a store that it may use.
+   */
   function viewFor(context: OpContext, graph: Graph): StoreView {
-    const kind = (storeId: string) => {
+    const runs = (target: Target, level: "view" | "use", op: string) =>
+      evaluateRule(
+        graph,
+        {
+          caller: context.caller.memberId,
+          passkey: context.caller.passkey ?? false,
+          requirements: [{ ...target, level, op }],
+        },
+        context.now,
+      ).verdict === "run";
+    const storeCard = (storeId: string) => {
       const card = cards.get(storeId as CardId);
-      return card !== null && (card.kind === SECRET_STORE || card.kind === VALUE_STORE) ? card.kind : null;
+      return card !== null && STORE_KINDS.includes(card.kind) ? card : null;
+    };
+    const usable = (storeId: string) =>
+      storeCard(storeId) !== null && runs(cardTarget(storeId as CardId), "use", "stores.inject");
+    const visible = (storeId: string) =>
+      storeCard(storeId) === null
+        ? // Who views the top Room sees every card, so whether one exists tells them nothing new.
+          runs(roomTarget(KITSHN_ROOM_ID), "view", "stores.check")
+        : runs(cardTarget(storeId as CardId), "view", "stores.check") || usable(storeId);
+    const kind = (storeId: string) => {
+      const card = visible(storeId) ? storeCard(storeId) : null;
+      return card === null ? null : card.kind === SECRET_STORE ? SECRET_STORE : VALUE_STORE;
     };
     return {
+      visible,
+      missing: (storeId) => cards.get(storeId as CardId) === null,
       kind,
       has: (storeId, key) => kind(storeId) !== null && rows.get(storeId, key) !== null,
-      allowsPreview: (storeId, key) => allowsPreview(storeOf(storeId as CardId).data, key),
-      hasPreviewValue: (storeId, key) => rows.get(storeId, overrideKey(key)) !== null,
-      usable: (storeId) =>
-        evaluateRule(
-          graph,
-          {
-            caller: context.caller.memberId,
-            passkey: context.caller.passkey ?? false,
-            requirements: [{ ...cardTarget(storeId as CardId), level: "use", op: "stores.inject" }],
-          },
-          context.now,
-        ).verdict === "run",
+      allowsPreview: (storeId, key) =>
+        kind(storeId) !== null && allowsPreview(storeOf(storeId as CardId).data, key),
+      hasPreviewValue: (storeId, key) =>
+        kind(storeId) !== null && rows.get(storeId, overrideKey(key)) !== null,
+      usable,
       value: (storeId, key, preview) =>
-        plain(storeId as CardId, kind(storeId) === SECRET_STORE, preview ? overrideKey(key) : key),
+        plain(storeId as CardId, storeCard(storeId)?.kind === SECRET_STORE, preview ? overrideKey(key) : key),
     };
   }
+
+  /** A visitor with no login checks no env: what a store gives is not for the public, even of a public app. */
+  const refuseEveryone = (context: OpContext) => {
+    if (context.caller.memberId === EVERYONE_MEMBER_ID)
+      throw new PluginError("refused", "Sign in to check the env of an app.");
+  };
 
   const appsOrOff = (): StoreApps => {
     if (config.apps === undefined) throw new PluginError("offline", "The env ops need the kernel.");
@@ -256,11 +290,14 @@ export function storesPlugin(config: StoresConfig): Plugin {
               env: Schema.optionalKey(EnvSchema),
               bindings: Schema.optionalKey(EnvBindings),
               candidate: Schema.optionalKey(Candidate),
+              /** The `previews.stores` of the recipe that `env` comes from, as `stores.env` takes it. */
+              previewStores: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
             }),
             output: AppEnvCheck,
             ...onCard("view"),
             read: "rule",
             async run(context, input) {
+              refuseEveryone(context);
               const apps = appsOrOff();
               const bindings = apps.bindings(input.cardId);
               if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
@@ -274,7 +311,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
                   appKey: stored?.appKey ?? null,
                   env,
                   bindings: input.bindings ?? bindings,
-                  previewSwap: stored?.previewStores ?? {},
+                  previewSwap: input.previewStores ?? stored?.previewStores ?? {},
                   candidate: input.candidate ?? null,
                 },
                 viewFor(context, apps.graph()),
@@ -350,6 +387,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
             ...onCard("view"),
             read: "rule",
             async run(context, input) {
+              refuseEveryone(context);
               const apps = appsOrOff();
               const { secret } = storeOf(input.cardId);
               const graph = apps.graph();

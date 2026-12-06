@@ -133,31 +133,20 @@
             <svg class="fm-wires" aria-hidden="true"></svg>
             <figure class="card fm-file">
               <div class="fm-file-name"><img src="/favicon.svg" alt="" /><b>Your recipe, compiled</b><span>kitshn.recipe.ts</span></div>
-              <pre class="fm-open"><code><span class="c-kw">import</span> { defineApps } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
+              <pre class="fm-open"><code><span class="c-kw">import</span> { cfApp, compose, defineApps } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
+
+<span class="c-kw">const</span> storage = compose({ file: <span class="c-str">"storage.yaml"</span>, hostname: <span class="c-str">"storage.you.dev"</span>, runsOn: [<span class="c-str">"home"</span>] });
 
 <span class="c-kw">export default</span> defineApps({</code></pre>
               <ul>
-                <li data-part="website"><pre><code>  <span class="c-key">website</span>: {
-    <span class="c-kind k-cf-app">"cf-app"</span>: { assets: { folder: <span class="c-str">"dist"</span> }, hostname: <span class="c-str">"trips.you.dev"</span> },
-    previews: { hostname: <span class="c-str">"trips-pr-{pr}.you.dev"</span> },
-  },</code></pre></li>
-                <li data-part="plans"><pre><code>  <span class="c-key">plans</span>: {
-    <span class="c-kind k-cf-app">"cf-app"</span>: { main: <span class="c-str">"plans.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
-                hostname: <span class="c-str">"plans.you.dev"</span> },
-  },</code></pre></li>
-                <li data-part="reminders"><pre><code>  <span class="c-key">reminders</span>: {
-    <span class="c-kind k-cf-app">"cf-app"</span>: { main: <span class="c-str">"remind.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
-                crons: [<span class="c-str">"0 7 * * *"</span>] },
-  },</code></pre></li>
-                <li data-part="storage" class="home"><pre><code>  <span class="c-key">storage</span>: {
-    <span class="c-kind k-compose">compose</span>: { file: <span class="c-str">"storage.yaml"</span>, hostname: <span class="c-str">"storage.you.dev"</span>,
-               runsOn: [<span class="c-str">"home"</span>] },
-  },</code></pre></li>
-                <li data-part="photos" class="home"><pre><code>  <span class="c-key">photos</span>: {
-    <span class="c-kind k-compose">compose</span>: { file: <span class="c-str">"photos.yaml"</span>, hostname: <span class="c-str">"photos.you.dev"</span>,
-               runsOn: [<span class="c-str">"home"</span>] },
-    needs: { apps: [<span class="c-str">"storage"</span>] },
-  },</code></pre></li>
+                <li data-part="website"><pre><code>  <span class="c-key">website</span>: <span class="c-kind k-cf-app">cfApp</span>({ assets: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"trips.you.dev"</span>, previews: <span class="c-kw">true</span> }),</code></pre></li>
+                <li data-part="plans"><pre><code>  <span class="c-key">plans</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"plans.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
+                hostname: <span class="c-str">"plans.you.dev"</span> }),</code></pre></li>
+                <li data-part="reminders"><pre><code>  <span class="c-key">reminders</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"remind.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
+                    crons: [<span class="c-str">"0 7 * * *"</span>] }),</code></pre></li>
+                <li data-part="storage" class="home"><pre><code>  <span class="c-key">storage</span>,</code></pre></li>
+                <li data-part="photos" class="home"><pre><code>  <span class="c-key">photos</span>: <span class="c-kind k-compose">compose</span>({ file: <span class="c-str">"photos.yaml"</span>, hostname: <span class="c-str">"photos.you.dev"</span>,
+                    runsOn: [<span class="c-str">"home"</span>], needs: [storage] }),</code></pre></li>
               </ul>
               <pre class="fm-close"><code>});</code></pre>
             </figure>
@@ -288,7 +277,7 @@
               </li>
               <li>
                 <i></i>
-                <div><b>The recipe is only read</b><span>kitshn reads your file as plain data and never runs it.</span></div>
+                <div><b>The recipe runs with no keys</b><span>Your <code>kitshn.recipe.ts</code> runs in a short-lived process that gets none of the deploy's credentials, and kitshn refuses any output that holds a secret. kitshn keeps the compiled result as plain data, so the map reads it without running your code.</span></div>
               </li>
             </ol>
             <div class="safe-live">✓ Served</div>

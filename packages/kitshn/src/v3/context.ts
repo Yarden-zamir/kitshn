@@ -37,7 +37,8 @@ export type DeployContext = typeof DeployContext.Type;
  * - `missing`: nothing gives it. `optional`: nothing gives it and the app deploys without it.
  * - `invalid`: the value breaks the rules of the key. `ambiguous`: two wired stores give it and no pin says which.
  * - `wrong-kind`: the store of `from` or of a binding is of the other store kind.
- * - `hidden`: a store gives it, but the caller may not use that store, so kitshn checks only that it is there.
+ * - `hidden`: it comes, or may come, from a store that the caller may not use or see, so kitshn checks nothing of it and
+ *   tells nothing of a store that the caller does not see.
  * - `preview-off`: previews get no value (`preview: false`, or the store keeps it out with no preview value).
  */
 export const KEY_STATUSES = [
