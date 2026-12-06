@@ -75,12 +75,21 @@ function toAnswer(value: unknown): OpAnswer | null {
   return null;
 }
 
-/** A client of the kitshn at `server`. `headers` gives the credentials of each call. */
-export function opClient(server: string, headers: Credentials, fetcher: Fetch = fetch): OpClient {
+/**
+ * A client of the kitshn at `server`. `headers` gives the credentials of each call. `defaults` go with every call, so
+ * the `--intent` and `--passkey` of a command reach each op that it calls; a call's own options win.
+ */
+export function opClient(
+  server: string,
+  headers: Credentials,
+  fetcher: Fetch = fetch,
+  defaults: Pick<CallOptions, "passkey" | "intent"> = {},
+): OpClient {
   const isOidc = (hdrs: Readonly<Record<string, string>>) =>
     Object.entries(hdrs).some(([k, v]) => k.toLowerCase() === "authorization" && v.startsWith("Bearer "));
 
-  async function call(name: string, input: unknown, options: CallOptions = {}): Promise<OpAnswer> {
+  async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
+    const options = { ...defaults, ...own };
     const authHeaders = await headers({ passkey: options.passkey ?? false });
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);

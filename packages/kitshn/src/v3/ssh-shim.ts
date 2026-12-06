@@ -1,11 +1,11 @@
 // `kitshn-ssh`: an ssh for `GIT_SSH_COMMAND` and `rsync -e` (plan #401 section 8). `kitshn-ssh [options] [user@]host
 // command...` runs the command as `exec.run` with stdin and the real exit code, through `kitshn run`.
-// `kitshn-ssh proxy <machine>` is the ProxyCommand of `kitshn ssh`: it joins ssh to the Session of its parent.
+// `kitshn-ssh --kitshn-proxy <machine>` is the ProxyCommand of `kitshn ssh`: it joins ssh to the Session of its parent.
 import { connect } from "node:net";
 import { CliError } from "../cli-error.ts";
 import { runCli } from "./cli.ts";
 import { EXIT, type CliIo } from "./common.ts";
-import { SSH_SOCKET_ENV } from "./remote.ts";
+import { SSH_PROXY_FLAG, SSH_SOCKET_ENV } from "./remote.ts";
 
 /** The ssh options that take a value, as OpenSSH reads them: `-p 22` or `-p22`. */
 const WITH_VALUE = new Set("BbcDEeFIiJLlmOoPpQRSWw");
@@ -21,8 +21,8 @@ export type SshShimArgs =
  * `-l` and `user@`, because a Job runs as the daemon's user. `-G` fails, so git takes it as the `simple` ssh variant.
  */
 export function sshShimArgs(argv: readonly string[]): SshShimArgs {
-  if (argv[0] === "proxy") {
-    if (argv.length !== 2) throw new CliError("kitshn-ssh proxy takes one machine.");
+  if (argv[0] === SSH_PROXY_FLAG) {
+    if (argv.length !== 2) throw new CliError(`kitshn-ssh ${SSH_PROXY_FLAG} takes one machine.`);
     return { kind: "proxy", machine: argv[1]! };
   }
   let stdin = true;
@@ -63,7 +63,8 @@ export function sshShimArgs(argv: readonly string[]): SshShimArgs {
 /** Joins stdin and stdout of this process to the socket that `kitshn ssh` serves. */
 function proxy(io: CliIo): Promise<number> {
   const path = io.env[SSH_SOCKET_ENV];
-  if (!path) throw new CliError(`kitshn-ssh proxy runs under kitshn ssh, which sets ${SSH_SOCKET_ENV}.`);
+  if (!path)
+    throw new CliError(`kitshn-ssh ${SSH_PROXY_FLAG} runs under kitshn ssh, which sets ${SSH_SOCKET_ENV}.`);
   return new Promise((done) => {
     const socket = connect(path);
     socket.on("connect", () => process.stdin.pipe(socket));

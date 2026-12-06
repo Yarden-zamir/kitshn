@@ -119,7 +119,10 @@ export const demoLogs =
 
 const YOU = "you" as MemberId;
 
-/** The Jobs of one app card: a running Action, a lost run, a failed run and a deploy. */
+/**
+ * The Jobs of one card: on riffle a running Action, a lost run, a failed run and a deploy; on studio a run of
+ * another caller, whose output waits for your passkey; on any other card a deploy.
+ */
 function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): JobView[] {
   const job = (id: string, rest: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView => ({
     jobId: `${cardId}-${id}` as JobId,
@@ -135,6 +138,20 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
     ...rest,
   });
   const mine = started.filter((each) => each.cardId === cardId);
+  if (cardId === "studio")
+    return [
+      ...mine,
+      job("df", {
+        kind: "exec.run",
+        state: "succeeded",
+        summary: "df -h /srv",
+        exitCode: 0,
+        caller: "t3-studio" as MemberId,
+        callerName: "t3 on studio",
+        createdAt: now - 12 * MINUTE,
+        endedAt: now - 12 * MINUTE,
+      }),
+    ];
   if (cardId !== "riffle")
     return [...mine, job("deploy", { kind: "deploy", state: "succeeded", createdAt: now - 2 * HOUR })];
   return [
@@ -167,6 +184,10 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
 }
 
 const SPOOL: Readonly<Record<string, { readonly out: string; readonly err: string }>> = {
+  "studio-df": {
+    out: "Filesystem      Size  Used Avail Use% Mounted on\n/dev/nvme0n1p2  916G  861G   55G  94% /srv\n",
+    err: "",
+  },
   "riffle-backfill": {
     out: "backfill: 2026-11-01 → 2026-12-06\nread 18 204 entries\nwrote 18 190 entries\n",
     err: "error: 14 entries have no feed (ids 9912…9925)\nbackfill: exit 3\n",

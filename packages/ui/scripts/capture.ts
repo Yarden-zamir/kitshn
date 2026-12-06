@@ -24,9 +24,10 @@ interface View {
 /**
  * `ask`: the /ask page of the demo exec Ask. `why`: the "Why?" step of a move that asks dana. `actions`: the Action
  * buttons and Jobs of riffle. `logs`: its live logs over a Session. `job`: the output of a failed Job, with its exit.
+ * `gated`: the output of another caller's Job on studio, which waits for your passkey.
  */
-type Shot = "fit" | "full" | "overview" | "settings" | "ask" | "why" | "actions" | "logs" | "job";
-const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job"] as const satisfies readonly Shot[];
+type Shot = "fit" | "full" | "overview" | "settings" | "ask" | "why" | "actions" | "logs" | "job" | "gated";
+const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
 
 const VIEWS: readonly View[] = [
   {
@@ -133,20 +134,31 @@ async function zoomTo(page: Page, lod: Lod) {
   throw new Error(`The map did not reach the ${lod} detail level after 20 zoom clicks.`);
 }
 
-/** Opens the card panel of riffle, the demo app with Actions, Jobs and live logs. */
-async function openRiffle(page: Page) {
+/** Opens the card panel of `title`: riffle is the demo app with Actions, Jobs and live logs. */
+async function openCard(page: Page, title: string) {
   await page
-    .getByRole("button", { name: /^riffle/ })
+    .getByRole("button", { name: new RegExp(`^${title}`) })
     .first()
     .press("Enter");
-  const panel = page.getByRole("dialog", { name: "riffle", exact: true });
+  const panel = page.getByRole("dialog", { name: title, exact: true });
   await panel.waitFor();
   return panel;
 }
 
 async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
   if (shot === "ask") return;
-  const panel = await openRiffle(page);
+  if (shot === "gated") {
+    const studio = await openCard(page, "studio");
+    await studio
+      .getByRole("listitem", { name: "exec.run succeeded" })
+      .getByRole("button", { name: "Output" })
+      .click();
+    const output = studio.getByRole("region", { name: /^Output of/ });
+    await output.getByText("NOT STARTED", { exact: true }).waitFor();
+    await output.scrollIntoViewIfNeeded();
+    return;
+  }
+  const panel = await openCard(page, "riffle");
   if (shot === "why") {
     await panel.getByRole("button", { name: "Move ▾" }).click();
     await panel

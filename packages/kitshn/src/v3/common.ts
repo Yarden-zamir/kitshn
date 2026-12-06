@@ -83,4 +83,6 @@ export interface CliIo {
   readonly sshCommand?: readonly string[];
   /** The processes, signals and route check of `try`. */
   readonly tryDeps?: TryDeps;
+  /** How `asks wait` and `jobs logs --follow` wait between two reads; a timer by default. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
