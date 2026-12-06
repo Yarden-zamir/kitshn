@@ -160,7 +160,7 @@ export interface ExecOpDef<I extends Schema.Top, O extends Schema.Top> {
 
 const defineExecOp = <I extends Schema.Top, O extends Schema.Top>(def: ExecOpDef<I, O>) => def;
 
-/** An Action takes no variables from its caller: it gets them only from its stores (`actionEnvProblem` of jobs.ts). */
+/** An Action takes no variables from its caller: it gets them only from its stores, whose key names the Worker checks. */
 const actionRunInput = Schema.Struct({ cardId: CardId, params: defaultTo(ActionParams, {}), ...runOptions });
 /** `{envNames}`: the names of the variables, which the Worker fills; their values never show. */
 const RUN_ASK = {

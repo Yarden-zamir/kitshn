@@ -741,11 +741,23 @@ async function main() {
         socket.on("error", reject);
         socket.on("close", () => resolve(Buffer.concat(got).equals(bytes)));
       });
-    const [a, b] = await Promise.all([roundTrip(150_000), roundTrip(90_000)]);
+    // A3: a client that half-closes after its upload still gets the whole echo, then the end of the stream.
+    const halfClose = (size: number) =>
+      new Promise<boolean>((resolve, reject) => {
+        const bytes = Buffer.from(Array.from({ length: size }, (_, i) => (i * 17 + size) & 0xff));
+        const got: Buffer[] = [];
+        const socket = netConnect({ port: local, host: "127.0.0.1", allowHalfOpen: true }, () =>
+          socket.end(bytes),
+        );
+        socket.on("data", (chunk: Buffer) => got.push(chunk));
+        socket.on("error", reject);
+        socket.on("close", () => resolve(Buffer.concat(got).equals(bytes)));
+      });
+    const [a, b, c] = await Promise.all([roundTrip(150_000), roundTrip(90_000), halfClose(120_000)]);
     interrupt.send();
     const ran = await forwarding;
     echo.close();
-    expectEqual([a, b, ran.code], [true, true, 0], "echo a, echo b, exit code");
+    expectEqual([a, b, c, ran.code], [true, true, true, 0], "echo a, echo b, a half-closed echo, exit code");
     return `ports ${remote} via localhost:${local}`;
   });
 

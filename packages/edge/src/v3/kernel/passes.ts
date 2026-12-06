@@ -3,7 +3,6 @@
 // spec as the Worker stored it. A Pass lives `PASS_TTL_MS`, opens one Session, and only for the key that it names.
 import {
   MissingError,
-  actionEnvProblem,
   evaluateRule,
   type CardId,
   type Graph,
@@ -13,7 +12,7 @@ import {
   type SessionGrant,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import type { JobSpec, Redeemed } from "../../../../daemon/src/v3/protocol.ts";
+import { actionEnvProblem, type JobSpec, type Redeemed } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import {
   PASS_TTL_MS,
@@ -62,7 +61,7 @@ const sessionsOf = (progress: store.Json | null): readonly SessionGate[] =>
 
 /**
  * A2: the variables that an Action gets, which come only from its stores, or a refusal that names the first one that
- * `actionEnvProblem` refuses. The daemon checks them again.
+ * `actionEnvProblem` refuses. The daemon checks them again with the same rule.
  */
 export function actionEnv(env: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
   for (const name of Object.keys(env)) {
