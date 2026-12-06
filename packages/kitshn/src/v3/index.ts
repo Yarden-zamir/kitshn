@@ -13,5 +13,14 @@ export {
   type Backup,
   type RecipeIssue,
 } from "./recipe.ts";
-export { askLink, credentials, opClient, type Fetch, type OpAnswer, type OpClient } from "./client.ts";
-export { runCli, EXIT, USAGE, type CliIo } from "./cli.ts";
+export {
+  askLink,
+  credentials,
+  opClient,
+  type Credentials,
+  type Fetch,
+  type OpAnswer,
+  type OpClient,
+} from "./client.ts";
+export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, type CliIo } from "./cli.ts";
+export { runSshShim } from "./ssh-shim.ts";

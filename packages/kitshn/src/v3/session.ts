@@ -285,8 +285,10 @@ export class Session {
     }
     const handler = this.#streams.get(frame.stream);
     if (handler !== undefined) return handler(frame);
-    if (!this.#known.has(frame.stream))
-      this.#early.set(frame.stream, [...(this.#early.get(frame.stream) ?? []), frame]);
+    if (this.#known.has(frame.stream)) return;
+    const early = this.#early.get(frame.stream) ?? [];
+    early.push(frame);
+    this.#early.set(frame.stream, early);
   }
 
   #wake() {
