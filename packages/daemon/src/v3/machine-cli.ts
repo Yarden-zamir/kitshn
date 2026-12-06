@@ -101,8 +101,8 @@ export function attestOf(env: Env): string | null {
  *    so Access lets the call in.
  * 2. A credential of the caller's own (`KITSHN_TOKEN`, the Access variables, GitHub Actions OIDC).
  * 3. `--as-machine` (`acts`): the whole machine, with a notice on stderr.
- * 4. With `login`, the `kitshn login` of a person: the app CLI reads its tokens itself (`systemStore` of
- *    `kitshn/v3`), and says to log in when there are none.
+ * 4. With `login`, the `kitshn login` of a person: the caller checked that one lives (`routeOf`), and the app CLI
+ *    reads its tokens itself (`systemStore` of `kitshn/v3`).
  * Else the command fails, so no local process acts as the machine by default. The machine token goes only to the
  * server of machine.json, never to another `--server`.
  */
@@ -363,7 +363,8 @@ export async function runningV3Daemon(
  * How a command reaches kitshn. With a readable machine.json, straight, with the identity of `machineEnv`. Else with
  * a credential of the caller's own, or, with `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`, through the daemon on the plugin
  * socket (`daemonFetch`), which adds the machine's Access service token. With `login`, a command with no identity
- * goes on to the `kitshn login` of a person (`machineEnv`). Else the command fails with the next step.
+ * goes on to the `kitshn login` of a person (`machineEnv`): `live` only while that login lives, so a joined machine with
+ * no login names `--as-machine`; `any` for `kitshn login` itself. Else the command fails with the next step.
  */
 interface Route {
   readonly env: Env;
@@ -380,11 +381,20 @@ async function routeOf(
   files: MachineFiles,
   acts: ActsAsMachine,
   io: MachineIo,
-  login = false,
+  login: "no" | "any" | "live" = "no",
 ): Promise<Route> {
   const read = readMachine(files.machineFile);
   if (read.ok) {
-    return { env: machineEnv(server, io.env, read.machine, acts, io.err, login).env };
+    // The keychain is read only when nothing else names an identity (the order of `machineEnv`).
+    const bare = acts === null && attestOf(io.env) === null && !hasOwnCredential(io.env);
+    if (login === "live" && bare) {
+      const target = server ?? (io.env["KITSHN_SERVER"] || read.machine.server);
+      if (!(await hasLiveLogin(target, io)))
+        throw new CliError(
+          `Run kitshn login to act as yourself on ${target}, or pass ${AS_MACHINE} to act as this machine (or set KITSHN_TOKEN, KITSHN_ATTEST or KITSHN_ATTEST_FILE).`,
+        );
+    }
+    return { env: machineEnv(server, io.env, read.machine, acts, io.err, login !== "no").env };
   }
   if (acts === AS_MACHINE) throw new CliError(`${AS_MACHINE} needs a joined machine, but ${read.problem}.`);
   // attestOf runs first, so an unreadable or empty KITSHN_ATTEST_FILE fails with any credential.
@@ -392,7 +402,7 @@ async function routeOf(
   if (hasOwnCredential(io.env))
     return { env: attest === null ? io.env : { ...io.env, KITSHN_ATTEST: attest } };
   // A login needs a server; with none, the next step is the identity of this machine.
-  if (attest === null && login && (server ?? io.env["KITSHN_SERVER"])) return { env: io.env };
+  if (attest === null && login !== "no" && (server ?? io.env["KITSHN_SERVER"])) return { env: io.env };
   if (attest === null)
     throw new CliError(
       `${read.problem}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
@@ -413,6 +423,14 @@ async function routeOf(
     credentials: async () => ({}),
     ...(daemon.linkSocket === undefined ? {} : { linkSocket: daemon.linkSocket }),
   };
+}
+
+/** Whether a `kitshn login` of a person to the server `target` still works (`liveToken` of `kitshn/v3`). */
+async function hasLiveLogin(target: string, io: MachineIo): Promise<boolean> {
+  if (!URL.canParse(target)) return false;
+  const { liveToken, systemStore } = await import("kitshn/v3");
+  const tokens = await (io.login ?? systemStore(io.env)).read(new URL(target).origin);
+  return liveToken(tokens?.kitshn ?? null) !== null;
 }
 
 /** One request to kitshn with the credentials of the CLI. Returns the JSON body; a refusal throws. */
@@ -543,7 +561,13 @@ async function app(
   const run = (routed: MachineIo) => (shim ? runSshShim(args, routed) : runCli(args, routed));
   if (!SERVER_COMMANDS.has(command)) return run(io);
   const server = shim || typeof values.server !== "string" ? null : values.server;
-  const route = await routeOf(server, files, asMachine ? AS_MACHINE : null, io, true);
+  const route = await routeOf(
+    server,
+    files,
+    asMachine ? AS_MACHINE : null,
+    io,
+    command === "login" ? "any" : "live",
+  );
   return run({ ...io, ...route });
 }
 

@@ -746,9 +746,11 @@ describe("the commands that call kitshn on a joined machine", () => {
 
   it("acts as the machine only with --as-machine, and says so on stderr", async () => {
     const m = joined();
-    // With no identity, an app command goes on to the `kitshn login` of a person, never to the machine.
+    // With no identity and no live `kitshn login`, an app command names both ways, and never acts as the machine.
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(1);
-    expect(m.err.at(-1)).toContain("run kitshn login to log in to https://kit.example as a person");
+    expect(m.err.at(-1)).toBe(
+      "kitshn: Run kitshn login to act as yourself on https://kit.example, or pass --as-machine to act as this machine (or set KITSHN_TOKEN, KITSHN_ATTEST or KITSHN_ATTEST_FILE).",
+    );
     expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toContain(
       "Set KITSHN_ATTEST, KITSHN_ATTEST_FILE, KITSHN_TOKEN, or pass --as-machine to act as this machine.",
@@ -775,7 +777,7 @@ describe("the commands that call kitshn on a joined machine", () => {
       ["op", "card.delete", '{"cardId":"app"}'],
     ]) {
       expect(await runMachineCommand(m.app(argv), m.io)).toBe(1);
-      expect(m.err.at(-1)).toContain("run kitshn login");
+      expect(m.err.at(-1)).toContain("pass --as-machine");
     }
     expect(m.calls).toEqual([]);
     // An identity of the environment works, and the machine token goes to no other server.
@@ -791,6 +793,30 @@ describe("the commands that call kitshn on a joined machine", () => {
       ),
     ).toBe(1);
     expect(away.calls).toEqual([]);
+  });
+
+  it("goes on as the person of a live kitshn login, and kitshn login itself needs none", async () => {
+    const jwt = (exp: number) =>
+      `e30.${Buffer.from(JSON.stringify({ exp, email: "me@example.com" })).toString("base64url")}.sig`;
+    const reads: string[] = [];
+    const m = joined();
+    const io = (exp: number): MachineIo => ({
+      ...m.io,
+      login: {
+        read: async (origin) => (reads.push(origin), { kitshn: jwt(exp), sessions: null, passkey: null }),
+        write: async () => "test",
+      },
+    });
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), io(exp))).toBe(0);
+    expect(m.calls[0]?.headers).toMatchObject({ "cf-access-token": jwt(exp) });
+    expect(m.calls[0]?.headers).not.toHaveProperty("cf-access-client-id");
+    expect(reads[0]).toBe("https://kit.example");
+    // A login that ends within a minute counts as none.
+    expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), io(Date.now() / 1000))).toBe(
+      1,
+    );
+    expect(m.err.at(-1)).toContain("pass --as-machine");
   });
 
   it("never acts as the machine when KITSHN_ATTEST_FILE is empty or missing", async () => {

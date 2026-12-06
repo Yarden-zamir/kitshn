@@ -20,7 +20,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
@@ -639,6 +639,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       identity,
       version: options.version,
       os: `${process.platform} ${process.arch}`,
+      ...osUser(),
       host,
       grants,
       access,
@@ -821,4 +822,14 @@ export async function startMachine(
     stop();
   };
   return stopAll;
+}
+
+/** D4: the OS user of this daemon for `status`, or nothing when the OS has no entry for it (`exec.ssh` stays off). */
+function osUser(): { readonly user?: string } {
+  try {
+    const { username } = userInfo();
+    return username === "" ? {} : { user: username };
+  } catch {
+    return {};
+  }
 }

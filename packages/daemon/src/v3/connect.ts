@@ -190,6 +190,8 @@ export interface ConnectionDeps {
   readonly identity: MachineIdentity;
   readonly version: string;
   readonly os: string;
+  /** D4: the OS user that the daemon runs as, the only principal of `exec.ssh`; missing when the OS names none. */
+  readonly user?: string;
   readonly host: PluginHost;
   readonly grants: GrantTable;
   readonly access: AccessTable;
@@ -321,6 +323,7 @@ export class Connection {
       version: this.deps.version,
       os: this.deps.os,
       plugins: this.deps.host.report(),
+      ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
       ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
     });
   }
