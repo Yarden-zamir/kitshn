@@ -173,13 +173,12 @@ describe("kitshn deploy", () => {
     expect(op("nix.deploy")).toBeDefined();
   });
 
-  it("sends runsOn, room and public, and names card as the way out of a deploy outside GitHub Actions", async () => {
+  it("sends runsOn and room, and names card as the way out of a deploy outside GitHub Actions", async () => {
     files({
       "kitshn.config.ts": recipe(`{
         app: {
           compose: { file: "compose.yml", hostname: "demo.example.com", runsOn: ["docker", "arch:arm64"] },
           room: "Games",
-          public: true,
         },
         site: { "cf-app": { assets: { folder: "site" } } },
       }`),
@@ -199,7 +198,6 @@ describe("kitshn deploy", () => {
       cardId: null,
       runsOn: ["docker", "arch:arm64"],
       room: "Games",
-      public: true,
     });
     expect(err.join("\n")).toContain("set card in kitshn.config.ts");
     expect(op("compose.deploy")).toBeUndefined();
@@ -298,7 +296,7 @@ describe("kitshn deploy", () => {
       "kitshn.config.ts": recipe(`{
         app: {
           compose: { file: "compose.yml", hostname: "demo.example.com" },
-          previews: { hostname: "demo-pr-{pr}.example.com", public: true },
+          previews: { hostname: "demo-pr-{pr}.example.com", room: "family" },
         },
       }`),
       "compose.yml": "services: { app: { image: nginx } }\n",
@@ -329,8 +327,7 @@ describe("kitshn deploy", () => {
       cardId: "app-demo-1-prod",
       pr: 42,
       hostname: "demo-pr-42.example.com",
-      public: true,
-      roomId: null,
+      roomId: "family",
     });
     expect(op("compose.deploy")?.input).toMatchObject({
       cardId: "app-demo-1-pr-42",

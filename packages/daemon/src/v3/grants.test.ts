@@ -66,15 +66,14 @@ describe("grant table (K-706)", () => {
 
   it("decodes the table that placeGrantTable in @kitshn/core computes", () => {
     const graph = buildGraph({
-      rooms: [{ id: "lab" as RoomId, parentRoomId: null, name: "Lab", public: false }],
+      rooms: [{ id: "lab" as RoomId, parentRoomId: null, name: "Lab" }],
       cards: [
-        { id: C("mac"), kind: "place", placeId: null, roomId: "lab" as RoomId, public: false, body: null },
+        { id: C("mac"), kind: "place", placeId: null, roomId: "lab" as RoomId, body: null },
         {
           id: C("app"),
           kind: "compose-app",
           placeId: C("mac"),
           roomId: "lab" as RoomId,
-          public: false,
           body: null,
         },
       ] satisfies Card[],

@@ -50,7 +50,7 @@ export function stateText(state: StateSummary): string {
     const entry = state.rooms.find((each) => each.id === id);
     if (entry === undefined) return;
     const indent = "  ".repeat(depth);
-    lines.push(`${indent}${depth === 0 ? "room" : "folder"} ${entry.name}${entry.public ? "  public" : ""}`);
+    lines.push(`${indent}${depth === 0 ? "room" : "folder"} ${entry.name}`);
     for (const wire of entry.wires) lines.push(`${indent}  wire ${wireText(wire)}`);
     for (const card of state.cards.filter((each) => each.roomId === id)) {
       lines.push(`${indent}  card ${cardLine(card, places)}`);
@@ -123,9 +123,7 @@ export function diagnosticsText(diagnosis: Diagnostics): string {
     lines.push(
       `${label("room")}${room.name} (${room.id})${parentRoom === null ? "" : ` in ${parentRoom.name}`}`,
     );
-    lines.push(
-      `${label("public")}${card.public ? "yes" : "no"}${card.publicView && !card.public ? " (from its Room)" : ""}`,
-    );
+    lines.push(`${label("public")}${card.publicView ? "yes (an everyone Wire)" : "no"}`);
     if (machine !== null) lines.push(`${label("machine")}${machineText(machine)}`);
     if (card.status !== null) {
       const facts = card.status.facts.map((fact) => `${fact.label}: ${fact.value}`);

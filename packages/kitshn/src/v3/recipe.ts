@@ -310,8 +310,6 @@ const App = Schema.Struct({
   card: Schema.optionalKey(CardId),
   /** The Room (name or id) of a new card. kitshn reads it only when a first deploy creates the card. */
   room: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
-  /** True to open a new card to everyone. kitshn reads it only when a first deploy creates the card. */
-  public: Schema.optionalKey(Schema.Boolean),
   /** Branch that `push` deploys from (defaults to the repo's default branch in GitHub Actions). */
   branch: Schema.optionalKey(Text),
   /** K-820: the apps that deploy first. */
@@ -323,14 +321,12 @@ const App = Schema.Struct({
   /**
    * Pull request previews:
    * - `hostname`: preview address pattern with `{pr}` (e.g. `app-pr-{pr}.example.com`). Enables ephemeral PR cards.
-   * - `public`: true to open previews to everyone (view); default false (private / `room` or Owner).
-   * - `room`: optional Room id for non-public previews.
+   * - `room`: the Room id of new previews; default Private.
    * - `stores`: swap a store for another store card, or `null` to leave it out.
    */
   previews: Schema.optionalKey(
     Schema.Struct({
       hostname: Schema.optionalKey(PreviewHostname),
-      public: Schema.optionalKey(Schema.Boolean),
       room: Schema.optionalKey(RoomId),
       stores: Schema.optionalKey(Schema.Record(CardId, Schema.NullOr(CardId))),
     }),
@@ -443,10 +439,10 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   // Docker takes only lowercase project names, and the daemon names the project after the card.
   if (field === "compose" && app.card !== undefined && !COMPOSE_PROJECT.test(app.card))
     issue("card", `A Compose card id is lowercase letters, digits, - and _; ${app.card} is not.`);
-  if ((app.room !== undefined || app.public !== undefined) && cardOf(key, app) !== null)
+  if (app.room !== undefined && cardOf(key, app) !== null)
     issue(
       "",
-      "Set room and public only on a compose or cf-app app without card: they set up the card that a first deploy creates.",
+      "Set room only on a compose or cf-app app without card: it sets up the card that a first deploy creates.",
     );
   if (field === "cf-app") {
     const cf = app["cf-app"]!;

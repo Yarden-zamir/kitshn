@@ -351,7 +351,6 @@ async function ensureCard(
     cardId: null,
     ...(field === "compose" ? { runsOn: [...(app.compose!.runsOn ?? ["docker"])] } : {}),
     room: app.room ?? null,
-    ...(app.public === undefined ? {} : { public: app.public }),
   });
   // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.
   if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid")
@@ -433,7 +432,6 @@ async function deployApp(
       cardId: prodCardId,
       pr,
       hostname: previewHostname,
-      public: app.previews?.public ?? false,
       roomId: app.previews?.room ?? null,
     })) as { cardId: string };
     targetCardId = ensured.cardId;
