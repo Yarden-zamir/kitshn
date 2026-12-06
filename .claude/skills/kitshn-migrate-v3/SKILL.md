@@ -51,4 +51,4 @@ license: MIT
 
 - **Rollback:** Restore the Durable Object via 30-day PITR first (`importV2` renames `jobs` → `v2_jobs`, so a v2 bundle alone fails), then re-bootstrap the pre-cutover `edge-<version>`.
 - **Emergency reconciler stop:** Set `KITSHN_V3_RECONCILE=0` (`secret_text`).
-- **After all daemons and app repos move to v3:** Delete `logs-bridge.ts` and any remaining `p-*` cards.
+- **After all daemons and app repos move to v3:** Delete any remaining `p-*` cards.

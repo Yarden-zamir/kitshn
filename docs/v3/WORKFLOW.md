@@ -29,7 +29,7 @@ coordinator thread ── briefs ──► one agent per area (own worktree, own
 - One agent owns one area / work package slice. Two agents never work on features that touch the same files.
 - Each agent saves its progress so a restart loses nothing: commit `PLAN.md` in the first minutes, push, open a draft PR with a checklist, push after each step that builds, and delete `PLAN.md` before the final commit.
 - An agent ends with one message that starts with `FINAL REPORT` naming the PR URL, head SHA, checks state, and any open issues.
-- Knowledge lives in three places only: `AGENTS.md`, `.claude/skills/`, and `docs/`. No private coordinator scratch notes.
+- Knowledge lives in three places only: `AGENTS.md` (which `CLAUDE.md` imports), `.claude/skills/`, and `docs/`. No private coordinator scratch notes.
 
 **kitshn v3:**
 - kitshn v3 is live on **`main`**. All PRs target `main` (`--base main`).
@@ -50,7 +50,7 @@ coordinator thread ── briefs ──► one agent per area (own worktree, own
 - The clone uses a bare + worktree layout (`.bare/`, `_shared/`, and one folder per branch).
 - Each agent works only in its own isolated worktree (`delegate_task` with `isolation: "worktree"` or `git --git-dir ../.bare worktree add ../<name> -b <type>/<name> origin/main`).
 - Branch names and commits use conventional commits (`feat/`, `fix/`, `docs/`, `ci/`, `test/`, `refactor/`). Never credit an AI, model, or tool in commits.
-- After a batch of merges, remove merged worktrees with `scripts/prune-worktrees.sh` (`--dry-run` first).
+- After a batch of merges, remove merged worktrees with `scripts/prune-worktrees.sh main` (`--dry-run` first).
 
 **kitshn v3:**
 - All feature and fix PRs target `main` (`--base main`).
@@ -67,7 +67,8 @@ coordinator thread ── briefs ──► one agent per area (own worktree, own
 - Steps, failures, and queue traps: `.claude/skills/kitshn-pr-flow/SKILL.md`.
 
 **kitshn v3:**
-- Required local & CI gate: `pnpm run check` (`format:check`, `lint`, `typecheck`, `test` across `workerd` and Bun).
+- Required local & CI gate: `pnpm run check` (`format:check`, `lint`, `typecheck`, `test` across `workerd` and Bun). CI also runs the `workerd lockstep` step and the UI bundle guard. Their traps are in `.claude/skills/kitshn-pr-flow/SKILL.md`.
+- A different Claude model reviews every substantive PR before it is queued (`.claude/skills/kitshn-coordinate/SKILL.md`).
 - `scripts/queue-pr.sh <n>` enables auto-merge (and calls GraphQL `enqueuePullRequest` if a merge queue is active and `gh pr merge --auto` stalls).
 
 ---

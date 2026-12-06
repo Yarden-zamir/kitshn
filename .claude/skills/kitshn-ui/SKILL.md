@@ -120,8 +120,15 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 
 - **Map on mobile:** Top-aligned room-snap with thumb-reachable controls.
 - **Standalone Approval route (`/ask/<askId>`):** Separate Vite entry point (`ask.html`, <= 15 KB gzip route-own code + shared React 19 chunk) that never imports the map canvas. Must fit one phone screen: header (`ASK 1 OF N`, status pill, `Map ↗`), caller → target + command block, Duration strip (`Once`, `15m`, `1h`, `24h`, `∞`), Scope strip (`This card` / `Whole Room`, `This op` / `Full level`), live 1-line Wire preview, and sticky bottom bar (`Deny` 35% / `Approve · <duration>` 65%).
+- **Shared CSS counts against the `/ask` budget:** `styles/primitives.css` loads in every entry, so `bundle-guard.ts` counts it in the 15 KB. Put CSS that only the map uses in `app/app.css` or next to its map component.
 
-## 5. Done Checklist
+## 5. Map Rules
+
+- **Passive site previews never download:** a locked `SitePreview` frame never gets `allow-downloads`. Only a frame that the viewer unlocked (double-click or `Interact`) gets it. `site-meta` marks a binary or attachment response as not frameable (for a `file` card, from the R2 object type), so the card shows its summary and no frame. **Reason:** a click on a card must never start a file download.
+- **The `kitshn` top Room is not on the map:** its Wires reach every card, so the Access Matrix shows them as inherited `via kitshn` chips.
+- **One diff view for a change of access:** every view that shows who gains or loses access through a change uses `rooms/MatrixDiff.tsx`. Do not build a second diff view.
+
+## 6. Done Checklist
 
 - [ ] Strict radius grammar respected (`12px` / `8px` / `5px` / `4px`; `50%` only for LEDs & resize knobs).
 - [ ] Zero native `title` tooltips, `<select>`, or unstyled form controls.

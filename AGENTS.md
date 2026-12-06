@@ -60,7 +60,7 @@ The kitshn 2 code is gone. `docs/internals/` holds the `K-` rules that code, CI,
 
 Follow the documentation rules of upstream T3 Code. Most code changes need no doc change: agents can read the code.
 
-- Knowledge lives in three places only: this file, `.claude/skills/`, and `docs/`.
+- Knowledge lives in three places only: this file, `.claude/skills/`, and `docs/`. `CLAUDE.md` only imports this file, so Claude Code loads it too.
 - `docs/v3/` holds the v3 design and status. `docs/internals/` holds one file per topic: decisions and their reasons, constraints across components, and traps that the source does not show. Before you add a line, ask what a maintainer gets wrong without it.
 - Do not enumerate features, fields or UI states, narrate control flow, or append PR summaries. Types, tests and code are the record. A local reason goes in a short code comment.
 - `docs/user/` holds task guides for users. `docs/operations/` holds maintainer procedures.
