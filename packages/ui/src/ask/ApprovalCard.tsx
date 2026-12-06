@@ -217,7 +217,7 @@ export function ApprovalCard({
             <Tag tone="violet">{ask.level}</Tag>
           </div>
           <pre className="ask-cmd mono">{ask.command}</pre>
-          {ask.reason !== null && <p className="ask-reason">“{ask.reason}”</p>}
+          {ask.intent !== null && <p className="ask-reason">“{ask.intent}”</p>}
           {move}
         </section>
 

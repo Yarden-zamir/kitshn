@@ -1916,7 +1916,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       { roomId: "family", name: "Family by agent" },
       {
         "x-kitshn-attest": token,
-        "x-kitshn-ask-reason": encodeURIComponent("tidy the map"),
+        "x-kitshn-intent": encodeURIComponent("tidy the map"),
       },
     );
     expect(asked.status).toBe(202);

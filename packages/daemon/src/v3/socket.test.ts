@@ -344,14 +344,14 @@ describe("local plugin socket", () => {
       op: "card.move",
       input: { cardId: "t3", toRoomId: "dev" },
       subject: "agents",
-      reason: "tidy up",
+      intent: "tidy up",
     });
     expect(await client.reply("o1")).toMatchObject({ ok: true, data: { cardId: "new" } });
     const [call] = calls;
     expect(call?.url).toBe("https://kit.example/op/card.move");
     expect(call?.headers.get("cf-access-client-id")).toBe("m1-client");
     expect(call?.headers.get("cf-access-client-secret")).toBe("m1-secret");
-    expect(call?.headers.get("x-kitshn-ask-reason")).toBe("tidy%20up");
+    expect(call?.headers.get("x-kitshn-intent")).toBe("tidy%20up");
     expect(call?.headers.get("x-kitshn-plugin")).toBeNull();
     const check = await verifyAttestation(call!.headers.get("x-kitshn-attest")!, () => key!.x, 1_000_001);
     expect(check).toMatchObject({ ok: true, payload: { subject: "agents", exp: 1_000_000 + 5 * 60 * 1000 } });

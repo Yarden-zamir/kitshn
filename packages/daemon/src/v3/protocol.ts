@@ -463,7 +463,8 @@ export const PluginMessage = Schema.Union([
     subject: Schema.optionalKey(Text),
     labels: Schema.optionalKey(Labels),
     group: Schema.optionalKey(PluginName),
-    reason: Schema.optionalKey(Text),
+    /** Why the plugin asks, if the call makes an Ask (`INTENT_HEADER`). */
+    intent: Schema.optionalKey(Text),
   }),
   /**
    * `GET /api/asks/<askId>` with the machine's Access service token, as `subject` when it is set. The daemon answers

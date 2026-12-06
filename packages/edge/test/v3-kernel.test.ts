@@ -27,6 +27,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import {
+  INTENT_HEADER,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   buildGraph,
@@ -42,7 +43,7 @@ import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
-import { ASK_DURATION_HEADER, ASK_REASON_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import {
   MACHINE_OFFLINE_GRACE_MS,
   OFFLINE_SINCE_KEY,
@@ -804,14 +805,14 @@ describe("/mcp", () => {
     expect(byName.get("stores.set")?.annotations.readOnlyHint).toBe(false);
   });
 
-  it("answers an Ask with its link and passes _reason and _duration to the approver", async () => {
+  it("answers an Ask with its link and passes _intent and _duration to the approver", async () => {
     const object = await seed();
     const asked = await rpc(object, "agent", {
       id: 4,
       method: "tools/call",
       params: {
         name: "card.set_public",
-        arguments: { cardId: "app", public: true, _reason: "launch day", _duration: "1h" },
+        arguments: { cardId: "app", public: true, _intent: "launch day", _duration: "1h" },
       },
     });
     const content = asked.result?.["structuredContent"] as { askId: string; askUrl: string; state: string };
@@ -821,7 +822,7 @@ describe("/mcp", () => {
     const read = await op(object, "ana", "ask.read", { askId: content.askId });
     expect(read.body.data).toMatchObject({
       state: "pending",
-      reason: "launch day",
+      intent: "launch day",
       requestedDuration: "1h",
       askUrl: content.askUrl,
     });
@@ -1360,13 +1361,13 @@ describe("admin and the Private room", () => {
 });
 
 describe("rich askView", () => {
-  it("names the caller, target and approver, and keeps the reason, the windows and who answered", async () => {
+  it("names the caller, target and approver, and keeps the intent, the windows and who answered", async () => {
     const object = await seed();
     const asked = await request(object, "agent", "/op/card.set_public", {
       method: "POST",
       body: JSON.stringify({ cardId: "app", public: true }),
       headers: {
-        [ASK_REASON_HEADER]: encodeURIComponent("Share the build — for the review"),
+        [INTENT_HEADER]: encodeURIComponent("Share the build — for the review"),
         [ASK_DURATION_HEADER]: "1h",
       },
     });
@@ -1380,7 +1381,7 @@ describe("rich askView", () => {
       cardName: "app.txt",
       roomId: "team",
       roomName: "team",
-      reason: "Share the build — for the review",
+      intent: "Share the build — for the review",
       requestedDuration: "1h",
       approverName: "ana",
       answeredBy: null,

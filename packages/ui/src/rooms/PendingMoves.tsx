@@ -323,9 +323,9 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
           <span>{whoLine(move)}</span>
           <span className="muted mono">expires {endsIn(ask.expiresAt, now)}</span>
         </p>
-        {ask.reason !== null && (
+        {ask.intent !== null && (
           <blockquote className="pending-reason">
-            <span className="label">Reason</span> {ask.reason}
+            <span className="label">Reason</span> {ask.intent}
           </blockquote>
         )}
         {move.mine && (

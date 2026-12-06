@@ -18,6 +18,7 @@ import {
   effectiveAudience,
   evaluateAnswer,
   evaluateRule,
+  evaluateWireSet,
   getCard,
   getRoom,
   isOpName,
@@ -172,13 +173,13 @@ export function pluginCardRefusal(
 
 /** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
 export interface AskHint {
-  readonly reason: string | null;
+  readonly intent: string | null;
   readonly requestedDuration: AskDuration;
   /** The labels of an attested plugin subject; null for any other caller. */
   readonly labels: Readonly<Record<string, string>> | null;
 }
 
-export const NO_ASK_HINT: AskHint = { reason: null, requestedDuration: "once", labels: null };
+export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null };
 
 /** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
@@ -330,6 +331,7 @@ async function run(
       ? ({ kind: "run", approval: null } as const)
       : gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
+  if (call.op === "wire.set") capWire(graph, caller, call.input, now);
   const used = gated.approval;
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
@@ -448,6 +450,21 @@ function gate(
       now,
     ),
   };
+}
+
+/**
+ * Plan decision (b): `wire.set` refuses a Wire that gives more than the caller holds on its target, so a holder of
+ * `ops: ["*"]` cannot give itself or another Member a full Wire or an `exec.*` Wire.
+ */
+function capWire(graph: Graph, caller: Caller, wire: OpInput<"wire.set">, now: number): void {
+  const request = { caller: caller.memberId, passkey: caller.passkey, wire };
+  if (evaluateWireSet(graph, request, now).verdict === "run") return;
+  if (!caller.passkey && evaluateWireSet(graph, { ...request, passkey: true }, now).verdict === "run")
+    throw new OpFailure("passkey", "This Wire needs a passkey: retry on /op/passkey/wire.set.");
+  throw new OpFailure(
+    "refused",
+    `Refused: the Wire gives more than you hold on ${targetKey(asTarget(wire))} (its level, ops, approver, passkey or end).`,
+  );
 }
 
 // ── Plugin ops ──────────────────────────────────────────────────────────────
@@ -686,7 +703,7 @@ function createAsk(
       needsPasskey: needsPasskey(graph, caller, requirement, now),
     })),
     usedAt: null,
-    reason: caller.ask.reason,
+    intent: caller.ask.intent,
     ...(caller.ask.labels === null ? {} : { labels: caller.ask.labels }),
     requestedDuration: caller.ask.requestedDuration,
     ...(ask.placeCriteria === undefined ? {} : { placeCriteria: { runsOn: [...ask.placeCriteria.runsOn] } }),
@@ -736,9 +753,11 @@ function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
 function grantShape(
   graph: Graph,
   spec: AskSpec,
-  requirement: Requirement,
+  entry: AskSpec["pending"][number],
   scope: { targetScope: "card" | "room"; opScope: "op" | "level" },
+  endsAt: number | null,
 ): GrantShape {
+  const { requirement } = entry;
   const target: Target =
     scope.targetScope === "room" && requirement.targetKind === "card"
       ? roomTarget(getCard(graph, requirement.targetId).roomId)
@@ -746,7 +765,13 @@ function grantShape(
   if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID)
     throw new OpFailure("invalid", "The Private room holds no Wires: grant on this card instead.");
   const op = requirement.op ?? spec.op;
-  return { ...target, level: requirement.level, ops: scope.opScope === "op" ? [op] : null };
+  return {
+    ...target,
+    level: requirement.level,
+    ops: scope.opScope === "op" ? [op] : null,
+    needsPasskey: entry.needsPasskey,
+    endsAt,
+  };
 }
 
 /**
@@ -881,7 +906,8 @@ function answer(
     chosenRequirement === null
       ? spec.requirements
       : [...spec.requirements.filter((requirement) => !isPlace(requirement)), chosenRequirement];
-  const endsAt = input.duration === "once" ? null : DURATIONS[input.duration];
+  const window = input.duration === "once" ? null : DURATIONS[input.duration];
+  const endsAt = window === null ? null : now + window;
   const pendingWithChoice =
     chosenRequirement === null
       ? spec.pending
@@ -900,10 +926,10 @@ function answer(
           shape: grantShape(
             graph,
             spec,
-            entry.requirement,
+            entry,
             entry.requirement === chosenRequirement ? { ...input, targetScope: "card" } : input,
+            endsAt,
           ),
-          entry,
         }));
   const check = (passkey: boolean): Run | Refuse => {
     const request = (grant: GrantShape | null): AnswerRequest => ({
@@ -936,19 +962,9 @@ function answer(
     });
     if (grants.length === 0) return [];
     const writer = new Writer(sql);
-    const ids = grants.map(({ shape, entry }) => {
+    const ids = grants.map(({ shape }) => {
       const id = crypto.randomUUID();
-      writer.wire(id, {
-        id,
-        targetKind: shape.targetKind,
-        targetId: shape.targetId,
-        who: askCaller,
-        level: shape.level,
-        ops: shape.ops,
-        needsPasskey: entry.needsPasskey,
-        asks: null,
-        endsAt: endsAt === null ? null : now + endsAt,
-      });
+      writer.wire(id, { id, ...shape, who: askCaller, asks: null });
       return id as WireId;
     });
     commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
@@ -1025,7 +1041,7 @@ function readAsk(
     askUrl: askUrl(host, ask.id),
     op: spec.op,
     text: spec.text,
-    reason: spec.reason,
+    intent: spec.intent,
     callerName: nameOf(graph, ask.caller),
     approverName: nameOf(graph, ask.approver),
     requestedDuration: spec.requestedDuration,

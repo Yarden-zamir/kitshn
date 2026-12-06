@@ -2,6 +2,8 @@
 import {
   KITSHN_ROOM_ID,
   ASK_DURATIONS,
+  INTENT_HEADER,
+  INTENT_MAX_CHARS,
   cardTarget,
   effectiveAudience,
   evaluateRule,
@@ -42,15 +44,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns } from "../plugins/sql.ts";
-import {
-  ASK_REASON_MAX_CHARS,
-  answerableAsks,
-  argsHash,
-  askUrl,
-  askView,
-  pendingAsks,
-  type AskSpec,
-} from "./asks.ts";
+import { answerableAsks, argsHash, askUrl, askView, pendingAsks, type AskSpec } from "./asks.ts";
 import {
   accessAudiences,
   resolveContent,
@@ -169,29 +163,28 @@ export const TAB_TAG = "kitshn:tab";
 
 /** The JSON input of an op with a raw body (`body: "bytes"`, such as `files.publish`): the body holds the bytes. */
 export const INPUT_HEADER = "x-kitshn-input";
-/** Why the caller asks, URI-encoded, if the call makes an Ask. The approver sees it as the caller's own words. */
-export const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 /** The window (`ASK_DURATIONS`) that the caller asks for, if the call makes an Ask. */
 export const ASK_DURATION_HEADER = "x-kitshn-ask-duration";
 
 /** The Ask hint of an `/op` request, or a message that says what is wrong with its headers. */
 function askHint(request: Request): AskHint | string {
-  const rawReason = request.headers.get(ASK_REASON_HEADER);
-  let reason: string | null = null;
-  if (rawReason !== null) {
+  // Why the caller asks, URI-encoded. The approver sees it as the caller's own words.
+  const rawIntent = request.headers.get(INTENT_HEADER);
+  let intent: string | null = null;
+  if (rawIntent !== null) {
     try {
-      reason = decodeURIComponent(rawReason).trim() || null;
+      intent = decodeURIComponent(rawIntent).trim() || null;
     } catch {
-      return `${ASK_REASON_HEADER} is not URI-encoded text.`;
+      return `${INTENT_HEADER} is not URI-encoded text.`;
     }
-    if (reason !== null && reason.length > ASK_REASON_MAX_CHARS)
-      return `${ASK_REASON_HEADER} holds at most ${ASK_REASON_MAX_CHARS} characters.`;
+    if (intent !== null && intent.length > INTENT_MAX_CHARS)
+      return `${INTENT_HEADER} holds at most ${INTENT_MAX_CHARS} characters.`;
   }
   const rawDuration = request.headers.get(ASK_DURATION_HEADER);
   const requestedDuration =
     rawDuration === null ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
   if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { reason, requestedDuration, labels: null };
+  return { intent, requestedDuration, labels: null };
 }
 
 /**

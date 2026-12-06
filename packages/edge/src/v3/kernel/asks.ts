@@ -23,9 +23,6 @@ import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** The longest reason that a caller gives for an Ask, on `/op` (a header) and on `/mcp` (`_reason`). */
-export const ASK_REASON_MAX_CHARS = 500;
-
 /** The mobile Approval page of an Ask. Without a known admin host, the link is relative to the kitshn host. */
 export const askUrl = (host: string | null, askId: string) =>
   `${host === null ? "" : `https://${host}`}/ask/${encodeURIComponent(askId)}`;
@@ -58,8 +55,12 @@ const AskSpec = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ requirement: RequirementSchema, needsPasskey: Schema.Boolean })),
   /** When the re-send of a one-shot approval ran (K-1714); null until then. */
   usedAt: Schema.NullOr(Schema.Number),
-  /** Why the caller asks, in its own words; null when it gave none. Shown as the caller's text, never trusted. */
-  reason: Schema.NullOr(Schema.String),
+  /**
+   * Why the caller asks, in its own words (`INTENT_HEADER`); null when it gave none. Shown as the caller's text, never
+   * trusted. A stored row from before the rename holds `reason` instead: the schema 3 migration rewrites each `asks`
+   * row with `json_set(json_remove(spec, '$.reason'), '$.intent', json_extract(spec, '$.reason'))`.
+   */
+  intent: Schema.NullOr(Schema.String),
   /** The labels that a machine attested for a plugin subject (`x-kitshn-attest`). Caller data, never trusted. */
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The window that the caller asks for. The approver's duration strip starts there. */
@@ -254,7 +255,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,
     roomName: roomId === null ? null : (room?.name ?? roomId),
-    reason: spec.reason,
+    intent: spec.intent,
     labels: spec.labels ?? null,
     requestedDuration: spec.requestedDuration,
     placeRunsOn: spec.placeCriteria ? [...spec.placeCriteria.runsOn] : null,

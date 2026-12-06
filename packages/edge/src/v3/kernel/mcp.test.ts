@@ -1,6 +1,6 @@
 import { kernelOps, opNames, type AskId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { ASK_REASON_MAX_CHARS } from "./asks.ts";
+import { INTENT_MAX_CHARS } from "@kitshn/core";
 import { MCP_PASSKEY_MESSAGE, handleMcp, kernelTools, type McpAskHint, type McpRun } from "./mcp.ts";
 import type { AnyOpResult } from "./op.ts";
 
@@ -33,7 +33,7 @@ describe("kernel tools", () => {
       expect(tool.annotations).toEqual({ readOnlyHint: read, destructiveHint: !read });
       // A write can make an Ask, so it offers the Ask arguments; a read does not.
       const properties = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
-      expect("_reason" in properties).toBe(!read);
+      expect("_intent" in properties).toBe(!read);
     }
     expect(kernelTools.find((tool) => tool.name === "ask.read")?.annotations.readOnlyHint).toBe(true);
   });
@@ -55,23 +55,23 @@ describe("tools/call", () => {
     });
   });
 
-  it("strips _reason and _duration from the op input and passes them as the Ask hint", async () => {
+  it("strips _intent and _duration from the op input and passes them as the Ask hint", async () => {
     const { calls, run } = fakeRun({ ok: true, data: {} });
-    await callTool(run, "card.move", { cardId: "c", toRoomId: "r", _reason: "  ship it  ", _duration: "1h" });
+    await callTool(run, "card.move", { cardId: "c", toRoomId: "r", _intent: "  ship it  ", _duration: "1h" });
     expect(calls).toEqual([
       {
         name: "card.move",
         input: { cardId: "c", toRoomId: "r" },
-        hint: { reason: "ship it", requestedDuration: "1h" },
+        hint: { intent: "ship it", requestedDuration: "1h" },
       },
     ]);
     await callTool(run, "card.move", { cardId: "c", toRoomId: "r" });
-    expect(calls[1]?.hint).toEqual({ reason: null, requestedDuration: "once" });
+    expect(calls[1]?.hint).toEqual({ intent: null, requestedDuration: "once" });
   });
 
   it.each([
-    ["a reason that is no text", { _reason: 5 }],
-    ["a reason that is too long", { _reason: "x".repeat(ASK_REASON_MAX_CHARS + 1) }],
+    ["an intent that is no text", { _intent: 5 }],
+    ["an intent that is too long", { _intent: "x".repeat(INTENT_MAX_CHARS + 1) }],
     ["an unknown window", { _duration: "2d" }],
   ])("refuses %s as a tool error and runs no op", async (_, args) => {
     const { calls, run } = fakeRun({ ok: true, data: {} });

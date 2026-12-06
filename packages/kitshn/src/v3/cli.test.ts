@@ -424,19 +424,19 @@ describe("kitshn op", () => {
     expect(JSON.parse(out.join("\n"))).toEqual({ changeId: "c" });
   });
 
-  it("sends --reason URI-encoded, and no reason header without it", async () => {
-    const reason = "ship the fix — PR 12";
-    const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`, "--reason", reason], () =>
+  it("sends --intent URI-encoded, and no intent header without it", async () => {
+    const intent = "ship the fix — PR 12";
+    const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`, "--intent", intent], () =>
       ask("a1"),
     );
     expect(code).toBe(EXIT.asked);
-    expect(server.calls[0]?.headers["x-kitshn-ask-reason"]).toBe(encodeURIComponent(reason));
+    expect(server.calls[0]?.headers["x-kitshn-intent"]).toBe(encodeURIComponent(intent));
     expect(err.join("\n")).toContain("/ask/a1");
     await server.close();
     expect(
       await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`], () => run({ changeId: "c" })),
     ).toBe(EXIT.ok);
-    expect(server.calls[0]?.headers["x-kitshn-ask-reason"]).toBeUndefined();
+    expect(server.calls[0]?.headers["x-kitshn-intent"]).toBeUndefined();
   });
 
   it("writes the bytes of a stream op", async () => {

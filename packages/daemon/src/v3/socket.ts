@@ -13,7 +13,7 @@
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
 //   With no attestation, it forwards only the compose log reads, as the machine (logs-bridge.ts).
-import type { CardId, DaemonGrants } from "@kitshn/core/client";
+import { INTENT_HEADER, type CardId, type DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
   BARE_PLUGIN_OPS,
@@ -56,9 +56,6 @@ export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"]
 
 /** The attestation of one `call-op` lives this long: it proves one call, not a session. */
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
-
-/** The Ask reason header of `/op` (kernel/do.ts). */
-const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 
 /** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
 const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
@@ -461,7 +458,7 @@ class PluginSession {
         now,
       );
     }
-    if (message.reason !== undefined) headers[ASK_REASON_HEADER] = encodeURIComponent(message.reason);
+    if (message.intent !== undefined) headers[INTENT_HEADER] = encodeURIComponent(message.intent);
     const response = await (this.deps.fetch ?? fetch)(
       new URL(`/op/${message.op}`, this.deps.identity.server),
       {

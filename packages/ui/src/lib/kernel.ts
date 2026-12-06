@@ -77,7 +77,7 @@ export interface KernelAsk {
   /** null: the card is gone. */
   readonly roomId: string | null;
   readonly roomName: string | null;
-  readonly reason: string | null;
+  readonly intent: string | null;
   readonly requestedDuration: AskDuration;
   /** The labels that a deploy machine needs besides `deploy`; null: the Ask does not pick a machine. */
   readonly placeRunsOn: readonly string[] | null;
@@ -147,7 +147,7 @@ export function decodeAsk(value: unknown): KernelAsk {
     ["id", "caller", "callerName", "approver", "approverName", "op", "text"].every(
       (key) => typeof value[key] === "string",
     ) &&
-    ["cardId", "cardName", "roomId", "roomName", "reason", "answeredBy", "answeredByName"].every((key) =>
+    ["cardId", "cardName", "roomId", "roomName", "intent", "answeredBy", "answeredByName"].every((key) =>
       stringOrNull(value[key]),
     ) &&
     (value.callerVerifier === null || VERIFIERS.some((each) => each === value.callerVerifier)) &&

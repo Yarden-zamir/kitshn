@@ -8,6 +8,7 @@ import {
   getCard,
   inheritanceChain,
   opPatternCovers,
+  ownerPlace,
   isPublic,
   leavesOf,
   type GraphInput,
@@ -203,6 +204,12 @@ describe("inheritance", () => {
     expect(isPublic(open, onCard("p"))).toBe(true);
     expect(isPublic(open, onCard("doc"))).toBe(false);
     expect(isPublic(open, onRoom("pubFolder"))).toBe(true);
+  });
+
+  it("names the place that runs a card: the place card itself, or its placeId", () => {
+    expect(ownerPlace(getCard(graph, C("box")))).toBe("box");
+    expect(ownerPlace(getCard(graph, C("app")))).toBe("box");
+    expect(ownerPlace(getCard(graph, C("doc")))).toBeNull();
   });
 
   it("throws on an unknown target", () => {

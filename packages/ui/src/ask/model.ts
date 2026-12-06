@@ -79,7 +79,7 @@ export interface AskView {
   readonly level: Level;
   /** The exact text that the approval binds to (K-1714). */
   readonly command: string;
-  readonly reason: string | null;
+  readonly intent: string | null;
   /** The window that the caller asked for. The strip starts there. */
   readonly requested: Duration;
   /** The approval must go through the passkey route (K-1723). */

@@ -474,7 +474,7 @@ const clip = (text: string, max: number) => (text.length <= max ? text : `${text
 /** The push of a new Ask, in the shape that `packages/ui/public/sw.js` shows. A tap opens `path`, the Approval UI of the Ask. */
 export function askPushMessage(graph: Graph, ask: store.Ask) {
   const spec = decodeSpec(ask.spec);
-  const body = spec.reason === null ? spec.text : `${spec.text}\nWhy: ${spec.reason}`;
+  const body = spec.intent === null ? spec.text : `${spec.text}\nWhy: ${spec.intent}`;
   return {
     id: `ask:${ask.id}`,
     tag: `ask:${ask.id}`,

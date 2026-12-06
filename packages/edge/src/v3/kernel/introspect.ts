@@ -258,7 +258,7 @@ const askSummary = (ask: store.Ask, graph: Graph, now: number): typeof AskSummar
     text: view.text,
     cardId: view.cardId,
     roomId: view.roomId,
-    reason: view.reason,
+    intent: view.intent,
     createdAt: view.createdAt,
     expiresAt: view.expiresAt,
   };

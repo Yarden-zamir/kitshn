@@ -12,7 +12,9 @@ import {
   getLeaf,
   higherLevel,
   isOpName,
+  ownerPlace,
   placeGrantTable,
+  runsOn,
   type Card,
   type CardId,
   type Graph,
@@ -173,15 +175,14 @@ export function acceptExposures(
     const { cardId, service, httpHostHeader } = exposure;
     const hostname = exposure.hostname.toLowerCase();
     const owner = claimed.get(hostname);
-    const problem =
-      graph.cards.get(cardId)?.placeId !== placeId
-        ? `the card ${cardId} does not run on ${placeId}`
-        : (tunnelHostProblem(hostname, rules.zone, reserved, rules.extraZones) ??
-          (owner !== undefined && owner !== cardId
-            ? `${hostname} belongs to the card ${owner}`
-            : taken.has(hostname)
-              ? `${hostname} is in the report twice`
-              : null));
+    const problem = !runsOn(graph, cardId, placeId)
+      ? `the card ${cardId} does not run on ${placeId}`
+      : (tunnelHostProblem(hostname, rules.zone, reserved, rules.extraZones) ??
+        (owner !== undefined && owner !== cardId
+          ? `${hostname} belongs to the card ${owner}`
+          : taken.has(hostname)
+            ? `${hostname} is in the report twice`
+            : null));
     if (problem !== null) {
       dropped.push({ cardId, hostname, reason: problem });
       continue;
@@ -1125,7 +1126,7 @@ function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[
     .toArray();
   const cards: CardAccess[] = [];
   for (const card of graph.cards.values()) {
-    if (card.placeId !== placeId) continue;
+    if (ownerPlace(card) !== placeId) continue;
     const prefix = (kind: string) => (kind === ACCESS_KIND ? `app:${card.id}:` : appKey(card.id, ""));
     const auds = [
       ...new Set(rows.filter((row) => row.key.startsWith(prefix(row.kind))).map((row) => row.aud)),
@@ -1162,14 +1163,14 @@ function reachOf(
   };
   const peers: Peer[] = [];
   for (const card of graph.cards.values()) {
-    if (card.placeId === null || card.placeId === placeId) continue;
+    const machineId = ownerPlace(card);
+    if (machineId === null || machineId === placeId) continue;
     const address = tunnels.get(card.id) ?? bodyAddress(card);
     if (address === null) continue;
     const level = daemonGrants(graph, card.id, now)
       .rows.filter((row) => row.leafId === leaf)
       .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
-    if (level !== null)
-      peers.push({ cardId: card.id, machineId: card.placeId, address, kind: card.kind, level });
+    if (level !== null) peers.push({ cardId: card.id, machineId, address, kind: card.kind, level });
   }
   return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }

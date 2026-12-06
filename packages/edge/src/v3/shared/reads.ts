@@ -124,7 +124,7 @@ export const AskSummary = Schema.Struct({
   text: Schema.String,
   cardId: Schema.NullOr(Schema.String),
   roomId: Schema.NullOr(Schema.String),
-  reason: Schema.NullOr(Schema.String),
+  intent: Schema.NullOr(Schema.String),
   createdAt: Schema.Number,
   expiresAt: Schema.Number,
 });

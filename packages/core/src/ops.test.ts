@@ -1,6 +1,15 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { CardId, Level, MemberId, RoomId, Wire } from "./model.ts";
-import { CARD_BODY_MAX_CHARS, decodeOpInput, isOpName, opNames, type OpInput, type OpName } from "./ops.ts";
+import { renderAsk } from "./ask.ts";
+import {
+  CARD_BODY_MAX_CHARS,
+  decodeOpInput,
+  isOpName,
+  kernelOps,
+  opNames,
+  type OpInput,
+  type OpName,
+} from "./ops.ts";
 
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
 const samples = {
@@ -140,6 +149,18 @@ describe("OpRegistry", () => {
       placeId: "m1",
       labels: [],
     });
+  });
+
+  it("renders the Ask template of every op from its input", () => {
+    for (const name of opNames) {
+      const ask = kernelOps[name].ask;
+      if (ask === undefined) continue;
+      const input = decodeOpInput(name, samples[name]) as Record<string, unknown>;
+      expect(() => renderAsk(ask, input), name).not.toThrow();
+    }
+    expect(renderAsk(kernelOps["card.move"].ask!, samples["card.move"])).toBe(
+      "move the card c1 to the Room r1",
+    );
   });
 
   it("knows its op names", () => {

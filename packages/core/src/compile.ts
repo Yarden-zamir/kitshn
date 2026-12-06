@@ -7,6 +7,7 @@ import {
   atLeast,
   cardTarget,
   higherLevel,
+  ownerPlace,
   type CardId,
   type Graph,
   type Level,
@@ -160,7 +161,7 @@ export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonG
   };
 }
 
-/** The grant table of one machine: every card that runs on the place. */
+/** The grant table of one machine: every card that runs on the place, its own place card included. */
 export function placeGrantTable(
   graph: Graph,
   placeId: CardId,
@@ -168,7 +169,7 @@ export function placeGrantTable(
 ): ReadonlyMap<CardId, DaemonGrants> {
   const table = new Map<CardId, DaemonGrants>();
   for (const card of graph.cards.values())
-    if (card.placeId === placeId) table.set(card.id, daemonGrants(graph, card.id, now));
+    if (ownerPlace(card) === placeId) table.set(card.id, daemonGrants(graph, card.id, now));
   return table;
 }
 

@@ -86,9 +86,9 @@ kitshn share <file|localhost:<port>> --card <id> --hostname <name>
 kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]
                                                run one compose, cf-app or site app on 127.0.0.1, with store
                                                values from .env.local and --env; --check stops after the route check
-kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [--reason <text>]
+kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [--intent <text>]
                                                call any kernel or plugin op; --input reads the JSON input
-                                               from a file, or from stdin with -; --reason tells the
+                                               from a file, or from stdin with -; --intent tells the
                                                approver why, if the call waits for approval
 Every command but check and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret> or a GitHub
 Actions OIDC token. An op that waits for approval prints its /ask link and exits 3: run it again once approved.`;
@@ -887,7 +887,7 @@ const OPTIONS = {
   passkey: { type: "boolean" },
   body: { type: "string" },
   input: { type: "string" },
-  reason: { type: "string" },
+  intent: { type: "string" },
   port: { type: "string" },
   env: { type: "string", multiple: true },
   check: { type: "boolean" },
@@ -969,7 +969,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<ExitCo
         return await op(client, io, name, json, {
           passkey: values.passkey ?? false,
           ...(body === undefined ? {} : { body }),
-          ...(values.reason === undefined ? {} : { reason: values.reason }),
+          ...(values.intent === undefined ? {} : { intent: values.intent }),
         });
       }
     }

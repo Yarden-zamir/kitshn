@@ -1,6 +1,6 @@
 // The `/op` client of the CLI (docs/v3/architecture.md section 6.1): the same endpoint as the UI and `/mcp`, so the
 // CLI has exact agent parity and no route of its own. Type-only import of the core.
-import type { OpError, OpName, OpOutput } from "@kitshn/core/client";
+import { INTENT_HEADER, type OpError, type OpName, type OpOutput } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
 
 /** The answer of one op: its output, a byte stream, an Ask to wait on, or an error. */
@@ -19,8 +19,8 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
-  /** Why the caller asks. If the call makes an Ask, the approver sees it (`ASK_REASON_HEADER`). */
-  readonly reason?: string;
+  /** Why the caller asks. If the call makes an Ask, the approver sees it (`INTENT_HEADER`). */
+  readonly intent?: string;
 }
 
 export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
@@ -35,8 +35,6 @@ export interface OpClient {
 
 /** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */
 export const INPUT_HEADER = "x-kitshn-input";
-/** Why the caller asks, URI-encoded. The same name as `ASK_REASON_HEADER` of the Worker. */
-export const ASK_REASON_HEADER = "x-kitshn-ask-reason";
 /** A plugin attestation (`KITSHN_ATTEST`). The same name as `ATTEST_HEADER` of `@kitshn/edge/attest`. */
 export const ATTEST_HEADER = "x-kitshn-attest";
 
@@ -90,7 +88,7 @@ export function opClient(
       method: "POST",
       headers: {
         ...authHeaders,
-        ...(options.reason === undefined ? {} : { [ASK_REASON_HEADER]: encodeURIComponent(options.reason) }),
+        ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
         ...(options.body === undefined
           ? { "content-type": "application/json" }
           : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
