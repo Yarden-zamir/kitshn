@@ -309,6 +309,28 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       ).toBe("refused");
   });
 
+  it("answers a viewer the same whether the convention store of an app is hidden, no store, or does not exist", async () => {
+    const object = await seed();
+    // web-secrets is a store that bob does not see; api has no api-secrets; cms-secrets is a card but no store.
+    await inDb(object, (sql) => {
+      for (const id of ["api", "cms", "cms-secrets"]) {
+        putCard(sql, { id, kind: "compose-app", placeId: null, roomId: "team", body: { name: id } });
+        putWire(sql, wire(`w-bob-${id}`, { targetKind: "card", targetId: id, who: "bob", level: "view" }));
+      }
+    });
+    const env = { DB: { kind: "secret" }, LOG: { kind: "value", type: "string", default: "info" } };
+    const keysOf = async (cardId: string) =>
+      (await data(object, bob, "stores.check", { cardId, env, bindings: {} }))["keys"];
+    const hidden = await keysOf("web");
+    expect(hidden).toEqual(await keysOf("api"));
+    expect(hidden).toEqual(await keysOf("cms"));
+    expect(statuses({ keys: hidden })).toEqual({ DB: "missing/missing", LOG: "default/default" });
+    // Who sees the store still gets the key from it.
+    expect(
+      statuses(await data(object, ana, "stores.check", { cardId: "web", env, bindings: {} })),
+    ).toMatchObject({ DB: "valid/valid" });
+  });
+
   it("agrees with stores.env on a key that its store lacks, a store that does not exist, and preview swaps", async () => {
     const object = await seed();
     await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
@@ -700,6 +722,48 @@ describe("the suggest of a first deploy (K-819)", () => {
       expect(getRoom(sql, "team")).not.toBeNull();
       const wires = [...loadGraph(sql).wires.values()].filter((each) => each.targetId === shopCard);
       expect(wires.map((each) => each.who)).toEqual(["repo:acme/shop"]);
+    });
+  });
+
+  it("skips an approved Wire whose Member or approver is deleted before the deploy writes it", async () => {
+    const object = await seed();
+    const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
+    const approved = (who: Record<string, unknown>, asks: string | null) => ({
+      who,
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks,
+      expiresIn: null,
+    });
+    const wires = [
+      approved({ memberId: "bob" }, null),
+      approved({ create: { verifier: "person", externalId: "carol@example.com" } }, "family"),
+      approved({ memberId: "eve" }, null),
+    ];
+    expect(
+      (await op(object, ana, "ask.answer", approve(askId, { room: { roomId: "team" }, wires }))).body.ok,
+    ).toBe(true);
+    // No Wire names bob or Family as approver yet, so member.delete lets both go between the approval and the deploy.
+    for (const memberId of ["bob", "family"])
+      expect((await op(object, ana, "member.delete", { memberId })).body.ok).toBe(true);
+
+    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
+      created: true,
+      skipped: [
+        "the Wire for Family: no Member named Family",
+        "the Wire for Nobody: no Member named Nobody",
+        "the Wire for bob: No Member bob.",
+        "the Wire for carol@example.com: No Member family to ask.",
+      ],
+    });
+    await inDb(object, (sql) => {
+      const graph = loadGraph(sql);
+      expect(findLeaf(graph, "person", "carol@example.com")).toBeNull();
+      const whos = [...graph.wires.values()]
+        .filter((each) => each.targetId === shopCard)
+        .map((each) => each.who);
+      expect(whos.sort()).toEqual(["eve", "repo:acme/shop"]);
     });
   });
 

@@ -211,7 +211,6 @@ export function demoEnvOps({
   // The demo viewer holds the top Room, so it sees every store and may use it.
   const view: StoreView = {
     visible: () => true,
-    missing: (storeId) => cardOf(storeId) === null,
     kind(storeId) {
       const found = cardOf(storeId);
       return found !== null && isStoreCard(found) ? (found.kind as "secret-store" | "value-store") : null;

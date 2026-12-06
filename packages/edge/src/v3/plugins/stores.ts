@@ -221,7 +221,6 @@ export function storesPlugin(config: StoresConfig): Plugin {
     };
     return {
       visible,
-      missing: (storeId) => cards.get(storeId as CardId) === null,
       kind,
       has: (storeId, key) => kind(storeId) !== null && rows.get(storeId, key) !== null,
       allowsPreview: (storeId, key) =>

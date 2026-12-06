@@ -621,7 +621,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               asks: null,
               endsAt: null,
             });
-            writeWires(sql, writer, current, { cardId, wires, now });
+            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now }));
             commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, now, null);
             return placed;
           });
@@ -780,7 +780,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
             if (wires.length === 0) return;
             const writer = new Writer(sql);
-            writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now });
+            skipped.push(...writeWires(sql, writer, graph, { cardId: previewId, wires, now: context.now }));
             commit(
               sql,
               writer,

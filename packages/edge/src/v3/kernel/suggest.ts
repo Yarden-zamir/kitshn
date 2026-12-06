@@ -236,16 +236,27 @@ export function writeRoom(writer: Writer, graph: Graph, room: ApprovedRoom | nul
   return roomId;
 }
 
-/** Writes the new leaf Members and the Wires of a new card in `writer`, after the card itself. */
+/**
+ * Writes the new leaf Members and the Wires of a new card in `writer`, after the card itself. It skips a Wire whose
+ * Member or approver `graph` no longer has, such as one that `member.delete` removed after the approval, and returns
+ * why, one line per skipped Wire.
+ */
 export function writeWires(
   sql: SqlStorage,
   writer: Writer,
   graph: Graph,
   options: { readonly cardId: CardId; readonly wires: readonly ApprovedWire[]; readonly now: number },
-): void {
+): string[] {
+  const skipped: string[] = [];
   // Two Wires for one new person or repo make one leaf: `graph` predates this loop, so it does not have it.
   const made = new Map<string, MemberId>();
   for (const wire of options.wires) {
+    const problem = approvedWireProblem(graph, wire);
+    if (problem !== null) {
+      const label = "memberId" in wire.who ? wire.who.memberId : wire.who.create.externalId;
+      skipped.push(`the Wire for ${label}: ${problem}`);
+      continue;
+    }
     let who: MemberId;
     if ("memberId" in wire.who) who = wire.who.memberId;
     else {
@@ -286,4 +297,5 @@ export function writeWires(
       endsAt: wire.expiresIn === null ? null : options.now + expiresInMs(wire.expiresIn),
     });
   }
+  return skipped;
 }
