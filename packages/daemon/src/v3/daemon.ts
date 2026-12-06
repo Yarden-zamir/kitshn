@@ -5,7 +5,6 @@ import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
 import { LEASE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/edge/session";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import {
   type Stats,
   chmodSync,
@@ -22,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
 import { bindMetricsPort } from "../pin.ts";
@@ -60,7 +59,7 @@ import {
   socketAccess,
 } from "./socket.ts";
 import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
-import type { DaemonConfig } from "./main.ts";
+import { type DaemonConfig, selfCommand } from "./main.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, compose builds, and the self-update. */
@@ -143,14 +142,6 @@ const PLATFORM: Platform =
 
 /** A status pings kitshn for at most this long; `kitshn status` waits a little longer for the daemon. */
 export const STATUS_PING_MS = 2500;
-
-/** The argv that starts this binary again: the compiled binary alone, or `bun main.ts` in development and tests. */
-export function selfCommand(): Argv {
-  const runtime = basename(process.execPath).toLowerCase();
-  return runtime === "bun" || runtime === "bun.exe"
-    ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))]
-    : [process.execPath];
-}
 
 /**
  * The argv that starts a job-shim. Under a systemd service, a stop of the daemon ends every process of its cgroup,

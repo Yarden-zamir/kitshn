@@ -11,7 +11,7 @@ import {
 } from "@kitshn/edge/session";
 import { createServer } from "node:net";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { selfCommand } from "./daemon.ts";
+import { selfCommand } from "./main.ts";
 import { type JobEvent, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import type { JobSpec, Redeemed } from "./protocol.ts";
@@ -247,7 +247,11 @@ describe("the session endpoint", () => {
   );
 
   it("dials only the ports of the spec, and carries bytes both ways on each stream", async () => {
-    const echo = createServer((socket) => socket.pipe(socket));
+    let ended = 0;
+    const echo = createServer((socket) => {
+      socket.pipe(socket);
+      socket.on("close", () => (ended += 1));
+    });
     await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
     onTestFinished(() => void echo.close());
     const echoPort = (echo.address() as { port: number }).port;
@@ -260,6 +264,9 @@ describe("the session endpoint", () => {
     c.send({ channel: "dial", stream: 1, port: echoPort });
     c.send({ channel: "stdin", stream: 1, bytes: new TextEncoder().encode("ping") });
     await until(() => c.text("stdout", 1) === "ping", "the echo");
+    // A close of the client ends the stream both ways, as the CLI reads it.
+    c.send({ channel: "close", stream: 1 });
+    await until(() => ended === 1, "the end of the TCP connection");
     c.send({ channel: "dial", stream: 2, port: echoPort === 1 ? 2 : 1 });
     await until(
       () => c.frames.some((frame) => frame.channel === "close" && frame.stream === 2),

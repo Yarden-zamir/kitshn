@@ -3,10 +3,10 @@
 // A request to `/<cardId>/<path>` goes to `https://<address of the card>/<path>`, only for a card in the reach list
 // that the Worker pushed. HTTP streams both ways; a WebSocket upgrade becomes a byte tunnel. Ported from the K-1609
 // proxy of kitshn 2, with the card id in place of `<provider>/<machine id>`.
-// A Session (plan #401) goes through it too: `/<session host>/session?pass=<id>` reaches the session endpoint of that
-// machine, so an agent with no machine token opens Sessions. Access sees this machine; the Pass decides.
+// A Session (plan #401) goes through it too: `/<placeId>/session?pass=<id>` reaches the session host of that machine,
+// so an agent with no machine token opens Sessions. Access sees this machine; the Pass decides.
 import type { CardId } from "@kitshn/core/client";
-import { SESSION_HOST_PREFIX, SESSION_PATH, sessionHostname } from "@kitshn/edge/session";
+import { SESSION_PATH, sessionHostname } from "@kitshn/edge/session";
 import { once } from "node:events";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
@@ -67,8 +67,9 @@ const HOP_HEADERS: ReadonlySet<string> = new Set([
 /**
  * Where a link request goes, or why it cannot. The address of a peer must be a bare hostname (no scheme, path, port,
  * user or space), so a reach list can never send the machine's credentials anywhere else. A first segment with the
- * session prefix names a session host: only `sessionHostname` of the zone, and only its session path. Never throws:
- * both the HTTP and the WebSocket path answer a refusal. `cardId` is null for a Session, which History does not list.
+ * session path after a place id that is no peer goes to the session host of that place (`sessionHostname` in the zone).
+ * Never throws: both the HTTP and the WebSocket path answer a refusal. `cardId` is null for a Session, which History
+ * does not list.
  */
 export function linkTarget(
   reach: ReachTable,
@@ -79,19 +80,12 @@ export function linkTarget(
   | { readonly cardId: CardId | null; readonly target: URL }
   | { readonly error: string; readonly status: number } {
   const [, cardId = "", ...rest] = url.pathname.split("/");
-  if (cardId.startsWith(SESSION_HOST_PREFIX)) {
-    const suffix = zone === null ? null : `.${zone}`;
-    const placeId =
-      suffix !== null && cardId.endsWith(suffix)
-        ? cardId.slice(SESSION_HOST_PREFIX.length, -suffix.length)
-        : null;
-    if (placeId === null || zone === null || sessionHostname(placeId, zone) !== cardId)
-      return { error: `${cardId} is no session host of this kitshn.`, status: 403 };
-    if (`/${rest.join("/")}` !== SESSION_PATH)
-      return { error: `a session host takes only ${SESSION_PATH}.`, status: 404 };
-    return { cardId: null, target: new URL(`${scheme}://${cardId}${SESSION_PATH}${url.search}`) };
-  }
   const peer = reach.get(cardId as CardId);
+  if (peer === null && `/${rest.join("/")}` === SESSION_PATH) {
+    const host = zone === null ? null : sessionHostname(cardId, zone);
+    if (host === null) return { error: `the place ${cardId} has no session host.`, status: 403 };
+    return { cardId: null, target: new URL(`${scheme}://${host}${SESSION_PATH}${url.search}`) };
+  }
   if (peer === null) return { error: `this machine reaches no card ${cardId}.`, status: 403 };
   // `http` is for tests only (`LinkOptions.scheme`): their peers listen on a loopback port.
   const testPeer = scheme === "http" && peer.address.startsWith("127.0.0.1:");

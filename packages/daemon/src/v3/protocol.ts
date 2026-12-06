@@ -734,7 +734,7 @@ export interface LocalStatus {
   readonly sessionProblem?: string | null;
   /** Why `exec.ssh` does not work on this machine; null when it does. */
   readonly sshProblem?: string | null;
-  /** The link proxy: a CLI with no machine token opens Sessions through it (`KITSHN_LINK_SOCKET`). */
+  /** The link proxy: a CLI with no machine token opens Sessions through it (`linkSocket` of the app CLI). */
   readonly linkSocket?: string;
 }
 

@@ -136,6 +136,8 @@ class Session {
   #kind: SessionKind | null = null;
   readonly #sendCredit = new Map<number, number>();
   readonly #recvLeft = new Map<number, number>();
+  /** Streams that ended: their output goes nowhere, and a write that waits for their credit ends. */
+  readonly #dropped = new Set<number>();
   readonly #waiters = new Set<() => void>();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #keepalive: ReturnType<typeof setInterval> | undefined;
@@ -270,7 +272,7 @@ class Session {
   /** Sends output on a stream within the credit of the client. Resolves when all of it went out, or on close. */
   async write(stream: number, channel: "stdout" | "stderr", bytes: Uint8Array): Promise<void> {
     let offset = 0;
-    while (offset < bytes.byteLength && this.#phase !== "closed") {
+    while (offset < bytes.byteLength && this.#phase !== "closed" && !this.#dropped.has(stream)) {
       const credit = this.#credit(stream);
       if (credit <= 0) {
         await new Promise<void>((resolve) => this.#waiters.add(resolve));
@@ -289,6 +291,21 @@ class Session {
     if (size > left) return false;
     this.#recvLeft.set(stream, left - size);
     return true;
+  }
+
+  /** A new stream starts with fresh credit both ways. */
+  openStream(stream: number) {
+    this.#dropped.delete(stream);
+    this.#sendCredit.delete(stream);
+    this.#recvLeft.delete(stream);
+  }
+
+  /** A stream ended: its credit goes, and a write that waits for it returns. */
+  dropStream(stream: number) {
+    this.#dropped.add(stream);
+    this.#sendCredit.delete(stream);
+    this.#recvLeft.delete(stream);
+    this.#wake();
   }
 
   /** Gives the client `size` more bytes on a stream, once its input went on. */
@@ -396,8 +413,8 @@ function processSession(
 }
 
 /**
- * TCP streams to loopback ports: each `dial` opens one to a port of the spec, and nothing else. A stream ends with
- * `close` from either side; a refused or failed stream gets an `exit` with the error first.
+ * TCP streams to loopback ports: each `dial` opens one to a port of the spec, and nothing else. A `close` from either
+ * side ends the stream both ways, as the CLI reads it; a refused or failed stream gets an `exit` with the error first.
  */
 function dialSession(session: Session, ports: readonly number[]): SessionKind {
   const streams = new Map<number, { socket: Socket; chain: Promise<void>; ended: boolean }>();
@@ -418,6 +435,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           const socket = connectTcp({ host: "127.0.0.1", port });
           const entry = { socket, chain: Promise.resolve(), ended: false };
           streams.set(stream, entry);
+          session.openStream(stream);
           /** The end of the stream goes after its last output. */
           const end = (error: string | null) => {
             if (entry.ended) return;
@@ -437,6 +455,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           socket.on("close", () => {
             end(null);
             if (streams.get(stream) === entry) streams.delete(stream);
+            entry.chain = entry.chain.then(() => session.dropStream(stream));
           });
           return;
         }
@@ -447,9 +466,15 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           entry.socket.write(frame.bytes, () => session.grant(frame.stream, size));
           return;
         }
-        case "close":
-          streams.get(frame.stream)?.socket.end();
+        case "close": {
+          const entry = streams.get(frame.stream);
+          if (entry === undefined) return;
+          // The client is gone from this stream: nothing more goes back on it.
+          entry.ended = true;
+          session.dropStream(frame.stream);
+          entry.socket.destroy();
           return;
+        }
         case "signal":
         case "resize":
           return;
