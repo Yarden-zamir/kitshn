@@ -125,11 +125,7 @@ const CHECKS: readonly Check[] = [
       .filter({ has: page.locator(".clip", { hasText: /^Home lab$/ }) })
       .first()
       .click();
-    await page
-      .getByRole("region", { name: "Access for Home lab" })
-      .or(page.locator(".matrix"))
-      .first()
-      .waitFor();
+    await page.getByRole("dialog", { name: "Access for Home lab" }).waitFor();
   }),
   ...CARDS.map((title) => map(`card-${title}`, (page) => openCard(page, title))),
   // riffle holds no direct Wire: sam holds one on minecraft.
@@ -150,6 +146,10 @@ const CHECKS: readonly Check[] = [
       await panel.getByRole("tabpanel").waitFor();
     }),
   ),
+  map("card-riffle-matrix", async (page) => {
+    const panel = await openCard(page, "riffle");
+    await panel.locator(".matrix").scrollIntoViewIfNeeded();
+  }),
   map("card-riffle-move", async (page) => {
     const panel = await openCard(page, "riffle");
     await panel.getByRole("button", { name: "Move ▾" }).click();
