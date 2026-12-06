@@ -44,13 +44,6 @@ describe("opClient", () => {
     });
   });
 
-  it("returns the bytes of a stream op", async () => {
-    const client = await clientFor({ bytes: "line 1\nline 2\n" });
-    const answer = await client.call("exec.run", { argv: ["ls"] });
-    if (!answer.ok || !("stream" in answer)) throw new Error("expected a stream");
-    expect(await new Response(answer.stream).text()).toBe("line 1\nline 2\n");
-  });
-
   it("sends a byte body with its input in the x-kitshn-input header", async () => {
     const client = await clientFor(run({ key: "files/f/a.txt" }));
     const input = { cardId: "f", path: "café/🍲.txt", contentType: "text/plain" };

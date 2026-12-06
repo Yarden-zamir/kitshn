@@ -27,7 +27,8 @@
     "skill/SKILL.md"
   ],
   "bin": {
-    "kitshn": "./dist/kitshn.mjs"
+    "kitshn": "./dist/kitshn.mjs",
+    "kitshn-ssh": "./dist/kitshn-ssh.mjs"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -37,6 +38,7 @@
   "devDependencies": {
     "@babel/parser": "8.1.5",
     "@kitshn/core": "workspace:*",
+    "@kitshn/edge": "workspace:*",
     "@types/node": "24.19.4",
     "effect": "4.2.0",
     "typescript": "7.0.2",

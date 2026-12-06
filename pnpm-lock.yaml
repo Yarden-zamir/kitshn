@@ -262,6 +262,9 @@ importers:
       '@kitshn/core':
         specifier: workspace:*
         version: link:../core
+      '@kitshn/edge':
+        specifier: workspace:*
+        version: link:../edge
       '@types/node':
         specifier: 24.19.4
         version: 24.19.4
