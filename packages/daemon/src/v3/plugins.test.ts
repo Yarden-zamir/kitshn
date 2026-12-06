@@ -206,6 +206,28 @@ describe("compose plugin", () => {
     expect(host.exposures()).toEqual([]);
   });
 
+  it("follows the logs of an app in a Session (compose.logs_live)", async () => {
+    const { runner, commands } = composeRunner((command) =>
+      command.includes(" logs ") ? { stdout: "web | up\n" } : undefined,
+    );
+    const host = new PluginHost([composePlugin({ data: tempFolder(), runner })]);
+    const route = host.session("compose.logs_live");
+    if (route.kind !== "builtIn") throw new Error("compose is built in");
+    const written: string[] = [];
+    const io = {
+      write: async (bytes: Uint8Array, output: "stdout" | "stderr") =>
+        void written.push(`${output}:${new TextDecoder().decode(bytes)}`),
+      signal: new AbortController().signal,
+    };
+    expect(await route.open(at("shop", {}), io)).toEqual({ code: 0, signal: null });
+    expect(written).toEqual(["stdout:web | up\n"]);
+    expect(commands()).toEqual(["docker compose -p shop logs --no-color --follow --tail 100"]);
+    // A call of the Session op is refused: its bytes go only through a Session.
+    await expect(host.call("compose.logs_live", at("shop", {}))).rejects.toThrow(
+      "is a session op, not a call op",
+    );
+  });
+
   it("exposes all hostnames of a multi-hostname compose app and passes KITSHN_DEFAULT_SOCKET", async () => {
     const data = tempFolder();
     const { runner, calls } = composeRunner();

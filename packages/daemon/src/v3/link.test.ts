@@ -30,3 +30,24 @@ describe("linkTarget (Path A)", () => {
       });
   });
 });
+
+describe("linkTarget (Sessions)", () => {
+  it("reaches the session path of a session host of the zone, and nothing else", () => {
+    const reach = new ReachTable();
+    const url = (path: string) => new URL(`http://link${path}`);
+    expect(
+      linkTarget(reach, url("/kitshn-s-m1.example.com/session?pass=abc"), "https", "example.com"),
+    ).toEqual({
+      cardId: null,
+      target: new URL("https://kitshn-s-m1.example.com/session?pass=abc"),
+    });
+    for (const [path, zone] of [
+      ["/kitshn-s-m1.example.com/session?pass=abc", null],
+      ["/kitshn-s-m1.evil.com/session?pass=abc", "example.com"],
+      ["/kitshn-s-m1.example.com/other", "example.com"],
+      ["/kitshn-s-a.b.example.com/session", "example.com"],
+      ["/kitshn-s-M1.example.com/session", "example.com"],
+    ] as const)
+      expect(linkTarget(reach, url(path), "https", zone), path).toHaveProperty("error");
+  });
+});

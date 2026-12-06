@@ -15,18 +15,49 @@ export interface OpContext {
   readonly signal?: AbortSignal;
 }
 
+/** How a process or the Session of an op ended: an exit code, or the signal that ended it (`code` null). */
+export interface ExitStatus {
+  readonly code: number | null;
+  readonly signal: string | null;
+}
+
+/** Stream 0 of the Session of a built-in `session` op (sessions.ts). */
+export interface SessionIo {
+  /** Sends bytes to the client. Resolves when the Session may send more, so a slow client slows the op down. */
+  write(bytes: Uint8Array, output: "stdout" | "stderr"): Promise<void>;
+  /** Aborts when the Session closes. */
+  readonly signal: AbortSignal;
+}
+
+/** The client side of the Session of an external plugin: the daemon passes whole Session frames both ways. */
+export interface ExternalSessionPeer {
+  /** A frame of the plugin for the client (`encodeFrame` of `@kitshn/edge/session`). */
+  send(frame: Uint8Array): void;
+  /** The plugin ended the Session; `error` says why it failed. */
+  end(error: string | null): void;
+}
+
+/** The plugin side of that Session. */
+export interface ExternalSession {
+  /** A frame of the client. */
+  frame(frame: Uint8Array): void;
+  /** The client left, or the daemon closed the Session. */
+  close(): void;
+}
+
 /**
- * `lowersAccess`: the op only takes access away, so it also runs during a Pause (K-1504). Known limit: built-in
- * plugins offer `call` ops only until the Session handlers of `session` ops land (#401).
+ * `lowersAccess`: the op only takes access away, so it also runs during a Pause (K-1504). A `session` op moves bytes:
+ * the client opens a Session with the Pass that the Worker answered, and `open` runs until the op ends.
  */
 export type OpHandler = {
   readonly level: Level;
   readonly lowersAccess?: boolean;
-  readonly mode: "call";
   /** What the approver reads when a call makes an Ask (`OpSpec.ask`). */
   readonly ask?: OpSpec["ask"];
-  run(context: OpContext): Promise<unknown>;
-};
+} & (
+  | { readonly mode: "call"; run(context: OpContext): Promise<unknown> }
+  | { readonly mode: "session"; open(context: OpContext, io: SessionIo): Promise<ExitStatus> }
+);
 
 export interface MachinePlugin {
   readonly name: string;
@@ -45,7 +76,13 @@ export interface ExternalPlugin {
   readonly version: string;
   readonly ops: readonly OpSpec[];
   call(op: string, context: OpContext): Promise<unknown>;
+  openSession(op: string, context: OpContext, peer: ExternalSessionPeer): ExternalSession;
 }
+
+/** Where the Session of a `session` op goes: a built-in handler, or an external plugin. */
+export type SessionRoute =
+  | { readonly kind: "builtIn"; open(context: OpContext, io: SessionIo): Promise<ExitStatus> }
+  | { readonly kind: "external"; open(context: OpContext, peer: ExternalSessionPeer): ExternalSession };
 
 export type HostChange = "plugins" | "exposures";
 
@@ -175,17 +212,19 @@ export class PluginHost {
     return this.exposureBuckets().flatMap((bucket) => bucket.exposures);
   }
 
-  #route(
+  #route<M extends OpSpec["mode"]>(
     op: string,
-    mode: OpSpec["mode"],
-  ): { kind: "builtIn"; handler: OpHandler } | { kind: "external"; plugin: ExternalPlugin } {
+    mode: M,
+  ):
+    | { kind: "builtIn"; handler: Extract<OpHandler, { readonly mode: M }> }
+    | { kind: "external"; plugin: ExternalPlugin } {
     const name = pluginOf(op);
     const builtIn = this.#builtIns.get(name);
     if (builtIn !== undefined) {
       const handler = builtIn.ops[op];
       if (handler === undefined) throw new Error(`${name} has no op ${op}`);
       if (handler.mode !== mode) throw new Error(`${op} is a ${handler.mode} op, not a ${mode} op`);
-      return { kind: "builtIn", handler };
+      return { kind: "builtIn", handler: handler as Extract<OpHandler, { readonly mode: M }> };
     }
     const external = this.#externals.get(name)?.plugin;
     if (external === undefined) throw new Error(`no plugin ${name} runs on this machine`);
@@ -203,6 +242,15 @@ export class PluginHost {
     } finally {
       this.#exposuresMaybeChanged();
     }
+  }
+
+  /** Where the Session of a `session` op goes. Throws for an op that no plugin of this machine offers as a Session. */
+  session(op: string): SessionRoute {
+    const route = this.#route(op, "session");
+    if (route.kind === "builtIn")
+      return { kind: "builtIn", open: (context, io) => route.handler.open(context, io) };
+    const { plugin } = route;
+    return { kind: "external", open: (context, peer) => plugin.openSession(op, context, peer) };
   }
 
   /** The backup hook of a card, from the first built-in plugin that owns it. */

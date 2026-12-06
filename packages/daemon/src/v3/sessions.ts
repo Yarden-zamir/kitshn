@@ -1,0 +1,679 @@
+// The session endpoint of this machine (docs/v3/architecture.md section 3, plan #401). Clients open Sessions here:
+// directly through the tunnel on the session host (`kitshn-s-<placeId>.<zone>`), or through the Worker proxy.
+// 1. The request names a Pass. Without one, the endpoint answers 401 and opens nothing.
+// 2. The endpoint sends `nonce`, the client answers `proof`, and the daemon redeems the Pass over `/connect`. The
+//    Worker checks the Pass, the key proof, this machine and the rule, and answers the job spec. A refusal closes the
+//    Session with `SESSION_CLOSE.pass`. No work starts before that answer.
+// 3. The endpoint sends `ready` and runs the spec: a process in a job-shim (`run`, `action`), the output of a running
+//    Job (`attach`), TCP streams to loopback ports (`ssh`, `forward`, `connect`), or a plugin op (`op`).
+// Each sender keeps to the credit of the receiver (64 KiB per stream to start), and both sides send a keepalive every
+// 30 s. The client never names an argv or a port: both come from the spec that the Worker stored with the Pass.
+import type { CardId, JobId } from "@kitshn/core/client";
+import {
+  INITIAL_CREDIT_BYTES,
+  KEEPALIVE_MS,
+  PASS_PARAM,
+  SESSION_CLOSE,
+  SESSION_PATH,
+  type SessionFrame,
+  type SessionProof,
+  decodeFrame,
+  encodeFrame,
+  newNonce,
+  parseHandshake,
+  sessionHostname,
+} from "@kitshn/edge/session";
+import type { ServerWebSocket } from "bun";
+import { chmodSync, rmSync } from "node:fs";
+import { type Socket, connect as connectTcp } from "node:net";
+import type { ExecPort, MachineInfo } from "./connect.ts";
+import type { ShimExit } from "./job-shim.ts";
+import { type JobHandle, type JobProcess, type JobSink, type Jobs, utf8Prefix } from "./jobs.ts";
+import type { ExitStatus, MachinePlugin, OpContext, PluginHost } from "./plugin.ts";
+import { projectOf } from "./plugins/compose.ts";
+import {
+  type JobSpec,
+  type Redeemed,
+  SESSION_EXPOSURE_PLUGIN,
+  type Service,
+  type WaitResult,
+} from "./protocol.ts";
+import { errorText } from "./run.ts";
+
+/** A client that sends no proof in this time gets closed. */
+const HANDSHAKE_MS = 10_000;
+/** The largest stdout, stderr or stream payload in one frame. */
+const CHUNK_BYTES = 32 * 1024;
+/** A Session opens at most this many TCP streams at once. */
+const MAX_STREAMS = 64;
+/** A Pass id: 32 random bytes in base64url (`newPassId`). */
+const PASS_ID = /^[A-Za-z0-9_-]{43}$/;
+
+/** What the daemon sends in `session-redeem`. The Pass id is a bearer secret until its key proof, so it never logs. */
+export interface RedeemRequest {
+  readonly passId: string;
+  readonly nonce: string;
+  readonly proof: { readonly signature: string; readonly jwk: unknown };
+}
+
+export interface SessionDeps {
+  readonly jobs: Jobs;
+  readonly host: PluginHost;
+  /** Redeems a Pass over `/connect`, and waits for a connection during a Worker deploy (`redeemOverLink`). */
+  readonly redeem: (request: RedeemRequest) => Promise<Redeemed>;
+  readonly log: (text: string) => void;
+  /** The folder where a command that names no `cwd` runs: the daemon user's home. */
+  readonly home: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+type ProcessSpec = Extract<JobSpec, { kind: "run" | "action" }>;
+
+/**
+ * The process of a `run` or `action` spec. An Action of a Compose service runs inside that service with
+ * `docker compose exec -T`; its variables go by name (`-e NAME`), so their values stay off the argv.
+ */
+export function processOf(
+  spec: ProcessSpec,
+  home: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): JobProcess {
+  const base: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) if (value !== undefined) base[name] = value;
+  const all = { ...base, ...spec.env };
+  const [program = "", ...args] = spec.argv;
+  if (spec.kind === "action" && spec.service !== null)
+    return {
+      argv: [
+        "docker",
+        "compose",
+        "-p",
+        projectOf(spec.cardId),
+        "exec",
+        "-T",
+        ...(spec.cwd === null ? [] : ["-w", spec.cwd]),
+        ...Object.keys(spec.env).flatMap((name) => ["-e", name]),
+        spec.service,
+        program,
+        ...args,
+      ],
+      cwd: home,
+      env: all,
+      stdin: spec.stdin,
+    };
+  return { argv: [program, ...args], cwd: spec.cwd ?? home, env: all, stdin: spec.stdin };
+}
+
+/** The close reason of a WebSocket holds at most 123 bytes of UTF-8. */
+function closeReason(text: string): string {
+  const bytes = new TextEncoder().encode(text).subarray(0, 123);
+  return new TextDecoder().decode(bytes.subarray(0, utf8Prefix(bytes)));
+}
+
+/** What one kind of Session does with the frames of its client. */
+interface SessionKind {
+  frame(frame: SessionFrame, raw: Uint8Array): void;
+  /** The Session closed, by either side. */
+  closed(): void;
+}
+
+interface SessionData {
+  readonly passId: string;
+}
+
+class Session {
+  #phase: "proof" | "redeeming" | "open" | "closed" = "proof";
+  readonly nonce = newNonce();
+  /** The Job of the Pass, once the redeem answered. */
+  jobId: JobId | null = null;
+  /** The Job that an `attach` Session follows. */
+  target: JobId | null = null;
+  /** A plugin op of an external plugin speaks the frames itself: the daemon passes them through. */
+  passthrough = false;
+  /** The end of a Session with no process, for its Job (`Jobs.closeSession`); null for a process Session. */
+  ownStatus: ExitStatus | null = null;
+  readonly #abort = new AbortController();
+  #kind: SessionKind | null = null;
+  readonly #sendCredit = new Map<number, number>();
+  readonly #recvLeft = new Map<number, number>();
+  readonly #waiters = new Set<() => void>();
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #keepalive: ReturnType<typeof setInterval> | undefined;
+
+  constructor(
+    private readonly ws: ServerWebSocket<SessionData>,
+    private readonly deps: SessionDeps,
+    private readonly onClose: (session: Session) => void,
+  ) {
+    ws.sendText(JSON.stringify({ type: "nonce", nonce: this.nonce }));
+    this.#timer = setTimeout(() => this.close(SESSION_CLOSE.pass, "no proof came in time"), HANDSHAKE_MS);
+  }
+
+  get signal() {
+    return this.#abort.signal;
+  }
+
+  get isClosed() {
+    return this.#phase === "closed";
+  }
+
+  message(data: string | Uint8Array) {
+    if (this.#phase === "proof") {
+      if (typeof data !== "string") return this.close(SESSION_CLOSE.protocol, "the proof comes first");
+      const proof = parseHandshake(data, "proof");
+      if (proof === null) return this.close(SESSION_CLOSE.pass, "no valid proof");
+      clearTimeout(this.#timer);
+      this.#phase = "redeeming";
+      return void this.#redeem(proof);
+    }
+    if (this.#phase === "redeeming") return this.close(SESSION_CLOSE.protocol, "a message before ready");
+    if (this.#phase !== "open") return;
+    if (typeof data === "string") return this.close(SESSION_CLOSE.protocol, "a text message after ready");
+    let frame: SessionFrame;
+    try {
+      frame = decodeFrame(data);
+    } catch (error) {
+      return this.close(SESSION_CLOSE.protocol, errorText(error));
+    }
+    if (frame.channel === "keepalive") return;
+    if (this.passthrough) return this.#kind?.frame(frame, data);
+    if (frame.channel === "credit") {
+      this.#sendCredit.set(frame.stream, this.#credit(frame.stream) + frame.bytes);
+      return this.#wake();
+    }
+    if (frame.channel === "stdin" && !this.#take(frame.stream, frame.bytes.byteLength))
+      return this.close(
+        SESSION_CLOSE.protocol,
+        `the client sent more than its credit on stream ${frame.stream}`,
+      );
+    this.#kind?.frame(frame, data);
+  }
+
+  async #redeem(proof: SessionProof) {
+    let redeemed: Redeemed;
+    try {
+      redeemed = await this.deps.redeem({
+        passId: this.ws.data.passId,
+        nonce: this.nonce,
+        proof: { signature: proof.signature, jwk: proof.jwk },
+      });
+    } catch (error) {
+      return this.close(SESSION_CLOSE.pass, errorText(error));
+    }
+    if (this.#phase === "closed") return;
+    this.jobId = redeemed.jobId;
+    this.#phase = "open";
+    this.ws.sendText(JSON.stringify({ type: "ready" }));
+    this.#keepalive = setInterval(() => this.send({ channel: "keepalive", stream: 0 }), KEEPALIVE_MS);
+    try {
+      this.#kind = this.#start(redeemed.jobId, redeemed.spec);
+    } catch (error) {
+      if (this.ownStatus !== null) this.ownStatus = { code: null, signal: null };
+      this.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
+      this.close(SESSION_CLOSE.ended, "the Session could not start");
+    }
+  }
+
+  #start(jobId: JobId, spec: JobSpec): SessionKind {
+    const { deps } = this;
+    switch (spec.kind) {
+      case "run":
+      case "action": {
+        const process = processOf(spec, deps.home, deps.env);
+        return processSession(this, (sink) => deps.jobs.start(jobId, process, sink), true);
+      }
+      case "attach": {
+        this.target = spec.jobId;
+        const handle = deps.jobs.get(spec.jobId);
+        if (handle === null) throw new Error(`no process of the Job ${spec.jobId} runs on this machine`);
+        return processSession(
+          this,
+          (sink) => {
+            handle.attach(sink);
+            return Promise.resolve(handle);
+          },
+          false,
+        );
+      }
+      case "ssh":
+      case "forward":
+      case "connect":
+        deps.jobs.openSession(jobId);
+        this.ownStatus = { code: 0, signal: null };
+        return dialSession(this, spec.ports);
+      case "op":
+        deps.jobs.openSession(jobId);
+        this.ownStatus = { code: 0, signal: null };
+        return opSession(this, deps.host, spec);
+    }
+  }
+
+  send(frame: SessionFrame) {
+    if (this.#phase === "open") this.ws.sendBinary(encodeFrame(frame));
+  }
+
+  /** A frame of an external plugin, which socket.ts checked. */
+  sendRaw(frame: Uint8Array) {
+    if (this.#phase === "open") this.ws.sendBinary(frame);
+  }
+
+  #credit(stream: number) {
+    return this.#sendCredit.get(stream) ?? INITIAL_CREDIT_BYTES;
+  }
+
+  #wake() {
+    const waiters = [...this.#waiters];
+    this.#waiters.clear();
+    for (const wake of waiters) wake();
+  }
+
+  /** Sends output on a stream within the credit of the client. Resolves when all of it went out, or on close. */
+  async write(stream: number, channel: "stdout" | "stderr", bytes: Uint8Array): Promise<void> {
+    let offset = 0;
+    while (offset < bytes.byteLength && this.#phase !== "closed") {
+      const credit = this.#credit(stream);
+      if (credit <= 0) {
+        await new Promise<void>((resolve) => this.#waiters.add(resolve));
+        continue;
+      }
+      const size = Math.min(credit, CHUNK_BYTES, bytes.byteLength - offset);
+      this.send({ channel, stream, bytes: bytes.subarray(offset, offset + size) });
+      this.#sendCredit.set(stream, credit - size);
+      offset += size;
+    }
+  }
+
+  /** Counts input of the client against its credit. False when it sent more than it had. */
+  #take(stream: number, size: number): boolean {
+    const left = this.#recvLeft.get(stream) ?? INITIAL_CREDIT_BYTES;
+    if (size > left) return false;
+    this.#recvLeft.set(stream, left - size);
+    return true;
+  }
+
+  /** Gives the client `size` more bytes on a stream, once its input went on. */
+  grant(stream: number, size: number) {
+    if (size <= 0 || this.#phase !== "open") return;
+    this.#recvLeft.set(stream, (this.#recvLeft.get(stream) ?? INITIAL_CREDIT_BYTES) + size);
+    this.send({ channel: "credit", stream, bytes: size });
+  }
+
+  /** Closes the Session from the daemon's side. */
+  close(code: number, reason: string) {
+    if (this.#phase === "closed") return;
+    this.ws.close(code, closeReason(reason));
+    this.closed();
+  }
+
+  /** The WebSocket closed: everything of the Session stops. */
+  closed() {
+    if (this.#phase === "closed") return;
+    this.#phase = "closed";
+    clearTimeout(this.#timer);
+    clearInterval(this.#keepalive);
+    this.#abort.abort();
+    this.#wake();
+    this.#kind?.closed();
+    if (this.jobId !== null && this.ownStatus !== null)
+      this.deps.jobs.closeSession(this.jobId, this.ownStatus);
+    this.onClose(this);
+  }
+}
+
+const exitFrame = (exit: ShimExit, stream = 0): SessionFrame => ({
+  channel: "exit",
+  stream,
+  code: exit.code,
+  signal: exit.signal,
+  ...(exit.error !== undefined
+    ? { error: exit.error }
+    : exit.lost === true
+      ? { error: "the job-shim is gone, so the end of the Job is unknown" }
+      : {}),
+});
+
+/**
+ * A process on stream 0: the Session that started it (`owner`), or one that attached. Closing the Session of its
+ * owner stops the process (TERM, then KILL after the grace); an attached Session only stops following it.
+ */
+function processSession(
+  session: Session,
+  start: (sink: JobSink) => Promise<JobHandle>,
+  owner: boolean,
+): SessionKind {
+  const sink: JobSink = {
+    output: (bytes, channel) => session.write(0, channel, bytes),
+    exit(exit) {
+      session.send(exitFrame(exit));
+      session.close(SESSION_CLOSE.ended, "the Job ended");
+    },
+    replaced: () => session.close(SESSION_CLOSE.ended, "another Session attached to the Job"),
+  };
+  const handle = start(sink).then(
+    (job) => {
+      if (session.isClosed && owner) void job.signal("TERM");
+      return job;
+    },
+    (error: unknown) => {
+      session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
+      session.close(SESSION_CLOSE.ended, "the command did not start");
+      return null;
+    },
+  );
+  return {
+    frame(frame) {
+      if (frame.stream !== 0)
+        return session.close(SESSION_CLOSE.protocol, "the Session of a process has stream 0 only");
+      switch (frame.channel) {
+        case "stdin": {
+          const size = frame.bytes.byteLength;
+          void handle.then((job) => job?.stdin(frame.bytes)).then(() => session.grant(0, size));
+          return;
+        }
+        case "close":
+          void handle.then((job) => job?.endStdin());
+          return;
+        case "signal":
+          void handle.then((job) => job?.signal(frame.name));
+          return;
+        case "resize":
+          // A Job has no terminal: an interactive shell goes through `exec.ssh`.
+          return;
+        default:
+          return session.close(
+            SESSION_CLOSE.protocol,
+            `the Session of a process takes no ${frame.channel} frame`,
+          );
+      }
+    },
+    closed() {
+      void handle.then((job) => {
+        job?.detach(sink);
+        if (owner && job?.running) void job.signal("TERM");
+      });
+    },
+  };
+}
+
+/**
+ * TCP streams to loopback ports: each `dial` opens one to a port of the spec, and nothing else. A stream ends with
+ * `close` from either side; a refused or failed stream gets an `exit` with the error first.
+ */
+function dialSession(session: Session, ports: readonly number[]): SessionKind {
+  const streams = new Map<number, { socket: Socket; chain: Promise<void>; ended: boolean }>();
+  const fail = (stream: number, error: string) => {
+    session.send({ channel: "exit", stream, code: null, signal: null, error });
+    session.send({ channel: "close", stream });
+  };
+  return {
+    frame(frame) {
+      switch (frame.channel) {
+        case "dial": {
+          const { stream, port } = frame;
+          if (streams.has(stream))
+            return session.close(SESSION_CLOSE.protocol, `the stream ${stream} is open`);
+          if (!ports.includes(port)) return fail(stream, `the port ${port} is not part of this Session`);
+          if (streams.size >= MAX_STREAMS)
+            return fail(stream, `a Session opens at most ${MAX_STREAMS} streams`);
+          const socket = connectTcp({ host: "127.0.0.1", port });
+          const entry = { socket, chain: Promise.resolve(), ended: false };
+          streams.set(stream, entry);
+          /** The end of the stream goes after its last output. */
+          const end = (error: string | null) => {
+            if (entry.ended) return;
+            entry.ended = true;
+            entry.chain = entry.chain.then(() =>
+              error === null ? session.send({ channel: "close", stream }) : fail(stream, error),
+            );
+          };
+          socket.on("data", (chunk: Buffer) => {
+            socket.pause();
+            entry.chain = entry.chain
+              .then(() => session.write(stream, "stdout", chunk))
+              .finally(() => socket.resume());
+          });
+          socket.on("end", () => end(null));
+          socket.on("error", (error) => end(`127.0.0.1:${port}: ${errorText(error)}`));
+          socket.on("close", () => {
+            end(null);
+            if (streams.get(stream) === entry) streams.delete(stream);
+          });
+          return;
+        }
+        case "stdin": {
+          const entry = streams.get(frame.stream);
+          if (entry === undefined || entry.socket.destroyed) return;
+          const size = frame.bytes.byteLength;
+          entry.socket.write(frame.bytes, () => session.grant(frame.stream, size));
+          return;
+        }
+        case "close":
+          streams.get(frame.stream)?.socket.end();
+          return;
+        case "signal":
+        case "resize":
+          return;
+        default:
+          return session.close(SESSION_CLOSE.protocol, `a stream Session takes no ${frame.channel} frame`);
+      }
+    },
+    closed() {
+      for (const { socket } of streams.values()) socket.destroy();
+      streams.clear();
+    },
+  };
+}
+
+/** A plugin op of `mode: "session"`. A built-in plugin writes stream 0; an external one speaks the frames itself. */
+function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { kind: "op" }>): SessionKind {
+  const route = host.session(spec.op);
+  const context: OpContext = {
+    cardId: spec.cardId,
+    caller: spec.caller,
+    input: spec.input,
+    signal: session.signal,
+  };
+  if (route.kind === "builtIn") {
+    route
+      .open(context, { write: (bytes, output) => session.write(0, output, bytes), signal: session.signal })
+      .then(
+        (status) => {
+          session.ownStatus = status;
+          session.send({ channel: "exit", stream: 0, ...status });
+        },
+        (error: unknown) => {
+          session.ownStatus = { code: null, signal: null };
+          session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
+        },
+      )
+      .finally(() => session.close(SESSION_CLOSE.ended, "the op ended"));
+    // A built-in op Session reads no input yet; credits and the rest change nothing.
+    return { frame() {}, closed() {} };
+  }
+  session.passthrough = true;
+  const plugin = route.open(context, {
+    send: (frame) => session.sendRaw(frame),
+    end(error) {
+      if (error !== null) {
+        session.ownStatus = { code: null, signal: null };
+        session.send({ channel: "exit", stream: 0, code: null, signal: null, error });
+      }
+      session.close(SESSION_CLOSE.ended, error ?? "the plugin ended the Session");
+    },
+  });
+  return { frame: (_frame, raw) => plugin.frame(raw), closed: () => plugin.close() };
+}
+
+/** Where the session endpoint listens: a Unix socket in the data folder, or a loopback port on Windows. */
+export type SessionListen = { readonly unix: string } | { readonly port: number };
+
+export class SessionServer {
+  readonly #sessions = new Set<Session>();
+  #server: ReturnType<typeof Bun.serve<SessionData>> | null = null;
+  #service: Service | null = null;
+
+  constructor(private readonly deps: SessionDeps) {}
+
+  /** The tunnel target of the session host. */
+  get service(): Service {
+    if (this.#service === null) throw new Error("the session endpoint does not listen");
+    return this.#service;
+  }
+
+  listen(where: SessionListen) {
+    const websocket = {
+      open: (ws: ServerWebSocket<SessionData>) => {
+        const session = new Session(ws, this.deps, (gone) => this.#sessions.delete(gone));
+        this.#sessions.add(session);
+        sessionOf.set(ws, session);
+      },
+      message: (ws: ServerWebSocket<SessionData>, data: string | Buffer) =>
+        sessionOf.get(ws)?.message(typeof data === "string" ? data : new Uint8Array(data)),
+      close: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.closed(),
+    };
+    const sessionOf = new WeakMap<ServerWebSocket<SessionData>, Session>();
+    const fetch = (request: Request, server: Bun.Server<SessionData>) => {
+      const url = new URL(request.url);
+      if (url.pathname !== SESSION_PATH) return new Response("not found", { status: 404 });
+      const passId = url.searchParams.get(PASS_PARAM) ?? "";
+      // No Pass, no work: the Pass decides, and Access only proved a known member. The endpoint reads no Access JWT:
+      // only the tunnel and local processes reach it (of this user only, except on the loopback port of Windows), and
+      // each Session still needs its Pass and key proof.
+      if (!PASS_ID.test(passId)) return new Response("a Session needs a Pass", { status: 401 });
+      if (server.upgrade(request, { data: { passId } })) return undefined;
+      return new Response("a Session is a WebSocket", { status: 426 });
+    };
+    if ("unix" in where) {
+      rmSync(where.unix, { force: true });
+      // The socket is for the tunnel of this user only, as the plugin socket is (K-701).
+      const umask = process.umask(0o077);
+      try {
+        this.#server = Bun.serve<SessionData>({ unix: where.unix, fetch, websocket });
+      } finally {
+        process.umask(umask);
+      }
+      chmodSync(where.unix, 0o600);
+      this.#service = { kind: "unix", path: where.unix };
+    } else {
+      this.#server = Bun.serve<SessionData>({ hostname: "127.0.0.1", port: where.port, fetch, websocket });
+      this.#service = { kind: "port", port: this.#server.port ?? where.port };
+    }
+  }
+
+  /** Whether a Session of this Job is open. */
+  has(jobId: string): boolean {
+    return [...this.#sessions].some((session) => session.jobId === jobId);
+  }
+
+  /**
+   * Closes the Sessions of these Jobs (or of an `attach` to one), or every Session for null. A process that a closed
+   * Session started stops; a detached Job keeps running.
+   */
+  close(jobIds: readonly string[] | null, code: number, reason: string): number {
+    let closed = 0;
+    for (const session of this.#sessions) {
+      const matches =
+        jobIds === null ||
+        (session.jobId !== null && jobIds.includes(session.jobId)) ||
+        (session.target !== null && jobIds.includes(session.target));
+      if (!matches) continue;
+      session.close(code, reason);
+      closed += 1;
+    }
+    return closed;
+  }
+
+  get size() {
+    return this.#sessions.size;
+  }
+
+  stop() {
+    this.close(null, SESSION_CLOSE.ended, "the daemon stops");
+    void this.#server?.stop(true);
+  }
+}
+
+/**
+ * The built-in `exec` plugin: no ops of its own (the Worker answers `exec.*` with Passes), only the session host of
+ * this machine as a tunnel exposure of its place card, in the `SESSION_EXPOSURE_PLUGIN` bucket.
+ */
+export function execPlugin(placeId: CardId, machine: MachineInfo, service: () => Service): MachinePlugin {
+  return {
+    name: SESSION_EXPOSURE_PLUGIN,
+    version: "4.0.0",
+    ops: {},
+    exposures() {
+      const { zone } = machine.get();
+      const hostname = zone === null ? null : sessionHostname(placeId, zone);
+      return hostname === null ? [] : [{ kind: "tunnel", cardId: placeId, hostname, service: service() }];
+    },
+  };
+}
+
+/**
+ * `wait` of `job-start`: the output in the order it came, at most `maxBytes` of it, and the end of the process. A
+ * process that runs longer than `timeoutMs` gets TERM, and the answer is an error, as `exec.call` was.
+ */
+export async function waitFor(
+  start: (sink: JobSink) => Promise<JobHandle>,
+  wait: { readonly timeoutMs: number; readonly maxBytes: number },
+): Promise<WaitResult> {
+  const kept: Record<"stdout" | "stderr", Uint8Array[]> = { stdout: [], stderr: [] };
+  let size = 0;
+  let truncated = false;
+  const handle = await start({
+    async output(bytes, channel) {
+      const room = wait.maxBytes - size;
+      if (bytes.byteLength > room) truncated = true;
+      if (room <= 0) return;
+      const part = bytes.slice(0, room);
+      kept[channel].push(part);
+      size += part.byteLength;
+    },
+    exit() {},
+    replaced() {},
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const end = await Promise.race([
+    handle.ended,
+    new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), wait.timeoutMs))),
+  ]);
+  clearTimeout(timer);
+  if (end === null) {
+    await handle.signal("TERM");
+    throw new Error(`the command ran longer than ${wait.timeoutMs} ms, so it was stopped`);
+  }
+  if (end.lost === true) throw new Error("the job-shim is gone, so the end of the command is unknown");
+  // A cut can split a character; the decoder puts U+FFFD in its place.
+  const text = (channel: "stdout" | "stderr") => new TextDecoder().decode(Buffer.concat(kept[channel]));
+  return { code: end.code, signal: end.signal, stdout: text("stdout"), stderr: text("stderr"), truncated };
+}
+
+/** The Jobs and Sessions of this machine, as `/connect` drives them (`job-start`, `job-stop`, ...). */
+export function execPort(
+  jobs: Jobs,
+  sessions: SessionServer,
+  deps: Pick<SessionDeps, "home" | "env">,
+): ExecPort {
+  return {
+    async start(jobId, spec, wait) {
+      if (spec.kind !== "run" && spec.kind !== "action")
+        throw new Error(`job-start runs a process, not a ${spec.kind} Session`);
+      const process = processOf(spec, deps.home, deps.env);
+      if (wait === null) {
+        await jobs.start(jobId, process);
+        return {};
+      }
+      return waitFor((sink) => jobs.start(jobId, process, sink), wait);
+    },
+    async stop(jobId, signal) {
+      if (jobs.get(jobId) !== null) return jobs.stop(jobId, signal);
+      // A Session with no process ends when its Job stops.
+      if (sessions.close([jobId], SESSION_CLOSE.ended, "the Job was stopped") > 0) return;
+      throw new Error(`no Job ${jobId} runs on this machine`);
+    },
+    output: (jobId, from, maxBytes) => jobs.output(jobId, from, maxBytes),
+    closeSessions: (jobIds, reason) => void sessions.close(jobIds, SESSION_CLOSE.revoked, reason),
+    accepted: () => jobs.flushReports(),
+  };
+}

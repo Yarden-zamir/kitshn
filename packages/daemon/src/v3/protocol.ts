@@ -692,8 +692,8 @@ export const PluginMessage = Schema.Union([
   /**
    * The head of one `POST` to kitshn (`/op/<op>` or `/mcp`) from the CLI of a user that cannot read machine.json, as the
    * subject of `attest`. Needs no `register`, and takes one request per connection: the body follows in `forward-data`,
-   * and `forward-end` sends it. The daemon answers with `forward-head`, `forward-data` and `forward-end`. With no
-   * `attest`, the daemon forwards only the read ops of `kitshn logs` (logs-bridge.ts).
+   * and `forward-end` sends it. The daemon answers with `forward-head`, `forward-data` and `forward-end`. A
+   * `forward` with no `attest` is refused (the logs bridge went with #389).
    */
   Schema.Struct({
     type: Schema.Literal("forward"),
@@ -710,7 +710,10 @@ export type PluginMessage = typeof PluginMessage.Type;
 export interface LocalStatus {
   readonly version: string;
   readonly protocol: typeof V3_PROTOCOL;
-  /** Whether kitshn accepted the current `/connect` connection. */
+  /**
+   * Whether kitshn accepted the current `/connect` connection and, when the Worker answers pings, answered the ping of
+   * this status: a live check, not the last known state.
+   */
   readonly connected: boolean;
   readonly machineId: string;
   /** The title of the place card from the last `accepted`; the machine id before the first one. */
@@ -721,6 +724,18 @@ export interface LocalStatus {
   readonly plugins: readonly PluginReport[];
   /** The cards that the grant table names: the cards that kitshn placed on this machine. */
   readonly grantsCount: number;
+  /**
+   * The live check of `/connect`: when kitshn last sent anything (ms since the epoch), and the round trip of a ping
+   * that this status sent. `pingMs` is null with no answer in time, or when the Worker answers no ping. A daemon
+   * before protocol 4 sends none of the fields below.
+   */
+  readonly link?: { readonly lastHeardAt: number | null; readonly pingMs: number | null };
+  /** Why direct Sessions to this machine do not work (`status.sessionProblem`); null when nothing is known wrong. */
+  readonly sessionProblem?: string | null;
+  /** Why `exec.ssh` does not work on this machine; null when it does. */
+  readonly sshProblem?: string | null;
+  /** The link proxy: a CLI with no machine token opens Sessions through it (`KITSHN_LINK_SOCKET`). */
+  readonly linkSocket?: string;
 }
 
 /** The answer to `register`. */
