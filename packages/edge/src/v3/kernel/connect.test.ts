@@ -32,7 +32,10 @@ describe("acceptExposures", () => {
       graph,
       id("vps"),
       [tunnel("app", "app.example.com"), tunnel("web", "web.example.com")],
-      { ...rules, zoneRefusal: (cardId) => (cardId === "web" ? "a new hostname needs use on the zone card" : null) },
+      {
+        ...rules,
+        zoneRefusal: (cardId) => (cardId === "web" ? "a new hostname needs use on the zone card" : null),
+      },
     );
     expect(accepted.map((each) => each.hostname)).toEqual(["app.example.com"]);
     expect(dropped).toEqual([

@@ -23,6 +23,7 @@ import {
   putRoom,
   putWire,
   type Job,
+  type Json,
   deleteWire,
   type Wire,
 } from "../src/v3/db/store.ts";
@@ -4348,7 +4349,7 @@ describe("zone cards", () => {
     // A machine that joined before joins recorded their maker claims as before.
     await inDb(object, (sql) => {
       const card = getCard(sql, byBob.id)!;
-      const body = card.body as { machine: Record<string, unknown> };
+      const body = card.body as { machine: { [key: string]: Json } };
       const { joinedBy: _, ...machine } = body.machine;
       putCard(sql, { ...card, body: { ...body, machine } });
     });

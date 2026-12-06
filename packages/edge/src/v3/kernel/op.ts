@@ -369,7 +369,8 @@ async function run(
   if (call.op === "wire.set") capWire(graph, caller, call.input, now);
 
   if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
-  const claimed = claimedHostnames(sql, graph);
+  // Only the ops that write a card body read the hostnames that cards hold.
+  const claimed = writesCardBody(call) ? claimedHostnames(sql, graph) : new Map<string, CardId>();
   if (caller.plugin !== null) {
     // Checked on the graph that the write uses, with no await in between.
     const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput, claimed, now);
@@ -406,6 +407,8 @@ async function run(
   const events: Broadcast[] = [{ event: { type: "graph.changed", changeId }, to: "all" }];
   return { result: { ok: true, data }, events } satisfies OpOutcome;
 }
+
+const writesCardBody = (call: AnyCall) => call.op === "card.create" || call.op === "card.set_data";
 
 /** A new hostname in a card body needs `use` on the card of its zone, for the op that writes it (zones.ts). */
 function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, call: AnyCall): Requirement[] {
