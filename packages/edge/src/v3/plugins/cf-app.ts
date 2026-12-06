@@ -15,6 +15,7 @@ import {
 } from "./cf-worker.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { cardHostnames } from "../kernel/hosts.ts";
+import { previewParent, type HostClaimant } from "../kernel/zones.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";
 import {
   CardIdSchema,
@@ -83,8 +84,15 @@ export interface CfAppConfig {
     readonly teamDomain: string;
     readonly audiences: readonly string[];
   };
-  /** Called before deploy to reject reserved, out-of-zone, or already-claimed hostnames. */
-  readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[]) => void;
+  /**
+   * Called before deploy to reject reserved, out-of-zone, or already-claimed hostnames, and a new hostname in a zone
+   * whose zone card the claimant holds no `use` on.
+   */
+  readonly validateHostnames?: (
+    cardId: CardId,
+    hostnames: readonly string[],
+    claimant?: HostClaimant,
+  ) => void;
   /** Called after a deploy succeeds to persist `script`, `hostnames`, and upgrade `site.static` → `cf-app`. */
   readonly onDeploy?: (
     cardId: CardId,
@@ -283,7 +291,14 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           const current = scriptOf(input.cardId);
           const { script } = current;
           const nextHostnames = input.hostnames ?? current.hostnames;
-          if (nextHostnames.length > 0) config.validateHostnames?.(input.cardId, nextHostnames);
+          if (nextHostnames.length > 0)
+            config.validateHostnames?.(input.cardId, nextHostnames, {
+              memberId: context.caller.memberId,
+              passkey: context.caller.passkey ?? false,
+              op: "cf-app.deploy",
+              now: context.now,
+              previewOf: previewParent(config.cards.get(input.cardId)?.body),
+            });
           if (input.module === undefined && input.assets === undefined)
             throw new PluginError("invalid", "cf-app.deploy needs either a module or assets.");
           const headers = parseConfigFile("_headers", input.assets?.headers ?? null);

@@ -148,6 +148,12 @@ export class TestKitshnV3 extends KitshnV3 {
     return Promise.resolve(this.bucket.objects.get(key)?.contentType ?? null);
   }
 
+  /** The zones that have zone cards; none unless a test sets them and runs `syncZoneCards`. */
+  zoneNames?: readonly string[];
+  protected override zones(): readonly string[] {
+    return this.zoneNames ?? [];
+  }
+
   protected override deployment(): Deployment {
     return { version: "3.0.0-test", host: "kit.example.com", zone: "example.com" };
   }

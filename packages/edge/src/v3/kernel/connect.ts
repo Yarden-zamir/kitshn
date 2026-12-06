@@ -23,6 +23,7 @@ import {
   type Level,
   type MemberId,
   type Requirement,
+  type RouteOpName,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -66,7 +67,7 @@ import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deplo
 import { sha256Hex } from "./asks.ts";
 import { DeployActions, checkHostActions } from "./deploy.ts";
 import { endJob, jobEvent, startedJob } from "./exec.ts";
-import { pauseModeOf } from "./op.ts";
+import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
   dropRevokedGates,
   preparePass,
@@ -145,6 +146,8 @@ export interface ExposureRules {
   readonly reserved: ReadonlySet<string>;
   /** The hostnames that other cards hold already, and their card. */
   readonly claimed: ReadonlyMap<string, CardId>;
+  /** Why the machine may not claim this hostname for this card under its zone card (zones.ts), or null. */
+  readonly zoneRefusal?: (cardId: CardId, hostname: string) => string | null;
 }
 
 /**
@@ -222,7 +225,7 @@ export function acceptExposures(
           ? `${hostname} belongs to the card ${owner}`
           : taken.has(hostname)
             ? `${hostname} is in the report twice`
-            : null));
+            : (rules.zoneRefusal?.(cardId, hostname) ?? null)));
     if (problem !== null) {
       dropped.push({ cardId, hostname, reason: problem });
       continue;
@@ -244,6 +247,8 @@ export function acceptExposures(
 const PlaceMachine = Schema.Struct({
   machine: Schema.Struct({
     clientId: Schema.String,
+    /** The Member that made the join code (join.ts). Machines that joined before it was recorded have none. */
+    joinedBy: Schema.optionalKey(Schema.String),
     /** K-107: the Access service token of the machine, which Access policies name. */
     serviceTokenId: Schema.optionalKey(Schema.String),
     /** K-603: the remotely managed tunnel of the machine. */
@@ -793,6 +798,7 @@ export class ConnectBridge {
   ) {
     const { placeId } = attachment;
     const sql = this.ctx.storage.sql;
+    const heldNow = claimedHostnames(sql, graph);
     const { accepted, dropped } = acceptExposures(
       graph,
       placeId,
@@ -802,6 +808,16 @@ export class ConnectBridge {
         extraZones: this.config.extraZones ?? [],
         reserved: this.reservedHosts(),
         claimed: claimedHostnames(sql, graph, placeId, plugin),
+        // Against every claim, this report's own earlier one included: a hostname that the card held stays free.
+        zoneRefusal: (cardId, hostname) =>
+          machineZoneRefusal(
+            graph,
+            heldNow,
+            placeId,
+            { cardId, hostnames: [hostname] },
+            "zone.expose" satisfies RouteOpName,
+            Date.now(),
+          ),
       },
       plugin,
     );
