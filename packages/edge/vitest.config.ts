@@ -47,7 +47,10 @@ export default defineConfig({
             },
           }),
         ],
-        test: { name: "v3-kernel", include: ["test/v3-kernel.test.ts", "test/v3-devices.test.ts"] },
+        test: {
+          name: "v3-kernel",
+          include: ["test/v3-kernel.test.ts", "test/v3-devices.test.ts", "test/v3-recipe.test.ts"],
+        },
       },
       {
         // WP5.2A: the production v3 Worker with its own config, the localhost demo, real Access tokens and `/connect`.

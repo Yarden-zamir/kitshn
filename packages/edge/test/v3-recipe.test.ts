@@ -1,0 +1,585 @@
+// The recipe contracts of the Worker: typed env checks and values (`stores.check`, `stores.env`, `stores.consumers`,
+// `stores.set_bindings`), stored compiled recipes (`deploy.recipe_*`), and the `suggest` of a first deploy.
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { KITSHN_ROOM_ID } from "@kitshn/core";
+import { describe, expect, it } from "vitest";
+import {
+  addMemberEdge,
+  getCard,
+  getRoom,
+  putCard,
+  putMember,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
+import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+
+const testEnv = env as unknown as TestEnv;
+
+type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
+const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
+const bob: Identity = { verifier: "person", externalId: "bob@example.com" };
+const eve: Identity = { verifier: "person", externalId: "eve@example.com" };
+const shop: Identity = { verifier: "repo", externalId: "acme/shop", oidcRepoId: "777", oidcRunId: "9001" };
+const shopPreview: Identity = { ...shop, preview: true, oidcPr: 5 };
+
+const wire = (id: string, fields: Partial<Wire>): Wire => ({
+  id,
+  targetKind: "room",
+  targetId: "team",
+  who: "ana",
+  level: "control",
+  ops: null,
+  needsPasskey: false,
+  asks: null,
+  endsAt: null,
+  ...fields,
+});
+
+const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
+const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
+  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+
+interface Answer {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  askId?: string;
+  error?: { code: string; message: string };
+}
+async function op(object: string, who: Identity, name: string, input: unknown) {
+  const response = await worker.fetch(
+    new Request(`https://kit.example.com/op/${name}`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      headers: {
+        [TEST_OBJECT_HEADER]: object,
+        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
+      },
+    }),
+    testEnv,
+  );
+  return { status: response.status, body: (await response.json()) as Answer };
+}
+const data = async (object: string, who: Identity, name: string, input: unknown) => {
+  const answer = await op(object, who, name, input);
+  if (!answer.body.ok) throw new Error(`${name}: ${JSON.stringify(answer.body)}`);
+  return answer.body.data as Record<string, unknown>;
+};
+async function askView(object: string, who: Identity, askId: string) {
+  const response = await worker.fetch(
+    new Request(`https://kit.example.com/api/asks/${askId}`, {
+      headers: {
+        [TEST_OBJECT_HEADER]: object,
+        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
+      },
+    }),
+    testEnv,
+  );
+  return (await response.json()) as Record<string, unknown> & { deploy: Record<string, unknown> | null };
+}
+
+/**
+ * Rooms owner, team and Deployments; ana owns kitshn; bob views the app card `web`. The repo `acme/shop` controls
+ * `web` and uses the stores of team. Stores: `web-secrets` (the convention store of `web`), `shared` and `shared2`
+ * (both give AMB), `vals`.
+ */
+async function seed() {
+  const object = crypto.randomUUID();
+  await inDb(object, (sql) => {
+    for (const [id, name] of [
+      ["owner", "owner"],
+      ["team", "team"],
+      ["deployments", "Deployments"],
+    ] as const)
+      putRoom(sql, { id, parentRoomId: null, name });
+    for (const [id, who] of [
+      ["ana", ana],
+      ["bob", bob],
+      ["eve", eve],
+    ] as const)
+      putMember(sql, {
+        id,
+        kind: "leaf",
+        verifier: who.verifier,
+        externalId: who.externalId,
+        body: { name: id },
+      });
+    putMember(sql, {
+      id: "repo:acme/shop",
+      kind: "leaf",
+      verifier: "repo",
+      externalId: "acme/shop",
+      body: { name: "acme/shop" },
+    });
+    putMember(sql, { id: "approvers", kind: "set", body: { name: "Approvers" } });
+    addMemberEdge(sql, "approvers", "ana");
+    putMember(sql, { id: "family", kind: "set", body: { name: "Family" } });
+    putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID }));
+    putWire(
+      sql,
+      wire("w-shop-deploy", { targetId: "deployments", who: "repo:acme/shop", asks: "approvers" }),
+    );
+    putWire(sql, wire("w-shop-stores", { who: "repo:acme/shop", level: "use" }));
+    putCard(sql, { id: "web", kind: "compose-app", placeId: null, roomId: "team", body: { name: "web" } });
+    putWire(sql, wire("w-shop-web", { targetKind: "card", targetId: "web", who: "repo:acme/shop" }));
+    putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob", level: "view" }));
+    for (const [id, kind] of [
+      ["web-secrets", "secret-store"],
+      ["shared", "secret-store"],
+      ["shared2", "secret-store"],
+      ["vals", "value-store"],
+    ] as const)
+      putCard(sql, { id, kind, placeId: null, roomId: "team", body: {} });
+  });
+  for (const [cardId, key, value] of [
+    ["web-secrets", "DB", "short"],
+    ["web-secrets", "PREV", "prod-only-secret"],
+    ["shared", "SMTP_PASS", "smtp-secret-value"],
+    ["shared", "AMB", "amb-one-secret"],
+    ["shared2", "AMB", "amb-two-secret"],
+    ["vals", "MAX", "42"],
+  ])
+    await data(object, ana, "stores.set", { cardId, key, value, preview: false });
+  return object;
+}
+
+const ENV = {
+  DB: { kind: "secret", minLength: 8 },
+  MAIL: { kind: "secret" },
+  AMB: { kind: "secret" },
+  OPT: { kind: "secret", optional: true },
+  PREV: { kind: "secret", preview: "override" },
+  LOG: { kind: "value", type: "oneOf", values: ["debug", "info"], default: "info" },
+  MAX: { kind: "value", type: "int", min: 1, max: 9 },
+  BUILT: { kind: "literal", value: "2026-12-06" },
+};
+const BINDINGS = {
+  stores: ["shared", "shared2", "vals"],
+  aliases: { MAIL: { storeId: "shared", key: "SMTP_PASS" } },
+};
+const SECRETS = ["short", "prod-only-secret", "smtp-secret-value", "amb-one-secret", "amb-two-secret"];
+
+const statuses = (check: Record<string, unknown>) =>
+  Object.fromEntries(
+    (check["keys"] as { key: string; status: string; previewStatus: string }[]).map((each) => [
+      each.key,
+      `${each.status}/${each.previewStatus}`,
+    ]),
+  );
+
+describe("typed env: stores.check, stores.env and the bindings of the map (K-808)", () => {
+  it("checks every key in both modes by its source, and never answers a secret value", async () => {
+    const object = await seed();
+    await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
+    const check = await data(object, ana, "stores.check", { cardId: "web", env: ENV });
+    expect(statuses(check)).toEqual({
+      DB: "invalid/invalid",
+      MAIL: "valid/valid",
+      AMB: "ambiguous/ambiguous",
+      OPT: "optional/optional",
+      PREV: "valid/preview-off",
+      LOG: "default/default",
+      MAX: "invalid/invalid",
+      BUILT: "constant/constant",
+    });
+    const keys = check["keys"] as {
+      key: string;
+      source: unknown;
+      candidates: string[];
+      message: string | null;
+    }[];
+    expect(keys.find((each) => each.key === "DB")).toMatchObject({
+      source: { storeId: "web-secrets", storeKey: "DB", via: "convention" },
+      message: "needs at least 8 characters, has 5",
+    });
+    expect(keys.find((each) => each.key === "MAIL")?.source).toEqual({
+      storeId: "shared",
+      storeKey: "SMTP_PASS",
+      via: "alias",
+    });
+    expect(keys.find((each) => each.key === "AMB")?.candidates).toEqual(["shared", "shared2"]);
+    expect(check["blocksDeploy"]).toEqual(["DB", "AMB", "MAX"]);
+    expect(check["breaksPreviews"]).toEqual(["DB", "AMB", "PREV", "MAX"]);
+    const text = JSON.stringify(check);
+    for (const secret of SECRETS) expect(text).not.toContain(secret);
+
+    // A pin settles the ambiguous key; a candidate value is checked before it is saved, and never echoed.
+    const pinned = await data(object, ana, "stores.check", {
+      cardId: "web",
+      env: ENV,
+      bindings: { ...BINDINGS, pins: { AMB: "shared2" } },
+      candidate: { storeId: "web-secrets", key: "DB", value: "a-long-enough-password" },
+    });
+    expect(statuses(pinned)).toMatchObject({ DB: "valid/valid", AMB: "valid/valid" });
+    expect(JSON.stringify(pinned)).not.toContain("a-long-enough-password");
+  });
+
+  it("shows a key of a store that the caller may not use as present but unchecked", async () => {
+    const object = await seed();
+    await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
+    const check = await data(object, bob, "stores.check", { cardId: "web", env: ENV });
+    expect(statuses(check)).toMatchObject({
+      DB: "hidden/hidden",
+      MAIL: "hidden/hidden",
+      LOG: "default/default",
+    });
+    expect((await op(object, eve, "stores.check", { cardId: "web", env: ENV })).body.error?.code).toBe(
+      "refused",
+    );
+  });
+
+  it("refuses bindings to a card that is no store, and to a caller without control", async () => {
+    const object = await seed();
+    const notStore = await op(object, ana, "stores.set_bindings", {
+      cardId: "web",
+      bindings: { stores: ["web"] },
+    });
+    expect(notStore.body.error?.code).toBe("invalid");
+    expect(
+      (await op(object, bob, "stores.set_bindings", { cardId: "web", bindings: {} })).body.error?.code,
+    ).toBe("refused");
+  });
+
+  it("gives a deploy the values of its stores, names missing keys for the params fallback, and applies preview rules", async () => {
+    const object = await seed();
+    await data(object, ana, "stores.set_bindings", {
+      cardId: "web",
+      bindings: { ...BINDINGS, pins: { AMB: "shared" } },
+    });
+    const env = {
+      MAIL: ENV.MAIL,
+      AMB: ENV.AMB,
+      PREV: ENV.PREV,
+      LOG: ENV.LOG,
+      BUILT: ENV.BUILT,
+      NEW: { kind: "secret" },
+    };
+    expect(await data(object, shop, "stores.env", { cardId: "web", env })).toEqual({
+      values: {
+        MAIL: "smtp-secret-value",
+        AMB: "amb-one-secret",
+        PREV: "prod-only-secret",
+        BUILT: "2026-12-06",
+      },
+      missing: ["LOG", "NEW"],
+      problems: [],
+    });
+    const preview = await data(object, shopPreview, "stores.env", {
+      cardId: "web",
+      env,
+      previewStores: { shared: null },
+    });
+    // previews.stores drops shared: MAIL goes to the params fallback, and AMB comes from the other wired store.
+    expect(preview).toEqual({
+      values: { AMB: "amb-two-secret", BUILT: "2026-12-06" },
+      missing: ["MAIL", "LOG", "NEW"],
+      problems: [{ key: "PREV", message: "needs preview:PREV in web-secrets" }],
+    });
+  });
+
+  it("lists the consumers of a store and the keys that apps want, and checks a value edit against each consumer", async () => {
+    const object = await seed();
+    await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
+    await data(object, shop, "deploy.recipe_save", {
+      source: { commit: "abc", sha256: "f".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
+      apps: {
+        app: {
+          compose: { file: "compose.yml", hostname: "shop.example.com" },
+          env: { ...ENV, REGION: { kind: "value", type: "string" } },
+        },
+      },
+      cards: { app: "web" },
+    });
+    const consumers = await data(object, ana, "stores.consumers", { cardId: "shared" });
+    expect(consumers["consumers"]).toEqual([
+      expect.objectContaining({
+        cardId: "web",
+        envKey: "MAIL",
+        storeKey: "SMTP_PASS",
+        via: "alias",
+        status: "valid",
+      }),
+    ]);
+    expect(consumers["wanted"]).toEqual([]);
+    const values = await data(object, ana, "stores.consumers", { cardId: "vals" });
+    expect(values["wanted"]).toEqual([
+      { cardId: "web", appKey: "app", envKey: "REGION", kind: "value", constraint: "string" },
+    ]);
+    const deleting = await data(object, ana, "stores.consumers", {
+      cardId: "shared",
+      candidate: { key: "SMTP_PASS", value: null },
+    });
+    expect(deleting["consumers"]).toEqual([expect.objectContaining({ envKey: "MAIL", status: "missing" })]);
+    // stores.check reads the stored env when the call names none.
+    expect(statuses(await data(object, ana, "stores.check", { cardId: "web" }))).toMatchObject({
+      MAIL: "valid/valid",
+    });
+  });
+});
+
+describe("stored compiled recipes (K-803)", () => {
+  const snapshot = (commit: string) => ({
+    source: { commit, sha256: "a".repeat(64) },
+    inputs: {
+      zone: "example.com",
+      zones: ["example.com"],
+      repo: { owner: "acme", name: "shop", slug: "shop" },
+    },
+    apps: { app: { compose: { file: "compose.yml", hostname: "shop.example.com" } } },
+    cards: { app: "web" },
+  });
+
+  it("stores a production recipe with the one before it, never a preview's, and shows it only to who sees its cards", async () => {
+    const object = await seed();
+    const fromPreview = await op(object, shopPreview, "deploy.recipe_save", snapshot("pr"));
+    expect([fromPreview.status, fromPreview.body.error?.code]).toEqual([403, "refused"]);
+    expect(await data(object, shop, "deploy.recipe_save", snapshot("one"))).toEqual({
+      repoId: "777",
+      replaced: false,
+    });
+    expect(await data(object, shop, "deploy.recipe_save", snapshot("two"))).toEqual({
+      repoId: "777",
+      replaced: true,
+    });
+    const byCard = await data(object, bob, "deploy.recipe_read", { cardId: "web" });
+    expect(byCard).toMatchObject({
+      repoId: "777",
+      repo: "acme/shop",
+      current: { source: { commit: "two" }, cards: { app: "web" } },
+      previous: { source: { commit: "one" } },
+    });
+    expect(await data(object, ana, "deploy.recipe_read", { repo: "ACME/shop" })).toMatchObject({
+      repoId: "777",
+    });
+    expect(await data(object, ana, "deploy.recipe_list", {})).toMatchObject({
+      recipes: [{ repoId: "777", repo: "acme/shop", commit: "two" }],
+    });
+    expect((await op(object, eve, "deploy.recipe_read", { repoId: "777" })).body.error?.code).toBe(
+      "not-found",
+    );
+    expect(await data(object, eve, "deploy.recipe_list", {})).toEqual({ recipes: [] });
+    const invalid = await op(object, shop, "deploy.recipe_save", { ...snapshot("x"), apps: { Bad: {} } });
+    expect(invalid.body.error?.code).toBe("invalid");
+  });
+});
+
+describe("deploy.context", () => {
+  it("names the zones, owners, and only the Rooms, sets and store keys that the caller sees, never a value", async () => {
+    const object = await seed();
+    const owner = await data(object, ana, "deploy.context", {});
+    expect(owner).toMatchObject({ zone: "example.com", zones: ["example.com"], trustedOwners: ["7"] });
+    expect((owner["rooms"] as { name: string }[]).map((room) => room.name)).toEqual(
+      expect.arrayContaining(["Deployments", "owner", "team"]),
+    );
+    expect(owner["members"]).toEqual(
+      expect.arrayContaining([
+        { id: "everyone", name: "everyone" },
+        { id: "family", name: "Family" },
+      ]),
+    );
+    expect(owner["stores"]).toMatchObject({ shared: { kind: "secret-store", keys: ["AMB", "SMTP_PASS"] } });
+    for (const secret of SECRETS) expect(JSON.stringify(owner)).not.toContain(secret);
+    const viewer = await data(object, bob, "deploy.context", {});
+    expect(viewer["stores"]).toEqual({});
+    expect(viewer["members"]).toEqual([{ id: "everyone", name: "everyone" }]);
+  });
+});
+
+describe("the suggest of a first deploy (K-819)", () => {
+  const input = {
+    key: "app",
+    kind: "cf-app",
+    hostnames: ["shop.example.com"],
+    suggest: {
+      room: "Apps",
+      wires: [
+        { who: { kind: "everyone" }, level: "view" },
+        { who: { kind: "email", email: "Carol@Example.com" }, level: "use", expiresIn: "7d" },
+        { who: { kind: "member", name: "Family" }, level: "view", needsPasskey: true },
+        { who: { kind: "member", name: "Nobody" }, level: "view" },
+      ],
+    },
+    envSummary: [{ key: "DB", kind: "secret", optional: false }],
+  };
+  const approve = (askId: string, extra: Record<string, unknown>) => ({
+    askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+    ...extra,
+  });
+  const shopCard = "app-shop-777-prod";
+
+  it("asks with a missing Room as the default to create, and makes the approved Room, Members, card and Wires together", async () => {
+    const object = await seed();
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.status).toBe(202);
+    const askId = asked.body.askId!;
+    const view = await askView(object, ana, askId);
+    expect(view.deploy).toMatchObject({
+      roomId: "deployments",
+      missingRoom: "Apps",
+      envSummary: [{ key: "DB", kind: "secret", optional: false }],
+      wires: [
+        { label: "everyone", memberId: "everyone", skipped: null },
+        {
+          label: "carol@example.com",
+          memberId: null,
+          create: { verifier: "person", externalId: "carol@example.com" },
+        },
+        { label: "Family", memberId: "family", needsPasskey: true, skipped: null },
+        { label: "Nobody", memberId: null, skipped: "no Member named Nobody" },
+      ],
+    });
+    expect((view.deploy!["rooms"] as unknown[]).length).toBeGreaterThan(0);
+    // The repo that asks learns no names of the map.
+    expect((await askView(object, shop, askId)).deploy).toMatchObject({ rooms: [], members: [] });
+
+    // Each part on its own: a new Room, the everyone Wire dropped, the new person kept, and a Wire of the approver's own.
+    const wires = [
+      {
+        who: { create: { verifier: "person", externalId: "carol@example.com" } },
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        expiresIn: "7d",
+      },
+      {
+        who: { memberId: "bob" },
+        level: "control",
+        ops: ["cf-app.logs"],
+        needsPasskey: false,
+        asks: "ana",
+        expiresIn: null,
+      },
+    ];
+    const timed = await op(object, ana, "ask.answer", {
+      ...approve(askId, { room: { create: "Apps" }, wires }),
+      duration: "1h",
+    });
+    expect(timed.body.error?.message).toContain("approve it once");
+    expect(
+      (await op(object, ana, "ask.answer", approve(askId, { room: { create: "Apps" }, wires }))).body.ok,
+    ).toBe(true);
+
+    const created = await data(object, shop, "deploy.ensure_card", input);
+    expect(created).toMatchObject({
+      cardId: shopCard,
+      created: true,
+      skipped: ["the Wire for Nobody: no Member named Nobody"],
+    });
+    await inDb(object, (sql) => {
+      const card = getCard(sql, shopCard)!;
+      expect(getRoom(sql, card.roomId)?.name).toBe("Apps");
+      expect(created["roomId"]).toBe(card.roomId);
+      const graph = loadGraph(sql);
+      const carol = findLeaf(graph, "person", "carol@example.com");
+      expect(carol).not.toBeNull();
+      const onCard = [...graph.wires.values()].filter((each) => each.targetId === shopCard);
+      expect(
+        onCard.map((each) => [each.who, each.level, each.ops, each.asks, each.endsAt === null]).sort(),
+      ).toEqual(
+        [
+          ["bob", "control", ["cf-app.logs"], "ana", true],
+          [carol, "use", null, null, false],
+          ["repo:acme/shop", "control", null, null, true],
+        ].sort(),
+      );
+    });
+  });
+
+  it("puts the card in an existing Room that the approver picks, with no Wires when the approver keeps none", async () => {
+    const object = await seed();
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    const askId = asked.body.askId!;
+    expect(
+      (await op(object, ana, "ask.answer", approve(askId, { room: { roomId: "team" }, wires: [] }))).body.ok,
+    ).toBe(true);
+    const created = await data(object, shop, "deploy.ensure_card", input);
+    expect(created).toMatchObject({ created: true, roomId: "team" });
+    await inDb(object, (sql) => {
+      expect(getRoom(sql, "team")).not.toBeNull();
+      const wires = [...loadGraph(sql).wires.values()].filter((each) => each.targetId === shopCard);
+      expect(wires.map((each) => each.who)).toEqual(["repo:acme/shop"]);
+    });
+  });
+
+  it("refuses room and wires on an Ask that is no first deploy, and a Wire for a Member that does not exist", async () => {
+    const object = await seed();
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    const bad = await op(object, ana, "ask.answer", {
+      ...approve(asked.body.askId!, {
+        wires: [
+          {
+            who: { memberId: "ghost" },
+            level: "view",
+            ops: null,
+            needsPasskey: false,
+            asks: null,
+            expiresIn: null,
+          },
+        ],
+      }),
+    });
+    expect(bad.body.error).toMatchObject({ code: "invalid", message: "No Member ghost." });
+  });
+
+  it("without an Ask, puts the card in the default Room when the caller may not create one, and says so", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-shop-deploy", { targetId: "deployments", who: "repo:acme/shop" })),
+    );
+    const created = await data(object, shop, "deploy.ensure_card", input);
+    expect(created).toMatchObject({ created: true, roomId: "deployments" });
+    expect(created["skipped"]).toEqual([
+      "the Wire for Nobody: no Member named Nobody",
+      'the new Room "Apps": it needs control on kitshn, so the card went to Deployments',
+      "the Wire for carol@example.com: a new Member needs control on kitshn",
+    ]);
+    await inDb(object, (sql) => {
+      const whos = [...loadGraph(sql).wires.values()]
+        .filter((each) => each.targetId === shopCard)
+        .map((each) => each.who);
+      expect(whos.sort()).toEqual(["everyone", "family", "repo:acme/shop"]);
+    });
+  });
+
+  it("keeps a preview of an app that does not open to everyone closed, whatever it suggests", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-shop-deploy", { targetId: "deployments", who: "repo:acme/shop" })),
+    );
+    await data(object, shop, "deploy.ensure_card", { ...input, suggest: { room: "Deployments" } });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-team-everyone", { targetId: "team", who: "everyone", level: "view" })),
+    );
+    const preview = await data(object, shopPreview, "deploy.preview_ensure", {
+      cardId: shopCard,
+      pr: 5,
+      hostname: "shop-pr-5.example.com",
+      suggest: { room: "team", wires: [{ who: { kind: "everyone" }, level: "view" }] },
+    });
+    expect(preview["skipped"]).toEqual([
+      "the Room team: it opens to everyone, and the app does not",
+      "the Wire for everyone: the app does not open to everyone",
+    ]);
+    await inDb(object, (sql) => {
+      const card = getCard(sql, "app-shop-777-pr-5")!;
+      expect(card.roomId).toBe("private");
+      const whos = [...loadGraph(sql).wires.values()]
+        .filter((each) => each.targetId === card.id)
+        .map((each) => each.who);
+      expect(whos).not.toContain("everyone");
+    });
+  });
+});
