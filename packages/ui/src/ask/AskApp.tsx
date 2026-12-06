@@ -11,7 +11,7 @@ import {
 } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
-import { ApprovalCard } from "./ApprovalCard.tsx";
+import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { DURATIONS, type AskAnswer, type AskState, type AskView } from "./model.ts";
 import { EMPTY_QUEUE, queueReducer } from "./queue.ts";
 import type { AskSource } from "./source.ts";
@@ -62,9 +62,11 @@ export interface AskAppProps {
   readonly source: AskSource;
   /** What an Ask that moves a card or Folder does to access, as a matrix diff. null for any other Ask. */
   readonly moveOf?: (ask: AskView, now: number) => ReactNode;
+  /** The parts of a first deploy, which the page loads on their own. */
+  readonly deployOf?: ApprovalCardProps["deployOf"];
 }
 
-export function AskApp({ askId, source, moveOf }: AskAppProps) {
+export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
   const [queue, dispatch] = useReducer(queueReducer, EMPTY_QUEUE);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [toast, setToast] = useState<ToastState>(null);
@@ -204,6 +206,7 @@ export function AskApp({ askId, source, moveOf }: AskAppProps) {
         onRevoke={() => onRevoke(ask)}
         onGo={(index) => dispatch({ type: "go", index })}
         move={moveOf?.(ask, now)}
+        {...(deployOf === undefined ? {} : { deployOf })}
       />
       {toast && (
         <ToastRegion>

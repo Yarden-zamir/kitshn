@@ -1,0 +1,109 @@
+/* The first-deploy parts of the /ask page (DeployAsk.tsx). The page loads this file with that module only. */
+.deploy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.deploy-room {
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.deploy-add {
+  margin-left: auto;
+}
+.deploy-wires {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.deploy-wire {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 8px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.deploy-wire.off {
+  background: var(--raised);
+}
+.deploy-wire.off .deploy-who {
+  color: var(--muted);
+}
+.deploy-wire.skipped {
+  border-style: dashed;
+}
+.deploy-wire.skipped .deploy-who .clip {
+  text-decoration: line-through;
+}
+.deploy-switch {
+  gap: 0;
+}
+.deploy-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 700;
+}
+.deploy-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.deploy-sub {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+}
+.deploy-why {
+  font-weight: 600;
+  color: var(--ink);
+}
+.deploy-adding {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-card);
+}
+.deploy-env {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.deploy-env-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.deploy-env .optional {
+  color: var(--muted);
+  border-style: dashed;
+}
+.deploy-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.deploy-sum {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.deploy-btns {
+  display: flex;
+  gap: 10px;
+}
