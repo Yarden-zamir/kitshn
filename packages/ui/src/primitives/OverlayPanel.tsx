@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -16,91 +17,82 @@ export interface OverlayPanelProps {
   readonly heading: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
-  /** Extra buttons in the header, left of Enlarge and Close. */
-  readonly headerActions?: ReactNode;
-  readonly className?: string;
-  /** The `localStorage` key of the width that the viewer chose. Panels that share a key share a width. */
-  readonly storageKey?: string;
-  readonly minWidth?: number;
-  /** The width in px before a resize. Without it, the CSS width (`26rem`) applies. */
-  readonly defaultWidth?: number;
 }
 
-const DEFAULT_STORAGE_KEY = "kitshn.panel.width";
-const DEFAULT_MIN_WIDTH = 320;
-/** The CSS default `26rem` at a 16px root font size. Only `aria-valuenow` uses it, before the first resize. */
-const CSS_DEFAULT_WIDTH = 416;
+const STORAGE_KEY = "kitshn.panel.width";
+const MIN_WIDTH = 320;
 /** The panel keeps a 12px gap on each side of its container. */
 const GUTTER = 24;
 const STEP = 24;
 const BIG_STEP = 80;
 
-function readWidth(key: string, minWidth: number): number | null {
+function readWidth(): number | null {
   try {
-    const stored = Number(localStorage.getItem(key) ?? Number.NaN);
-    return Number.isFinite(stored) && stored > 0 ? Math.max(minWidth, stored) : null;
+    const stored = Number(localStorage.getItem(STORAGE_KEY) ?? Number.NaN);
+    return Number.isFinite(stored) && stored > 0 ? Math.max(MIN_WIDTH, Math.round(stored)) : null;
   } catch {
     return null;
   }
 }
 
-function writeWidth(key: string, width: number | null) {
+function writeWidth(width: number | null) {
   try {
-    if (width === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, String(width));
+    if (width === null) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, String(width));
   } catch {
     // Private mode or blocked storage: the width lasts until the panel closes.
   }
 }
 
-function maxWidthOf(panel: HTMLElement | null, minWidth: number) {
+function maxWidthOf(panel: HTMLElement | null) {
+  // Fall back to `window.innerWidth` in test DOMs (happy-dom) where `clientWidth` is 0.
   const container = panel?.parentElement?.clientWidth || window.innerWidth;
-  return Math.max(minWidth, container - GUTTER);
+  return Math.max(MIN_WIDTH, container - GUTTER);
+}
+
+function renderedWidthOf(panel: HTMLElement | null): number | null {
+  const measured = panel?.getBoundingClientRect().width ?? 0;
+  return measured > 0 ? Math.round(measured) : null;
 }
 
 interface Drag {
   readonly pointerId: number;
   readonly startX: number;
   readonly startWidth: number;
+  readonly previousWidth: number | null;
 }
 
 /**
  * A non-modal panel that floats over the map, with Enlarge and Close. Escape closes it. The left edge resizes it
  * (drag, or the arrow keys on the focused edge), and the width persists in `localStorage`.
  */
-export function OverlayPanel({
-  heading,
-  onClose,
-  children,
-  headerActions,
-  className,
-  storageKey = DEFAULT_STORAGE_KEY,
-  minWidth = DEFAULT_MIN_WIDTH,
-  defaultWidth,
-}: OverlayPanelProps) {
+export function OverlayPanel({ heading, onClose, children }: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
-  const [width, setWidth] = useState(() => readWidth(storageKey, minWidth) ?? defaultWidth ?? null);
-  const [maxWidth, setMaxWidth] = useState(minWidth);
+  const [width, setWidth] = useState<number | null>(() => readWidth());
+  const [maxWidth, setMaxWidth] = useState(MIN_WIDTH);
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const headingId = useId();
   const ref = useRef<HTMLElement>(null);
   useEffect(() => ref.current?.focus(), []);
-  useEffect(() => {
-    const measure = () => setMaxWidth(maxWidthOf(ref.current, minWidth));
+  useLayoutEffect(() => {
+    const measure = () => {
+      setMaxWidth(maxWidthOf(ref.current));
+      setMeasuredWidth(renderedWidthOf(ref.current));
+    };
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [minWidth]);
+  }, [width, enlarged]);
 
-  const clamp = (next: number) =>
-    Math.round(Math.min(maxWidthOf(ref.current, minWidth), Math.max(minWidth, next)));
+  const clamp = (next: number) => Math.round(Math.min(maxWidthOf(ref.current), Math.max(MIN_WIDTH, next)));
   const commit = (next: number) => {
     setWidth(next);
-    writeWidth(storageKey, next);
+    writeWidth(next);
   };
   const reset = () => {
-    setWidth(defaultWidth ?? null);
-    writeWidth(storageKey, null);
+    setWidth(null);
+    writeWidth(null);
   };
   // The panel is anchored on the right, so a move to the left widens it.
   const dragWidth = (current: Drag, clientX: number) => clamp(current.startWidth + current.startX - clientX);
@@ -113,25 +105,45 @@ export function OverlayPanel({
       pointerId: event.pointerId,
       startX: event.clientX,
       startWidth: ref.current.getBoundingClientRect().width,
+      previousWidth: width,
     });
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (drag?.pointerId === event.pointerId) setWidth(dragWidth(drag, event.clientX));
+    if (drag?.pointerId !== event.pointerId) return;
+    const next = dragWidth(drag, event.clientX);
+    if (next !== Math.round(drag.startWidth) || width !== drag.previousWidth) setWidth(next);
   };
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (drag?.pointerId !== event.pointerId) return;
-    commit(dragWidth(drag, event.clientX));
+    const next = dragWidth(drag, event.clientX);
+    if (next !== Math.round(drag.startWidth)) commit(next);
+    else setWidth(drag.previousWidth);
+    setDrag(null);
+  };
+  const onPointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    setWidth(drag.previousWidth);
     setDrag(null);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? BIG_STEP : STEP;
-    const current = width ?? ref.current?.getBoundingClientRect().width ?? CSS_DEFAULT_WIDTH;
+    const max = maxWidthOf(ref.current);
+    const rendered = renderedWidthOf(ref.current);
+    const current =
+      rendered !== null ? Math.min(rendered, max) : width !== null ? Math.min(width, max) : MIN_WIDTH;
     if (event.key === "ArrowLeft") commit(clamp(current + step));
     else if (event.key === "ArrowRight") commit(clamp(current - step));
     else if (event.key === "Home") reset();
     else return;
     event.preventDefault();
   };
+
+  const valueNow =
+    width !== null
+      ? Math.min(width, maxWidth)
+      : measuredWidth !== null
+        ? Math.min(measuredWidth, maxWidth)
+        : undefined;
 
   return (
     <section
@@ -140,34 +152,15 @@ export function OverlayPanel({
       aria-modal="false"
       aria-labelledby={headingId}
       tabIndex={-1}
-      className={cx("overlay", enlarged && "enlarged", className)}
+      className={cx("overlay", enlarged && "enlarged")}
       style={width !== null ? ({ "--overlay-width": `${width}px` } as CSSProperties) : undefined}
       data-resizing={drag ? "true" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape") onClose();
       }}
     >
-      {!enlarged && (
-        <div
-          className="overlay-resize"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize panel"
-          aria-valuemin={minWidth}
-          aria-valuemax={maxWidth}
-          aria-valuenow={width ?? CSS_DEFAULT_WIDTH}
-          tabIndex={0}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
-          onDoubleClick={reset}
-          onKeyDown={onKeyDown}
-        />
-      )}
       <header className="panel-head">
         <h2 id={headingId}>{heading}</h2>
-        {headerActions}
         <Button size="sm" pressed={enlarged} onClick={() => setEnlarged(!enlarged)}>
           Enlarge
         </Button>
@@ -176,6 +169,24 @@ export function OverlayPanel({
         </Button>
       </header>
       <div className="panel-body">{children}</div>
+      {!enlarged && (
+        <div
+          className="overlay-resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize panel"
+          aria-valuemin={MIN_WIDTH}
+          aria-valuemax={maxWidth}
+          aria-valuenow={valueNow}
+          tabIndex={0}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onDoubleClick={reset}
+          onKeyDown={onKeyDown}
+        />
+      )}
     </section>
   );
 }

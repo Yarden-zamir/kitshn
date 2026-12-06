@@ -29,6 +29,7 @@
   background: var(--surface);
   border: var(--bw) solid var(--border);
   border-radius: var(--r-tag);
+  box-shadow: 1.5px 1.5px 0 0 var(--shadow-ink);
   transition: background 120ms;
 }
 .overlay-resize:hover::before,
