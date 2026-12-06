@@ -110,12 +110,6 @@ export const kernelOps = {
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
   }),
-  "card.set_public": defineOp({
-    input: Schema.Struct({ cardId: CardId, public: Schema.Boolean }),
-    output: Changed,
-    description: "Make a card public (anyone can view it without login) or private again.",
-    ask: { text: "set public to {public} on the card {cardId}" },
-  }),
   "card.create": defineOp({
     input: Schema.Struct({ kind: CardKind, roomId: RoomId, placeId: Schema.NullOr(CardId), body: CardBody }),
     output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
@@ -141,13 +135,6 @@ export const kernelOps = {
     description: "Rename a Room or Folder.",
     ask: { text: "rename the Room {roomId} to {name}" },
   }),
-  "room.set_public": defineOp({
-    input: Schema.Struct({ roomId: RoomId, public: Schema.Boolean }),
-    output: Changed,
-    description:
-      "Make a Room public, so anyone can view its cards and Folders without login, or private again.",
-    ask: { text: "set public to {public} on the Room {roomId}" },
-  }),
   "room.delete": defineOp({
     input: Schema.Struct({ roomId: RoomId }),
     output: Changed,
@@ -155,10 +142,10 @@ export const kernelOps = {
     ask: { text: "delete the Room {roomId}" },
   }),
   "room.create": defineOp({
-    input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId), public: Schema.Boolean }),
+    input: Schema.Struct({ name: Name, parentRoomId: Schema.NullOr(RoomId) }),
     output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
     description: "Create a top-level Room, or a Folder inside the Room parentRoomId.",
-    ask: { text: "create the Room {name} in {parentRoomId}, public {public}" },
+    ask: { text: "create the Room {name} in {parentRoomId}" },
   }),
   "room.move": defineOp({
     input: Schema.Struct({ roomId: RoomId, toParentRoomId: RoomId }),
@@ -262,7 +249,7 @@ export const kernelOps = {
     input: Schema.Struct({ paused: Schema.Boolean, lockdown: Schema.optionalKey(Schema.Boolean) }),
     output: Schema.Struct({ paused: Schema.Boolean }),
     description:
-      "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also closes public cards behind login (K-1504).",
+      "Pause or resume kitshn. A pause only lowers access and takes no new Asks. lockdown: true (with paused: true) also puts every card that everyone views behind login (K-1504).",
     ask: { text: "set the pause to {paused}" },
   }),
 };

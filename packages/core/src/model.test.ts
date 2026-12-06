@@ -9,7 +9,6 @@ import {
   inheritanceChain,
   opPatternCovers,
   ownerPlace,
-  isPublic,
   leavesOf,
   type GraphInput,
 } from "./model.ts";
@@ -79,13 +78,10 @@ describe("graph validation", () => {
     ).toEqual(["empty-ops", "bad-ends-at"]);
   });
 
-  it("keeps the top Room top-level, not public and without cards or Folders", () => {
-    const top = (more: Partial<GraphInput>, parent: string | null = null, isPublic = false) =>
-      issuesOf(
-        world([], { ...more, rooms: [room(KITSHN_ROOM_ID, parent, isPublic), ...(more.rooms ?? [])] }),
-      );
+  it("keeps the top Room top-level and without cards or Folders", () => {
+    const top = (more: Partial<GraphInput>, parent: string | null = null) =>
+      issuesOf(world([], { ...more, rooms: [room(KITSHN_ROOM_ID, parent), ...(more.rooms ?? [])] }));
     expect(top({})).toEqual([]);
-    expect(top({}, null, true)).toEqual(["bad-top-room"]);
     expect(top({}, "home")).toEqual(["bad-top-room"]);
     expect(top({ rooms: [room("inTop", KITSHN_ROOM_ID)] })).toEqual(["bad-top-room"]);
     expect(top({ cards: [card("inTop", KITSHN_ROOM_ID)] })).toEqual(["bad-top-room"]);
@@ -194,16 +190,14 @@ describe("inheritance", () => {
     expect(opPatternCovers("*", "card.*")).toBe(true);
   });
 
-  it("makes cards public through a public Room above them", () => {
-    const open = buildGraph(
-      world([], {
-        rooms: [room("pub", null, true), room("pubFolder", "pub")],
-        cards: [card("p", "pubFolder")],
+  it("keeps the everyone verifier to the built-in everyone Member", () => {
+    expect(issuesOf(world([], { members: [leaf("anon", "everyone", "anon")] }))).toEqual(["bad-everyone"]);
+    expect(
+      issuesOf({
+        ...world(),
+        members: [...world().members.filter((m) => m.id !== "everyone"), set("everyone")],
       }),
-    );
-    expect(isPublic(open, onCard("p"))).toBe(true);
-    expect(isPublic(open, onCard("doc"))).toBe(false);
-    expect(isPublic(open, onRoom("pubFolder"))).toBe(true);
+    ).toEqual(["bad-everyone"]);
   });
 
   it("names the place that runs a card: the place card itself, or its placeId", () => {

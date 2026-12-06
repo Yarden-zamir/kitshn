@@ -4,6 +4,7 @@ import { effectiveAudience, isActive, type Audience, type Grant } from "./audien
 import {
   asTarget,
   atLeast,
+  callerLeaves,
   cardTarget,
   effectiveWires,
   KITSHN_ROOM_ID,
@@ -54,7 +55,7 @@ export type Refuse =
       /** The same call with a passkey session would not refuse: the client retries on `/op/passkey/*`. */
       readonly passkeyHelps: boolean;
     }
-  | { readonly verdict: "refuse"; readonly reason: "not-approver" | "self-approval" }
+  | { readonly verdict: "refuse"; readonly reason: "not-approver" }
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
   | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
 
@@ -86,17 +87,18 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
   const audienceOf = audiences(graph, now);
+  const leaves = callerLeaves(request.caller);
   const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
   const missing: Missing[] = [];
 
   for (const requirement of request.requirements) {
     const mine = audienceOf(requirement).grants.filter(
-      (grant) => grant.leafId === request.caller && covers(grant, requirement, request.passkey),
+      (grant) => leaves.has(grant.leafId) && covers(grant, requirement, request.passkey),
     );
     if (mine.some((grant) => grant.asks === null)) continue;
-    // Guardrail 3: an approver set that holds only the caller can never answer, so it does not count.
+    // An approver set with no leaf can never answer, so it does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
-      (approver) => [...leavesOf(graph, approver)].some((leaf) => leaf !== request.caller),
+      (approver) => leavesOf(graph, approver).size > 0,
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
@@ -143,7 +145,8 @@ export function holdsGrant(
   now: number,
 ): boolean {
   const target = asTarget(grant);
-  const mine = effectiveAudience(graph, target, now).grants.filter((held) => held.leafId === holder);
+  const leaves = callerLeaves(holder);
+  const mine = effectiveAudience(graph, target, now).grants.filter((held) => leaves.has(held.leafId));
   const ops: readonly (string | null)[] = grant.ops ?? [null];
   return ops.every((op) =>
     mine.some(
@@ -183,14 +186,15 @@ export interface AnswerRequest {
 }
 
 /**
- * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a direct
- * Wire. Guardrail 3: no literal self-approval. An approver cannot grant more than they hold (`holdsGrant`).
+ * Run or Refuse for an answer to an Ask. Guardrail 2: an answer never asks again, so the approver needs a Wire that
+ * runs the call at once, and cannot grant more than they hold (`holdsGrant`). That also lets a caller approve their own
+ * Ask from a stronger session (a step-up to a passkey), and never lets an approval give more than the approver holds.
  */
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
-  if (!leavesOf(graph, request.ask.approverId).has(request.approver))
+  const approvers = leavesOf(graph, request.ask.approverId);
+  if (![...callerLeaves(request.approver)].some((leaf) => approvers.has(leaf)))
     return { verdict: "refuse", reason: "not-approver" };
-  if (request.approver === request.ask.caller) return { verdict: "refuse", reason: "self-approval" };
   const asApprover = (requirements: readonly Requirement[]) =>
     evaluateRule(graph, { caller: request.approver, passkey: request.passkey, requirements }, now).verdict ===
     "run";
@@ -226,15 +230,12 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "place.set_labels":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":
-    case "room.set_public":
     case "room.delete":
       return [room(call.input.roomId)];
     case "card.move":
       return call.input.toRoomId === PRIVATE_ROOM_ID
         ? [control(cardTarget(call.input.cardId))]
         : [control(cardTarget(call.input.cardId)), room(call.input.toRoomId)];
-    case "card.set_public":
-      return [control(cardTarget(call.input.cardId))];
     case "room.create":
       return [call.input.parentRoomId === null ? admin() : room(call.input.parentRoomId)];
     case "room.move":

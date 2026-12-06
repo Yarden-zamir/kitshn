@@ -26,8 +26,7 @@ export const PLACE_KIND = "place";
 export const PRIVATE_ROOM_ID = "private" as RoomId;
 /**
  * The top Room. Every other Room, Private included, inherits its Wires, so `control` on it is what an owner holds:
- * K-105 keeps it reachable by a person. It is top-level, never public, and holds no card and no Folder: it only holds
- * Wires. A graph without it (a part of the map, as a non-owner sees it) has no such inheritance.
+ * K-105 keeps it reachable by a person. It is top-level and holds no card and no Folder: it only holds Wires. A graph without it (a part of the map, as a non-owner sees it) has no such inheritance.
  */
 export const KITSHN_ROOM_ID = "kitshn" as RoomId;
 
@@ -55,7 +54,6 @@ export interface Room {
   readonly id: RoomId;
   readonly parentRoomId: RoomId | null;
   readonly name: string;
-  readonly public: boolean;
 }
 
 export interface Card {
@@ -64,7 +62,6 @@ export interface Card {
   /** The place card of the machine that runs this card, or null for the edge and for cards with no place. */
   readonly placeId: CardId | null;
   readonly roomId: RoomId;
-  readonly public: boolean;
   /** Plugin data and exposures. The core never reads it. */
   readonly body: unknown;
 }
@@ -86,9 +83,20 @@ export type Wire = Target & {
   readonly endsAt: number | null;
 };
 
-/** Future SSO verifiers extend this union. */
-export const VERIFIERS = ["person", "token", "repo", "place"] as const;
+/** Future SSO verifiers extend this union. `everyone` proves nothing: only the built-in `everyone` Member has it. */
+export const VERIFIERS = ["person", "token", "repo", "place", "everyone"] as const;
 export type Verifier = (typeof VERIFIERS)[number];
+
+/**
+ * The built-in leaf Member that stands for anyone, signed in or not. Every caller holds its grants too, and a request
+ * with no Access login calls as it. A Wire to it is an ordinary Wire: a full-level `view` Wire compiles to an Access
+ * Bypass (compile.ts).
+ */
+export const EVERYONE_MEMBER_ID = "everyone" as MemberId;
+
+/** The leaves whose grants a caller holds: itself and `everyone`. */
+export const callerLeaves = (caller: MemberId): ReadonlySet<MemberId> =>
+  new Set([caller, EVERYONE_MEMBER_ID]);
 
 /** Guardrail 1: only a person can prove a passkey. Tokens, repos and places get nothing from a passkey Wire. */
 export const canUsePasskey = (verifier: Verifier) => verifier === "person";
@@ -143,10 +151,9 @@ export type GraphIssue =
   | { readonly issue: "empty-ops"; readonly wireId: WireId }
   | { readonly issue: "bad-ends-at"; readonly wireId: WireId }
   | { readonly issue: "place-not-a-place"; readonly cardId: CardId; readonly placeId: CardId }
-  | {
-      readonly issue: "bad-top-room";
-      readonly reason: "has-parent" | "public" | "holds-folder" | "holds-card";
-    };
+  | { readonly issue: "bad-top-room"; readonly reason: "has-parent" | "holds-folder" | "holds-card" }
+  /** Only the `everyone` Member is a leaf with the `everyone` verifier. */
+  | { readonly issue: "bad-everyone"; readonly memberId: MemberId };
 
 export class GraphError extends Error {
   readonly issues: readonly GraphIssue[];
@@ -234,11 +241,4 @@ export function inheritanceChain(graph: Graph, target: Target): readonly Target[
 /** Additive-only inheritance: the Wires on the target and on every Room above it. */
 export function effectiveWires(graph: Graph, target: Target): readonly Wire[] {
   return inheritanceChain(graph, target).flatMap((link) => graph.wiresOn.get(targetKey(link)) ?? []);
-}
-
-/** `public` is additive too: a public Room makes its Folders and cards public. */
-export function isPublic(graph: Graph, target: Target): boolean {
-  return inheritanceChain(graph, target).some((link) =>
-    link.targetKind === "room" ? getRoom(graph, link.targetId).public : getCard(graph, link.targetId).public,
-  );
 }

@@ -90,11 +90,10 @@ describe("evaluateRule", () => {
     ).toBe("run");
   });
 
-  it("drops an approver set that holds only the caller (no literal self-approval)", () => {
+  it("asks an approver set that holds only the caller: a step-up from a stronger session answers it", () => {
     expect(
-      verdict([wire("w", onCard("doc"), "alice", { asks: "alice" })], "alice", [need(onCard("doc"), "view")])
-        .verdict,
-    ).toBe("refuse");
+      verdict([wire("w", onCard("doc"), "alice", { asks: "alice" })], "alice", [need(onCard("doc"), "view")]),
+    ).toMatchObject({ verdict: "ask", pending: [{ approvers: ["alice"] }] });
     expect(
       verdict([wire("w", onCard("doc"), "alice", { asks: "team" })], "alice", [need(onCard("doc"), "view")]),
     ).toMatchObject({
@@ -138,6 +137,28 @@ describe("evaluateRule", () => {
     expect(verdict(wires, "alice", [need(onCard("doc"), "view")], { now: 50 }).verdict).toBe("refuse");
   });
 
+  it("gives every caller the grants of everyone, and everyone itself only its own", () => {
+    const wires = [
+      wire("e", onCard("doc"), "everyone", { level: "use" }),
+      wire("a", onCard("doc"), "alice", { level: "control", asks: "bob" }),
+    ];
+    for (const caller of ["alice", "ci", "gh", "box", "everyone"])
+      expect(verdict(wires, caller, [need(onCard("doc"), "use")]).verdict).toBe("run");
+    expect(verdict(wires, "alice", [need(onCard("doc"), "control")]).verdict).toBe("ask");
+    expect(verdict(wires, "everyone", [need(onCard("doc"), "control")]).verdict).toBe("refuse");
+    // A passkey Wire of everyone gives nobody anything: only a person proves a passkey, and everyone is no person.
+    expect(
+      verdict(
+        [wire("e", onCard("doc"), "everyone", { needsPasskey: true })],
+        "alice",
+        [need(onCard("doc"), "view")],
+        {
+          passkey: true,
+        },
+      ).verdict,
+    ).toBe("refuse");
+  });
+
   it("throws on a set caller and on a call with no requirement", () => {
     expect(() => verdict([], "team", [need(onCard("doc"), "view")])).toThrow();
     expect(() => verdict([], "alice", [])).toThrow();
@@ -166,12 +187,28 @@ describe("evaluateAnswer", () => {
     });
   });
 
-  it("refuses literal self-approval, but lets another leaf of the same person approve", () => {
+  it("lets a caller approve their own Ask only with a Wire that runs the call at once, also from another leaf", () => {
     const own = { ...ask, caller: M("alice"), approverId: M("me") };
-    expect(answer([aliceUse], { ask: own })).toMatchObject({ reason: "self-approval" });
+    expect(answer([aliceUse], { ask: own })).toEqual({ verdict: "run" });
+    // Step-up: alice asks herself without a passkey, and answers from a passkey session.
+    const stepUp = [
+      wire("ask", onCard("doc"), "alice", { level: "use", asks: "alice" }),
+      wire("pk", onCard("doc"), "alice", { level: "use", needsPasskey: true }),
+    ];
+    const self = { ...ask, caller: M("alice"), approverId: M("alice") };
+    expect(answer(stepUp, { ask: self })).toMatchObject({ reason: "approver-lacks-level" });
+    expect(answer(stepUp, { ask: self, passkey: true })).toEqual({ verdict: "run" });
     expect(
       answer([wire("p", onCard("doc"), "phone", { level: "use" })], { approver: M("phone"), ask: own }),
     ).toEqual({ verdict: "run" });
+  });
+
+  it("lets any leaf answer an Ask of a Wire that asks everyone, when it holds the call itself", () => {
+    const everyoneAsk = { ...ask, approverId: M("everyone") };
+    expect(answer([aliceUse], { ask: everyoneAsk })).toEqual({ verdict: "run" });
+    expect(answer([], { approver: M("bob"), ask: everyoneAsk })).toMatchObject({
+      reason: "approver-lacks-level",
+    });
   });
 
   it("does not chain: an approver who would need to ask cannot approve", () => {
@@ -324,7 +361,7 @@ describe("kernelRequirements", () => {
       targets(
         kernelRequirements(graph, {
           op: "room.create",
-          input: { name: "x", parentRoomId: null, public: false },
+          input: { name: "x", parentRoomId: null },
         }),
       ),
     ).toEqual(["room:kitshn:control:room.create"]);
@@ -332,7 +369,7 @@ describe("kernelRequirements", () => {
       targets(
         kernelRequirements(graph, {
           op: "room.create",
-          input: { name: "x", parentRoomId: R("work"), public: false },
+          input: { name: "x", parentRoomId: R("work") },
         }),
       ),
     ).toEqual(["room:work:control:room.create"]);
@@ -361,10 +398,8 @@ describe("kernelRequirements", () => {
       targets(kernelRequirements(graph, { op: "room.rename", input: { roomId: R("proj"), name: "x" } })),
     ).toEqual(["room:proj:control:room.rename"]);
     expect(
-      targets(
-        kernelRequirements(graph, { op: "room.set_public", input: { roomId: R("private"), public: true } }),
-      ),
-    ).toEqual(["room:private:control:room.set_public"]);
+      targets(kernelRequirements(graph, { op: "room.delete", input: { roomId: R("private") } })),
+    ).toEqual(["room:private:control:room.delete"]);
   });
 
   it("room.delete and card.delete need control on the target; also in Private", () => {
@@ -436,13 +471,10 @@ describe("kernelRequirements", () => {
       input: { cardId: C("doc"), toRoomId: R("home") },
     });
     expect(evaluateRule(scoped, { caller: M("ci"), passkey: false, requirements }, 0).verdict).toBe("run");
-    const setPublic = kernelRequirements(scoped, {
-      op: "card.set_public",
-      input: { cardId: C("doc"), public: true },
-    });
-    expect(
-      evaluateRule(scoped, { caller: M("ci"), passkey: false, requirements: setPublic }, 0).verdict,
-    ).toBe("refuse");
+    const del = kernelRequirements(scoped, { op: "card.delete", input: { cardId: C("doc") } });
+    expect(evaluateRule(scoped, { caller: M("ci"), passkey: false, requirements: del }, 0).verdict).toBe(
+      "refuse",
+    );
   });
 
   it("moving a card into Private only needs control on the card, and Folders in Private need control on Private", () => {
@@ -455,7 +487,7 @@ describe("kernelRequirements", () => {
       targets(
         kernelRequirements(graph, {
           op: "room.create",
-          input: { name: "Vault", parentRoomId: R("private"), public: false },
+          input: { name: "Vault", parentRoomId: R("private") },
         }),
       ),
     ).toEqual(["room:private:control:room.create"]);
@@ -493,7 +525,6 @@ describe("kernelRequirements", () => {
     expect(run("alice", { op: "card.set_data", input: { cardId: C("secret"), data: { title: "x" } } })).toBe(
       "run",
     );
-    expect(run("alice", { op: "card.set_public", input: { cardId: C("secret"), public: true } })).toBe("run");
     expect(run("alice", { op: "room.rename", input: { roomId: R("work"), name: "Agents" } })).toBe("run");
     // A full Wire on the top Room also opens every site. `ops: ["*"]` runs every op and opens none.
     expect(compileAccess(owned, C("app"), 0).allow.map((entry) => entry.leafId)).toEqual(["alice", "bob"]);
