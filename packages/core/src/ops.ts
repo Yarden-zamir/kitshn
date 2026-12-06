@@ -227,6 +227,13 @@ export const kernelOps = {
       "Create or edit a Member: a leaf (one person, service token, repo or machine identity) or a set of Members. memberId null creates one.",
     ask: { text: "set the {kind} Member {memberId} named {name}" },
   }),
+  "member.delete": defineOp({
+    input: Schema.Struct({ memberId: MemberId }),
+    output: Changed,
+    description:
+      "Delete a person, repo or set Member, its Wires and its place in Member sets. Revoke a token with device.revoke. The everyone Member, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
+    ask: { text: "delete the Member {memberId}" },
+  }),
   "place.set_labels": defineOp({
     input: Schema.Struct({
       placeId: CardId,

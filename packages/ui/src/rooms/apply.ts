@@ -130,6 +130,20 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
           : [...graph.members, member],
       });
     }
+    case "member.delete": {
+      // Same cascade as the kernel: the Member's Wires go, and every set drops it.
+      const { memberId } = call.input;
+      return withGraph({
+        members: graph.members
+          .filter((each) => each.id !== memberId)
+          .map((each) =>
+            each.kind === "set" && each.memberIds.includes(memberId)
+              ? { ...each, memberIds: each.memberIds.filter((id) => id !== memberId) }
+              : each,
+          ),
+        wires: graph.wires.filter((wire) => wire.who !== memberId),
+      });
+    }
     case "place.set_labels": {
       // Same body shape as the kernel: labels live in `body.machine` when the place has a machine, else in `body`.
       const { placeId, labels } = call.input;

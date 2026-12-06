@@ -25,44 +25,173 @@ async function openPanel(label: string) {
 }
 
 describe("History", () => {
-  it("searches, filters by card, points at the card on the map, and undoes one change", async () => {
-    const { call } = renderApp();
+  const rows = (panel: HTMLElement) =>
+    within(within(panel).getByRole("list", { name: "History" }))
+      .getAllByRole("listitem")
+      .map((item) => item.getAttribute("aria-label"));
+
+  it("lists changes, jobs and Asks by day, and filters by search, category and status", async () => {
+    renderApp();
     const panel = await openPanel("History");
-    const list = await within(panel).findByRole("list", { name: "Changes" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    await within(panel).findByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
+    expect(within(panel).getByText("Today")).toBeTruthy();
+    expect(rows(panel)).toEqual(
+      expect.arrayContaining([
+        "Ran an Action on riffle",
+        "Asked to run compose.deploy on riffle",
+        "Backed up riffle",
+        "Created Room Games",
+      ]),
+    );
 
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search History" }), "trek");
-    expect(
-      within(list)
-        .getAllByRole("listitem")
-        .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["Granted Everyone VIEW on trek-site"]);
-    await userEvent.click(
-      within(panel).getByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
-    );
-    expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
-    await userEvent.clear(within(panel).getByRole("searchbox", { name: "Search History" }));
-    expect(await within(panel).findByText("Undid a change")).toBeTruthy();
-    expect(within(panel).getByText("UNDONE")).toBeTruthy();
+    expect(rows(panel)).toEqual(["Granted Everyone VIEW on trek-site"]);
+    await userEvent.click(within(panel).getByRole("button", { name: "Clear search" }));
 
-    await userEvent.click(within(panel).getByRole("button", { name: "Card: all ▾" }));
+    const categories = within(panel).getByRole("group", { name: "Category" });
+    await userEvent.click(within(categories).getByRole("button", { name: /^Failures/ }));
+    // A failed and a lost run, a denied and an expired Ask, a failed backup; never the Ask that its caller canceled.
+    await waitFor(() =>
+      expect(rows(panel).sort()).toEqual([
+        "Asked to run exec.run on riffle",
+        "Asked to run stores.set on config",
+        "Backed up photos",
+        "Ran a command on riffle",
+        "Ran a command on riffle",
+      ]),
+    );
+    await userEvent.click(within(categories).getByRole("button", { name: "All" }));
+    const status = within(panel).getByRole("group", { name: "Filter by status" });
+    await userEvent.click(within(status).getByRole("button", { name: "Running, 3" }));
+    await waitFor(() =>
+      expect(rows(panel)).toEqual([
+        "Ran an Action on riffle",
+        "Asked to run compose.deploy on riffle",
+        "Asked to run exec.run on studio",
+      ]),
+    );
+    await userEvent.click(within(panel).getByRole("button", { name: "Reset" }));
+    await waitFor(() => expect(rows(panel).length).toBeGreaterThan(10));
+  });
+
+  it("filters by target and actor, and points at the card on the map", async () => {
+    renderApp();
+    const panel = await openPanel("History");
+    await within(panel).findByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
+    await userEvent.click(within(panel).getByRole("button", { name: "Target: All ▾" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "minecraft" }));
     await waitFor(() =>
-      expect(
-        within(panel)
-          .getAllByRole("listitem")
-          .map((item) => item.getAttribute("aria-label")),
-      ).toEqual(["Granted sam CONTROL on minecraft"]),
+      expect(rows(panel)).toEqual(["Granted sam CONTROL on minecraft", "Backed up minecraft"]),
     );
-    await userEvent.click(within(panel).getByRole("button", { name: "Show minecraft on map" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Show on map" }));
     expect(
       within(screen.getByRole("region", { name: "Room Games" }))
         .getByRole("button", { name: /^minecraft/ })
         .classList.contains("lit"),
     ).toBe(true);
-    // Clicking the card chip inside History opens the card panel directly.
-    await userEvent.click(within(panel).getByRole("button", { name: "minecraft" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Clear" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Actor: All ▾" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "dana" }));
+    await waitFor(() => expect(rows(panel)).toEqual(["Granted sam CONTROL on minecraft"]));
+    // A card chip inside History opens the card panel.
+    const grant = within(panel).getByRole("listitem", { name: "Granted sam CONTROL on minecraft" });
+    await userEvent.click(within(grant).getByRole("button", { name: "minecraft" }));
     expect(await screen.findByRole("dialog", { name: "minecraft" })).toBeTruthy();
+  });
+
+  it("shows the access diff of a change, and undoes it after a preview of what the Undo gives back", async () => {
+    const { call } = renderApp();
+    const panel = await openPanel("History");
+    await within(panel).findByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Details of Granted Everyone VIEW on trek-site" }),
+    );
+    const diff = await within(panel).findByRole("region", { name: "Access diff" });
+    expect(within(diff).getByText("Who gained and lost access")).toBeTruthy();
+    expect(within(diff).getByText("Everyone")).toBeTruthy();
+
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
+    );
+    expect(await within(panel).findByText("Who gains and loses access if you undo it")).toBeTruthy();
+    expect(call).not.toHaveBeenCalledWith("change.undo", expect.anything());
+    await userEvent.click(within(panel).getByRole("button", { name: "Confirm Undo" }));
+    expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
+    expect(await within(panel).findByRole("listitem", { name: "Undid a change" })).toBeTruthy();
+    const undone = within(panel).getByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
+    expect(within(undone).getAllByText("UNDONE").length).toBeGreaterThan(0);
+    expect(
+      within(undone).queryByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
+    ).toBeNull();
+  });
+
+  it("opens the output of a failed run and the trusted text of an Ask", async () => {
+    renderApp();
+    const panel = await openPanel("History");
+    await within(panel).findByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
+    // The failed run: the lost one has the same name but a stored summary that is no error.
+    const run = within(panel)
+      .getAllByRole("listitem", { name: "Ran a command on riffle" })
+      .find((item) => within(item).queryByText("EXIT 3") !== null)!;
+    await userEvent.click(within(run).getByRole("button", { name: "Output of Ran a command on riffle" }));
+    expect(within(run).getByRole("region", { name: "Error" })).toBeTruthy();
+    // The Session viewer ends on the exit code, beside the row tag.
+    await waitFor(() =>
+      expect(within(run).getAllByText("EXIT 3", { exact: true }).length).toBeGreaterThan(1),
+    );
+
+    const ask = within(panel).getByRole("listitem", { name: "Asked to run compose.deploy on riffle" });
+    await userEvent.click(
+      within(ask).getByRole("button", { name: "Details of Asked to run compose.deploy on riffle" }),
+    );
+    expect(within(ask).getByText("Caller's note")).toBeTruthy();
+    expect(within(ask).getByRole("link", { name: "Open Approval ↗" }).getAttribute("href")).toBe(
+      "/ask/ask-deploy",
+    );
+    // Opening another entry closes the first: one detail at a time.
+    expect(within(run).queryByRole("region", { name: "Error" })).toBeNull();
+  });
+
+  it("moves with the keyboard, and Escape closes the detail before the panel", async () => {
+    renderApp();
+    const panel = await openPanel("History");
+    await within(panel).findByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
+    await userEvent.keyboard("/");
+    expect(document.activeElement).toBe(within(panel).getByRole("searchbox", { name: "Search History" }));
+    await userEvent.keyboard("{ArrowDown}");
+    const first = within(panel).getByRole("button", { name: "Details of Ran an Action on riffle" });
+    expect(document.activeElement).toBe(first);
+    await userEvent.keyboard("j");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Details of Asked to run compose.deploy on riffle",
+    );
+    await userEvent.keyboard("k");
+    expect(document.activeElement).toBe(first);
+    // ⌘K belongs to the app: it does not move the row.
+    await userEvent.keyboard("{Meta>}j{/Meta}");
+    expect(document.activeElement).toBe(first);
+    await userEvent.keyboard("{Enter}");
+    expect(first.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.keyboard("{Escape}");
+    expect(first.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("dialog", { name: "History" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "History" })).toBeNull();
+  });
+
+  it("opens from a card panel on that card", async () => {
+    renderApp();
+    await screen.findByRole("region", { name: "Room Games" });
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Room Games" })).getByRole("button", { name: /^minecraft/ }),
+    );
+    const card = await screen.findByRole("dialog", { name: "minecraft" });
+    await userEvent.click(within(card).getByRole("button", { name: "History" }));
+    const panel = screen.getByRole("dialog", { name: "History" });
+    expect(within(panel).getByRole("button", { name: "Remove card filter minecraft" })).toBeTruthy();
+    await waitFor(() =>
+      expect(rows(panel)).toEqual(["Granted sam CONTROL on minecraft", "Backed up minecraft"]),
+    );
   });
 });
 
@@ -145,10 +274,9 @@ describe("Machines", () => {
     await waitFor(() => expect(labels()).toEqual(["Remove label deploy", "Remove label gpu"]));
 
     const history = await openPanel("History");
-    const list = await within(history).findByRole("list", { name: "Changes" });
-    expect(within(list).getAllByRole("listitem")[0]?.getAttribute("aria-label")).toBe(
-      "Set labels on studio: deploy, gpu",
-    );
+    expect(
+      await within(history).findByRole("listitem", { name: "Set labels on studio: deploy, gpu" }),
+    ).toBeTruthy();
   });
 
   it("resets the key of a machine only after a confirm, and shows the rekey command once", async () => {
@@ -354,12 +482,14 @@ describe("panel menu", () => {
     await userEvent.click(screen.getByRole("button", { name: "Panels ▾" }));
     const items = within(screen.getByRole("menu", { name: "Panels" })).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
+      // History stays: a viewer reads the jobs and Asks that they reach.
+      "History",
       "Backups",
       "Library",
       "Ports & repos",
       "Settings",
     ]);
-    await userEvent.click(items[3]!);
+    await userEvent.click(items[4]!);
     const panel = screen.getByRole("dialog", { name: "Settings" });
     await within(panel).findByRole("list", { name: "Feed" });
     expect(within(panel).queryByRole("group", { name: "Sign out everywhere" })).toBeNull();

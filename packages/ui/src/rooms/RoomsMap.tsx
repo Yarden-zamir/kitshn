@@ -460,6 +460,14 @@ export interface RoomsMapProps {
   readonly onNewRoom?: () => void;
   /** `stores.check`, for the store → app connectors and the env tag of app tiles. */
   readonly envCheck?: StoresSource["check"];
+  /** Opens the History on one card or Room ("View history" in their menus). */
+  readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
+  /** Hears each change of the highlighted Member, so the Who panel shows its lens. */
+  readonly onHighlightChange?: (who: MemberId | null) => void;
+  /** Opens the Who panel on a Member: the `Manage` of the Who drawer and Member chips of the matrix. */
+  readonly onInspectMember?: (memberId: MemberId | null) => void;
+  /** Opens the New Member wizard from the Wire editor of the Access Matrix, with its target and level. */
+  readonly onNewMember?: (target: Target, level: Level) => void;
   readonly ref?: Ref<RoomsMapHandle>;
 }
 
@@ -470,8 +478,8 @@ export interface RoomsMapHandle {
   readonly fit: () => void;
   /** Shows a Room; a Folder opens in its parent. */
   readonly focusRoom: (roomId: RoomId) => void;
-  /** Highlights where a Member reaches, as a click in the Who drawer does. */
-  readonly highlight: (memberId: MemberId) => void;
+  /** Highlights where a Member reaches, as a click in the Who drawer does. null clears it. */
+  readonly highlight: (memberId: MemberId | null) => void;
 }
 
 const hasFiles = (event: ReactDragEvent) => event.dataTransfer.types.includes("Files");
@@ -501,6 +509,10 @@ export function RoomsMap(props: RoomsMapProps) {
     onOpenInbox,
     onNewRoom,
     envCheck,
+    onOpenHistory,
+    onHighlightChange,
+    onInspectMember,
+    onNewMember,
     ref,
   } = props;
   const viewport = useRef<HTMLDivElement>(null);
@@ -548,6 +560,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [whoOpen, setWhoOpen] = useState(false);
   const [who, setWho] = useState<MemberId | null>(null);
+  useEffect(() => onHighlightChange?.(who), [who]);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
@@ -2008,8 +2021,9 @@ export function RoomsMap(props: RoomsMapProps) {
       onOpenCard: (cardId: CardId) => onOpenCardRef.current(cardId),
       onFocusRoom: (roomId: RoomId) => focusRoomByIdRef.current(roomId),
       onHighlightMember: (memberId: MemberId) => setWho(memberId),
+      ...(onInspectMember ? { onInspectMember } : {}),
     }),
-    [],
+    [onInspectMember],
   );
 
   const toggleWho = useCallback(() => setWhoOpen((open) => !open), []);
@@ -2203,12 +2217,15 @@ export function RoomsMap(props: RoomsMapProps) {
       onSelect: () => void store.runBatch(calls),
     };
   };
+  const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>
+    onOpenHistory ? [{ id: "history", label: "View history", onSelect: () => onOpenHistory(init) }] : [];
   const cardItems = (card: Card): MenuItem[] => {
     const address = cardFace(card).address;
     return [
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
+      ...historyItem({ cardId: card.id }),
       publicItem(cardTarget(card.id)),
       {
         id: "copy",
@@ -2251,6 +2268,7 @@ export function RoomsMap(props: RoomsMapProps) {
           { id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) },
         ]),
     { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
+    ...historyItem({ roomId: box.room.id }),
     {
       id: "folder",
       label: "New folder",
@@ -2299,6 +2317,7 @@ export function RoomsMap(props: RoomsMapProps) {
       },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(folder.id)) },
       { id: "rename", label: "Rename", onSelect: () => startRename(folder.id) },
+      ...historyItem({ roomId: folder.id }),
       {
         id: "move",
         label: "Move to…",
@@ -2847,6 +2866,7 @@ export function RoomsMap(props: RoomsMapProps) {
           onHighlight={setWho}
           onEdit={onEditMember}
           onInvite={onInviteDevice}
+          onManage={onInspectMember}
           onPress={pressWho}
         />
       </div>
@@ -2865,6 +2885,7 @@ export function RoomsMap(props: RoomsMapProps) {
           dropTier={dropTier(matrix)}
           highlight={who}
           nav={matrixNav}
+          onNewMember={onNewMember}
           onClose={closeMatrix}
         />
       )}

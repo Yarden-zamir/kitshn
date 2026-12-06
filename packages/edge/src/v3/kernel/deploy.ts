@@ -895,6 +895,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (JSON.stringify(prevBody) !== JSON.stringify(nextBody)) {
             store.putCard(sql, { ...card, body: nextBody });
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+            // New hostnames need their DNS records and Access apps; the op returns no `graph.changed` event.
+            await config.scheduleReconcile();
           }
 
           const id = newJobNumber();

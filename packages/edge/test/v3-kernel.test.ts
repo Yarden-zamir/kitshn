@@ -36,6 +36,7 @@ import {
   opNames,
   validateGraph,
   type CardId,
+  type MemberId,
 } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "../src/v3/shared/machine.ts";
@@ -44,6 +45,9 @@ import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
+import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
+import { NO_ASK_HINT, type Caller } from "../src/v3/kernel/op.ts";
+import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
   MACHINE_OFFLINE_GRACE_MS,
   OFFLINE_SINCE_KEY,
@@ -1060,6 +1064,136 @@ describe("alarm", () => {
   });
 });
 
+describe("alarm after an op that asks for the reconciler", () => {
+  const ana: Caller = {
+    memberId: "ana" as MemberId,
+    passkey: false,
+    preview: false,
+    ask: NO_ASK_HINT,
+    plugin: null,
+  };
+  const exposures = (...hosts: (readonly [string, string])[]) =>
+    new TextEncoder().encode(
+      JSON.stringify(
+        hosts.map(([cardId, hostname]) => ({ cardId, hostname, service: { kind: "port", port: 80 } })),
+      ),
+    ).buffer as ArrayBuffer;
+
+  /**
+   * A map whose alarm waits for a timed Wire an hour away. The place `box` has a tunnel and runs the compose apps
+   * `shop` and `dev`. Its daemon reports tunnel exposures of both and of the preview `shop-pr-42`, which the
+   * reconciler leaves out while no such card runs on `box`.
+   */
+  async function timedMap() {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.tunnels.set("box", "tun-box");
+      const sql = state.storage.sql;
+      putCard(sql, { id: "box", kind: "place", placeId: null, roomId: "team", body: {} });
+      for (const id of ["shop", "dev"])
+        putCard(sql, { id, kind: "compose-app", placeId: "box", roomId: "team", body: { project: id } });
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "box",
+        exposures(
+          ["shop", "shop.example.com"],
+          ["dev", "dev.example.com"],
+          ["shop-pr-42", "shop-pr-42.example.com"],
+        ),
+      );
+    });
+    const endsAt = Date.now() + HOUR;
+    expect((await op(object, "ana", "wire.set", timedWire(endsAt))).body.ok).toBe(true);
+    await until(async () => (await alarmAt(object)) === endsAt);
+    return { object, endsAt };
+  }
+
+  /** Runs an op as `/op` does and reads the alarm right after it, before the alarm can run. */
+  const opThenAlarm = (object: string, name: string, input: unknown) =>
+    runInDurableObject(stub(object), async (instance, state) => {
+      const outcome = await instance.op(ana, name, input);
+      return { ok: outcome.result.ok, alarm: await state.storage.getAlarm() };
+    });
+
+  /** The kinds of the applied Cloudflare objects of `cardId` and of its hostname. */
+  const objectsOf = (object: string, cardId: string, hostname: string) =>
+    inDb(object, (sql) =>
+      CF_KINDS.flatMap((kind) => cfObjectsOfKind(sql, kind))
+        .filter((row) => row.applied !== null && (row.key === hostname || row.key.startsWith(`${cardId}:`)))
+        .map((row) => row.kind)
+        .sort(),
+    );
+
+  /** The hostnames of the ingress of the tunnel of `box` that the reconciler applied. */
+  const ingressHosts = (object: string) =>
+    inDb(object, (sql) => {
+      const row = cfObjectsOfKind(sql, "tunnel_ingress").find((each) => each.key === "tun-box");
+      expect(row?.error).toBeNull();
+      const body = row?.desired as { ingress: { hostname?: string }[] };
+      return body.ingress.flatMap((rule) => rule.hostname ?? []);
+    });
+
+  it("keeps the alarm of preview_ensure and preview_remove due, so a removed preview loses its Cloudflare objects", async () => {
+    const { object, endsAt } = await timedMap();
+    expect(await ingressHosts(object)).toEqual(["dev.example.com", "shop.example.com"]);
+    for (const [cardId, hostname, kinds] of [
+      ["shop", "shop-pr-42.example.com", ["access_app", "access_policy", "dns"]],
+      ["worker", "worker-pr-42.example.com", ["access_app", "access_policy", "dns", "worker_route"]],
+    ] as const) {
+      const previewId = `${cardId}-pr-42`;
+      const ensured = await opThenAlarm(object, "deploy.preview_ensure", {
+        cardId,
+        pr: 42,
+        hostname,
+        roomId: "team",
+      });
+      // The bug: the op ended with no event, so its own alarm update moved the due run to the timed Wire.
+      expect([ensured.ok, (ensured.alarm ?? Infinity) <= Date.now()]).toEqual([true, true]);
+      await until(async () => (await objectsOf(object, previewId, hostname)).length === kinds.length);
+      expect(await objectsOf(object, previewId, hostname)).toEqual(kinds);
+      if (cardId === "shop") expect(await ingressHosts(object)).toContain(hostname);
+      await until(async () => (await alarmAt(object)) === endsAt);
+      await cfTake(object);
+
+      const removed = await opThenAlarm(object, "deploy.preview_remove", { cardId, pr: 42 });
+      expect([removed.ok, (removed.alarm ?? Infinity) <= Date.now()]).toEqual([true, true]);
+      await until(async () => (await objectsOf(object, previewId, hostname)).length === 0);
+      expect(await cfTake(object)).toEqual(expect.arrayContaining(kinds.map((kind) => `remove ${kind}`)));
+      await until(async () => (await alarmAt(object)) === endsAt);
+    }
+    // The daemon still reports the tunnel exposure of the removed preview; it stays out of the ingress.
+    expect(await ingressHosts(object)).toEqual(["dev.example.com", "shop.example.com"]);
+  });
+
+  it("removes the Cloudflare objects of a card that card.delete removes", async () => {
+    const { object, endsAt } = await timedMap();
+    const deleted = await opThenAlarm(object, "card.delete", { cardId: "shop" });
+    expect([deleted.ok, (deleted.alarm ?? Infinity) <= Date.now()]).toEqual([true, true]);
+    await until(async () => (await objectsOf(object, "shop", "shop.example.com")).length === 0);
+    expect(await ingressHosts(object)).toEqual(["dev.example.com"]);
+    await until(async () => (await alarmAt(object)) === endsAt);
+  });
+
+  it("keeps the run of new daemon exposures due when an op with no graph change ends after them", async () => {
+    const { object, endsAt } = await timedMap();
+    expect(await objectsOf(object, "dev", "dev.example.com")).toEqual(["access_app", "access_policy", "dns"]);
+    // As `compose.remove`: the daemon reports its exposures without `dev` while the op still runs, and the op ends
+    // with no event.
+    const after = await runInDurableObject(stub(object), async (instance, state) => {
+      putPluginKv(state.storage.sql, DAEMON_EXPOSURES_KIND, "box", exposures(["shop", "shop.example.com"]));
+      await (instance as unknown as { exposuresChanged(): Promise<void> }).exposuresChanged();
+      const outcome = await instance.op(ana, "plugins.list", {});
+      expect([outcome.result.ok, outcome.events]).toEqual([true, []]);
+      return state.storage.getAlarm();
+    });
+    expect(after ?? Infinity).toBeLessThanOrEqual(Date.now());
+    await until(async () => (await objectsOf(object, "dev", "dev.example.com")).length === 0);
+    expect(await ingressHosts(object)).toEqual(["shop.example.com"]);
+    await until(async () => (await alarmAt(object)) === endsAt);
+  });
+});
+
 describe("live WebSocket", () => {
   async function listen(object: string, who: Who) {
     const response = await request(object, who, "/ws", { headers: { upgrade: "websocket" } });
@@ -1403,6 +1537,7 @@ describe("everyone", () => {
       ["/api/asks/pending", {}],
       ["/asks/any", {}],
       ["/api/changes", {}],
+      ["/api/history", {}],
       ["/op/card.set_data", post],
       ["/op/passkey/card.set_data", post],
     ] as const)
@@ -1523,6 +1658,164 @@ describe("everyone", () => {
       true,
     );
     expect(await inDb(object, (sql) => getWire(sql, wireId))).toMatchObject({ who: "everyone" });
+  });
+});
+
+describe("member.delete", () => {
+  /** The seed plus the set `crew` (bob, ci) inside the set `family`, and a Wire of `crew` on `lab`. */
+  async function seedSets() {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+      addMemberEdge(sql, "crew", "bob");
+      addMemberEdge(sql, "crew", "ci");
+      putMember(sql, { id: "family", kind: "set", body: { name: "family" } });
+      addMemberEdge(sql, "family", "crew");
+      putWire(sql, wire("w-crew", { targetId: "lab", who: "crew", level: "view" }));
+    });
+    return object;
+  }
+
+  it("deletes a leaf with its Wires and set edges, and Undo brings all of them back", async () => {
+    const object = await seedSets();
+    const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
+    expect(deleted.body.ok).toBe(true);
+    expect(
+      await inDb(object, (sql) => ({
+        member: getMember(sql, "bob"),
+        wire: getWire(sql, "w-lab"),
+        crew: membersOf(sql, "crew"),
+      })),
+    ).toEqual({ member: null, wire: null, crew: ["ci"] });
+
+    const undone = await op(object, "ana", "change.undo", { changeId: deleted.body.data?.changeId });
+    expect(undone.body.ok).toBe(true);
+    expect(
+      await inDb(object, (sql) => ({
+        member: (getMember(sql, "bob") as { externalId?: string } | null)?.externalId,
+        wire: getWire(sql, "w-lab")?.who,
+        crew: [...membersOf(sql, "crew")].sort(),
+      })),
+    ).toEqual({ member: "bob@example.com", wire: "bob", crew: ["bob", "ci"] });
+  });
+
+  it("deletes a set with its Wires and strips it from the sets that hold it", async () => {
+    const object = await seedSets();
+    expect((await op(object, "ana", "member.delete", { memberId: "crew" })).body.ok).toBe(true);
+    expect(
+      await inDb(object, (sql) => ({
+        crew: getMember(sql, "crew"),
+        wire: getWire(sql, "w-crew"),
+        family: membersOf(sql, "family"),
+        bob: getMember(sql, "bob")?.kind,
+      })),
+    ).toEqual({ crew: null, wire: null, family: [], bob: "leaf" });
+  });
+
+  it("keeps everyone, a machine with a place card, and a Member that approves a Wire", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, { id: "vps", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} });
+      putMember(sql, {
+        id: "vps-leaf",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "vps",
+        body: { name: "vps" },
+      });
+    });
+    const refusal = async (memberId: string) =>
+      (await op(object, "ana", "member.delete", { memberId })).body.error;
+    expect((await refusal("everyone"))?.code).toBe("invalid");
+    expect((await refusal("vps-leaf"))?.message).toContain("Remove the machine");
+    // The agent's Wire w-agent asks ana.
+    expect((await refusal("ana"))?.message).toContain("w-agent");
+    expect((await refusal("nobody"))?.code).toBe("not-found");
+    expect(
+      await inDb(object, (sql) => (getMember(sql, "ana") as { externalId?: string } | null)?.externalId),
+    ).toBe("ana@example.com");
+  });
+
+  it("refuses to delete the last permanent owner (K-105) and needs control on the top Room", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "wire.delete", { wireId: "w-agent" })).body.ok).toBe(true);
+    expect((await op(object, "ana", "member.delete", { memberId: "ana" })).body.error?.code).toBe("k105");
+    expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ who: "ana" });
+    const asBob = await op(object, "bob", "member.delete", { memberId: "ci" });
+    expect(asBob.body.ok).toBe(false);
+    expect(await inDb(object, (sql) => getMember(sql, "ci"))).not.toBeNull();
+  });
+
+  it("refuses a token and the last leaf of a set that approves a Wire", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "approvers", kind: "set", body: { name: "approvers" } });
+      addMemberEdge(sql, "approvers", "bob");
+      putWire(sql, wire("w-asked", { targetId: "lab", who: "ci", level: "view", asks: "approvers" }));
+    });
+    const refusal = async (memberId: string) =>
+      (await op(object, "ana", "member.delete", { memberId })).body.error?.message;
+    expect(await refusal("agent")).toContain("device.revoke");
+    expect(await refusal("bob")).toContain("w-asked");
+    expect(await inDb(object, (sql) => membersOf(sql, "approvers"))).toEqual(["bob"]);
+  });
+
+  it("undoes the Undo of a delete, so the Member is gone again", async () => {
+    const object = await seedSets();
+    const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
+    const undone = await op(object, "ana", "change.undo", { changeId: deleted.body.data?.changeId });
+    expect(undone.body.ok).toBe(true);
+    const again = await op(object, "ana", "change.undo", { changeId: undone.body.data?.changeId });
+    expect(again.body.ok).toBe(true);
+    expect(await inDb(object, (sql) => [getMember(sql, "bob"), getWire(sql, "w-lab")])).toEqual([null, null]);
+  });
+
+  it("refuses an Undo that a later change made impossible, as invalid", async () => {
+    const undoCode = async (object: string, changeId: unknown) =>
+      (await op(object, "ana", "change.undo", { changeId })).body.error;
+
+    // The identity of the deleted leaf belongs to a new Member now.
+    const taken = await seedSets();
+    const bob = await op(taken, "ana", "member.delete", { memberId: "bob" });
+    const remade = await op(taken, "ana", "member.set", {
+      memberId: null,
+      name: "Bob again",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "bob@example.com",
+    });
+    expect(remade.body.ok).toBe(true);
+    expect(await undoCode(taken, bob.body.data?.changeId)).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("bob@example.com"),
+    });
+
+    // A member of the deleted set is gone.
+    const child = await seedSets();
+    const crew = await op(child, "ana", "member.delete", { memberId: "crew" });
+    expect((await op(child, "ana", "member.delete", { memberId: "ci" })).body.ok).toBe(true);
+    expect(await undoCode(child, crew.body.data?.changeId)).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("ci"),
+    });
+
+    // The card of a deleted Wire is gone.
+    const card = await seed();
+    await inDb(card, (sql) =>
+      putWire(sql, wire("w-site", { targetKind: "card", targetId: "site", who: "ci" })),
+    );
+    const ci = await op(card, "ana", "member.delete", { memberId: "ci" });
+    expect((await op(card, "ana", "card.delete", { cardId: "site" })).body.ok).toBe(true);
+    expect(await undoCode(card, ci.body.data?.changeId)).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("site"),
+    });
+  });
+
+  it("runs during a Pause, since it only lowers access", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "pause.set", { paused: true })).body.ok).toBe(true);
+    expect((await op(object, "ana", "member.delete", { memberId: "ci" })).body.ok).toBe(true);
   });
 });
 
@@ -1756,6 +2049,201 @@ describe("parity routes", () => {
     expect(await ids("ana")).toEqual(["j-app", "j-site"]);
     expect(await ids("bob")).toEqual(["j-site"]);
     expect(await ids("stranger")).toEqual([]);
+  });
+
+  type HistoryAnswer = {
+    items: {
+      key: string;
+      kind: string;
+      state?: string;
+      canceled?: boolean;
+      undoable?: boolean;
+      linkedAsk?: { askId: string; duration: string } | null;
+    }[];
+    next: string | null;
+    includeChanges: boolean;
+    counts: { running: number; failed: number } | null;
+  };
+  const historyOf = async (object: string, who: Who, query = "") =>
+    (await getJson<HistoryAnswer>(object, who, `/api/history${query}`)).body;
+  const keysOf = async (object: string, who: Who, query = "") =>
+    (await historyOf(object, who, query)).items.map((item) => item.key);
+
+  /** Two changes, an Ask and two jobs, at fixed times: a job and a change share 3000, another pair 1000. */
+  async function seedHistory() {
+    const object = await seed();
+    const first = await op(object, "ana", "card.set_data", { cardId: "app", data: { note: "x" } });
+    const second = await op(object, "ana", "card.set_data", { cardId: "worker", data: { note: "x" } });
+    const asked = await op(object, "agent", "card.set_data", { cardId: "app", data: { note: "y" } });
+    const [c1, c2, askId] = [first.body.data?.changeId, second.body.data?.changeId, asked.body.askId];
+    await inDb(object, (sql) => {
+      putJob(sql, job("j-app", "app", "succeeded", 3000));
+      putJob(sql, job("j-site", "site", "failed", 1000));
+      sql.exec("UPDATE changes SET at = 1000 WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET at = 3000 WHERE id = ?", Number(c2));
+      sql.exec("UPDATE asks SET created_at = 2000 WHERE id = ?", askId);
+    });
+    return { object, c1: String(c1), c2: String(c2), askId: String(askId) };
+  }
+
+  it("GET /api/history: merges changes, jobs and Asks newest first, and pages with no gap", async () => {
+    const { object, c1, c2, askId } = await seedHistory();
+    const all = ["job:j-app", `change:${c2}`, `ask:${askId}`, "job:j-site", `change:${c1}`];
+    const full = await historyOf(object, "ana");
+    expect(full.items.map((item) => item.key)).toEqual(all);
+    expect([full.next, full.includeChanges, full.counts]).toEqual([null, true, { running: 1, failed: 1 }]);
+    const walked: string[] = [];
+    let before: string | null = null;
+    do {
+      const query: string = `?limit=2${before === null ? "" : `&before=${encodeURIComponent(before)}`}`;
+      const page = await historyOf(object, "ana", query);
+      walked.push(...page.items.map((item) => item.key));
+      before = page.next;
+    } while (before !== null);
+    expect(walked).toEqual(all);
+    for (const query of ["?limit=0", "?category=nope", "?status=nope", "?before=x", `?q=${"a".repeat(121)}`])
+      expect((await request(object, "ana", `/api/history${query}`)).status, query).toBe(400);
+  });
+
+  it("GET /api/history: filters by card, Room, actor, category, status and search", async () => {
+    const { object, c1, c2, askId } = await seedHistory();
+    expect(await keysOf(object, "ana", "?cardId=app")).toEqual(["job:j-app", `ask:${askId}`, `change:${c1}`]);
+    expect(await keysOf(object, "ana", "?roomId=lab")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "ana", "?actor=agent")).toEqual([`ask:${askId}`]);
+    expect(await keysOf(object, "ana", "?category=failures")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "ana", "?category=map")).toEqual([`change:${c2}`, `change:${c1}`]);
+    expect(await keysOf(object, "ana", "?category=deploys")).toEqual(["job:j-app", "job:j-site"]);
+    expect(await keysOf(object, "ana", "?status=running")).toEqual([`ask:${askId}`]);
+    expect(await keysOf(object, "ana", "?status=undoable")).toEqual([`change:${c2}`, `change:${c1}`]);
+    // The search matches the name of the card too, case-insensitive.
+    expect(await keysOf(object, "ana", "?q=WORKER")).toEqual([`change:${c2}`]);
+    // The counts keep the scope and ignore the category.
+    expect((await historyOf(object, "ana", "?roomId=lab&category=map")).counts).toEqual({
+      running: 0,
+      failed: 1,
+    });
+  });
+
+  it("GET /api/history: a viewer without change.read sees reachable jobs and own Asks, never changes", async () => {
+    const { object, c1, askId } = await seedHistory();
+    const bob = await historyOf(object, "bob");
+    expect([bob.includeChanges, bob.items.map((item) => item.key)]).toEqual([false, ["job:j-site"]]);
+    expect(await keysOf(object, "bob", "?status=undoable")).toEqual([]);
+    expect(await keysOf(object, "agent")).toContain(`ask:${askId}`);
+    expect((await keysOf(object, "agent")).some((key) => key.startsWith("change:"))).toBe(false);
+    expect(await keysOf(object, "stranger")).toEqual([]);
+    expect((await request(object, "bob", `/api/changes/${c1}`)).status).toBe(403);
+  });
+
+  it("GET /api/history: shows a timed approval once, as its change, and other answers as Asks", async () => {
+    const object = await seed();
+    const ask = async (name: string) =>
+      String((await op(object, "agent", "room.create", { name, parentRoomId: "team" })).body.askId);
+    const timed = await ask("a");
+    const once = await ask("b");
+    const denied = await ask("c");
+    const canceled = await ask("d");
+    const expired = await ask("e");
+    const approve = { answer: "approve", targetScope: "card", opScope: "op" };
+    await op(object, "ana", "ask.answer", { ...approve, askId: timed, duration: "1h" });
+    await op(object, "ana", "ask.answer", { ...approve, askId: once, duration: "once" });
+    await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
+    await op(object, "agent", "ask.cancel", { askId: canceled });
+    await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
+    const items = (await historyOf(object, "ana")).items;
+    expect(items.some((item) => item.key === `ask:${timed}`)).toBe(false);
+    expect(items.find((item) => item.linkedAsk?.askId === timed)?.linkedAsk?.duration).toBe("1h");
+    const entry = (id: string) => items.find((item) => item.key === `ask:${id}`);
+    expect(entry(once)?.state).toBe("approved");
+    expect([entry(denied)?.state, entry(denied)?.canceled]).toEqual(["denied", false]);
+    expect([entry(canceled)?.state, entry(canceled)?.canceled]).toEqual(["denied", true]);
+    expect(entry(expired)?.state).toBe("expired");
+    // The caller reads no changes, so it sees its timed approval as an Ask.
+    const mine = (await historyOf(object, "agent")).items;
+    expect(mine.find((item) => item.key === `ask:${timed}`)?.state).toBe("approved");
+  });
+
+  it("GET /api/changes/<id>: the rows before and after a change, and why it cannot be undone", async () => {
+    const object = await seed();
+    const set = async (note: string) =>
+      String(
+        (await op(object, "ana", "card.set_data", { cardId: "app", data: { note } })).body.data?.changeId,
+      );
+    const first = await set("x");
+    const second = await set("y");
+    type Detail = {
+      undoable: boolean;
+      undoBlockedReason: string | null;
+      isLatestForRows: boolean;
+      entries: {
+        table: string;
+        id: string;
+        before: { body: unknown } | null;
+        after: { body: unknown } | null;
+      }[];
+    };
+    const detail = async (id: string) => (await getJson<Detail>(object, "ana", `/api/changes/${id}`)).body;
+    const older = await detail(first);
+    expect(older.entries).toEqual([
+      {
+        table: "cards",
+        id: "app",
+        before: expect.objectContaining({ body: { hostname: "app.example.com", name: "app.txt" } }),
+        after: expect.objectContaining({ body: expect.objectContaining({ note: "x" }) }),
+      },
+    ]);
+    expect([older.undoable, older.isLatestForRows, older.undoBlockedReason]).toEqual([
+      false,
+      false,
+      "A later change modified the same rows.",
+    ]);
+    const newer = await detail(second);
+    expect(newer.entries[0]?.after?.body).toMatchObject({ note: "y" });
+    expect([newer.undoable, newer.isLatestForRows]).toEqual([true, true]);
+    const undo = String((await op(object, "ana", "change.undo", { changeId: second })).body.data?.changeId);
+    expect((await detail(second)).undoBlockedReason).toBe(`Already undone by change #${undo}.`);
+    const items = (await historyOf(object, "ana")).items;
+    expect(items.map((item) => [item.key, item.undoable])).toEqual([
+      [`change:${undo}`, true],
+      [`change:${second}`, false],
+      [`change:${first}`, false],
+    ]);
+    expect((await request(object, "ana", "/api/changes/999")).status).toBe(404);
+  });
+
+  it("GET /api/history: a job on a hidden card names neither its card nor its Room to a viewer", async () => {
+    const object = await seed();
+    // bob reaches only `site` in `lab`; the job runs the hidden card `app` (Room `team`) on the place `site`.
+    await inDb(object, (sql) => putJob(sql, { ...job("j-hidden", "app", "failed"), placeId: "site" }));
+    const [entry] = (
+      await getJson<{ items: { key: string; roomId: string | null }[] }>(object, "bob", "/api/history")
+    ).body.items;
+    expect(entry).toMatchObject({ key: "job:j-hidden", roomId: null });
+    for (const query of ["?q=app.txt", "?q=team", "?roomId=team"])
+      expect(await keysOf(object, "bob", query), query).toEqual([]);
+    // The place is in reach, so its name matches; an admin also finds the machine by name.
+    expect(await keysOf(object, "bob", "?q=site.txt")).toEqual(["job:j-hidden"]);
+    expect(await keysOf(object, "ana", "?q=site.txt")).toEqual(["job:j-hidden"]);
+  });
+
+  it("GET /api/history: the search matches the words that the panel shows", async () => {
+    const { object, askId } = await seedHistory();
+    const granted = await op(object, "ana", "wire.set", share("app"));
+    const grant = `change:${String(granted.body.data?.changeId)}`;
+    expect(await keysOf(object, "ana", "?q=granted")).toEqual([grant]);
+    expect(await keysOf(object, "ana", "?q=Everyone")).toEqual([grant]);
+    expect(await keysOf(object, "ana", "?q=granted%20everyone%20view")).toEqual([grant]);
+    expect(await keysOf(object, "ana", "?q=failed")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "ana", "?q=pending")).toEqual([`ask:${askId}`]);
+    // A later page leaves the counts to the first page.
+    const first = await historyOf(object, "ana", "?limit=1");
+    const second = await historyOf(
+      object,
+      "ana",
+      `?limit=1&before=${encodeURIComponent(String(first.next))}`,
+    );
+    expect([first.counts === null, second.counts]).toEqual([false, null]);
+    expect((await request(object, "ana", "/api/changes/%E0%A4%A")).status).toBe(400);
   });
 
   it("GET /api/notifications and POST /api/notifications/mute", async () => {

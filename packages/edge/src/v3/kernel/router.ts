@@ -131,6 +131,7 @@ export const CONNECT_PATH = "/connect";
 /** The operational routes of parity.ts: each root and every path below it. */
 export const PARITY_ROOTS = [
   "/api/changes",
+  "/api/history",
   "/api/jobs",
   "/api/notifications",
   "/api/push",

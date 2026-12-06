@@ -12,7 +12,7 @@ Every write is a change, Undo reverses a change, and the Pause closes access at 
 
 - **K-1504** A Pause only lowers access, and Resume undoes it. Rules:
   - `pause` leaves Access as the graph says and takes no new Asks. `lockdown` also closes public cards behind a login.
-  - A read op still runs. An op that only takes access away still runs too, so an operator can close a leaking card: `card.move` to `Private`, `wire.delete` (also of an `everyone` Wire), and plugin ops with `lowersAccess`. The Worker honours `lowersAccess` only from edge plugins and built-in machine plugins, so an external plugin cannot opt out of the Pause.
+  - A read op still runs. An op that only takes access away still runs too, so an operator can close a leaking card: `card.move` to `Private`, `wire.delete` (also of an `everyone` Wire), `member.delete`, and plugin ops with `lowersAccess`. The Worker honours `lowersAccess` only from edge plugins and built-in machine plugins, so an external plugin cannot opt out of the Pause.
   - Every other change is refused. A device invite exchange gets 423 and keeps its code, and a rekey waits for Resume. The daemon update still runs (K-627).
   - Resume needs a fresh passkey: it posts to `/op/passkey`, whose Access application takes a login of at most 10 minutes (K-1723).
 

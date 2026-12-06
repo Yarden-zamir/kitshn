@@ -1,0 +1,274 @@
+// The unified History feed (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`): the answer types and
+// the category rules. Pure and free of `effect`, so the Worker filters with the same rules that the UI shows.
+import type {
+  AskDuration,
+  AskState,
+  Card,
+  JobKind,
+  JobState,
+  JobView,
+  Member,
+  Room,
+  Wire,
+} from "@kitshn/core/client";
+
+export const HISTORY_CATEGORIES = ["all", "executions", "access", "map", "deploys", "failures"] as const;
+export type HistoryCategory = (typeof HISTORY_CATEGORIES)[number];
+export const HISTORY_STATUSES = ["all", "running", "failed", "undoable"] as const;
+export type HistoryStatus = (typeof HISTORY_STATUSES)[number];
+/** The longest search text that `GET /api/history` takes. */
+export const HISTORY_QUERY_MAX = 120;
+
+/** Job kinds that ship or remove an app. Every other kind is an execution. */
+const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown"]);
+/**
+ * Ask ops that ship or remove an app; every other Ask op is an execution unless it is a kernel op of the map. Known
+ * limit: a new deploy op of a plugin lands in executions until it joins this list.
+ */
+const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
+  "compose.deploy",
+  "compose.remove",
+  "cf-app.deploy",
+  "cf-app.teardown",
+  "github.rerun_on_allow",
+]);
+/**
+ * Change ops that change who reaches what. Every other change (cards, Rooms, labels, Undo) is a change of the map, so
+ * a new kernel op lands in `map` until it joins this list.
+ */
+const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
+  "wire.set",
+  "wire.delete",
+  "member.set",
+  "member.delete",
+  "member.repo",
+  "member.attest",
+  "machine.join",
+  "machine.reset-key",
+  "pause.set",
+  "ask.answer",
+]);
+
+export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
+export const FAILED_ASK_STATES: ReadonlySet<AskState> = new Set(["denied", "expired"]);
+const RUNNING_JOB_STATES: ReadonlySet<JobState> = new Set(["queued", "running"]);
+
+/** A denied or expired Ask. One that its caller canceled is stored as denied too, but nobody refused it. */
+const askFailed = (item: HistoryAskItem) => FAILED_ASK_STATES.has(item.state) && !item.canceled;
+
+/**
+ * The words that start the text a reader sees for each change op (`parseChangeSummary` of the UI), so the Worker's
+ * search finds what the panel shows. A UI test checks that each text starts with one of them.
+ */
+export const CHANGE_WORDS: Readonly<Record<string, string>> = {
+  "card.move": "Moved",
+  "card.create": "Created",
+  "card.delete": "Deleted",
+  "card.set_data": "Updated",
+  "place.set_labels": "Set labels Cleared labels",
+  "room.create": "Created Room",
+  "room.rename": "Renamed",
+  "room.delete": "Deleted Room",
+  "room.move": "Moved",
+  "room.turn_into_room": "Turned into a top-level Room",
+  "wire.set": "Granted Updated access",
+  "wire.delete": "Removed access grant Revoked",
+  "member.set": "Updated Member",
+  "member.delete": "Deleted Member",
+  "pause.set": "Changed pause state",
+  "ask.answer": "Approved a request",
+  "change.undo": "Undid a change",
+};
+
+/** The op of a change: the first word of its summary, such as `card.move`. */
+export const changeOp = (summary: string) => summary.split(" ", 1)[0] ?? summary;
+
+/** True when every whitespace-separated word of `query` appears in `haystack` (case-insensitive). */
+export function matchesWords(haystack: string, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const lower = haystack.toLowerCase();
+  return words.every((word) => lower.includes(word));
+}
+
+const isDeployAsk = (op: string) => op.startsWith("deploy.") || DEPLOY_ASK_OPS.has(op);
+
+/** The categories (other than `all`) that one entry belongs to. */
+export function categoriesOf(item: HistoryItem): ReadonlySet<HistoryCategory> {
+  const out = new Set<HistoryCategory>();
+  switch (item.kind) {
+    case "change":
+      out.add(ACCESS_CHANGE_OPS.has(item.op) ? "access" : "map");
+      break;
+    case "job":
+      out.add(DEPLOY_JOB_KINDS.has(item.job.kind) ? "deploys" : "executions");
+      if (FAILED_JOB_STATES.has(item.job.state)) out.add("failures");
+      break;
+    case "ask":
+      out.add("access");
+      out.add(isDeployAsk(item.op) ? "deploys" : "executions");
+      if (askFailed(item)) out.add("failures");
+      break;
+  }
+  return out;
+}
+
+export const inCategory = (item: HistoryItem, category: HistoryCategory) =>
+  category === "all" || categoriesOf(item).has(category);
+
+export function hasStatus(item: HistoryItem, status: HistoryStatus): boolean {
+  switch (status) {
+    case "all":
+      return true;
+    case "running":
+      return item.kind === "job"
+        ? RUNNING_JOB_STATES.has(item.job.state)
+        : item.kind === "ask" && item.state === "pending";
+    case "failed":
+      return item.kind === "job"
+        ? FAILED_JOB_STATES.has(item.job.state)
+        : item.kind === "ask" && askFailed(item);
+    case "undoable":
+      return item.kind === "change" && item.undoable;
+  }
+}
+
+export interface HistoryQuery {
+  readonly limit?: number;
+  readonly before?: string | null;
+  readonly category?: HistoryCategory;
+  readonly status?: HistoryStatus;
+  readonly cardId?: string | null;
+  readonly roomId?: string | null;
+  readonly actor?: string | null;
+  readonly q?: string | null;
+}
+
+/** The query string of `GET /api/history`, without the default values. */
+export function historySearch(query: HistoryQuery): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query))
+    if (value !== null && value !== undefined && value !== "" && value !== "all")
+      params.set(key, String(value));
+  const text = params.toString();
+  return text === "" ? "" : `?${text}`;
+}
+
+export interface HistoryResponse {
+  readonly items: readonly HistoryItem[];
+  /** The `before` cursor of the next page; null at the end. */
+  readonly next: string | null;
+  /** False for a viewer who does not read changes: the UI hides `Map & Cards` and `Undoable`. */
+  readonly includeChanges: boolean;
+  /**
+   * Running and failed entries in the scope (card, Room, actor, search), whatever the category and status. null on a
+   * later page (`before`): the first page holds them.
+   */
+  readonly counts: { readonly running: number; readonly failed: number } | null;
+}
+
+export type HistoryItem = HistoryChangeItem | HistoryJobItem | HistoryAskItem;
+
+interface HistoryBase {
+  /** `change:<id>`, `job:<id>` or `ask:<id>`. */
+  readonly key: string;
+  readonly at: number;
+  readonly actorId: string;
+  readonly actorName: string;
+  /** The main card of the entry, when it has one. */
+  readonly cardId: string | null;
+  readonly roomId: string | null;
+}
+
+export interface LinkedAsk {
+  readonly askId: string;
+  readonly op: string;
+  readonly text: string;
+  readonly intent: string | null;
+  readonly callerId: string;
+  readonly callerName: string;
+  readonly duration: string;
+}
+
+export interface HistoryChangeItem extends HistoryBase {
+  readonly kind: "change";
+  readonly changeId: string;
+  readonly op: string;
+  readonly summary: string;
+  readonly undoes: string | null;
+  readonly undoneBy: string | null;
+  /** No later change touched its rows and nobody undid it. `change.undo` still checks dependents and K-105. */
+  readonly undoable: boolean;
+  /** The Ask that an `ask.answer` change approved, while the Ask row exists. */
+  readonly linkedAsk: LinkedAsk | null;
+}
+
+/** The `jobs.list` view of a Job, with the progress that a backup reports. */
+export type HistoryJob = JobView & { readonly progress: Readonly<Record<string, unknown>> | null };
+
+export interface HistoryJobItem extends HistoryBase {
+  readonly kind: "job";
+  readonly job: HistoryJob;
+}
+
+export interface HistoryAskItem extends HistoryBase {
+  readonly kind: "ask";
+  readonly askId: string;
+  /** As a reader sees it: a pending Ask past its time reads `expired`. */
+  readonly state: AskState;
+  /** The caller withdrew it: `denied` with no answer. */
+  readonly canceled: boolean;
+  /** The viewer made the Ask or answers it, so its Approval page (`/ask/<askId>`) opens for them. */
+  readonly readable: boolean;
+  readonly op: string;
+  readonly text: string;
+  readonly intent: string | null;
+  readonly approverId: string;
+  readonly approverName: string;
+  readonly answeredBy: string | null;
+  readonly answeredByName: string | null;
+  readonly requestedDuration: AskDuration;
+  readonly chosenDuration: AskDuration | null;
+  readonly expiresAt: number;
+}
+
+export type ChangePatchDiff =
+  | {
+      readonly table: "rooms";
+      readonly id: string;
+      readonly before: Room | null;
+      readonly after: Room | null;
+    }
+  | {
+      readonly table: "cards";
+      readonly id: string;
+      readonly before: Card | null;
+      readonly after: Card | null;
+    }
+  | {
+      readonly table: "wires";
+      readonly id: string;
+      readonly before: Wire | null;
+      readonly after: Wire | null;
+    }
+  | {
+      readonly table: "members";
+      readonly id: string;
+      readonly before: Member | null;
+      readonly after: Member | null;
+    };
+
+export interface ChangeDetail {
+  readonly id: string;
+  readonly at: number;
+  readonly member: string;
+  readonly memberName: string;
+  readonly summary: string;
+  readonly undoes: string | null;
+  readonly undoneBy: string | null;
+  readonly undoable: boolean;
+  readonly undoBlockedReason: string | null;
+  /** No later change touched the rows of this change, so `after` is the live state. */
+  readonly isLatestForRows: boolean;
+  readonly entries: readonly ChangePatchDiff[];
+}

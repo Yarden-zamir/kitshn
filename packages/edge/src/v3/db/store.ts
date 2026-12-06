@@ -197,6 +197,16 @@ export const putMember = (sql: SqlStorage, value: Member): void => {
   );
 };
 
+/** The id of the leaf that holds `verifier` `externalId` (UNIQUE in the schema), or null. */
+export const leafIdOf = (sql: SqlStorage, verifier: string, externalId: string): string | null =>
+  sql
+    .exec<{ id: string }>(
+      "SELECT id FROM members WHERE verifier = ? AND external_id = ?",
+      verifier,
+      externalId,
+    )
+    .toArray()[0]?.id ?? null;
+
 export const getMember = (sql: SqlStorage, id: string): Member | null => {
   const row = first(sql.exec<MemberRow>("SELECT * FROM members WHERE id = ?", id).toArray());
   return row === null ? null : member(row);

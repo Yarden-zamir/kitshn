@@ -4,9 +4,24 @@ import {
   EVERYONE_MEMBER_ID,
   type CardId,
   type GraphInput,
+  type JobKind,
+  type JobView,
+  type MemberId,
   type OpName,
   type OpResult,
 } from "@kitshn/core/client";
+import {
+  categoriesOf,
+  changeOp,
+  hasStatus,
+  inCategory,
+  matchesWords,
+  type ChangeDetail,
+  type ChangePatchDiff,
+  type HistoryAskItem,
+  type HistoryItem,
+  type HistoryJob,
+} from "@kitshn/edge/history";
 import { isRecord } from "../lib/kernel.ts";
 import type { Call } from "../rooms/source.ts";
 import { PluginOpRefused } from "../lib/op.ts";
@@ -36,7 +51,130 @@ export interface DemoPanelsOptions {
   readonly changes: (cardId: CardId | null) => readonly Change[];
   /** Runs a kernel op on the demo map, so an edit shows in History like on the Worker. */
   readonly run: (call: Call) => OpResult<OpName>;
+  /** The map before and after one change, for its detail. */
+  readonly changeGraphs?: (
+    changeId: string,
+  ) => { readonly before: GraphInput; readonly after: GraphInput } | null;
+  /** The jobs of the card panels (runs, Actions), which History lists with the backups and deploys. */
+  readonly cardJobs?: () => Promise<readonly JobView[]>;
 }
+
+/** The rows that differ between two maps, as the Worker's patch of one change gives them. */
+export function graphDiff(before: GraphInput, after: GraphInput): ChangePatchDiff[] {
+  const out: ChangePatchDiff[] = [];
+  const diff = <T extends { readonly id: string }>(
+    table: ChangePatchDiff["table"],
+    was: readonly T[],
+    is: readonly T[],
+  ) => {
+    const old = new Map(was.map((row) => [row.id, row]));
+    const now = new Map(is.map((row) => [row.id, row]));
+    for (const id of new Set([...old.keys(), ...now.keys()])) {
+      const [a, b] = [old.get(id) ?? null, now.get(id) ?? null];
+      if (JSON.stringify(a) !== JSON.stringify(b))
+        out.push({ table, id, before: a, after: b } as ChangePatchDiff);
+    }
+  };
+  diff("rooms", before.rooms, after.rooms);
+  diff("cards", before.cards, after.cards);
+  diff("wires", before.wires, after.wires);
+  diff("members", before.members, after.members);
+  return out;
+}
+
+/** A finished Ask of the demo History. */
+const pastAsk = (
+  id: string,
+  at: number,
+  fields: Pick<
+    HistoryAskItem,
+    "actorId" | "actorName" | "cardId" | "roomId" | "op" | "text" | "intent" | "state"
+  > &
+    Partial<HistoryAskItem>,
+): HistoryAskItem => ({
+  kind: "ask",
+  key: `ask:${id}`,
+  at,
+  askId: id,
+  canceled: false,
+  readable: true,
+  approverId: "you",
+  approverName: "you",
+  answeredBy: null,
+  answeredByName: null,
+  requestedDuration: "once",
+  chosenDuration: null,
+  expiresAt: at + DAY,
+  ...fields,
+});
+
+/** The Asks of the demo History: the two pending ones of the Inbox and three that ended. */
+const demoHistoryAsks = (now: number): HistoryAskItem[] => [
+  pastAsk("ask-deploy", now - 5 * MINUTE, {
+    actorId: "claude-laptop",
+    actorName: "claude-laptop",
+    cardId: "riffle",
+    roomId: "home-lab",
+    op: "compose.deploy",
+    text: "compose.deploy riffle\n  image: ghcr.io/example/riffle:sha-4f2c1d9\n  env:   +FEED_LIMIT=200",
+    intent: "Ship the feed limit fix that the tests passed on.",
+    state: "pending",
+    expiresAt: now + 30 * MINUTE,
+  }),
+  pastAsk("ask-prune", now - 18 * MINUTE, {
+    actorId: "t3-studio",
+    actorName: "t3 on studio",
+    cardId: "studio",
+    roomId: "machines",
+    op: "exec.run",
+    text: "run docker builder prune --force in /srv on studio",
+    intent: "Disk is at 94%. Free the build cache.",
+    state: "pending",
+    approverId: "admins",
+    approverName: "admins",
+    requestedDuration: "1h",
+    expiresAt: now + 12 * MINUTE,
+  }),
+  pastAsk("ask-cache", now - 3 * HOUR, {
+    actorId: "claude-laptop",
+    actorName: "claude-laptop",
+    cardId: "riffle",
+    roomId: "home-lab",
+    op: "exec.run",
+    text: "run rm -rf /srv/riffle/cache in /srv/riffle on studio",
+    intent: "The cache holds stale feed pages.",
+    state: "denied",
+    answeredBy: "you",
+    answeredByName: "you",
+  }),
+  pastAsk("ask-move", now - 6 * HOUR, {
+    actorId: "claude-laptop",
+    actorName: "claude-laptop",
+    cardId: "photos",
+    roomId: "media",
+    op: "card.move",
+    text: "move photos to Sites",
+    intent: null,
+    state: "denied",
+    canceled: true,
+  }),
+  pastAsk("ask-token", now - 30 * HOUR, {
+    actorId: "riffle-repo",
+    actorName: "example/riffle",
+    cardId: "config",
+    roomId: "sites",
+    op: "stores.set",
+    text: "stores.set config FEED_LIMIT=200",
+    intent: "CI sets the feed limit of the release.",
+    state: "expired",
+    requestedDuration: "24h",
+    expiresAt: now - 6 * HOUR,
+  }),
+];
+
+/** The rooms of a scope: the Room and its Folders. */
+const scopeRooms = (graph: GraphInput, roomId: string) =>
+  new Set([roomId, ...graph.rooms.filter((room) => room.parentRoomId === roomId).map((room) => room.id)]);
 
 const isStrings = (value: unknown): value is readonly string[] =>
   Array.isArray(value) && value.every((each) => typeof each === "string");
@@ -96,7 +234,14 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
     : []),
 ];
 
-export function demoPanelsSource({ wait, graph, changes, run }: DemoPanelsOptions): PanelsSource {
+export function demoPanelsSource({
+  wait,
+  graph,
+  changes,
+  run,
+  changeGraphs = () => null,
+  cardJobs = async () => [],
+}: DemoPanelsOptions): PanelsSource {
   const now = Date.now();
   let jobs: Job[] = [
     backupJob("b-riffle-2", "riffle", now - 9 * HOUR, { summary: "snapshot 214 MB" }),
@@ -129,10 +274,124 @@ export function demoPanelsSource({ wait, graph, changes, run }: DemoPanelsOption
   let rekeys = 0;
   const cards = () => graph().cards;
 
+  const placeOf = (cardId: string | null) =>
+    cardId === null ? null : ((cards().find((card) => card.id === cardId)?.placeId ?? null) as CardId | null);
+  const roomOf = (cardId: string | null) =>
+    cardId === null ? null : (cards().find((card) => card.id === cardId)?.roomId ?? null);
+  const historyJob = (job: Job): HistoryJob => ({
+    jobId: job.id as HistoryJob["jobId"],
+    kind: job.kind as JobKind,
+    state: job.state as HistoryJob["state"],
+    cardId: job.cardId as CardId | null,
+    placeId: placeOf(job.cardId),
+    caller: (job.callerName === "you" ? "you" : "kitshn-schedule") as MemberId,
+    callerName: job.callerName,
+    summary: job.summary,
+    exitCode: job.state === "succeeded" ? 0 : null,
+    signal: null,
+    createdAt: job.createdAt,
+    endedAt: job.state === "running" ? null : job.createdAt + 42_000,
+    progress: job.progress,
+  });
+  const historyItems = async (): Promise<HistoryItem[]> => {
+    const runs = await cardJobs();
+    const jobItems = [
+      ...jobs.map(historyJob),
+      ...runs.map((view): HistoryJob => ({ ...view, progress: null })),
+    ].map((job): HistoryItem => ({
+      kind: "job",
+      key: `job:${job.jobId}`,
+      at: job.createdAt,
+      actorId: job.caller,
+      actorName: job.callerName,
+      cardId: job.cardId,
+      roomId: roomOf(job.cardId),
+      job,
+    }));
+    const changeItems = changes(null).map((change): HistoryItem => {
+      const target =
+        graphDiff(
+          changeGraphs(change.id)?.before ?? graph(),
+          changeGraphs(change.id)?.after ?? graph(),
+        ).flatMap((entry) =>
+          entry.table === "cards"
+            ? [entry.id]
+            : entry.table === "wires" && (entry.after ?? entry.before)?.targetKind === "card"
+              ? [(entry.after ?? entry.before)!.targetId]
+              : [],
+        )[0] ?? null;
+      return {
+        kind: "change",
+        key: `change:${change.id}`,
+        at: change.at,
+        actorId: change.memberName,
+        actorName: change.memberName,
+        cardId: target,
+        roomId: roomOf(target),
+        changeId: change.id,
+        op: changeOp(change.summary),
+        summary: change.summary,
+        undoes: change.undoes,
+        undoneBy: change.undoneBy,
+        undoable: change.undoneBy === null,
+        linkedAsk: null,
+      };
+    });
+    return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
+  };
+
   return {
     async changes(cardId) {
       await wait();
       return changes(cardId);
+    },
+    async history(query) {
+      await wait();
+      const rooms = query.roomId ? scopeRooms(graph(), query.roomId) : null;
+      const needle = (query.q ?? "").toLowerCase();
+      const scoped = (await historyItems()).filter(
+        (item) =>
+          (!query.cardId ||
+            item.cardId === query.cardId ||
+            (item.kind === "job" && item.job.placeId === query.cardId)) &&
+          (rooms === null || (item.roomId !== null && rooms.has(item.roomId))) &&
+          (!query.actor || item.actorId === query.actor) &&
+          (needle === "" || matchesWords(JSON.stringify(item), needle)),
+      );
+      const kept = scoped.filter(
+        (item) => inCategory(item, query.category ?? "all") && hasStatus(item, query.status ?? "all"),
+      );
+      // The demo cursor is the offset of the next page.
+      const from = query.before ? Number(query.before) : 0;
+      const limit = query.limit ?? 50;
+      return {
+        items: kept.slice(from, from + limit),
+        next: from + limit < kept.length ? String(from + limit) : null,
+        includeChanges: true,
+        counts: {
+          running: scoped.filter((item) => hasStatus(item, "running")).length,
+          failed: scoped.filter((item) => categoriesOf(item).has("failures")).length,
+        },
+      };
+    },
+    async changeDetail(changeId): Promise<ChangeDetail> {
+      await wait();
+      const change = changes(null).find((each) => each.id === changeId);
+      const graphs = changeGraphs(changeId);
+      if (change === undefined || graphs === null) throw new Error(`No change ${changeId}.`);
+      return {
+        id: change.id,
+        at: change.at,
+        member: change.memberName,
+        memberName: change.memberName,
+        summary: change.summary,
+        undoes: change.undoes,
+        undoneBy: change.undoneBy,
+        undoable: change.undoneBy === null,
+        undoBlockedReason: change.undoneBy === null ? null : `Already undone by change #${change.undoneBy}.`,
+        isLatestForRows: true,
+        entries: graphDiff(graphs.before, graphs.after),
+      };
     },
     async jobs() {
       await wait();

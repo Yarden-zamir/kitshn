@@ -3,6 +3,7 @@
 import {
   GraphError,
   buildGraph,
+  leavesOf,
   type Card,
   type CardId,
   type ChangeId,
@@ -309,7 +310,8 @@ type Failure = Extract<OpResult<OpName>, { error: unknown }>["error"];
 const refuse = (code: Failure["code"], message: string) => ({ ok: false, error: { code, message } }) as const;
 
 /** The delete gates of the Worker (packages/edge/src/v3/kernel/op.ts), with its words. */
-function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null {
+function demoDeleteRefusal(snapshot: RoomsSnapshot, call: Call): string | null {
+  const { graph } = snapshot;
   if (call.name === "room.delete") {
     const { roomId } = call.input;
     if (roomId === PRIVATE_ROOM_ID) return "The Private room stays.";
@@ -320,6 +322,32 @@ function demoDeleteRefusal({ graph }: RoomsSnapshot, call: Call): string | null 
   }
   if (call.name === "card.delete" && graph.cards.some((each) => each.placeId === call.input.cardId))
     return `Card ${call.input.cardId} runs cards. Move or delete them first.`;
+  if (call.name === "member.delete") {
+    const { memberId } = call.input;
+    const member = graph.members.find((each) => each.id === memberId);
+    if (memberId === EVERYONE_MEMBER_ID) return "The built-in everyone Member stays.";
+    if (member === undefined) return `No member ${memberId}.`;
+    if (
+      member.kind === "leaf" &&
+      member.verifier === "place" &&
+      graph.cards.some((c) => c.id === member.externalId)
+    )
+      return `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`;
+    if (member.kind === "leaf" && member.verifier === "token")
+      return `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`;
+    const approves = graph.wires.filter((wire) => wire.asks === memberId);
+    if (approves.length > 0)
+      return `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`;
+    // As the kernel: a Wire whose approver set loses its last leaf would ask nobody.
+    const before = buildGraph(graph);
+    const after = buildGraph(applyCall(snapshot, call, "probe").graph);
+    const orphaned = [...after.wires.values()].filter(
+      (wire) =>
+        wire.asks !== null && leavesOf(before, wire.asks).size > 0 && leavesOf(after, wire.asks).size === 0,
+    );
+    if (orphaned.length > 0)
+      return `Without ${member.name}, nobody approves the Wires ${orphaned.map((wire) => wire.id).join(", ")}. Change their approver first.`;
+  }
   return null;
 }
 
@@ -346,7 +374,12 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
 }
 
 /** A History entry of the demo, with the cards that it touches for the card filter. */
-type DemoChange = Omit<Change, "undoneBy"> & { readonly cards: readonly string[] };
+type DemoChange = Omit<Change, "undoneBy"> & {
+  readonly cards: readonly string[];
+  /** The map before and after the change, for its detail in History. */
+  readonly before: GraphInput;
+  readonly after: GraphInput;
+};
 
 /** A kernel-like summary of a call, such as `card.move riffle games`, and the cards that it names. */
 function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "cards"> {
@@ -367,32 +400,44 @@ function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "card
 }
 
 /** Three changes from before the demo opened. Their Undo restores the opening map. */
-const seedLog = (now: number): DemoChange[] => [
-  {
-    id: "change-seed-1",
-    at: now - DAY,
-    memberName: "you",
-    summary: "room.create Games",
-    undoes: null,
-    cards: [],
-  },
-  {
-    id: "change-seed-2",
-    at: now - 2 * HOUR,
-    memberName: "you",
-    summary: "wire.set w-trek-everyone on card:trek-site",
-    undoes: null,
-    cards: ["trek-site"],
-  },
-  {
-    id: "change-seed-3",
-    at: now - 40 * MINUTE,
-    memberName: "dana",
-    summary: "wire.set w-mc-sam on card:minecraft",
-    undoes: null,
-    cards: ["minecraft"],
-  },
-];
+const seedLog = (now: number, opening: GraphInput): DemoChange[] => {
+  const without = (patch: Partial<Pick<GraphInput, "rooms" | "wires">>): GraphInput => ({
+    ...opening,
+    ...patch,
+  });
+  return [
+    {
+      id: "change-seed-1",
+      at: now - DAY,
+      memberName: "you",
+      summary: "room.create Games",
+      undoes: null,
+      cards: [],
+      before: without({ rooms: opening.rooms.filter((room) => room.id !== "games") }),
+      after: opening,
+    },
+    {
+      id: "change-seed-2",
+      at: now - 2 * HOUR,
+      memberName: "you",
+      summary: "wire.set w-trek-everyone on card:trek-site",
+      undoes: null,
+      cards: ["trek-site"],
+      before: without({ wires: opening.wires.filter((wire) => wire.id !== "w-trek-everyone") }),
+      after: opening,
+    },
+    {
+      id: "change-seed-3",
+      at: now - 40 * MINUTE,
+      memberName: "dana",
+      summary: "wire.set w-mc-sam on card:minecraft",
+      undoes: null,
+      cards: ["minecraft"],
+      before: without({ wires: opening.wires.filter((wire) => wire.id !== "w-mc-sam") }),
+      after: opening,
+    },
+  ];
+};
 
 /** The demo has no Worker, so its map arrangement lives in this browser. */
 const LAYOUT_KEY = "kitshn-layout-demo";
@@ -476,7 +521,7 @@ export function demoRoomsSource({
   let layout = readDemoLayout();
   const history = new Map<ChangeId, RoomsSnapshot>();
   /** What the History panel lists, newest last. */
-  const log: DemoChange[] = seedLog(Date.now());
+  const log: DemoChange[] = seedLog(Date.now(), snapshot.graph);
   for (const entry of log) history.set(entry.id as ChangeId, snapshot);
   const listeners = new Set<(event: LiveEvent) => void>();
   let ids = 0;
@@ -492,13 +537,24 @@ export function demoRoomsSource({
     ids += 1;
     const changeId = `change-${ids}` as ChangeId;
     history.set(changeId, snapshot);
-    log.push({ ...entry, id: changeId, at: Date.now(), undoes });
+    log.push({ ...entry, id: changeId, at: Date.now(), undoes, before: snapshot.graph, after: next.graph });
     snapshot = next;
     emit({ type: "graph.changed", changeId });
     return changeId;
   };
-  const commit = (next: RoomsSnapshot, call: Call): ChangeId =>
-    record(next, describe(call), call.name === "change.undo" ? call.input.changeId : null);
+  const commit = (next: RoomsSnapshot, call: Call): ChangeId => {
+    const entry = describe(call);
+    // As the kernel: the summary keeps the name of a deleted Member, which the graph no longer has.
+    const gone =
+      call.name === "member.delete"
+        ? snapshot.graph.members.find((each) => each.id === call.input.memberId)
+        : undefined;
+    return record(
+      next,
+      gone === undefined ? entry : { ...entry, summary: `${entry.summary} ${gone.name}` },
+      call.name === "change.undo" ? call.input.changeId : null,
+    );
+  };
 
   const values = new Map(
     Object.entries(DEMO_VALUES).map(([id, rows]) => [id, new Map(Object.entries(rows))]),
@@ -717,11 +773,21 @@ export function demoRoomsSource({
     panels: demoPanelsSource({
       wait,
       run,
+      changeGraphs: (changeId) => log.find((entry) => entry.id === changeId) ?? null,
+      async cardJobs() {
+        const lists = await Promise.all(
+          (["riffle", "studio"] as CardId[]).map(async (cardId) => {
+            const result = await jobs.list(cardId);
+            return result.ok ? result.data.jobs : [];
+          }),
+        );
+        return lists.flat();
+      },
       graph: () => snapshot.graph,
       changes: (cardId) =>
         log
           .filter((entry) => cardId === null || entry.cards.includes(cardId))
-          .map(({ cards: _cards, ...entry }) => ({
+          .map(({ cards: _cards, before: _before, after: _after, ...entry }) => ({
             ...entry,
             undoneBy: log.find((other) => other.undoes === entry.id)?.id ?? null,
           }))

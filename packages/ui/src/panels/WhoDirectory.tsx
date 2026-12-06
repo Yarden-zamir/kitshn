@@ -1,0 +1,198 @@
+// The directory of the Who panel: a search, kind filter chips and the Members as a listbox. Arrow keys, Home and End
+// move the selection; Enter moves the focus to the Inspector.
+import { EVERYONE_MEMBER_ID, type Graph, type MemberId } from "@kitshn/core/client";
+import { useId, type KeyboardEvent, type RefObject } from "react";
+import { cx } from "../primitives/cx.ts";
+import { Icon } from "../primitives/Icons.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import { Tooltip } from "../primitives/Tooltip.tsx";
+import { WHO_KINDS, filterMembers, type MemberSummary, type WhoFilter } from "../rooms/who-model.ts";
+import { KindTile } from "./WhoInspector.tsx";
+
+export interface WhoDirectoryProps {
+  readonly graph: Graph;
+  readonly summaries: readonly MemberSummary[];
+  readonly query: string;
+  readonly onQuery: (query: string) => void;
+  readonly filter: WhoFilter;
+  readonly onFilter: (filter: WhoFilter) => void;
+  readonly selected: MemberId | null;
+  /** `open: false` for the arrow keys, which keep the focus in the list. */
+  readonly onSelect: (memberId: MemberId, open?: boolean) => void;
+  /** Enter on a row: the Inspector takes the focus. */
+  readonly onOpen: () => void;
+  readonly searchRef: RefObject<HTMLInputElement | null>;
+}
+
+/** The kind chips: everyone last, as the spec of the panel orders them, unlike the sections. */
+const FILTERS: readonly { readonly kind: WhoFilter; readonly label: string }[] = [
+  { kind: "all", label: "All" },
+  ...(["person", "set", "token", "place", "repo", "everyone"] as const).map((kind) => ({
+    kind,
+    label: WHO_KINDS.find((each) => each.kind === kind)?.label ?? kind,
+  })),
+];
+
+const reachText = (reach: MemberSummary["reach"]) =>
+  reach === "global" ? "Global" : reach === 0 ? "No access" : `${reach} ${reach === 1 ? "room" : "rooms"}`;
+
+export function WhoDirectory(props: WhoDirectoryProps) {
+  const { graph, summaries, query, filter, selected } = props;
+  const listId = useId();
+  const rows = filterMembers(summaries, query, filter);
+  const grouped = filter === "all" && query.trim() === "";
+  const sections = grouped
+    ? WHO_KINDS.map(({ kind, section }) => ({
+        title: section,
+        rows: rows.filter((row) => row.kind === kind),
+      })).filter((section) => section.rows.length > 0)
+    : [{ title: null, rows }];
+  const ordered = sections.flatMap((section) => section.rows);
+  const optionId = (id: MemberId) => `${listId}-${id}`;
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = ordered.findIndex((row) => row.member.id === selected);
+    const next =
+      event.key === "ArrowDown"
+        ? Math.min(ordered.length - 1, at + 1)
+        : event.key === "ArrowUp"
+          ? Math.max(0, at - 1)
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? ordered.length - 1
+              : null;
+    if (event.key === "Enter" && selected !== null) {
+      event.preventDefault();
+      props.onOpen();
+      return;
+    }
+    if (next === null) return;
+    event.preventDefault();
+    const row = ordered[next];
+    if (row) {
+      props.onSelect(row.member.id, false);
+      document.getElementById(optionId(row.member.id))?.scrollIntoView?.({ block: "nearest" });
+    }
+  };
+
+  const counts = new Map<WhoFilter, number>([["all", summaries.length]]);
+  for (const row of summaries) counts.set(row.kind, (counts.get(row.kind) ?? 0) + 1);
+
+  return (
+    <div className="who-dir">
+      <div className="who-dir-controls">
+        <div className="who-search">
+          <Icon name="search" />
+          <input
+            ref={props.searchRef}
+            className="field"
+            type="search"
+            aria-label="Search members"
+            placeholder="Search name, email, repo, room…"
+            value={query}
+            onChange={(event) => props.onQuery(event.target.value)}
+          />
+        </div>
+        <div className="who-filters" role="group" aria-label="Kind">
+          {FILTERS.map(({ kind, label }) => (
+            <button
+              key={kind}
+              type="button"
+              className={cx("who-filter", kind === "everyone" && "everyone")}
+              aria-pressed={filter === kind}
+              onClick={() => props.onFilter(filter === kind ? "all" : kind)}
+            >
+              {kind === "everyone" && <Icon name="globe" />}
+              {label}
+              <span className="mono">{counts.get(kind) ?? 0}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div
+        className="who-list"
+        role="listbox"
+        tabIndex={0}
+        aria-label="Members"
+        aria-activedescendant={
+          selected !== null && ordered.some((row) => row.member.id === selected)
+            ? optionId(selected)
+            : undefined
+        }
+        onKeyDown={onKeyDown}
+      >
+        {ordered.length === 0 && <p className="muted who-empty">No Member matches.</p>}
+        {sections.map((section) => (
+          <div key={section.title ?? "all"} role="group" aria-label={section.title ?? "Members"}>
+            {section.title !== null && <div className="label who-list-label">{section.title}</div>}
+            {section.rows.map((row) => (
+              <Row
+                key={row.member.id}
+                id={optionId(row.member.id)}
+                graph={graph}
+                row={row}
+                selected={row.member.id === selected}
+                onSelect={() => props.onSelect(row.member.id)}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Row(props: {
+  readonly id: string;
+  readonly graph: Graph;
+  readonly row: MemberSummary;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
+}) {
+  const { graph, row } = props;
+  const { member } = row;
+  return (
+    <div
+      id={props.id}
+      role="option"
+      aria-selected={props.selected}
+      className="who-row"
+      onClick={props.onSelect}
+    >
+      <KindTile graph={graph} member={member} />
+      <span className="who-row-main">
+        <span className="who-row-top">
+          <strong className="clip">{member.name}</strong>
+          {row.owner && (
+            <Tag tone="accent">
+              <Icon name="admin" />
+              OWNER
+            </Tag>
+          )}
+          {member.id === EVERYONE_MEMBER_ID && <Tag tone="green">PUBLIC</Tag>}
+          {member.kind === "set" && <Tag tone="violet">{member.memberIds.length}</Tag>}
+          {row.pendingAsks > 0 && <Tag tone="warning">{`${row.pendingAsks} ask`}</Tag>}
+        </span>
+        <span
+          className={cx(
+            "who-row-sub clip",
+            member.kind === "leaf" && member.verifier !== "everyone" && member.verifier !== "place" && "mono",
+          )}
+        >
+          {row.sub}
+        </span>
+      </span>
+      <span className="who-row-right">
+        <span className={cx("who-row-reach", row.reach === 0 && "muted")}>{reachText(row.reach)}</span>
+        {row.passkey && (
+          <Tooltip content="Uses passkey on at least one Wire">
+            <span className="who-row-key" role="img" aria-label="Passkey" tabIndex={-1}>
+              <Icon name="key" />
+            </span>
+          </Tooltip>
+        )}
+      </span>
+    </div>
+  );
+}

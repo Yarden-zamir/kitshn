@@ -1,0 +1,212 @@
+// @vitest-environment node
+import {
+  EVERYONE_MEMBER_ID,
+  buildGraph,
+  type GraphInput,
+  type MemberId,
+  type SetMember,
+} from "@kitshn/core/client";
+import { describe, expect, it } from "vitest";
+import { demoGraph } from "./demo.ts";
+import { EMPTY_LAYOUT } from "./grid.ts";
+import type { TierDiff } from "./impact.ts";
+import type { RoomsSnapshot } from "./source.ts";
+import {
+  filterMembers,
+  groupEditImpact,
+  memberAccessView,
+  memberDeleteImpact,
+  memberGroupsOf,
+  memberSummaries,
+} from "./who-model.ts";
+
+const NOW = Date.UTC(2026, 11, 1, 12);
+const M = (id: string) => id as MemberId;
+const snapshotOf = (graph: GraphInput): RoomsSnapshot => ({
+  graph,
+  pauseMode: "off",
+  viewer: M("you"),
+  admin: true,
+  layout: EMPTY_LAYOUT,
+});
+const demo = () => {
+  const input = demoGraph(NOW);
+  return { input, graph: buildGraph(input), snapshot: snapshotOf(input) };
+};
+const setOf = (id: string) => {
+  const member = demo().graph.members.get(M(id));
+  if (member?.kind !== "set") throw new Error(`no set ${id}`);
+  return member as SetMember;
+};
+/** `gain use sam`: the chips of the diffs below the top Room. */
+const chips = (diffs: readonly { readonly diff: TierDiff }[]) =>
+  diffs.flatMap(({ diff }) =>
+    (["control", "use", "view"] as const).flatMap((level) =>
+      diff.tiers[level]
+        .filter((chip) => !chip.top && chip.tone !== "same")
+        .map((chip) => `${chip.tone} ${level} ${chip.member.name}`),
+    ),
+  );
+
+describe("memberSummaries", () => {
+  it("marks only the permanent owners of K-105, never a scoped Wire on the top Room", () => {
+    const { graph } = demo();
+    const rows = new Map(memberSummaries(graph, [], NOW).map((row) => [row.member.id, row]));
+    // `you` holds a passkey control Wire on kitshn, which still counts; `ops-bot` holds `ops: ["*"]`.
+    expect(rows.get(M("you"))?.owner).toBe(true);
+    expect(rows.get(M("ops-bot"))?.owner).toBe(false);
+    expect(rows.get(M("ops-bot"))?.reach).toBe("global");
+    expect(rows.get(M("you"))?.passkey).toBe(true);
+    expect(rows.get(M("family"))?.sub).toBe("dana, sam");
+    expect(rows.get(EVERYONE_MEMBER_ID)?.kind).toBe("everyone");
+  });
+
+  it("filters by kind and searches names, identities, child names and reached Rooms", () => {
+    const { graph } = demo();
+    const rows = memberSummaries(graph, [], NOW);
+    const names = (query: string, filter: Parameters<typeof filterMembers>[2] = "all") =>
+      filterMembers(rows, query, filter).map((row) => row.member.name);
+    expect(names("", "set")).toEqual(["agents", "family", "owners"]);
+    expect(names("", "everyone")).toEqual(["Everyone"]);
+    expect(names("", "place")).toEqual(["t3 on studio"]);
+    expect(names("example/riffle", "repo")).toEqual(["example/riffle"]);
+    // `family` holds sam.
+    expect(names("sam", "set")).toEqual(["family"]);
+    // dana reaches Media; so do the members that reach Home lab, its parent.
+    expect(names("media", "person")).toContain("dana");
+  });
+});
+
+describe("memberAccessView", () => {
+  it("groups direct and inherited Wires by top-level Room and keeps the top Room apart", () => {
+    const { graph } = demo();
+    const sam = memberAccessView(graph, M("sam"), NOW);
+    const games = sam.rooms.find((room) => room.room.id === "games");
+    expect(games?.level).toBe("control");
+    expect(games?.wires.map((each) => [each.wire.id, each.via?.name ?? null])).toEqual([
+      ["w-games-family", "family"],
+    ]);
+    expect(games?.cards.map((each) => each.card.id)).toEqual(["minecraft"]);
+    expect(sam.global).toEqual([]);
+
+    const bot = memberAccessView(graph, M("ops-bot"), NOW);
+    expect(bot.global.map((each) => each.wire.id)).toEqual(["w-top-bot"]);
+    expect(bot.rooms).toEqual([]);
+
+    const everyone = memberAccessView(graph, EVERYONE_MEMBER_ID, NOW);
+    expect(everyone.rooms.flatMap((room) => room.cards.flatMap((card) => card.wires))[0]?.bypass).toBe(true);
+  });
+});
+
+describe("memberGroupsOf", () => {
+  it("lists the direct sets and the sets that hold them", () => {
+    const { input } = demo();
+    const nested = buildGraph({
+      ...input,
+      members: [
+        ...input.members,
+        { kind: "set", id: M("household"), name: "household", memberIds: [M("family")] },
+      ],
+    });
+    const groups = memberGroupsOf(nested, M("dana"));
+    expect(groups.direct.map((set) => set.name)).toEqual(["family"]);
+    expect(groups.indirect.map(({ set, via }) => `${set.name} via ${via.name}`)).toEqual([
+      "household via family",
+    ]);
+  });
+});
+
+describe("groupEditImpact", () => {
+  it("shows what a new member gains on every Room that a Wire of the set reaches", () => {
+    const { graph, snapshot } = demo();
+    const family = setOf("family");
+    const impact = groupEditImpact(graph, snapshot, family, [...family.memberIds, M("you")], NOW);
+    expect(impact.refusal).toBeNull();
+    // `you` holds control on Games behind an Ask of dana; family adds a use that runs at once.
+    expect(chips(impact.diffs)).toContain("gain use you");
+  });
+
+  it("refuses to take the last owner out of the set that owns the top Room (K-105)", () => {
+    const { input } = demo();
+    const owned: GraphInput = {
+      ...input,
+      wires: input.wires.map((wire) => (wire.id === "w-owner" ? { ...wire, who: M("owners") } : wire)),
+    };
+    const graph = buildGraph(owned);
+    const owners = graph.members.get(M("owners"));
+    if (owners?.kind !== "set") throw new Error("no owners");
+    const impact = groupEditImpact(graph, snapshotOf(owned), owners, [], NOW);
+    expect(impact.refusal).toContain("K-105");
+  });
+
+  it("follows nested sets to the targets of the sets that hold the edited set", () => {
+    const { input } = demo();
+    const nested: GraphInput = {
+      ...input,
+      members: [...input.members, { kind: "set" as const, id: M("crew"), name: "crew", memberIds: [] }].map(
+        (member) =>
+          member.id === "family" && member.kind === "set"
+            ? { ...member, memberIds: [...member.memberIds, M("crew")] }
+            : member,
+      ),
+    };
+    const graph = buildGraph(nested);
+    const crew = graph.members.get(M("crew"));
+    if (crew?.kind !== "set") throw new Error("no crew");
+    const impact = groupEditImpact(graph, snapshotOf(nested), crew, [M("claude-laptop")], NOW);
+    expect(chips(impact.diffs)).toContain("gain use claude-laptop");
+  });
+});
+
+describe("memberDeleteImpact", () => {
+  it("blocks the delete of an approver and of the last owner, and keeps everyone", () => {
+    const { graph, snapshot } = demo();
+    const member = (id: string) => {
+      const found = graph.members.get(M(id));
+      if (!found) throw new Error(`no ${id}`);
+      return found;
+    };
+    // dana approves `w-games-you`.
+    expect(memberDeleteImpact(graph, snapshot, member("dana"), NOW).block).toMatchObject({
+      kind: "approves",
+    });
+    // `you` approves `w-home-claude`; with that Wire gone, `you` is still the last owner of kitshn.
+    expect(memberDeleteImpact(graph, snapshot, member("you"), NOW).block?.kind).toBe("approves");
+    const { input } = demo();
+    const free: GraphInput = { ...input, wires: input.wires.filter((wire) => wire.asks !== M("you")) };
+    const freeGraph = buildGraph(free);
+    const you = memberDeleteImpact(freeGraph, snapshotOf(free), member("you"), NOW);
+    expect(you.block).toBeNull();
+    expect(you.refusal).toContain("K-105");
+    expect(memberDeleteImpact(graph, snapshot, member(EVERYONE_MEMBER_ID), NOW).block?.kind).toBe("everyone");
+  });
+
+  it("blocks the delete of the last leaf of a set that approves a Wire", () => {
+    const { input } = demo();
+    const approvers: GraphInput = {
+      ...input,
+      members: [
+        ...input.members,
+        { kind: "set" as const, id: M("judges"), name: "judges", memberIds: [M("sam")] },
+      ],
+      wires: input.wires.map((wire) => (wire.id === "w-home-family" ? { ...wire, asks: M("judges") } : wire)),
+    };
+    const graph = buildGraph(approvers);
+    const sam = graph.members.get(M("sam"));
+    if (!sam) throw new Error("no sam");
+    expect(memberDeleteImpact(graph, snapshotOf(approvers), sam, NOW).block).toMatchObject({
+      kind: "orphans",
+      wires: [expect.objectContaining({ id: "w-home-family" })],
+    });
+  });
+
+  it("previews what each Room loses", () => {
+    const { graph, snapshot } = demo();
+    const sam = graph.members.get(M("sam"));
+    if (!sam) throw new Error("no sam");
+    const impact = memberDeleteImpact(graph, snapshot, sam, NOW);
+    expect(impact.block).toBeNull();
+    // sam loses its own Wire on minecraft and the use that family gives it on Games.
+    expect(chips(impact.diffs)).toEqual(expect.arrayContaining(["lose control sam", "lose use sam"]));
+  });
+});

@@ -40,6 +40,7 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 2. If it passes on base, the failure belongs to your PR — fix it.
 3. If it is a genuine flake or CI infrastructure failure in an untouched area, rerun the failed job (`gh run rerun <run id> --failed`) and note it in one line on the PR.
 4. If it also fails on base, stop and report to the coordinator. Do not merge over a broken base.
+   - Exception: if the `app-recipes` check fails because a live app repo's recipe is out of date with `main`, fix the recipe in that app repo rather than working around it in kitshn.
 
 ## Merge queue traps
 

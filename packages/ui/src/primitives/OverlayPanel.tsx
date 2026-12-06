@@ -15,11 +15,19 @@ import "./overlay-panel.css";
 
 export interface OverlayPanelProps {
   readonly heading: ReactNode;
+  /** Buttons of the panel itself, left of Enlarge and Close. */
+  readonly headerActions?: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
   /** A wider default width (44rem) for a panel with tables, such as an app or store card. A width that the viewer
    * dragged still wins. */
   readonly wide?: boolean;
+  /** An extra class on the panel, for a panel that styles its own width or layout. */
+  readonly className?: string;
+  /** false hides the resize edge, for a panel that holds a fixed width for a while. Default true. */
+  readonly resizable?: boolean;
+  /** Hears each press of Enlarge, for a panel whose layout changes when it is enlarged. */
+  readonly onEnlarge?: (enlarged: boolean) => void;
 }
 
 const STORAGE_KEY = "kitshn.panel.width";
@@ -69,7 +77,16 @@ interface Drag {
  * A non-modal panel that floats over the map, with Enlarge and Close. Escape closes it. The left edge resizes it
  * (drag, or the arrow keys on the focused edge), and the width persists in `localStorage`.
  */
-export function OverlayPanel({ heading, onClose, children, wide = false }: OverlayPanelProps) {
+export function OverlayPanel({
+  heading,
+  headerActions,
+  onClose,
+  children,
+  wide = false,
+  className,
+  resizable = true,
+  onEnlarge,
+}: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
   const [width, setWidth] = useState<number | null>(() => readWidth());
   const [maxWidth, setMaxWidth] = useState(MIN_WIDTH);
@@ -155,7 +172,7 @@ export function OverlayPanel({ heading, onClose, children, wide = false }: Overl
       aria-modal="false"
       aria-labelledby={headingId}
       tabIndex={-1}
-      className={cx("overlay", enlarged && "enlarged", wide && "wide")}
+      className={cx("overlay", enlarged && "enlarged", wide && "wide", className)}
       style={width !== null ? ({ "--overlay-width": `${width}px` } as CSSProperties) : undefined}
       data-resizing={drag ? "true" : undefined}
       onKeyDown={(event) => {
@@ -164,7 +181,15 @@ export function OverlayPanel({ heading, onClose, children, wide = false }: Overl
     >
       <header className="panel-head">
         <h2 id={headingId}>{heading}</h2>
-        <Button size="sm" pressed={enlarged} onClick={() => setEnlarged(!enlarged)}>
+        {headerActions}
+        <Button
+          size="sm"
+          pressed={enlarged}
+          onClick={() => {
+            setEnlarged(!enlarged);
+            onEnlarge?.(!enlarged);
+          }}
+        >
           Enlarge
         </Button>
         <Button size="sm" icon aria-label="Close" onClick={onClose}>
@@ -172,7 +197,7 @@ export function OverlayPanel({ heading, onClose, children, wide = false }: Overl
         </Button>
       </header>
       <div className="panel-body">{children}</div>
-      {!enlarged && (
+      {!enlarged && resizable && (
         <div
           className="overlay-resize"
           role="separator"
