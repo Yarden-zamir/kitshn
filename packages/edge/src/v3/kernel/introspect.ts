@@ -4,8 +4,10 @@
 import {
   KITSHN_ROOM_ID,
   PLACE_KIND,
+  callerLeaves,
   cardTarget,
   effectiveAudience,
+  everyoneViews,
   inheritanceChain,
   opNames,
   roomTarget,
@@ -212,7 +214,10 @@ const controls = (scope: Scope, target: Target) =>
   scope.admin ||
   effectiveAudience(scope.graph, target, scope.now).grants.some(
     (grant) =>
-      grant.leafId === scope.viewer && grant.level === "control" && grant.ops === null && grant.asks === null,
+      callerLeaves(scope.viewer).has(grant.leafId) &&
+      grant.level === "control" &&
+      grant.ops === null &&
+      grant.asks === null,
   );
 
 function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView.Type {
@@ -225,13 +230,12 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
     title: cardTitle(card),
     roomId: card.roomId,
     placeId: card.placeId,
-    public: card.public,
-    publicView: audience.publicView,
+    publicView: everyoneViews(audience),
     body: card.body,
     status: cardStatus(registry, card),
     wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope.graph, wire)),
     grants: audience.grants
-      .filter((grant) => all || grant.leafId === scope.viewer)
+      .filter((grant) => all || callerLeaves(scope.viewer).has(grant.leafId))
       .map((grant) => ({
         leafId: grant.leafId,
         name: nameOf(scope.graph, grant.leafId),
@@ -254,7 +258,6 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   id: room.id,
   name: room.name,
   parentRoomId: room.parentRoomId,
-  public: room.public,
   wires: roomWires(scope, room),
 });
 

@@ -1,11 +1,13 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   ASK_DURATIONS,
   INTENT_HEADER,
   INTENT_MAX_CHARS,
   cardTarget,
   effectiveAudience,
+  everyoneViews,
   evaluateRule,
   PLACE_KIND,
   isOpName,
@@ -287,6 +289,17 @@ const parseJson = (text: string | null): Option.Option<unknown> => {
 };
 
 const answer = (outcome: OpOutcome) => Response.json(outcome.result, { status: statusOf(outcome.result) });
+
+/**
+ * The answer of an op that a request with no login called as `everyone`: a refusal reads as the 401 of a missing
+ * login, so a probe of a private kitshn sees an auth error, and a person knows that signing in may help.
+ */
+const anonymousAnswer = (outcome: OpOutcome) =>
+  !outcome.result.ok &&
+  !("askId" in outcome.result) &&
+  (outcome.result.error.code === "refused" || outcome.result.error.code === "passkey")
+    ? error(401, "refused", "Sign in first.")
+    : answer(outcome);
 
 const count = (sql: SqlStorage, query: string, ...bindings: SqlStorageValue[]) =>
   sql.exec<{ n: number }>(query, ...bindings).one().n;
@@ -1219,11 +1232,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // R2 needs the length of a streamed upload.
         if (request.body === null || request.headers.get("content-length") === null)
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
-        return answer(await this.op(caller, name, input.value, request.body));
+        const outcome = await this.op(caller, name, input.value, request.body);
+        return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
       }
       const body = await readJson(request);
       if (Option.isNone(body)) return error(400, "invalid", "The body is not JSON.");
-      return answer(await this.op(caller, name, body.value));
+      const outcome = await this.op(caller, name, body.value);
+      return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
     }
     if (path === "/mcp") {
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
@@ -1243,7 +1258,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
     if (path === STATE_PATH || path === LAYOUT_PATH) {
-      if (!canReadState(graph, memberId))
+      if (!canReadState(graph, memberId, now))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
@@ -1554,7 +1569,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
     const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
     const mine = audience?.grants.filter((grant) => grant.leafId === viewer) ?? [];
-    if (card === undefined || audience === null || !(admin || audience.publicView || mine.length > 0))
+    if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
     const address = cardAddress(card);
     if (typeof address === "string") return error(404, "not-found", address);

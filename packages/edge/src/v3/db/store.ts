@@ -75,25 +75,21 @@ export interface Room {
   readonly id: string;
   readonly parentRoomId: string | null;
   readonly name: string;
-  readonly public: boolean;
 }
-type RoomRow = { id: string; parent_room_id: string | null; name: string; public: number };
+type RoomRow = { id: string; parent_room_id: string | null; name: string };
 const room = (row: RoomRow): Room => ({
   id: row.id,
   parentRoomId: row.parent_room_id,
   name: row.name,
-  public: bool(row.public),
 });
 
 export const putRoom = (sql: SqlStorage, value: Room): void => {
   sql.exec(
-    `INSERT INTO rooms (id, parent_room_id, name, public) VALUES (?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET parent_room_id = excluded.parent_room_id, name = excluded.name,
-       public = excluded.public`,
+    `INSERT INTO rooms (id, parent_room_id, name) VALUES (?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET parent_room_id = excluded.parent_room_id, name = excluded.name`,
     value.id,
     value.parentRoomId,
     value.name,
-    Number(value.public),
   );
 };
 
@@ -116,7 +112,6 @@ export interface Card {
   readonly kind: string;
   readonly placeId: string | null;
   readonly roomId: string;
-  readonly public: boolean;
   /** Exposures and plugin data; the kernel decodes it. */
   readonly body: Json;
 }
@@ -125,7 +120,6 @@ type CardRow = {
   kind: string;
   place_id: string | null;
   room_id: string;
-  public: number;
   body: string;
 };
 const card = (row: CardRow): Card => ({
@@ -133,20 +127,18 @@ const card = (row: CardRow): Card => ({
   kind: row.kind,
   placeId: row.place_id,
   roomId: row.room_id,
-  public: bool(row.public),
   body: parse(row.body),
 });
 
 export const putCard = (sql: SqlStorage, value: Card): void => {
   sql.exec(
-    `INSERT INTO cards (id, kind, place_id, room_id, public, body) VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO cards (id, kind, place_id, room_id, body) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, place_id = excluded.place_id,
-       room_id = excluded.room_id, public = excluded.public, body = excluded.body`,
+       room_id = excluded.room_id, body = excluded.body`,
     value.id,
     value.kind,
     value.placeId,
     value.roomId,
-    Number(value.public),
     JSON.stringify(value.body),
   );
 };

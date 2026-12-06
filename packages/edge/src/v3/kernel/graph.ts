@@ -30,7 +30,6 @@ export const toRoom = (row: store.Room): Room => ({
   id: row.id as RoomId,
   parentRoomId: row.parentRoomId as RoomId | null,
   name: row.name,
-  public: row.public,
 });
 
 export const toCard = (row: store.Card): Card => ({
@@ -38,7 +37,6 @@ export const toCard = (row: store.Card): Card => ({
   kind: row.kind,
   placeId: row.placeId as CardId | null,
   roomId: row.roomId as RoomId,
-  public: row.public,
   body: row.body,
 });
 

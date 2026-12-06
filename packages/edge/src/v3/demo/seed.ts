@@ -1,6 +1,7 @@
 // The demo map (roadmap WP2.4): a realistic graph with a timed Wire, an `asks` Wire and two pending Asks, so the UI
 // runs end to end against a real local KitshnV3 with no Cloudflare credential. The same input gives the same rows.
 import {
+  EVERYONE_MEMBER_ID,
   checkK105,
   decodeOpInput,
   evaluateRule,
@@ -28,7 +29,6 @@ const room = (id: string, name: string, parentRoomId: string | null = null): sto
   id,
   parentRoomId,
   name,
-  public: false,
 });
 
 const card = (
@@ -37,7 +37,7 @@ const card = (
   roomId: string,
   body: store.Json,
   placeId: string | null = null,
-): store.Card => ({ id, kind, placeId, roomId, public: false, body });
+): store.Card => ({ id, kind, placeId, roomId, body });
 
 const leaf = (
   id: string,
@@ -107,15 +107,25 @@ const wires = (now: number) => [
 const ASKS = [
   {
     id: "ask-groceries-public",
-    op: "card.set_public",
-    input: { cardId: "groceries", public: true },
+    op: "wire.set",
+    input: {
+      wireId: null,
+      targetKind: "card",
+      targetId: "groceries",
+      who: EVERYONE_MEMBER_ID,
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    },
     intent: "Share the shopping list with the family for the weekend.",
     requestedDuration: "1h",
   },
   {
     id: "ask-recipes-folder",
     op: "room.create",
-    input: { name: "Recipes", parentRoomId: "family", public: false },
+    input: { name: "Recipes", parentRoomId: "family" },
     intent: null,
     requestedDuration: "once",
   },
@@ -139,7 +149,9 @@ export async function seedDemoV3(
   const hashes = await Promise.all(calls.map(({ call, text }) => askBinding(askKey, text, call.input)));
   const sql = storage.sql;
   storage.transactionSync(() => {
-    const [existing] = sql.exec<{ id: string }>("SELECT id FROM members LIMIT 1").toArray();
+    const [existing] = sql
+      .exec<{ id: string }>("SELECT id FROM members WHERE id != ? LIMIT 1", EVERYONE_MEMBER_ID)
+      .toArray();
     if (existing !== undefined) throw new Error("The demo seed needs an empty store.");
     for (const value of ROOMS) store.putRoom(sql, value);
     for (const value of CARDS) store.putCard(sql, value);

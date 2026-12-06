@@ -247,7 +247,6 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
         kind: PLACE_KIND,
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        public: false,
         body: {
           name,
           machine: {

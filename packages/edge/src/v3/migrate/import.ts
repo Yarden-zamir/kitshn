@@ -3,6 +3,7 @@
 // and secrets that v3 has no table for yet (VAPID key, pass keys, sealed GitHub tokens) stay where they are. Push
 // subscriptions also go to the `push` rows of `plugin_kv`, and the v2 pause to the v3 Pause mode.
 import {
+  EVERYONE_MEMBER_ID,
   EVERY_OP,
   KITSHN_ROOM_ID,
   PLACE_KIND,
@@ -700,12 +701,8 @@ export function planImport(
   for (const circle of circles) {
     const roomId = roomIdOf(circle.id);
     const isPublic = isPublicCircle(circle) && circle.match === "any";
-    plan.rooms.push({
-      id: roomId,
-      parentRoomId: null,
-      name: circle.name,
-      public: isPublic && circle.endsAt === null,
-    });
+    plan.rooms.push({ id: roomId, parentRoomId: null, name: circle.name });
+    if (isPublic && circle.endsAt === null) plan.wires.push(everyoneWire("room", roomId));
     map(`circles/${circle.id}`, `rooms/${roomId}`);
     if (circle.approvesWithoutPasskey === true)
       plan.unmapped.push({
@@ -788,7 +785,6 @@ export function planImport(
       kind: PLACE_KIND,
       placeId: null,
       roomId: PRIVATE_ROOM_ID,
-      public: false,
       body: {
         name,
         title: name,
@@ -851,9 +847,10 @@ export function planImport(
         });
     }
     const roomId = home === null ? PRIVATE_ROOM_ID : roomIdOf(home.id);
+    if (isPublic) plan.wires.push(everyoneWire("card", resource.id));
     const place = places.get(resource.id);
     if (place !== undefined) {
-      places.set(resource.id, { ...place, roomId, public: isPublic });
+      places.set(resource.id, { ...place, roomId });
     } else {
       const placeId = resource.machine !== null && places.has(resource.machine) ? resource.machine : null;
       others.push({
@@ -861,7 +858,6 @@ export function planImport(
         ...nativeCard(resource, workerScripts.get(resource.id) ?? null),
         placeId,
         roomId,
-        public: isPublic,
       });
     }
     map(`resources/${resource.id}`, `cards/${resource.id}`);
@@ -938,6 +934,19 @@ export function planImport(
   }
   return plan;
 }
+
+/** A v2 public share: the full-level `view` Wire of `everyone`, with the id that schema 4 gives such a Wire. */
+const everyoneWire = (targetKind: "room" | "card", targetId: string): Wire => ({
+  id: `everyone:${targetKind}:${targetId}`,
+  targetKind,
+  targetId,
+  who: EVERYONE_MEMBER_ID,
+  level: "view",
+  ops: null,
+  needsPasskey: false,
+  asks: null,
+  endsAt: null,
+});
 
 function wire(
   id: string,

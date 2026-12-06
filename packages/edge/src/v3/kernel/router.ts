@@ -1,6 +1,6 @@
 // The Worker side of the kernel: it verifies the caller, applies the passkey route (K-1723), and forwards the
 // request to the one Durable Object with the verified identity in a header that it alone sets.
-import { VERIFIERS, type OpError, type Verifier } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, VERIFIERS, type OpError, type Verifier } from "@kitshn/core";
 import { Schema } from "effect";
 import { cfAccessPlugin, type CfAccessConfig } from "../plugins/cf-access.ts";
 import type { IdentityVerifier, VerifiedIdentity } from "../plugins/contract.ts";
@@ -177,6 +177,25 @@ try {
 window.close();
 </script></body></html>`;
 
+/**
+ * The identity of a request with no valid login: the built-in `everyone` Member. Access lets such a request in only
+ * through a Bypass that an `everyone` Wire compiles to, and the Durable Object then runs the rule for `everyone`.
+ */
+export const EVERYONE_IDENTITY: VerifiedIdentity = {
+  verifier: "everyone",
+  externalId: EVERYONE_MEMBER_ID,
+  passkeyApp: false,
+  preview: false,
+};
+
+/** The kernel routes that a request with no login reaches as `everyone`: the map, site metadata, Asks and ops. */
+const isEveryoneRoute = (path: string) =>
+  path === STATE_PATH ||
+  path.startsWith(CARDS_PREFIX) ||
+  path.startsWith(ASKS_PREFIX) ||
+  path.startsWith(ASKS_ALIAS_PREFIX) ||
+  (path.startsWith("/op/") && !path.startsWith(PASSKEY_PREFIX));
+
 /** Forwards a kernel request to `stub`, or returns null for a path the kernel does not own. */
 export async function routeKernel(
   request: Request,
@@ -186,7 +205,7 @@ export async function routeKernel(
   const url = new URL(request.url);
   const path = url.pathname;
   if (!isKernelPath(path)) return null;
-  const identity = await verify(request);
+  const identity = (await verify(request)) ?? (isEveryoneRoute(path) ? EVERYONE_IDENTITY : null);
   if (identity === null) return refuse(401, "refused", "Sign in first.");
   if (path.startsWith(`${DEPLOY_OP_PREFIX}passkey/`))
     return refuse(403, "passkey", "Passkey ops cannot run through /deploy/op.");

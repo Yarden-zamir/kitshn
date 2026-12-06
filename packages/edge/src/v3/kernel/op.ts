@@ -3,6 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import {
+  EVERYONE_MEMBER_ID,
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
@@ -11,6 +12,7 @@ import {
   PAUSE_MODES,
   PLACE_KIND,
   asTarget,
+  callerLeaves,
   cardTarget,
   checkK105,
   covers,
@@ -251,7 +253,6 @@ const allowedWhilePaused = (call: AnyCall) =>
   call.op === "wire.delete" ||
   call.op === "ask.cancel" ||
   (call.op === "ask.answer" && call.input.answer === "deny") ||
-  (call.op === "card.set_public" && !call.input.public) ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 function toOpError(error: unknown): OpError {
@@ -627,8 +628,8 @@ function pluginAskText(
 
 function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
   if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
-  const audience = effectiveAudience(graph, target, now);
-  return audience.publicView || audience.grants.some((grant) => grant.leafId === viewer);
+  const leaves = callerLeaves(viewer);
+  return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
 function targetLabel(graph: Graph, viewer: MemberId, target: Target, now: number): string {
@@ -1243,7 +1244,6 @@ function changesTopRoom(call: AnyCall): boolean {
   switch (call.op) {
     case "card.create":
     case "room.rename":
-    case "room.set_public":
     case "room.delete":
       return call.input.roomId === KITSHN_ROOM_ID;
     case "card.move":
@@ -1275,14 +1275,6 @@ function execute(
         for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
       return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
     }
-    case "card.set_public": {
-      const { cardId } = call.input;
-      writer.card(cardId, {
-        ...found(store.getCard(sql, cardId), "card", cardId),
-        public: call.input.public,
-      });
-      return { changeId: done(`card.set_public ${cardId} ${call.input.public}`) };
-    }
     case "card.create": {
       const { kind, roomId, placeId, body } = call.input;
       // A place card names the service token that `/connect` trusts: it comes from the kernel, never from an op.
@@ -1291,7 +1283,7 @@ function execute(
       if (placeId !== null && getCard(graph, placeId).kind !== PLACE_KIND)
         throw invalid(`Card ${placeId} is not a place.`);
       const cardId = crypto.randomUUID() as CardId;
-      writer.card(cardId, { id: cardId, kind, placeId, roomId, public: false, body });
+      writer.card(cardId, { id: cardId, kind, placeId, roomId, body });
       return { cardId, changeId: done(`card.create ${kind} ${cardId} in ${roomId}`) };
     }
     case "card.delete": {
@@ -1341,15 +1333,6 @@ function execute(
       writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), name });
       return { changeId: done(`room.rename ${roomId}`) };
     }
-    case "room.set_public": {
-      const { roomId } = call.input;
-      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays private.");
-      writer.room(roomId, {
-        ...found(store.getRoom(sql, roomId), "room", roomId),
-        public: call.input.public,
-      });
-      return { changeId: done(`room.set_public ${roomId} ${call.input.public}`) };
-    }
     case "room.delete": {
       const { roomId } = call.input;
       if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room stays.");
@@ -1367,7 +1350,7 @@ function execute(
       const { name, parentRoomId } = call.input;
       if (parentRoomId !== null) topLevelRoom(graph, parentRoomId);
       const roomId = crypto.randomUUID() as RoomId;
-      writer.room(roomId, { id: roomId, parentRoomId, name, public: call.input.public });
+      writer.room(roomId, { id: roomId, parentRoomId, name });
       return { roomId, changeId: done(`room.create ${name}`) };
     }
     case "room.move": {
@@ -1440,6 +1423,9 @@ function memberSet(
   done: (summary: string) => ChangeId,
 ): OpOutput<"member.set"> {
   const memberId = input.memberId ?? (crypto.randomUUID() as MemberId);
+  if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member does not change.");
+  if (input.kind === "leaf" && input.verifier === "everyone")
+    throw invalid("Only the built-in everyone Member has the everyone verifier.");
   const existing = graph.members.get(memberId);
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);

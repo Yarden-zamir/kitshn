@@ -4,6 +4,9 @@
 import {
   KITSHN_ROOM_ID,
   PLACE_KIND,
+  cardTarget,
+  effectiveAudience,
+  everyoneViews,
   leavesOf,
   type Card,
   type CardId,
@@ -512,7 +515,7 @@ function reachPushTargets(
     .filter(
       (viewer) =>
         // The device row of a member that left the map, or that is no person, hears nothing.
-        canReadState(graph, viewer) &&
+        canReadState(graph, viewer, now) &&
         activeMutes(readMutes(sql, viewer), now)[kind] === undefined &&
         sees(new Set(reachableCards({ graph, viewer, now }).map((card) => card.id)), viewer),
     )
@@ -757,7 +760,7 @@ function library(context: ParityContext): Response {
         kind: card.kind,
         name: cardTitle(card),
         roomId: card.roomId,
-        public: card.public,
+        public: everyoneViews(effectiveAudience(context.graph, cardTarget(card.id), context.now)),
         url: hostname === null ? null : `https://${hostname}`,
         size: "size" in body ? (body.size ?? null) : null,
       };
