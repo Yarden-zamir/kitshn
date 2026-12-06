@@ -20,6 +20,7 @@ import { localRefusal } from "./apply.ts";
 import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
+import { holds } from "./who-model.ts";
 
 /** The kinds a Member can take here. Only the built-in `everyone` Member has the `everyone` verifier. */
 type EditableVerifier = Exclude<Verifier, "everyone">;
@@ -56,14 +57,6 @@ const EXTERNAL_LABEL: Record<EditableVerifier, string> = {
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_NAME = 80;
 const MAX_EXTERNAL = 320;
-
-/** Whether set `from` holds `target`, directly or through other sets. */
-export function holds(graph: Graph, from: MemberId, target: MemberId, seen = new Set<MemberId>()): boolean {
-  const member = graph.members.get(from);
-  if (member?.kind !== "set" || seen.has(from)) return false;
-  seen.add(from);
-  return member.memberIds.some((id) => id === target || holds(graph, id, target, seen));
-}
 
 export interface MemberEditorProps {
   readonly graph: Graph;

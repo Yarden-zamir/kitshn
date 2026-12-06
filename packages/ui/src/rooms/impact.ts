@@ -34,6 +34,7 @@ import {
 } from "@kitshn/core/client";
 import { kernelCall, publicCalls } from "./apply.ts";
 import { cardFace } from "./face.ts";
+import { cardsInside } from "./model.ts";
 
 export type GateKind = "allow" | "passkey" | "ask" | "deny";
 
@@ -316,19 +317,32 @@ const grantsAny = (graph: Graph, wire: Wire) =>
   !wire.needsPasskey ||
   [...leavesOf(graph, wire.who)].some((leaf) => canUsePasskey(getLeaf(graph, leaf).verifier));
 
+/** Who holds a tier: the Member of the Wires, or a leaf (`byLeaf`), with the Wires that give it, nearest first. */
+type Holders = Map<string, { readonly id: MemberId; readonly wires: Wire[] }>;
+
 /**
- * The active Wires that give each Member each tier on a card, nearest first, without the Wires of the top Room. The
- * diff compares all of them, because a Member holds the widest grant of the tier and not that of the nearest Wire.
+ * The active Wires that give each Member each tier on a target, nearest first. The diff compares all of them, because
+ * a Member holds the widest grant of the tier and not that of the nearest Wire. By Member, the Wires of the top Room
+ * stay out: no move, hoist or new Room changes them. `byLeaf` splits each Wire into the leaves of its Member, as
+ * `effectiveAudience` does, and keeps the top Room, since a change of a set changes who holds it.
  */
-function tierWires(graph: Graph, target: Target, now: number): Map<string, Wire[]> {
-  const held = new Map<string, Wire[]>();
+function tierWires(graph: Graph, target: Target, now: number, byLeaf: boolean): Holders {
+  const held: Holders = new Map();
   for (const wire of effectiveWires(graph, target)) {
-    if (onTop(wire) || !isActive(wire, now) || !graph.members.has(wire.who) || !grantsAny(graph, wire))
-      continue;
-    const key = `${wire.who} ${wire.level}`;
-    const wires = held.get(key);
-    if (wires) wires.push(wire);
-    else held.set(key, [wire]);
+    if ((!byLeaf && onTop(wire)) || !isActive(wire, now) || !graph.members.has(wire.who)) continue;
+    const ids = byLeaf
+      ? [...leavesOf(graph, wire.who)].filter(
+          (leaf) => !wire.needsPasskey || canUsePasskey(getLeaf(graph, leaf).verifier),
+        )
+      : grantsAny(graph, wire)
+        ? [wire.who]
+        : [];
+    for (const id of ids) {
+      const key = `${id} ${wire.level}`;
+      const found = held.get(key);
+      if (found) found.wires.push(wire);
+      else held.set(key, { id, wires: [wire] });
+    }
   }
   return held;
 }
@@ -341,40 +355,72 @@ const viaOf = (graph: Graph, wire: Wire) => (onCard(wire) ? null : targetName(gr
  * change; a change that is both reads `wider`, so nobody takes it for harmless. The Wires of the top Room come last
  * and never change: no move, hoist or new Room touches them.
  */
-export function tierDiff(graph: Graph, after: Graph, cards: readonly Card[], now: number): TierDiff {
+export const tierDiff = (graph: Graph, after: Graph, cards: readonly Card[], now: number): TierDiff =>
+  targetsDiff(
+    graph,
+    after,
+    cards.map((card) => cardTarget(card.id)),
+    now,
+    false,
+  );
+
+/**
+ * `tierDiff` over any targets: cards, or a Room that holds no card. `byLeaf` shows each leaf on its own (a change of
+ * a set or a deleted Member), and names the set of an inherited grant as its `via`.
+ */
+function targetsDiff(
+  graph: Graph,
+  after: Graph,
+  targets: readonly Target[],
+  now: number,
+  byLeaf: boolean,
+): TierDiff {
   const chips = new Map<string, DiffChip>();
   const add = (chip: Omit<DiffChip, "key" | "count" | "was"> & { readonly was?: Wire }, id: string) => {
     const key = `${chip.tone} ${chip.level} ${id}`;
     const seen = chips.get(key);
     chips.set(key, seen ? { ...seen, count: seen.count + 1 } : { was: null, ...chip, key, count: 1 });
   };
-  for (const card of cards) {
-    const target = cardTarget(card.id);
-    const before = tierWires(graph, target, now);
-    const next = tierWires(after, target, now);
-    for (const [key, held] of before) {
+  const via = (from: Graph, id: MemberId, wire: Wire) =>
+    byLeaf && wire.who !== id ? memberName(from, wire.who) : viaOf(from, wire);
+  for (const target of targets) {
+    const before = tierWires(graph, target, now, byLeaf);
+    const next = tierWires(after, target, now, byLeaf);
+    for (const [key, { id, wires: held }] of before) {
       const was = widest(held);
-      const holds = next.get(key);
-      const member = graph.members.get(was.who);
+      const holds = next.get(key)?.wires;
+      const member = graph.members.get(id);
       if (member === undefined) continue;
+      const top = byLeaf && onTop(was);
       if (holds === undefined) {
-        add({ tone: "lose", member, level: was.level, wire: was, via: viaOf(graph, was), top: false }, key);
+        add({ tone: "lose", member, level: was.level, wire: was, via: via(graph, id, was), top }, key);
         continue;
       }
       const is = widest(holds);
-      const chip = { member, level: is.level, wire: is, via: viaOf(after, is), top: false };
+      const chip = { member, level: is.level, wire: is, via: via(after, id, is), top: byLeaf && onTop(is) };
       if (!holdAll(held, holds)) add({ ...chip, tone: "wider", was }, key);
       else if (!holdAll(holds, held)) add({ ...chip, tone: "narrower", was }, key);
       else if (onCard(was) && !onCard(is)) add({ ...chip, tone: "rise" }, key);
       else if (is.targetKind === "room" && !graph.rooms.has(is.targetId)) add({ ...chip, tone: "copy" }, key);
       else add({ ...chip, tone: "same" }, key);
     }
-    for (const [key, holds] of next) {
+    for (const [key, { id, wires: holds }] of next) {
       const is = widest(holds);
-      const member = after.members.get(is.who);
+      const member = after.members.get(id);
       if (before.has(key) || member === undefined) continue;
-      add({ tone: "gain", member, level: is.level, wire: is, via: viaOf(after, is), top: false }, key);
+      add(
+        {
+          tone: "gain",
+          member,
+          level: is.level,
+          wire: is,
+          via: via(after, id, is),
+          top: byLeaf && onTop(is),
+        },
+        key,
+      );
     }
+    if (byLeaf) continue;
     for (const wire of effectiveWires(after, target)) {
       const member = after.members.get(wire.who);
       if (!onTop(wire) || !isActive(wire, now) || member === undefined) continue;
@@ -386,7 +432,27 @@ export function tierDiff(graph: Graph, after: Graph, cards: readonly Card[], now
     ...all.filter((chip) => chip.level === level && !chip.top),
     ...all.filter((chip) => chip.level === level && chip.top),
   ];
-  return { total: cards.length, tiers: { control: tier("control"), use: tier("use"), view: tier("view") } };
+  return { total: targets.length, tiers: { control: tier("control"), use: tier("use"), view: tier("view") } };
+}
+
+/**
+ * The matrix diff of a change of Wires on one target, such as a new Wire: the cards that the target holds, or the
+ * target itself for a Room with no card (`empty`), whose future cards inherit the change. `graph` and `after` are the
+ * graphs before and after the change. `byLeaf`: one chip per leaf, for a change of a set or a deleted Member.
+ */
+export function wireTargetDiff(
+  graph: Graph,
+  after: Graph,
+  target: Target,
+  now: number,
+  byLeaf = false,
+): { readonly diff: TierDiff; readonly empty: boolean } {
+  const cards =
+    target.targetKind === "card"
+      ? [target]
+      : cardsInside(after, target.targetId).map((card) => cardTarget(card.id));
+  const empty = cards.length === 0;
+  return { diff: targetsDiff(graph, after, empty ? [target] : cards, now, byLeaf), empty };
 }
 
 /** `graph` with the cards changed: indexes stay valid while no Wire, Member or Room changes. */

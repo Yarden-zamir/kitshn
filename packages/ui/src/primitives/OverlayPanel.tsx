@@ -15,6 +15,8 @@ import "./overlay-panel.css";
 
 export interface OverlayPanelProps {
   readonly heading: ReactNode;
+  /** Buttons of the panel itself, left of Enlarge and Close. */
+  readonly headerActions?: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
   /** An extra class on the panel, for a panel that styles its own width or layout. */
@@ -70,7 +72,14 @@ interface Drag {
  * A non-modal panel that floats over the map, with Enlarge and Close. Escape closes it. The left edge resizes it
  * (drag, or the arrow keys on the focused edge), and the width persists in `localStorage`.
  */
-export function OverlayPanel({ heading, onClose, children, className, onEnlarge }: OverlayPanelProps) {
+export function OverlayPanel({
+  heading,
+  headerActions,
+  onClose,
+  children,
+  className,
+  onEnlarge,
+}: OverlayPanelProps) {
   const [enlarged, setEnlarged] = useState(false);
   const [width, setWidth] = useState<number | null>(() => readWidth());
   const [maxWidth, setMaxWidth] = useState(MIN_WIDTH);
@@ -165,6 +174,7 @@ export function OverlayPanel({ heading, onClose, children, className, onEnlarge 
     >
       <header className="panel-head">
         <h2 id={headingId}>{heading}</h2>
+        {headerActions}
         <Button
           size="sm"
           pressed={enlarged}
