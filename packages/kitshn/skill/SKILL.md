@@ -84,7 +84,7 @@ export default defineApps({
   - Both go to `compose`, `"cf-app"` with `main`, and `plugin` apps. A store value wins over a `KITSHN_<NAME>` value with the same name.
 - `needs.apps`: deploy after those apps of the same file.
 - `actions` (`compose` only): named commands that callers run on the card with `kitshn do <card> <name> [param=value]...`. Each is `{ title, level: "use" | "control", run: [argv], service?, params? }`. A `{param}` in `run` takes its value inside that one argument, never splitting it. A param is `{ type: "int", min, max }`, `{ type: "enum", values }` or `{ type: "string", pattern, maxLength? }`; a string value cannot start with `-`. With `service`, the Action runs in that Compose service; without it, on the machine, which needs `exec.run` or full `control` on the machine to deploy. A `service` cannot start with `-`. A Wire grants one Action with `ops: ["action.<name>"]`, or all with `ops: ["action.*"]`. Each deploy writes the recipe's Actions to the card, so a dropped Action goes away.
-- `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths. Backups run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
+- `backup` (machine apps only): `compose` takes `paths: []` with `dump` + `service`; `ports` takes 1 path; `plugin` takes 1+ paths. Backups are off until the kitshn admin sets the Worker variable `KITSHN_V3_BACKUP=1` (with `KITSHN_BACKUP_KEY`). Then they run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
 
 ## GitHub Actions workflow
 

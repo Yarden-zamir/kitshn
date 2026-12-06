@@ -14,7 +14,8 @@
 # App, so agent keys can start a repo's kitshn workflow, K-718; a second run keeps them unless
 # KITSHN_SET_GITHUB_APP=1), KITSHN_V3_RECONCILE (0 or 1: the Cloudflare reconciler; a new install turns it on, a second
 # run keeps the value of the Worker), KITSHN_V3_DAEMON_UPGRADE (0 or 1: 0 keeps v2 daemons on their release, K-627; a
-# second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of secret-store cards, at least 32
+# second run keeps the value of the Worker), KITSHN_V3_BACKUP (0 or 1: backups, which also need KITSHN_BACKUP_KEY, K-1815;
+# off unless set to 1, and a second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of secret-store cards, at least 32
 # characters; without it the script makes one, and a second run keeps the stored key unless KITSHN_SET_STORES_KEY=1).
 set -eu
 
@@ -44,6 +45,7 @@ done
 [ -z "${KITSHN_OWNER_DEVICES:-}" ] || die "kitshn v3 does not read KITSHN_OWNER_DEVICES. Run the script again without it."
 case "${KITSHN_V3_RECONCILE-0}" in 0 | 1) ;; *) die "set KITSHN_V3_RECONCILE to 0 or 1." ;; esac
 case "${KITSHN_V3_DAEMON_UPGRADE-0}" in 0 | 1) ;; *) die "set KITSHN_V3_DAEMON_UPGRADE to 0 or 1." ;; esac
+case "${KITSHN_V3_BACKUP-0}" in 0 | 1) ;; *) die "set KITSHN_V3_BACKUP to 0 or 1." ;; esac
 [ -z "${KITSHN_STORES_KEY:-}" ] || [ ${#KITSHN_STORES_KEY} -ge 32 ] || die "KITSHN_STORES_KEY needs at least 32 characters."
 # A new stores key cannot read the secrets that the old key wrote, so a replacement is always a key that the owner gives.
 [ "${KITSHN_SET_STORES_KEY:-}" != 1 ] || [ -n "${KITSHN_STORES_KEY:-}" ] ||
@@ -572,6 +574,8 @@ reconcile_default=""
 [ "$settings" != "{}" ] || reconcile_default=1
 switch KITSHN_V3_RECONCILE "${KITSHN_V3_RECONCILE+set}" "${KITSHN_V3_RECONCILE:-}" "$reconcile_default"
 switch KITSHN_V3_DAEMON_UPGRADE "${KITSHN_V3_DAEMON_UPGRADE+set}" "${KITSHN_V3_DAEMON_UPGRADE:-}" ""
+# K-1815: backups are opt-in, on a new install too, and turning them off keeps KITSHN_BACKUP_KEY.
+switch KITSHN_V3_BACKUP "${KITSHN_V3_BACKUP+set}" "${KITSHN_V3_BACKUP:-}" 0
 bind ACCESS_PASSKEY_AUD "$PASSKEY_AUD"
 i=0
 while [ "$i" -lt "$(printf '%s' "$SECRET_UPDATES" | jq length)" ]; do
@@ -673,7 +677,7 @@ fi
 if printf '%s' "$secrets" | jq -e 'any(.[]; .name == "KITSHN_BACKUP_KEY")' >/dev/null; then
   kept "Worker secret KITSHN_BACKUP_KEY (K-1815)"
 elif [ "${KITSHN_BACKUP_KEY_NOW:-}" != 1 ]; then
-  say "  backups stay off until you run the bootstrap with KITSHN_BACKUP_KEY_NOW=1 (K-1815)"
+  say "  backups stay off until you run the bootstrap with KITSHN_BACKUP_KEY_NOW=1 and KITSHN_V3_BACKUP=1 (K-1815)"
 elif [ ! -t 1 ]; then
   die "KITSHN_BACKUP_KEY_NOW=1 prints the backup key once; run it in a terminal, with no pipe or file (K-1815)."
 else

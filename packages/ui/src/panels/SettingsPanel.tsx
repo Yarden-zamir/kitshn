@@ -38,7 +38,7 @@ const RUNTIME_FLAGS = [
   { key: "reconcileEnabled", label: "Reconciler", variable: "KITSHN_V3_RECONCILE" },
   { key: "daemonUpgradeEnabled", label: "Daemon auto-upgrade", variable: "KITSHN_V3_DAEMON_UPGRADE" },
   { key: "storesConfigured", label: "Stores encryption", variable: "KITSHN_STORES_KEY" },
-  { key: "backupConfigured", label: "Backups", variable: "KITSHN_BACKUP_KEY" },
+  { key: "backupConfigured", label: "Backups", variable: "KITSHN_V3_BACKUP" },
   { key: "githubAppConfigured", label: "GitHub App", variable: "GITHUB_APP_ID" },
   { key: "cloudflareApiConfigured", label: "Cloudflare API", variable: "CLOUDFLARE_API_TOKEN" },
 ] as const satisfies readonly { key: keyof RuntimeInfo; label: string; variable: string }[];

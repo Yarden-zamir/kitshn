@@ -461,7 +461,7 @@ describe("over the Worker", () => {
     ).toBeTruthy();
     const backups = within(runtime).getByRole("listitem", { name: "Backups" });
     expect(within(backups).getByText("OFF")).toBeTruthy();
-    expect(within(backups).getByText("KITSHN_BACKUP_KEY")).toBeTruthy();
+    expect(within(backups).getByText("KITSHN_V3_BACKUP")).toBeTruthy();
     expect(within(runtime).getByText("1 / 2")).toBeTruthy();
     await userEvent.click(within(runtime).getByRole("button", { name: "Inspect plugins →" }));
     expect(onInspectPlugins).toHaveBeenCalled();

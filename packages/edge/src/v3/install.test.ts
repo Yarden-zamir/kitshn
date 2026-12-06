@@ -147,6 +147,7 @@ const migratedRoutes = {
     bindings: [
       { type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn" },
       { type: "plain_text", name: "KITSHN_HOST", text: HOST },
+      { type: "plain_text", name: "KITSHN_V3_BACKUP", text: "1" },
       ...MIGRATED_SECRETS.map((name) => ({ type: "secret_text", name })),
     ],
   }),
@@ -281,9 +282,10 @@ describe("the bootstrap on a new account (K-1201)", () => {
     );
   });
 
-  it("uploads the Worker with the Durable Object migration, the reconciler on and no v2 bindings", () => {
+  it("uploads the Worker with the Durable Object migration, the reconciler on, backups off and no v2 bindings", () => {
     expect(metadata.migrations).toEqual({ new_tag: "v1", new_sqlite_classes: ["Kitshn"] });
     expect(plain.get("KITSHN_V3_RECONCILE")).toBe("1");
+    expect(plain.get("KITSHN_V3_BACKUP")).toBe("0");
     expect(plain.has("KITSHN_V3_DAEMON_UPGRADE")).toBe(false);
     expect(metadata.bindings).toContainEqual({ type: "r2_bucket", name: "BUCKET", bucket_name: "kitshn" });
     const names = (metadata.bindings ?? []).map(({ name }) => name);
@@ -341,6 +343,10 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
     expect(plain.get("ACCESS_DEVICE_AUD")).toBe(aud(`${HOST}/device`));
   });
 
+  it("keeps backups on when the Worker has KITSHN_V3_BACKUP=1 and the run does not set it (K-1815)", () => {
+    expect(plain.get("KITSHN_V3_BACKUP")).toBe("1");
+  });
+
   it("updates only the secrets that it must, and never rotates the stores key", () => {
     expect(secretPuts).toEqual([
       { name: "KITSHN_V3_RECONCILE", text: "0", type: "secret_text" },
@@ -349,11 +355,23 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
   });
 });
 
+describe("a new install with KITSHN_V3_BACKUP=1 (K-1815)", () => {
+  const { run, plain, secretPuts } = bootstrap(freshRoutes, { KITSHN_V3_BACKUP: "1" });
+
+  it("turns backups on and makes no backup key without KITSHN_BACKUP_KEY_NOW=1", () => {
+    expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_V3_BACKUP")).toBe("1");
+    expect(secretPuts.some(({ name }) => name === "KITSHN_BACKUP_KEY")).toBe(false);
+    expect(run.stdout).toContain("backups stay off until you run the bootstrap with KITSHN_BACKUP_KEY_NOW=1");
+  });
+});
+
 describe("the bootstrap input check", () => {
   it.each([
     [{ KITSHN_IMPORT: "state.json" }, "does not import"],
     [{ KITSHN_OWNER_DEVICES: "[]" }, "KITSHN_OWNER_DEVICES"],
     [{ KITSHN_V3_RECONCILE: "yes" }, "KITSHN_V3_RECONCILE to 0 or 1"],
+    [{ KITSHN_V3_BACKUP: "true" }, "KITSHN_V3_BACKUP to 0 or 1"],
     [{ KITSHN_STORES_KEY: "short" }, "at least 32 characters"],
     [{ KITSHN_SET_STORES_KEY: "1" }, "Set KITSHN_STORES_KEY too"],
   ])("stops before any change for %o", (env, message) => {
