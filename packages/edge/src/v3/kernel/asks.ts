@@ -27,7 +27,7 @@ export const askUrl = (host: string | null, askId: string) =>
   `${host === null ? "" : `https://${host}`}/ask/${encodeURIComponent(askId)}`;
 
 const requirementFields = { level: Schema.Literals(LEVELS), op: Schema.NullOr(Schema.String) };
-const RequirementSchema = Schema.Union([
+export const RequirementSchema = Schema.Union([
   Schema.Struct({
     targetKind: Schema.Literal("room"),
     targetId: Schema.String.pipe(Schema.brand("RoomId")),
@@ -71,6 +71,19 @@ const AskSpec = Schema.Struct({
   repoRun: Schema.optionalKey(
     Schema.Struct({ repo: Schema.String, repoId: Schema.String, runId: Schema.String }),
   ),
+  /**
+   * D11: the call that an approval starts at once, a detached Job with no stdin and no raw variable, so the caller
+   * need not send it again. `input` holds store references only, never a store value or a raw variable.
+   */
+  run: Schema.optionalKey(
+    Schema.Struct({
+      op: Schema.String,
+      input: Schema.Unknown,
+      placeId: Schema.String,
+      passkey: Schema.Boolean,
+      preview: Schema.Boolean,
+    }),
+  ),
   /** Who answered, and the window of an approval (null for a denial). null while pending. */
   answer: Schema.NullOr(
     Schema.Struct({
@@ -103,7 +116,7 @@ export function repoRunOf(
     : undefined;
 }
 
-export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec);
+export const encodeSpec = (spec: AskSpec): store.Json => Schema.encodeSync(AskSpec)(spec) as store.Json;
 export const decodeSpec = (json: store.Json): AskSpec => Schema.decodeUnknownSync(AskSpec)(json);
 
 /** The text of a call whose op declares no Ask template: the op and its targets. The binding still covers the input. */

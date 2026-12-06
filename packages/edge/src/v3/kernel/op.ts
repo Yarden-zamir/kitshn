@@ -80,6 +80,7 @@ import { cardTitle, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./
 import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
+import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 
 /** The `meta` key of the Pause state: a `PauseMode`. No row reads as `off`. */
 export const PAUSE_MODE_KEY = "pause_mode";
@@ -208,6 +209,8 @@ export interface PluginRun {
   readonly onApprovedAsk?: (spec: AskSpec) => void;
   /** The admin host of this kitshn, for the absolute `/ask/<askId>` link of `ask.read`. */
   readonly host?: string | null;
+  /** The daemons, stores and SSH CA of the exec ops (exec.ts). Without it, those ops are unknown. */
+  readonly exec?: ExecRuntime;
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -275,6 +278,7 @@ export async function runOp(
         "refused",
         `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`,
       );
+    if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
     if (!isOpName(name) && plugins.registry.ops.has(name))
       return await runPlugin(storage, caller, name, rawInput, now, plugins);
     return await run(storage, caller, name, rawInput, now, plugins);
@@ -320,7 +324,7 @@ async function run(
     const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput, claimedHostnames(sql, graph));
     if (refused !== null) throw refused;
   }
-  if (call.op === "ask.answer") return answer(storage, graph, caller, call.input, now, plugins);
+  if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
   if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId);
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
@@ -371,11 +375,18 @@ export function canClosedPrTearDown(
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
  */
-function gate(
+export function gate(
   storage: Storage,
   graph: Graph,
   caller: Caller,
-  call: { op: string; text: string; hash: string; requirements: readonly Requirement[] },
+  call: {
+    op: string;
+    text: string;
+    hash: string;
+    requirements: readonly Requirement[];
+    /** D11: the call that an approval of a new Ask starts (exec.ts). */
+    run?: ApprovedRun;
+  },
   paused: boolean,
   now: number,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
@@ -667,6 +678,7 @@ function createAsk(
     pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
     placeCriteria?: { readonly runsOn: readonly string[] };
     repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
+    run?: ApprovedRun;
   },
   now: number,
 ): OpOutcome {
@@ -686,6 +698,7 @@ function createAsk(
     requestedDuration: caller.ask.requestedDuration,
     ...(ask.placeCriteria === undefined ? {} : { placeCriteria: { runsOn: [...ask.placeCriteria.runsOn] } }),
     ...(ask.repoRun === undefined ? {} : { repoRun: ask.repoRun }),
+    ...(ask.run === undefined ? {} : { run: ask.run }),
     answer: null,
   };
   const [firstPending] = spec.pending;
@@ -816,14 +829,14 @@ export async function gateDeployEnsure(
   throw new AskPendingSignal(outcome);
 }
 
-function answer(
+async function answer(
   storage: Storage,
   graph: Graph,
   caller: Caller,
   input: OpInput<"ask.answer">,
   now: number,
   plugins: PluginRun,
-): OpOutcome {
+): Promise<OpOutcome> {
   const sql = storage.sql;
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
@@ -929,11 +942,26 @@ function answer(
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
     throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
   }
+  // D11: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
+  // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
+  const run = spec.run;
+  if (run !== undefined) {
+    if (!(plugins.exec?.connected(run.placeId as CardId) ?? false))
+      throw new OpFailure(
+        "offline",
+        `The machine ${run.placeId} is offline, so this approval cannot start its Job. Approve again once it is online.`,
+      );
+    const request = { caller: askCaller, passkey: run.passkey, requirements: spec.requirements };
+    if (evaluateRule(graph, request, now).verdict === "refuse")
+      throw new OpFailure("refused", "Refused: the caller no longer holds the Wires of this call.");
+  }
 
-  // One transaction: the Wires and the approval land together, or neither does.
+  // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
+  // used in the same transaction, so a re-send of the call cannot run it a second time.
   const wireIds = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null)
       throw new OpFailure("invalid", "The Ask is no longer pending.");
+    if (run !== undefined) markUsed(sql, askId, now);
     recordAnswer(sql, askId, {
       by: caller.memberId,
       duration: input.duration,
@@ -952,6 +980,28 @@ function answer(
   plugins.onApprovedAsk?.(spec);
   const events: Broadcast[] = [notify("approved")];
   if (wireIds.length > 0) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
+  if (run !== undefined) {
+    const runCaller: Caller = {
+      memberId: askCaller,
+      passkey: run.passkey,
+      preview: run.preview,
+      ask: NO_ASK_HINT,
+      plugin: null,
+    };
+    try {
+      await runExec(storage, runCaller, run.op, run.input, now, plugins, true);
+    } catch (error) {
+      // The approval stays recorded and used; the answer says why its Job did not start.
+      const failed = toOpError(error);
+      return {
+        result: {
+          ok: false,
+          error: { ...failed, message: `Approved, but the Job did not start: ${failed.message}` },
+        },
+        events,
+      };
+    }
+  }
   // Known limit: the output names one Wire. A call with many pending requirements grants one Wire for each.
   // Revisit when the Approval UI shows more than one granted Wire.
   return { result: { ok: true, data: { wireId: wireIds[0] ?? null } }, events };

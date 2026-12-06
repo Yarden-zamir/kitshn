@@ -1,7 +1,7 @@
 // The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the kernel OpRegistry and the
 // plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
 // (pillar 3).
-import { ASK_DURATIONS, kernelOps, opNames, type AskDuration } from "@kitshn/core";
+import { ASK_DURATIONS, execOps, kernelOps, opNames, type AskDuration, type ExecOpName } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
 import { INTENT_ARG, INTENT_MAX_CHARS } from "@kitshn/core";
@@ -79,13 +79,33 @@ export const kernelTools: readonly McpTool[] = opNames.map((name) => {
 });
 
 /**
- * The kernel tools and every plugin `call` op. Ops with a raw body or a byte stream need HTTP (`/op/<name>`), so
- * JSON-RPC does not offer them.
+ * The exec ops that an agent runs with no Session (plan #401): `exec.run` (with `wait` or `detach`), `action.run` (the
+ * rule checks `action.<name>`) and `jobs.*`. `exec.ssh`, `exec.forward`, `ports.connect` and `jobs.attach` answer a
+ * Pass for a Session, which a tool call cannot open, so the CLI runs them.
+ */
+const EXEC_TOOLS = [
+  "exec.run",
+  "action.run",
+  "jobs.list",
+  "jobs.get",
+  "jobs.output",
+  "jobs.stop",
+] as const satisfies readonly ExecOpName[];
+
+export const execTools: readonly McpTool[] = EXEC_TOOLS.map((name) => {
+  const def = execOps[name];
+  return tool(name, def.input, { description: def.description, read: "read" in def && def.read === true });
+});
+
+/**
+ * The kernel tools, the exec tools and every plugin `call` op. An op with a raw body needs HTTP (`/op/<name>`), so
+ * JSON-RPC does not offer it.
  */
 export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...kernelTools,
+  ...execTools,
   ...[...(registry?.ops.values() ?? [])]
-    .filter(({ op }) => op.mode === "call" && op.body !== "bytes")
+    .filter(({ op }) => op.body !== "bytes")
     .map(({ name, op }) =>
       tool(name, op.input, { description: op.description, read: op.read !== undefined }),
     ),

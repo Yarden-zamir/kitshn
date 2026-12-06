@@ -1,6 +1,6 @@
 import type { CardId, Graph } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import type { Exposure } from "../../../../daemon/src/v3/protocol.ts";
+import { SESSION_EXPOSURE_PLUGIN, type Exposure } from "../../../../daemon/src/v3/protocol.ts";
 import { acceptExposures } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 
@@ -55,18 +55,38 @@ describe("acceptExposures", () => {
     ]);
   });
 
-  it("takes an exposure of the machine's own place card, its Session host, and of no other place", () => {
-    const { accepted, dropped } = acceptExposures(
+  it("takes the Session host of the machine's own place card from its exec bucket only", () => {
+    const sessions = acceptExposures(
       graph,
       id("vps"),
-      [tunnel("vps", "kitshn-s-vps.example.com"), tunnel("far", "kitshn-s-far.example.com")],
-      rules,
+      [
+        tunnel("vps", "kitshn-s-vps.example.com"),
+        tunnel("far", "kitshn-s-far.example.com"),
+        tunnel("vps", "kitshn-s-far.example.com"),
+      ],
+      // A card body that names the Session host does not hold it.
+      { ...rules, claimed: new Map([["kitshn-s-vps.example.com", id("app")]]) },
+      SESSION_EXPOSURE_PLUGIN,
     );
-    expect(accepted.map((each) => `${each.cardId} ${each.hostname}`)).toEqual([
+    expect(sessions.accepted.map((each) => `${each.cardId} ${each.hostname}`)).toEqual([
       "vps kitshn-s-vps.example.com",
     ]);
-    expect(dropped).toEqual([
-      { cardId: "far", hostname: "kitshn-s-far.example.com", reason: "the card far does not run on vps" },
+    expect(sessions.dropped.map((each) => each.reason)).toEqual([
+      "the card far does not run on vps",
+      "kitshn-s-far.example.com is a session host of a machine (kitshn-s-*)",
+    ]);
+    // No other plugin and no app card claims a name with the Session prefix.
+    const other = acceptExposures(
+      graph,
+      id("vps"),
+      [tunnel("vps", "kitshn-s-vps.example.com"), tunnel("app", "kitshn-s-app.example.com")],
+      rules,
+      "compose",
+    );
+    expect(other.accepted).toEqual([]);
+    expect(other.dropped.map((each) => each.reason)).toEqual([
+      "kitshn-s-vps.example.com is a session host of a machine (kitshn-s-*)",
+      "kitshn-s-app.example.com is a session host of a machine (kitshn-s-*)",
     ]);
   });
 

@@ -492,6 +492,8 @@ export const DaemonV3Message = Schema.Union([
      * they can. `kitshn status` and the map show it.
      */
     sessionProblem: Schema.optionalKey(Schema.NullOr(Text)),
+    /** D4: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
+    user: Schema.optionalKey(Text),
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),

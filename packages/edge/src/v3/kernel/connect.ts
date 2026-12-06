@@ -19,12 +19,15 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type JobId,
   type Level,
   type MemberId,
+  type Requirement,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
   HOSTNAME,
+  SESSION_EXPOSURE_PLUGIN,
   V3_PROTOCOL,
   isRelease,
   speaksExposureResult,
@@ -34,6 +37,7 @@ import {
   type DaemonV3Message,
   type Exposure as ReportedExposure,
   type JobCommand,
+  type JobSpec,
   type LegacyWorkerMessage,
   type OpSpec,
   type Peer,
@@ -44,14 +48,17 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { pluginOwnsKind } from "../shared/attest.ts";
 import { connectText, newChallenge, verifyForHosts } from "../shared/machine.ts";
-import { JOB_KINDS } from "../db/schema.ts";
+import type { JobKind } from "../db/schema.ts";
+import { SESSION_HOST_PREFIX, sessionHostname } from "../shared/session.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
+import { endJob, jobEvent, startedJob } from "./exec.ts";
 import { pauseModeOf } from "./op.ts";
+import { preparePass, revokedJobs, sessionUrls, storePass, type RedeemResult } from "./passes.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, findLeaf } from "./graph.ts";
 import {
@@ -144,8 +151,12 @@ export function tunnelHostProblem(
   });
   if (!inPrimary && !inExtra) return `${host} is not inside ${inZone}`;
   if (reserved.has(host)) return `${host} is a host of kitshn itself`;
+  if (isSessionHost(host)) return `${host} is a session host of a machine (${SESSION_HOST_PREFIX}*)`;
   return null;
 }
+
+/** Whether a hostname is a session host of a machine (`sessionHostname`). Only the daemon of that machine holds it. */
+export const isSessionHost = (hostname: string) => hostname.toLowerCase().startsWith(SESSION_HOST_PREFIX);
 
 /** A tunnel exposure that the Worker did not take, and why. `hostname` is lowercase. */
 export interface DroppedExposure {
@@ -165,7 +176,12 @@ export function acceptExposures(
   placeId: CardId,
   reported: readonly ReportedExposure[],
   rules: ExposureRules,
+  plugin?: string,
 ): { readonly accepted: DaemonTunnel[]; readonly dropped: DroppedExposure[] } {
+  // The session host of the machine (plan #401, section 3): only the daemon's own bucket claims it, for its own place
+  // card. No card body and no other exposure can hold it, so no claim stands in its way.
+  const sessionHost =
+    plugin === SESSION_EXPOSURE_PLUGIN && rules.zone !== null ? sessionHostname(placeId, rules.zone) : null;
   const claimed = new Map([...rules.claimed].map(([host, cardId]) => [host.toLowerCase(), cardId]));
   const reserved = new Set([...rules.reserved].map((host) => host.toLowerCase()));
   const taken = new Set<string>();
@@ -175,6 +191,11 @@ export function acceptExposures(
     if (exposure.kind !== "tunnel") continue;
     const { cardId, service, httpHostHeader } = exposure;
     const hostname = exposure.hostname.toLowerCase();
+    if (sessionHost !== null && hostname === sessionHost && cardId === placeId && !taken.has(hostname)) {
+      taken.add(hostname);
+      accepted.push({ cardId, hostname, service });
+      continue;
+    }
     const owner = claimed.get(hostname);
     const problem = !runsOn(graph, cardId, placeId)
       ? `the card ${cardId} does not run on ${placeId}`
@@ -281,6 +302,8 @@ interface Attachment {
   readonly protocol?: string;
   readonly version: string | null;
   readonly os?: string | null;
+  /** D4: the OS user of the daemon, from its `status`. */
+  readonly user?: string | null;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
   /** The hashes of the last `access` and `reach` pushes. Missing on a socket that hibernated before they came. */
@@ -351,16 +374,21 @@ const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
 const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
 
+/** The job kinds that a `call` op of a machine plugin records, by its short name. `remove` is the teardown of a card. */
+const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
+  deploy: "deploy",
+  backup: "backup",
+  restore: "restore",
+  teardown: "teardown",
+  remove: "teardown",
+};
+
 /**
- * The job kind of a machine op. The daemon reports no job kind, so the rule is the name: an op named like a job kind
- * (`exec.run`), or whose short name is one (`compose.deploy` → `deploy`). Every other op of the `exec` plugin (such as
- * `exec.call`) records an `exec.run` job too, so each command on a machine leaves a row. Known limit:
- * `<plugin>.remove` records no `teardown` job; revisit when `OpSpec` names its job kind.
+ * The job kind of a `call` op of a machine plugin. The daemon reports no job kind, so the rule is its short name
+ * (`compose.deploy` → `deploy`). A command on a machine is no machine op: `exec.*` are kernel ops (exec.ts).
  */
-const jobOf = (name: string, short: string) =>
-  JOB_KINDS.find((kind) => kind === name) ??
-  JOB_KINDS.find((kind) => kind === short) ??
-  JOB_KINDS.find((kind) => name.startsWith("exec.") && kind === "exec.run");
+const jobOf = (short: string): JobKind | undefined =>
+  Object.hasOwn(MACHINE_CALL_JOBS, short) ? MACHINE_CALL_JOBS[short] : undefined;
 
 interface PendingCall {
   readonly placeId: CardId;
@@ -368,6 +396,21 @@ interface PendingCall {
   readonly reject: (error: Error) => void;
   readonly timer: ReturnType<typeof setTimeout>;
 }
+
+/** What the bridge asks of the Durable Object for Sessions (plan #401). */
+export interface SessionHooks {
+  /** `session-redeem` (passes.ts `redeemPass`). */
+  readonly redeem: (
+    placeId: CardId,
+    message: Extract<DaemonV3Message, { type: "session-redeem" }>,
+  ) => Promise<RedeemResult>;
+  /** The OpenSSH public key line of the SSH CA, made once; null when kitshn keeps no secret. */
+  readonly sshCaPublicKey: () => Promise<string | null>;
+}
+
+/** The close reason of the Sessions of a Job whose Wire went away, and of every Session in a lockdown. */
+export const REVOKED_REASON = "revoked";
+export const LOCKDOWN_REASON = "lockdown";
 
 /**
  * The daemon sockets of one Durable Object. Socket state lives in attachments, so it survives hibernation. Waiting
@@ -387,6 +430,10 @@ export class ConnectBridge {
     private readonly bundleDone: (bundleId: string) => void = () => {},
     /** The last socket of a place that was online closed, so its machine is offline now. */
     private readonly wentOffline: (placeId: CardId) => void = () => {},
+    private readonly sessions: SessionHooks = {
+      redeem: async () => ({ ok: false, error: "This kitshn takes no Sessions." }),
+      sshCaPublicKey: async () => null,
+    },
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no Path A address may name one. */
@@ -408,6 +455,16 @@ export class ConnectBridge {
         return { online: true, version: attachment.version, os: attachment.os ?? null };
     }
     return { online: false, version: null, os: null };
+  }
+
+  /** Whether a daemon of this protocol (Sessions and Jobs) is connected for the place. */
+  connected(placeId: CardId): boolean {
+    return this.socketOf(placeId) !== null;
+  }
+
+  /** D4: the OS user that the connected daemon of the place runs as, or null. */
+  osUser(placeId: CardId): string | null {
+    return this.socketOf(placeId)?.attachment.user ?? null;
   }
 
   /**
@@ -521,6 +578,11 @@ export class ConnectBridge {
     socket.serializeAttachment(accepted);
     const handshake = { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL } as const;
     if (accepted.phase !== "v3") return send(socket, handshake);
+    const sshCaPublicKey = await this.sessions.sshCaPublicKey().catch((caError: unknown) => {
+      console.error("v3 SSH CA not read; exec.ssh stays off for this connection", caError);
+      return null;
+    });
+    if (socket.readyState !== WebSocket.OPEN) return;
     const current = graph();
     const place = current.cards.get(attachment.placeId);
     const zone = this.config.zone ?? "";
@@ -528,6 +590,7 @@ export class ConnectBridge {
       ...handshake,
       ...(place === undefined ? {} : { machineName: cardTitle(place) }),
       ...(zone === "" ? {} : { zone }),
+      ...(sshCaPublicKey === null ? {} : { sshCaPublicKey }),
     });
     await this.pushTo(socket, current, Date.now());
     for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
@@ -573,6 +636,7 @@ export class ConnectBridge {
           ...attachment,
           version: message.version,
           os: message.os,
+          user: message.user ?? null,
           plugins: message.plugins,
         });
         return this.updateV3(socket);
@@ -601,7 +665,54 @@ export class ConnectBridge {
       case "link-audit":
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
         return;
+      case "ping":
+        // The auto response answers the exact `CONNECT_PING` text; this answers any other spelling of it.
+        return send(socket, { type: "pong" });
+      case "session-redeem":
+        return this.redeem(socket, attachment.placeId, message);
+      case "job-report":
+        return this.jobReport(attachment.placeId, message);
     }
+  }
+
+  /** `session-redeem`: answers the spec of the Pass, or why it does not open. Never throws. */
+  private async redeem(
+    socket: WebSocket,
+    placeId: CardId,
+    message: Extract<DaemonV3Message, { type: "session-redeem" }>,
+  ) {
+    let result: RedeemResult;
+    try {
+      result = await this.sessions.redeem(placeId, message);
+    } catch (redeemError) {
+      console.error(`v3 redeem of a Pass on ${placeId} failed`, redeemError);
+      result = { ok: false, error: "kitshn could not check the Pass." };
+    }
+    if (socket.readyState !== WebSocket.OPEN) return;
+    send(
+      socket,
+      result.ok
+        ? { type: "session-redeemed", requestId: message.requestId, ok: true, job: result.job }
+        : { type: "session-redeemed", requestId: message.requestId, ok: false, error: result.error },
+    );
+  }
+
+  /** `job-report`: the life of a Job of this machine. A Job of another machine stays as it is. */
+  private jobReport(placeId: CardId, message: Extract<DaemonV3Message, { type: "job-report" }>) {
+    const sql = this.ctx.storage.sql;
+    const job = store.getJob(sql, message.jobId);
+    if (job === null || job.placeId !== placeId) return;
+    const { event } = message;
+    const next =
+      event.kind === "start"
+        ? startedJob(sql, job.id)
+        : endJob(
+            sql,
+            job.id,
+            event.kind === "lost" ? "lost" : { code: event.code, signal: event.signal },
+            Date.now(),
+          );
+    if (next !== null) this.publish([jobEvent(next)]);
   }
 
   /**
@@ -620,12 +731,18 @@ export class ConnectBridge {
   ) {
     const { placeId } = attachment;
     const sql = this.ctx.storage.sql;
-    const { accepted, dropped } = acceptExposures(graph, placeId, reported, {
-      zone: this.config.zone || null,
-      extraZones: this.config.extraZones ?? [],
-      reserved: this.reservedHosts(),
-      claimed: claimedHostnames(sql, graph, placeId, plugin),
-    });
+    const { accepted, dropped } = acceptExposures(
+      graph,
+      placeId,
+      reported,
+      {
+        zone: this.config.zone || null,
+        extraZones: this.config.extraZones ?? [],
+        reserved: this.reservedHosts(),
+        claimed: claimedHostnames(sql, graph, placeId, plugin),
+      },
+      plugin,
+    );
     for (const { reason } of dropped) console.warn(`v3 dropped a tunnel exposure of ${placeId}: ${reason}`);
     const key = exposureScopeKey(placeId, plugin);
     const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, key);
@@ -792,9 +909,28 @@ export class ConnectBridge {
       }
   }
 
-  /** K-706: pushes the grant table, the Access settings and the reach list of each v3 daemon whose copy changed. */
+  /**
+   * K-706: pushes the grant table, the Access settings and the reach list of each v3 daemon whose copy changed. Then
+   * the Sessions that lost their Wire close (plan section 9), and every Session in a lockdown.
+   */
   async pushGrants(graph: Graph, now: number): Promise<void> {
+    this.closeSessions(graph, now);
     for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) await this.pushTo(socket, graph, now);
+  }
+
+  /** `sessions-close` for the Jobs whose Session the rule refuses now; in a lockdown, for every Session. */
+  closeSessions(graph: Graph, now: number): void {
+    const sql = this.ctx.storage.sql;
+    const lockdown = pauseModeOf(sql) === "lockdown";
+    const revoked = lockdown ? new Map<CardId, null>() : revokedJobs(sql, graph, now);
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
+      const attachment = attachmentOf(socket);
+      if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) continue;
+      const jobIds = revoked.get(attachment.placeId);
+      if (lockdown) send(socket, { type: "sessions-close", jobIds: null, reason: LOCKDOWN_REASON });
+      else if (jobIds !== undefined && jobIds !== null && jobIds.length > 0)
+        send(socket, { type: "sessions-close", jobIds, reason: REVOKED_REASON });
+    }
   }
 
   private async pushTo(socket: WebSocket, graph: Graph, now: number) {
@@ -964,7 +1100,7 @@ export class ConnectBridge {
         input: rawInput,
       };
     };
-    const job = jobOf(name, short);
+    const job = jobOf(short);
     const base = {
       input: MachineTarget,
       level: spec.level,
@@ -975,27 +1111,154 @@ export class ConnectBridge {
       ...(spec.lowersAccess === true && !plugin.external ? { lowersAccess: true } : {}),
       ...(spec.ask === undefined ? {} : { ask: spec.ask }),
     };
-    // Known limit: a `session` op answers a Pass once the edge Session path lands (#401); until then it is no op.
-    if (spec.mode !== "call") return null;
-    const op = callOp({
-      ...base,
-      output: Schema.Unknown,
-      run: (context) => this.call(placeId, message(context.caller.memberId)),
-    });
+    const { job: _job, lowersAccess: _lowersAccess, ...sessionBase } = base;
+    const op =
+      spec.mode === "call"
+        ? callOp({
+            ...base,
+            output: Schema.Unknown,
+            run: (context) => this.call(placeId, message(context.caller.memberId)),
+          })
+        : callOp({
+            // A `session` op answers a Pass and is never sent: the daemon gets it in the spec of the redeem. It writes
+            // a Job and a Pass, so it waits for Resume like any op that is no read.
+            ...sessionBase,
+            output: Schema.Unknown,
+            run: (context) =>
+              this.sessionOp(placeId, cardId, name, rawInput, {
+                memberId: context.caller.memberId,
+                preview: context.caller.preview,
+                requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
+                spec: { kind: "op", ...message(context.caller.memberId) },
+              }),
+          });
     return { kind, ops: { [short]: op } };
   }
 
+  /**
+   * A `session` op of a machine plugin: a Job of kind `session` and the Pass of its one Session. The input names the
+   * Session key in `key`, as every exec op that answers a Pass does.
+   */
+  private async sessionOp(
+    placeId: CardId,
+    cardId: CardId,
+    name: string,
+    rawInput: unknown,
+    call: {
+      readonly memberId: MemberId;
+      readonly preview: boolean;
+      readonly requirements: readonly Requirement[];
+      readonly spec: JobSpec;
+    },
+  ): Promise<unknown> {
+    const key =
+      typeof rawInput === "object" && rawInput !== null
+        ? (rawInput as Record<string, unknown>)["key"]
+        : undefined;
+    if (typeof key !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(key))
+      throw new PluginError(
+        "invalid",
+        `${name} opens a Session: send key, the thumbprint of the Session key.`,
+      );
+    const hosts = { zone: this.config.zone || null, host: this.config.hosts[0] ?? null };
+    const pass = await preparePass(call.spec);
+    const urls = sessionUrls(placeId, pass.passId, hosts);
+    if (typeof urls === "string") throw new PluginError("invalid", urls);
+    if (!this.connected(placeId)) throw new PluginError("offline", `The machine ${placeId} is offline.`);
+    const now = Date.now();
+    const job: store.Job = {
+      id: crypto.randomUUID(),
+      placeId,
+      cardId,
+      kind: "session",
+      caller: call.memberId,
+      state: "queued",
+      progress: { requirements: call.requirements as unknown as store.Json },
+      summary: name,
+      createdAt: now,
+    };
+    const sql = this.ctx.storage.sql;
+    const grant = this.ctx.storage.transactionSync(() => {
+      store.putJob(sql, job);
+      return storePass(
+        sql,
+        pass,
+        {
+          jobId: job.id as JobId,
+          placeId,
+          op: name,
+          keyThumbprint: key,
+          context: {
+            caller: call.memberId,
+            requirements: call.requirements,
+            // A passkey call goes through `/op/passkey/*`, which machine ops of the registry do not see here.
+            passkey: false,
+            stores: [],
+            preview: call.preview,
+          },
+        },
+        urls,
+        now,
+      );
+    });
+    this.publish([jobEvent(job)]);
+    return grant;
+  }
+
+  /** `job-start`: starts a Job with no Session. Resolves with the `result` data: `{}`, or `WaitResult` with `wait`. */
+  startJob(
+    placeId: CardId,
+    jobId: JobId,
+    spec: JobSpec,
+    wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
+  ): Promise<unknown> {
+    // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
+    const timeout = wait === null ? MACHINE_CALL_TIMEOUT_MS : wait.timeoutMs + 60_000;
+    return this.request(
+      placeId,
+      (id) => ({ type: "job-start", id, jobId, spec, wait }),
+      "job-start",
+      timeout,
+    );
+  }
+
+  /** `job-stop`: TERM to the process group of the Job. */
+  stopJob(placeId: CardId, jobId: JobId): Promise<unknown> {
+    return this.request(placeId, (id) => ({ type: "job-stop", id, jobId, signal: "TERM" }), "job-stop");
+  }
+
+  /** `job-output`: reads the spool of the Job from byte offsets. */
+  jobOutput(
+    placeId: CardId,
+    jobId: JobId,
+    from: { readonly out: number; readonly err: number },
+    maxBytes: number,
+  ): Promise<unknown> {
+    return this.request(placeId, (id) => ({ type: "job-output", id, jobId, from, maxBytes }), "job-output");
+  }
+
   private call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
+    return this.request(placeId, (id) => ({ type: "op", id, ...message }), message.op);
+  }
+
+  /** Sends a message that the daemon answers with `result` of the same id, and waits for that answer. */
+  private request(
+    placeId: CardId,
+    build: (id: string) => WorkerMessage,
+    what: string,
+    timeoutMs: number = MACHINE_CALL_TIMEOUT_MS,
+  ): Promise<unknown> {
     const connected = this.socketOf(placeId);
-    if (connected === null) throw new PluginError("not-found", `The machine ${placeId} is not connected.`);
+    if (connected === null)
+      return Promise.reject(new PluginError("offline", `The machine ${placeId} is not connected.`));
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.calls.delete(id);
-        reject(new PluginError("internal", `${placeId} did not answer ${message.op} in time.`));
-      }, MACHINE_CALL_TIMEOUT_MS);
+        reject(new PluginError("internal", `${placeId} did not answer ${what} in time.`));
+      }, timeoutMs);
       this.calls.set(id, { placeId, resolve, reject, timer });
-      send(connected.socket, { type: "op", id, ...message });
+      send(connected.socket, build(id));
     });
   }
 }
