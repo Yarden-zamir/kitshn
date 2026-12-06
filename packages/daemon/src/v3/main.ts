@@ -2,8 +2,7 @@
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
 import { platform } from "node:os";
-import { basename, posix, win32 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { exitLog, updateGate } from "../boot.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
@@ -87,14 +86,6 @@ const removedHint = (name: string): string | null =>
  */
 const isAppRun = (rest: readonly string[]) =>
   rest.includes("--") || (rest[0] !== undefined && !rest[0].startsWith("-"));
-
-/** The argv that starts this binary again: the compiled binary alone, or `bun main.ts` in development and tests. */
-export function selfCommand(): readonly [string, ...string[]] {
-  const runtime = basename(process.execPath).toLowerCase();
-  return runtime === "bun" || runtime === "bun.exe"
-    ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))]
-    : [process.execPath];
-}
 
 export interface DaemonConfig {
   readonly os: Platform;

@@ -59,7 +59,8 @@ import {
   socketAccess,
 } from "./socket.ts";
 import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
-import { type DaemonConfig, selfCommand } from "./main.ts";
+import type { DaemonConfig } from "./main.ts";
+import { selfCommand } from "./self.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, compose builds, and the self-update. */

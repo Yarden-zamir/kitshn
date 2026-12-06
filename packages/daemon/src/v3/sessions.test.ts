@@ -11,7 +11,7 @@ import {
 } from "@kitshn/core/client";
 import { createServer } from "node:net";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { selfCommand } from "./main.ts";
+import { selfCommand } from "./self.ts";
 import { type JobEvent, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import type { JobSpec, Redeemed } from "./protocol.ts";

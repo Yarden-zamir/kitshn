@@ -2,7 +2,7 @@ import type { JobId } from "@kitshn/core/client";
 import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { selfCommand } from "./main.ts";
+import { selfCommand } from "./self.ts";
 import { JOB_FILES, type ShimExit } from "./job-shim.ts";
 import { type JobEvent, type JobSink, Jobs, utf8Prefix } from "./jobs.ts";
 import { tempFolder, until } from "./testkit.ts";
