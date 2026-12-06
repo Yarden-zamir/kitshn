@@ -11,12 +11,13 @@ The whole workflow: `docs/v3/WORKFLOW.md`. Each rule below carries its `Reason:`
 
 - Track active delegated tasks reactively (completion wakes this thread; never poll `task_status` or `sleep`).
 - To reach a running agent thread, send with `t3_thread_send` mode `steer` (put "do this after your current step" for follow-up work). Use `auto` only for idle threads. **Reason:** a queued message waits for the end of a long turn and T3 often drops it.
-- Check disk space (`df -h`) on odd git or build errors, and prune merged worktrees after a batch of merges (`scripts/prune-worktrees.sh`). **Reason:** old worktrees and test logs filled the Mac disk.
+- Check disk space (`df -h`) on odd git or build errors. **Reason:** old worktrees and test logs filled the Mac disk.
 
 ## Brief the agents
 
 - **Use Claude Opus 5.5** (`providerInstanceId: "claudeAgent"`, `model: "claude-opus-5-5"`, `options: { effort: "high" }`) via `delegate_task` with `isolation: "worktree"` for implementation tasks.
 - **One agent per area / slice.** Never start two agents on tasks that edit the same files. **Reason:** parallel edits of one file cause merge conflicts and wasted rework.
+- **Respect a file freeze.** When a sibling thread has a large cross-cutting PR open, its files are frozen until it merges. List all of them with `gh api repos/{owner}/{repo}/pulls/<n>/files --paginate --jq '.[].filename'` (`gh pr view --json files` caps at 100 files). Give parallel briefs only files outside that list, and name the freeze in the brief. **Reason:** a large PR that must merge `main` again and again stalls, and its conflicts land on the agent with the most context to lose.
 - **Point every implementation brief to `.claude/skills/kitshn-pr-flow/SKILL.md`** (and `.claude/skills/kitshn-ui/SKILL.md` for any UI work) instead of repeating the workflow steps.
 - **Disambiguate upfront:** when a requirement has two readings, write `"I read this as: ..."` in the reply that starts the agent. **Reason:** an ambiguous brief caused an agent to build the wrong feature.
 - **Spec numbers:** if an agent adds a `K-` requirement, assign its number block in the brief (`node scripts/next-k.ts <block>`). **Reason:** parallel branches otherwise pick the same next number.
@@ -30,13 +31,18 @@ The whole workflow: `docs/v3/WORKFLOW.md`. Each rule below carries its `Reason:`
 
 ## Merges and failures
 
-- **Independent PR review (1× Neon medium, with judgment):** for substantive code, security, or architecture PRs, run **1 independent Gemini 4 Neon agent** (`delegate_task` with `role: "review"`, `target: { providerInstanceId: "antigravity", model: "gemini-4-neon", options: { thought_level: "medium" } }`) covering security, isolation, correctness, edge cases, and tests before queueing (`scripts/queue-pr.sh`) or merging. Use judgment on whether a small/mechanical PR or a targeted fix-up commit after review requires another review round rather than running one blindly on every change. **Reason:** one thorough independent review catches subtle permission, race, and edge-case bugs without burning rounds on trivial follow-up edits.
+- **Cross-model review:** before you queue (`scripts/queue-pr.sh`) or merge a substantive code, security or architecture PR, review it with the other Claude model. The author ran `claude-opus-5-5`: review with `claude-fable-5-2`, and the reverse. Start each review as a fresh `delegate_task` with `role: "review"` and `target: { providerInstanceId: "claudeAgent", model: <the other model> }`. Cover security, isolation, correctness, edge cases and tests. Never send a review through `t3_thread_send`, and never delegate to Gemini Neon. Skip a new round for a small mechanical PR or a targeted fix-up commit. **Reason:** a second model catches permission, race and edge-case bugs that the author model misses, and a fresh task gives an unanchored read.
+- **Fix small review findings yourself.** When a finding is small and clear, the coordinator fixes it on the branch and starts no agent. **Reason:** a new agent for a one-line fix costs more than the fix.
 - **Ready PRs wait for coordinator go-ahead before queueing:** agents open PRs targeting `main`, run `pnpm run check`, mark ready (`gh pr ready <n>`), and report the PR URL and head SHA to the coordinator without enabling auto-merge or queueing. Once the coordinator completes any needed review, the coordinator (or the author after explicit coordinator go-ahead) queues or merges the PR. Only the coordinator uses `--admin`, and only for a verified unrelated flake. **Reason:** gating queueing on coordinator go-ahead prevents premature auto-merge, and each admin merge needs a judgment call.
 - **Watch every queued PR** with `watch_pull_request` so a flake-dropped PR is never forgotten. **Reason:** a PR once sat dropped from the queue for 7 hours unnoticed.
 - **Unrelated failures:** check the same test on the base branch first. If it passes on base, it belongs to the PR. **Reason:** a PR once merged 4 real regressions called "unrelated".
 - **After admin merges** on a merge-queue branch, cancel stale `merge_group` runs whose `gh-readonly-queue/...` branch no longer exists. Never post a commit status by hand.
+- **After every merge,** fast-forward local `main` and every active coordinator worktree at once (`git pull --ff-only`). Then run `scripts/prune-worktrees.sh --dry-run main`, and run it again without `--dry-run`. Pass `main`: the script defaults to the old `v3` branch, which still exists on `origin`. **Reason:** a stale local `main` gives new briefs and worktrees an old base.
 
 ## Live Cloudflare & machine safety
 
 - **Never let subagents touch live Cloudflare, Access, DNS, Tunnels, or production machines.** All subagent tests run locally in `workerd`, Bun, or `pnpm --filter @kitshn/ui dev` with `?demo=1`.
 - Only the coordinator runs staging/production deploys or migrations, and only with explicit user consent.
+- **Reach live machines through kitshn:** use `machine_exec`, not raw SSH. **Reason:** it uses the access that kitshn already grants, so it needs no SSH key or open port, and it works the same on every OS.
+- **After you swap a daemon binary by hand,** run `kitshn service install` from the new binary to replace the running service (`packages/daemon/src/v3/setup-cli.ts`, `packages/daemon/src/service.ts`). **Reason:** a plain binary swap leaves the old process running, and `schtasks /End` alone on Windows leaves the daemon inside `conhost` alive; `service install` stops the old process cleanly on macOS, Linux, and Windows.
+- **Keep private details out of public GitHub.** Never put real hostnames, email addresses or machine names in issues or PRs; write `<host>` or `<machine>`. **Reason:** this repository is public, and private infrastructure names leak once posted.

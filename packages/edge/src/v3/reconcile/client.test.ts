@@ -117,6 +117,23 @@ describe("cloudflareClient", () => {
       id: "aaaa-1",
       aud: "",
     });
+
+    // 81058 (an identical record already exists) adopts the same way.
+    const api81058: Api = async <T>(method: string, _path: string, _body?: unknown) => {
+      if (method === "POST")
+        throw new CfApiError(
+          400,
+          "POST /zones/z1/dns_records failed (400): 81058: An identical record already exists.",
+        );
+      if (method === "GET") return existing as T;
+      return { id: "aaaa-1" } as T;
+    };
+    expect(
+      await cloudflareClient(api81058, "acct").put(
+        { kind: "dns", key: "files.example.com", body: aaaa },
+        null,
+      ),
+    ).toEqual({ id: "aaaa-1", aud: "" });
   });
 
   it("replaces a reusable Access policy in place and lists the policies of the account (K-1723)", async () => {
