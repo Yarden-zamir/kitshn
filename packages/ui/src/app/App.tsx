@@ -2,6 +2,7 @@
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
   GraphError,
+  PLACE_KIND,
   buildGraph,
   cardTarget,
   type Card,
@@ -71,6 +72,7 @@ import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
 import { HistoryPanel, type HistoryFilterInit } from "../panels/HistoryPanel.tsx";
 import { LibraryPanel } from "../panels/LibraryPanel.tsx";
+import { PlaceDetail } from "../panels/MachineDetail.tsx";
 import { MachinesPanel } from "../panels/MachinesPanel.tsx";
 import { PluginsPanel } from "../panels/PluginsPanel.tsx";
 import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels/PauseDialog.tsx";
@@ -781,6 +783,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 origin={window.location.origin}
                 graph={ready}
                 nav={entityNav}
+                onRemove={(cardId) => store.run("card.delete", { cardId })}
                 onClose={closePanel}
               />
             )}
@@ -1045,6 +1048,7 @@ function CardPanel({
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const [tab, setTab] = useState<AppTab>("overview");
   const app = appKindOf(card.kind) !== null;
+  const place = card.kind === PLACE_KIND;
   return (
     <OverlayPanel heading={face.title} onClose={onClose} wide={app || isStoreCard(card)}>
       {app && (
@@ -1063,8 +1067,13 @@ function CardPanel({
       <div className="card-panel" hidden={app && tab !== "overview"}>
         <div className="card-panel-row">
           <Tag>{card.kind}</Tag>
-          <Dot state={face.status} />
-          <span className="muted">{DOT_TEXT[face.status]}</span>
+          {/* A machine shows its live connection in its details below. */}
+          {!place && (
+            <>
+              <Dot state={face.status} />
+              <span className="muted">{DOT_TEXT[face.status]}</span>
+            </>
+          )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
           {host && <CardChip card={host} nav={nav} />}
           <span className="grow" />
@@ -1072,6 +1081,20 @@ function CardPanel({
             History
           </Button>
         </div>
+        {place && (
+          <PlaceDetail
+            source={source.panels}
+            place={card}
+            graph={graph}
+            nav={nav}
+            admin={snapshot.admin}
+            onRemove={async (cardId) => {
+              const result = await store.run("card.delete", { cardId });
+              if (result.ok) onClose();
+              return result;
+            }}
+          />
+        )}
         {face.address !== null && <AddressPill address={face.address} status={face.status} />}
         {face.address !== null && (
           <CardSitePreview

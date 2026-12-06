@@ -266,6 +266,7 @@ describe("Machines", () => {
     renderApp();
     const panel = await openPanel("Machines");
     const studio = await within(panel).findByRole("listitem", { name: "studio" });
+    await userEvent.click(within(studio).getByRole("button", { name: "Details of studio" }));
     const labels = () =>
       within(within(studio).getByRole("list", { name: "Labels of studio" }))
         .queryAllByRole("button")
@@ -293,6 +294,7 @@ describe("Machines", () => {
     renderApp();
     const panel = await openPanel("Machines");
     const pi = await within(panel).findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
     expect(within(pi).getByText("Forget the key of pi and close its connection now?")).toBeTruthy();
     await userEvent.click(within(pi).getByRole("button", { name: "Cancel" }));
@@ -307,6 +309,42 @@ describe("Machines", () => {
     expect(within(pi).getByRole("button", { name: "Copy the rekey command" })).toBeTruthy();
     await userEvent.click(within(pi).getByRole("button", { name: "Done" }));
     expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
+  });
+});
+
+describe("one machine view", () => {
+  it("shows plugins and cards in the Machines panel details, and keeps Remove off while cards run there", async () => {
+    renderApp();
+    const panel = await openPanel("Machines");
+    const studio = await within(panel).findByRole("listitem", { name: "studio" });
+    await userEvent.click(within(studio).getByRole("button", { name: "Details of studio" }));
+    const detail = within(studio).getByRole("group", { name: "Machine studio" });
+    expect(await within(detail).findByRole("list", { name: "Loaded plugins" })).toBeTruthy();
+    expect(within(detail).getByText("daemon 3.0.0")).toBeTruthy();
+    const cards = within(detail).getByRole("region", { name: "Cards on studio" });
+    expect(within(cards).getAllByRole("button").length).toBeGreaterThan(0);
+    expect((within(detail).getByRole("button", { name: "Remove…" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("shows the same machine view in the card panel of a place card, and opens a card on it", async () => {
+    renderApp();
+    await screen.findByRole("region", { name: "Room Machines" });
+    fireEvent.keyDown(screen.getByRole("button", { name: /^studio/ }), { key: "Enter" });
+    const panel = await screen.findByRole("dialog", { name: "studio" });
+    const detail = await within(panel).findByRole("group", { name: "Machine studio" });
+    expect(within(detail).getByRole("list", { name: "Labels of studio" })).toBeTruthy();
+    expect(await within(detail).findByRole("list", { name: "Loaded plugins" })).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "Reset key…" })).toBeTruthy();
+    // The Access Matrix of the card stays under its machine view.
+    expect(within(panel).getByRole("dialog", { name: "Access for studio" })).toBeTruthy();
+    const cards = within(detail).getByRole("region", { name: "Cards on studio" });
+    const [first] = within(cards).getAllByRole("button");
+    if (!first) throw new Error("studio runs no card");
+    const name = first.textContent ?? "";
+    await userEvent.click(first);
+    expect(await screen.findByRole("dialog", { name })).toBeTruthy();
   });
 });
 

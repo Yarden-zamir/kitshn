@@ -1,6 +1,5 @@
-// Machines (admin): the `place` cards with their daemon LED and version, `+ Add machine`, which mints a join token that
-// shows once, and `Reset key` (K-1706), which forgets a machine's key and shows the `kitshn rekey` command once.
-// Each machine shows its labels: manual ones that an admin edits (`place.set_labels`) and read-only OS facts.
+// Machines (admin): the `place` cards with their daemon LED, version and cards, `+ Add machine`, which mints a join token
+// that shows once, and per machine its details (MachineDetail.tsx): labels, plugins, cards, Reset key and Remove.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -11,16 +10,16 @@ import { Field } from "../primitives/Field.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
-import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
-import { Loaded, messageOf, useLoad, when } from "./load.tsx";
+import { CardChip, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
+import { Loaded, messageOf, useLoad, when, type Load } from "./load.tsx";
+import { MachineDetail, hostedCards, pluginsOf, type RemoveMachine } from "./MachineDetail.tsx";
 import {
-  MACHINE_LABEL,
   joinCommand,
   windowsJoinCommand,
   type JoinToken,
   type Machine,
   type PanelsSource,
-  type RekeyCode,
+  type PluginsList,
 } from "./source.ts";
 
 export interface MachinesPanelProps {
@@ -29,17 +28,23 @@ export interface MachinesPanelProps {
   readonly origin: string;
   readonly graph?: Graph;
   readonly nav?: EntityNav;
+  /** Offers Remove on each machine when given. */
+  readonly onRemove?: RemoveMachine;
   readonly onClose: () => void;
 }
 
-export function MachinesPanel({ source, origin, graph, nav, onClose }: MachinesPanelProps) {
+export function MachinesPanel({ source, origin, graph, nav, onRemove, onClose }: MachinesPanelProps) {
   const { state, reload } = useLoad(source.machines);
+  const plugins = useLoad(source.plugins).state;
   const [adding, setAdding] = useState(false);
   return (
     <OverlayPanel heading="Machines" onClose={onClose}>
       <div className="ops-panel">
         <div className="ops-row">
-          <span className="grow" />
+          <span className="grow muted ops-meta">
+            {state.status === "ready" &&
+              `${state.data.filter((machine) => machine.online).length} of ${state.data.length} online`}
+          </span>
           <Button size="sm" variant="primary" onClick={() => setAdding(true)}>
             + Add machine
           </Button>
@@ -55,8 +60,17 @@ export function MachinesPanel({ source, origin, graph, nav, onClose }: MachinesP
                     key={machine.id}
                     source={source}
                     machine={machine}
+                    plugins={plugins}
                     graph={graph}
                     nav={nav}
+                    onRemove={
+                      onRemove &&
+                      (async (placeId: CardId) => {
+                        const result = await onRemove(placeId);
+                        if (result.ok) reload();
+                        return result;
+                      })
+                    }
                     onChanged={reload}
                   />
                 ))}
@@ -70,193 +84,62 @@ export function MachinesPanel({ source, origin, graph, nav, onClose }: MachinesP
   );
 }
 
-type Reset =
-  | { readonly status: "idle" | "confirm" | "sending" }
-  | { readonly status: "shown"; readonly rekey: RekeyCode }
-  | { readonly status: "failed"; readonly message: string };
-
+/** One machine: a summary row, and its details behind a toggle so a long list stays compact. */
 function MachineItem({
   source,
   machine,
+  plugins,
   graph,
   nav,
+  onRemove,
   onChanged,
 }: {
   readonly source: PanelsSource;
   readonly machine: Machine;
+  readonly plugins: Load<PluginsList>;
   readonly graph: Graph | undefined;
   readonly nav: EntityNav | undefined;
+  readonly onRemove: RemoveMachine | undefined;
   readonly onChanged: () => void;
 }) {
-  const [reset, setReset] = useState<Reset>({ status: "idle" });
-  const card = graph?.cards.get(machine.id as CardId);
+  const [open, setOpen] = useState(false);
+  const card = graph?.cards.get(machine.id);
   const room = graph?.rooms.get(machine.roomId as RoomId);
-  const run = async () => {
-    setReset({ status: "sending" });
-    try {
-      setReset({ status: "shown", rekey: await source.resetKey(machine.id) });
-    } catch (error) {
-      setReset({ status: "failed", message: messageOf(error) });
-    }
-  };
+  const hosted = hostedCards(graph, machine.id).length;
+  const status = machine.online ? "online" : "offline";
   return (
     <li className="ops-item ops-item-wide" aria-label={machine.name}>
       <div className="ops-row">
-        <Dot state={machine.online ? "online" : "offline"} label={machine.online ? "online" : "offline"} />
+        <Dot state={status} label={status} />
         <div className="ops-item-main">
           {card ? <CardChip card={card} nav={nav} /> : <strong className="clip">{machine.name}</strong>}
           <span className="muted ops-meta">
-            {machine.online ? "online" : "offline"} ·{" "}
+            {status} · {hosted === 1 ? "1 card" : `${hosted} cards`} ·{" "}
             {room ? <RoomChip room={room} nav={nav} /> : `Room ${machine.roomId}`}
           </span>
         </div>
         {machine.version !== null && <Tag>{machine.version}</Tag>}
-        {reset.status !== "confirm" && reset.status !== "shown" && (
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={reset.status === "sending"}
-            onClick={() => setReset({ status: "confirm" })}
-          >
-            Reset key…
-          </Button>
-        )}
+        <Button
+          size="sm"
+          aria-expanded={open}
+          aria-label={`Details of ${machine.name}`}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? "Hide ▴" : "Details ▾"}
+        </Button>
       </div>
-      <MachineLabels source={source} machine={machine} onChanged={onChanged} />
-      {reset.status === "confirm" && (
-        <div className="ops-row">
-          <span>Forget the key of {machine.name} and close its connection now?</span>
-          <Button size="sm" variant="danger" onClick={() => void run()}>
-            Reset key
-          </Button>
-          <Button size="sm" onClick={() => setReset({ status: "idle" })}>
-            Cancel
-          </Button>
-        </div>
-      )}
-      {reset.status === "shown" && (
-        <div className="ops-panel">
-          <p className="ops-meta">
-            The connection of {machine.name} is closed until it rekeys. Run this on the machine. It shows only
-            once and works until {when(reset.rekey.expiresAt)}.
-          </p>
-          <pre className="mono ops-secret" aria-label={`Rekey command of ${machine.name}`}>
-            {reset.rekey.command}
-          </pre>
-          <div className="ops-row">
-            <CopyButton text={reset.rekey.command} label="Copy the rekey command" />
-            <Button size="sm" onClick={() => setReset({ status: "idle" })}>
-              Done
-            </Button>
-          </div>
-        </div>
-      )}
-      {reset.status === "failed" && (
-        <p className="panel-note" role="alert">
-          Could not reset the key: <EntityText text={reset.message} graph={graph ?? null} nav={nav} />
-        </p>
+      {open && (
+        <MachineDetail
+          source={source}
+          machine={machine}
+          plugins={pluginsOf(plugins, machine.id)}
+          graph={graph}
+          nav={nav}
+          onChanged={onChanged}
+          onRemove={onRemove}
+        />
       )}
     </li>
-  );
-}
-
-type LabelEdit =
-  { readonly status: "idle" | "sending" } | { readonly status: "failed"; readonly message: string };
-
-/** The manual labels of a machine as removable tags, its OS facts as read-only tags, and an input to add one. */
-function MachineLabels({
-  source,
-  machine,
-  onChanged,
-}: {
-  readonly source: PanelsSource;
-  readonly machine: Machine;
-  readonly onChanged: () => void;
-}) {
-  const [draft, setDraft] = useState("");
-  const [edit, setEdit] = useState<LabelEdit>({ status: "idle" });
-  const label = draft.trim().toLowerCase();
-  const invalid = label !== "" && !MACHINE_LABEL.test(label);
-  const sending = edit.status === "sending";
-  /** Answers whether the save went through. */
-  const save = async (labels: readonly string[]): Promise<boolean> => {
-    setEdit({ status: "sending" });
-    try {
-      await source.setMachineLabels(machine.id, labels);
-      setEdit({ status: "idle" });
-      onChanged();
-      return true;
-    } catch (error) {
-      setEdit({ status: "failed", message: messageOf(error) });
-      return false;
-    }
-  };
-  const add = () => {
-    if (label === "" || invalid) return;
-    if (machine.labels.includes(label)) {
-      setDraft("");
-      return;
-    }
-    // Only an add clears the input: a remove keeps a label that is half typed, and a failed add keeps it to retry.
-    void save([...machine.labels, label]).then((saved) => saved && setDraft(""));
-  };
-  return (
-    <div className="ops-panel machine-labels">
-      <div className="ops-row" role="list" aria-label={`Labels of ${machine.name}`}>
-        {machine.labels.map((each) => (
-          <span key={each} role="listitem" className="tag plain machine-label">
-            {each}
-            <button
-              type="button"
-              aria-label={`Remove label ${each}`}
-              disabled={sending}
-              onClick={() => void save(machine.labels.filter((other) => other !== each))}
-            >
-              ×
-            </button>
-          </span>
-        ))}
-        {machine.factLabels.map((each) => (
-          <span key={each} role="listitem" className="machine-fact">
-            <Tag tone="stone">{each}</Tag>
-          </span>
-        ))}
-        {machine.labels.length === 0 && machine.factLabels.length === 0 && (
-          <span className="muted ops-meta">No labels yet.</span>
-        )}
-      </div>
-      <form
-        className="ops-row"
-        onSubmit={(event) => {
-          event.preventDefault();
-          add();
-        }}
-      >
-        <input
-          className="field grow mono"
-          aria-label={`New label for ${machine.name}`}
-          placeholder="deploy"
-          maxLength={40}
-          value={draft}
-          aria-invalid={invalid ? true : undefined}
-          disabled={sending}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-        <Button size="sm" type="submit" disabled={sending || label === "" || invalid}>
-          + Add label
-        </Button>
-      </form>
-      {invalid && (
-        <p className="panel-note" role="alert">
-          Use lowercase letters, digits and . _ : - only, starting with a letter or digit.
-        </p>
-      )}
-      {edit.status === "failed" && (
-        <p className="panel-note" role="alert">
-          Could not save the labels: {edit.message}
-        </p>
-      )}
-    </div>
   );
 }
 
