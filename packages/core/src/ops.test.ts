@@ -41,6 +41,7 @@ const samples = {
     verifier: "person",
     externalId: "a@example.com",
   },
+  "member.delete": { memberId: "alice" },
   "ask.answer": { askId: "a1", answer: "approve", duration: "1h", targetScope: "card", opScope: "op" },
   "place.set_labels": { placeId: "m1", labels: ["deploy", "docker", "arch:arm64"] },
   "ask.cancel": { askId: "a1" },

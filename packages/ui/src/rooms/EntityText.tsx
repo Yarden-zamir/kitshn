@@ -384,6 +384,14 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "member.set":
       if (parts.length >= 2) return ["Updated Member ", memberPart(parts[1]!)];
       break;
+    case "member.delete":
+      // `member.delete <id> <name>`: the Member is gone, so its name comes from the summary.
+      if (parts.length >= 2)
+        return [
+          "Deleted Member ",
+          resolveKey("member", parts[1]!, graph) ?? (parts.slice(2).join(" ") || parts[1]!),
+        ];
+      break;
     case "pause.set":
       return ["Changed pause state"];
     case "ask.answer":

@@ -1527,6 +1527,98 @@ describe("everyone", () => {
   });
 });
 
+describe("member.delete", () => {
+  /** The seed plus the set `crew` (bob, ci) inside the set `family`, and a Wire of `crew` on `lab`. */
+  async function seedSets() {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+      addMemberEdge(sql, "crew", "bob");
+      addMemberEdge(sql, "crew", "ci");
+      putMember(sql, { id: "family", kind: "set", body: { name: "family" } });
+      addMemberEdge(sql, "family", "crew");
+      putWire(sql, wire("w-crew", { targetId: "lab", who: "crew", level: "view" }));
+    });
+    return object;
+  }
+
+  it("deletes a leaf with its Wires and set edges, and Undo brings all of them back", async () => {
+    const object = await seedSets();
+    const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
+    expect(deleted.body.ok).toBe(true);
+    expect(
+      await inDb(object, (sql) => ({
+        member: getMember(sql, "bob"),
+        wire: getWire(sql, "w-lab"),
+        crew: membersOf(sql, "crew"),
+      })),
+    ).toEqual({ member: null, wire: null, crew: ["ci"] });
+
+    const undone = await op(object, "ana", "change.undo", { changeId: deleted.body.data?.changeId });
+    expect(undone.body.ok).toBe(true);
+    expect(
+      await inDb(object, (sql) => ({
+        member: (getMember(sql, "bob") as { externalId?: string } | null)?.externalId,
+        wire: getWire(sql, "w-lab")?.who,
+        crew: [...membersOf(sql, "crew")].sort(),
+      })),
+    ).toEqual({ member: "bob@example.com", wire: "bob", crew: ["bob", "ci"] });
+  });
+
+  it("deletes a set with its Wires and strips it from the sets that hold it", async () => {
+    const object = await seedSets();
+    expect((await op(object, "ana", "member.delete", { memberId: "crew" })).body.ok).toBe(true);
+    expect(
+      await inDb(object, (sql) => ({
+        crew: getMember(sql, "crew"),
+        wire: getWire(sql, "w-crew"),
+        family: membersOf(sql, "family"),
+        bob: getMember(sql, "bob")?.kind,
+      })),
+    ).toEqual({ crew: null, wire: null, family: [], bob: "leaf" });
+  });
+
+  it("keeps everyone, a machine with a place card, and a Member that approves a Wire", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, { id: "vps", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} });
+      putMember(sql, {
+        id: "vps-leaf",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "vps",
+        body: { name: "vps" },
+      });
+    });
+    const refusal = async (memberId: string) =>
+      (await op(object, "ana", "member.delete", { memberId })).body.error;
+    expect((await refusal("everyone"))?.code).toBe("invalid");
+    expect((await refusal("vps-leaf"))?.message).toContain("Remove the machine");
+    // The agent's Wire w-agent asks ana.
+    expect((await refusal("ana"))?.message).toContain("w-agent");
+    expect((await refusal("nobody"))?.code).toBe("not-found");
+    expect(
+      await inDb(object, (sql) => (getMember(sql, "ana") as { externalId?: string } | null)?.externalId),
+    ).toBe("ana@example.com");
+  });
+
+  it("refuses to delete the last permanent owner (K-105) and needs control on the top Room", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "wire.delete", { wireId: "w-agent" })).body.ok).toBe(true);
+    expect((await op(object, "ana", "member.delete", { memberId: "ana" })).body.error?.code).toBe("k105");
+    expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ who: "ana" });
+    const asBob = await op(object, "bob", "member.delete", { memberId: "ci" });
+    expect(asBob.body.ok).toBe(false);
+    expect(await inDb(object, (sql) => getMember(sql, "ci"))).not.toBeNull();
+  });
+
+  it("runs during a Pause, since it only lowers access", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "pause.set", { paused: true })).body.ok).toBe(true);
+    expect((await op(object, "ana", "member.delete", { memberId: "ci" })).body.ok).toBe(true);
+  });
+});
+
 describe("Lockdown (K-1504)", () => {
   it("closes the cards that everyone views behind Access, keeps ops lowered, and shows the mode in /api/state", async () => {
     const object = await seed();

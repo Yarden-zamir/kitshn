@@ -249,6 +249,7 @@ const allowedWhilePaused = (call: AnyCall) =>
   kernelOps[call.op].read !== undefined ||
   call.op === "pause.set" ||
   call.op === "wire.delete" ||
+  call.op === "member.delete" ||
   call.op === "ask.cancel" ||
   (call.op === "ask.answer" && call.input.answer === "deny") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
@@ -1380,6 +1381,8 @@ function execute(
     }
     case "member.set":
       return memberSet(sql, writer, graph, call.input, done);
+    case "member.delete":
+      return memberDelete(sql, writer, graph, call.input.memberId, done);
     case "pause.set": {
       const { paused, lockdown = false } = call.input;
       if (lockdown && !paused) throw invalid("Lockdown is a pause: send paused: true with it.");
@@ -1448,6 +1451,42 @@ function memberSet(
     memberIds: input.kind === "set" ? input.memberIds : [],
   });
   return { memberId, changeId: done(`member.set ${memberId}`) };
+}
+
+/**
+ * Deletes a Member with its Wires and its edges in Member sets, all through the Writer so Undo brings every row back.
+ * A machine's place leaf goes with its place card, and a Member that approves a Wire keeps it until the Wire names
+ * another approver. K-105 runs in `commit`. Like `device.revoke`, the Asks of the Member go with it (ON DELETE
+ * CASCADE), and a deleted token keeps its Access service token until an owner deletes it.
+ */
+function memberDelete(
+  sql: SqlStorage,
+  writer: Writer,
+  graph: Graph,
+  memberId: MemberId,
+  done: (summary: string) => ChangeId,
+): OpOutput<"member.delete"> {
+  if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
+  const member = found(graph.members.get(memberId) ?? null, "member", memberId);
+  if (member.kind === "leaf" && member.verifier === "place" && graph.cards.has(member.externalId as CardId))
+    throw invalid(
+      `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`,
+    );
+  const approves = [...graph.wires.values()].filter((wire) => wire.asks === memberId);
+  if (approves.length > 0)
+    throw invalid(
+      `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+    );
+  for (const wire of graph.wires.values()) if (wire.who === memberId) writer.wire(wire.id, null);
+  for (const set of graph.members.values()) {
+    if (set.kind !== "set" || !set.memberIds.includes(memberId)) continue;
+    writer.member(set.id, {
+      member: found(store.getMember(sql, set.id), "member", set.id),
+      memberIds: set.memberIds.filter((id) => id !== memberId),
+    });
+  }
+  writer.member(memberId, null);
+  return { changeId: done(`member.delete ${memberId} ${member.name}`) };
 }
 
 /**
