@@ -27,6 +27,9 @@ interface View {
  * with the access diff of a change open. `history-split`: History enlarged, with the failed run in the inspector.
  * `who`: the Who panel on sam. `who-lens`: sam focused on the map. `who-group`: family with `you` staged in, and the
  * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
+ * `create`: the topbar `+` menu. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
+ * Machines panel with studio open. `machine-card`: the card panel of studio. `hoist`: the Confirm bar of a clicked
+ * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move.
  */
 type Shot =
   | "fit"
@@ -44,7 +47,23 @@ type Shot =
   | "who"
   | "who-lens"
   | "who-group"
-  | "wizard";
+  | "wizard"
+  | "create"
+  | "new-card"
+  | "palette"
+  | "machines"
+  | "machine-card"
+  | "hoist"
+  | "flight";
+const UI_SHOTS = [
+  "create",
+  "new-card",
+  "palette",
+  "machines",
+  "machine-card",
+  "hoist",
+  "flight",
+] as const satisfies readonly Shot[];
 const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
 
 const VIEWS: readonly View[] = [
@@ -65,6 +84,7 @@ const VIEWS: readonly View[] = [
       "who-lens",
       "who-group",
       "wizard",
+      ...UI_SHOTS,
     ],
   },
   {
@@ -72,7 +92,7 @@ const VIEWS: readonly View[] = [
     width: 390,
     height: 844,
     themes: ["light", "dark"],
-    shots: ["fit", ...EXEC_SHOTS, "history", "who", "who-group", "wizard"],
+    shots: ["fit", ...EXEC_SHOTS, "history", "who", "who-group", "wizard", ...UI_SHOTS],
   },
 ];
 
@@ -199,7 +219,52 @@ async function shootWho(page: Page, shot: "who" | "who-lens" | "who-group" | "wi
   }
 }
 
+async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
+  if (shot === "create" || shot === "new-card") {
+    await page.getByRole("button", { name: "Create" }).click();
+    if (shot === "new-card") {
+      await page.getByRole("menuitem", { name: "New Card" }).click();
+      await page.getByRole("dialog", { name: "New Card" }).getByLabel("Name").fill("flags");
+    }
+  } else if (shot === "palette") {
+    await page.getByRole("button", { name: "Find" }).click();
+    await page.getByRole("dialog", { name: "Command palette" }).waitFor();
+  } else if (shot === "machines") {
+    await page.getByRole("button", { name: "Panels ▾" }).click();
+    await page.getByRole("menuitem", { name: "Machines" }).click();
+    const panel = page.getByRole("dialog", { name: "Machines" });
+    await panel.getByRole("button", { name: "Details of studio" }).click();
+    await panel.getByRole("list", { name: "Loaded plugins" }).waitFor();
+  } else if (shot === "machine-card") {
+    const panel = await openCard(page, "studio");
+    await panel.getByRole("list", { name: "Loaded plugins" }).scrollIntoViewIfNeeded();
+  } else if (shot === "hoist") {
+    const panel = await openCard(page, "minecraft");
+    await panel.getByRole("button", { name: /Hoist to Games/ }).click();
+    await panel.getByRole("group", { name: "Confirm hoist" }).scrollIntoViewIfNeeded();
+  } else {
+    const panel = await openCard(page, "notes.html");
+    // Hold the demo Worker's answer (its 220 ms latency timer), so the move stays under way for the shot.
+    await page.evaluate(() => {
+      const later = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: TimerHandler, ms?: number, ...rest: unknown[]) =>
+        later(handler, ms === 220 ? 1e9 : ms, ...rest)) as typeof window.setTimeout;
+    });
+    await panel.getByRole("button", { name: "Move ▾" }).click();
+    await panel
+      .getByRole("group", { name: "Move to" })
+      .getByRole("button", { name: /^Games/ })
+      .click();
+    await panel.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("status", { name: "notes.html is moving into Games" }).waitFor();
+  }
+}
+
 async function shoot(page: Page, shot: Shot) {
+  if ((UI_SHOTS as readonly Shot[]).includes(shot)) {
+    await shootUi(page, shot as (typeof UI_SHOTS)[number]);
+    return page.waitForTimeout(400);
+  }
   if (shot === "who" || shot === "who-lens" || shot === "who-group" || shot === "wizard") {
     await shootWho(page, shot);
     return page.waitForTimeout(400);
