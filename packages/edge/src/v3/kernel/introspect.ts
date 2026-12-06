@@ -73,6 +73,16 @@ export interface IntrospectSource {
 /** The kernel gates every graph op at `control`; an Ask op is gated by its Ask record (rule.ts `GraphGatedOp`). */
 const kernelOpLevel = (name: string) => (name.startsWith("ask.") ? null : "control");
 
+/**
+ * The ops of a machine report that a caller can run. A daemon that connected before a Worker deploy can still hold
+ * an op of a mode that this Worker no longer serves (protocol 3 had `stream`), and one such op must not fail every
+ * read of the map. It goes away when that daemon updates.
+ */
+export const servableOps = <Op extends { readonly mode: string }>(ops: readonly Op[]) =>
+  ops.filter(
+    (op): op is Op & { readonly mode: "call" | "session" } => op.mode === "call" || op.mode === "session",
+  );
+
 function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type {
   return {
     placeId: card.id,
@@ -84,7 +94,7 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
       name: plugin.plugin,
       version: plugin.version,
       scope: plugin.external ? "external" : "builtin",
-      ops: plugin.ops.map(({ name, level, mode }) => ({ name, level, mode })),
+      ops: servableOps(plugin.ops).map(({ name, level, mode }) => ({ name, level, mode })),
     })),
   };
 }
