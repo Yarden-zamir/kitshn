@@ -28,7 +28,7 @@ import {
 } from "./batch.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
-import { diffNarrows, kernelGate } from "./impact.ts";
+import { kernelGate } from "./impact.ts";
 import { layoutRooms } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);

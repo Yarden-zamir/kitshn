@@ -174,9 +174,11 @@ export function randomGraph(seed: number): GraphInput {
   const cardCount = rng.int(1, 5);
   for (let i = 0; i < cardCount; i++)
     cards.push(
-      card(`c${i}`, rng.pick(roomIds), {
-        ...(placeCount > 0 && rng.chance(0.5) ? { placeId: `p${rng.int(0, placeCount - 1)}` } : {}),
-      }),
+      card(
+        `c${i}`,
+        rng.pick(roomIds),
+        placeCount > 0 && rng.chance(0.5) ? { placeId: `p${rng.int(0, placeCount - 1)}` } : {},
+      ),
     );
 
   const targets: Target[] = [

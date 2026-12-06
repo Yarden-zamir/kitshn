@@ -1,7 +1,6 @@
 // The demo map (roadmap WP2.4): a realistic graph with a timed Wire, an `asks` Wire and two pending Asks, so the UI
 // runs end to end against a real local KitshnV3 with no Cloudflare credential. The same input gives the same rows.
 import {
-  EVERYONE_MEMBER_ID,
   checkK105,
   decodeOpInput,
   evaluateRule,

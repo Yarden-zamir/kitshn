@@ -10,7 +10,6 @@ import {
   type Card,
   type CardId,
   type Graph,
-  type KernelCall,
   type Room,
   type RoomId,
   type Target,

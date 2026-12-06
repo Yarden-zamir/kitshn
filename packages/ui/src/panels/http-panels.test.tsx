@@ -1,6 +1,6 @@
 // The operational panels over the Worker source: each read and action hits the parity route or plugin op that
 // packages/edge/src/v3/kernel/parity.ts serves, with the body that it decodes.
-import { buildGraph, type CardId } from "@kitshn/core/client";
+import { buildGraph } from "@kitshn/core/client";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";

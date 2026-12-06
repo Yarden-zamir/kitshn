@@ -124,19 +124,24 @@ describe("syncAdminApp", () => {
     const { cf, sync } = setup();
     await sync(world(), null);
     const put = cf.calls.find((call) => call.op === "put" && call.kind === "access_app");
-    expect(put).toMatchObject({ id: "admin-app" });
-    expect(put?.body).toEqual({
-      name: "kitshn admin",
-      domain: HOST,
-      type: "self_hosted",
-      session_duration: "24h",
-      custom_pages: ["page-chef"],
-      policies: [
-        { id: "owner-policy", precedence: 1 },
-        { id: "machines-policy", precedence: 2 },
-        { id: "access_policy-1", precedence: 3 },
-      ],
+    expect(put).toMatchObject({
+      id: "admin-app",
+      body: {
+        name: "kitshn admin",
+        domain: HOST,
+        type: "self_hosted",
+        session_duration: "24h",
+        custom_pages: ["page-chef"],
+        policies: [
+          { id: "owner-policy", precedence: 1 },
+          { id: "machines-policy", precedence: 2 },
+          { id: "access_policy-1", precedence: 3 },
+        ],
+      },
     });
+    // The fields that Cloudflare sets itself stay out of the PUT.
+    expect(put).not.toHaveProperty("body.aud");
+    expect(put).not.toHaveProperty("body.created_at");
   });
 
   it("adds a Bypass for a demo kitshn after every other policy, and drops it in a lockdown", async () => {
