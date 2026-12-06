@@ -1,23 +1,38 @@
 // The keys of a `secret-store` or `value-store` card: list (`stores.list`), reveal and copy (`stores.read`), add,
 // change and delete (`stores.set`, `stores.delete`), and which keys pull request previews get (`card.set_data`).
-import type { Card, OpInput } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
+// `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
+// a delete against every app that reads the key before it is saved.
+import type { Card, CardId, Graph, OpInput } from "@kitshn/core/client";
+import type { StoreConsumers } from "@kitshn/edge/store-env";
+import { useEffect, useRef, useState } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
+import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
+import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Checkbox, Switch } from "../primitives/Toggle.tsx";
+import { cx } from "../primitives/cx.ts";
+import type { EntityNav } from "../rooms/EntityText.tsx";
 import type { useRooms } from "../rooms/store.ts";
+import { requestEnvFocus } from "./AppTabs.tsx";
+import { STATUS, pin } from "./env-model.ts";
 import {
   SECRET_STORE,
   STORE_KEY,
+  VALUE_STORE,
   allowsPreview,
+  bindingsOf,
   storeData,
   type StoreList,
   type StoresSource,
 } from "./stores.ts";
+import "./env.css";
 
 const MASK = "••••••••";
+const GUARD_DEBOUNCE_MS = 300;
+const UNDO_MS = 7000;
 
 type Load =
   | { readonly status: "loading" }
@@ -30,19 +45,44 @@ interface Edit {
   readonly preview: string;
 }
 
+type Consumer = StoreConsumers["consumers"][number];
+
+/** A consumer that a candidate value would break: it passes now and would not then. */
+const breaks = (now: readonly Consumer[], then: readonly Consumer[]) =>
+  then.filter((each) => {
+    const was = now.find((other) => other.cardId === each.cardId && other.envKey === each.envKey);
+    return ["missing", "invalid"].includes(each.status) && was?.status !== each.status;
+  });
+
 export interface StoreEditorProps {
   readonly card: Card;
   readonly stores: StoresSource;
   readonly run: ReturnType<typeof useRooms>["run"];
+  /** The map, for the bindings of the apps that read the store. */
+  readonly graph?: Graph;
+  readonly nav?: EntityNav | undefined;
 }
 
-export function StoreEditor({ card, stores, run }: StoreEditorProps) {
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
+  const [usage, setUsage] = useState<StoreConsumers | null>(null);
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map());
   const [edit, setEdit] = useState<Edit | null>(null);
+  const [guard, setGuard] = useState<readonly Consumer[] | null>(null);
+  const [deleting, setDeleting] = useState<{
+    readonly key: string;
+    readonly broken: readonly Consumer[];
+  } | null>(null);
+  const [undo, setUndo] = useState<{ readonly text: string; readonly restore: () => Promise<void> } | null>(
+    null,
+  );
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const valueInput = useRef<HTMLDivElement>(null);
 
   const secret = card.kind === SECRET_STORE;
   const data = storeData(card);
@@ -51,13 +91,40 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
     try {
       setLoad({ status: "ready", list: await stores.list(card.id) });
     } catch (error) {
-      setLoad({ status: "failed", message: error instanceof Error ? error.message : String(error) });
+      setLoad({ status: "failed", message: errorText(error) });
     }
+    // A Worker without the env ops (or a viewer who may not see the apps) shows the keys without their readers.
+    stores.consumers(card.id).then(setUsage, () => setUsage(null));
   };
   useEffect(() => {
     void reload();
+    return () => {
+      if (undoTimer.current !== null) clearTimeout(undoTimer.current);
+    };
     // The card panel is keyed by card, so the list loads once per card.
   }, []);
+
+  // The guard of an edit: each app that reads the key, checked as if the typed value were saved.
+  const editKey = edit?.key ?? null;
+  const editValue = edit?.value ?? "";
+  useEffect(() => {
+    setGuard(null);
+    if (editKey === null || editValue === "" || usage === null) return;
+    if (!usage.consumers.some((each) => each.storeKey === editKey)) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      stores.consumers(card.id, { key: editKey, value: editValue }).then(
+        (then) => {
+          if (live) setGuard(then.consumers.filter((each) => each.storeKey === editKey));
+        },
+        () => {},
+      );
+    }, GUARD_DEBOUNCE_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [editKey, editValue, usage]);
 
   /** Runs one store change, then lists the keys again. A refusal shows its reason. */
   const change = async (action: () => Promise<void>) => {
@@ -65,9 +132,14 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
     try {
       await action();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
+      setNotice(errorText(error));
     }
     await reload();
+  };
+  const offerUndo = (text: string, restore: () => Promise<void>) => {
+    setUndo({ text, restore });
+    if (undoTimer.current !== null) clearTimeout(undoTimer.current);
+    undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
   };
   const setData = async (patch: OpInput<"card.set_data">["data"]) => {
     setNotice(resultNotice(await run("card.set_data", { cardId: card.id, data: patch })));
@@ -103,6 +175,51 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
       hide(current.key);
     });
 
+  /** Deletes a key. Value stores offer Undo from the listed value; secret stores never pull plaintext into memory. */
+  const deleteKey = (key: string) =>
+    void change(async () => {
+      const old =
+        !secret && load.status === "ready" && load.list.kind === VALUE_STORE
+          ? (load.list.values[key] ?? null)
+          : null;
+      setEdit(null);
+      setDeleting(null);
+      hide(key);
+      await stores.delete(card.id, key, false);
+      if (old !== null)
+        offerUndo(`Deleted ${key}.`, () => change(() => stores.set(card.id, key, old, false)));
+    });
+  const askDelete = async (key: string) => {
+    const readers = usage?.consumers.filter((each) => each.storeKey === key) ?? [];
+    if (readers.length === 0) {
+      deleteKey(key);
+      return;
+    }
+    try {
+      const then = await stores.consumers(card.id, { key, value: null });
+      setDeleting({
+        key,
+        broken: breaks(
+          readers,
+          then.consumers.filter((each) => each.storeKey === key),
+        ),
+      });
+    } catch (error) {
+      setNotice(errorText(error));
+    }
+  };
+
+  /** Pins this store for a key that it gives with another wired store of the app. */
+  const makeWin = (consumer: Consumer) => {
+    const app = graph?.cards.get(consumer.cardId as CardId);
+    if (app === undefined) return;
+    void change(() => stores.setBindings(app.id, pin(bindingsOf(app), consumer.envKey, card.id)));
+  };
+  const openEnv = (consumer: { readonly cardId: string; readonly envKey: string }) => {
+    requestEnvFocus(consumer.cardId as CardId, consumer.envKey);
+    nav?.onOpenCard?.(consumer.cardId as CardId);
+  };
+
   const keyError =
     newKey === "" || STORE_KEY.test(newKey) ? null : "A key is a variable name, like API_TOKEN.";
   const addKey = () =>
@@ -112,8 +229,62 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
       setNewValue("");
     });
 
+  const readers =
+    usage === null ? [] : [...new Set([...usage.consumers, ...usage.wanted].map((each) => each.cardId))];
+  const appChip = (cardId: string, onClick: () => void) =>
+    nav?.onOpenCard ? (
+      <button type="button" className="entity-chip entity-card" onClick={onClick}>
+        {cardId}
+      </button>
+    ) : (
+      <strong>{cardId}</strong>
+    );
+
   return (
     <section className="store" aria-label={`${secret ? "Secrets" : "Values"} of ${card.id}`}>
+      {usage !== null && (
+        <p className="store-readers">
+          {readers.length === 0 ? (
+            <span className="muted">No app reads this store.</span>
+          ) : (
+            <>
+              <span className="label">Read by</span>
+              {readers.map((cardId) => (
+                <span key={cardId}>{appChip(cardId, () => nav?.onOpenCard?.(cardId as CardId))}</span>
+              ))}
+            </>
+          )}
+        </p>
+      )}
+      {usage !== null && usage.wanted.length > 0 && (
+        <div className="store-wanted" role="note">
+          <Icon name="warn" />
+          <span>
+            {usage.wanted.map((each, at) => (
+              <span key={`${each.cardId}.${each.envKey}`}>
+                {at > 0 && ", "}
+                <strong>{each.cardId}</strong> wants <code>{each.envKey}</code>
+                {each.constraint !== each.kind && ` (${each.constraint})`}
+              </span>
+            ))}{" "}
+            and this store does not have it.
+          </span>
+          {usage.wanted.map((each) => (
+            <Button
+              key={`${each.cardId}.${each.envKey}`}
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setNewKey(each.envKey);
+                requestAnimationFrame(() => valueInput.current?.querySelector("input")?.focus());
+              }}
+            >
+              Add {each.envKey} here
+            </Button>
+          ))}
+        </div>
+      )}
+
       <div className="store-head">
         <span className="label">{secret ? "Secrets" : "Values"}</span>
         <Switch
@@ -136,11 +307,41 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
             const list = load.list;
             const value = valueOf(list, key);
             const previewValue = list.kind === SECRET_STORE ? null : (list.previewValues[key] ?? null);
+            const refs = usage?.consumers.filter((each) => each.storeKey === key) ?? [];
+            const failing = refs.filter((each) => each.status === "invalid");
+            const ambiguous = refs.some((each) => each.status === "ambiguous");
+            const hidden = refs.some((each) => each.status === "hidden");
+            const broken = edit?.key === key && guard !== null ? breaks(refs, guard) : [];
             return (
-              <li key={key} className="store-row" aria-label={key}>
+              <li
+                key={key}
+                className={cx(
+                  "store-row",
+                  failing.length > 0 && "problem",
+                  failing.length === 0 && ambiguous && "amb",
+                )}
+                aria-label={key}
+              >
                 <span className="mono store-key">{key}</span>
                 <span className="mono store-value clip">{value ?? MASK}</span>
                 <span className="store-actions">
+                  {usage !== null &&
+                    (refs.length === 0 ? (
+                      <Tag tone="stone">unused</Tag>
+                    ) : failing.length > 0 ? (
+                      <Tag tone="coral">
+                        fails {[...new Set(failing.map((each) => each.cardId))].join(", ")}
+                      </Tag>
+                    ) : ambiguous ? (
+                      <Tag tone="warning">ambiguous</Tag>
+                    ) : hidden ? (
+                      <Tag tone="stone">not checked</Tag>
+                    ) : (
+                      <Tag tone="green">
+                        ok for {new Set(refs.map((each) => each.cardId)).size}{" "}
+                        {new Set(refs.map((each) => each.cardId)).size === 1 ? "app" : "apps"}
+                      </Tag>
+                    ))}
                   {secret &&
                     (value === null ? (
                       <Button size="sm" onClick={() => reveal(key)}>
@@ -166,6 +367,43 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
                     Edit
                   </Button>
                 </span>
+                {refs.length > 0 && (
+                  <ul className="store-refs" aria-label={`Apps that read ${key}`}>
+                    {refs.map((ref) => (
+                      <li key={`${ref.cardId}.${ref.envKey}`} className="store-ref">
+                        <span aria-hidden="true">→</span>
+                        {appChip(ref.cardId, () => openEnv(ref))}
+                        {ref.envKey !== key && (
+                          <span>
+                            as <code>{ref.envKey}</code>
+                          </span>
+                        )}
+                        <code className="muted">
+                          {[ref.kind, ref.constraint === ref.kind ? null : ref.constraint, ref.via]
+                            .filter((part) => part !== null)
+                            .join(" · ")}
+                        </code>
+                        {ref.status === "ambiguous" ? (
+                          <>
+                            <Tag tone="warning">ambiguous</Tag>
+                            <span className="muted">another wired store gives it too</span>
+                            <Button size="sm" disabled={graph === undefined} onClick={() => makeWin(ref)}>
+                              Make this win
+                            </Button>
+                          </>
+                        ) : ref.status === "hidden" ? (
+                          <Tag tone="stone">not checked</Tag>
+                        ) : ref.status === "valid" ? (
+                          <Tag tone="green">passes</Tag>
+                        ) : (
+                          <Tag tone={STATUS[ref.status].tone}>
+                            {ref.status === "invalid" ? "fails" : STATUS[ref.status].text}
+                          </Tag>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <span className="store-preview">
                   <Checkbox
                     label="Previews"
@@ -198,14 +436,38 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
                       value={edit.preview}
                       onChange={(event) => setEdit({ ...edit, preview: event.target.value })}
                     />
+                    {guard !== null && guard.length > 0 && (
+                      <div className={cx("store-guard", broken.length === 0 && "ok")} aria-live="polite">
+                        <span>
+                          {broken.length > 0
+                            ? `Saving this breaks ${[...new Set(broken.map((each) => each.cardId))].join(", ")}:`
+                            : `Every app that reads ${key} takes this value:`}
+                        </span>
+                        <ul className="env-checks">
+                          {guard.map((each) => (
+                            <li
+                              key={`${each.cardId}.${each.envKey}`}
+                              className={
+                                each.status === "valid" ? "ok" : each.status === "hidden" ? "idle" : "bad"
+                              }
+                            >
+                              {each.cardId} · {each.envKey} · {each.constraint}
+                              {each.message !== null && ` · ${each.message}`}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <span className="store-actions">
                       <Button
                         size="sm"
-                        variant="primary"
+                        variant={broken.length > 0 ? "danger" : "primary"}
                         disabled={edit.value === "" && edit.preview === ""}
                         onClick={() => saveEdit(edit)}
                       >
-                        Save
+                        {broken.length > 0
+                          ? `Save anyway · breaks ${[...new Set(broken.map((each) => each.cardId))].join(", ")}`
+                          : "Save"}
                       </Button>
                       {previewOverride && (
                         <Button
@@ -218,15 +480,7 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
                           Clear preview value
                         </Button>
                       )}
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => {
-                          setEdit(null);
-                          hide(key);
-                          void change(() => stores.delete(card.id, key, false));
-                        }}
-                      >
+                      <Button size="sm" variant="danger" onClick={() => void askDelete(key)}>
                         Delete key
                       </Button>
                       <Button size="sm" onClick={() => setEdit(null)}>
@@ -258,13 +512,15 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
           error={keyError}
           onChange={(event) => setNewKey(event.target.value)}
         />
-        <Field
-          label="Value"
-          type={secret ? "password" : "text"}
-          autoComplete="off"
-          value={newValue}
-          onChange={(event) => setNewValue(event.target.value)}
-        />
+        <div ref={valueInput} className="store-add-value">
+          <Field
+            label="Value"
+            type={secret ? "password" : "text"}
+            autoComplete="off"
+            value={newValue}
+            onChange={(event) => setNewValue(event.target.value)}
+          />
+        </div>
         <Button type="submit" size="sm" variant="primary" disabled={newKey === "" || keyError !== null}>
           Add key
         </Button>
@@ -274,6 +530,55 @@ export function StoreEditor({ card, stores, run }: StoreEditorProps) {
         <p className="store-notice" role="status">
           {notice}
         </p>
+      )}
+
+      <Dialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        heading={`Delete ${deleting?.key ?? ""}?`}
+        footer={
+          <>
+            <Button onClick={() => setDeleting(null)}>Cancel</Button>
+            <Button variant="danger" onClick={() => deleting !== null && deleteKey(deleting.key)}>
+              {deleting !== null && deleting.broken.length > 0 ? "Delete anyway" : "Delete"}
+            </Button>
+          </>
+        }
+      >
+        {deleting !== null &&
+          (deleting.broken.length === 0 ? (
+            <p>No app loses a value it needs.</p>
+          ) : (
+            <div className="env-detach">
+              <p>These apps lose a value they need. Their next deploy fails:</p>
+              <ul className="env-impact">
+                {deleting.broken.map((each) => (
+                  <li key={`${each.cardId}.${each.envKey}`}>
+                    <strong>{each.cardId}</strong> · <code>{each.envKey}</code>{" "}
+                    <Tag tone="coral">{STATUS[each.status].text}</Tag>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+      </Dialog>
+
+      {undo !== null && (
+        <ToastRegion>
+          <Toast
+            action={{
+              label: "Undo",
+              onClick: () => {
+                const { restore } = undo;
+                setUndo(null);
+                void restore();
+              },
+            }}
+            onDismiss={() => setUndo(null)}
+          >
+            {undo.text}
+          </Toast>
+        </ToastRegion>
       )}
     </section>
   );

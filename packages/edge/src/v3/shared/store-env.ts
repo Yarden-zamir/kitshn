@@ -1,24 +1,20 @@
 // Where each typed env key of an app finds its value (docs/internals/deploys.md K-808), for `stores.check`,
 // `stores.env` and `stores.consumers`: an explicit `from`, a map alias, a pin, the store cards wired to the app card,
 // then the convention stores `<cardId>-secrets` and `<cardId>-values`. A key that none of them gives falls back to the
-// `KITSHN_<KEY>` params of the deploy, then to its default. The answers name stores and keys, never a value.
+// `KITSHN_<KEY>` params of the deploy, then to its default. The answers name stores and keys, never a value. It holds
+// no `effect`, so the map demo runs this same resolver (`@kitshn/edge/store-env`).
 import type { CardId } from "@kitshn/core";
+import type { AppEnvCheck, KeyCheck, KeySource } from "../../../../kitshn/src/v3/context.ts";
+import type { EnvBindings, EnvSchema, EnvSpec } from "../../../../kitshn/src/v3/env.ts";
+import type { StoreConsumers } from "./reads.ts";
 import {
   blocks,
-  type AppEnvCheck,
-  type KeyCheck,
-  type KeySource,
-  type KeyStatus,
-} from "../../../../kitshn/src/v3/context.ts";
-import {
   conventionStore,
   envConstraint,
   envValueProblem,
   storeKindOf,
-  type EnvBindings,
-  type EnvSchema,
-  type EnvSpec,
-} from "../../../../kitshn/src/v3/env.ts";
+  type KeyStatus,
+} from "../../../../kitshn/src/v3/env-rules.ts";
 
 /**
  * What the resolver reads of the stores. It reads nothing of a store that the caller may not see (`visible`), so a
@@ -333,3 +329,101 @@ export async function envValues(
   }
   return { values, missing, problems };
 }
+
+/** One app card that `storeConsumers` checks: its stored env and the bindings of the map. */
+export interface ConsumerApp {
+  readonly cardId: CardId;
+  readonly appKey: string;
+  readonly env: EnvSchema;
+  readonly bindings: EnvBindings;
+  readonly previewSwap: Readonly<Record<string, string | null>>;
+}
+
+/**
+ * What `stores.consumers` answers for one store: each key that an app takes from it (or that it gives together with
+ * another wired store, with no pin), and each key that an app wants from it. With `candidate`, as if the key held that
+ * value (null: as if it were deleted).
+ */
+export async function storeConsumers(
+  storeId: string,
+  storeKind: "secret-store" | "value-store",
+  apps: readonly ConsumerApp[],
+  stores: StoreView,
+  candidate: { readonly key: string; readonly value: string | null } | null,
+): Promise<StoreConsumers> {
+  const consumers: StoreConsumers["consumers"][number][] = [];
+  const wanted: StoreConsumers["wanted"][number][] = [];
+  for (const app of apps) {
+    const checked = await checkAppEnv(
+      {
+        cardId: app.cardId,
+        appKey: app.appKey,
+        env: app.env,
+        bindings: app.bindings,
+        previewSwap: app.previewSwap,
+        candidate: candidate === null ? null : { storeId, ...candidate },
+      },
+      stores,
+    );
+    for (const each of checked.keys) {
+      const spec = app.env[each.key];
+      if (spec === undefined || spec.kind === "literal" || storeKindOf(spec.kind) !== storeKind) continue;
+      const row = {
+        cardId: app.cardId,
+        appKey: app.appKey,
+        envKey: each.key,
+        kind: spec.kind,
+        constraint: each.constraint,
+        status: each.status,
+        previewStatus: each.previewStatus,
+        message: each.message,
+      };
+      // A candidate that a resolver no longer finds still names this store as the source it had.
+      const source = each.source ?? resolveKey(app.cardId, each.key, spec, app.bindings, stores, null).source;
+      if (source?.storeId === storeId) consumers.push({ ...row, storeKey: source.storeKey, via: source.via });
+      // A key that this store and another wired store both give, with no pin: the map offers a pin here.
+      else if (each.status === "ambiguous" && each.candidates.includes(storeId))
+        consumers.push({ ...row, storeKey: each.key, via: "wired" });
+      else if (
+        each.status === "missing" &&
+        ((app.bindings.stores ?? []).includes(storeId) ||
+          (app.bindings.noConvention !== true && conventionStore(app.cardId, spec.kind) === storeId))
+      )
+        wanted.push({
+          cardId: app.cardId,
+          appKey: app.appKey,
+          envKey: each.key,
+          kind: spec.kind,
+          constraint: envConstraint(spec),
+        });
+    }
+  }
+  return { consumers, wanted };
+}
+
+// The map UI reads the env ops through these, so it never imports a module that holds `effect`.
+export type { StoreConsumers } from "./reads.ts";
+export type {
+  AppEnvCheck,
+  KeyCheck,
+  KeySource,
+  RecipeSnapshot,
+  StoredRecipe,
+} from "../../../../kitshn/src/v3/context.ts";
+export type {
+  EnvBindings,
+  EnvSchema,
+  EnvSpec,
+  SecretSpec,
+  ValueSpec,
+} from "../../../../kitshn/src/v3/env.ts";
+export {
+  ENV_KEY,
+  KEY_STATUSES,
+  blocks,
+  conventionStore,
+  envConstraint,
+  envValueProblem,
+  storeKindOf,
+  type KeyStatus,
+} from "../../../../kitshn/src/v3/env-rules.ts";

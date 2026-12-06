@@ -260,6 +260,21 @@ describe("Store editor", () => {
   });
 });
 
+describe("App card tabs", () => {
+  it("keeps the panel under Overview and opens Env & Stores and Recipe from tabs", async () => {
+    renderApp();
+    await room("Web apps");
+    fireEvent.keyDown(tile(/^notes, compose-app/), { key: "Enter" });
+    const env = await screen.findByRole("tab", { name: "Env & Stores 3" });
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("3 env keys block the next deploy.", { exact: false })).toBeTruthy();
+    await userEvent.click(env);
+    expect(await screen.findByText("Next deploy of notes fails: 3 keys need you.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Recipe" }));
+    expect(await screen.findByText("example/Notes")).toBeTruthy();
+  });
+});
+
 describe("deletes", () => {
   it("deletes a card from its menu through card.delete", async () => {
     const { call } = renderApp();

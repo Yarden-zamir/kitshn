@@ -17,6 +17,7 @@ import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
+import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpRunAction, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
@@ -98,8 +99,10 @@ export interface RoomsSource {
   readonly jobs: JobsSource;
   /** Runs an Action of a card (`action.<name>`), detached. */
   readonly runAction: RunAction;
-  /** The `stores` plugin ops of secret and value store cards. */
+  /** The `stores` plugin ops of secret and value store cards, and the env ops of app cards. */
   readonly stores: StoresSource;
+  /** The compiled recipes that production deploys stored. */
+  readonly recipes: RecipesSource;
   /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
   readonly upload: (cardId: CardId, file: File) => Promise<void>;
   /** The metadata of each card's web address, cached for the page. */
@@ -193,6 +196,7 @@ export const httpRoomsSource: RoomsSource = {
   jobs: httpJobs,
   runAction: httpRunAction,
   stores: httpStores,
+  recipes: httpRecipes,
   siteMeta: httpSiteMeta,
   devices: httpDevices,
   async upload(cardId, file) {

@@ -15,8 +15,10 @@ import {
   initialChoice,
   statusAt,
   wirePreview,
+  selectedPlace,
   type AskAnswer,
   type AskStatus,
+  type DeployAnswer,
   type AskView,
   type Duration,
   type OpScope,
@@ -62,7 +64,7 @@ function wireText(duration: Duration, wire: WireState, now: number): string {
 }
 
 /** The radio group of machines that a deploy Ask can run on. Arrow keys move the pick, as in a native group. */
-function PlacePicker({
+export function PlacePicker({
   choices,
   value,
   disabled,
@@ -137,6 +139,33 @@ export interface ApprovalCardProps {
   readonly onGo: (index: number) => void;
   /** The matrix diff of an Ask that moves a card or Folder. */
   readonly move?: ReactNode;
+  /**
+   * The parts of a first deploy (`ask.deploy`): Room, Wires, machine, env and the bar. The page loads them on their own
+   * (`DeployAsk.tsx`), so the route-own code of a plain Ask stays small (bundle-guard.ts).
+   */
+  readonly deployOf?: (props: DeployRender) => ReactNode;
+}
+
+/**
+ * What the card hands the first-deploy parts. The card keeps the machine pick and builds the answer, so the parts
+ * share no code with this module and load as one small chunk.
+ */
+export interface DeployRender {
+  readonly ask: AskView;
+  readonly deploy: NonNullable<AskView["deploy"]>;
+  readonly now: number;
+  readonly open: boolean;
+  readonly busy: boolean;
+  readonly intro: ReactNode;
+  readonly stamp: ReactNode;
+  /** The machine strip, or null for an app that runs on no machine. */
+  readonly machine: ReactNode;
+  /** The picked machine, for the summary line. */
+  readonly placeLabel: string | null;
+  /** The picked machine may take the deploy. */
+  readonly placeOk: boolean;
+  readonly onApprove: (part: DeployAnswer) => void;
+  readonly onDeny: () => void;
 }
 
 /** One Ask on one phone screen. Give it `key={ask.id}` so the choice resets per Ask. */
@@ -150,6 +179,7 @@ export function ApprovalCard({
   onRevoke,
   onGo,
   move,
+  deployOf,
 }: ApprovalCardProps) {
   const [picked, setChoice] = useState(() => initialChoice(ask));
   // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
@@ -160,69 +190,129 @@ export function ApprovalCard({
   const state = ask.state;
   const approvable = open && canApproveChoice(ask, choice);
 
+  const header = (
+    <header className="ask-head">
+      <Button
+        size="sm"
+        icon
+        aria-label="Previous ask"
+        disabled={position === 0}
+        onClick={() => onGo(position - 1)}
+      >
+        ‹
+      </Button>
+      <span className="label ask-count">
+        ASK {position + 1} OF {total}
+      </span>
+      <Button
+        size="sm"
+        icon
+        aria-label="Next ask"
+        disabled={position >= total - 1}
+        onClick={() => onGo(position + 1)}
+      >
+        ›
+      </Button>
+      <Tag tone={STATUS[status].tone}>{STATUS[status].text}</Tag>
+      <a
+        className="btn sm ask-map"
+        href={
+          typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1"
+            ? "/?demo=1"
+            : "/"
+        }
+      >
+        Map ↗
+      </a>
+    </header>
+  );
+  const answered = status !== "pending" && (
+    <div className="ask-answered">
+      {state.status === "approved" && (
+        <div className="stamp approved" role="status">
+          <strong>✓ APPROVED</strong>
+          {!state.byYou && <span>Answered by {state.by}</span>}
+          <span>{wireText(state.choice.duration, state.wire, now)}</span>
+        </div>
+      )}
+      {state.status === "denied" && (
+        <div className="stamp denied" role="status">
+          <strong>✕ DENIED</strong>
+          {!state.byYou && <span>Answered by {state.by}</span>}
+        </div>
+      )}
+      {status === "expired" && (
+        <div className="stamp expired" role="status">
+          <strong>EXPIRED</strong>
+          <span>The call waited too long. The caller can ask again.</span>
+        </div>
+      )}
+      {position < total - 1 && (
+        <Button size="sm" className="ask-next" onClick={() => onGo(position + 1)}>
+          Next →
+        </Button>
+      )}
+    </div>
+  );
+  const machine = ask.choices !== null && (
+    <section className="ask-strips" aria-label="Machine">
+      <div className="label">Deploy to</div>
+      {ask.choices.length === 0 ? (
+        <p className="ask-empty" role="note">
+          No machine matches yet. In Machines, add the labels{" "}
+          {["deploy", ...(ask.placeRunsOn ?? [])].map((label) => (
+            <Tag key={label}>{label}</Tag>
+          ))}{" "}
+          to a machine. It shows here at once.
+        </p>
+      ) : (
+        <PlacePicker
+          choices={ask.choices}
+          value={choice.selectedPlaceId}
+          disabled={!open}
+          onChange={(selectedPlaceId) => setChoice({ ...choice, selectedPlaceId })}
+        />
+      )}
+    </section>
+  );
+  const intro = (
+    <>
+      <AskDoes ask={ask}>{move}</AskDoes>
+      <AskSays ask={ask} />
+      <AskWho ask={ask} />
+    </>
+  );
+
+  if (ask.deploy !== null && deployOf)
+    return (
+      <main className="ask">
+        {header}
+        {deployOf({
+          ask,
+          deploy: ask.deploy,
+          now,
+          open,
+          busy,
+          intro,
+          stamp: answered,
+          machine,
+          placeLabel: selectedPlace(ask, choice)?.label ?? null,
+          placeOk: canApproveChoice(ask, choice),
+          // Creating a card is one-shot: no Duration strip, and a new Room needs `once`.
+          onApprove: (part) => onAnswer(approveInput(ask, { ...choice, duration: "once" }, part)),
+          onDeny: () => onAnswer({ askId: ask.id, answer: "deny" }),
+        })}
+      </main>
+    );
+
   return (
     <main className="ask">
-      <header className="ask-head">
-        <Button
-          size="sm"
-          icon
-          aria-label="Previous ask"
-          disabled={position === 0}
-          onClick={() => onGo(position - 1)}
-        >
-          ‹
-        </Button>
-        <span className="label ask-count">
-          ASK {position + 1} OF {total}
-        </span>
-        <Button
-          size="sm"
-          icon
-          aria-label="Next ask"
-          disabled={position >= total - 1}
-          onClick={() => onGo(position + 1)}
-        >
-          ›
-        </Button>
-        <Tag tone={STATUS[status].tone}>{STATUS[status].text}</Tag>
-        <a
-          className="btn sm ask-map"
-          href={
-            typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1"
-              ? "/?demo=1"
-              : "/"
-          }
-        >
-          Map ↗
-        </a>
-      </header>
+      {header}
 
       <div className="ask-body">
-        <AskDoes ask={ask}>{move}</AskDoes>
-        <AskSays ask={ask} />
-        <AskWho ask={ask} />
+        {intro}
 
-        {ask.choices !== null && (
-          <section className="ask-strips" aria-label="Machine">
-            <div className="label">Deploy to</div>
-            {ask.choices.length === 0 ? (
-              <p className="ask-empty" role="note">
-                No machine matches yet. In Machines, add the labels{" "}
-                {["deploy", ...(ask.placeRunsOn ?? [])].map((label) => (
-                  <Tag key={label}>{label}</Tag>
-                ))}{" "}
-                to a machine. It shows here at once.
-              </p>
-            ) : (
-              <PlacePicker
-                choices={ask.choices}
-                value={choice.selectedPlaceId}
-                disabled={!open}
-                onChange={(selectedPlaceId) => setChoice({ ...choice, selectedPlaceId })}
-              />
-            )}
-          </section>
-        )}
+        {machine}
 
         <section className="ask-strips" aria-label="Approval">
           <div className="label">Duration</div>
@@ -257,34 +347,7 @@ export function ApprovalCard({
           </p>
         </section>
 
-        {status !== "pending" && (
-          <div className="ask-answered">
-            {state.status === "approved" && (
-              <div className="stamp approved" role="status">
-                <strong>✓ APPROVED</strong>
-                {!state.byYou && <span>Answered by {state.by}</span>}
-                <span>{wireText(state.choice.duration, state.wire, now)}</span>
-              </div>
-            )}
-            {state.status === "denied" && (
-              <div className="stamp denied" role="status">
-                <strong>✕ DENIED</strong>
-                {!state.byYou && <span>Answered by {state.by}</span>}
-              </div>
-            )}
-            {status === "expired" && (
-              <div className="stamp expired" role="status">
-                <strong>EXPIRED</strong>
-                <span>The call waited too long. The caller can ask again.</span>
-              </div>
-            )}
-            {position < total - 1 && (
-              <Button size="sm" className="ask-next" onClick={() => onGo(position + 1)}>
-                Next →
-              </Button>
-            )}
-          </div>
-        )}
+        {answered}
       </div>
 
       <footer className="ask-bar">

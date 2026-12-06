@@ -17,6 +17,9 @@ const fromPath = window.location.pathname.split("/")[2];
 
 /** Loaded only for an Ask that moves a card or Folder, with the map that its matrix diff needs. */
 const MoveDiff = lazy(() => import("./ask/MoveDiff.tsx"));
+/** Loaded only for the first deploy of an app: its Room, Wires, machine and env (`ask.deploy`). It shares the chunk of
+ * MoveDiff (see there). */
+const DeployAsk = lazy(() => import("./ask/MoveDiff.tsx").then((module) => ({ default: module.DeployAsk })));
 const loadMap = async () =>
   demo
     ? { graph: (await import("./rooms/demo.ts")).demoGraph(Date.now()), complete: true }
@@ -33,6 +36,11 @@ const start = async () => {
         <AskApp
           askId={askId}
           source={source}
+          deployOf={(props) => (
+            <Suspense fallback={<div className="ask-body">{props.intro}</div>}>
+              <DeployAsk {...props} loadMap={loadMap} />
+            </Suspense>
+          )}
           moveOf={(ask, now) =>
             ask.op.endsWith(".move") ? (
               <Suspense>

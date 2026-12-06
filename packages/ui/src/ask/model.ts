@@ -1,5 +1,16 @@
 // The approver's view of an Ask, and the pure parts of the Approval card: durations, scopes and the Wire preview.
-import type { AskId, CardId, Level, MemberId, OpInput, RoomId, Verifier, WireId } from "@kitshn/core/client";
+import type {
+  ApprovedRoom,
+  ApprovedWire,
+  AskId,
+  CardId,
+  Level,
+  MemberId,
+  OpInput,
+  RoomId,
+  Verifier,
+  WireId,
+} from "@kitshn/core/client";
 
 type Approve = Extract<OpInput<"ask.answer">, { answer: "approve" }>;
 export type AskAnswer = OpInput<"ask.answer">;
@@ -63,6 +74,55 @@ export interface PlaceChoice {
   readonly canApprove: boolean;
 }
 
+/** One Wire that a first deploy suggests (`SuggestedWireView` of packages/edge/src/v3/kernel/suggest.ts). */
+export interface SuggestedWire {
+  /** The position in `suggest.wires`. */
+  readonly index: number;
+  readonly label: string;
+  readonly whoKind: "everyone" | "member" | "email" | "machine" | "repo";
+  /** The Member that exists; null when the approval must create it (`create`) or cannot (`skipped`). */
+  readonly memberId: MemberId | null;
+  readonly create: { readonly verifier: "person" | "repo"; readonly externalId: string } | null;
+  readonly level: Level;
+  readonly ops: readonly string[] | null;
+  readonly needsPasskey: boolean;
+  readonly asks: MemberId | null;
+  readonly asksName: string | null;
+  readonly expiresIn: string | null;
+  /** Why kitshn cannot make this Wire; null when it can. */
+  readonly skipped: string | null;
+}
+
+/** The first-deploy part of an Ask (`deploy.ensure_card`): each part the approver keeps, changes or drops. */
+export interface DeployPart {
+  /** The Room that the card gets unless the approver picks another. */
+  readonly roomId: RoomId;
+  readonly roomName: string;
+  /** A suggested Room that does not exist: the default is to create it. */
+  readonly missingRoom: string | null;
+  readonly wires: readonly SuggestedWire[];
+  readonly envSummary: readonly {
+    readonly key: string;
+    readonly kind: "secret" | "value" | "literal";
+    readonly optional: boolean;
+  }[];
+  readonly approvedRoom: ApprovedRoom | null;
+  /** The Rooms and Members that the approver may pick; empty for the caller. */
+  readonly rooms: readonly { readonly id: RoomId; readonly name: string; readonly canPlace: boolean }[];
+  readonly members: readonly {
+    readonly id: MemberId;
+    readonly name: string;
+    readonly kind: "leaf" | "set";
+    readonly verifier: Verifier | null;
+  }[];
+}
+
+/** The parts of an approval that only a first deploy takes. */
+export interface DeployAnswer {
+  readonly room: ApprovedRoom;
+  readonly wires: readonly ApprovedWire[];
+}
+
 export interface AskView {
   readonly id: AskId;
   /** `verifier` is null when this viewer does not see the caller Member. */
@@ -92,6 +152,8 @@ export interface AskView {
   readonly choices: readonly PlaceChoice[] | null;
   /** The machine that the approver picked. */
   readonly chosenPlaceId: CardId | null;
+  /** The first deploy of an app; null for any other Ask. */
+  readonly deploy: DeployPart | null;
 }
 
 export interface Choice {
@@ -164,13 +226,14 @@ export function wirePreview(ask: AskView, choice: Choice): string {
   return `${ask.caller.name} gets ${what} on ${where}${place === null ? "" : ` and ${place.label}`} ${span}`;
 }
 
-export function approveInput(ask: AskView, choice: Choice): AskAnswer {
+export function approveInput(ask: AskView, choice: Choice, deploy?: DeployAnswer): AskAnswer {
   const { selectedPlaceId, ...scopes } = choice;
   return {
     askId: ask.id,
     answer: "approve",
     ...scopes,
     ...(ask.choices !== null && selectedPlaceId !== undefined && { choice: selectedPlaceId }),
+    ...deploy,
   };
 }
 

@@ -30,7 +30,8 @@
     "./kinds": "./src/v3/shared/kinds.ts",
     "./reads": "./src/v3/shared/reads.ts",
     "./backups": "./src/v3/shared/backups.ts",
-    "./history": "./src/v3/shared/history.ts"
+    "./history": "./src/v3/shared/history.ts",
+    "./store-env": "./src/v3/shared/store-env.ts"
   },
   "version": "0.0.0"
 }

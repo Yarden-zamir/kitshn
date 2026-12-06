@@ -11,7 +11,7 @@ import {
 } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
-import { ApprovalCard } from "./ApprovalCard.tsx";
+import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { DURATIONS, type AskAnswer, type AskState, type AskView } from "./model.ts";
 import { EMPTY_QUEUE, queueReducer } from "./queue.ts";
 import type { AskSource } from "./source.ts";
@@ -20,8 +20,12 @@ export const UNDO_MS = 5_000;
 
 type Decision = "undo" | "commit" | "flush";
 type UndoWindow = { readonly askId: AskId; readonly decide: (decision: Decision) => void };
-/** `undoFor`: the Ask whose Undo window this toast offers. */
-type ToastState = { readonly text: string; readonly undoFor: AskId | null } | null;
+/** `undoFor`: the Ask whose Undo window this toast offers. `passkeyRetry`: retry the answer over the passkey route. */
+type ToastState = {
+  readonly text: string;
+  readonly undoFor: AskId | null;
+  readonly passkeyRetry?: AskAnswer;
+} | null;
 type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
@@ -62,9 +66,11 @@ export interface AskAppProps {
   readonly source: AskSource;
   /** What an Ask that moves a card or Folder does to access, as a matrix diff. null for any other Ask. */
   readonly moveOf?: (ask: AskView, now: number) => ReactNode;
+  /** The parts of a first deploy, which the page loads on their own. */
+  readonly deployOf?: ApprovalCardProps["deployOf"];
 }
 
-export function AskApp({ askId, source, moveOf }: AskAppProps) {
+export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
   const [queue, dispatch] = useReducer(queueReducer, EMPTY_QUEUE);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [toast, setToast] = useState<ToastState>(null);
@@ -114,8 +120,13 @@ export function AskApp({ askId, source, moveOf }: AskAppProps) {
       const result = await source.answer(input, { passkey, keepalive });
       startTransition(() => {
         const message = failure(result);
-        if (message !== null) setToast({ text: message, undoFor: null });
-        else
+        if (message !== null) {
+          const passkeyRetry =
+            !passkey && !result.ok && "error" in result && result.error.code === "passkey"
+              ? input
+              : undefined;
+          setToast({ text: message, undoFor: null, ...(passkeyRetry ? { passkeyRetry } : {}) });
+        } else
           dispatch({
             type: "answered",
             id: input.askId,
@@ -204,6 +215,7 @@ export function AskApp({ askId, source, moveOf }: AskAppProps) {
         onRevoke={() => onRevoke(ask)}
         onGo={(index) => dispatch({ type: "go", index })}
         move={moveOf?.(ask, now)}
+        {...(deployOf === undefined ? {} : { deployOf })}
       />
       {toast && (
         <ToastRegion>
@@ -211,7 +223,19 @@ export function AskApp({ askId, source, moveOf }: AskAppProps) {
             action={
               toast.undoFor !== null
                 ? { label: "Undo", onClick: () => undo.current?.decide("undo") }
-                : undefined
+                : toast.passkeyRetry !== undefined
+                  ? {
+                      label: "Confirm with passkey",
+                      onClick: () => {
+                        const retry = toast.passkeyRetry!;
+                        setToast(null);
+                        startBusy(async () => {
+                          addOptimistic({ id: retry.askId, state: answerState(retry, null, Date.now()) });
+                          await send(retry, true, false);
+                        });
+                      },
+                    }
+                  : undefined
             }
             onDismiss={toast.undoFor !== null ? undefined : () => setToast(null)}
           >

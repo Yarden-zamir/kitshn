@@ -23,6 +23,7 @@ export const makeAsk = (overrides: Partial<AskView> = {}): AskView => ({
   placeRunsOn: null,
   choices: null,
   chosenPlaceId: null,
+  deploy: null,
   ...overrides,
 });
 

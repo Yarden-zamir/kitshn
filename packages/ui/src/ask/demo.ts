@@ -2,6 +2,7 @@
 // with no backend.
 import type { AskId, CardId, ChangeId, MemberId, RoomId, WireId } from "@kitshn/core/client";
 import { DURATIONS, type AskView } from "./model.ts";
+import { demoDeployAsks } from "./demo-deploy.ts";
 import type { AskSource } from "./source.ts";
 
 /** The leaf Member that the demo runs as. */
@@ -55,6 +56,7 @@ export function demoAsks(now: number): AskView[] {
         },
       ],
       chosenPlaceId: null,
+      deploy: null,
       state: { status: "pending" },
     },
     {
@@ -73,6 +75,7 @@ export function demoAsks(now: number): AskView[] {
       placeRunsOn: null,
       choices: null,
       chosenPlaceId: null,
+      deploy: null,
       state: { status: "pending" },
     },
     {
@@ -91,6 +94,7 @@ export function demoAsks(now: number): AskView[] {
       placeRunsOn: null,
       choices: null,
       chosenPlaceId: null,
+      deploy: null,
       state: {
         status: "approved",
         by: "dana@example.com",
@@ -130,6 +134,7 @@ function moveAsk(
     placeRunsOn: null,
     choices: null,
     chosenPlaceId: null,
+    deploy: null,
   };
 }
 
@@ -185,7 +190,11 @@ export function demoSource(): AskSource {
   let wires = 0;
   return {
     // The move that waits for the viewer comes last: the queue opens on the deploy Ask as before.
-    load: async () => [...demoAsks(Date.now()), ...demoMoveAsks(Date.now()).toAnswer],
+    load: async () => [
+      ...demoAsks(Date.now()),
+      ...demoMoveAsks(Date.now()).toAnswer,
+      ...demoDeployAsks(Date.now()),
+    ],
     async answer(input) {
       await wait();
       const timed = input.answer === "approve" && input.duration !== "once";
