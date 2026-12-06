@@ -23,7 +23,9 @@ describe("bunRunner.stream", () => {
     const decoder = new TextDecoder();
     const code = await bunRunner.stream(
       ["sh", "-c", "echo out; echo err >&2; exit 7"],
-      (bytes, output) => (text[output] += decoder.decode(bytes)),
+      (bytes, output) => {
+        text[output] += decoder.decode(bytes);
+      },
       new AbortController().signal,
     );
     expect(code).toBe(7);

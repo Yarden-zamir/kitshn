@@ -4,7 +4,7 @@
 // or `--as-machine` for the whole machine, so a local process never acts as the machine by default. `main.ts` loads this file only for
 // these commands, and `status` loads no `effect` and no app CLI, so it answers fast. A user that cannot read
 // machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
-// (`forward` of socket.ts), with its attestation. `kitshn logs` alone works with no identity (`LOGS_BRIDGE`).
+// (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
 import type { CliIo, Fetch } from "kitshn/v3";
 import { CliError, errorText } from "kitshn/cli-error";
 import { existsSync, readFileSync } from "node:fs";
@@ -13,8 +13,7 @@ import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import type { Schema } from "effect";
 import type { Platform } from "../service.ts";
-import { type Command, type DaemonConfig, defaultPluginSocket } from "./main.ts";
-import { LOGS_BRIDGE, logsBridgeProblem } from "./logs-bridge.ts";
+import { type Command, type DaemonConfig, USAGE, defaultPluginSocket, selfCommand } from "./main.ts";
 import type { LocalStatus } from "./protocol.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -74,7 +73,7 @@ const hasOwnCredential = (env: Env) =>
 export const AS_MACHINE = "--as-machine";
 
 /** Why a command with no identity of its own may act as the whole machine; null: it may not. */
-export type ActsAsMachine = typeof AS_MACHINE | typeof LOGS_BRIDGE | null;
+export type ActsAsMachine = typeof AS_MACHINE | null;
 
 /**
  * The attestation of a command: `KITSHN_ATTEST`, else the trimmed token in the file that `KITSHN_ATTEST_FILE` names.
@@ -101,7 +100,9 @@ export function attestOf(env: Env): string | null {
  * 1. `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` (`attestOf`): the attested subject. The machine token goes with it only
  *    so Access lets the call in.
  * 2. A credential of the caller's own (`KITSHN_TOKEN`, the Access variables, GitHub Actions OIDC).
- * 3. `--as-machine` or `LOGS_BRIDGE` (`acts`): the whole machine, with a notice on stderr.
+ * 3. `--as-machine` (`acts`): the whole machine, with a notice on stderr.
+ * 4. With `login`, the `kitshn login` of a person: the app CLI reads its tokens itself (`systemStore` of
+ *    `kitshn/v3`), and says to log in when there are none.
  * Else the command fails, so no local process acts as the machine by default. The machine token goes only to the
  * server of machine.json, never to another `--server`.
  */
@@ -111,6 +112,7 @@ export function machineEnv(
   machine: MachineFile,
   acts: ActsAsMachine,
   notice: (line: string) => void,
+  login = false,
 ): { readonly env: Env; readonly actedAs: ActsAsMachine } {
   const target = server ?? (env["KITSHN_SERVER"] || machine.server);
   const own = URL.canParse(target) && new URL(target).origin === new URL(machine.server).origin;
@@ -129,6 +131,7 @@ export function machineEnv(
     notice(`kitshn: acting as machine ${machine.machineId} (${acts})`);
     return { env: machineEnv, actedAs: acts };
   }
+  if (login) return { env: withServer, actedAs: null };
   throw new CliError(
     `Set KITSHN_ATTEST, KITSHN_ATTEST_FILE, KITSHN_TOKEN, or pass ${AS_MACHINE} to act as this machine.`,
   );
@@ -143,14 +146,32 @@ export interface MachineIo extends CliIo {
   readonly exists?: (path: string) => boolean;
 }
 
+/** The local signals that a remote command gets (`onSignal` of `CliIo`). */
+const LOCAL_SIGNALS = ["INT", "TERM", "HUP"] as const;
+
+/** Resolves when `bytes` left the process, so a Session gives their credit back only then. */
+const writeTo = (stream: NodeJS.WriteStream) => (bytes: Uint8Array) =>
+  new Promise<void>((done, failed) => stream.write(bytes, (error) => (error ? failed(error) : done())));
+
+/** The io of this binary, as `processIo` of the app CLI makes it; `kitshn ssh-shim` is its `kitshn-ssh`. */
 export const processIo = (version: string): MachineIo => ({
   version,
   env: process.env,
   cwd: process.cwd(),
   out: (line) => console.log(line),
   err: (line) => console.error(line),
-  write: (bytes) => void process.stdout.write(bytes),
+  write: writeTo(process.stdout),
+  writeErr: writeTo(process.stderr),
   stdin: () => text(process.stdin),
+  input: () => process.stdin,
+  onSignal: (handler) => {
+    const listeners = LOCAL_SIGNALS.map((name) => [`SIG${name}`, () => handler(name)] as const);
+    for (const [signal, listener] of listeners) process.on(signal, listener);
+    return () => {
+      for (const [signal, listener] of listeners) process.off(signal, listener);
+    };
+  },
+  sshCommand: [...selfCommand(), "ssh-shim"],
 });
 
 function isLocalStatus(value: unknown): value is LocalStatus {
@@ -214,6 +235,26 @@ async function keyFingerprint(keyFile: string): Promise<string | null> {
   return fingerprintOf(key.x);
 }
 
+/** How long the CLI waits for the status of the daemon, which pings kitshn first (`STATUS_PING_MS` of daemon.ts). */
+const STATUS_TIMEOUT_MS = 4000;
+
+/** How long ago a time was, in words. */
+function ago(at: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 120) return `${seconds} s ago`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 120 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+}
+
+/** The `kitshn` line of `status`: the live check of the link, as the daemon measured it for this call. */
+export function linkLine(daemon: LocalStatus, now: number): string {
+  const link = daemon.link;
+  const heard =
+    link?.lastHeardAt == null ? "kitshn never answered" : `last answer ${ago(link.lastHeardAt, now)}`;
+  if (!daemon.connected) return `not connected (${heard})`;
+  return link?.pingMs == null ? "connected" : `connected (ping ${link.pingMs} ms)`;
+}
+
 /** `kitshn status`: exits 1 when no daemon answers, after it prints what it knows. */
 async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promise<number> {
   const read = readMachine(config.machineFile);
@@ -223,7 +264,7 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
   const pending = existsSync(`${config.keyFile}.rekey`);
   // The split-user setup: the daemon of another OS user listens on GROUP_PLUGIN_SOCKET.
   const socket = daemonSocketOf(config, io.exists);
-  const daemon = await askStatus(socket, io.statusTimeoutMs ?? 2000);
+  const daemon = await askStatus(socket, io.statusTimeoutMs ?? STATUS_TIMEOUT_MS);
   if (json) {
     io.out(
       JSON.stringify({
@@ -248,7 +289,10 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
       ...(daemon === null
         ? []
         : [
-            `kitshn   ${daemon.connected ? "connected" : "not connected"}`,
+            `kitshn   ${linkLine(daemon, Date.now())}`,
+            ...(daemon.sessionProblem === undefined
+              ? []
+              : [`sessions ${daemon.sessionProblem ?? "ready"}`, `ssh      ${daemon.sshProblem ?? "ready"}`]),
             `plugins  ${daemon.plugins.map((plugin) => `${plugin.plugin} ${plugin.version}${plugin.external ? " (external)" : ""}`).join(", ")}`,
             `cards    ${daemon.grantsCount}`,
           ]),
@@ -294,7 +338,7 @@ export async function runningV3Daemon(
   env: Record<string, string | undefined>,
   data: string,
   machineId: string,
-  timeoutMs = 2000,
+  timeoutMs = STATUS_TIMEOUT_MS,
 ): Promise<string | null> {
   const named = env["KITSHN_PLUGINS_SOCKET"];
   const sockets = new Set([
@@ -318,15 +362,17 @@ export async function runningV3Daemon(
 /**
  * How a command reaches kitshn. With a readable machine.json, straight, with the identity of `machineEnv`. Else with
  * a credential of the caller's own, or, with `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`, through the daemon on the plugin
- * socket (`daemonFetch`), which adds the machine's Access service token. `LOGS_BRIDGE` goes through the daemon with no
- * attestation. Else the command fails with the next step.
+ * socket (`daemonFetch`), which adds the machine's Access service token. With `login`, a command with no identity
+ * goes on to the `kitshn login` of a person (`machineEnv`). Else the command fails with the next step.
  */
 interface Route {
   readonly env: Env;
-  /** The daemon route, or the logs bridge with machine.json: the `fetch` of every request. */
+  /** The daemon route: the `fetch` of every request. */
   readonly fetch?: Fetch;
   /** The daemon route: no credentials of the CLI. */
   readonly credentials?: () => Promise<Record<string, string>>;
+  /** The daemon route: Sessions dial their session host through the link proxy, which adds the machine token. */
+  readonly linkSocket?: string;
 }
 
 async function routeOf(
@@ -334,33 +380,25 @@ async function routeOf(
   files: MachineFiles,
   acts: ActsAsMachine,
   io: MachineIo,
+  login = false,
 ): Promise<Route> {
   const read = readMachine(files.machineFile);
   if (read.ok) {
-    const { env, actedAs } = machineEnv(server, io.env, read.machine, acts, io.err);
-    if (actedAs !== LOGS_BRIDGE) return { env };
-    // The machine token goes only to the ops of the bridge, whatever --plugin names.
-    const inner = io.fetch ?? fetch;
-    const machineServer = read.machine.server;
-    return {
-      env,
-      fetch: (url, init) => {
-        const problem = logsBridgeProblem(url, machineServer);
-        return problem === null ? inner(url, init) : Promise.reject(new CliError(problem));
-      },
-    };
+    return { env: machineEnv(server, io.env, read.machine, acts, io.err, login).env };
   }
   if (acts === AS_MACHINE) throw new CliError(`${AS_MACHINE} needs a joined machine, but ${read.problem}.`);
   // attestOf runs first, so an unreadable or empty KITSHN_ATTEST_FILE fails with any credential.
   const attest = attestOf(io.env);
   if (hasOwnCredential(io.env))
     return { env: attest === null ? io.env : { ...io.env, KITSHN_ATTEST: attest } };
-  if (attest === null && acts !== LOGS_BRIDGE)
+  // A login needs a server; with none, the next step is the identity of this machine.
+  if (attest === null && login && (server ?? io.env["KITSHN_SERVER"])) return { env: io.env };
+  if (attest === null)
     throw new CliError(
       `${read.problem}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
     );
   const socket = daemonSocketOf(files, io.exists);
-  const daemon = await askStatus(socket, io.statusTimeoutMs ?? 2000);
+  const daemon = await askStatus(socket, io.statusTimeoutMs ?? STATUS_TIMEOUT_MS);
   if (daemon === null)
     throw new CliError(
       `${read.problem}, and no daemon answers on ${socket}. Set KITSHN_PLUGINS_SOCKET to the plugin socket of the daemon.`,
@@ -369,12 +407,11 @@ async function routeOf(
   if (!URL.canParse(target) || new URL(target).origin !== new URL(daemon.server).origin)
     throw new CliError(`the daemon on ${socket} sends requests only to ${daemon.server}, not to ${target}.`);
   const { daemonFetch } = await import("./daemon-fetch.ts");
-  if (attest === null)
-    io.err(`kitshn: acting as machine ${daemon.machineId} through ${socket} (${LOGS_BRIDGE})`);
   return {
     env: { ...io.env, KITSHN_SERVER: daemon.server },
     fetch: daemonFetch(socket, daemon.server, attest),
     credentials: async () => ({}),
+    ...(daemon.linkSocket === undefined ? {} : { linkSocket: daemon.linkSocket }),
   };
 }
 
@@ -474,12 +511,20 @@ async function ops(config: DaemonConfig, json: boolean, asMachine: boolean, io: 
   return 0;
 }
 
-/** The app commands that call kitshn; `check` and `try` stay local. */
-const CALLS_KITSHN: ReadonlySet<string> = new Set(["deploy", "logs", "share", "op"]);
-
-/** A command of the v3 app CLI, with the server and an identity from `machineEnv` for a command that calls kitshn. */
-async function app(argv: readonly string[], files: MachineFiles, io: MachineIo): Promise<number> {
-  const { runCli } = await import("kitshn/v3");
+/**
+ * A command of the v3 app CLI, with the server and an identity from `machineEnv` for a command that calls kitshn
+ * (`SERVER_COMMANDS`). `main.ts` sends every name that the daemon does not know here, so the list of `kitshn/v3`
+ * decides. `shim`: `kitshn ssh-shim`, which runs its command with `kitshn run`.
+ */
+async function app(
+  argv: readonly string[],
+  files: MachineFiles,
+  io: MachineIo,
+  shim = false,
+): Promise<number> {
+  const { runCli, runSshShim, COMMANDS, SERVER_COMMANDS, USAGE: APP_USAGE } = await import("kitshn/v3");
+  // The ProxyCommand of `kitshn ssh` joins the Session of its parent, so it needs no identity.
+  if (shim && argv[0] === "proxy") return runSshShim(argv, io);
   const asMachine = argv.includes(AS_MACHINE);
   // runCli checks the flags itself and knows no --as-machine.
   const args = argv.filter((arg) => arg !== AS_MACHINE);
@@ -490,15 +535,22 @@ async function app(argv: readonly string[], files: MachineFiles, io: MachineIo):
     allowPositionals: true,
     options: { server: { type: "string" } },
   });
-  if (!CALLS_KITSHN.has(positionals[0] ?? "")) return runCli(args, io);
-  const server = typeof values.server === "string" ? values.server : null;
-  // The first argument, not the first positional of this loose parse: `--body logs op …` runs `op` in runCli.
-  const logs = args[0] === "logs";
-  const route = await routeOf(server, files, asMachine ? AS_MACHINE : logs ? LOGS_BRIDGE : null, io);
-  return runCli(args, { ...io, ...route });
+  const command = shim ? "run" : (positionals[0] ?? "");
+  if (!shim && !COMMANDS.has(args[0] ?? "")) {
+    io.err(`kitshn: kitshn does not know ${args[0] ?? ""}\n${USAGE}\n${APP_USAGE}`);
+    return 2;
+  }
+  const run = (routed: MachineIo) => (shim ? runSshShim(args, routed) : runCli(args, routed));
+  if (!SERVER_COMMANDS.has(command)) return run(io);
+  const server = shim || typeof values.server !== "string" ? null : values.server;
+  const route = await routeOf(server, files, asMachine ? AS_MACHINE : null, io, true);
+  return run({ ...io, ...route });
 }
 
-type MachineCommand = Extract<Command, { kind: "status" | "state" | "ops" | "plugins" | "inspect" | "app" }>;
+type MachineCommand = Extract<
+  Command,
+  { kind: "status" | "state" | "ops" | "plugins" | "inspect" | "app" | "ssh-shim" }
+>;
 
 /** Runs one machine command and returns its exit code. A `CliError` prints and exits 1. */
 export async function runMachineCommand(command: MachineCommand, io: MachineIo): Promise<number> {
@@ -513,6 +565,8 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
         return await read(command, io);
       case "app":
         return await app(command.argv, command, io);
+      case "ssh-shim":
+        return await app(command.argv, command, io, true);
     }
   } catch (error) {
     if (!(error instanceof CliError) && !(error instanceof SyntaxError)) throw error;

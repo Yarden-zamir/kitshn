@@ -2,7 +2,8 @@
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
 import { platform } from "node:os";
-import { posix, win32 } from "node:path";
+import { basename, posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { exitLog, updateGate } from "../boot.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
@@ -32,8 +33,7 @@ machine.json when KITSHN_SERVER is not set, and needs one identity:
 The machine token goes only to the server of machine.json. A user that cannot read machine.json sends a command
 with KITSHN_ATTEST or KITSHN_ATTEST_FILE through the daemon on KITSHN_PLUGINS_SOCKET, which adds the machine token.
 With no --socket, no KITSHN_PLUGINS_SOCKET and no socket of its own, it uses /run/kitshn-plugins/plugins.sock when that exists.
-For now, kitshn logs with no identity reads compose logs as the whole machine, as kitshn 2 did.
-join, rekey, service, skill and servers set the machine up: kitshn <command> --help shows each one.`;
+join, rekey, service, skill, servers and ssh install set the machine up: kitshn <command> --help shows each one.`;
 
 /** The commands that read kitshn through an op: `state.read`, `plugins.list`, `diagnostics.read`, `/mcp`. */
 const READ_COMMANDS = ["state", "ops", "plugins", "inspect"] as const;
@@ -42,7 +42,7 @@ const isReadCommand = (name: string): name is ReadCommand =>
   (READ_COMMANDS as readonly string[]).includes(name);
 
 /** The commands that set a machine up (setup-cli.ts). */
-export const SETUP_COMMANDS = ["join", "rekey", "service", "skill", "servers"] as const;
+export const SETUP_COMMANDS = ["join", "rekey", "service", "skill", "servers", "ssh"] as const;
 export type SetupCommand = (typeof SETUP_COMMANDS)[number];
 const isSetupCommand = (name: string): name is SetupCommand =>
   (SETUP_COMMANDS as readonly string[]).includes(name);
@@ -81,8 +81,20 @@ const REMOVED_V2_COMMANDS: Readonly<Record<string, string>> = {
 const removedHint = (name: string): string | null =>
   Object.hasOwn(REMOVED_V2_COMMANDS, name) ? REMOVED_V2_COMMANDS[name]! : null;
 
-/** The commands of the v3 app CLI (`runCli` of the `kitshn` package). */
-const APP_COMMANDS: ReadonlySet<string> = new Set(["check", "deploy", "logs", "share", "try", "op"]);
+/**
+ * `kitshn run <machine|card> -- <command>` of the app CLI. The daemon's `kitshn run`, which the service files start,
+ * takes only flags, so a first argument that is no flag, or a `--`, names the app command.
+ */
+const isAppRun = (rest: readonly string[]) =>
+  rest.includes("--") || (rest[0] !== undefined && !rest[0].startsWith("-"));
+
+/** The argv that starts this binary again: the compiled binary alone, or `bun main.ts` in development and tests. */
+export function selfCommand(): readonly [string, ...string[]] {
+  const runtime = basename(process.execPath).toLowerCase();
+  return runtime === "bun" || runtime === "bun.exe"
+    ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))]
+    : [process.execPath];
+}
 
 export interface DaemonConfig {
   readonly os: Platform;
@@ -128,6 +140,19 @@ export type Command =
   | { readonly kind: "version"; readonly json: boolean }
   | { readonly kind: "help"; readonly app: boolean }
   | { readonly kind: "setup"; readonly name: SetupCommand; readonly args: ReadonlyArray<string> }
+  /** The job-shim of one Job (job-shim.ts): the daemon starts it, never a person. */
+  | { readonly kind: "job-shim"; readonly folder: string }
+  /**
+   * `kitshn ssh-shim`: the `kitshn-ssh` of the app CLI in this binary, for `GIT_SSH_COMMAND`, `rsync -e` and the
+   * ProxyCommand of `kitshn ssh`.
+   */
+  | {
+      readonly kind: "ssh-shim";
+      readonly argv: readonly string[];
+      readonly machineFile: string;
+      readonly pluginSocket: string;
+      readonly pluginSocketNamed: boolean;
+    }
   | { readonly kind: "fail"; readonly error: string }
   | { readonly kind: "usage"; readonly error: string };
 
@@ -156,29 +181,34 @@ export function parseCommand(
   }
   if (name === undefined || name === "help" || name === "--help" || name === "-h")
     return { kind: "help", app: false };
-  if (APP_COMMANDS.has(name)) {
-    if (isHelp(rest)) return { kind: "help", app: true };
-    if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no machine paths for ${os}` };
-    const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
-    return {
-      kind: "app",
-      argv,
-      machineFile: paths.config,
-      pluginSocket: pluginSocketOf(os, env, paths.data),
-      pluginSocketNamed: Boolean(env["KITSHN_PLUGINS_SOCKET"]),
-    };
-  }
+  if (name === "job-shim")
+    return rest.length === 1 && rest[0] !== ""
+      ? { kind: "job-shim", folder: rest[0]! }
+      : { kind: "usage", error: "job-shim takes one folder" };
+  if (name === "ssh" && rest[0] === "install") return { kind: "setup", name: "ssh", args: rest.slice(1) };
   // K-1705: kitshn 2 rotates the key over its own local socket; daemon v3 has no rotation message yet.
   if (name === "rotate-key")
     return {
       kind: "fail",
       error: "daemon v3 cannot rotate its key yet. Use Reset key on the map, then kitshn rekey <code>.",
     };
-  if (isSetupCommand(name)) return { kind: "setup", name, args: rest };
-  if (name !== "run" && name !== "status" && !isReadCommand(name)) {
-    const hint = removedHint(name);
-    if (hint === null) return { kind: "usage", error: `kitshn does not know ${name}` };
+  if (name !== "ssh" && isSetupCommand(name)) return { kind: "setup", name, args: rest };
+  const hint = removedHint(name);
+  if (hint !== null)
     return { kind: "fail", error: `${name} is a kitshn 2 command that daemon v3 does not run. ${hint}.` };
+  // Every other name goes to the app CLI, which owns its list (`COMMANDS` of `kitshn/v3`, checked in
+  // machine-cli.ts): that module is too large for the start of the daemon (K-629).
+  const daemonCommand = name === "run" ? !isAppRun(rest) : name === "status" || isReadCommand(name);
+  if (!daemonCommand) {
+    if (isHelp(rest) && name !== "ssh-shim") return { kind: "help", app: true };
+    if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no machine paths for ${os}` };
+    const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
+    const files = {
+      machineFile: paths.config,
+      pluginSocket: pluginSocketOf(os, env, paths.data),
+      pluginSocketNamed: Boolean(env["KITSHN_PLUGINS_SOCKET"]),
+    };
+    return name === "ssh-shim" ? { kind: "ssh-shim", argv: rest, ...files } : { kind: "app", argv, ...files };
   }
   if (isHelp(rest)) return { kind: "help", app: false };
   let parsed;
@@ -228,6 +258,8 @@ export function parseCommand(
   };
   if (name === "run") return { kind: "run", config };
   if (name === "status") return { kind: name, config, json: values.json ?? false };
+  // Only a read command is left here; the check tells the compiler so.
+  if (!isReadCommand(name)) return { kind: "usage", error: `kitshn does not know ${name}` };
   return {
     kind: name,
     config,
@@ -286,7 +318,8 @@ async function main() {
     case "ops":
     case "plugins":
     case "inspect":
-    case "app": {
+    case "app":
+    case "ssh-shim": {
       const cli = await import("./machine-cli.ts");
       process.exit(await cli.runMachineCommand(command, cli.processIo(VERSION)));
       return;
@@ -294,6 +327,10 @@ async function main() {
     case "setup":
       // It loads only here, so `kitshn run` keeps its small start (K-629).
       await (await import("./setup-cli.ts")).runSetupCommand(command.name, command.args);
+      return;
+    case "job-shim":
+      await (await import("./job-shim.ts")).runJobShim(command.folder);
+      process.exit(0);
       return;
     case "fail":
       console.error(`kitshn: ${command.error}`);

@@ -1,0 +1,316 @@
+// The job-shim (docs/v3/architecture.md section 4, plan #401): one detached process per Job, which the daemon binary
+// starts in its `job-shim <folder>` mode. It owns the process of the Job and outlives the daemon, so a Job survives a
+// daemon restart and an update. The daemon talks to it over `shimSocket`.
+// 1. It reads `ShimSpec` as JSON on stdin, starts the program as the leader of its own process group, writes
+//    `shim.json` and answers one line on stdout: `{"ready":true}` or `{"error":"..."}`. It writes nothing more there.
+// 2. It writes the first `SPOOL_MAX_BYTES` of stdout and stderr to the spool files `out` and `err` (mode 0600), and
+//    the end of the program to `exit.json`, then it exits.
+// 3. Both sides of the socket send Session frames (`@kitshn/edge/session`), each after its length as a u32. The shim
+//    sends `stdout`, `stderr` and `exit`; the daemon sends `stdin`, `close` (the end of stdin) and `signal`. One
+//    connection at a time: a new one replaces the old. A slow reader slows the program down, as a pipe does.
+// The environment, with the store values that `secrets` named, comes only on stdin and never touches the disk.
+import {
+  type SessionFrame,
+  type SignalName,
+  SessionFrameError,
+  decodeFrame,
+  encodeFrame,
+} from "@kitshn/edge/session";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, closeSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { type Server, type Socket, createServer } from "node:net";
+import { join } from "node:path";
+import { KILL_GRACE_MS, errorText } from "./run.ts";
+
+/** The files of a Job folder. */
+export const JOB_FILES = {
+  info: "shim.json",
+  out: "out",
+  err: "err",
+  exit: "exit.json",
+  /** A Session with no process (`ssh`, `forward`, `connect`, `op`) while it is open. */
+  session: "session.json",
+  /** kitshn heard the end of the Job (`job-report`). */
+  reported: "reported",
+} as const;
+
+/**
+ * The spool keeps this much of the start of stdout and of stderr. Known limit: a Session still gets every byte live,
+ * but `jobs.output` reads only the start of a longer output; revisit with a rotating spool when long-running Jobs need
+ * their recent output there.
+ */
+export const SPOOL_MAX_BYTES = 16 * 1024 * 1024;
+/** No frame on the shim socket is longer: the shim reads at most 64 KiB of a pipe at a time. */
+const WIRE_MAX_BYTES = 1024 * 1024;
+/** After the program ends, a program that it left in the background can hold its pipes; the shim waits this long. */
+const PIPE_GRACE_MS = 1000;
+/** A daemon that went away before it connected leaves the shim to spool on its own after this time. */
+const FIRST_CONNECTION_MS = 5000;
+
+/** What the daemon writes on the stdin of a new shim. `env` is the whole environment of the program. */
+export interface ShimSpec {
+  readonly jobId: string;
+  readonly argv: readonly [string, ...string[]];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly stdin: boolean;
+}
+
+/** `shim.json`: written once the program runs. */
+export interface ShimInfo {
+  readonly v: 1;
+  readonly jobId: string;
+  readonly shimPid: number;
+  readonly childPid: number;
+  readonly startedAt: number;
+}
+
+/**
+ * `exit.json`: the end of a Job. `error`: the program did not start. `lost`: the daemon found the shim gone with no
+ * end, so the exit code is unknown.
+ */
+export interface ShimExit {
+  readonly code: number | null;
+  readonly signal: string | null;
+  readonly error?: string;
+  readonly lost?: true;
+  readonly endedAt: number;
+}
+
+/** The socket of the shim of a Job folder: `sock` in it, or a named pipe on Windows. */
+export const shimSocket = (folder: string, platform: NodeJS.Platform = process.platform) =>
+  platform === "win32"
+    ? `\\\\.\\pipe\\kitshn-job-${createHash("sha256").update(folder).digest("hex").slice(0, 24)}`
+    : join(folder, "sock");
+
+/** Writes JSON through a rename, mode 0600, so a reader never sees half a file. */
+export function writeJsonFile(file: string, value: unknown) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
+  renameSync(temporary, file);
+}
+
+/** One frame on the shim socket: its length as a u32, then the Session frame. */
+export function wireFrame(frame: SessionFrame): Uint8Array {
+  const body = encodeFrame(frame);
+  const bytes = new Uint8Array(4 + body.byteLength);
+  new DataView(bytes.buffer).setUint32(0, body.byteLength);
+  bytes.set(body, 4);
+  return bytes;
+}
+
+/** Reads the frames of the shim socket from its chunks. Throws `SessionFrameError` on a broken stream. */
+export class WireReader {
+  #buffer: Buffer = Buffer.alloc(0);
+
+  push(chunk: Uint8Array): SessionFrame[] {
+    this.#buffer = this.#buffer.byteLength === 0 ? Buffer.from(chunk) : Buffer.concat([this.#buffer, chunk]);
+    const frames: SessionFrame[] = [];
+    while (this.#buffer.byteLength >= 4) {
+      const length = this.#buffer.readUInt32BE(0);
+      if (length > WIRE_MAX_BYTES) throw new SessionFrameError(`a frame of ${length} bytes is too long`);
+      if (this.#buffer.byteLength < 4 + length) break;
+      frames.push(decodeFrame(this.#buffer.subarray(4, 4 + length)));
+      this.#buffer = this.#buffer.subarray(4 + length);
+    }
+    return frames;
+  }
+}
+
+/** Waits until a socket takes more, or closes. */
+const drained = (socket: Socket) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      socket.off("drain", done);
+      socket.off("close", done);
+      resolve();
+    };
+    socket.on("drain", done);
+    socket.on("close", done);
+  });
+
+/**
+ * Signals the process group of the program. Known limit: Windows has no process groups and the shim makes no Job
+ * Object, so every signal ends the program and its children with `taskkill /T /F`, and a child whose parent already
+ * ended is missed. Revisit with a Job Object through `bun:ffi` when Windows machines run Jobs that leave children.
+ */
+function signalGroup(pid: number, name: SignalName) {
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    return;
+  }
+  try {
+    process.kill(-pid, `SIG${name}`);
+  } catch {
+    // The group is gone.
+  }
+}
+
+function listen(server: Server, path: string) {
+  if (process.platform !== "win32") rmSync(path, { force: true });
+  return new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    const umask = process.platform === "win32" ? null : process.umask(0o077);
+    try {
+      server.listen(path, () => {
+        if (process.platform !== "win32") chmodSync(path, 0o600);
+        resolve();
+      });
+    } finally {
+      if (umask !== null) process.umask(umask);
+    }
+  });
+}
+
+/** The `job-shim <folder>` mode of the binary. Resolves when the program ended and the shim wrote its end. */
+export async function runJobShim(folder: string): Promise<void> {
+  const answer = (line: object) => process.stdout.write(`${JSON.stringify(line)}\n`);
+  const spec = JSON.parse(await Bun.stdin.text()) as ShimSpec;
+  const posix = process.platform !== "win32";
+  const spool = {
+    out: openSync(join(folder, JOB_FILES.out), "w", 0o600),
+    err: openSync(join(folder, JOB_FILES.err), "w", 0o600),
+  };
+  let child: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
+  try {
+    child = Bun.spawn([...spec.argv], {
+      cwd: spec.cwd,
+      env: { ...spec.env },
+      stdin: spec.stdin ? "pipe" : "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      detached: posix,
+      windowsHide: true,
+    });
+  } catch (error) {
+    const exit: ShimExit = { code: null, signal: null, error: errorText(error), endedAt: Date.now() };
+    writeJsonFile(join(folder, JOB_FILES.exit), exit);
+    answer({ error: exit.error });
+    return;
+  }
+  const info: ShimInfo = {
+    v: 1,
+    jobId: spec.jobId,
+    shimPid: process.pid,
+    childPid: child.pid,
+    startedAt: Date.now(),
+  };
+  writeJsonFile(join(folder, JOB_FILES.info), info);
+
+  let current: Socket | null = null;
+  let ended: ShimExit | null = null;
+  let firstConnection = () => {};
+  /** The daemon connects right after `ready`; until then the pipes keep the output, so its Session sees all of it. */
+  const connected = new Promise<void>((resolve) => {
+    firstConnection = resolve;
+    setTimeout(resolve, FIRST_CONNECTION_MS);
+  });
+  const exitFrame = (exit: ShimExit) =>
+    wireFrame({ channel: "exit", stream: 0, code: exit.code, signal: exit.signal });
+  /** Sends a frame to the daemon, if one is connected, and waits while its socket is full. */
+  const send = async (frame: SessionFrame) => {
+    const socket = current;
+    if (socket === null || socket.destroyed) return;
+    if (!socket.write(wireFrame(frame))) await drained(socket);
+  };
+
+  const sink = spec.stdin ? (child.stdin as Bun.FileSink) : null;
+  let stdinChain: Promise<unknown> = Promise.resolve();
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const handle = (frame: SessionFrame, socket: Socket) => {
+    switch (frame.channel) {
+      case "stdin":
+        if (sink === null) return;
+        // The daemon gives the client credit when the socket took its frame, so a program that reads no stdin
+        // holds the client back through this pause.
+        socket.pause();
+        stdinChain = stdinChain
+          .then(async () => {
+            sink.write(frame.bytes);
+            await sink.flush();
+          })
+          .catch(() => {})
+          .finally(() => socket.resume());
+        return;
+      case "close":
+        if (sink !== null) stdinChain = stdinChain.then(() => sink.end()).catch(() => {});
+        return;
+      case "signal":
+        signalGroup(child.pid, frame.name);
+        // A program that ignores TERM gets KILL after the grace, as `Runner.stream` does.
+        if (frame.name === "TERM" && killTimer === undefined)
+          killTimer = setTimeout(() => {
+            if (ended === null) signalGroup(child.pid, "KILL");
+          }, KILL_GRACE_MS);
+        return;
+      default:
+        // `resize` needs a terminal, which a Job never has; the daemon sends nothing else.
+        return;
+    }
+  };
+  const server = createServer((socket) => {
+    current?.destroy();
+    current = socket;
+    firstConnection();
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => {
+      if (current === socket) current = null;
+    });
+    if (ended !== null) {
+      socket.end(exitFrame(ended));
+      return;
+    }
+    const reader = new WireReader();
+    socket.on("data", (chunk: Buffer) => {
+      let frames: SessionFrame[];
+      try {
+        frames = reader.push(chunk);
+      } catch {
+        socket.destroy();
+        return;
+      }
+      for (const frame of frames) handle(frame, socket);
+    });
+  });
+  const socketPath = shimSocket(folder);
+  await listen(server, socketPath);
+  answer({ ready: true });
+
+  const kept = { out: 0, err: 0 };
+  const pump = async (stream: ReadableStream<Uint8Array>, file: "out" | "err") => {
+    const channel = file === "out" ? "stdout" : "stderr";
+    try {
+      for await (const chunk of stream) {
+        const room = SPOOL_MAX_BYTES - kept[file];
+        if (room > 0) kept[file] += writeSync(spool[file], chunk, 0, Math.min(room, chunk.byteLength));
+        await send({ channel, stream: 0, bytes: chunk });
+      }
+    } catch {
+      // The grace below cancelled the read.
+    }
+  };
+  await connected;
+  const pumps = Promise.all([pump(child.stdout, "out"), pump(child.stderr, "err")]);
+  await child.exited;
+  await Promise.race([pumps, new Promise((resolve) => setTimeout(resolve, PIPE_GRACE_MS))]);
+  clearTimeout(killTimer);
+  for (const fd of Object.values(spool)) closeSync(fd);
+  const signal = child.signalCode === null ? null : String(child.signalCode);
+  ended = {
+    code: signal === null ? child.exitCode : null,
+    signal: signal?.startsWith("SIG") ? signal.slice(3) : signal,
+    endedAt: Date.now(),
+  };
+  writeJsonFile(join(folder, JOB_FILES.exit), ended);
+  const last = current as Socket | null;
+  if (last !== null && !last.destroyed) {
+    last.end(exitFrame(ended));
+    await new Promise((resolve) => {
+      last.once("close", resolve);
+      setTimeout(resolve, 2000);
+    });
+  }
+  server.close();
+  if (posix) rmSync(socketPath, { force: true });
+}

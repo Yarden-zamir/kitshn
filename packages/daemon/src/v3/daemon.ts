@@ -1,7 +1,10 @@
-// Daemon v3 wiring: the tables, the plugin host with the four built-in plugins, the link proxy, the plugin socket, the
-// backup engine and the `/connect` loop. `main.ts` loads this file after the start gate.
+// Daemon v3 wiring: the tables, the plugin host with the five built-in plugins, the link proxy, the plugin socket, the
+// session endpoint and the Jobs, the backup engine and the `/connect` loop. `main.ts` loads this file after the
+// start gate.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { LEASE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/edge/session";
+import { spawnSync } from "node:child_process";
 import {
   type Stats,
   chmodSync,
@@ -15,11 +18,13 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
+import { bindMetricsPort } from "../pin.ts";
 import type { Platform } from "../service.ts";
 import { refreshGlobalSkill } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
@@ -29,17 +34,23 @@ import {
   type JobRunner,
   type MachineIdentity,
   ExposureOutcomes,
+  LinkHealth,
   MachineInfo,
   PluginStates,
   connectLoop,
+  redeemOverLink,
 } from "./connect.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
+import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
-import { type Runner, bunRunner } from "./run.ts";
+import { type Argv, type Runner, bunRunner } from "./run.ts";
+import { probeEdge, probeTunnel, sessionProblem } from "./session-health.ts";
+import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
+import { keepCaKey, sshProblem } from "./ssh.ts";
 import {
   DEFAULT_ALLOWED_PLUGINS,
   OWNER_ONLY,
@@ -47,8 +58,8 @@ import {
   servePlugins,
   socketAccess,
 } from "./socket.ts";
-import { PLUGIN_NAME, V3_PROTOCOL } from "./protocol.ts";
-import type { DaemonConfig } from "./main.ts";
+import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
+import { type DaemonConfig, selfCommand } from "./main.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, compose builds, and the self-update. */
@@ -117,6 +128,54 @@ export interface DaemonOptions {
   readonly onDropped?: () => void;
   /** The external plugin names that may register on the plugin socket (`allowedPlugins`). */
   readonly allowedPlugins: ReadonlySet<string>;
+  /** The argv that starts this binary for a job-shim (`shimLauncher`). */
+  readonly shimCommand?: () => Promise<Argv>;
+  /** Where the session endpoint listens (`sessionListen`). */
+  readonly sessionListen?: SessionListen;
+  /** How often the daemon pings kitshn (`KEEPALIVE_MS`). */
+  readonly keepaliveMs?: number;
+}
+
+/** The machine paths of this platform; kitshn runs on Linux, macOS and Windows only (K-601). */
+const PLATFORM: Platform =
+  process.platform === "win32" || process.platform === "darwin" ? process.platform : "linux";
+
+/** A status pings kitshn for at most this long; `kitshn status` waits a little longer for the daemon. */
+export const STATUS_PING_MS = 2500;
+
+/**
+ * The argv that starts a job-shim. Under a systemd service, a stop of the daemon ends every process of its cgroup,
+ * so a shim starts in its own scope (`systemd-run --user --scope`) and outlives a restart and an update. Known limit:
+ * where that scope cannot start, a Job ends with the daemon service; the daemon logs it once. Revisit if a machine
+ * runs the daemon under another supervisor that kills its whole tree.
+ */
+export function shimLauncher(log: (text: string) => void): () => Promise<Argv> {
+  let launcher: Promise<Argv> | null = null;
+  return () =>
+    (launcher ??= (async () => {
+      if (process.platform !== "linux" || !process.env["INVOCATION_ID"]) return selfCommand();
+      const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect"];
+      const probe = spawnSync(scope[0]!, [...scope.slice(1), "true"], { stdio: "ignore" });
+      if (probe.status === 0) return [...scope, ...selfCommand()] as unknown as Argv;
+      log("systemd-run --user --scope does not work here, so a restart of the daemon service ends its Jobs");
+      return selfCommand();
+    })());
+}
+
+/**
+ * Where the session endpoint listens: `session.sock` in the data folder, which only the tunnel of this user reaches,
+ * or on Windows a loopback port that stays the same across starts (`session-port` in the data folder).
+ */
+export async function sessionListen(data: string, platform = process.platform): Promise<SessionListen> {
+  if (platform !== "win32") return { unix: join(data, "session.sock") };
+  const file = join(data, "session-port");
+  const kept = existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : 0;
+  const port =
+    (Number.isInteger(kept) && kept > 0 && kept < 65536 ? await bindMetricsPort(kept) : null) ??
+    (await bindMetricsPort(0));
+  if (port === null) throw new Error("no free loopback port for the session endpoint");
+  writeFileSync(file, String(port), { mode: 0o600 });
+  return { port };
 }
 
 /**
@@ -419,11 +478,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   });
   const localhost = localhostPlugin({ data });
   const machine = new MachineInfo(identity.machineId);
+  const listen = options.sessionListen ?? (await sessionListen(data));
+  const sessionService: Service =
+    "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
+  const placeId = identity.machineId as CardId;
   const host = new PluginHost([
     composePlugin({ data, runner, access }),
     localhost,
     portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
+    execPlugin(placeId, machine, () => sessionService),
   ]);
+  // The session host follows the zone of `accepted`.
+  machine.onChange(() => host.refreshExposures());
   const env: BackupEnv = {
     runner,
     data,
@@ -436,6 +502,70 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   let current: Connection | null = null;
   /** Whether kitshn accepted the current connection. */
   let accepted = false;
+  const health = new LinkHealth();
+  const jobs = new Jobs({
+    data,
+    shimCommand: options.shimCommand ?? shimLauncher(log),
+    log,
+    report: (jobId, event) => current?.reportJob(jobId, event) ?? false,
+  });
+  // A restarted daemon follows the Jobs that still run, and reports the ones that ended or are lost.
+  await jobs.recover();
+  const sessions = new SessionServer({
+    jobs,
+    host,
+    redeem: (request) => redeemOverLink(() => current, request),
+    log,
+    home: homedir(),
+  });
+  sessions.listen(listen);
+
+  /** Why direct Sessions and `exec.ssh` do not work; the Worker hears the first in `status`. */
+  let problems: { session: string | null; ssh: string | null } = { session: null, ssh: null };
+  let checking = false;
+  const checkSessions = async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      // A TCP probe of sshd shows in its log, so only `kitshn status` makes one (`status` below).
+      const ssh = await sshProblem(data, PLATFORM, async () => true);
+      const tunnel = await probeTunnel(data);
+      const { zone } = machine.get();
+      const session = sessionProblem({
+        placeId,
+        hostname: zone === null ? null : sessionHostname(placeId, zone),
+        zone,
+        tunnel,
+        edge: tunnel === "down" ? await probeEdge() : null,
+        exposure: exposures.get(SESSION_EXPOSURE_PLUGIN),
+        ssh,
+      });
+      const changed = session !== problems.session;
+      problems = { session, ssh };
+      if (changed) current?.refreshStatus();
+    } finally {
+      checking = false;
+    }
+  };
+  exposures.onChange((plugin) => {
+    if (plugin === SESSION_EXPOSURE_PLUGIN) void checkSessions();
+  });
+  const sessionCheck = setInterval(() => void checkSessions(), 60_000);
+  // The lease: a machine that hears nothing from kitshn for `LEASE_MS` cannot hear a revoke, so it closes its
+  // Sessions. A detached Job keeps running.
+  const lease = setInterval(() => {
+    if (!health.pings || health.lastHeardAt === null || Date.now() - health.lastHeardAt <= LEASE_MS) return;
+    const closed = sessions.close(null, SESSION_CLOSE.lease, "this machine heard nothing from kitshn");
+    if (closed > 0) log(`closed ${closed} Sessions: kitshn was silent for ${LEASE_MS / 1000} s (the lease)`);
+  }, 10_000);
+  const prune = setInterval(() => jobs.prune(), 3600_000);
+  const stopSessions = () => {
+    clearInterval(sessionCheck);
+    clearInterval(lease);
+    clearInterval(prune);
+    sessions.stop();
+    jobs.close();
+  };
   const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
   const links = await serveLinks(
     linkSocket,
@@ -443,6 +573,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       reach,
       token: () => identity,
       log,
+      zone: () => machine.get().zone,
       audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
     },
     pluginAccess,
@@ -464,21 +595,30 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         identity,
         allowedPlugins: options.allowedPlugins,
         log,
-        status: () => ({
-          version: options.version,
-          protocol: V3_PROTOCOL,
-          connected: accepted,
-          machineId: identity.machineId,
-          ...machine.get(),
-          server: identity.server,
-          plugins: host.report(),
-          grantsCount: grants.size,
-        }),
+        status: async () => {
+          const pingMs = (await current?.ping(STATUS_PING_MS)) ?? null;
+          return {
+            version: options.version,
+            protocol: V3_PROTOCOL,
+            // A live check: a Worker that answers pings must answer this one.
+            connected: accepted && (pingMs !== null || !health.pings),
+            machineId: identity.machineId,
+            ...machine.get(),
+            server: identity.server,
+            plugins: host.report(),
+            grantsCount: grants.size,
+            link: { lastHeardAt: health.lastHeardAt, pingMs },
+            sessionProblem: problems.session,
+            sshProblem: await sshProblem(data, PLATFORM),
+            linkSocket,
+          };
+        },
       },
       pluginAccess,
     );
   } catch (err) {
     links.stop();
+    stopSessions();
     throw err;
   }
 
@@ -506,10 +646,16 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       states,
       exposures,
       jobs: jobRunner(host, env, options.update, { identity, access }),
+      exec: execPort(jobs, sessions, { home: homedir() }),
+      health,
+      ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
+      sessionProblem: () => problems.session,
       log,
       onAccepted: (handshake) => {
         accepted = true;
         machine.accept(handshake);
+        keepCaKey(data, handshake.sshCaPublicKey);
+        void checkSessions();
         options.onAccepted?.();
       },
     },
@@ -529,6 +675,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     clearInterval(probe);
     links.stop();
     plugins.stop();
+    stopSessions();
   };
 }
 

@@ -1,0 +1,174 @@
+import type { JobId } from "@kitshn/core/client";
+import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { selfCommand } from "./main.ts";
+import { JOB_FILES, type ShimExit } from "./job-shim.ts";
+import { type JobEvent, type JobSink, Jobs, utf8Prefix } from "./jobs.ts";
+import { tempFolder, until } from "./testkit.ts";
+
+const J = (id: string) => id as JobId;
+
+/** Jobs in a temp folder with real job-shims; `connected` says whether reports reach kitshn. */
+function jobsIn(data = tempFolder(), connected = { value: true }) {
+  const reports: Array<{ jobId: string; event: JobEvent }> = [];
+  const jobs = new Jobs({
+    data,
+    shimCommand: async () => selfCommand(),
+    log: () => {},
+    report: (jobId, event) => {
+      if (!connected.value) return false;
+      reports.push({ jobId, event });
+      return true;
+    },
+  });
+  onTestFinished(() => jobs.close());
+  return { jobs, data, reports, connected };
+}
+
+function collect() {
+  const text = { stdout: "", stderr: "" };
+  let exit: ShimExit | null = null;
+  const sink: JobSink = {
+    async output(bytes, channel) {
+      text[channel] += new TextDecoder().decode(bytes);
+    },
+    exit(end) {
+      exit = end;
+    },
+    replaced() {},
+  };
+  return { sink, text, exit: () => exit };
+}
+
+const sh = (script: string, stdin = false) => ({
+  argv: ["sh", "-c", script] as [string, ...string[]],
+  cwd: "/",
+  env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+  stdin,
+});
+
+describe.skipIf(process.platform === "win32")("Jobs and the job-shim", () => {
+  it("runs a process in a shim: live output, the real exit, the spool and the reports", async () => {
+    const { jobs, reports } = jobsIn();
+    const seen = collect();
+    const handle = await jobs.start(J("j1"), sh("echo out; echo err >&2; exit 7"), seen.sink);
+    const exit = await handle.ended;
+    expect(exit).toMatchObject({ code: 7, signal: null });
+    await until(() => seen.exit() !== null, "the exit of the sink");
+    expect(seen.text).toEqual({ stdout: "out\n", stderr: "err\n" });
+    await until(() => reports.length === 2, "two reports");
+    expect(reports).toEqual([
+      { jobId: "j1", event: { kind: "start" } },
+      { jobId: "j1", event: { kind: "exit", code: 7, signal: null } },
+    ]);
+    const folder = jobs.folder("j1");
+    expect(statSync(join(folder, JOB_FILES.out)).mode & 0o777).toBe(0o600);
+    expect(jobs.output(J("j1"), { out: 0, err: 0 }, 1024)).toEqual({
+      out: "out\n",
+      err: "err\n",
+      next: { out: 4, err: 4 },
+      done: true,
+    });
+    // A job id runs once.
+    await expect(jobs.start(J("j1"), sh("true"))).rejects.toThrow("already ran");
+  });
+
+  it("passes stdin through, and a stop ends the whole process group", async () => {
+    const { jobs } = jobsIn();
+    const seen = collect();
+    const echo = await jobs.start(J("cat"), sh("cat", true), seen.sink);
+    await echo.stdin(new TextEncoder().encode("hello\n"));
+    await echo.endStdin();
+    expect(await echo.ended).toMatchObject({ code: 0 });
+    await until(() => seen.text.stdout === "hello\n", "the echoed stdin");
+    // A child in the background of the program goes too.
+    const group = await jobs.start(J("group"), sh("sleep 30 & echo $! ; wait"), collect().sink);
+    await until(
+      () => readFileSync(join(jobs.folder("group"), JOB_FILES.out), "utf8").includes("\n"),
+      "the pid",
+    );
+    const child = Number(readFileSync(join(jobs.folder("group"), JOB_FILES.out), "utf8").trim());
+    await jobs.stop(J("group"), "TERM");
+    expect(await group.ended).toMatchObject({ code: null, signal: "TERM" });
+    await until(() => {
+      try {
+        process.kill(child, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, "the end of the child in the background");
+  });
+
+  it("keeps a Job running across a daemon restart, and the new daemon hears its end", async () => {
+    const first = jobsIn();
+    await first.jobs.start(J("long"), sh("echo a; sleep 0.4; echo b; exit 3"));
+    // The daemon stops: the shim keeps its program running.
+    first.jobs.close();
+    const second = jobsIn(first.data);
+    await second.jobs.recover();
+    const handle = second.jobs.get(J("long"));
+    expect(handle).not.toBeNull();
+    expect(await handle!.ended).toMatchObject({ code: 3 });
+    await until(() => second.reports.length === 1, "the exit report");
+    expect(second.reports).toEqual([{ jobId: "long", event: { kind: "exit", code: 3, signal: null } }]);
+    expect(second.jobs.output(J("long"), { out: 0, err: 0 }, 100).out).toBe("a\nb\n");
+  });
+
+  it("reports a Job lost when its shim is gone with no end, and a failed start with its reason", async () => {
+    const { jobs, data, reports } = jobsIn();
+    const folder = jobs.folder("gone");
+    mkdirSync(folder, { recursive: true });
+    // A shim pid that no process has.
+    writeFileSync(
+      join(folder, JOB_FILES.info),
+      JSON.stringify({ v: 1, jobId: "gone", shimPid: 2 ** 22 + 7, childPid: 2 ** 22 + 8, startedAt: 1 }),
+    );
+    await jobs.recover();
+    expect(reports).toEqual([{ jobId: "gone", event: { kind: "lost" } }]);
+    expect(JSON.parse(readFileSync(join(folder, JOB_FILES.exit), "utf8"))).toMatchObject({ lost: true });
+    await expect(jobs.start(J("bad"), { ...sh(""), argv: ["/no/such/program"] })).rejects.toThrow();
+    expect(reports.at(-1)).toEqual({ jobId: "bad", event: { kind: "exit", code: null, signal: null } });
+    expect(existsSync(join(data, "jobs"))).toBe(true);
+  });
+
+  it("keeps an end that kitshn did not hear on disk until the next connection", async () => {
+    const { jobs, reports, connected } = jobsIn(tempFolder(), { value: false });
+    const handle = await jobs.start(J("quiet"), sh("exit 0"));
+    await handle.ended;
+    expect(reports).toEqual([]);
+    connected.value = true;
+    jobs.flushReports();
+    expect(reports).toEqual([{ jobId: "quiet", event: { kind: "exit", code: 0, signal: null } }]);
+    // Heard once: a second accept sends nothing again.
+    jobs.flushReports();
+    expect(reports).toHaveLength(1);
+  });
+});
+
+describe("jobs.output", () => {
+  it("pages the spool by byte offsets and never splits a character", () => {
+    const { jobs } = jobsIn();
+    const folder = jobs.folder("paged");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, JOB_FILES.info), "{}");
+    writeFileSync(join(folder, JOB_FILES.out), "aé€b");
+    writeFileSync(join(folder, JOB_FILES.err), "");
+    // "a" is 1 byte, "é" 2, "€" 3: 4 bytes end inside the "€".
+    const first = jobs.output(J("paged"), { out: 0, err: 0 }, 4);
+    expect(first).toEqual({ out: "aé", err: "", next: { out: 3, err: 0 }, done: false });
+    const rest = jobs.output(J("paged"), first.next, 100);
+    expect(rest).toMatchObject({ out: "€b", next: { out: 7, err: 0 }, done: false });
+    writeFileSync(join(folder, JOB_FILES.exit), JSON.stringify({ code: 0, signal: null, endedAt: 1 }));
+    expect(jobs.output(J("paged"), rest.next, 100).done).toBe(true);
+    expect(() => jobs.output(J("none"), { out: 0, err: 0 }, 1)).toThrow("has no output");
+  });
+
+  it("cuts a UTF-8 tail only inside a character", () => {
+    const bytes = new TextEncoder().encode("x€");
+    expect(utf8Prefix(bytes)).toBe(4);
+    expect(utf8Prefix(bytes.subarray(0, 3))).toBe(1);
+    expect(utf8Prefix(new TextEncoder().encode("abc"))).toBe(3);
+  });
+});

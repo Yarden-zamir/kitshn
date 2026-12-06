@@ -1,0 +1,531 @@
+// The Jobs of this machine (docs/v3/architecture.md section 4, plan #401). A Job that runs a process lives in a
+// job-shim (job-shim.ts); the daemon holds one connection to each running shim, so it hears every end, and a Session
+// attaches to that connection. A Job folder in `<data>/jobs/` holds the spool and the end, so `jobs.output` reads it
+// after the process ended and a restarted daemon finds its shims again. A Session with no process (`ssh`, `forward`,
+// `connect`, a plugin op) gets a folder too, so a restart reports it `lost` instead of leaving it running.
+import type { JobId } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
+import {
+  type Stats,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { type Socket, connect } from "node:net";
+import { join } from "node:path";
+import type { SignalName } from "@kitshn/edge/session";
+import {
+  JOB_FILES,
+  type ShimExit,
+  type ShimInfo,
+  type ShimSpec,
+  WireReader,
+  shimSocket,
+  wireFrame,
+  writeJsonFile,
+} from "./job-shim.ts";
+import type { ExitStatus } from "./plugin.ts";
+import type { DaemonV3Message, JobOutput } from "./protocol.ts";
+import { type Argv, errorText } from "./run.ts";
+
+export type JobEvent = Extract<DaemonV3Message, { type: "job-report" }>["event"];
+
+/** A new shim answers this fast, or its Job fails to start. */
+const SHIM_START_MS = 15_000;
+/** The folder of a Job that ended and that kitshn heard stays this long, so `jobs.output` can read its spool. */
+export const JOB_KEEP_MS = 7 * 24 * 3600_000;
+
+/** A process of a Job, as the job spec of the Worker makes it (`processOf` of sessions.ts). */
+export interface JobProcess {
+  readonly argv: readonly [string, ...string[]];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly stdin: boolean;
+}
+
+/** Where the output of a running Job goes: the Session that started it or attached to it. */
+export interface JobSink {
+  /** Resolves when the client may take more, so the program waits for a slow client. */
+  output(bytes: Uint8Array, channel: "stdout" | "stderr"): Promise<void>;
+  exit(exit: ShimExit): void;
+  /** A newer Session attached, so this one gets nothing more. */
+  replaced(): void;
+}
+
+export interface JobsOptions {
+  /** The daemon's private data folder; Job folders go in `jobs/` there. */
+  readonly data: string;
+  /** The argv that starts this binary; `job-shim <folder>` follows it. */
+  readonly shimCommand: () => Promise<Argv>;
+  readonly log: (text: string) => void;
+  /** Sends a `job-report`. False when the daemon has no connection to kitshn, so the end waits for the next one. */
+  readonly report: (jobId: JobId, event: JobEvent) => boolean;
+  readonly now?: () => number;
+}
+
+const statusOf = (exit: ShimExit): JobEvent =>
+  exit.lost === true ? { kind: "lost" } : { kind: "exit", code: exit.code, signal: exit.signal };
+
+function readJson<T>(file: string): T | null {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process runs as another user, so it is alive.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/** The longest start of `bytes` that ends on a whole UTF-8 character, so a page never splits one. */
+export function utf8Prefix(bytes: Uint8Array): number {
+  const end = bytes.byteLength;
+  // A character has at most 4 bytes: look at the last 3 for the lead byte of a cut one.
+  for (let back = 1; back <= Math.min(3, end); back++) {
+    const byte = bytes[end - back]!;
+    if ((byte & 0xc0) === 0x80) continue;
+    const size = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return size > back ? end - back : end;
+  }
+  return end;
+}
+
+function readSpool(file: string, from: number, max: number): Uint8Array {
+  let stat: Stats;
+  try {
+    stat = statSync(file);
+  } catch {
+    return new Uint8Array(0);
+  }
+  const length = Math.max(0, Math.min(max, stat.size - from));
+  if (length === 0) return new Uint8Array(0);
+  const bytes = new Uint8Array(length);
+  const fd = openSync(file, "r");
+  try {
+    const read = readSync(fd, bytes, 0, length, from);
+    return bytes.subarray(0, read);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A running Job of this daemon: the connection to its shim. */
+export class JobHandle {
+  #socket: Socket | null = null;
+  #sink: JobSink | null = null;
+  #ended: ShimExit | null = null;
+  #settle: (exit: ShimExit) => void = () => {};
+  /** The end of the process. */
+  readonly ended: Promise<ShimExit>;
+
+  constructor(
+    readonly jobId: JobId,
+    readonly folder: string,
+    private readonly log: (text: string) => void,
+  ) {
+    this.ended = new Promise((resolve) => (this.#settle = resolve));
+  }
+
+  get running() {
+    return this.#ended === null;
+  }
+
+  /** Connects to the shim. Resolves false when nothing listens. */
+  connect(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const socket = connect(shimSocket(this.folder));
+      socket.once("error", () => resolve(false));
+      socket.once("connect", () => {
+        this.#socket = socket;
+        resolve(true);
+        this.#read(socket);
+      });
+    });
+  }
+
+  #read(socket: Socket) {
+    const reader = new WireReader();
+    let queue: Promise<void> = Promise.resolve();
+    socket.on("data", (chunk: Buffer) => {
+      let frames;
+      try {
+        frames = reader.push(chunk);
+      } catch (error) {
+        this.log(`the shim of the Job ${this.jobId} sent a broken frame: ${errorText(error)}`);
+        socket.destroy();
+        return;
+      }
+      // One chunk at a time: the socket waits while the Session has no credit, and so does the program.
+      socket.pause();
+      queue = queue.then(async () => {
+        for (const frame of frames) {
+          if (frame.channel === "stdout" || frame.channel === "stderr")
+            await this.#sink?.output(frame.bytes, frame.channel).catch(() => {});
+          else if (frame.channel === "exit")
+            this.#end({ code: frame.code, signal: frame.signal, endedAt: Date.now() });
+        }
+        socket.resume();
+      });
+    });
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => {
+      if (this.#socket === socket) this.#socket = null;
+      void queue.then(() => this.recheck());
+    });
+  }
+
+  /** The shim connection closed or never opened: read the end it wrote, connect again, or call the Job lost. */
+  async recheck() {
+    if (this.#ended !== null) return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const exit = readJson<ShimExit>(join(this.folder, JOB_FILES.exit));
+      if (exit !== null) return this.#end(exit);
+      const info = readJson<ShimInfo>(join(this.folder, JOB_FILES.info));
+      if (info === null || !alive(info.shimPid)) break;
+      await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+      if (await this.connect()) return;
+    }
+    const exit = readJson<ShimExit>(join(this.folder, JOB_FILES.exit));
+    this.#end(exit ?? { code: null, signal: null, lost: true, endedAt: Date.now() });
+  }
+
+  #end(exit: ShimExit) {
+    if (this.#ended !== null) return;
+    this.#ended = exit;
+    this.#sink?.exit(exit);
+    this.#sink = null;
+    this.#settle(exit);
+  }
+
+  /** Sends the output to `sink` from now on; a Session that attached before gets `replaced`. */
+  attach(sink: JobSink) {
+    if (this.#ended !== null) return sink.exit(this.#ended);
+    const before = this.#sink;
+    this.#sink = sink;
+    before?.replaced();
+  }
+
+  /** Stops sending to `sink`; the output goes only to the spool until another Session attaches. */
+  detach(sink: JobSink) {
+    if (this.#sink === sink) this.#sink = null;
+  }
+
+  #write(frame: Parameters<typeof wireFrame>[0]): Promise<void> {
+    const socket = this.#socket;
+    if (socket === null || socket.destroyed) return Promise.resolve();
+    return new Promise((resolve) => socket.write(wireFrame(frame), () => resolve()));
+  }
+
+  /** Writes stdin. Resolves when the shim socket took it, which is when the client gets credit again. */
+  stdin(bytes: Uint8Array): Promise<void> {
+    return this.#write({ channel: "stdin", stream: 0, bytes });
+  }
+
+  endStdin(): Promise<void> {
+    return this.#write({ channel: "close", stream: 0 });
+  }
+
+  signal(name: SignalName): Promise<void> {
+    return this.#write({ channel: "signal", stream: 0, name });
+  }
+
+  /** The daemon stops: the shim and its program keep running. */
+  disconnect() {
+    this.#socket?.removeAllListeners("close");
+    this.#socket?.destroy();
+    this.#socket = null;
+  }
+}
+
+export class Jobs {
+  readonly #running = new Map<JobId, JobHandle>();
+  readonly #root: string;
+  readonly #now: () => number;
+
+  constructor(private readonly options: JobsOptions) {
+    this.#root = join(options.data, "jobs");
+    this.#now = options.now ?? Date.now;
+  }
+
+  /** The folder of a Job: a hash of its id, so any stored id makes a short path for its socket. */
+  folder(jobId: string): string {
+    return join(this.#root, createHash("sha256").update(jobId).digest("hex").slice(0, 16));
+  }
+
+  get(jobId: JobId): JobHandle | null {
+    return this.#running.get(jobId) ?? null;
+  }
+
+  #newFolder(jobId: JobId): string {
+    mkdirSync(this.#root, { recursive: true, mode: 0o700 });
+    const folder = this.folder(jobId);
+    // A job id runs once: a Pass or a job-start that comes twice never starts the program twice.
+    if (existsSync(folder)) throw new Error(`the Job ${jobId} already ran on this machine`);
+    mkdirSync(folder, { mode: 0o700 });
+    return folder;
+  }
+
+  /**
+   * Starts the process of a Job in a new job-shim, with its output going to `sink` from the first byte. Resolves once
+   * the process runs; throws with the reason when it could not start, after it recorded that end.
+   */
+  async start(jobId: JobId, process: JobProcess, sink?: JobSink): Promise<JobHandle> {
+    const folder = this.#newFolder(jobId);
+    const spec: ShimSpec = { jobId, ...process };
+    const shim = Bun.spawn([...(await this.options.shimCommand()), "job-shim", folder], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      // Its own session (POSIX) or no console (Windows), so the end of the daemon's process group, terminal or
+      // console never reaches the Job. Known limits, untested on a machine: Task Scheduler can end a shim with the
+      // daemon task when it holds the task in a Job Object (revisit with CREATE_BREAKAWAY_FROM_JOB if Windows Jobs
+      // show up `lost` after a restart), and launchd ends only the process group of the daemon, which a shim left
+      // (revisit if macOS Jobs show up `lost` after an update).
+      detached: true,
+      windowsHide: true,
+    });
+    shim.stdin.write(JSON.stringify(spec));
+    await shim.stdin.end();
+    const answer = await firstLine(shim.stdout, SHIM_START_MS);
+    // A shim that hangs before it answers never gets its Job: it and any program it started go.
+    if (answer === null) killShim(shim, folder);
+    // The shim says nothing more; it keeps running after the daemon.
+    void shim.stdout.cancel().catch(() => {});
+    const problem = answer === null ? (await textOf(shim.stderr, 2000)).trim() : null;
+    void shim.stderr.cancel().catch(() => {});
+    shim.unref();
+    const ready = answer !== null && readAnswer(answer);
+    if (ready === false || ready.ready !== true) {
+      const error =
+        ready === false
+          ? `the job-shim did not start${problem ? `: ${problem.slice(-500)}` : ""}`
+          : (ready.error ?? "the job-shim answered no ready");
+      if (!existsSync(join(folder, JOB_FILES.exit)))
+        writeJsonFile(join(folder, JOB_FILES.exit), {
+          code: null,
+          signal: null,
+          error,
+          endedAt: this.#now(),
+        } satisfies ShimExit);
+      this.#report(jobId, folder);
+      throw new Error(error);
+    }
+    const handle = new JobHandle(jobId, folder, this.options.log);
+    if (sink !== undefined) handle.attach(sink);
+    // A shim that went at once (a short program, with no daemon to wait for) left its end on disk.
+    if (!(await handle.connect())) void handle.recheck();
+    this.#track(handle);
+    this.options.report(jobId, { kind: "start" });
+    return handle;
+  }
+
+  #track(handle: JobHandle) {
+    this.#running.set(handle.jobId, handle);
+    void handle.ended.then((exit) => {
+      this.#running.delete(handle.jobId);
+      if (exit.lost === true) writeJsonFile(join(handle.folder, JOB_FILES.exit), exit);
+      this.#report(handle.jobId, handle.folder);
+    });
+  }
+
+  /** Sends the end of a Job that kitshn has not heard yet; it waits on disk when the daemon has no connection. */
+  #report(jobId: JobId, folder: string) {
+    if (existsSync(join(folder, JOB_FILES.reported))) return;
+    const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
+    if (exit === null) return;
+    if (this.options.report(jobId, statusOf(exit))) writeFileSync(join(folder, JOB_FILES.reported), "");
+  }
+
+  /** A Session with no process opened: its folder marks it, so a restart reports it `lost`. */
+  openSession(jobId: JobId) {
+    writeJsonFile(join(this.#newFolder(jobId), JOB_FILES.session), { jobId, startedAt: this.#now() });
+    this.options.report(jobId, { kind: "start" });
+  }
+
+  /** A Session with no process closed. */
+  closeSession(jobId: JobId, status: ExitStatus) {
+    const folder = this.folder(jobId);
+    if (!existsSync(folder) || existsSync(join(folder, JOB_FILES.exit))) return;
+    writeJsonFile(join(folder, JOB_FILES.exit), { ...status, endedAt: this.#now() } satisfies ShimExit);
+    this.#report(jobId, folder);
+  }
+
+  /** Signals a running Job. */
+  async stop(jobId: JobId, signal: SignalName): Promise<void> {
+    const handle = this.#running.get(jobId);
+    if (handle === undefined) throw new Error(`no process of the Job ${jobId} runs on this machine`);
+    await handle.signal(signal);
+  }
+
+  /** `jobs.output`: the spool from byte offsets, at most `maxBytes` of stdout and stderr together. */
+  output(jobId: JobId, from: { readonly out: number; readonly err: number }, maxBytes: number): JobOutput {
+    const folder = this.folder(jobId);
+    if (!existsSync(join(folder, JOB_FILES.info)))
+      throw new Error(
+        `the Job ${jobId} has no output on this machine (it ran no process, or its folder expired)`,
+      );
+    const files = { out: join(folder, JOB_FILES.out), err: join(folder, JOB_FILES.err) };
+    const size = (file: string) => (existsSync(file) ? statSync(file).size : 0);
+    // Each stream gets half, and the other one takes what a stream leaves.
+    const half = Math.ceil(maxBytes / 2);
+    const outWant = Math.max(0, size(files.out) - from.out);
+    const errWant = Math.max(0, size(files.err) - from.err);
+    const outMax = Math.min(outWant, Math.max(half, maxBytes - errWant));
+    const out = readSpool(files.out, from.out, outMax);
+    const err = readSpool(files.err, from.err, maxBytes - out.byteLength);
+    const outEnd = outWant <= out.byteLength ? out.byteLength : utf8Prefix(out);
+    const errEnd = errWant <= err.byteLength ? err.byteLength : utf8Prefix(err);
+    const next = { out: from.out + outEnd, err: from.err + errEnd };
+    const decoder = new TextDecoder();
+    return {
+      out: decoder.decode(out.subarray(0, outEnd)),
+      err: decoder.decode(err.subarray(0, errEnd)),
+      next,
+      done:
+        existsSync(join(folder, JOB_FILES.exit)) &&
+        next.out >= size(files.out) &&
+        next.err >= size(files.err),
+    };
+  }
+
+  /**
+   * At start: connects to every shim that still runs, and settles the rest. A shim that is gone with no end makes its
+   * Job `lost`, and so does a Session that was open when the daemon stopped. Old folders that kitshn heard go.
+   */
+  async recover(): Promise<void> {
+    if (!existsSync(this.#root)) return;
+    for (const name of readdirSync(this.#root)) {
+      const folder = join(this.#root, name);
+      const info = readJson<ShimInfo>(join(folder, JOB_FILES.info));
+      const session = readJson<{ jobId: JobId }>(join(folder, JOB_FILES.session));
+      const jobId = (info?.jobId ?? session?.jobId) as JobId | undefined;
+      if (jobId === undefined) {
+        // A shim that never answered: its start failed and kitshn heard that from the caller.
+        rmSync(folder, { recursive: true, force: true });
+        continue;
+      }
+      if (existsSync(join(folder, JOB_FILES.exit))) {
+        this.#report(jobId, folder);
+        continue;
+      }
+      if (info !== null) {
+        const handle = new JobHandle(jobId, folder, this.options.log);
+        if (await handle.connect()) {
+          this.#track(handle);
+          this.options.log(`the Job ${jobId} still runs; the daemon follows it again`);
+          continue;
+        }
+        const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
+        if (exit !== null) {
+          this.#report(jobId, folder);
+          continue;
+        }
+      }
+      writeJsonFile(join(folder, JOB_FILES.exit), {
+        code: null,
+        signal: null,
+        lost: true,
+        endedAt: this.#now(),
+      } satisfies ShimExit);
+      this.options.log(`the Job ${jobId} is lost: its shim is gone and left no end`);
+      this.#report(jobId, folder);
+    }
+    this.prune();
+  }
+
+  /** Sends each end that kitshn has not heard yet: after a connection is accepted. */
+  flushReports() {
+    if (!existsSync(this.#root)) return;
+    for (const name of readdirSync(this.#root)) {
+      const folder = join(this.#root, name);
+      if (existsSync(join(folder, JOB_FILES.reported)) || !existsSync(join(folder, JOB_FILES.exit))) continue;
+      const jobId =
+        readJson<ShimInfo>(join(folder, JOB_FILES.info))?.jobId ??
+        readJson<{ jobId: string }>(join(folder, JOB_FILES.session))?.jobId;
+      if (jobId !== undefined) this.#report(jobId as JobId, folder);
+    }
+  }
+
+  /** Drops the folders of Jobs that ended more than `JOB_KEEP_MS` ago and that kitshn heard. */
+  prune() {
+    if (!existsSync(this.#root)) return;
+    for (const name of readdirSync(this.#root)) {
+      const folder = join(this.#root, name);
+      const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
+      if (
+        exit !== null &&
+        existsSync(join(folder, JOB_FILES.reported)) &&
+        this.#now() - exit.endedAt > JOB_KEEP_MS
+      )
+        rmSync(folder, { recursive: true, force: true });
+    }
+  }
+
+  /** The daemon stops: every shim keeps its program running. */
+  close() {
+    for (const handle of this.#running.values()) handle.disconnect();
+    this.#running.clear();
+  }
+}
+
+/** The answer line of a shim; a line that is no JSON object reads as an answer with no ready. */
+function readAnswer(line: string): { ready?: boolean; error?: string } {
+  try {
+    const value: unknown = JSON.parse(line);
+    return typeof value === "object" && value !== null ? value : {};
+  } catch {
+    return { error: `the job-shim answered ${line.slice(0, 200)}` };
+  }
+}
+
+function killShim(shim: Bun.Subprocess, folder: string) {
+  shim.kill("SIGKILL");
+  const info = readJson<ShimInfo>(join(folder, JOB_FILES.info));
+  if (info === null) return;
+  try {
+    if (process.platform === "win32") process.kill(info.childPid);
+    else process.kill(-info.childPid, "SIGKILL");
+  } catch {
+    // It never ran, or it is gone.
+  }
+}
+
+/** The first line of a stream, or null when it ends or `timeoutMs` passes first. */
+async function firstLine(stream: ReadableStream<Uint8Array>, timeoutMs: number): Promise<string | null> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
+  try {
+    for (;;) {
+      const read = await Promise.race([reader.read(), timeout]);
+      if (read === null || read.done) return null;
+      text += decoder.decode(read.value, { stream: true });
+      const newline = text.indexOf("\n");
+      if (newline >= 0) return text.slice(0, newline);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function textOf(stream: ReadableStream<Uint8Array>, timeoutMs: number): Promise<string> {
+  return Promise.race([
+    new Response(stream).text(),
+    new Promise<string>((resolve) => setTimeout(() => resolve(""), timeoutMs)),
+  ]).catch(() => "");
+}
