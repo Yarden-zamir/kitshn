@@ -1016,8 +1016,8 @@ export function RoomsMap(props: RoomsMapProps) {
     from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
 
   /** Moves cards; a Folder that they leave empty goes, and its window closes. */
-  const moveAll = async (cards: readonly Card[], toRoomId: RoomId) => {
-    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId);
+  const moveAll = async (cards: readonly Card[], toRoomId: RoomId, intent?: string) => {
+    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, { intent });
     if (dismantled.length > 0) setOpenFolder((id) => (id !== null && dismantled.includes(id) ? null : id));
     return ok;
   };
@@ -3112,10 +3112,10 @@ export function RoomsMap(props: RoomsMapProps) {
             pauseMode={snapshot.pauseMode}
             always
             foot="Read only here. Open the card to edit Wires."
-            onMove={(toRoomId) => {
+            onMove={(toRoomId, intent) => {
               setMoving(null);
               land(cardTarget(movingCard.id));
-              void moveAll([movingCard], toRoomId);
+              void moveAll([movingCard], toRoomId, intent);
             }}
           />
         </Dialog>

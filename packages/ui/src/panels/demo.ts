@@ -64,18 +64,27 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
     name: "compose",
     version: "3.0.0",
     scope: "builtin",
-    ops: [...ops("compose", "use", ["status"]), ...ops("compose", "control", ["deploy", "stop"])],
+    ops: [
+      ...ops("compose", "use", ["status", "logs"]),
+      ...ops("compose", "use", ["logs_live"], "session"),
+      ...ops("compose", "control", ["deploy", "stop"]),
+    ],
   },
   { name: "localhost", version: "3.0.0", scope: "builtin", ops: ops("localhost", "use", ["open"]) },
   { name: "ports", version: "3.0.0", scope: "builtin", ops: ops("ports", "view", ["list"]) },
-  { name: "exec", version: "3.0.0", scope: "builtin", ops: ops("exec", "control", ["run"], "stream") },
+  {
+    name: "exec",
+    version: "3.0.0",
+    scope: "builtin",
+    ops: ops("exec", "control", ["run", "ssh", "forward"]),
+  },
   ...(external
     ? [
         {
           name: "t3",
           version: "0.9.2",
           scope: "external" as const,
-          ops: [...ops("t3", "use", ["threads"]), ...ops("t3", "control", ["send"], "stream")],
+          ops: [...ops("t3", "use", ["threads"]), ...ops("t3", "control", ["send", "restart_server"])],
         },
       ]
     : []),

@@ -2003,10 +2003,38 @@ button.chip:hover .chip-tag {
   }
 }
 
-/* --- Card panel operations: Problems, Deploys / Jobs, App lifecycle ------------------------------------------- */
+/* --- Card panel operations: Problems, Actions, Deploys / Jobs, App lifecycle ---------------------------------- */
 .card-ops {
   display: grid;
   gap: 6px;
+}
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* The output of one Job under its list (CardJobs.tsx). */
+.job-output {
+  display: grid;
+  gap: 6px;
+}
+/* The "Why?" step of an action that makes an Ask, and the params of an Action (ActionGate.tsx, CardJobs.tsx). */
+.ask-why {
+  display: grid;
+  gap: 8px;
+}
+.ask-why p {
+  margin: 0;
+}
+.ask-why-what {
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.ask-why-hint {
+  font-size: 0.78rem;
+}
+.action-enum {
+  flex-wrap: wrap;
 }
 .card-ops-hint {
   margin: 0;
@@ -2563,12 +2591,6 @@ button.chip:hover .chip-tag {
   align-items: center;
   gap: 8px;
   margin: 0;
-}
-.pending-reason {
-  margin: 0;
-  padding: 6px 10px;
-  border-left: 3px solid var(--ink);
-  background: var(--raised);
 }
 @media (prefers-reduced-motion: reduce) {
   .pending-line {

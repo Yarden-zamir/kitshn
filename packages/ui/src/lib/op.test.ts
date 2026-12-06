@@ -3,7 +3,7 @@ import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { callOp, callStreamOp, OpTransportError } from "./op.ts";
+import { callOp, callPluginOp, OpTransportError } from "./op.ts";
 
 function mockFetch(body: unknown, status = 200) {
   const fetch = vi.fn(
@@ -134,31 +134,14 @@ describe("callOp", () => {
   });
 });
 
-describe("callStreamOp", () => {
-  it("routes a passkey stream to /op/passkey/<name> and answers its bytes", async () => {
-    const fetch = vi.fn(
-      async (_url: string, _init: RequestInit) =>
-        new Response("web-1 | up\n", { headers: { "content-type": "application/octet-stream" } }),
-    );
-    vi.stubGlobal("fetch", fetch);
-    const answer = await callStreamOp(
-      "compose.logs_live",
-      { cardId: "riffle" },
-      new AbortController().signal,
-      { passkey: true },
-    );
-    expect(answer).toBeInstanceOf(ReadableStream);
-    expect(fetch.mock.calls[0]![0]).toBe("/op/passkey/compose.logs_live");
-    expect(fetch.mock.calls[0]![1].redirect).toBe("manual");
-  });
-
-  it("answers the refusal of a stream that did not run", async () => {
-    mockFetch({ ok: false, error: { code: "passkey", message: "needs a passkey" } }, 403);
-    const answer = await callStreamOp(
-      "compose.logs_live",
-      { cardId: "riffle" },
-      new AbortController().signal,
-    );
-    expect(answer).toEqual({ ok: false, error: { code: "passkey", message: "needs a passkey" } });
+describe("intent", () => {
+  it("sends the trimmed intent URI-encoded in x-kitshn-intent, and no header for a blank one", async () => {
+    const fetch = mockFetch({ ok: false, askId: "ask-1" }, 202);
+    await callPluginOp("action.restart", { cardId: "riffle" }, null, { intent: "  Disk at 94% — free it\n" });
+    await callOp("pause.set", { paused: true }, { intent: "   " });
+    const header = (call: number) => new Headers(fetch.mock.calls[call]![1].headers).get("x-kitshn-intent");
+    expect(decodeURIComponent(header(0)!)).toBe("Disk at 94% — free it");
+    expect(header(0)).not.toContain("\n");
+    expect(header(1)).toBeNull();
   });
 });

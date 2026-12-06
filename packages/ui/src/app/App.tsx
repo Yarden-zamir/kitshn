@@ -57,7 +57,7 @@ import { moveCards, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer, formatBytes } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
-import { LiveStreamViewer } from "../viewers/LiveStreamViewer.tsx";
+import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
@@ -789,7 +789,7 @@ function CardPanel({
           runCall={store.runCall}
           runBatch={store.runBatch}
           store={store}
-          onMove={(toRoomId) => void moveCards(store, graph, [card], toRoomId)}
+          onMove={(toRoomId, intent) => void moveCards(store, graph, [card], toRoomId, { intent })}
           dropTier={null}
           highlight={null}
           nav={nav}
@@ -804,14 +804,21 @@ function CardPanel({
         <CardOps
           card={card}
           source={source.apps}
+          jobs={source.jobs}
+          runAction={source.runAction}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          gateOptions={gateOpts}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
           onRemoved={onAppRemoved}
         />
         {isStoreCard(card) && <StoreEditor card={card} stores={source.stores} run={store.run} />}
         {logs && (
-          <LiveStreamViewer
+          <SessionViewer
             source={logs}
             passkeySource={logsEntry.passkeyStream}
+            askSource={(intent) => source.logs(card, { intent }) ?? logs}
             gate={logsGated ?? undefined}
             label={`Logs of ${face.title}`}
             startLabel="Open live logs"

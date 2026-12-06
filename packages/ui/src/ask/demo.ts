@@ -65,7 +65,7 @@ export function demoAsks(now: number): AskView[] {
       room: { id: "machines" as RoomId, name: "Machines" },
       op: "exec.run",
       level: "control",
-      command: "exec.run studio -- docker builder prune --force",
+      command: "run docker builder prune --force in /srv on studio, with the stores (none), stdin false",
       intent: "Disk is at 94%. Free the build cache.",
       requested: "1h",
       needsPasskey: true,

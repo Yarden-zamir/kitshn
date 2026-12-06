@@ -151,7 +151,7 @@ function PluginItem({
             <li key={op.name} aria-label={op.name}>
               <span className="mono clip grow">{op.name}</span>
               <Tag tone={op.level === null ? "violet" : LEVEL_TONE[op.level]}>{op.level ?? "ask"}</Tag>
-              <Tag tone={op.mode === "stream" ? "info" : "plain"}>{op.mode}</Tag>
+              <Tag tone={op.mode === "session" ? "info" : "plain"}>{op.mode}</Tag>
             </li>
           ))}
         </ul>
