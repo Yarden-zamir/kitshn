@@ -892,7 +892,7 @@ function GroupEditor(props: {
       <div className="who-sec-head">
         <span className="label">{`Members in this group (${draft.length})`}</span>
         <Button size="sm" pressed={adding} onClick={() => setAdding(!adding)}>
-          + Add member
+          + Add a member
         </Button>
       </div>
       <ul className="who-members">

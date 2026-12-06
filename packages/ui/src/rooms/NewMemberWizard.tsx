@@ -367,7 +367,8 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   });
   const preview = (() => {
     if (step !== "access") return null;
-    const member = createdId === null ? memberInput(PLACEHOLDER) : null;
+    // The made Member is missing until the map reloads, so the preview adds it like the placeholder.
+    const member = graph.members.has(whoId) ? null : memberInput(whoId);
     const calls: Call[] = [
       ...(member === null ? [] : [{ name: "member.set", input: member } as const]),
       ...drafts.map((draft) => wireCall(draft, whoId, now)),
@@ -433,7 +434,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
         const target = failed ? targetLabel(graph, failed.target) : "a target";
         const subject = isDevice ? (existingSet?.name ?? deviceGroupName) : shownName;
         return fail(
-          `Created ${subject}, but the Wire on ${target} did not run: ${last === undefined ? "no answer" : (resultNotice(last) ?? "no answer")}. Retry the remaining Wires or close.`,
+          `Created ${subject}, but the Wire on ${target} did not run: ${last === undefined ? "no answer." : (resultNotice(last) ?? "no answer.")} Retry the remaining Wires or close.`,
         );
       }
       setDrafts([]);

@@ -1,0 +1,234 @@
+import { buildGraph, type GraphInput, type MemberId, type OpName, type OpResult } from "@kitshn/core/client";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { demoGraph } from "../rooms/demo.ts";
+import { EMPTY_LAYOUT } from "../rooms/grid.ts";
+import type { Call, RoomsSnapshot } from "../rooms/source.ts";
+import { WhoPanel, type WhoPanelProps } from "./WhoPanel.tsx";
+
+const NOW = Date.UTC(2026, 11, 1, 12);
+const M = (id: string) => id as MemberId;
+const ok = (data: object): OpResult<OpName> => ({ ok: true, data }) as OpResult<OpName>;
+
+function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph(NOW)) {
+  const snapshot: RoomsSnapshot = {
+    graph: input,
+    pauseMode: "off",
+    viewer: M("you"),
+    admin: true,
+    layout: EMPTY_LAYOUT,
+  };
+  const store = {
+    run: vi.fn(),
+    runBatch: vi.fn(async (calls: readonly Call[]) => calls.map(() => ok({ changeId: "c1" }))),
+    setNotice: vi.fn(),
+  };
+  const devices = {
+    invite: vi.fn(),
+    revoke: vi.fn(async () => ({ changeId: "c2", serviceTokenDeleted: true })),
+  };
+  const handlers = {
+    onFocusMember: vi.fn(),
+    onOpenNewMember: vi.fn(),
+    onEditMember: vi.fn(),
+    onOpenInbox: vi.fn(),
+    onJumpRoom: vi.fn(),
+    onClose: vi.fn(),
+  };
+  render(
+    <WhoPanel
+      graph={buildGraph(input)}
+      snapshot={snapshot}
+      now={NOW}
+      store={store as unknown as WhoPanelProps["store"]}
+      devices={devices}
+      asks={[]}
+      initialMemberId={null}
+      focused={null}
+      nav={{}}
+      {...handlers}
+      {...props}
+    />,
+  );
+  const panel = screen.getByRole("dialog", { name: /^Who/ });
+  const list = within(panel).getByRole("listbox", { name: "Members" });
+  const inspector = within(panel).getByRole("region", { name: "Member Inspector" });
+  const open = (name: string) =>
+    userEvent.click(within(list).getByRole("option", { name: new RegExp(`^${name}`) }));
+  return { panel, list, inspector, open, store, devices, ...handlers };
+}
+
+const names = (list: HTMLElement) =>
+  within(list)
+    .getAllByRole("option")
+    .map((option) => option.querySelector("strong")?.textContent);
+
+describe("WhoPanel", () => {
+  it("groups the directory by kind, and narrows it by search and kind chips", async () => {
+    const { panel, list } = setup();
+    expect(
+      within(list)
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label")),
+    ).toEqual(["Public", "Groups", "People", "Devices & Tokens", "Machines", "Repos"]);
+    expect(within(list).getByRole("option", { name: /^family/ }).textContent).toContain("dana, sam");
+    await userEvent.click(within(panel).getByRole("button", { name: /^Groups/ }));
+    expect(names(list)).toEqual(["agents", "family", "owners"]);
+    await userEvent.click(within(panel).getByRole("button", { name: /^All/ }));
+    await userEvent.type(within(panel).getByRole("searchbox", { name: "Search members" }), "dana@");
+    expect(names(list)).toEqual(["dana"]);
+  });
+
+  it("shows where a Member reaches by Room, with inherited Wires and their tags", async () => {
+    const { inspector, open } = setup();
+    await open("sam");
+    const games = within(inspector).getByRole("group", { name: "Reach in Games" });
+    expect(within(games).getByText("via family")).toBeTruthy();
+    expect(games.textContent).toContain("3h");
+    expect(within(games).getByText("minecraft")).toBeTruthy();
+    // A click on `via family` moves the Inspector to the group.
+    await userEvent.click(within(games).getByText("via family"));
+    expect(within(inspector).getByRole("heading", { name: "family" })).toBeTruthy();
+  });
+
+  it("enters Lens mode with Focus on map and leaves it with Directory", async () => {
+    const { panel, inspector, open, onFocusMember } = setup();
+    await open("sam");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Focus on map" }));
+    expect(onFocusMember).toHaveBeenCalledWith("sam");
+    expect(panel.classList.contains("lens")).toBe(true);
+    await userEvent.click(within(inspector).getByRole("button", { name: "◂ Directory" }));
+    expect(panel.classList.contains("lens")).toBe(false);
+  });
+
+  it("edits a group: blocks a cycle, previews the diff and saves member.set", async () => {
+    const input = demoGraph(NOW);
+    const nested: GraphInput = {
+      ...input,
+      members: [
+        ...input.members,
+        { kind: "set", id: M("household"), name: "household", memberIds: [M("family")] },
+      ],
+    };
+    const { inspector, open, store } = setup({}, nested);
+    await open("family");
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ Add a member" }));
+    const tray = within(inspector).getByRole("group", { name: "Add member" });
+    const cycle = within(tray).getByRole("button", { name: /^household/ }) as HTMLButtonElement;
+    expect(cycle.disabled).toBe(true);
+    expect(cycle.textContent).toContain("Holds this group (cycle)");
+    await userEvent.click(within(tray).getByRole("button", { name: /^you/ }));
+    const staged = within(inspector).getByRole("group", { name: "Staged change" });
+    expect(staged.querySelector(".matrix-diff .chip.diff-gain")?.textContent).toContain("you");
+    await userEvent.click(within(staged).getByRole("button", { name: "Save group" }));
+    expect(store.runBatch).toHaveBeenCalledWith([
+      {
+        name: "member.set",
+        input: { memberId: "family", name: "family", kind: "set", memberIds: ["dana", "sam", "you"] },
+      },
+    ]);
+  });
+
+  it("blocks a group edit that locks the owner out (K-105)", async () => {
+    const input = demoGraph(NOW);
+    const owned: GraphInput = {
+      ...input,
+      wires: input.wires.map((wire) => (wire.id === "w-owner" ? { ...wire, who: M("owners") } : wire)),
+    };
+    const { inspector, open } = setup({}, owned);
+    await open("owners");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Remove you" }));
+    const staged = within(inspector).getByRole("group", { name: "Staged change" });
+    expect(within(staged).getByRole("alert").textContent).toContain("Blocked by K-105");
+    expect((within(staged).getByRole("button", { name: "Save group" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("grants access with a preview, and offers no passkey to a token", async () => {
+    const { inspector, open, store } = setup();
+    await open("claude-laptop");
+    await userEvent.click(within(inspector).getAllByRole("button", { name: "+ Grant access" })[0]!);
+    const composer = within(inspector).getByRole("group", { name: "Grant access" });
+    await userEvent.click(
+      within(within(composer).getByRole("group", { name: "Add a target" })).getByRole("button", {
+        name: /^Games/,
+      }),
+    );
+    expect(
+      (within(composer).getByRole("checkbox", { name: "Needs a passkey" }) as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(composer.querySelector(".matrix-diff .chip.diff-gain")?.textContent).toContain("claude-laptop");
+    await userEvent.click(within(composer).getByRole("button", { name: "Grant Wire" }));
+    expect(store.runBatch).toHaveBeenCalledWith([
+      expect.objectContaining({
+        name: "wire.set",
+        input: expect.objectContaining({ who: "claude-laptop", targetId: "games" }),
+      }),
+    ]);
+  });
+
+  it("blocks the revoke of a token that approves a Wire, and revokes one that approves none", async () => {
+    const input = demoGraph(NOW);
+    const approver: GraphInput = {
+      ...input,
+      wires: input.wires.map((wire) => (wire.id === "w-games-you" ? { ...wire, asks: M("ops-bot") } : wire)),
+    };
+    const { inspector, open, devices } = setup({}, approver);
+    await open("ops bot");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Revoke device / token…" }));
+    const zone = within(inspector).getByRole("region", { name: "Danger zone" });
+    expect(zone.textContent).toContain("ops bot approves 1 Wire");
+    expect(
+      (within(zone).getByRole("button", { name: "Revoke for good" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    await open("claude-laptop");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Revoke device / token…" }));
+    const next = within(inspector).getByRole("region", { name: "Danger zone" });
+    expect(next.querySelector(".matrix-diff .chip.diff-lose")?.textContent).toContain("claude-laptop");
+    await userEvent.click(within(next).getByRole("button", { name: "Revoke for good" }));
+    expect(devices.revoke).toHaveBeenCalledWith("claude-laptop");
+  });
+
+  it("deletes a person through member.delete after its preview", async () => {
+    const { inspector, open, store } = setup();
+    await open("sam");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Delete member…" }));
+    const zone = within(inspector).getByRole("region", { name: "Danger zone" });
+    await userEvent.click(within(zone).getByRole("button", { name: "Delete for good" }));
+    expect(store.runBatch).toHaveBeenCalledWith([{ name: "member.delete", input: { memberId: "sam" } }]);
+  });
+
+  it("hands off to the New Member wizard from the header and from a group", async () => {
+    const { panel, inspector, open, onOpenNewMember } = setup();
+    await userEvent.click(within(panel).getByRole("button", { name: "+ Add member" }));
+    expect(onOpenNewMember).toHaveBeenLastCalledWith({ onCreated: expect.any(Function) });
+    await open("family");
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ Add a member" }));
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ Create new member & add…" }));
+    expect(onOpenNewMember).toHaveBeenLastCalledWith({ addToSetId: "family" });
+    await open("dana");
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ Add to group" }));
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ New group with dana…" }));
+    expect(onOpenNewMember).toHaveBeenLastCalledWith({ initialKind: "set", initialMemberIds: ["dana"] });
+  });
+
+  it("moves with arrow keys, closes an inline editor before the panel, and has no native title or select", async () => {
+    const { list, inspector, onClose } = setup();
+    expect(within(list).getByRole("option", { selected: true }).textContent).toContain("Everyone");
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(within(list).getByRole("option", { selected: true }).textContent).toContain("agents");
+    fireEvent.keyDown(list, { key: "End" });
+    expect(within(list).getByRole("option", { selected: true }).textContent).toContain("example/riffle");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Rename" }));
+    const name = within(inspector).getByLabelText("Name");
+    fireEvent.keyDown(name, { key: "Escape" });
+    expect(within(inspector).queryByLabelText("Name")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(list, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
+  });
+});

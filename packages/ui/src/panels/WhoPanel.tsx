@@ -13,7 +13,7 @@ import type { EntityNav } from "../rooms/EntityText.tsx";
 import type { NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { RoomsSnapshot } from "../rooms/source.ts";
 import type { RoomsStore } from "../rooms/store.ts";
-import { memberSummaries, type WhoFilter } from "../rooms/who-model.ts";
+import { WHO_KINDS, memberSummaries, type WhoFilter } from "../rooms/who-model.ts";
 import { WhoDirectory } from "./WhoDirectory.tsx";
 import { WhoInspector } from "./WhoInspector.tsx";
 import "./who-panel.css";
@@ -58,7 +58,8 @@ export function WhoPanel(props: WhoPanelProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const headingId = useId();
   // A deleted Member leaves the selection: the first row takes it.
-  const selected = (picked !== null && graph.members.get(picked)) || summaries[0]?.member || null;
+  const first = WHO_KINDS.flatMap(({ kind }) => summaries.filter((row) => row.kind === kind))[0];
+  const selected = (picked !== null && graph.members.get(picked)) || first?.member || null;
   const focused = selected !== null && props.focused === selected.id;
 
   // A Member highlighted elsewhere (the Who drawer) shows here when the panel follows the map.

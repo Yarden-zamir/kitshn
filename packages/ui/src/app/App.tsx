@@ -515,11 +515,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           </Button>
           <Button
             size="sm"
+            aria-label="Who"
             pressed={panel === "who"}
             disabled={ready === null}
             onClick={() => (panel === "who" ? closePanel() : inspectMember(mapWho))}
           >
-            <Icon name="people" /> Who
+            <Icon name="people" /> <span className="top-label">Who</span>
           </Button>
           <span className="btn-pair">
             <Button

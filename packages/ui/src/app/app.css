@@ -114,6 +114,10 @@ body,
     min-width: 6rem;
     max-width: none;
   }
+  /* A phone shows the icon of a topbar button that has one; its aria-label keeps the name. */
+  .top-label {
+    display: none;
+  }
 }
 
 /* --- ⌘K palette ------------------------------------------------------------------------------------------ */
