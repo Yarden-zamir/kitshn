@@ -227,10 +227,13 @@ describe("WhoPanel", () => {
     expect(onOpenNewMember).toHaveBeenLastCalledWith({ initialKind: "set", initialMemberIds: ["dana"] });
   });
 
-  it("follows a new Member request while it is open", () => {
-    const { inspector, rerender } = setup({ initialNonce: 1 });
+  it("follows a new Member request while it is open and moves map highlight in Lens mode", async () => {
+    const { inspector, rerender, onFocusMember } = setup({ initialNonce: 1 });
+    await userEvent.click(within(inspector).getByRole("button", { name: "Focus on map" }));
+    onFocusMember.mockClear();
     rerender({ initialMemberId: M("dana"), initialNonce: 2 });
     expect(within(inspector).getByRole("heading", { name: "dana" })).toBeTruthy();
+    expect(onFocusMember).toHaveBeenCalledWith(M("dana"));
   });
 
   it("keeps the list in a narrow panel on arrow keys, and opens the Inspector on Enter", () => {

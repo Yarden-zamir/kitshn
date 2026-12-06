@@ -49,7 +49,7 @@ function setup(
   };
   const onClose = vi.fn();
   const onCreated = vi.fn();
-  render(
+  const view = render(
     <NewMemberWizard
       graph={buildGraph(input)}
       snapshot={snapshot}
@@ -62,7 +62,20 @@ function setup(
     />,
   );
   const dialog = screen.getByRole("dialog", { name: /New Member/ });
-  return { store, devices, onClose, onCreated, dialog };
+  const rerenderWith = (nextInput: GraphInput) =>
+    view.rerender(
+      <NewMemberWizard
+        graph={buildGraph(nextInput)}
+        snapshot={{ ...snapshot, graph: nextInput }}
+        now={NOW}
+        store={store as unknown as NewMemberWizardProps["store"]}
+        devices={devices}
+        onClose={onClose}
+        onCreated={onCreated}
+        {...props}
+      />,
+    );
+  return { store, devices, onClose, onCreated, dialog, rerenderWith };
 }
 
 const pick = (dialog: HTMLElement, kind: RegExp) =>
@@ -325,6 +338,63 @@ describe("NewMemberWizard", () => {
     expect((within(dialog).getByRole("button", { name: "Just create" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
+  });
+
+  it("keeps step-2 group-join retry enabled after the map reloads with the made Member", async () => {
+    const base = demoGraph(NOW);
+    const { dialog, store, onClose, onCreated, rerenderWith } = setup(
+      { initialKind: "person", addToSetId: "family" as MemberId },
+      base,
+    );
+    expect(within(dialog).getByText("After it is made, this Member joins the group family.")).toBeTruthy();
+    vi.mocked(store.runBatch).mockResolvedValueOnce([
+      { ok: false, error: { code: "refused", message: "Needs approval." } },
+    ] as unknown as OpResult<OpName>[]);
+    await userEvent.type(within(dialog).getByLabelText("Email address"), "alex@example.com");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Just create" }));
+    expect(within(dialog).getByRole("alert").textContent).toContain("adding it to family did not run");
+
+    // Map reloads with the newly created person: duplicate check must not disable retry.
+    const reloaded: GraphInput = {
+      ...base,
+      members: [
+        ...base.members,
+        {
+          id: "new-1" as MemberId,
+          kind: "leaf",
+          name: "alex",
+          verifier: "person",
+          externalId: "alex@example.com",
+        },
+      ],
+    };
+    rerenderWith(reloaded);
+    const retry = within(dialog).getByRole("button", { name: "Add to family" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(false);
+    expect(within(dialog).queryByText(/Already exists/)).toBeNull();
+
+    await userEvent.click(retry);
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(store.runBatch).toHaveBeenCalledTimes(2);
+    expect(onCreated).toHaveBeenCalledWith("new-1");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a group-join cycle on step 2 and previews inherited group access on step 3", async () => {
+    const { dialog, store } = setup({ initialKind: "set", addToSetId: "family" as MemberId });
+    await userEvent.type(within(dialog).getByLabelText("Display name"), "sub-family");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: /family/i }));
+    expect(within(dialog).getByText(/breaks the map|cycle/i)).toBeTruthy();
+    expect((within(dialog).getByRole("button", { name: "Just create" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(store.run).not.toHaveBeenCalled();
+
+    // Uncheck family, pick alex? Pick dana (a person) instead and preview step 3: family's reached targets appear.
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: /family/i }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: /you/i }));
+    await userEvent.click(within(dialog).getByRole("button", { name: /Next: Grant access/ }));
+    expect(within(dialog).getByRole("region", { name: "Access of Home lab" })).toBeTruthy();
   });
 
   it("never lists everyone as a kind and renders no native title or select", () => {

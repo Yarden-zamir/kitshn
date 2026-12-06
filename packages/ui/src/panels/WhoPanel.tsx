@@ -73,6 +73,16 @@ export function WhoPanel(props: WhoPanelProps) {
   const selected = (picked !== null && graph.members.get(picked)) || first?.member || null;
   const focused = selected !== null && props.focused === selected.id;
 
+  // In Lens mode a new external request (`Manage`, Member chip) moves the map highlight too.
+  const lastNonce = useRef(props.initialNonce);
+  useEffect(() => {
+    if (lastNonce.current === props.initialNonce) return;
+    lastNonce.current = props.initialNonce;
+    if (lens && props.initialMemberId !== null && props.focused !== props.initialMemberId) {
+      props.onFocusMember(props.initialMemberId);
+    }
+  }, [lens, props.initialNonce, props.initialMemberId, props.focused, props.onFocusMember]);
+
   // A Member highlighted elsewhere (the Who drawer) shows here when the panel follows the map.
   useEffect(() => {
     if (lens && props.focused !== null && props.focused !== picked) setPicked(props.focused);

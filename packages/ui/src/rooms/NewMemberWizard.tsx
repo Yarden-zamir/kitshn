@@ -41,6 +41,7 @@ import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { LEVEL_MARK, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
+import { reachedTargets } from "./who-model.ts";
 import { AsksPicker, EXPIRY_PRESETS, OpsField, passkeyHelps } from "./WireEditor.tsx";
 import "./new-member-wizard.css";
 
@@ -303,7 +304,9 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   const groupNameValue = groupNameEdited ? groupName : name;
   const deviceGroupName = groupNameValue.trim();
   const duplicate =
-    kind === "person" || kind === "repo" || kind === "token" ? duplicateOf(graph, kind, identity) : null;
+    createdId === null && (kind === "person" || kind === "repo" || kind === "token")
+      ? duplicateOf(graph, kind, identity)
+      : null;
   const nameMax = isDevice ? MAX_DEVICE_NAME : MAX_NAME;
   const errors = {
     name: shownName.length > nameMax ? `At most ${nameMax} characters.` : null,
@@ -333,13 +336,6 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       isDevice && !existing && deviceGroupName.length > MAX_NAME ? `At most ${MAX_NAME} characters.` : null,
     picks: kind === "set" && picked.size > MAX_SET ? `A group holds at most ${MAX_SET} Members.` : null,
   };
-  const detailsReady =
-    kind !== null &&
-    shownName !== "" &&
-    Object.values(errors).every((error) => error === null) &&
-    (kind === "set" || isDevice || identity !== "") &&
-    (!isDevice || (existing ? existingSet !== null : deviceGroupName !== ""));
-
   /** The `member.set` of phase 1, or null for a device that joins an existing group. */
   const memberInput = (memberId: MemberId | null): OpInput<"member.set"> | null => {
     if (kind === null) return null;
@@ -355,6 +351,42 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       ...(kind === "token" && tokenId !== "" ? { serviceTokenId: tokenId } : {}),
     };
   };
+
+  /** The `member.set` that puts the made Member into `joinSet`, or null when it has nothing to join. */
+  const joinCall = (who: MemberId): Call | null =>
+    joinSet === null || isDevice || !joinPending || joinSet.memberIds.includes(who)
+      ? null
+      : {
+          name: "member.set",
+          input: {
+            memberId: joinSet.id,
+            name: joinSet.name,
+            kind: "set",
+            memberIds: [...joinSet.memberIds, who],
+          },
+        };
+  /** A join that still has to run, for the made Member. */
+  const joinPendingFor = () => createdId !== null && joinCall(createdId) !== null;
+
+  /** Local check for a cycle or other refusal when a new group would join `joinSet`. */
+  const joinRefusal = (() => {
+    if (createdId !== null || joinSet === null || isDevice || kind !== "set" || shownName === "") return null;
+    const member = memberInput(PLACEHOLDER);
+    const join = joinCall(PLACEHOLDER);
+    if (member === null || join === null) return null;
+    const createCall = { name: "member.set", input: member } as const;
+    const createRefusal = localRefusal(snapshot, createCall, now);
+    if (createRefusal !== null) return createRefusal;
+    return localRefusal(applyCall(snapshot, createCall, "wizard-join-check"), join, now);
+  })();
+
+  const detailsReady =
+    kind !== null &&
+    shownName !== "" &&
+    joinRefusal === null &&
+    Object.values(errors).every((error) => error === null) &&
+    (kind === "set" || isDevice || identity !== "") &&
+    (!isDevice || (existing ? existingSet !== null : deviceGroupName !== ""));
 
   /** Who the Wires of step 3 go to: the made Member, the existing group of a device, or the preview placeholder. */
   const whoId = createdId ?? (existingSet ? existingSet.id : PLACEHOLDER);
@@ -384,8 +416,10 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     if (step !== "access") return null;
     // The made Member is missing until the map reloads, so the preview adds it like the placeholder.
     const member = graph.members.has(whoId) ? null : memberInput(whoId);
+    const join = joinCall(whoId);
     const calls: Call[] = [
       ...(member === null ? [] : [{ name: "member.set", input: member } as const]),
+      ...(join === null ? [] : [join]),
       ...drafts.map((draft) => wireCall(draft, whoId, now)),
     ];
     let next = snapshot;
@@ -406,11 +440,20 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       ),
     );
     const targets = new Map(drafts.map((draft) => [targetKey(draft.target), draft.target]));
-    const blocks = [...targets.values()].map((target) => ({
+    const draftBlocks = [...targets.values()].map((target) => ({
       target,
       ...wireTargetDiff(graph, after, target, now),
     }));
-    return { refusal: null, gate: worstGate(gates), blocks, after };
+    const joinBlocks =
+      join === null || joinSet === null
+        ? []
+        : reachedTargets(graph, joinSet.id, now)
+            .filter((target) => !targets.has(targetKey(target)))
+            .map((target) => ({ target, ...wireTargetDiff(graph, after, target, now, true) }))
+            .filter(({ diff }) =>
+              LEVELS.some((level) => diff.tiers[level].some((chip) => chip.tone !== "same")),
+            );
+    return { refusal: null, gate: worstGate(gates), blocks: [...draftBlocks, ...joinBlocks], after };
   })();
 
   // ── The runs ─────────────────────────────────────────────────────────────────
@@ -425,21 +468,6 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     if (createdId !== null) notify(createdId);
     props.onClose();
   };
-  /** The `member.set` that puts the made Member into `joinSet`, or null when it has nothing to join. */
-  const joinCall = (who: MemberId): Call | null =>
-    joinSet === null || isDevice || !joinPending || joinSet.memberIds.includes(who)
-      ? null
-      : {
-          name: "member.set",
-          input: {
-            memberId: joinSet.id,
-            name: joinSet.name,
-            kind: "set",
-            memberIds: [...joinSet.memberIds, who],
-          },
-        };
-  /** A join that still has to run, for the made Member. */
-  const joinPendingFor = () => createdId !== null && joinCall(createdId) !== null;
   const fail = (text: string) => {
     setAlert(text);
     setSending(null);
@@ -452,9 +480,20 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     let who = createdId ?? existingSet?.id ?? null;
     const member = createdId === null ? memberInput(null) : null;
     if (member !== null) {
+      const checkAt = Date.now();
       const call = { name: "member.set", input: member } as const;
-      const refusal = localRefusal(snapshot, call, Date.now());
+      const refusal = localRefusal(snapshot, call, checkAt);
       if (refusal !== null) return fail(refusal);
+      const previewJoin = joinCall(PLACEHOLDER);
+      if (previewJoin !== null) {
+        const pre = applyCall(
+          snapshot,
+          { name: "member.set", input: memberInput(PLACEHOLDER)! },
+          "wizard-pre",
+        );
+        const joinCheck = localRefusal(pre, previewJoin, checkAt);
+        if (joinCheck !== null) return fail(joinCheck);
+      }
       setSending("Creating…");
       const result = await store.run("member.set", member);
       if (!result.ok) return fail(resultNotice(result) ?? "The Member was not made.");
@@ -587,7 +626,8 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
           <>
             {back("kind")}
             <Button disabled={!detailsReady || sending !== null || paused} onClick={() => void create(false)}>
-              {sending ?? "Just create"}
+              {sending ??
+                (createdId !== null && joinPendingFor() ? `Add to ${joinSet?.name}` : "Just create")}
             </Button>
             {next}
           </>
@@ -868,7 +908,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
                     setNameEdited(true);
                   }}
                 />
-                {sets.some((set) => set.name === shownName) && (
+                {createdId === null && sets.some((set) => set.name === shownName) && (
                   <p className="matrix-note">Another group has this name already.</p>
                 )}
                 <GroupPicker
@@ -879,6 +919,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
                   onSearch={setPickSearch}
                 />
                 {errors.picks !== null && <span className="field-error">{errors.picks}</span>}
+                {joinRefusal !== null && <span className="field-error">{joinRefusal}</span>}
               </>
             )}
             {isDevice && (
@@ -942,6 +983,9 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
                   />
                 )}
               </>
+            )}
+            {joinSet !== null && !isDevice && (
+              <p className="matrix-note">{`After it is made, this Member joins the group ${joinSet.name}.`}</p>
             )}
           </fieldset>
         </form>
