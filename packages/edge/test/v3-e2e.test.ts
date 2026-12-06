@@ -858,6 +858,19 @@ describe("K-627 v3 daemon update", () => {
 });
 
 describe("backup.run and backup.restore", () => {
+  it("turns backups on only with KITSHN_V3_BACKUP=1 and KITSHN_BACKUP_KEY (K-1815)", () => {
+    const backupKey = (env: V3Env) =>
+      (
+        ProductionKitshnV3.prototype as unknown as { backupKey(this: { env: V3Env }): string | null }
+      ).backupKey.call({ env });
+    const { KITSHN_V3_BACKUP: _on, ...keyOnly } = v3Env;
+    expect(backupKey(v3Env)).toBe("test-backup-key");
+    // The key alone, as on a Worker that keeps it to read old backups, leaves the ops and the daily run off.
+    expect(backupKey(keyOnly)).toBeNull();
+    expect(backupKey({ ...v3Env, KITSHN_V3_BACKUP: "0" })).toBeNull();
+    expect(backupKey({ ...v3Env, KITSHN_BACKUP_KEY: "" })).toBeNull();
+  });
+
   const jobOf = (id: string) =>
     runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => getJob(durable.storage.sql, id));
   /** The job once the daemon's `jobResult` ended it. */

@@ -81,7 +81,9 @@ export interface V3Env {
   readonly KITSHN_V3_DAEMON_UPGRADE?: string;
   /** "1" turns on the Cloudflare reconciler. Off by default: see `createCloudflare`. */
   readonly KITSHN_V3_RECONCILE?: string;
-  /** K-1815: the key of the backup passwords. Without it, `backup.run` and `backup.restore` are off. */
+  /** K-1815: "1" turns on the backup ops and the daily run, which also need `KITSHN_BACKUP_KEY`. Off by default. */
+  readonly KITSHN_V3_BACKUP?: string;
+  /** K-1815: the key of the backup passwords. Keep it while backups are off: it is the only way to read them. */
   readonly KITSHN_BACKUP_KEY?: string;
   /** The master key of `secret-store` cards (at least 32 characters). Without it, the `stores` plugin is off. */
   readonly KITSHN_STORES_KEY?: string;
@@ -304,7 +306,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return object === null ? null : servedType(object);
   }
 
+  /** K-1815: backups run only with `KITSHN_V3_BACKUP=1` and the key. */
   protected override backupKey(): string | null {
+    if (this.env.KITSHN_V3_BACKUP !== "1") return null;
     return this.env.KITSHN_BACKUP_KEY || null;
   }
 
