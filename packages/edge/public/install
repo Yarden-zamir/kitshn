@@ -674,10 +674,16 @@ fi
 # this copy outside Cloudflare; without it nobody can read the backups.
 # It is made only on request and only for a terminal, so the owner saves it and it never lands in a log file.
 # `sh -x` (which traces the key to stderr) or a terminal recorder is the owner's own choice; the script cannot see it.
+backup_flag=$(printf '%s' "$PLAIN" | jq -r '[.[] | select(.name == "KITSHN_V3_BACKUP") | .text][0] // empty')
 if printf '%s' "$secrets" | jq -e 'any(.[]; .name == "KITSHN_BACKUP_KEY")' >/dev/null; then
   kept "Worker secret KITSHN_BACKUP_KEY (K-1815)"
+  [ "$backup_flag" != 0 ] || say "  backups stay off until you run the bootstrap with KITSHN_V3_BACKUP=1 (K-1815)"
 elif [ "${KITSHN_BACKUP_KEY_NOW:-}" != 1 ]; then
-  say "  backups stay off until you run the bootstrap with KITSHN_BACKUP_KEY_NOW=1 and KITSHN_V3_BACKUP=1 (K-1815)"
+  if [ "$backup_flag" = 1 ]; then
+    say "  backups stay off until you run the bootstrap with KITSHN_BACKUP_KEY_NOW=1 (K-1815)"
+  else
+    say "  backups stay off until you run the bootstrap with KITSHN_BACKUP_KEY_NOW=1 and KITSHN_V3_BACKUP=1 (K-1815)"
+  fi
 elif [ ! -t 1 ]; then
   die "KITSHN_BACKUP_KEY_NOW=1 prints the backup key once; run it in a terminal, with no pipe or file (K-1815)."
 else
@@ -686,6 +692,7 @@ else
     "$(printf '%s' "$backup_key" | jq -Rc '{name:"KITSHN_BACKUP_KEY",text:.,type:"secret_text"}')" >/dev/null
   changed "made the backup key (K-1815). Keep it in your password manager; kitshn shows it only now:"
   say "           $backup_key"
+  [ "$backup_flag" != 0 ] || say "  backups stay off until you run the bootstrap with KITSHN_V3_BACKUP=1 (K-1815)"
 fi
 # The workers.dev address would skip Access. The Worker refuses requests without an Access token
 # anyway, but kitshn keeps that address off.
