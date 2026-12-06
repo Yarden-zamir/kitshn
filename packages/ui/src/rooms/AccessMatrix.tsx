@@ -211,6 +211,8 @@ export interface AccessMatrixProps {
   /** Absent when a panel around the matrix has its own Close. */
   readonly onClose?: () => void;
   readonly nav?: EntityNav | undefined;
+  /** Adds `+ New Member…` to the Who picker of a new Wire. */
+  readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
   readonly style?: CSSProperties;
   readonly ref?: Ref<HTMLDivElement>;
 }
@@ -228,6 +230,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   highlight,
   onClose,
   nav,
+  onNewMember,
   style,
   ref,
 }: AccessMatrixProps) {
@@ -969,6 +972,7 @@ export const AccessMatrix = memo(function AccessMatrix({
           memberIcon={(id) => memberIcon(getMember(graph, id))}
           onSend={(call) => void send(call)}
           onClose={closeEditor}
+          onNewMember={onNewMember}
         />
       )}
 

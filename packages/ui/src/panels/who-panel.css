@@ -1,0 +1,513 @@
+/* The Who panel. Only WhoPanel.tsx imports this file, so the /ask bundle stays small. */
+.overlay.who-overlay:not(.enlarged) {
+  width: min(var(--overlay-width, 58rem), calc(100% - 24px));
+  height: min(46rem, calc(100% - 24px));
+}
+.overlay.who-overlay.lens:not(.enlarged) {
+  width: min(25rem, calc(100% - 24px));
+}
+.overlay.who-overlay > .panel-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.overlay.who-overlay .panel-head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* Split view: the directory and the Inspector scroll on their own. A narrow panel shows one pane at a time. */
+.who-split {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: 21rem minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+.who-overlay.lens .who-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+.who-overlay.lens .who-dir,
+.who-back {
+  display: none;
+}
+@container (max-width: 40rem) {
+  .who-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .who-split.pane-inspector .who-dir,
+  .who-split.pane-directory .who-insp {
+    display: none;
+  }
+  .who-overlay:not(.lens) .who-back {
+    display: block;
+  }
+}
+
+/* The directory. */
+.who-dir {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--canvas);
+  border-right: var(--bw) solid var(--border);
+}
+.who-dir-controls {
+  display: grid;
+  gap: 8px;
+  padding: 10px 10px 8px;
+  background: var(--surface);
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.who-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.who-search .icon {
+  position: absolute;
+  left: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.who-search .field {
+  width: 100%;
+  padding-left: 28px;
+}
+.who-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.who-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 1.56rem;
+  padding: 2px 7px;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  cursor: pointer;
+  transition:
+    background 120ms,
+    transform 150ms var(--spring);
+}
+.who-filter:hover {
+  background: var(--surface);
+  transform: translate(-1px, -1px);
+}
+.who-filter[aria-pressed="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  box-shadow: 1.5px 1.5px 0 0 var(--shadow-ink);
+}
+.who-filter.everyone[aria-pressed="true"] {
+  color: #19191b;
+  background: var(--green);
+}
+.who-filter .mono {
+  font-size: 0.68rem;
+  opacity: 0.8;
+}
+.who-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+}
+.who-list:focus-visible {
+  outline-offset: -3px;
+}
+.who-list > [role="group"] {
+  display: grid;
+  gap: 4px;
+}
+.who-list-label {
+  padding: 2px 4px;
+}
+.who-empty {
+  margin: 8px;
+}
+.who-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  background: var(--surface);
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-card);
+  cursor: pointer;
+  transition:
+    background 120ms,
+    border-color 120ms;
+}
+.who-row:hover {
+  background: var(--raised);
+  border-color: var(--border);
+}
+.who-row[aria-selected="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.who-row[aria-selected="true"] .who-row-sub,
+.who-row[aria-selected="true"] .who-row-reach {
+  color: #19191b;
+}
+.who-row-main {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.who-row-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.who-row-top strong {
+  font-size: 0.85rem;
+  font-weight: 800;
+}
+.who-row-sub {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.who-row-right {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+.who-row-reach {
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.who-row-key {
+  display: inline-flex;
+}
+
+/* Kind tiles: the same tints in the directory, the Inspector and the group editor. */
+.who-tile {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: #19191b;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.who-tile.lg {
+  width: 38px;
+  height: 38px;
+}
+.who-tile.k-everyone {
+  background: color-mix(in srgb, var(--green) 55%, var(--surface));
+}
+.who-tile.k-set {
+  background: color-mix(in srgb, var(--violet) 52%, var(--surface));
+}
+.who-tile.k-person {
+  background: color-mix(in srgb, var(--accent) 55%, var(--surface));
+}
+.who-tile.k-token {
+  background: color-mix(in srgb, var(--info) 46%, var(--surface));
+}
+.who-tile.k-repo {
+  background: color-mix(in srgb, var(--pink) 48%, var(--surface));
+}
+.who-tile.k-place {
+  color: var(--ink);
+}
+.who-tile-pin {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: flex;
+}
+
+/* The Inspector. */
+.who-insp {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 14px 16px 20px;
+  overflow: auto;
+  background: var(--surface);
+}
+.who-lens-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.who-insp-body {
+  display: grid;
+  gap: 14px;
+}
+.who-insp-head {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.who-ident {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.who-ident-text {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+.who-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.who-title-row h3 {
+  font-size: 1.15rem;
+}
+.who-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.who-actions,
+.who-rename {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+.who-rename .field-wrap {
+  flex: 1;
+  min-width: 10rem;
+}
+.who-section {
+  display: grid;
+  gap: 8px;
+}
+.who-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.who-insp .panel-note {
+  border-radius: var(--r-card);
+}
+
+/* Reach blocks: a left bar in the color of the strongest tier, as the matrix diff colors its tiers. */
+.who-reach {
+  --sc: var(--info);
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  background: var(--canvas);
+  border: var(--bw) solid var(--border);
+  border-left: 4px solid var(--sc);
+  border-radius: var(--r-card);
+}
+.who-reach.reach-control,
+.who-reach.global {
+  --sc: var(--pink);
+}
+.who-reach.reach-use {
+  --sc: var(--warning);
+}
+.who-reach.global {
+  background: var(--tint);
+}
+.who-reach > p {
+  margin: 0;
+  font-size: 0.78rem;
+}
+.who-reach-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.who-reach-head strong {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+.who-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.who-chips .chip.inherited {
+  border-style: dashed;
+}
+.who-via {
+  font: inherit;
+  font-size: 0.68rem;
+  cursor: pointer;
+}
+.who-via:hover {
+  background: var(--accent);
+}
+.who-reach-cards {
+  display: grid;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.who-reach-cards > .btn {
+  justify-self: start;
+}
+.who-reach-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.who-group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Inline editors: the composer, the group tray, a staged change and the danger confirm. */
+.who-sub {
+  display: grid;
+  gap: 9px;
+  padding: 10px 11px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.who-sub > .seg {
+  justify-self: start;
+  flex-wrap: wrap;
+}
+.who-sub > .btn {
+  justify-self: start;
+}
+.who-sub.danger {
+  background: color-mix(in srgb, var(--coral) 22%, var(--surface));
+}
+.who-sub p {
+  margin: 0;
+  font-size: 0.82rem;
+}
+.who-sub-head,
+.who-impact-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+.who-impact {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  background: var(--canvas);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.who-members {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.who-member-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--canvas);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.who-member-row.staged-add {
+  background: color-mix(in srgb, var(--green) 24%, var(--surface));
+}
+.who-member-row.staged-remove {
+  background: color-mix(in srgb, var(--coral) 20%, var(--surface));
+  border-style: dashed;
+}
+.who-member-row.staged-remove strong {
+  text-decoration: line-through;
+}
+.who-member-name {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 0.84rem;
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.who-member-name .muted {
+  overflow: hidden;
+  font-size: 0.72rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.who-danger {
+  padding-top: 12px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.who-danger > .btn {
+  justify-self: start;
+}
+
+/* On a phone a panel is a full-width bottom sheet, the Who panel too (overlay-panel.css). */
+@media (max-width: 720px) {
+  .overlay.who-overlay:not(.enlarged),
+  .overlay.who-overlay.lens:not(.enlarged) {
+    width: auto;
+    height: 76%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .who-filter,
+  .who-row {
+    transition: none;
+  }
+}

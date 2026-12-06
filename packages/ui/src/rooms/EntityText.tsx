@@ -25,6 +25,8 @@ export interface EntityNav {
   readonly onFocusRoom?: (roomId: RoomId) => void;
   /** Highlights where the Member reaches on the map. */
   readonly onHighlightMember?: (memberId: MemberId) => void;
+  /** Opens the Who panel on the Member. A Member chip prefers it to the highlight. */
+  readonly onInspectMember?: (memberId: MemberId) => void;
 }
 
 export function CardChip({
@@ -135,14 +137,15 @@ export function MemberChip({
       <span className="clip">{member.name}</span>
     </>
   );
-  if (nav?.onHighlightMember) {
+  const open = nav?.onInspectMember ?? nav?.onHighlightMember;
+  if (open) {
     return (
       <button
         type="button"
         className={cx("entity-chip entity-member", className)}
         onClick={(event) => {
           event.stopPropagation();
-          nav.onHighlightMember?.(member.id);
+          open(member.id);
         }}
       >
         {content}

@@ -9,10 +9,12 @@ export interface DialogProps {
   readonly footer?: ReactNode;
   /** An extra class on the dialog, for a dialog that styles its own width or layout. */
   readonly className?: string;
+  /** Controls in the header, right of the heading, such as a Close button. */
+  readonly headerActions?: ReactNode;
 }
 
 /** A modal on the native `<dialog>` top layer: focus trap and Escape for free, a flat scrim, no blur. */
-export function Dialog({ open, onClose, heading, children, footer, className }: DialogProps) {
+export function Dialog({ open, onClose, heading, children, footer, className, headerActions }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const headingId = useId();
 
@@ -38,6 +40,7 @@ export function Dialog({ open, onClose, heading, children, footer, className }: 
         <>
           <header className="panel-head">
             <h2 id={headingId}>{heading}</h2>
+            {headerActions}
           </header>
           <div className="panel-body">{children}</div>
           {footer && <footer className="panel-foot">{footer}</footer>}

@@ -1,0 +1,169 @@
+// The Who panel: every Member in a directory, and the Inspector of the picked one. It opens wide (Split view), turns
+// narrow beside the map in Lens mode (`Focus on map`), and on a phone shows one pane at a time. `/` finds, `f` toggles
+// the map lens.
+import type { Graph, MemberId, RoomId } from "@kitshn/core/client";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { AskView } from "../ask/model.ts";
+import { Button } from "../primitives/Button.tsx";
+import { cx } from "../primitives/cx.ts";
+import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import type { DevicesSource } from "../rooms/devices.ts";
+import type { EntityNav } from "../rooms/EntityText.tsx";
+import type { NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
+import type { RoomsSnapshot } from "../rooms/source.ts";
+import type { RoomsStore } from "../rooms/store.ts";
+import { memberSummaries, type WhoFilter } from "../rooms/who-model.ts";
+import { WhoDirectory } from "./WhoDirectory.tsx";
+import { WhoInspector } from "./WhoInspector.tsx";
+import "./who-panel.css";
+
+export interface WhoPanelProps {
+  readonly graph: Graph;
+  readonly snapshot: RoomsSnapshot;
+  readonly now: number;
+  readonly store: RoomsStore;
+  readonly devices: DevicesSource;
+  /** The pending Asks that the viewer answers and those that the viewer made. */
+  readonly asks: readonly AskView[];
+  /** The Member that the panel opens on. */
+  readonly initialMemberId: MemberId | null;
+  /** The Member that the map highlights. */
+  readonly focused: MemberId | null;
+  readonly onFocusMember: (memberId: MemberId | null) => void;
+  readonly onOpenNewMember: (launch: NewMemberLaunch) => void;
+  readonly onEditMember: (memberId: MemberId) => void;
+  readonly onOpenInbox: () => void;
+  readonly onJumpRoom: (roomId: RoomId) => void;
+  readonly nav: EntityNav;
+  readonly onClose: () => void;
+}
+
+const PHONE = "(max-width: 720px)";
+const isPhone = () => typeof window.matchMedia === "function" && window.matchMedia(PHONE).matches;
+const typing = (target: EventTarget | null) =>
+  target instanceof HTMLElement && target.closest("input, textarea, [contenteditable='true']") !== null;
+
+export function WhoPanel(props: WhoPanelProps) {
+  const { graph, snapshot, now } = props;
+  const summaries = useMemo(() => memberSummaries(graph, props.asks, now), [graph, props.asks, now]);
+  const [picked, setPicked] = useState<MemberId | null>(props.initialMemberId);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<WhoFilter>("all");
+  const [lens, setLens] = useState(false);
+  /** On a phone or a narrow panel: which pane shows. */
+  const [pane, setPane] = useState<"directory" | "inspector">(
+    props.initialMemberId === null ? "directory" : "inspector",
+  );
+  const searchRef = useRef<HTMLInputElement>(null);
+  const headingId = useId();
+  // A deleted Member leaves the selection: the first row takes it.
+  const selected = (picked !== null && graph.members.get(picked)) || summaries[0]?.member || null;
+  const focused = selected !== null && props.focused === selected.id;
+
+  // A Member highlighted elsewhere (the Who drawer) shows here when the panel follows the map.
+  useEffect(() => {
+    if (lens && props.focused !== null && props.focused !== picked) setPicked(props.focused);
+  }, [lens, props.focused]);
+
+  const select = (memberId: MemberId) => {
+    setPicked(memberId);
+    setPane("inspector");
+    // In Lens mode the map follows the Inspector.
+    if (lens) props.onFocusMember(memberId);
+  };
+  const toggleFocus = () => {
+    if (selected === null) return;
+    if (focused) {
+      props.onFocusMember(null);
+      setLens(false);
+      return;
+    }
+    props.onFocusMember(selected.id);
+    // On a phone the map needs the whole screen: the panel closes and the Who pill keeps the highlight.
+    if (isPhone()) props.onClose();
+    else setLens(true);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "/") {
+      event.preventDefault();
+      searchRef.current?.focus();
+    } else if (event.key === "f") {
+      event.preventDefault();
+      toggleFocus();
+    }
+  };
+
+  return (
+    <OverlayPanel
+      heading={
+        <>
+          Who <Tag tone="plain">{graph.members.size}</Tag>
+        </>
+      }
+      className={cx("who-overlay", lens && "lens")}
+      headerActions={
+        <Button size="sm" variant="primary" onClick={() => props.onOpenNewMember({ onCreated: select })}>
+          + Add member
+        </Button>
+      }
+      onClose={props.onClose}
+    >
+      <div className={cx("who-split", `pane-${pane}`)} onKeyDown={onKeyDown}>
+        <WhoDirectory
+          graph={graph}
+          summaries={summaries}
+          query={query}
+          onQuery={setQuery}
+          filter={filter}
+          onFilter={setFilter}
+          selected={selected?.id ?? null}
+          onSelect={select}
+          onOpen={() => document.getElementById(headingId)?.focus()}
+          searchRef={searchRef}
+        />
+        <div className="who-insp" aria-label="Member Inspector" role="region">
+          {lens && (
+            <div className="who-lens-bar">
+              <Button size="sm" onClick={() => setLens(false)}>
+                ◂ Directory
+              </Button>
+              <span>Focused on map</span>
+            </div>
+          )}
+          <div className="who-back">
+            <Button size="sm" onClick={() => setPane("directory")}>
+              ← All members
+            </Button>
+          </div>
+          {selected === null ? (
+            <p className="muted">No Members yet.</p>
+          ) : (
+            <WhoInspector
+              // Each Member starts with its editors closed.
+              key={selected.id}
+              graph={graph}
+              snapshot={snapshot}
+              now={now}
+              member={selected}
+              store={props.store}
+              devices={props.devices}
+              asks={props.asks}
+              focused={focused}
+              headingId={headingId}
+              onSelect={select}
+              onToggleFocus={toggleFocus}
+              onOpenNewMember={props.onOpenNewMember}
+              onEditMember={props.onEditMember}
+              onOpenInbox={props.onOpenInbox}
+              onJumpRoom={props.onJumpRoom}
+              nav={props.nav}
+            />
+          )}
+        </div>
+      </div>
+    </OverlayPanel>
+  );
+}

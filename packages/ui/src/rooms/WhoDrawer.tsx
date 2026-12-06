@@ -1,6 +1,7 @@
 // The collapsible Who drawer: every Member by kind, the built-in `everyone` first. A click highlights where it reaches
 // (through `effectiveAudience`); a drag onto a Room, a card or an Access Matrix tier wires the Member there. `+ Member`
-// and `Edit` (of the highlighted Member, not `everyone`) open the Member editor; `+ Device` opens the device invite.
+// opens the New Member wizard, `Edit` (of the highlighted Member, not `everyone`) the Member editor, `+ Device` the
+// wizard on a device, and `Manage` the Who panel.
 import type { Graph, Member, MemberId, RoomId } from "@kitshn/core/client";
 import { memo, useMemo, type PointerEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -54,8 +55,10 @@ export interface WhoDrawerProps {
   readonly onHighlight: (who: MemberId | null) => void;
   /** Opens the Member editor: null for a new Member. */
   readonly onEdit: (memberId: MemberId | null) => void;
-  /** Opens the device invite dialog (`device.invite`). */
+  /** Opens the New Member wizard on a device (`device.invite`). */
   readonly onInvite: () => void;
+  /** Opens the Who panel on the highlighted Member, or on the first one. */
+  readonly onManage?: ((memberId: MemberId | null) => void) | undefined;
   /** A pointer press on a chip: the map turns it into a drag, or into a highlight click on release. */
   readonly onPress: (who: MemberId, event: PointerEvent<HTMLElement>) => void;
 }
@@ -128,6 +131,11 @@ export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
         <Button size="sm" onClick={() => props.onEdit(null)}>
           + Member
         </Button>
+        {props.onManage && (
+          <Button size="sm" onClick={() => props.onManage?.(active)}>
+            Manage
+          </Button>
+        )}
         {activeMember && activeMember.id !== EVERYONE_MEMBER_ID && (
           <Button
             size="sm"

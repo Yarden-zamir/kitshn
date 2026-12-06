@@ -1,4 +1,5 @@
-// The Member editor: makes or edits a leaf (person, token, repo, machine) or a set through `member.set`. A set
+// The Member editor: edits a leaf (person, token, repo, machine) or a set through `member.set`; the New Member wizard
+// makes new ones. A set
 // cannot take a Member that already holds it (a cycle), and every save passes the local K-105 check first. A token
 // leaf goes through `device.revoke`, so kitshn also deletes the Access service token that a device invite made.
 import {
@@ -38,8 +39,7 @@ const KIND_OPTIONS = [
   "set" as const,
 ].map((value) => ({ value, label: KIND_LABEL[value] }));
 
-function kindOf(member: Member | null): Kind {
-  if (member === null) return "person";
+function kindOf(member: Member): Kind {
   if (member.kind === "set") return "set";
   if (member.verifier === "everyone") throw new Error("The built-in everyone Member has no editor");
   return member.verifier;
@@ -61,8 +61,7 @@ const MAX_EXTERNAL = 320;
 export interface MemberEditorProps {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
-  /** null: a new Member. */
-  readonly member: Member | null;
+  readonly member: Member;
   readonly runCall: ReturnType<typeof useRooms>["runCall"];
   readonly devices: DevicesSource;
   /** Shows a map notice that stays after the editor closes. */
@@ -79,12 +78,12 @@ export function MemberEditor({
   onNotice,
   onClose,
 }: MemberEditorProps) {
-  const [kind, setKind] = useState<Kind>(() => kindOf(member));
-  const [name, setName] = useState(member?.name ?? "");
-  const [externalId, setExternalId] = useState(member?.kind === "leaf" ? member.externalId : "");
+  const kind = kindOf(member);
+  const [name, setName] = useState(member.name);
+  const [externalId, setExternalId] = useState(member.kind === "leaf" ? member.externalId : "");
   const [serviceTokenId, setServiceTokenId] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<MemberId>>(
-    new Set(member?.kind === "set" ? member.memberIds : []),
+    new Set(member.kind === "set" ? member.memberIds : []),
   );
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -93,13 +92,13 @@ export function MemberEditor({
    * bring the Access token back.
    */
   const [confirmRevoke, setConfirmRevoke] = useState(false);
-  const token = member?.kind === "leaf" && member.verifier === "token" ? member : null;
+  const token = member.kind === "leaf" && member.verifier === "token" ? member : null;
 
   const others = [...graph.members.values()]
-    .filter((each) => each.id !== member?.id)
+    .filter((each) => each.id !== member.id)
     .sort((a, b) => a.name.localeCompare(b.name));
   /** A Member that holds the edited set would close a cycle. */
-  const cycles = (id: MemberId) => member !== null && holds(graph, id, member.id);
+  const cycles = (id: MemberId) => holds(graph, id, member.id);
 
   const nameError = name.trim().length > MAX_NAME ? `At most ${MAX_NAME} characters.` : null;
   const externalError =
@@ -114,7 +113,7 @@ export function MemberEditor({
     (kind === "set" || (externalId.trim() !== "" && externalError === null && tokenIdError === null));
 
   const input = (): OpInput<"member.set"> => {
-    const common = { memberId: member?.id ?? null, name: name.trim() };
+    const common = { memberId: member.id, name: name.trim() };
     if (kind === "set") return { ...common, kind: "set", memberIds: [...picked] };
     const tokenId = serviceTokenId.trim();
     return {
@@ -167,7 +166,7 @@ export function MemberEditor({
     <Dialog
       open
       onClose={onClose}
-      heading={member === null ? "New Member" : `Edit ${member.name}`}
+      heading={`Edit ${member.name}`}
       footer={
         <>
           {token !== null && !confirmRevoke && (
@@ -182,7 +181,7 @@ export function MemberEditor({
           )}
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!ready || sending} onClick={() => void save()}>
-            {member === null ? "Add Member" : "Save"}
+            Save
           </Button>
         </>
       }
@@ -196,13 +195,7 @@ export function MemberEditor({
       >
         <span className="label">Kind</span>
         {/* An edit keeps the kind: a new identity is a new Member. */}
-        <Segmented
-          label="Kind"
-          options={KIND_OPTIONS}
-          value={kind}
-          onChange={setKind}
-          disabled={member !== null}
-        />
+        <Segmented label="Kind" options={KIND_OPTIONS} value={kind} onChange={() => {}} disabled />
         <Field
           label="Name"
           value={name}
@@ -241,11 +234,7 @@ export function MemberEditor({
             />
             {kind === "token" && (
               <Field
-                label={
-                  member === null
-                    ? "Access service token id (optional)"
-                    : "Access service token id (empty keeps it)"
-                }
+                label="Access service token id (empty keeps it)"
                 value={serviceTokenId}
                 error={tokenIdError}
                 spellCheck={false}
