@@ -1,16 +1,17 @@
 // The view model of the Rooms map: the core graph laid out on the logical grid. Permissions come only from
 // `card.roomId`, `room.parentRoomId` and Wires; the layout places things and nothing else.
 import {
+  EVERYONE_MEMBER_ID,
   EVERY_OP,
   KITSHN_ROOM_ID,
+  atLeast,
   PRIVATE_ROOM_ID,
   cardTarget,
   effectiveAudience,
+  everyoneViews,
   effectiveWires,
   higherLevel,
-  inheritanceChain,
   isActive,
-  isPublic,
   leavesOf,
   roomTarget,
   targetKey,
@@ -42,7 +43,7 @@ import {
   type Span,
 } from "./grid.ts";
 
-export { KITSHN_ROOM_ID, PRIVATE_ROOM_ID };
+export { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID };
 
 /**
  * The Rooms and Folders that the map shows and that a card or Folder can move to. The top Room is none of them: it
@@ -51,7 +52,8 @@ export { KITSHN_ROOM_ID, PRIVATE_ROOM_ID };
 export const mapRooms = (graph: Graph): Room[] =>
   [...graph.rooms.values()].filter((room) => room.id !== KITSHN_ROOM_ID);
 
-const onTopRoom = (target: Target) => target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
+export const onTopRoom = (target: Target) =>
+  target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
 
 /**
  * The Wires on `target` and on the Rooms above it, without those of the top Room. A move between Rooms never changes
@@ -97,12 +99,21 @@ export const cardsInside = (graph: Graph, roomId: RoomId): Card[] => [
 ];
 
 /**
- * Bloom: a card shows in full color once anyone can reach it, through a Wire or `public`. The Wires of the top Room
- * do not count: they reach every card, so with them no card would stay dim.
+ * Bloom: a card shows in full color once anyone can reach it through a Wire, of `everyone` too. The Wires of the top
+ * Room do not count: they reach every card, so with them no card would stay dim.
  */
 export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
-  const audience = effectiveAudience(graph, cardTarget(cardId), now);
-  return audience.publicView || audience.grants.some((grant) => !onTopRoom(grant.source.on));
+  return effectiveAudience(graph, cardTarget(cardId), now).grants.some(
+    (grant) => !onTopRoom(grant.source.on),
+  );
+}
+
+/** The cards that anyone views at `now`: `everyone` holds a full-level grant on them (the PUBLIC tag). */
+export function publicCardIds(graph: Graph, now: number): ReadonlySet<CardId> {
+  const open = new Set<CardId>();
+  for (const id of graph.cards.keys())
+    if (everyoneViews(effectiveAudience(graph, cardTarget(id), now))) open.add(id);
+  return open;
 }
 
 /** Every lit card id in `graph` at `now`, computed in one pass so callers do not repeat `isLit` per card. */
@@ -327,9 +338,23 @@ export interface Highlight {
   readonly rooms: ReadonlySet<RoomId>;
 }
 
-/** Where a Member reaches, by its leaves, read from the one audience engine. `public` is not a Member. */
+/** Whether `memberId` holds `everyone`: it is `everyone`, or a set that holds it, so it opens what it gets to anyone. */
+export const holdsEveryone = (graph: Graph, memberId: MemberId) =>
+  graph.members.has(memberId) && leavesOf(graph, memberId).has(EVERYONE_MEMBER_ID);
+
+/**
+ * Whether a grant to `memberId` of `level` on `target` needs a danger warning: it gives anyone on the internet more
+ * than `view`, or a hold on the top Room, which every Room and card inherits.
+ */
+export const opensToAnyone = (graph: Graph, memberId: MemberId, level: Level, target: Target) =>
+  holdsEveryone(graph, memberId) && (atLeast(level, "use") || onTopRoom(target));
+
+/**
+ * Where a Member reaches, by its leaves, read from the one audience engine. Every leaf also holds what `everyone`
+ * holds, as the rule gives it.
+ */
 export function memberReach(graph: Graph, memberId: MemberId, now: number): Highlight {
-  const leaves = leavesOf(graph, memberId);
+  const leaves = new Set([...leavesOf(graph, memberId), EVERYONE_MEMBER_ID]);
   const best = (target: Target) => {
     let level: Level | null = null;
     for (const grant of effectiveAudience(graph, target, now).grants)
@@ -419,55 +444,15 @@ export function cardDeleteBlock(
 /** The short mark of each tier. */
 export const LEVEL_MARK: Record<Level, string> = { control: "CTRL", use: "USE", view: "VIEW" };
 
-/** Who the Who drawer picks: a Member, or Everyone. Everyone is `public: true` on a Room or card, not a Member. */
-export type WhoPick =
-  { readonly kind: "member"; readonly memberId: MemberId } | { readonly kind: "everyone" };
-
-export const EVERYONE: WhoPick = { kind: "everyone" };
-export const EVERYONE_LABEL = "Everyone";
-/** Everyone holds one tier only: `public` grants view and nothing else. */
-export const EVERYONE_LEVEL: Level = "view";
-
-export const sameWho = (a: WhoPick | null, b: WhoPick | null): boolean =>
-  a?.kind === "everyone"
-    ? b?.kind === "everyone"
-    : a !== null && b?.kind === "member" && a.memberId === b.memberId;
-
-/** Where Everyone reaches: every public card, and every Room or Folder that is public itself or through its parent. */
-export function publicReach(graph: Graph): Highlight {
-  const cards = new Map<CardId, Level>();
-  for (const card of graph.cards.values())
-    if (isPublic(graph, cardTarget(card.id))) cards.set(card.id, EVERYONE_LEVEL);
-  const rooms = new Set<RoomId>();
-  for (const room of graph.rooms.values()) if (isPublic(graph, roomTarget(room.id))) rooms.add(room.id);
-  return { label: EVERYONE_LABEL, cards, rooms };
-}
-
-/** The Room above `target` that makes it public, or null when `target` is not public through a Room. */
-export function publicVia(graph: Graph, target: Target): Room | null {
-  for (const link of inheritanceChain(graph, target).slice(1)) {
-    const room = link.targetKind === "room" ? graph.rooms.get(link.targetId) : undefined;
-    if (room?.public) return room;
-  }
-  return null;
-}
-
-export interface MemberRoomCounts {
-  readonly everyone: number;
-  readonly members: ReadonlyMap<MemberId, number>;
-}
-
 /**
- * How many top-level Rooms each Member (and Everyone) reaches at `now`, computed in a single O(cards + rooms) pass
- * over `effectiveAudience` instead of calling `memberReach` once per Member.
+ * How many top-level Rooms each Member reaches at `now`, as `memberReach` counts them, computed in a single
+ * O(cards + rooms) pass over `effectiveAudience` instead of calling `memberReach` once per Member.
  */
-export function memberRoomCounts(graph: Graph, now: number): MemberRoomCounts {
+export function memberRoomCounts(graph: Graph, now: number): ReadonlyMap<MemberId, number> {
   const top = (id: RoomId) => graph.rooms.get(id)?.parentRoomId ?? id;
   const leafRooms = new Map<MemberId, Set<RoomId>>();
-  const everyoneRooms = new Set<RoomId>();
   const record = (target: Target, topRoomId: RoomId) => {
     const audience = effectiveAudience(graph, target, now);
-    if (audience.publicView) everyoneRooms.add(topRoomId);
     for (const grant of audience.grants) {
       let set = leafRooms.get(grant.leafId);
       if (set === undefined) {
@@ -482,24 +467,12 @@ export function memberRoomCounts(graph: Graph, now: number): MemberRoomCounts {
 
   const members = new Map<MemberId, number>();
   for (const member of graph.members.values()) {
-    if (member.kind === "leaf") {
-      members.set(member.id, leafRooms.get(member.id)?.size ?? 0);
-      continue;
-    }
     const union = new Set<RoomId>();
-    for (const leaf of leavesOf(graph, member.id)) {
+    for (const leaf of [...leavesOf(graph, member.id), EVERYONE_MEMBER_ID]) {
       const rooms = leafRooms.get(leaf);
       if (rooms) for (const roomId of rooms) union.add(roomId);
     }
     members.set(member.id, union.size);
   }
-  return { everyone: everyoneRooms.size, members };
-}
-
-/** Why Everyone cannot go on `target` at `level`, or null when it can. */
-export function everyoneRefusal(target: Target, level: Level): string | null {
-  if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID)
-    return "The Private room stays private.";
-  if (level !== EVERYONE_LEVEL) return "Everyone can only view. Drop it on VIEW.";
-  return null;
+  return members;
 }

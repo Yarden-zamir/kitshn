@@ -1,6 +1,6 @@
 // Ports and repos: open or close the door of each `port` card, and let blocked preview runs of each `repo` card through
 // the gate (`github.rerun_on_allow`) or leave them blocked.
-import type { Card, CardId, Graph, OpResult } from "@kitshn/core/client";
+import { cardTarget, type Card, type Graph, type OpName, type OpResult } from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -8,6 +8,7 @@ import { Dot } from "../primitives/Dot.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { CardChip, EntityText, type EntityNav } from "../rooms/EntityText.tsx";
+import { publicCalls } from "../rooms/apply.ts";
 import { cardFace } from "../rooms/face.ts";
 import { GateTag } from "../rooms/ActionGate.tsx";
 import { ALLOW, type Gate } from "../rooms/impact.ts";
@@ -25,7 +26,11 @@ const isRunId = (text: string) =>
 export interface PortsReposPanelProps {
   readonly source: PanelsSource;
   readonly graph: Graph;
-  readonly setPublic: (cardId: CardId, open: boolean) => Promise<OpResult<"card.set_public">>;
+  /**
+   * Opens the door of a port card (a full-level `view` Wire of `everyone`) or closes it (deletes its direct Wires of
+   * `everyone`). Resolves with the first result that refused, else null.
+   */
+  readonly setPublic: (card: Card, open: boolean) => Promise<OpResult<OpName> | null>;
   /** The gate of opening or closing a door for the viewer (`publicGate`). Absent: no gate shows. */
   readonly gateOf?: (card: Card, open: boolean) => Gate;
   readonly nav?: EntityNav;
@@ -40,7 +45,8 @@ export function PortsReposPanel({ source, graph, setPublic, gateOf, nav, onClose
 
   const door = async (card: Card, open: boolean) => {
     try {
-      setNotice(resultNotice(await setPublic(card.id, open)));
+      const refused = await setPublic(card, open);
+      setNotice(refused === null ? null : resultNotice(refused));
     } catch (error) {
       setNotice(messageOf(error));
     }
@@ -60,7 +66,8 @@ export function PortsReposPanel({ source, graph, setPublic, gateOf, nav, onClose
           <ul className="ops-list">
             {ports.map((card) => {
               const face = cardFace(card);
-              const gate = gateOf?.(card, !card.public) ?? ALLOW;
+              const open = publicCalls(graph, cardTarget(card.id), false).length > 0;
+              const gate = gateOf?.(card, !open) ?? ALLOW;
               return (
                 <li key={card.id} className="ops-item" aria-label={face.title}>
                   <Dot state={face.status} label={face.status} />
@@ -71,7 +78,7 @@ export function PortsReposPanel({ source, graph, setPublic, gateOf, nav, onClose
                   <GateTag gate={gate} compact />
                   <Switch
                     label="Door open"
-                    checked={card.public}
+                    checked={open}
                     disabled={gate.kind === "deny"}
                     onChange={(event) => void door(card, event.target.checked)}
                   />

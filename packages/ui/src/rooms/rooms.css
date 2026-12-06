@@ -799,6 +799,11 @@
 .tier-mark.public {
   background: var(--green);
 }
+/* `everyone` in the Wire editor and the Who drawer, green as its chips (matrix-diff.css). */
+.btn.everyone:not([aria-pressed="true"]),
+.who-member.who-everyone:not([aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--green) 35%, var(--surface));
+}
 
 /* --- folder tiles (.lf) ---------------------------------------------------------------------------------- */
 .tile.folder {

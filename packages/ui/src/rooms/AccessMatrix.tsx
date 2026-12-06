@@ -1,4 +1,4 @@
-// The Access Matrix of one Room, Folder or card: its Wires by tier, Everyone (`public`) as a chip on VIEW, the rollup
+// The Access Matrix of one Room, Folder or card: its Wires by tier (those of `everyone` in green), the rollup
 // of the direct Wires inside, and K-105 feedback before an edit leaves the owner locked out. On a card it also holds
 // the Room line with the Move picker, and Hoist and New Room. While one of them is previewed, the read-only matrix
 // diff (MatrixDiff.tsx) stands in for the editable tiers.
@@ -6,8 +6,9 @@ import {
   LEVELS,
   effectiveWires,
   getMember,
+  effectiveAudience,
+  everyoneViews,
   isActive,
-  isPublic,
   type Card,
   type Graph,
   type Level,
@@ -34,7 +35,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import { resultNotice } from "../lib/op.ts";
-import { localRefusal, publicCall, wireSetInput } from "./apply.ts";
+import { kernelCall, localRefusal, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";
 import { diffNarrows, diffWidens, kernelGate, worstGate, type Gate, type TierDiff } from "./impact.ts";
@@ -49,7 +50,6 @@ import {
   hoistToParent,
   hoistToParentPlan,
   hoistable,
-  kernelCall,
   type Hoist,
 } from "./batch.ts";
 import { tierDrop } from "./drop.ts";
@@ -57,16 +57,14 @@ import { CardChip, EntityText, RoomChip, type EntityNav } from "./EntityText.tsx
 import { cardFace } from "./face.ts";
 import { MatrixDiff, TIERS, TIER_ICON, WireTags, memberIcon } from "./MatrixDiff.tsx";
 import {
-  EVERYONE_LABEL,
-  EVERYONE_LEVEL,
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   LEVEL_MARK,
   PRIVATE_ROOM_ID,
   directWires,
-  everyoneRefusal,
-  publicVia,
+  holdsEveryone,
+  opensToAnyone,
   rollup,
-  type WhoPick,
 } from "./model.ts";
 import { RoomLine, RoomPicker, movePreview, useTouchPress } from "./MoveTo.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
@@ -82,11 +80,10 @@ const TIER_HELP = "One Member can hold several tiers. Click a chip to edit it, o
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
-/** `CTRL 1 · USE 2`: the direct Wires of a room by tier (including `Everyone` as `VIEW`), for its head. */
-export function tierCounts(wires: readonly Wire[], isPublic = false): string {
+/** `CTRL 1 · USE 2`: the direct Wires of a room by tier, for its head. */
+export function tierCounts(wires: readonly Wire[]): string {
   const parts = TIERS.flatMap((level) => {
-    const count =
-      wires.filter((wire) => wire.level === level).length + (isPublic && level === "view" ? 1 : 0);
+    const count = wires.filter((wire) => wire.level === level).length;
     return count > 0 ? [`${LEVEL_MARK[level]} ${count}`] : [];
   });
   return parts.length > 0 ? parts.join(" · ") : "No Wires";
@@ -210,9 +207,7 @@ export interface AccessMatrixProps {
   readonly onMove?: ((toRoomId: RoomId, intent?: string) => void) | undefined;
   /** The tier under a dragged Who chip. */
   readonly dropTier: Level | null;
-  /** The dragged Who chip is Everyone, so a tier above VIEW refuses it. */
-  readonly dragEveryone?: boolean;
-  readonly highlight: WhoPick | null;
+  readonly highlight: MemberId | null;
   /** Absent when a panel around the matrix has its own Close. */
   readonly onClose?: () => void;
   readonly nav?: EntityNav | undefined;
@@ -230,7 +225,6 @@ export const AccessMatrix = memo(function AccessMatrix({
   store,
   onMove,
   dropTier,
-  dragEveryone,
   highlight,
   onClose,
   nav,
@@ -277,9 +271,11 @@ export const AccessMatrix = memo(function AccessMatrix({
   const direct = directWires(graph, target);
   const inherited = effectiveWires(graph, target).filter((wire) => !direct.includes(wire));
   const selectedWire = direct.find((wire) => wire.id === selected) ?? null;
-  const ownPublic = card?.public ?? room?.public ?? false;
-  const inheritedPublic = !ownPublic && isPublic(graph, target);
-  const via = inheritedPublic ? publicVia(graph, target) : null;
+  const everyoneSees = everyoneViews(effectiveAudience(graph, target, now));
+  /** The active Wires that open more than a view to anyone, or the top Room: each gets a danger line. */
+  const risky = [...direct, ...inherited].filter(
+    (wire) => isActive(wire, now) && opensToAnyone(graph, wire.who, wire.level, wire),
+  );
   const inside = room ? rollup(graph, room.id) : null;
   const hoists = room
     ? hoistable(graph, room.id, now).sort((a, b) => {
@@ -504,8 +500,8 @@ export const AccessMatrix = memo(function AccessMatrix({
         .filter(({ fields }) => fields.level === "control")
         .map(({ fields }) => memberName(fields.who));
       const widens = diffWidens(making.diff) || controllers.length > 0;
-      const everyone = making.diff.tiers[EVERYONE_LEVEL].some(
-        (chip) => chip.member === null && chip.tone === "lose",
+      const everyone = making.diff.tiers.view.some(
+        (chip) => chip.member.id === EVERYONE_MEMBER_ID && chip.tone === "lose",
       );
       const from = cardRoomNow?.name ?? "its Room";
       const taken = action.taken;
@@ -523,7 +519,7 @@ export const AccessMatrix = memo(function AccessMatrix({
               {lost > 0 && `· its ${plural(lost, "Wire")} ${lost === 1 ? "stops" : "stop"} reaching ${name} `}
               {moved.length > 0 &&
                 `· ${moved.length === 1 ? `${moved[0]} moves` : `${moved.length} Wires move`} to the new Room `}
-              {everyone && `· ${EVERYONE_LABEL} stops viewing `}
+              {everyone && `· ${memberName(EVERYONE_MEMBER_ID)} stops viewing `}
               {lost > 0 && "· ＋ take keeps one"}
             </span>
           </>
@@ -721,10 +717,9 @@ export const AccessMatrix = memo(function AccessMatrix({
     const all = cardRoom(snapshot, graph, taker, roomName, NO_WIRES, now).takeable;
     const takeAll = new Set(all.map((wire) => wire.id));
     const withAll = cardRoom(snapshot, graph, taker, roomName, takeAll, now).diff;
-    // A copy of every Wire still loses what `public` of the old Room gave.
     const stillLost = LEVELS.flatMap((level) => withAll.tiers[level])
       .filter((chip) => chip.tone === "lose" || chip.tone === "narrower")
-      .map((chip) => chip.member?.name ?? EVERYONE_LABEL);
+      .map((chip) => chip.member.name);
     return [
       {
         id: "own",
@@ -774,7 +769,7 @@ export const AccessMatrix = memo(function AccessMatrix({
           <span className="tag accent">{shown.tag}</span>
         ) : (
           <span className="matrix-count">
-            {ownPublic && "Public · "}
+            {everyoneSees && "Public · "}
             {wireCounts(graph, direct, inherited)}
           </span>
         )}
@@ -828,12 +823,7 @@ export const AccessMatrix = memo(function AccessMatrix({
           diff={shown.diff}
           now={now}
           partial={!snapshot.admin}
-          onTake={
-            shown.onTake &&
-            ((chip) => {
-              if (chip.wire !== null) shown.onTake?.(chip.wire);
-            })
-          }
+          onTake={shown.onTake && ((chip) => shown.onTake?.(chip.wire))}
           tierEnd={() => (
             <span className="tier-plus inert" aria-hidden="true">
               ＋
@@ -846,19 +836,12 @@ export const AccessMatrix = memo(function AccessMatrix({
         TIERS.map((level) => {
           const own = direct.filter((wire) => wire.level === level);
           const passed = inherited.filter((wire) => wire.level === level);
-          const everyone = level === EVERYONE_LEVEL && (ownPublic || inheritedPublic);
-          const pick = highlight;
-          const hit =
-            pick?.kind === "everyone"
-              ? everyone
-              : pick !== null && [...own, ...passed].some((wire) => wire.who === pick.memberId);
+          const hit = highlight !== null && [...own, ...passed].some((wire) => wire.who === highlight);
           const chipOver = dropPreview?.level === level;
           const over = dropTier === level || chipOver;
           const blocked = chipOver
             ? (dropPreview.refusal ?? (dropPreview.gate.kind === "deny" ? dropPreview.gate.reason : null))
-            : over && dragEveryone === true
-              ? everyoneRefusal(target, level)
-              : null;
+            : null;
           return (
             <div
               key={level}
@@ -878,7 +861,7 @@ export const AccessMatrix = memo(function AccessMatrix({
                 </span>
               </Tooltip>
               <div className="tier-chips">
-                {own.length + passed.length === 0 && !everyone && blocked === null && !chipOver && (
+                {own.length + passed.length === 0 && blocked === null && !chipOver && (
                   <span className="muted tier-none">None</span>
                 )}
                 {blocked !== null && (
@@ -886,28 +869,6 @@ export const AccessMatrix = memo(function AccessMatrix({
                     {blocked}
                   </span>
                 )}
-                {everyone &&
-                  (ownPublic ? (
-                    <span className="chip everyone">
-                      <Icon name="globe" />
-                      <span className="clip">{EVERYONE_LABEL}</span>
-                      <GateTag gate={gateOf(publicCall(target, false))} compact />
-                      <button
-                        type="button"
-                        className="chip-x"
-                        aria-label={`Revoke ${EVERYONE_LABEL}`}
-                        onClick={() => void send(publicCall(target, false))}
-                      >
-                        ✕
-                      </button>
-                    </span>
-                  ) : (
-                    <span className="chip inherited everyone">
-                      <Icon name="globe" />
-                      <span className="clip">{EVERYONE_LABEL}</span>
-                      {via && <span className="chip-tag">via {via.name}</span>}
-                    </span>
-                  ))}
                 {own.map((wire) => {
                   const lifted = wireDrag?.moved === true && wireDrag.wireId === wire.id;
                   const up = canHoist !== null && isActive(wire, now) && !lifted;
@@ -918,6 +879,7 @@ export const AccessMatrix = memo(function AccessMatrix({
                         className={cx(
                           "chip",
                           "wire-chip",
+                          holdsEveryone(graph, wire.who) && "everyone",
                           !isActive(wire, now) && "ended",
                           lifted && "dragging",
                         )}
@@ -963,7 +925,10 @@ export const AccessMatrix = memo(function AccessMatrix({
                   );
                 })}
                 {passed.map((wire) => (
-                  <span key={wire.id} className="chip inherited">
+                  <span
+                    key={wire.id}
+                    className={cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone")}
+                  >
                     <Icon name={memberIcon(getMember(graph, wire.who))} />
                     <span className="clip">{memberName(wire.who)}</span>
                     <WireTags graph={graph} wire={wire} via={targetName(graph, wire)} now={now} />
@@ -1002,12 +967,18 @@ export const AccessMatrix = memo(function AccessMatrix({
           level={selectedWire?.level ?? adding ?? "view"}
           now={now}
           memberIcon={(id) => memberIcon(getMember(graph, id))}
-          canEveryone={!ownPublic}
           onSend={(call) => void send(call)}
           onClose={closeEditor}
         />
       )}
 
+      {!shown && risky.length > 0 && (
+        <p className="everyone-danger" role="note">
+          {risky.some((wire) => wire.targetKind === "room" && wire.targetId === KITSHN_ROOM_ID)
+            ? "Anyone on the internet holds the Room kitshn, so every Room and card."
+            : `Anyone on the internet can ${risky.some((wire) => wire.level === "control") ? "control" : "use"} ${name}.`}
+        </p>
+      )}
       {alert !== null && (
         <p className="matrix-alert" role="alert">
           <EntityText text={alert} graph={graph} nav={nav} />

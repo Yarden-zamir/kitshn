@@ -13,6 +13,7 @@ import { demoGraph } from "./demo.ts";
 import { parseDrop, resolveCardDrop, tierDrop } from "./drop.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   isLit,
@@ -22,7 +23,6 @@ import {
   memberReach,
   memberRoomCounts,
   packRoom,
-  publicReach,
   rollup,
   roomColors,
   sumWires,
@@ -43,7 +43,7 @@ const card = (id: string) => id as CardId;
 const room = (id: string) => id as RoomId;
 
 describe("rooms view model", () => {
-  it("blooms a card once a Wire or `public` reaches it", () => {
+  it("blooms a card once a Wire reaches it, of everyone too", () => {
     const g = graph();
     expect(isLit(g, card("notes"), NOW)).toBe(false);
     expect(isLit(g, card("trip-video"), NOW)).toBe(true);
@@ -58,10 +58,12 @@ describe("rooms view model", () => {
   it("computes every member's reached-room count in one pass, matching memberReach", () => {
     const g = graph();
     const counts = memberRoomCounts(g, NOW);
-    expect(counts.everyone).toBe(reachedRooms(g, publicReach(g)));
     for (const memberId of g.members.keys()) {
-      expect(counts.members.get(memberId) ?? 0).toBe(reachedRooms(g, memberReach(g, memberId, NOW)));
+      expect(counts.get(memberId) ?? 0).toBe(reachedRooms(g, memberReach(g, memberId, NOW)));
     }
+    // Every Member also reaches the public site that everyone views.
+    expect(memberReach(g, "sam" as MemberId, NOW).cards.get(card("trek-site"))).toBe("view");
+    expect(memberReach(g, EVERYONE_MEMBER_ID, NOW).cards.has(card("docs"))).toBe(false);
   });
 
   it("finds where a Member reaches through its sets, with the best level", () => {
@@ -108,7 +110,7 @@ describe("rooms view model", () => {
     const reach = memberReach(g, "you" as MemberId, NOW);
     expect(reach.cards.size).toBe(g.cards.size);
     expect(reach.rooms.has(KITSHN_ROOM_ID)).toBe(false);
-    expect(memberRoomCounts(g, NOW).members.get("you" as MemberId)).toBe(reachedRooms(g, reach));
+    expect(memberRoomCounts(g, NOW).get("you" as MemberId)).toBe(reachedRooms(g, reach));
     expect(isLit(g, card("notes"), NOW)).toBe(false);
     expect(sumWires(g, room("sites"), room("home-lab"), NOW)).toEqual(
       sumWires(graph(), room("sites"), room("home-lab"), NOW),

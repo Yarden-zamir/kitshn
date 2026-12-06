@@ -7,7 +7,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { CardChip, RoomChip } from "./EntityText.tsx";
 import type { DiffChip, DiffTone, TierDiff } from "./impact.ts";
-import { EVERYONE_LABEL, LEVEL_MARK, opsLabel } from "./model.ts";
+import { LEVEL_MARK, holdsEveryone, opensToAnyone, opsLabel } from "./model.ts";
 import "./matrix-diff.css";
 
 const MINUTE = 60_000;
@@ -19,7 +19,9 @@ export const TIER_ICON: Record<Level, IconName> = { control: "admin", use: "bolt
 export const memberIcon = (member: Member): IconName =>
   member.kind === "set"
     ? "people"
-    : ({ person: "person", token: "token", repo: "branch", place: "machine" } as const)[member.verifier];
+    : ({ person: "person", token: "token", repo: "branch", place: "machine", everyone: "globe" } as const)[
+        member.verifier
+      ];
 
 /** `44m`, `2h 5m`, `3d`: the time left on a timed Wire. */
 export function timeLeft(endsAt: number, now: number): string {
@@ -155,8 +157,21 @@ function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffPro
         No Wire changes.
       </p>
     );
+  /** A chip that gives anyone on the internet more than a view, or the top Room. */
+  const risky = rows.flatMap(({ chips }) =>
+    chips.filter(
+      (chip) =>
+        (chip.tone === "gain" || chip.tone === "wider") &&
+        opensToAnyone(graph, chip.member.id, chip.level, chip.wire),
+    ),
+  );
   return (
     <div className={cx("matrix-diff", mini && "mini")} role="group" aria-label="Access after the change">
+      {risky.length > 0 && (
+        <p className="everyone-danger" role="note">
+          {`Anyone on the internet gets ${risky.map((chip) => LEVEL_MARK[chip.level]).join(", ")}.`}
+        </p>
+      )}
       {rows.map(({ level, chips }) => (
         <div key={level} className={cx("tier", `tier-${level}`)}>
           <span className="tier-key">
@@ -172,7 +187,7 @@ function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffPro
                   "chip",
                   chip.tone !== "same" && `diff-${chip.tone}`,
                   chip.tone === "same" && chip.via !== null && "inherited",
-                  chip.tone === "same" && chip.member === null && "everyone",
+                  holdsEveryone(graph, chip.member.id) && "everyone",
                 )}
               >
                 <span className="sr-only">{TONE[chip.tone].spoken}</span>
@@ -181,15 +196,13 @@ function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffPro
                     {TONE[chip.tone].mark}
                   </span>
                 )}
-                <Icon name={chip.member === null ? "globe" : memberIcon(chip.member)} />
-                <span className="clip">{chip.member?.name ?? EVERYONE_LABEL}</span>
+                <Icon name={memberIcon(chip.member)} />
+                <span className="clip">{chip.member.name}</span>
                 {/* The small form names a lost Member only: the struck name says it all. */}
-                {mini && chip.tone === "lose" ? null : chip.wire !== null ? (
+                {mini && chip.tone === "lose" ? null : (
                   <WireTags graph={graph} wire={chip.wire} via={chip.via} now={now} />
-                ) : (
-                  chip.via !== null && <span className="chip-tag">via {chip.via}</span>
                 )}
-                {chip.was !== null && chip.wire !== null && (
+                {chip.was !== null && (
                   <span className="chip-tag chip-change">
                     {grantChanges(graph, chip.was, chip.wire).join(" · ")}
                   </span>
@@ -199,10 +212,10 @@ function Diff({ graph, diff, now, mini = false, onTake, tierEnd }: MatrixDiffPro
                     {chip.count} of {diff.total}
                   </span>
                 )}
-                {onTake && chip.tone === "lose" && chip.wire !== null && (
+                {onTake && chip.tone === "lose" && (
                   <button type="button" className="chip-take" onClick={() => onTake(chip)}>
                     ＋ take
-                    <span className="sr-only"> {chip.member?.name} to the new Room</span>
+                    <span className="sr-only"> {chip.member.name} to the new Room</span>
                   </button>
                 )}
               </span>

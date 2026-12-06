@@ -19,9 +19,20 @@
   border-left: 4px solid var(--sc);
   transition: background 140ms;
 }
-/* Everyone is `public`, which reads green wherever the map shows it (`.tier-mark.public`, the PUBLIC tag). */
+/* A Wire of `everyone` (anyone on the internet) reads green wherever the map shows it, as the PUBLIC tag does. */
 .chip.everyone {
   background: color-mix(in srgb, var(--green) 35%, var(--surface));
+}
+/* A grant that gives anyone on the internet more than a view, or the top Room. */
+.everyone-danger {
+  margin: 0;
+  padding: 6px 9px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #19191b;
+  background: var(--coral);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
 }
 .tier-key {
   display: inline-flex;

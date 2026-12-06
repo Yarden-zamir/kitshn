@@ -1,11 +1,15 @@
 // The pure effect of an op on a snapshot. It drives the optimistic UI (`useOptimistic`) and the demo backend,
 // so both show the same result. The Worker stays the source of truth: the map reloads after each op.
 import {
+  EVERYONE_MEMBER_ID,
   GraphError,
   buildGraph,
   checkK105,
+  targetKey,
   type CardId,
+  type Graph,
   type K105Result,
+  type KernelCall,
   type Level,
   type Member,
   type MemberId,
@@ -43,19 +47,9 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
             : graph.wires,
       });
     }
-    case "card.set_public": {
-      const { cardId } = call.input;
-      return withGraph({
-        cards: graph.cards.map((card) =>
-          card.id === cardId ? { ...card, public: call.input.public } : card,
-        ),
-      });
-    }
     case "room.create": {
       const { name, parentRoomId } = call.input;
-      return withGraph({
-        rooms: [...graph.rooms, { id: newId as RoomId, parentRoomId, name, public: call.input.public }],
-      });
+      return withGraph({ rooms: [...graph.rooms, { id: newId as RoomId, parentRoomId, name }] });
     }
     case "room.move": {
       const { roomId, toParentRoomId } = call.input;
@@ -85,8 +79,7 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       return withGraph({ wires: graph.wires.filter((wire) => wire.id !== call.input.wireId) });
     case "pause.set":
       return { ...snapshot, pauseMode: pauseModeOf(call.input) };
-    case "room.rename":
-    case "room.set_public": {
+    case "room.rename": {
       const { roomId, ...patch } = call.input;
       return withGraph({
         rooms: graph.rooms.map((room) => (room.id === roomId ? { ...room, ...patch } : room)),
@@ -95,7 +88,7 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     case "card.create": {
       const { kind, roomId, placeId, body } = call.input;
       return withGraph({
-        cards: [...graph.cards, { id: newId as CardId, kind, roomId, placeId, public: false, body }],
+        cards: [...graph.cards, { id: newId as CardId, kind, roomId, placeId, body }],
       });
     }
     case "card.delete": {
@@ -178,6 +171,9 @@ export function k105Refusal(snapshot: RoomsSnapshot, call: Call, now: number): s
   return after.ok ? null : K105_TEXT[after.reason];
 }
 
+/** `call` as the rule reads it. Only a graph-gated op has kernel requirements (`kernelRequirements`). */
+export const kernelCall = (call: Call) => ({ op: call.name, input: call.input }) as KernelCall;
+
 /** The `wire.set` input of `fields` on `target`. `wireId: null` makes a new Wire. */
 export function wireSetInput(
   target: Target,
@@ -209,8 +205,16 @@ export const newWireCall = (target: Target, who: MemberId, level: Level): Call =
   input: wireSetInput(target, null, { who, level, ops: null, needsPasskey: false, asks: null, endsAt: null }),
 });
 
-/** The call that turns `public` (Everyone, view only) on or off for `target`. */
-export const publicCall = (target: Target, on: boolean): Call =>
-  target.targetKind === "card"
-    ? { name: "card.set_public", input: { cardId: target.targetId, public: on } }
-    : { name: "room.set_public", input: { roomId: target.targetId, public: on } };
+/** The direct Wires of `everyone` on `target`, which "Turn public off" deletes. Those of a Room above stay. */
+export const everyoneWires = (graph: Graph, target: Target): readonly Wire[] =>
+  (graph.wiresOn.get(targetKey(target)) ?? []).filter((wire) => wire.who === EVERYONE_MEMBER_ID);
+
+/**
+ * "Make public": a full-level `view` Wire of `everyone`, unless `everyone` holds a direct Wire on `target` already.
+ * "Turn public off": the delete of each direct Wire of `everyone`. Both are ordinary Wire edits.
+ */
+export const publicCalls = (graph: Graph, target: Target, on: boolean): Call[] => {
+  const wires = everyoneWires(graph, target);
+  if (on) return wires.length > 0 ? [] : [newWireCall(target, EVERYONE_MEMBER_ID, "view")];
+  return wires.map((wire) => ({ name: "wire.delete", input: { wireId: wire.id } }));
+};

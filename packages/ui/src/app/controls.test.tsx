@@ -40,7 +40,18 @@ describe("New Room and Room controls", () => {
     await userEvent.type(within(form).getByLabelText("Name"), "Garden");
     await userEvent.click(within(form).getByRole("switch", { name: /Public/ }));
     await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
-    expect(call).toHaveBeenCalledWith("room.create", { name: "Garden", parentRoomId: null, public: true });
+    expect(call).toHaveBeenCalledWith("room.create", { name: "Garden", parentRoomId: null });
+    // Public is a full-level view Wire of everyone on the new Room.
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({
+        targetKind: "room",
+        who: "everyone",
+        level: "view",
+        ops: null,
+        endsAt: null,
+      }),
+    );
     expect(await room("Garden")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "New Room" })).toBeNull();
   });
@@ -327,7 +338,10 @@ describe("card menu", () => {
         .map((item) => item.textContent),
     ).toEqual(["Open", "Access Matrix", "Move to…", "Make public", "Copy address", "Delete card"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Make public" }));
-    expect(call).toHaveBeenCalledWith("card.set_public", { cardId: "riffle", public: true });
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ targetKind: "card", targetId: "riffle", who: "everyone", level: "view" }),
+    );
 
     await userEvent.click(screen.getByRole("button", { name: "Actions for riffle" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));

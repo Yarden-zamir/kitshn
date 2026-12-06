@@ -1,5 +1,6 @@
 // @vitest-environment node
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   buildGraph,
   type CardId,
@@ -43,7 +44,7 @@ const chips = (diff: TierDiff) =>
         [
           chip.tone,
           level,
-          chip.member?.name ?? "Everyone",
+          chip.member.name,
           ...(chip.via === null ? [] : ["via", chip.via]),
           ...(chip.count < diff.total ? [`${chip.count}/${diff.total}`] : []),
         ].join(" "),
@@ -110,7 +111,7 @@ describe("gates of the one rule for the viewer", () => {
       rooms: input.rooms.filter((each) => each.id !== KITSHN_ROOM_ID),
       wires: input.wires.filter((wire) => wire.targetId !== KITSHN_ROOM_ID),
     });
-    const call = { op: "room.create", input: { name: "Lab", parentRoomId: null, public: false } } as const;
+    const call = { op: "room.create", input: { name: "Lab", parentRoomId: null } } as const;
     expect(kernelGate(g, you, call, NOW)).toEqual({ kind: "deny", reason: "Needs control on kitshn." });
   });
 
@@ -221,13 +222,26 @@ describe("matrix diffs", () => {
     ]);
   });
 
-  it("shows Everyone on VIEW: kept by the own public of a card, gained in a public Room", () => {
+  it("shows Everyone as a Member: kept by its Wire on a card, gained in a Room that everyone views", () => {
     const g = graph();
     expect(chips(moveDiff(g, [card(g, "trek-site")], room("games"), NOW))).toContain("same view Everyone");
     const input = demoGraph(NOW);
     const open = buildGraph({
       ...input,
-      rooms: input.rooms.map((each) => (each.id === "games" ? { ...each, public: true } : each)),
+      wires: [
+        ...input.wires,
+        {
+          id: "w-games-everyone" as WireId,
+          targetKind: "room" as const,
+          targetId: "games" as RoomId,
+          who: EVERYONE_MEMBER_ID,
+          level: "view" as const,
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
     });
     expect(chips(moveDiff(open, [card(open, "riffle")], room("games"), NOW))).toContain(
       "gain view Everyone via Games",
@@ -291,9 +305,9 @@ describe("matrix diffs", () => {
     const sam = g.wires.get("w-mc-sam" as WireId)!;
     const gate = (call: Parameters<typeof kernelGate>[2]) => kernelGate(g, you, call, NOW, paused);
     expect(gate({ op: "wire.set", input: { ...sam, wireId: null } })).toMatchObject({ label: "Paused" });
-    expect(
-      gate({ op: "room.create", input: { name: "Lab", parentRoomId: null, public: false } }),
-    ).toMatchObject({ label: "Paused" });
+    expect(gate({ op: "room.create", input: { name: "Lab", parentRoomId: null } })).toMatchObject({
+      label: "Paused",
+    });
     expect(gate({ op: "wire.delete", input: { wireId: sam.id } }).label).toBeUndefined();
     expect(cardOpGate(g, "claude-laptop" as MemberId, riffle, "use", "compose.logs", NOW, paused)).toEqual({
       kind: "deny",

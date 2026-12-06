@@ -18,7 +18,6 @@ const card = (id: string, kind: string): Card => ({
   kind,
   placeId: null,
   roomId: "home" as RoomId,
-  public: false,
   body: {},
 });
 

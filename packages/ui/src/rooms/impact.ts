@@ -13,9 +13,7 @@ import {
   effectiveWires,
   evaluateRule,
   getLeaf,
-  inheritanceChain,
   isActive,
-  isPublic,
   kernelRequirements,
   leavesOf,
   opPatternCovers,
@@ -34,6 +32,7 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
+import { kernelCall, publicCalls } from "./apply.ts";
 import { cardFace } from "./face.ts";
 
 export type GateKind = "allow" | "passkey" | "ask" | "deny";
@@ -170,8 +169,6 @@ function blockedByPause(call: KernelCall): boolean {
     case "pause.set":
     case "wire.delete":
       return false;
-    case "card.set_public":
-      return call.input.public;
     case "card.move":
       return call.input.toRoomId !== PRIVATE_ROOM_ID;
     default:
@@ -226,7 +223,7 @@ export const moveGate = (
       ),
   );
 
-/** The gate of turning `public` on or off for every card of `cards`. */
+/** The gate of "Make public" or "Turn public off" (`publicCalls`) on every card of `cards`. */
 export const publicGate = (
   graph: Graph,
   viewer: MemberId,
@@ -237,16 +234,9 @@ export const publicGate = (
 ): Gate =>
   worstGate(
     cards
-      .filter((card) => graph.cards.has(card.id) && card.public !== on)
-      .map((card) =>
-        kernelGate(
-          graph,
-          viewer,
-          { op: "card.set_public", input: { cardId: card.id, public: on } },
-          now,
-          options,
-        ),
-      ),
+      .filter((card) => graph.cards.has(card.id))
+      .flatMap((card) => publicCalls(graph, cardTarget(card.id), on))
+      .map((call) => kernelGate(graph, viewer, kernelCall(call), now, options)),
   );
 
 /**
@@ -261,14 +251,13 @@ export type DiffTone = "same" | "gain" | "lose" | "wider" | "narrower" | "rise" 
 export interface DiffChip {
   readonly key: string;
   readonly tone: DiffTone;
-  /** null: Everyone (`public`). */
-  readonly member: Member | null;
+  readonly member: Member;
   readonly level: Level;
-  /** The widest Wire that holds the tier after the change, or before it for `lose`. null for Everyone. */
-  readonly wire: Wire | null;
+  /** The widest Wire that holds the tier after the change, or before it for `lose`. */
+  readonly wire: Wire;
   /** The widest Wire that held the tier before the change, for `wider` and `narrower`. */
   readonly was: Wire | null;
-  /** The Room that the Wire or `public` comes from. null: it sits on the card itself. */
+  /** The Room that the Wire comes from. null: it sits on the card itself. */
   readonly via: string | null;
   /** The Wire sits on the top Room, which no move changes. */
   readonly top: boolean;
@@ -346,14 +335,6 @@ function tierWires(graph: Graph, target: Target, now: number): Map<string, Wire[
 
 const viaOf = (graph: Graph, wire: Wire) => (onCard(wire) ? null : targetName(graph, asTarget(wire)));
 
-/** The Room above `target` that makes it public, or null when its own `public` does. */
-function publicVia(graph: Graph, target: Target): string | null {
-  const room = inheritanceChain(graph, target)
-    .slice(1)
-    .find((link) => link.targetKind === "room" && graph.rooms.get(link.targetId)?.public === true);
-  return room === undefined ? null : targetName(graph, room);
-}
-
 /**
  * The matrix diff of `cards` between `graph` and `after`, the same graph with the change applied. Each Member shows
  * once per tier, with the widest Wire that holds it. A tier that stays reads `wider` or `narrower` when its grants
@@ -393,13 +374,6 @@ export function tierDiff(graph: Graph, after: Graph, cards: readonly Card[], now
       const member = after.members.get(is.who);
       if (before.has(key) || member === undefined) continue;
       add({ tone: "gain", member, level: is.level, wire: is, via: viaOf(after, is), top: false }, key);
-    }
-    const was = isPublic(graph, target);
-    const is = isPublic(after, target);
-    if (was || is) {
-      const tone: DiffTone = was && is ? "same" : is ? "gain" : "lose";
-      const via = is ? publicVia(after, target) : publicVia(graph, target);
-      add({ tone, member: null, level: "view", wire: null, via, top: false }, "everyone");
     }
     for (const wire of effectiveWires(after, target)) {
       const member = after.members.get(wire.who);

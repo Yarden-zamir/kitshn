@@ -33,8 +33,8 @@ describe("useRooms", () => {
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
       done = hook.result.current.runBatch([
-        { name: "room.create", input: { name: "One", parentRoomId: null, public: false } },
-        { name: "room.create", input: { name: "Two", parentRoomId: null, public: false } },
+        { name: "room.create", input: { name: "One", parentRoomId: null } },
+        { name: "room.create", input: { name: "Two", parentRoomId: null } },
       ]);
     });
     const created = hook.result.current.snapshot?.graph.rooms.filter((room) =>
@@ -54,7 +54,10 @@ describe("useRooms", () => {
     vi.spyOn(source, "call").mockRejectedValueOnce(new Error("offline"));
     let result: unknown;
     await act(async () => {
-      result = await hook.result.current.run("card.set_public", { cardId: "docs" as CardId, public: true });
+      result = await hook.result.current.run("card.set_data", {
+        cardId: "docs" as CardId,
+        data: { note: "x" },
+      });
     });
     expect(result).toMatchObject({ ok: false, error: { code: "internal" } });
     expect(hook.result.current.notice).toContain("offline");
@@ -116,8 +119,8 @@ describe("useRooms", () => {
     let first: Promise<unknown> = Promise.resolve();
     let second: Promise<unknown> = Promise.resolve();
     act(() => {
-      first = hook.result.current.run("room.create", { name: "Alpha", parentRoomId: null, public: false });
-      second = hook.result.current.run("room.create", { name: "Beta", parentRoomId: null, public: false });
+      first = hook.result.current.run("room.create", { name: "Alpha", parentRoomId: null });
+      second = hook.result.current.run("room.create", { name: "Beta", parentRoomId: null });
     });
     const created = hook.result.current.snapshot?.graph.rooms.filter((room) =>
       room.id.startsWith("optimistic-"),
@@ -143,19 +146,17 @@ describe("useRooms", () => {
       result = await hook.result.current.run("room.create", {
         name: "Passkey Room",
         parentRoomId: null,
-        public: false,
       });
     });
     expect(result).toMatchObject({ ok: true });
     expect(spy).toHaveBeenNthCalledWith(1, "room.create", {
       name: "Passkey Room",
       parentRoomId: null,
-      public: false,
     });
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "room.create",
-      { name: "Passkey Room", parentRoomId: null, public: false },
+      { name: "Passkey Room", parentRoomId: null },
       { passkey: true },
     );
 
@@ -169,7 +170,6 @@ describe("useRooms", () => {
       result = await hook.result.current.run("room.create", {
         name: "Blocked",
         parentRoomId: null,
-        public: false,
       });
     });
     expect(result).toMatchObject({ ok: false, error: { code: "passkey" } });
@@ -199,7 +199,6 @@ describe("useRooms", () => {
       const result = await hook.result.current.run("room.create", {
         name: "Solo",
         parentRoomId: null,
-        public: false,
       });
       if (!result.ok) throw new Error("expected ok");
       changeId = result.data.changeId;
@@ -268,7 +267,6 @@ describe("useRooms", () => {
       done = hook.result.current.run("room.create", {
         name: "Recovered",
         parentRoomId: null,
-        public: false,
       });
     });
     await started;

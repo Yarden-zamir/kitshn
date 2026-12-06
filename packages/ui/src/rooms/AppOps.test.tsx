@@ -32,7 +32,6 @@ const card = (id: string, kind: string, extra: Partial<Card> = {}): Card => ({
   kind,
   placeId: null,
   roomId: "home" as RoomId,
-  public: false,
   body: { title: id },
   ...extra,
 });

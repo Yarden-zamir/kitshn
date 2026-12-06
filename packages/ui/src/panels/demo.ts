@@ -1,6 +1,12 @@
 // The `?demo=1` fake of the panel routes. Machines and the Library come from the demo graph; jobs, push devices,
 // notifications and waiting runs are local fixtures that the actions change.
-import type { CardId, GraphInput, OpName, OpResult } from "@kitshn/core/client";
+import {
+  EVERYONE_MEMBER_ID,
+  type CardId,
+  type GraphInput,
+  type OpName,
+  type OpResult,
+} from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import type { Call } from "../rooms/source.ts";
 import { PluginOpRefused } from "../lib/op.ts";
@@ -194,7 +200,7 @@ export function demoPanelsSource({ wait, graph, changes, run }: DemoPanelsOption
             enabled: true,
             cardKinds: ["place"],
             ops: [
-              ...ops("card", "control", ["create", "move", "delete", "set_public"]),
+              ...ops("card", "control", ["create", "move", "delete", "set_data"]),
               ...ops("wire", "control", ["set", "end"]),
               ...ops("ask", null, ["answer"]),
             ],
@@ -270,7 +276,15 @@ export function demoPanelsSource({ wait, graph, changes, run }: DemoPanelsOption
             id: card.id,
             kind: card.kind,
             name: face.title,
-            public: card.public,
+            // A full-level `view` Wire of `everyone` on the card makes a library item public.
+            public: graph().wires.some(
+              (wire) =>
+                wire.who === EVERYONE_MEMBER_ID &&
+                wire.targetKind === "card" &&
+                wire.targetId === card.id &&
+                wire.ops === null &&
+                wire.asks === null,
+            ),
             url: face.address === null ? null : addressUrl(face.address),
             size: null,
           };

@@ -17,8 +17,8 @@ import { Button } from "../primitives/Button.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
-import { publicCall, wireSetInput } from "./apply.ts";
-import { EVERYONE, EVERYONE_LABEL, EVERYONE_LEVEL, LEVEL_MARK, type WhoPick } from "./model.ts";
+import { wireSetInput } from "./apply.ts";
+import { LEVEL_MARK, holdsEveryone, onTopRoom, opensToAnyone } from "./model.ts";
 import type { Call } from "./source.ts";
 
 const MINUTE = 60_000;
@@ -83,15 +83,13 @@ export interface WireEditorProps {
   readonly level: Level;
   readonly now: number;
   readonly memberIcon: (id: MemberId) => IconName;
-  /** Everyone can be picked: the target is not public itself yet. */
-  readonly canEveryone: boolean;
   readonly onSend: (call: Call) => void;
   readonly onClose: () => void;
 }
 
 export function WireEditor(props: WireEditorProps) {
   const { graph, target, wire, now } = props;
-  const [pick, setPick] = useState<WhoPick | null>(wire ? { kind: "member", memberId: wire.who } : null);
+  const [who, setWho] = useState<MemberId | null>(wire?.who ?? null);
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
   const [expiry, setExpiry] = useState<Expiry>(wire ? "keep" : "permanent");
   const [ops, setOps] = useState<readonly string[]>(wire?.ops ?? []);
@@ -101,8 +99,6 @@ export function WireEditor(props: WireEditorProps) {
 
   const members = [...graph.members.values()].sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
-  const everyone = pick?.kind === "everyone";
-  const who = pick?.kind === "member" ? pick.memberId : null;
   const passkeyOk = who !== null && passkeyHelps(graph, who);
   const opError =
     opText.trim() === "" || OP_NAME.test(opText.trim())
@@ -115,11 +111,6 @@ export function WireEditor(props: WireEditorProps) {
   };
 
   const save = () => {
-    if (everyone) {
-      props.onSend(publicCall(target, true));
-      props.onClose();
-      return;
-    }
     if (who === null) return;
     props.onSend({
       name: "wire.set",
@@ -155,23 +146,13 @@ export function WireEditor(props: WireEditorProps) {
         <>
           <span className="label">Who</span>
           <div className="pick" role="group" aria-label="Who">
-            {props.canEveryone && (
-              <Button
-                size="sm"
-                pressed={everyone}
-                disabled={level !== EVERYONE_LEVEL}
-                onClick={() => setPick(EVERYONE)}
-              >
-                <Icon name="globe" />{" "}
-                {level === EVERYONE_LEVEL ? EVERYONE_LABEL : `${EVERYONE_LABEL} · VIEW only`}
-              </Button>
-            )}
             {members.map((member) => (
               <Button
                 key={member.id}
                 size="sm"
+                className={holdsEveryone(graph, member.id) ? "everyone" : undefined}
                 pressed={member.id === who}
-                onClick={() => setPick({ kind: "member", memberId: member.id })}
+                onClick={() => setWho(member.id)}
               >
                 <Icon name={props.memberIcon(member.id)} /> {member.name}
               </Button>
@@ -185,111 +166,99 @@ export function WireEditor(props: WireEditorProps) {
       )}
 
       <span className="label">Level</span>
-      <Segmented
-        label="Level"
-        options={LEVEL_OPTIONS}
-        value={level}
-        disabled={everyone}
-        onChange={setLevel}
-      />
-      {everyone ? (
-        <p className="matrix-note">
-          {EVERYONE_LABEL} can only view, for good: no expiry, ops, Asks or passkey. Revoke it from its chip.
+      <Segmented label="Level" options={LEVEL_OPTIONS} value={level} onChange={setLevel} />
+      {who !== null && opensToAnyone(graph, who, level, target) && (
+        <p className="everyone-danger" role="note">
+          {`Anyone on the internet, signed in or not, gets ${LEVEL_MARK[level]} here${onTopRoom(target) ? " and on every Room and card" : ""}.`}
         </p>
-      ) : (
-        <>
-          <span className="label">Expiry</span>
-          <Segmented label="Expiry" options={expiryOptions} value={expiry} onChange={setExpiry} />
-          {wire?.endsAt != null && (
-            <div className="matrix-actions" role="group" aria-label="Timer">
-              {EXTEND.map(({ label, ms }) => (
-                <Button key={label} size="sm" onClick={() => setEnd(Math.max(now, wire.endsAt ?? now) + ms)}>
-                  {label}
-                </Button>
-              ))}
-              <Button size="sm" onClick={() => setEnd(null)}>
-                Make permanent
-              </Button>
-              <Button size="sm" onClick={() => setEnd(Date.now())}>
-                End now
-              </Button>
-            </div>
-          )}
-
-          <span className="label">Ops · empty means the full level</span>
-          <div className="chips" role="list" aria-label="Ops">
-            {ops.map((name) => (
-              <span key={name} role="listitem" className="chip op-chip">
-                <span className="mono">{name}</span>
-                <button
-                  type="button"
-                  className="chip-x"
-                  aria-label={`Remove ${name}`}
-                  onClick={() => setOps(ops.filter((each) => each !== name))}
-                >
-                  ✕
-                </button>
-              </span>
-            ))}
-            <input
-              className="field op-input"
-              aria-label="Add an op"
-              aria-invalid={opError === null ? undefined : true}
-              placeholder="compose.logs"
-              value={opText}
-              onChange={(event) => setOpText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" && event.key !== ",") return;
-                event.preventDefault();
-                const name = opText.trim();
-                if (OP_NAME.test(name)) {
-                  addOp(name);
-                  setOpText("");
-                }
-              }}
-            />
-          </div>
-          {opError !== null && <span className="field-error">{opError}</span>}
-          <div className="pick" role="group" aria-label="Common ops">
-            {opSuggestions(graph)
-              .filter((name) => !ops.includes(name))
-              .map((name) => (
-                <Button key={name} size="sm" className="mono" onClick={() => addOp(name)}>
-                  + {name}
-                </Button>
-              ))}
-          </div>
-
-          <span className="label">Asks</span>
-          <div className="pick" role="group" aria-label="Asks">
-            <Button size="sm" pressed={asks === null} onClick={() => setAsks(null)}>
-              Runs at once
-            </Button>
-            {members.map((member) => (
-              <Button
-                key={member.id}
-                size="sm"
-                pressed={member.id === asks}
-                onClick={() => setAsks(member.id)}
-              >
-                {member.name}
-              </Button>
-            ))}
-          </div>
-
-          <Checkbox
-            label="Needs a passkey"
-            checked={needsPasskey && passkeyOk}
-            disabled={!passkeyOk}
-            onChange={(event) => setNeedsPasskey(event.target.checked)}
-          />
-          {who !== null && !passkeyOk && <p className="matrix-note">Only a person can prove a passkey.</p>}
-        </>
       )}
+      <>
+        <span className="label">Expiry</span>
+        <Segmented label="Expiry" options={expiryOptions} value={expiry} onChange={setExpiry} />
+        {wire?.endsAt != null && (
+          <div className="matrix-actions" role="group" aria-label="Timer">
+            {EXTEND.map(({ label, ms }) => (
+              <Button key={label} size="sm" onClick={() => setEnd(Math.max(now, wire.endsAt ?? now) + ms)}>
+                {label}
+              </Button>
+            ))}
+            <Button size="sm" onClick={() => setEnd(null)}>
+              Make permanent
+            </Button>
+            <Button size="sm" onClick={() => setEnd(Date.now())}>
+              End now
+            </Button>
+          </div>
+        )}
+
+        <span className="label">Ops · empty means the full level</span>
+        <div className="chips" role="list" aria-label="Ops">
+          {ops.map((name) => (
+            <span key={name} role="listitem" className="chip op-chip">
+              <span className="mono">{name}</span>
+              <button
+                type="button"
+                className="chip-x"
+                aria-label={`Remove ${name}`}
+                onClick={() => setOps(ops.filter((each) => each !== name))}
+              >
+                ✕
+              </button>
+            </span>
+          ))}
+          <input
+            className="field op-input"
+            aria-label="Add an op"
+            aria-invalid={opError === null ? undefined : true}
+            placeholder="compose.logs"
+            value={opText}
+            onChange={(event) => setOpText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== ",") return;
+              event.preventDefault();
+              const name = opText.trim();
+              if (OP_NAME.test(name)) {
+                addOp(name);
+                setOpText("");
+              }
+            }}
+          />
+        </div>
+        {opError !== null && <span className="field-error">{opError}</span>}
+        <div className="pick" role="group" aria-label="Common ops">
+          {opSuggestions(graph)
+            .filter((name) => !ops.includes(name))
+            .map((name) => (
+              <Button key={name} size="sm" className="mono" onClick={() => addOp(name)}>
+                + {name}
+              </Button>
+            ))}
+        </div>
+
+        <span className="label">Asks</span>
+        <div className="pick" role="group" aria-label="Asks">
+          <Button size="sm" pressed={asks === null} onClick={() => setAsks(null)}>
+            Runs at once
+          </Button>
+          {members.map((member) => (
+            <Button key={member.id} size="sm" pressed={member.id === asks} onClick={() => setAsks(member.id)}>
+              {member.name}
+            </Button>
+          ))}
+        </div>
+
+        <Checkbox
+          label="Needs a passkey"
+          checked={needsPasskey && passkeyOk}
+          disabled={!passkeyOk}
+          onChange={(event) => setNeedsPasskey(event.target.checked)}
+        />
+        {who !== null && !passkeyOk && <p className="matrix-note">Only a person can prove a passkey.</p>}
+      </>
 
       <div className="matrix-actions">
-        <Button size="sm" variant="primary" disabled={pick === null} onClick={save}>
-          {wire ? "Save" : everyone ? `Make public` : "Add Wire"}
+        <Button size="sm" variant="primary" disabled={who === null} onClick={save}>
+          {wire ? "Save" : "Add Wire"}
         </Button>
         {wire && (
           <Button

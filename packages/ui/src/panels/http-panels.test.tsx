@@ -376,10 +376,10 @@ describe("over the Worker", () => {
 
   it("Ports & repos allows a run by id through github.rerun_on_allow and opens a door through the store", async () => {
     const http = worker({ "POST /op/github.rerun_on_allow": { ok: true, data: {} } });
-    const setPublic = vi.fn(async () => ({ ok: true as const, data: { changeId: "c" as never } }));
+    const setPublic = vi.fn(async () => null);
     render(<PortsReposPanel source={source} graph={graph} setPublic={setPublic} onClose={noop} />);
     await userEvent.click(screen.getByRole("switch", { name: "Door open" }));
-    expect(setPublic).toHaveBeenCalledWith("minecraft" as CardId, true);
+    expect(setPublic).toHaveBeenCalledWith(expect.objectContaining({ id: "minecraft" }), true);
     const repo = screen.getByRole("generic", { name: "Repo example/riffle" });
     expect(await within(repo).findByText("No preview run waits.")).toBeTruthy();
     const allow = within(repo).getByRole("button", { name: "Allow run" }) as HTMLButtonElement;

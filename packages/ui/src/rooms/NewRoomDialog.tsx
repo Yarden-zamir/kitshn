@@ -1,10 +1,13 @@
-// `+ New Room`: a top-level Room with a name and its `public` flag (`room.create`).
+// `+ New Room`: a top-level Room with a name (`room.create`), and with Public on, a full-level `view` Wire of `everyone`.
+import { roomTarget } from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
+import { newWireCall } from "./apply.ts";
+import { EVERYONE_MEMBER_ID } from "./model.ts";
 import type { useRooms } from "./store.ts";
 
 const MAX_NAME = 80;
@@ -24,9 +27,14 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
   const create = async () => {
     setSending(true);
     try {
-      const notice = resultNotice(
-        await run("room.create", { name: name.trim(), parentRoomId: null, public: isPublic }),
-      );
+      const created = await run("room.create", { name: name.trim(), parentRoomId: null });
+      const share =
+        created.ok && isPublic
+          ? newWireCall(roomTarget(created.data.roomId), EVERYONE_MEMBER_ID, "view")
+          : null;
+      const notice =
+        resultNotice(created) ??
+        (share?.name === "wire.set" ? resultNotice(await run(share.name, share.input)) : null);
       if (notice === null) onClose();
       else setAlert(notice);
     } catch (error) {
@@ -64,7 +72,7 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
           onChange={(event) => setName(event.target.value)}
         />
         <Switch
-          label="Public · anyone can view"
+          label="Public · a Wire for Everyone to view"
           checked={isPublic}
           onChange={(event) => setPublic(event.target.checked)}
         />

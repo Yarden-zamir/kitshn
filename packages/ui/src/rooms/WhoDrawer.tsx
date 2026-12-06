@@ -1,24 +1,17 @@
-// The collapsible Who drawer: Everyone, then every Member, by kind. A click highlights where it reaches (through
-// `effectiveAudience`); a drag onto a Room, a card or an Access Matrix tier wires a Member there, or makes the target
-// public for Everyone. `+ Member` and `Edit` (of the highlighted Member) open the Member editor; `+ Device` opens the
-// device invite.
+// The collapsible Who drawer: every Member by kind, the built-in `everyone` first. A click highlights where it reaches
+// (through `effectiveAudience`); a drag onto a Room, a card or an Access Matrix tier wires the Member there. `+ Member`
+// and `Edit` (of the highlighted Member, not `everyone`) open the Member editor; `+ Device` opens the device invite.
 import type { Graph, Member, MemberId, RoomId } from "@kitshn/core/client";
 import { memo, useMemo, type PointerEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { memberIcon } from "./MatrixDiff.tsx";
-import {
-  EVERYONE,
-  EVERYONE_LABEL,
-  memberRoomCounts,
-  sameWho,
-  type Highlight,
-  type WhoPick,
-} from "./model.ts";
+import { EVERYONE_MEMBER_ID, memberRoomCounts, type Highlight } from "./model.ts";
 
-type Section = "people" | "agents" | "machines" | "sets";
+type Section = "public" | "people" | "agents" | "machines" | "sets";
 const SECTIONS: readonly { readonly key: Section; readonly title: string }[] = [
+  { key: "public", title: "Public" },
   { key: "people", title: "People" },
   { key: "agents", title: "Tokens & repos" },
   { key: "machines", title: "Machines" },
@@ -35,6 +28,8 @@ const sectionOf = (member: Member): Section => {
     case "token":
     case "repo":
       return "agents";
+    case "everyone":
+      return "public";
   }
 };
 
@@ -54,33 +49,34 @@ export interface WhoDrawerProps {
   readonly graph: Graph;
   readonly now: number;
   readonly open: boolean;
-  readonly active: WhoPick | null;
+  readonly active: MemberId | null;
   readonly onToggle: () => void;
-  readonly onHighlight: (who: WhoPick | null) => void;
+  readonly onHighlight: (who: MemberId | null) => void;
   /** Opens the Member editor: null for a new Member. */
   readonly onEdit: (memberId: MemberId | null) => void;
   /** Opens the device invite dialog (`device.invite`). */
   readonly onInvite: () => void;
   /** A pointer press on a chip: the map turns it into a drag, or into a highlight click on release. */
-  readonly onPress: (who: WhoPick, event: PointerEvent<HTMLElement>) => void;
+  readonly onPress: (who: MemberId, event: PointerEvent<HTMLElement>) => void;
 }
 
 interface WhoChipProps {
-  readonly who: WhoPick;
+  readonly who: MemberId;
+  readonly everyone: boolean;
   readonly icon: IconName;
   readonly name: string;
   readonly count: number;
-  readonly active: WhoPick | null;
-  readonly onHighlight: (who: WhoPick | null) => void;
-  readonly onPress: (who: WhoPick, event: PointerEvent<HTMLElement>) => void;
+  readonly active: MemberId | null;
+  readonly onHighlight: (who: MemberId | null) => void;
+  readonly onPress: (who: MemberId, event: PointerEvent<HTMLElement>) => void;
 }
 
-function WhoChip({ who, icon, name, count, active, onHighlight, onPress }: WhoChipProps) {
-  const pressed = sameWho(who, active);
+function WhoChip({ who, everyone, icon, name, count, active, onHighlight, onPress }: WhoChipProps) {
+  const pressed = who === active;
   return (
     <button
       type="button"
-      className={cx("who-member", who.kind === "everyone" && "who-everyone")}
+      className={cx("who-member", everyone && "who-everyone")}
       aria-pressed={pressed}
       onPointerDown={(event) => {
         if (event.button === 0) onPress(who, event);
@@ -99,14 +95,13 @@ function WhoChip({ who, icon, name, count, active, onHighlight, onPress }: WhoCh
 
 export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
   const { graph, now, open, active } = props;
-  const activeMember = active?.kind === "member" ? graph.members.get(active.memberId) : undefined;
-  const needsCounts = open || activeMember !== undefined || active?.kind === "everyone";
+  const activeMember = active === null ? undefined : graph.members.get(active);
+  const needsCounts = open || activeMember !== undefined;
   const roomCounts = useMemo(
     () => (needsCounts ? memberRoomCounts(graph, now) : null),
     [needsCounts, graph, now],
   );
-  const count = (who: WhoPick) =>
-    who.kind === "everyone" ? (roomCounts?.everyone ?? 0) : (roomCounts?.members.get(who.memberId) ?? 0);
+  const count = (who: MemberId) => roomCounts?.get(who) ?? 0;
 
   const members = useMemo(
     () => (open ? [...graph.members.values()].sort((a, b) => a.name.localeCompare(b.name)) : []),
@@ -117,18 +112,12 @@ export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
     return (
       <Button
         className="who-fab"
-        pressed={activeMember !== undefined || active?.kind === "everyone"}
+        pressed={activeMember !== undefined}
         aria-expanded={false}
         onClick={props.onToggle}
       >
-        <Icon
-          name={activeMember ? memberIcon(activeMember) : active?.kind === "everyone" ? "globe" : "people"}
-        />
-        {activeMember
-          ? `${activeMember.name} · ${count({ kind: "member", memberId: activeMember.id })} rooms`
-          : active?.kind === "everyone"
-            ? `${EVERYONE_LABEL} · ${count(EVERYONE)} rooms`
-            : "Who ▸"}
+        <Icon name={activeMember ? memberIcon(activeMember) : "people"} />
+        {activeMember ? `${activeMember.name} · ${count(activeMember.id)} rooms` : "Who ▸"}
       </Button>
     );
 
@@ -139,7 +128,7 @@ export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
         <Button size="sm" onClick={() => props.onEdit(null)}>
           + Member
         </Button>
-        {activeMember && (
+        {activeMember && activeMember.id !== EVERYONE_MEMBER_ID && (
           <Button
             size="sm"
             aria-label={`Edit ${activeMember.name}`}
@@ -158,18 +147,6 @@ export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
         </Button>
       </header>
       <div className="who-list">
-        <div className="who-section">
-          <div className="label">Public</div>
-          <WhoChip
-            who={EVERYONE}
-            icon="globe"
-            name={EVERYONE_LABEL}
-            count={count(EVERYONE)}
-            active={active}
-            onHighlight={props.onHighlight}
-            onPress={props.onPress}
-          />
-        </div>
         {SECTIONS.map((section) => {
           const list = members.filter((member) => sectionOf(member) === section.key);
           if (list.length === 0) return null;
@@ -177,14 +154,14 @@ export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
             <div key={section.key} className="who-section">
               <div className="label">{section.title}</div>
               {list.map((member) => {
-                const who: WhoPick = { kind: "member", memberId: member.id };
                 return (
                   <WhoChip
                     key={member.id}
-                    who={who}
+                    who={member.id}
+                    everyone={section.key === "public"}
                     icon={memberIcon(member)}
                     name={member.name}
-                    count={count(who)}
+                    count={count(member.id)}
                     active={active}
                     onHighlight={props.onHighlight}
                     onPress={props.onPress}
@@ -202,7 +179,7 @@ export const WhoDrawer = memo(function WhoDrawer(props: WhoDrawerProps) {
         <span className="muted">Pair a phone or desktop app.</span>
       </div>
       <p className="who-hint">
-        Click to highlight. Drag onto a Room, card or tier to wire. Everyone goes on VIEW only.
+        Click to highlight. Drag onto a Room, card or tier to wire. Everyone means anyone on the internet.
       </p>
     </aside>
   );

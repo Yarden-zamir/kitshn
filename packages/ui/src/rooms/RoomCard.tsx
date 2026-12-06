@@ -82,7 +82,7 @@ function TileGlyph({ icon, favicon }: { readonly icon: CardIcon; readonly favico
   );
 }
 
-export const PUBLIC_TIP = "Public — anyone with the link can view";
+export const PUBLIC_TIP = "Public — Everyone holds a Wire, so anyone with the link can view";
 export const RESIZE_TIP = "Drag to resize tile";
 
 /** `2 direct Wires`, for the pill and its tooltip. */
@@ -289,8 +289,10 @@ export function TileFace(props: TileFaceProps) {
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
   readonly roomId: RoomId;
-  /** Bloom: false renders the artwork grayscale (no Wire, not public). */
+  /** Bloom: false renders the artwork grayscale (no Wire of anyone). */
   readonly lit: boolean;
+  /** Anyone views the card through a Wire of `everyone`: the green PUBLIC tag. */
+  readonly everyone: boolean;
   /** The card turned lit just now: a one-shot bloom. */
   readonly bloomed: boolean;
   readonly selected: boolean;
@@ -440,7 +442,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           marks={
             <>
               {reachMark(props.reach)}
-              {card.public && tip(tips, PUBLIC_TIP, <span className="tier-mark public">PUBLIC</span>)}
+              {props.everyone && tip(tips, PUBLIC_TIP, <span className="tier-mark public">PUBLIC</span>)}
               {wirePill(props.directWires, "card", tips)}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>
