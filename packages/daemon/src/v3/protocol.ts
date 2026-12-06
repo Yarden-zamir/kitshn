@@ -285,6 +285,42 @@ export const JobSpec = Schema.Union([
 ]);
 export type JobSpec = typeof JobSpec.Type;
 
+/** Variables that change how a host program such as `docker` or a shell runs, so no Action may set one. */
+const HOST_ENV = {
+  names: ["PATH", "HOME", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "ZDOTDIR", "TMPDIR"],
+  prefixes: [
+    "LD_",
+    "DYLD_",
+    "DOCKER_",
+    "COMPOSE_",
+    "SSL_",
+    "SSH_",
+    "NODE_",
+    "BUN_",
+    "XDG_",
+    "GIT_",
+    "PYTHON",
+  ],
+  suffixes: ["_PROXY"],
+} as const;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Why an Action may not set the variable `name` (decision A2 of plan #401), or null when it may. An Action gets its
+ * variables only from its `--secrets` stores, and the Worker checks them at redeem time; the daemon checks them again
+ * before it starts anything. `exec.run` has no such check: its caller already has full power on the machine. The
+ * check ignores case, because Windows reads `Path` as `PATH` and many programs read `http_proxy` as `HTTP_PROXY`.
+ */
+export function actionEnvProblem(name: string): string | null {
+  if (!ENV_NAME.test(name)) return `the variable name ${JSON.stringify(name)} is not a plain name`;
+  const upper = name.toUpperCase();
+  const host =
+    (HOST_ENV.names as readonly string[]).includes(upper) ||
+    HOST_ENV.prefixes.some((prefix) => upper.startsWith(prefix)) ||
+    HOST_ENV.suffixes.some((suffix) => upper.endsWith(suffix));
+  return host ? `an Action may not set ${name}, which changes how the machine runs programs` : null;
+}
+
 /** How the end of a process reads: an exit code, or the signal that ended it (`code` null). */
 const ExitStatus = Schema.Struct({ code: Schema.NullOr(Schema.Int), signal: Schema.NullOr(Text) });
 
