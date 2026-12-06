@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter kitshn...
+      - run: pnpm install --frozen-lockfile --filter kitshn... --filter @kitshn/edge...
       - name: Every public app recipe passes kitshn check
         env:
           GITHUB_TOKEN: ${{ github.token }}
