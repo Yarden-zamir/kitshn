@@ -343,6 +343,11 @@ export const WorkerMessage = Schema.Union([
     protocol: Text,
     machineName: Schema.optionalKey(Text),
     zone: Schema.optionalKey(Text),
+    /**
+     * The OpenSSH public key line of kitshn's SSH user CA (`exec.ssh`). The daemon writes it to the file that sshd
+     * reads as `TrustedUserCAKeys`. Absent: kitshn has no SSH CA yet, so `exec.ssh` is off.
+     */
+    sshCaPublicKey: Schema.optionalKey(Text),
   }),
   /**
    * K-706: every card of this place, from `placeGrantTable`, on connect and on each change. `places` maps the Access
