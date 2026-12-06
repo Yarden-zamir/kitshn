@@ -9,11 +9,9 @@ import { StoreConsumers as Consumers } from "../shared/reads.ts";
 import {
   EnvBindings,
   EnvSchema,
-  envConstraint,
-  storeKindOf,
   type EnvBindings as EnvBindingsType,
 } from "../../../../kitshn/src/v3/env.ts";
-import { checkAppEnv, envValues, resolveKey, type StoreView } from "../shared/store-env.ts";
+import { checkAppEnv, envValues, storeConsumers, type StoreView } from "../shared/store-env.ts";
 import type { StoreValue } from "../db/store.ts";
 import {
   CardIdSchema,
@@ -328,86 +326,38 @@ export function storesPlugin(config: StoresConfig): Plugin {
               const { secret } = storeOf(input.cardId);
               const graph = apps.graph();
               const stores = viewFor(context, graph);
-              const consumers: (typeof Consumers.Type)["consumers"][number][] = [];
-              const wanted: (typeof Consumers.Type)["wanted"][number][] = [];
-              for (const appCard of apps.appCards()) {
-                const visible =
-                  evaluateRule(
-                    graph,
-                    {
-                      caller: context.caller.memberId,
-                      passkey: context.caller.passkey ?? false,
-                      requirements: [{ ...cardTarget(appCard), level: "view", op: "stores.consumers" }],
-                    },
-                    context.now,
-                  ).verdict === "run";
+              const visible = (appCard: CardId) =>
+                evaluateRule(
+                  graph,
+                  {
+                    caller: context.caller.memberId,
+                    passkey: context.caller.passkey ?? false,
+                    requirements: [{ ...cardTarget(appCard), level: "view", op: "stores.consumers" }],
+                  },
+                  context.now,
+                ).verdict === "run";
+              const consumerApps = apps.appCards().flatMap((appCard) => {
                 const stored = apps.envOf(appCard);
                 const bindings = apps.bindings(appCard);
-                if (!visible || stored === null || bindings === null) continue;
-                const checked = await checkAppEnv(
-                  {
-                    cardId: appCard,
-                    appKey: stored.appKey,
-                    env: stored.env,
-                    bindings,
-                    previewSwap: stored.previewStores,
-                    candidate:
-                      input.candidate === undefined
-                        ? null
-                        : { storeId: input.cardId, key: input.candidate.key, value: input.candidate.value },
-                  },
-                  stores,
-                );
-                for (const each of checked.keys) {
-                  const spec = stored.env[each.key];
-                  if (spec === undefined || spec.kind === "literal") continue;
-                  if (storeKindOf(spec.kind) !== (secret ? SECRET_STORE : VALUE_STORE)) continue;
-                  // A candidate that a resolver no longer finds still names this store as the source it had.
-                  const source =
-                    each.source ?? resolveKey(appCard, each.key, spec, bindings, stores, null).source;
-                  if (source?.storeId === input.cardId)
-                    consumers.push({
-                      cardId: appCard,
-                      appKey: stored.appKey,
-                      envKey: each.key,
-                      storeKey: source.storeKey,
-                      kind: spec.kind,
-                      constraint: each.constraint,
-                      via: source.via,
-                      status: each.status,
-                      previewStatus: each.previewStatus,
-                      message: each.message,
-                    });
-                  // A key that this store and another wired store both give, with no pin: the map offers a pin here.
-                  else if (each.status === "ambiguous" && each.candidates.includes(input.cardId))
-                    consumers.push({
-                      cardId: appCard,
-                      appKey: stored.appKey,
-                      envKey: each.key,
-                      storeKey: each.key,
-                      kind: spec.kind,
-                      constraint: each.constraint,
-                      via: "wired",
-                      status: each.status,
-                      previewStatus: each.previewStatus,
-                      message: each.message,
-                    });
-                  else if (
-                    each.status === "missing" &&
-                    ((bindings.stores ?? []).includes(input.cardId) ||
-                      (bindings.noConvention !== true &&
-                        `${appCard}-${secret ? "secrets" : "values"}` === input.cardId))
-                  )
-                    wanted.push({
-                      cardId: appCard,
-                      appKey: stored.appKey,
-                      envKey: each.key,
-                      kind: spec.kind,
-                      constraint: envConstraint(spec),
-                    });
-                }
-              }
-              return { consumers, wanted };
+                return !visible(appCard) || stored === null || bindings === null
+                  ? []
+                  : [
+                      {
+                        cardId: appCard,
+                        appKey: stored.appKey,
+                        env: stored.env,
+                        bindings,
+                        previewSwap: stored.previewStores,
+                      },
+                    ];
+              });
+              return storeConsumers(
+                input.cardId,
+                secret ? SECRET_STORE : VALUE_STORE,
+                consumerApps,
+                stores,
+                input.candidate ?? null,
+              );
             },
           }),
         };

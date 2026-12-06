@@ -6,6 +6,7 @@
 import type { CardId } from "@kitshn/core";
 import type { AppEnvCheck, KeyCheck, KeySource } from "../../../../kitshn/src/v3/context.ts";
 import type { EnvBindings, EnvSchema, EnvSpec } from "../../../../kitshn/src/v3/env.ts";
+import type { StoreConsumers } from "./reads.ts";
 import {
   blocks,
   conventionStore,
@@ -272,6 +273,77 @@ export async function envValues(
     } else if (blocks(result.status)) problems.push({ key, message: result.message ?? result.status });
   }
   return { values, missing, problems };
+}
+
+/** One app card that `storeConsumers` checks: its stored env and the bindings of the map. */
+export interface ConsumerApp {
+  readonly cardId: CardId;
+  readonly appKey: string;
+  readonly env: EnvSchema;
+  readonly bindings: EnvBindings;
+  readonly previewSwap: Readonly<Record<string, string | null>>;
+}
+
+/**
+ * What `stores.consumers` answers for one store: each key that an app takes from it (or that it gives together with
+ * another wired store, with no pin), and each key that an app wants from it. With `candidate`, as if the key held that
+ * value (null: as if it were deleted).
+ */
+export async function storeConsumers(
+  storeId: string,
+  storeKind: "secret-store" | "value-store",
+  apps: readonly ConsumerApp[],
+  stores: StoreView,
+  candidate: { readonly key: string; readonly value: string | null } | null,
+): Promise<StoreConsumers> {
+  const consumers: StoreConsumers["consumers"][number][] = [];
+  const wanted: StoreConsumers["wanted"][number][] = [];
+  for (const app of apps) {
+    const checked = await checkAppEnv(
+      {
+        cardId: app.cardId,
+        appKey: app.appKey,
+        env: app.env,
+        bindings: app.bindings,
+        previewSwap: app.previewSwap,
+        candidate: candidate === null ? null : { storeId, ...candidate },
+      },
+      stores,
+    );
+    for (const each of checked.keys) {
+      const spec = app.env[each.key];
+      if (spec === undefined || spec.kind === "literal" || storeKindOf(spec.kind) !== storeKind) continue;
+      const row = {
+        cardId: app.cardId,
+        appKey: app.appKey,
+        envKey: each.key,
+        kind: spec.kind,
+        constraint: each.constraint,
+        status: each.status,
+        previewStatus: each.previewStatus,
+        message: each.message,
+      };
+      // A candidate that a resolver no longer finds still names this store as the source it had.
+      const source = each.source ?? resolveKey(app.cardId, each.key, spec, app.bindings, stores, null).source;
+      if (source?.storeId === storeId) consumers.push({ ...row, storeKey: source.storeKey, via: source.via });
+      // A key that this store and another wired store both give, with no pin: the map offers a pin here.
+      else if (each.status === "ambiguous" && each.candidates.includes(storeId))
+        consumers.push({ ...row, storeKey: each.key, via: "wired" });
+      else if (
+        each.status === "missing" &&
+        ((app.bindings.stores ?? []).includes(storeId) ||
+          (app.bindings.noConvention !== true && conventionStore(app.cardId, spec.kind) === storeId))
+      )
+        wanted.push({
+          cardId: app.cardId,
+          appKey: app.appKey,
+          envKey: each.key,
+          kind: spec.kind,
+          constraint: envConstraint(spec),
+        });
+    }
+  }
+  return { consumers, wanted };
 }
 
 // The map UI reads the env ops through these, so it never imports a module that holds `effect`.
