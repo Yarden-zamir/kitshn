@@ -1,6 +1,6 @@
 ---
 name: kitshn-migrate-v3
-description: Migrate a live kitshn 2 installation and its app repos to kitshn v3. Use when upgrading a v2 Worker, v2 daemons, v2 external plugin cards, or v2 kitshn.config.ts recipes and workflows to v3.
+description: Migrate a live kitshn 2 installation and its app repos to kitshn v3. Use when upgrading a v2 Worker, v2 daemons, v2 external plugin cards, or v2 kitshn.config.ts recipes (now kitshn.recipe.ts) and workflows to v3.
 license: MIT
 ---
 
@@ -32,15 +32,17 @@ license: MIT
 - Daemon v3 does not report the sites of a v2 `sites.json`. Their tunnel rules stay as kitshn 2 wrote them until a v3 deploy or `kitshn share` takes the hostname.
 - `site.static` cards upgrade in place to `cf-app` on their first v3 deploy and adopt existing `kitshn-*` Worker routes (Cloudflare `10020`).
 
-## 3. App repo migration (`kitshn.config.ts` & workflow)
+## 3. App repo migration (v2 `kitshn.config.ts` to v3 `kitshn.recipe.ts`, and the workflow)
 
-| v2 field | v3 field | Notes |
+The v3 CLI reads only `kitshn.recipe.ts`: `export default defineApp(...)` or `defineApps({ key: ... })` with the constructors of `kitshn` (see `packages/kitshn/skill/SKILL.md`). Delete `kitshn.config.ts`; a repo that still has it gets an error that names the rename.
+
+| v2 field | v3 constructor | Notes |
 | --- | --- | --- |
-| `compose: { path, address, runsOn }` | `compose: { file, hostname, runsOn?, port?, build? }` | Omit `card`. `hostname` accepts `string \| string[]` (max 5). |
-| `site: { folder, address, build? }` | `"cf-app": { assets: { folder }, hostname, build? }` | Workers Static Assets. |
-| `worker: { main, compatibilityDate, ... }` | `"cf-app": { main, compatibilityDate, ..., hostname? }` | Keeps `kv`, `durableObjects`, `crons`, `vars`, `assets`, `compatibilityFlags`. |
-| `deploy: [{ on: "push", branch, startsIn: "Everyone" }]` | Top-level `branch?`, `room?` | v3 has no `public` field: put the card in a Room with an `everyone` Wire, or give it one on the map. `room` applies only when the first deploy creates the card. |
-| `deploy: [{ on: "pull_request", name: "pr-{pr}" }]` | `previews: { hostname: "<name>-pr-{pr}.<zone>", room?, stores? }` | Requires prod card to exist first (deploy default branch once). |
+| `compose: { path, address, runsOn }` | `compose({ file, hostname, runsOn?, port?, build? })` | Omit `card`. `hostname` accepts `string \| string[]` (max 5). |
+| `site: { folder, address, build? }` | `cfApp({ assets: "<folder>", hostname, build? })` | Workers Static Assets. |
+| `worker: { main, compatibilityDate, ... }` | `cfApp({ main, compatibilityDate, ..., hostname? })` | Keeps `kv`, `durableObjects`, `crons`, `vars`, `assets`, `compatibilityFlags`. |
+| `deploy: [{ on: "push", branch, startsIn: "Everyone" }]` | `branch?`, `suggest: { room?, wires? }` | v3 has no `public` field: suggest `{ who: "everyone", level: "view" }`, or give the card an `everyone` Wire on the map. `suggest` applies only when the first deploy creates the card. |
+| `deploy: [{ on: "pull_request", name: "pr-{pr}" }]` | `previews: true` or `previews: { hostname: "<name>-pr-{pr}.<zone>", suggest?, stores? }` | Requires prod card to exist first (deploy default branch once). |
 
 - Workflow: switch `kitshn2-deploy.yml@main` → `kitshn-deploy.yml@main`. `kitshn2-deploy.yml` is gone from `main`, so an app repo that still calls it fails until it switches. Keep `permissions: { contents: read, id-token: write }`, `secrets: inherit`, and `artifact`/`artifact-path`/`artifacts` inputs.
 - Wire each existing `repo:<owner/name>` leaf (`control`) to its `app-*-prod` card(s).

@@ -16,7 +16,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 // `ASK_DURATIONS` lives in the core ops module, which holds `effect`; the strip order of the Approval UI is the same list.
-import { DURATION_ORDER } from "../ask/model.ts";
+import { DURATION_ORDER, type DeployPart } from "../ask/model.ts";
 import { isRedirectResponse } from "./op.ts";
 
 /** The `ui_layout` scope of the Rooms map. It matches `LAYOUT_SCOPE` of packages/edge/src/v3/migrate/import.ts. */
@@ -85,6 +85,8 @@ export interface KernelAsk {
   readonly choices: readonly KernelPlaceChoice[] | null;
   /** The machine that the approver picked; null while pending or with no choices. */
   readonly chosenPlaceId: CardId | null;
+  /** The first deploy of an app (`deploy.ensure_card`); null for any other Ask. */
+  readonly deploy: DeployPart | null;
   /** Who answered; null while pending. */
   readonly answeredBy: string | null;
   readonly answeredByName: string | null;
@@ -164,10 +166,13 @@ export function decodeAsk(value: unknown): KernelAsk {
         isRecord(entry) && isRequirement(entry.requirement) && typeof entry.needsPasskey === "boolean",
     );
   if (!ok) throw new Error("The answer is not a kernel Ask");
-  const { placeRunsOn = null, choices = null, chosenPlaceId = null } = value;
+  const { placeRunsOn = null, choices = null, chosenPlaceId = null, deploy = null } = value;
   if (placeRunsOn !== null && !isStrings(placeRunsOn)) throw new Error("The Ask placeRunsOn is not a list");
   if (choices !== null && !(Array.isArray(choices) && choices.every(isPlaceChoice)))
     throw new Error("The Ask choices are not machine choices");
   if (!stringOrNull(chosenPlaceId)) throw new Error("The Ask chosenPlaceId is not a string");
-  return { ...value, placeRunsOn, choices, chosenPlaceId } as unknown as KernelAsk;
+  // The outer shape only: the Worker owns the deploy view (`deployView` of kernel/asks.ts).
+  if (deploy !== null && !(isRecord(deploy) && Array.isArray(deploy.wires) && Array.isArray(deploy.rooms)))
+    throw new Error("The Ask deploy part is not a deploy view");
+  return { ...value, placeRunsOn, choices, chosenPlaceId, deploy } as unknown as KernelAsk;
 }

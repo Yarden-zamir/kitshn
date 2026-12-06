@@ -45,7 +45,7 @@ const room = (id: string) => id as RoomId;
 describe("rooms view model", () => {
   it("blooms a card once a Wire reaches it, of everyone too", () => {
     const g = graph();
-    expect(isLit(g, card("notes"), NOW)).toBe(false);
+    expect(isLit(g, card("notes-page"), NOW)).toBe(false);
     expect(isLit(g, card("trip-video"), NOW)).toBe(true);
     expect(isLit(g, card("trek-site"), NOW)).toBe(true);
     expect(isLit(g, card("trip-video"), NOW + 25 * 3_600_000)).toBe(false);
@@ -111,7 +111,7 @@ describe("rooms view model", () => {
     expect(reach.cards.size).toBe(g.cards.size);
     expect(reach.rooms.has(KITSHN_ROOM_ID)).toBe(false);
     expect(memberRoomCounts(g, NOW).get("you" as MemberId)).toBe(reachedRooms(g, reach));
-    expect(isLit(g, card("notes"), NOW)).toBe(false);
+    expect(isLit(g, card("notes-page"), NOW)).toBe(false);
     expect(sumWires(g, room("sites"), room("home-lab"), NOW)).toEqual(
       sumWires(graph(), room("sites"), room("home-lab"), NOW),
     );
@@ -138,7 +138,7 @@ describe("card drops", () => {
   const g = graph();
   const lab = packRoom(g, g.rooms.get(room("home-lab"))!, EMPTY_LAYOUT, null);
   const grid = { room: g.rooms.get(room("home-lab"))!, ...lab };
-  const notes = g.cards.get(card("notes"))!;
+  const notes = g.cards.get(card("notes-page"))!;
   const center = (id: string) => {
     const rect = grid.items.find((item) => item.rect.id === id)!.rect;
     return [rect.col * 122 + 56, rect.row * 98 + 44] as const;

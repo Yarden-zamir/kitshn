@@ -47,6 +47,32 @@ const wireFields = {
 /** null: create a new Wire. An id: replace that Wire. */
 const wireId = Schema.NullOr(WireId);
 
+/**
+ * A Wire that the approver of a first deploy (`deploy.ensure_card`) puts on the new card: for an existing Member, or for
+ * a new `person` or `repo` leaf that the approval creates. `expiresIn` counts from the creation of the card.
+ */
+export const ApprovedWireSchema = Schema.Struct({
+  who: Schema.Union([
+    Schema.Struct({ memberId: MemberId }),
+    Schema.Struct({
+      create: Schema.Struct({ verifier: Schema.Literals(["person", "repo"]), externalId: Name }),
+    }),
+  ]),
+  level: Level,
+  ops: Schema.NullOr(Ops),
+  needsPasskey: Schema.Boolean,
+  asks: Schema.NullOr(MemberId),
+  expiresIn: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,3}[mhd]$/))),
+});
+export type ApprovedWire = typeof ApprovedWireSchema.Type;
+
+/** The Room of a first deploy that its approver picks: a new top-level Room, or an existing one. */
+export const ApprovedRoomSchema = Schema.Union([
+  Schema.Struct({ create: Name }),
+  Schema.Struct({ roomId: RoomId }),
+]);
+export type ApprovedRoom = typeof ApprovedRoomSchema.Type;
+
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
 
 /** The largest card body, as JSON text. A card body is plugin data, so the kernel only bounds its size. */
@@ -226,7 +252,12 @@ export const kernelOps = {
         duration: Schema.Literals(ASK_DURATIONS),
         targetScope: Schema.Literals(["card", "room"]),
         opScope: Schema.Literals(["op", "level"]),
+        /** The machine of a new card (`deploy.ensure_card`). */
         choice: Schema.optionalKey(CardId),
+        /** Only a first deploy: its Room, instead of the one that the Ask names. */
+        room: Schema.optionalKey(ApprovedRoomSchema),
+        /** Only a first deploy: the exact Wires of the new card, instead of its suggested ones. */
+        wires: Schema.optionalKey(Schema.Array(ApprovedWireSchema).check(Schema.isMaxLength(30))),
       }),
     ]),
     /** The Wire that a timed or permanent approval creates; null for `once` and `deny`. */
@@ -296,6 +327,11 @@ export const routeOpNames = [
   "session.sign_out_all",
 ] as const;
 export type RouteOpName = (typeof routeOpNames)[number];
+
+/** The namespaces of the kernel ops and routes, which no plugin takes as its name. */
+export const KERNEL_NAMESPACES: ReadonlySet<string> = new Set(
+  [...opNames, ...routeOpNames].map((name) => name.split(".")[0]!),
+);
 
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 

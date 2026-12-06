@@ -23,12 +23,14 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter kitshn...
+      - run: pnpm install --frozen-lockfile --filter kitshn... --filter @kitshn/edge...
       - name: Every public app recipe passes kitshn check
         env:
           GITHUB_TOKEN: ${{ github.token }}

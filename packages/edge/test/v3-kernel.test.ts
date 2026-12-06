@@ -3080,7 +3080,7 @@ describe("deploy previews and OIDC isolation", () => {
       hostname: "app-pr-42.example.com",
     });
     expect(ensured.status).toBe(200);
-    expect(ensured.body).toEqual({ ok: true, data: { cardId: "app-pr-42" } });
+    expect(ensured.body).toEqual({ ok: true, data: { cardId: "app-pr-42", skipped: [] } });
     const ownMut = await op(object, pr42, "card.set_data", {
       cardId: "app-pr-42",
       data: { status: "online" },
@@ -3300,13 +3300,15 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const input = { key: "app", kind: "cf-app", hostnames: [], cardId: "worker" };
     expect((await op(object, "ci", "deploy.ensure_card", input)).body).toEqual({
       ok: true,
-      data: { cardId: "worker", created: false, placeId: null },
+      data: { cardId: "worker", created: false, placeId: null, roomId: null, skipped: [] },
     });
     const preview = { ...people.ci, preview: true, oidcPr: 7 };
     expect((await op(object, preview, "deploy.ensure_card", input)).body.data).toEqual({
       cardId: "worker",
       created: false,
       placeId: null,
+      roomId: null,
+      skipped: [],
     });
     expect((await op(object, "bob", "deploy.ensure_card", input)).body.error?.code).toBe("refused");
     const fresh = await op(object, preview, "deploy.ensure_card", { ...input, cardId: "brand-new" });
@@ -3325,7 +3327,10 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
       (await runInDurableObject(stub(object), (instance) => instance.reruns)).includes("777 9001"),
     );
     const created = await op(object, shop, "deploy.ensure_card", input);
-    expect(created.body).toEqual({ ok: true, data: { cardId: shopCard, created: true, placeId: null } });
+    expect(created.body).toEqual({
+      ok: true,
+      data: { cardId: shopCard, created: true, placeId: null, roomId: "deployments", skipped: [] },
+    });
     expect(await inDb(object, (sql) => getCard(sql, shopCard))).toMatchObject({
       kind: "cf-app",
       roomId: "deployments",
@@ -3333,7 +3338,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
       body: { repoId: "777", appKey: "app", hostnames: ["shop.example.com"], script: expect.any(String) },
     });
     // The repo controls its new card, so the next deploy resolves it at once.
-    expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toEqual({
+    expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({
       cardId: shopCard,
       created: false,
       placeId: null,
@@ -3456,7 +3461,10 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     expect((await askOf(object, shop, asked.body.askId)).chosenPlaceId).toBe("m-c");
 
     const created = await op(object, shop, "deploy.ensure_card", composeInput);
-    expect(created.body).toEqual({ ok: true, data: { cardId: shopCard, created: true, placeId: "m-c" } });
+    expect(created.body).toMatchObject({
+      ok: true,
+      data: { cardId: shopCard, created: true, placeId: "m-c" },
+    });
     expect(await inDb(object, (sql) => getCard(sql, shopCard))).toMatchObject({
       kind: "compose-app",
       placeId: "m-c",
@@ -3483,7 +3491,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const onBravo = await op(object, "agent", "ask.answer", approve(asked.body.askId, "m-b"));
     expect([onBravo.status, onBravo.body.error?.code]).toEqual([403, "refused"]);
     expect((await op(object, "agent", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
-    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toEqual({
+    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
       cardId: shopCard,
       created: true,
       placeId: "m-a",
@@ -3511,7 +3519,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
     for (const tampered of [
       { ...input, hostnames: ["evil.example.com"] },
-      { ...input, room: "team" },
+      { ...input, suggest: { room: "team" } },
     ]) {
       const replay = await op(object, shop, "deploy.ensure_card", tampered);
       // A new Ask, or a refusal where the repo cannot ask (team): never the approved one.
@@ -3550,7 +3558,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
       data: { wireId: expect.any(String) },
     });
     expect(await shopWires(object)).toEqual(["card:m-b"]);
-    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toEqual({
+    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
       cardId: shopCard,
       created: true,
       placeId: "m-b",
@@ -3581,7 +3589,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     // A timed approval gives the Room, so the next call alone would run on Alpha, which the repo controls.
     const timed = { ...approve(asked.body.askId, "m-b"), duration: "1h" };
     expect((await op(object, "ana", "ask.answer", timed)).body.ok).toBe(true);
-    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toEqual({
+    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
       cardId: shopCard,
       created: true,
       placeId: "m-b",
@@ -3596,7 +3604,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const paused = await op(object, shop, "deploy.ensure_card", composeInput);
     expect([paused.status, paused.body.error?.code]).toEqual([423, "paused"]);
     await inDb(object, (sql) => putMeta(sql, "pause_mode", "off"));
-    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toEqual({
+    expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
       cardId: shopCard,
       created: true,
       placeId: "m-a",

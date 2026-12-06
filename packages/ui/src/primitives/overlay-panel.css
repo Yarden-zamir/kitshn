@@ -2,6 +2,9 @@
 .overlay:not(.enlarged) {
   width: min(var(--overlay-width, 26rem), calc(100% - 24px));
 }
+.overlay.wide:not(.enlarged) {
+  width: min(var(--overlay-width, 44rem), calc(100% - 24px));
+}
 .overlay[data-resizing="true"] {
   user-select: none;
   cursor: ew-resize;
@@ -50,7 +53,8 @@
 
 /* On a phone a panel is a bottom sheet with the full width. */
 @media (max-width: 720px) {
-  .overlay:not(.enlarged) {
+  .overlay:not(.enlarged),
+  .overlay.wide:not(.enlarged) {
     width: auto;
   }
   .overlay-resize {

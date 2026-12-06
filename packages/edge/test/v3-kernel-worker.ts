@@ -169,7 +169,7 @@ export class TestKitshnV3 extends KitshnV3 {
   protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
     const cards = sqlCards(sql);
     return [
-      storesPlugin({ masterKey: TEST_MASTER_KEY, cards, rows: sqlValues(sql) }),
+      storesPlugin({ masterKey: TEST_MASTER_KEY, cards, rows: sqlValues(sql), apps: this.storeApps(sql) }),
       filesPlugin({ bucket: this.bucket, cards }),
       cfAppPlugin({
         accountId: "acct",

@@ -19,6 +19,9 @@ export interface OverlayPanelProps {
   readonly headerActions?: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
+  /** A wider default width (44rem) for a panel with tables, such as an app or store card. A width that the viewer
+   * dragged still wins. */
+  readonly wide?: boolean;
   /** An extra class on the panel, for a panel that styles its own width or layout. */
   readonly className?: string;
   /** false hides the resize edge, for a panel that holds a fixed width for a while. Default true. */
@@ -79,6 +82,7 @@ export function OverlayPanel({
   headerActions,
   onClose,
   children,
+  wide = false,
   className,
   resizable = true,
   onEnlarge,
@@ -168,7 +172,7 @@ export function OverlayPanel({
       aria-modal="false"
       aria-labelledby={headingId}
       tabIndex={-1}
-      className={cx("overlay", enlarged && "enlarged", className)}
+      className={cx("overlay", enlarged && "enlarged", wide && "wide", className)}
       style={width !== null ? ({ "--overlay-width": `${width}px` } as CSSProperties) : undefined}
       data-resizing={drag ? "true" : undefined}
       onKeyDown={(event) => {

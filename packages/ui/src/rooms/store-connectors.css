@@ -1,0 +1,63 @@
+/* The store → app connectors and the env tag of app tiles (StoreConnectors.tsx), in world coordinates. */
+.store-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.store-link-case {
+  fill: none;
+  stroke: var(--canvas);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+.store-link-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.store-link.by-name .store-link-line {
+  stroke-dasharray: 6 5;
+}
+.store-link.bad .store-link-line {
+  stroke: var(--coral);
+  stroke-width: 2.5;
+}
+.store-link.amb .store-link-line {
+  stroke: var(--warning);
+  stroke-width: 2.5;
+}
+.store-link-label {
+  position: absolute;
+  z-index: 5;
+  translate: -50% -50%;
+  padding: 0 5px;
+  font: 600 0.68rem var(--mono);
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.store-link-label.bad {
+  color: #19191b;
+  background: var(--coral);
+}
+.store-link-label.amb {
+  color: #19191b;
+  background: var(--warning);
+}
+.store-env-tag {
+  position: absolute;
+  z-index: 6;
+  translate: -100% 0;
+  pointer-events: none;
+  box-shadow: var(--shadow-sm);
+}

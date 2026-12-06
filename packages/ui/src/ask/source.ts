@@ -88,6 +88,7 @@ export function toAskView(ask: KernelAsk): AskView {
     placeRunsOn: ask.placeRunsOn,
     choices,
     chosenPlaceId,
+    deploy: ask.deploy,
   };
 }
 

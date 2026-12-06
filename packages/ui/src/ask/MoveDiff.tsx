@@ -39,3 +39,7 @@ export default function MoveDiff({ ask, now, load }: MoveDiffProps) {
     </RoomColors>
   );
 }
+
+// The first-deploy parts load through this module too: two dynamic chunks that both reach the map modules make
+// Rolldown split those modules out of the page chunk, which costs the /ask budget (bundle-guard.ts).
+export { default as DeployAsk } from "./DeployAsk.tsx";

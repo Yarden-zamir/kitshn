@@ -61,6 +61,7 @@ async function setup(
     respond?: () => Response;
     /** The machine facts; by default those of a daemon that kitshn accepted. */
     machine?: MachineInfo;
+    allowedPlugins?: readonly string[];
   } = {},
 ) {
   const folder = tempFolder();
@@ -106,7 +107,7 @@ async function setup(
       clientSecret: "m1-secret",
       attestKey: () => key,
     },
-    allowedPlugins: new Set(["t3code"]),
+    allowedPlugins: new Set(options.allowedPlugins ?? ["t3code"]),
     fetch: fakeFetch,
     now: () => 1_000_000,
   };
@@ -232,6 +233,38 @@ describe("local plugin socket", () => {
     });
     await client.closed;
     expect(host.report()).toEqual([]);
+  });
+
+  it("refuses a plugin name that a recipe field or the kernel uses, and a recipe schema outside the subset", async () => {
+    for (const plugin of ["env", "deploy", "card"]) {
+      const { path, host } = await setup(null, { allowedPlugins: [plugin] });
+      const client = pluginClient(path);
+      client.send({ ...t3, plugin, ops: [] });
+      expect(await client.reply("1")).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("pick another name"),
+      });
+      await client.closed;
+      expect(host.report()).toEqual([]);
+    }
+    const { path, host } = await setup();
+    const client = pluginClient(path);
+    client.send({ ...t3, recipe: { schema: { type: "string", pattern: "^a" } } });
+    expect(await client.reply("1")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("the keyword pattern, which kitshn does not support"),
+    });
+    await client.closed;
+    expect(host.report()).toEqual([]);
+  });
+
+  it("reports the recipe schema and capabilities of an external plugin", async () => {
+    const { path, host } = await setup();
+    const client = pluginClient(path);
+    const recipe = { schema: { type: "object", properties: { release: { type: "string" } } }, env: true };
+    client.send({ ...t3, recipe });
+    expect(await client.reply("1")).toMatchObject({ ok: true });
+    expect(host.report()).toEqual([expect.objectContaining({ plugin: "t3code", external: true, recipe })]);
   });
 
   it("knows a machine visitor as its place and says why a check fails", async () => {

@@ -1,0 +1,301 @@
+// The `suggest` of a recipe on a first deploy (docs/internals/deploys.md K-819): where the new card goes and which
+// Wires it starts with. kitshn resolves each part against this graph, the Ask shows every part, and its approver keeps,
+// changes or drops each one. Only a first deploy reads it; after that the map owns placement and access.
+import {
+  EVERYONE_MEMBER_ID,
+  KITSHN_ROOM_ID,
+  PLACE_KIND,
+  PRIVATE_ROOM_ID,
+  type ApprovedRoom,
+  type ApprovedWire,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type RoomId,
+  type Target,
+  type WireGrant,
+} from "@kitshn/core";
+import { Schema } from "effect";
+import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
+import * as store from "../db/store.ts";
+import { Writer } from "./changes.ts";
+import { cardTitle, findLeaf, nameOf } from "./graph.ts";
+
+/** One suggested Wire after resolution: for an existing Member, for a leaf that an approval may create, or skipped. */
+export const SuggestedWireView = Schema.Struct({
+  /** The position in `suggest.wires`; a `{ machine: { labels } }` Wire gives one entry per matching machine. */
+  index: Schema.Number,
+  label: Schema.String,
+  whoKind: Schema.Literals(["everyone", "member", "email", "machine", "repo"]),
+  memberId: Schema.NullOr(Schema.String),
+  create: Schema.NullOr(
+    Schema.Struct({ verifier: Schema.Literals(["person", "repo"]), externalId: Schema.String }),
+  ),
+  level: Schema.Literals(["view", "use", "control"]),
+  ops: Schema.NullOr(Schema.Array(Schema.String)),
+  needsPasskey: Schema.Boolean,
+  asks: Schema.NullOr(Schema.String),
+  expiresIn: Schema.NullOr(Schema.String),
+  /** Why kitshn cannot make this Wire, such as an unknown Member; null when it can. */
+  skipped: Schema.NullOr(Schema.String),
+});
+export type SuggestedWireView = typeof SuggestedWireView.Type;
+
+export interface ResolvedSuggest {
+  /** The Room that the suggestion names and that exists; null when it names none or one that does not exist. */
+  readonly roomId: RoomId | null;
+  /** A suggested Room name that this kitshn does not have: the approver's default is to create it. */
+  readonly missingRoom: string | null;
+  readonly wires: readonly SuggestedWireView[];
+}
+
+/** The Rooms that hold cards: every Room but the top one, which holds only Wires. */
+export const cardRooms = (graph: Graph) =>
+  [...graph.rooms.values()].filter((room) => room.id !== KITSHN_ROOM_ID);
+
+/** A Room by id, else by name in any case. */
+export function findRoom(graph: Graph, nameOrId: string): RoomId | null {
+  const rooms = cardRooms(graph);
+  const wanted = nameOrId.toLowerCase();
+  return (
+    (rooms.find((room) => room.id === nameOrId) ?? rooms.find((room) => room.name.toLowerCase() === wanted))
+      ?.id ?? null
+  );
+}
+
+const memberByName = (graph: Graph, name: string): MemberId | null => {
+  const wanted = name.toLowerCase();
+  if (wanted === "everyone") return EVERYONE_MEMBER_ID;
+  for (const member of graph.members.values())
+    if (nameOf(graph, member.id).toLowerCase() === wanted) return member.id;
+  return null;
+};
+
+const placeLabels = (body: unknown): string[] => {
+  const labels =
+    typeof body === "object" && body !== null ? (body as Record<string, unknown>)["labels"] : undefined;
+  return Array.isArray(labels) ? labels.filter((label): label is string => typeof label === "string") : [];
+};
+
+export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined): ResolvedSuggest {
+  const roomName = suggest?.room;
+  const roomId = roomName === undefined ? null : findRoom(graph, roomName);
+  const wires: SuggestedWireView[] = [];
+  for (const [index, wire] of (suggest?.wires ?? []).entries()) {
+    const asks = wire.asks === undefined ? null : memberByName(graph, wire.asks);
+    const base = {
+      index,
+      level: wire.level,
+      ops: wire.ops === undefined ? null : [...wire.ops],
+      needsPasskey: wire.needsPasskey ?? false,
+      asks,
+      expiresIn: wire.expiresIn ?? null,
+    };
+    const push = (entry: Omit<SuggestedWireView, keyof typeof base>) =>
+      wires.push({
+        ...base,
+        ...entry,
+        skipped:
+          entry.skipped ??
+          (wire.asks !== undefined && asks === null ? `no Member ${wire.asks} to ask` : null),
+      });
+    const who = wire.who;
+    switch (who.kind) {
+      case "everyone":
+        push({
+          label: "everyone",
+          whoKind: "everyone",
+          memberId: EVERYONE_MEMBER_ID,
+          create: null,
+          skipped: null,
+        });
+        break;
+      case "member": {
+        const memberId = memberByName(graph, who.name);
+        push({
+          label: who.name,
+          whoKind: "member",
+          memberId,
+          create: null,
+          skipped: memberId === null ? `no Member named ${who.name}` : null,
+        });
+        break;
+      }
+      case "email": {
+        const externalId = who.email.toLowerCase();
+        const memberId = findLeaf(graph, "person", externalId);
+        push({
+          label: externalId,
+          whoKind: "email",
+          memberId,
+          create: memberId === null ? { verifier: "person", externalId } : null,
+          skipped: null,
+        });
+        break;
+      }
+      case "repo": {
+        const externalId = who.repo.toLowerCase();
+        const memberId = findLeaf(graph, "repo", externalId);
+        push({
+          label: externalId,
+          whoKind: "repo",
+          memberId,
+          create: memberId === null ? { verifier: "repo", externalId } : null,
+          skipped: null,
+        });
+        break;
+      }
+      case "machine": {
+        const places = [...graph.cards.values()].filter(
+          (card) =>
+            card.kind === PLACE_KIND &&
+            ("name" in who
+              ? cardTitle(card).toLowerCase() === who.name.toLowerCase()
+              : who.labels.every((label) => placeLabels(card.body).includes(label))),
+        );
+        const what = "name" in who ? who.name : `labels ${who.labels.join(", ")}`;
+        if (places.length === 0)
+          push({
+            label: what,
+            whoKind: "machine",
+            memberId: null,
+            create: null,
+            skipped: `no machine with ${what}`,
+          });
+        for (const place of places) {
+          const memberId = findLeaf(graph, "place", place.id);
+          push({
+            label: cardTitle(place),
+            whoKind: "machine",
+            memberId,
+            create: null,
+            skipped: memberId === null ? `the machine ${cardTitle(place)} is no Member yet` : null,
+          });
+        }
+        break;
+      }
+    }
+  }
+  return { roomId, missingRoom: roomName !== undefined && roomId === null ? roomName : null, wires };
+}
+
+/** The approved Wires when an approval names none: each suggested Wire that needs no new Member and is not skipped. */
+export const defaultWires = (wires: readonly SuggestedWireView[]): ApprovedWire[] =>
+  wires.flatMap((wire) =>
+    wire.skipped === null && wire.memberId !== null
+      ? [
+          {
+            who: { memberId: wire.memberId as MemberId },
+            level: wire.level,
+            ops: wire.ops,
+            needsPasskey: wire.needsPasskey,
+            asks: wire.asks as MemberId | null,
+            expiresIn: wire.expiresIn,
+          },
+        ]
+      : [],
+  );
+
+/** Why an approved Wire cannot be made in this graph, or null. */
+export function approvedWireProblem(graph: Graph, wire: ApprovedWire): string | null {
+  if ("memberId" in wire.who && !graph.members.has(wire.who.memberId))
+    return `No Member ${wire.who.memberId}.`;
+  if ("create" in wire.who) {
+    const { verifier, externalId } = wire.who.create;
+    if (verifier === "person" && !/^[^\s@]{1,64}@[^\s@]{1,253}$/.test(externalId))
+      return `${externalId} is no email address.`;
+    if (verifier === "repo" && !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(externalId))
+      return `${externalId} is no GitHub repo (owner/name).`;
+  }
+  if (wire.asks !== null && !graph.members.has(wire.asks)) return `No Member ${wire.asks} to ask.`;
+  return null;
+}
+
+/** What an approved Wire gives on `target`, for `holdsGrant`. Its end counts from `now`. */
+export const wireGrant = (target: Target, wire: ApprovedWire, now: number): WireGrant => ({
+  ...target,
+  level: wire.level,
+  ops: wire.ops,
+  needsPasskey: wire.needsPasskey,
+  asks: wire.asks,
+  endsAt: wire.expiresIn === null ? null : now + expiresInMs(wire.expiresIn),
+});
+
+/** Whether an approval writes a new Member, which needs `control` on the Room `kitshn`. */
+export const createsMembers = (wires: readonly ApprovedWire[] | undefined) =>
+  (wires ?? []).some((wire) => "create" in wire.who);
+
+/** Writes the approved Room of a new card in `writer`: a new top-level Room when asked, unless one has that name now. */
+export function writeRoom(writer: Writer, graph: Graph, room: ApprovedRoom | null, fallback: RoomId): RoomId {
+  if (room === null) return fallback;
+  if ("roomId" in room) return room.roomId === KITSHN_ROOM_ID ? PRIVATE_ROOM_ID : room.roomId;
+  const existing = findRoom(graph, room.create);
+  if (existing !== null) return existing;
+  const roomId = crypto.randomUUID() as RoomId;
+  writer.room(roomId, { id: roomId, parentRoomId: null, name: room.create });
+  return roomId;
+}
+
+/**
+ * Writes the new leaf Members and the Wires of a new card in `writer`, after the card itself. It skips a Wire whose
+ * Member or approver `graph` no longer has, such as one that `member.delete` removed after the approval, and returns
+ * why, one line per skipped Wire.
+ */
+export function writeWires(
+  sql: SqlStorage,
+  writer: Writer,
+  graph: Graph,
+  options: { readonly cardId: CardId; readonly wires: readonly ApprovedWire[]; readonly now: number },
+): string[] {
+  const skipped: string[] = [];
+  // Two Wires for one new person or repo make one leaf: `graph` predates this loop, so it does not have it.
+  const made = new Map<string, MemberId>();
+  for (const wire of options.wires) {
+    const problem = approvedWireProblem(graph, wire);
+    if (problem !== null) {
+      const label = "memberId" in wire.who ? wire.who.memberId : wire.who.create.externalId;
+      skipped.push(`the Wire for ${label}: ${problem}`);
+      continue;
+    }
+    let who: MemberId;
+    if ("memberId" in wire.who) who = wire.who.memberId;
+    else {
+      const { verifier, externalId: raw } = wire.who.create;
+      const externalId = raw.toLowerCase();
+      const found = findLeaf(graph, verifier, externalId) ?? made.get(`${verifier}:${externalId}`) ?? null;
+      if (found !== null) who = found;
+      else {
+        // A repo leaf takes the id and the owner set that its verifier gives it, so its first deploy finds it.
+        who = (verifier === "repo" ? `repo:${externalId}` : crypto.randomUUID()) as MemberId;
+        made.set(`${verifier}:${externalId}`, who);
+        writer.member(who, {
+          member: { id: who, kind: "leaf", verifier, externalId, body: { name: externalId } },
+          memberIds: [],
+        });
+        if (verifier === "repo") {
+          const owner = externalId.split("/")[0]!;
+          const setId = `github:${owner}`;
+          const set = store.getMember(sql, setId);
+          if (set === null || set.kind === "set")
+            writer.member(setId, {
+              member: { id: setId, kind: "set", body: set?.body ?? { name: `GitHub ${owner}` } },
+              memberIds: [...store.membersOf(sql, setId), who],
+            });
+        }
+      }
+    }
+    const id = crypto.randomUUID();
+    writer.wire(id, {
+      id,
+      targetKind: "card",
+      targetId: options.cardId,
+      who,
+      level: wire.level,
+      ops: wire.ops === null ? null : [...wire.ops],
+      needsPasskey: wire.needsPasskey,
+      asks: wire.asks,
+      endsAt: wire.expiresIn === null ? null : options.now + expiresInMs(wire.expiresIn),
+    });
+  }
+  return skipped;
+}

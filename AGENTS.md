@@ -47,7 +47,7 @@ The kitshn 2 code is gone. `docs/internals/` holds the `K-` rules that code, CI,
 
 ## Other folders
 
-- `site/` is the kitshn.com site: static files with no build, deployed by `kitshn.config.ts` and `.github/workflows/kitshn-site.yml`. Every page uses `site/style.css` (the yellow-white tokens of the logo). The theme is locked: no dark mode and no switch. The try-it map on the home page and on `/enterprise/` is a small standalone script (`site/try.js`, `site/try.css`) with no product code. Keep its text true when a feature that it names changes.
+- `site/` is the kitshn.com site: static files with no build, deployed by `kitshn.recipe.ts` and `.github/workflows/kitshn-site.yml`. Every page uses `site/style.css` (the yellow-white tokens of the logo). The theme is locked: no dark mode and no switch. The try-it map on the home page and on `/enterprise/` is a small standalone script (`site/try.js`, `site/try.css`) with no product code. Keep its text true when a feature that it names changes.
 - `ad/` is the explainer video: Remotion for the picture, `ad/mv` (uv, ElevenLabs) for the sound, and plates of the kitshn 2 map in `ad/public/shots/`. The script that made the plates went with the kitshn 2 UI, so new plates need a new capture script. It is its own pnpm project outside the workspace, so CI does not install it. See `ad/README.md`.
 - `packages/kitshn/skill/SKILL.md` is the agent skill for app repos. `kitshn.tgz` and the daemon binary ship it. Keep it true when a recipe field, a CLI command or a deploy message changes.
 

@@ -19,7 +19,7 @@ Passkeys survive the move, because they belong to the Access team domain (K-113)
 5. GitHub App: change the homepage, callback and webhook addresses.
 6. Text and config in this repo: `.github/workflows/kitshn-deploy.yml` (its default `server`, which app repos call with `@main`), `packages/edge/public/install`, `site/apps.js`, `site/index.html`, `site/install/index.html`, `packages/kitshn/skill/SKILL.md`, `AGENTS.md`, and every `kit.<zone>` in `docs/`.
 7. Change every link and badge that names the old host, in each of these places:
-   - every app repo (`kitshn.config.ts` comments, `kitshn.md`, README badges and links, workflow files);
+   - every app repo (`kitshn.recipe.ts` comments, `kitshn.md`, README badges and links, workflow files);
    - kitshn.com (`site/`) and the kitshn skill (`packages/kitshn/skill/SKILL.md`);
    - the T3 fork docs (`Yarden-zamir/t3code`);
    - the dotfiles skills (`Yarden-zamir/dotfiles`, for example `.claude/skills/neo-brutalism/SKILL.md`).

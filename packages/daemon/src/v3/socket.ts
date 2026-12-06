@@ -25,7 +25,9 @@ import {
   signPluginCall,
   verifyAttestation,
 } from "@kitshn/edge/attest";
-import { isReservedPluginName } from "@kitshn/edge/kinds";
+import { isReservedPluginName, pluginNameProblem } from "@kitshn/edge/kinds";
+import { KERNEL_NAMESPACES } from "@kitshn/core";
+import { jsonSchemaProblem } from "@kitshn/core/client";
 import { decodeFrame } from "@kitshn/core/client";
 import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
@@ -65,6 +67,7 @@ export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"]
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 
 /** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
+
 const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
 
 /** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */
@@ -356,10 +359,21 @@ class PluginSession {
       });
       return this.socket.end();
     }
+    const refuse = (error: string) => {
+      this.#reply(message.id, { ok: false, error });
+      this.socket.end();
+    };
+    const nameProblem = pluginNameProblem(message.plugin, KERNEL_NAMESPACES);
+    if (nameProblem !== null) return refuse(`the plugin name ${nameProblem}; pick another name.`);
+    const schema = message.recipe?.schema;
+    const schemaProblem = schema === undefined ? null : jsonSchemaProblem(schema);
+    if (schemaProblem !== null)
+      return refuse(`the recipe schema of ${message.plugin} is not valid: ${schemaProblem}.`);
     const external: ExternalPlugin = {
       name: message.plugin,
       version: message.version,
       ops: message.ops,
+      ...(message.recipe === undefined ? {} : { recipe: message.recipe }),
       call: (op, context) => this.#callPlugin(op, context),
       openSession: (op, context, peer) => this.#openSession(op, context, peer),
     };

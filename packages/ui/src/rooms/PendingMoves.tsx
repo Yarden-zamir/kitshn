@@ -56,7 +56,7 @@ export function connectorPath(from: Box, to: Box): string {
 }
 
 /** The world box of a grid item of a top-level Room. */
-const itemBox = (box: RoomBox, rect: { col: number; row: number; w: number; h: number }): Box => {
+export const itemBox = (box: RoomBox, rect: { col: number; row: number; w: number; h: number }): Box => {
   const { x, y } = cellOrigin(rect);
   return {
     x: box.x + PAD + x,

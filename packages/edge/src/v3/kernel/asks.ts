@@ -1,6 +1,8 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
 import {
+  ApprovedRoomSchema,
+  ApprovedWireSchema,
   ASK_DURATIONS,
   EVERYONE_MEMBER_ID,
   LEVELS,
@@ -20,6 +22,7 @@ import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
+import { SuggestedWireView, cardRooms } from "./suggest.ts";
 
 /** A pending Ask expires after a day. */
 export const ASK_TTL_MS = 24 * 60 * 60 * 1000;
@@ -69,6 +72,25 @@ const AskSpec = Schema.Struct({
   requestedDuration: Schema.Literals(ASK_DURATIONS),
   /** Live machine-selection criteria for Asks that place a new card (`deploy.ensure_card`). */
   placeCriteria: Schema.optionalKey(Schema.Struct({ runsOn: Schema.Array(Schema.String) })),
+  /**
+   * The first deploy of an app (`deploy.ensure_card`): the Room that its card gets unless the approver picks another,
+   * a suggested Room that does not exist yet (the approver's default is to create it), its suggested Wires, and the
+   * env keys that it needs. The approver keeps, changes or drops each part.
+   */
+  deploy: Schema.optionalKey(
+    Schema.Struct({
+      roomId: Schema.String,
+      missingRoom: Schema.NullOr(Schema.String),
+      wires: Schema.Array(SuggestedWireView),
+      envSummary: Schema.Array(
+        Schema.Struct({
+          key: Schema.String,
+          kind: Schema.Literals(["secret", "value", "literal"]),
+          optional: Schema.Boolean,
+        }),
+      ),
+    }),
+  ),
   /** Optional GitHub Actions workflow run to automatically rerun when the Ask is approved. */
   repoRun: Schema.optionalKey(
     Schema.Struct({ repo: Schema.String, repoId: Schema.String, runId: Schema.String }),
@@ -92,6 +114,9 @@ const AskSpec = Schema.Struct({
       by: Schema.String,
       duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)),
       choice: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** A first deploy: the Room and the exact Wires that the approver picked. */
+      room: Schema.optionalKey(ApprovedRoomSchema),
+      wires: Schema.optionalKey(Schema.Array(ApprovedWireSchema)),
     }),
   ),
 });
@@ -257,12 +282,60 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     placeRunsOn: spec.placeCriteria ? [...spec.placeCriteria.runsOn] : null,
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
+    deploy: spec.deploy === undefined ? null : deployView(spec.deploy, ask, graph, now, options?.viewer),
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
     state: askState(ask, now),
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
+  };
+}
+
+/**
+ * The first-deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
+ * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
+ */
+function deployView(
+  deploy: NonNullable<AskSpec["deploy"]>,
+  ask: store.Ask,
+  graph: Graph,
+  now: number,
+  viewer: MemberId | undefined,
+) {
+  const approver = viewer !== undefined && viewer !== ask.caller;
+  const controls = (roomId: RoomId) =>
+    viewer !== undefined &&
+    evaluateRule(
+      graph,
+      {
+        caller: viewer,
+        passkey: true,
+        requirements: [{ targetKind: "room", targetId: roomId, level: "control", op: "deploy.ensure_card" }],
+      },
+      now,
+    ).verdict === "run";
+  return {
+    roomId: deploy.roomId,
+    roomName: graph.rooms.get(deploy.roomId as RoomId)?.name ?? deploy.roomId,
+    missingRoom: deploy.missingRoom,
+    wires: deploy.wires.map((wire) => ({
+      ...wire,
+      asksName: wire.asks === null ? null : nameOf(graph, wire.asks),
+    })),
+    envSummary: deploy.envSummary,
+    approvedRoom: ask.state === "pending" ? null : (decodeSpec(ask.spec).answer?.room ?? null),
+    rooms: approver
+      ? cardRooms(graph).map((room) => ({ id: room.id, name: room.name, canPlace: controls(room.id) }))
+      : [],
+    members: approver
+      ? [...graph.members.values()].map((member) => ({
+          id: member.id,
+          name: nameOf(graph, member.id),
+          kind: member.kind,
+          verifier: member.kind === "leaf" ? member.verifier : null,
+        }))
+      : [],
   };
 }
 

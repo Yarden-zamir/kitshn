@@ -93,7 +93,7 @@ describe("Rooms map", () => {
     fireEvent.keyDown(tile(/^notes\.html/), { key: "Enter" });
     const moveTo = await openMove();
     await userEvent.click(within(moveTo).getByRole("button", { name: /^Games/ }));
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "notes", toRoomId: "games" });
+    expect(call).toHaveBeenCalledWith("card.move", { cardId: "notes-page", toRoomId: "games" });
     const moved = await within(await room("Games")).findByRole("button", { name: /^notes\.html/ });
     expect(moved.classList.contains("lit")).toBe(true);
     // Undo turns on once the Worker answers with the change id.

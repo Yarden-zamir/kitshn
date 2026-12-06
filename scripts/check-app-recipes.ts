@@ -11,15 +11,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli, type CliIo } from "../packages/kitshn/src/v3/cli.ts";
 
-/** The file that `kitshn check` reads. It reads no other file, so the check needs only this one. */
-const RECIPE = "kitshn.config.ts";
-/**
- * The file name of Recipe v4. This kitshn cannot check it yet, so a repo that has it fails rather than passing
- * unchecked. Revisit when the CLI reads it: v4 evaluates the recipe in a Node child and inspects repo files such as
- * `compose.yaml`, so checking it needs a checkout of the app repo, `GITHUB_REPOSITORY` set to the app repo, and
- * `persist-credentials: false` on the workflow checkout step.
- */
-const NEXT_RECIPE = "kitshn.recipe.ts";
+/** The Recipe v4 file that `kitshn check` evaluates and checks. */
+const RECIPE = "kitshn.recipe.ts";
+/** The legacy recipe file; repos that still have only this fail so migrations are not missed. */
+const LEGACY_RECIPE = "kitshn.config.ts";
+/** Compose files that `compose()` auto-detects when `file` is omitted. */
+const COMPOSE_FILES = ["compose.yaml", "compose.yml"] as const;
 
 interface Repo {
   readonly name: string;
@@ -80,14 +77,27 @@ async function fileOf(repo: Repo, path: string): Promise<string | null> {
   return response.text();
 }
 
-/** The output of `kitshn check` on one recipe, and whether it passed. */
-async function check(source: string): Promise<{ readonly ok: boolean; readonly lines: string[] }> {
-  const dir = mkdtempSync(join(tmpdir(), "kitshn-recipe-"));
+/**
+ * The output of `kitshn check` on one recipe, and whether it passed.
+ * Known limit: remote repos are checked with `kitshn.recipe.ts` plus any root `compose.yaml`/`compose.yml` fetched
+ * from raw.githubusercontent.com (avoiding slow full clones of large repos in CI); revisit with a shallow sparse
+ * checkout if a public app recipe imports a local helper module.
+ */
+async function check(
+  repo: Repo,
+  source: string,
+  composeFiles: Readonly<Record<string, string>>,
+): Promise<{ readonly ok: boolean; readonly lines: string[] }> {
+  const isCurrent = currentRepo !== undefined && repo.full_name.toLowerCase() === currentRepo.toLowerCase();
+  const dir = isCurrent ? process.cwd() : mkdtempSync(join(tmpdir(), "kitshn-recipe-"));
   try {
-    writeFileSync(join(dir, RECIPE), source);
+    if (!isCurrent) {
+      writeFileSync(join(dir, RECIPE), source);
+      for (const [name, content] of Object.entries(composeFiles)) writeFileSync(join(dir, name), content);
+    }
     const lines: string[] = [];
     const io: CliIo = {
-      env: {},
+      env: { GITHUB_REPOSITORY: repo.full_name },
       cwd: dir,
       out: (line) => lines.push(line),
       err: (line) => lines.push(line),
@@ -95,7 +105,7 @@ async function check(source: string): Promise<{ readonly ok: boolean; readonly l
     };
     return { ok: (await runCli(["check", "--dir", dir], io)) === 0, lines };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (!isCurrent) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -107,11 +117,22 @@ interface Result {
 
 /** The check of one repo, or null when it is no app repo. */
 async function resultOf(repo: Repo): Promise<Result | null> {
-  const [recipe, next] = await Promise.all([fileOf(repo, RECIPE), fileOf(repo, NEXT_RECIPE)]);
-  if (next !== null)
-    return { repo, status: "fail", lines: [`${NEXT_RECIPE} is a recipe that this kitshn cannot check yet.`] };
-  if (recipe === null) return null;
-  const { ok, lines } = await check(recipe);
+  const [recipe, legacy] = await Promise.all([fileOf(repo, RECIPE), fileOf(repo, LEGACY_RECIPE)]);
+  if (recipe === null) {
+    if (legacy === null) return null;
+    return {
+      repo,
+      status: "fail",
+      lines: [`${LEGACY_RECIPE} was replaced by ${RECIPE}; migrate this repo.`],
+    };
+  }
+  const composeEntries = await Promise.all(
+    COMPOSE_FILES.map(async (name) => [name, await fileOf(repo, name)] as const),
+  );
+  const composeFiles = Object.fromEntries(
+    composeEntries.filter((entry): entry is readonly [string, string] => entry[1] !== null),
+  );
+  const { ok, lines } = await check(repo, recipe, composeFiles);
   return { repo, status: ok ? "ok" : "fail", lines };
 }
 

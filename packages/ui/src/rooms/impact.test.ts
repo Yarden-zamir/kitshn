@@ -66,7 +66,7 @@ describe("gates of the one rule for the viewer", () => {
 
   it("asks for a passkey via the Wire on the top Room when only it covers the move (Private has no Wires)", () => {
     const g = graph();
-    const gate = moveGate(g, you, [card(g, "notes")], room("sites"), NOW);
+    const gate = moveGate(g, you, [card(g, "notes-page")], room("sites"), NOW);
     expect(gate).toMatchObject({
       kind: "passkey",
       wire: { id: "w-owner" as WireId },
