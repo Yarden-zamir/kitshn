@@ -83,9 +83,7 @@ describe("CardStats", () => {
     const health = { state: "oom-killed", since: 1, service: "web", restarts: 2, exitCode: 137 } as const;
     render(<CardStats cardId={C("pr-88")} title="pr-88" stats={source()} health={health} />);
     const cap = await screen.findByRole("note");
-    expect(cap.textContent).toContain(
-      `All previews of ${DEMO_PREVIEW_LIMITS.group} share 1 CPUs and 256 MiB`,
-    );
+    expect(cap.textContent).toContain(`All previews of ${DEMO_PREVIEW_LIMITS.group} share 1 CPU and 256 MiB`);
     const status = screen.getByRole("status");
     expect(status.textContent).toContain("OOMKILLED");
     expect(status.textContent).toContain("shared memory cap of the previews (256 MiB)");

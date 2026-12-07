@@ -179,7 +179,7 @@ const chromeBar = (host: string) => (
   </span>
 );
 
-/** The badge of a health problem of a Compose card: short on a 1×1 tile, its full name on a larger one. */
+/** The badge of a health problem of a Compose card: short on a tile two cells wide or less, else its full name. */
 export const healthBadge = (health: CardHealth | undefined, tips: boolean, compact: boolean) => {
   const badge = health === undefined ? null : HEALTH_BADGES[health.state];
   if (health === undefined || badge === null) return null;
@@ -248,8 +248,9 @@ export function TileFace(props: TileFaceProps) {
   if (w === 1)
     return (
       <>
-        {props.health && <span className="tile-badges start">{healthBadge(props.health, tips, true)}</span>}
         <span className="tile-badges">
+          {/* Not top left: the `⋯` menu button of a hovered or selected tile sits there. */}
+          {healthBadge(props.health, tips, true)}
           {marks}
           {status}
         </span>
@@ -279,7 +280,8 @@ export function TileFace(props: TileFaceProps) {
             )}
           </span>
           <span className="tile-marks">
-            {healthBadge(props.health, tips, false)}
+            {/* A 2×1 tile also shows a job tag in its row, so the badge stays short there. */}
+            {healthBadge(props.health, tips, w <= 2)}
             {marks}
             {status}
           </span>

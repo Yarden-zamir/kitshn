@@ -1205,7 +1205,7 @@ describe("kitshn stats", () => {
     expect(op("compose.stats")?.input).toEqual({ cardId: "web", window: "6h" });
     const text = lines.join("\n");
     expect(text).toContain("Health  oom-killed (app)");
-    expect(text).toContain("Preview cap  1 CPUs and 256 MiB for all previews of web (compose-divided)");
+    expect(text).toContain("Preview cap  1 CPU and 256 MiB for all previews of web (compose-divided)");
     expect(text).toContain("Warning  This darwin machine has no cgroup v2.");
   });
 

@@ -32,6 +32,8 @@ interface View {
  * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `public-full` and
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
+ * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
+ * studio in its card panel.
  */
 type Shot =
   | "fit"
@@ -61,7 +63,9 @@ type Shot =
   | "public-overview"
   | "join"
   | "zone"
-  | "new-room";
+  | "new-room"
+  | "stats"
+  | "machine-stats";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -73,6 +77,8 @@ const UI_SHOTS = [
   "join",
   "zone",
   "new-room",
+  "stats",
+  "machine-stats",
 ] as const satisfies readonly Shot[];
 const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
 
@@ -256,6 +262,12 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const dialog = page.getByRole("dialog", { name: "New Room" });
     await dialog.getByLabel("Name").fill("Blog");
     await dialog.getByText("Public · a Wire for Everyone to view").click();
+  } else if (shot === "stats" || shot === "machine-stats") {
+    const name = shot === "stats" ? "pr-88" : "studio";
+    const panel = await openCard(page, name);
+    const metrics = panel.getByRole("region", { name: `Metrics of ${name}` });
+    await metrics.getByRole("group", { name: /^CPU/ }).waitFor();
+    await metrics.scrollIntoViewIfNeeded();
   } else if (shot === "zone") {
     const panel = await openCard(page, "example.com");
     await panel.getByRole("note").first().scrollIntoViewIfNeeded();

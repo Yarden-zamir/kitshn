@@ -9,7 +9,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { HEALTH_BADGES } from "../rooms/health.ts";
 import { Sparkline } from "./Sparkline.tsx";
-import { WINDOW_OPTIONS, bytesText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
+import { WINDOW_OPTIONS, bytesText, cpusText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
 import "./stats.css";
 
 export interface CardStatsProps {
@@ -51,7 +51,7 @@ export function CardStats({ cardId, title, stats, health }: CardStatsProps) {
                   <span>
                     All previews of <span className="mono">{limits.group}</span> share{" "}
                     {[
-                      limits.cpus === null ? null : `${limits.cpus} CPUs`,
+                      limits.cpus === null ? null : cpusText(limits.cpus),
                       limits.memoryBytes === null ? null : bytesText(limits.memoryBytes),
                     ]
                       .filter((part) => part !== null)
@@ -94,7 +94,7 @@ export function CardStats({ cardId, title, stats, health }: CardStatsProps) {
                 cap={
                   cpuCap === null
                     ? null
-                    : { value: cpuCap * 100, label: `Cap ${cpuCap} CPUs (100% is one core)` }
+                    : { value: cpuCap * 100, label: `Cap ${cpusText(cpuCap)} (100% is one core)` }
                 }
                 markers={markers}
               />

@@ -8,6 +8,8 @@ const MIB = 1024 * 1024;
 
 export const bytesText = (bytes: number) =>
   bytes >= 1024 * MIB ? `${(bytes / (1024 * MIB)).toFixed(1)} GiB` : `${Math.round(bytes / MIB)} MiB`;
+/** `1 CPU`, `1.5 CPUs`. */
+export const cpusText = (cpus: number) => `${cpus} ${cpus === 1 ? "CPU" : "CPUs"}`;
 export const pctText = (value: number) => `${value.toFixed(value < 10 ? 1 : 0)}%`;
 
 export const WINDOW_OPTIONS: readonly SegmentedOption<StatsWindow>[] = (

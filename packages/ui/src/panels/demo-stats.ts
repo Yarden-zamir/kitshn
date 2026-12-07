@@ -35,9 +35,11 @@ export const DEMO_PREVIEW_LIMITS: PreviewLimitsView = {
   warning: null,
 };
 
-/** A smooth wave in 0..1 from the index of a sample, with a phase per series. */
-const wave = (index: number, period: number, phase: number) =>
-  0.5 + 0.5 * Math.sin((index / period) * Math.PI * 2 + phase);
+/** A smooth wave in 0..1 from the index of a sample, with a phase per series, and a little fixed noise. */
+const wave = (index: number, period: number, phase: number) => {
+  const noise = ((index * 9301 + 49297) % 233280) / 233280;
+  return 0.42 + 0.4 * Math.sin((index / (period * 9)) * Math.PI * 2 + phase) + 0.18 * noise;
+};
 
 interface ComposeProfile {
   readonly cpu: (index: number) => number;

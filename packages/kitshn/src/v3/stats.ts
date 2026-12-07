@@ -68,7 +68,7 @@ export function statsLines(
     if (app.previewLimits !== null) {
       const limits = app.previewLimits;
       const caps = [
-        limits.cpus === null ? null : `${limits.cpus} CPUs`,
+        limits.cpus === null ? null : `${limits.cpus} ${limits.cpus === 1 ? "CPU" : "CPUs"}`,
         limits.memoryBytes === null ? null : bytesText(limits.memoryBytes),
       ].filter((part) => part !== null);
       lines.push(`Preview cap  ${caps.join(" and ")} for all previews of ${limits.group} (${limits.mode})`);
