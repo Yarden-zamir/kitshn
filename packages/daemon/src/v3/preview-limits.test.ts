@@ -66,6 +66,53 @@ describe("preview limits (K-906)", () => {
     expect(existsSync(folder)).toBe(false);
   });
 
+  it("resets a cap that left previews.limits on the persistent slice", async () => {
+    const { runner, commands } = fakeRunner((command) =>
+      command.startsWith("docker info") ? { stdout: "systemd\n" } : undefined,
+    );
+    const root = tempFolder();
+    writeFileSync(join(root, "cgroup.controllers"), "cpu memory");
+    const deps = { runner, platform: "linux" as const, cgroupRoot: root };
+    const slice = `${groupCgroupName(C("app"))}.slice`;
+    await preparePreviewGroup(deps, C("app"), { memoryBytes: 256 * MIB }, 1);
+    expect(commands()).toContain(
+      `systemctl set-property ${slice} CPUQuota= MemoryMax=${256 * MIB} MemoryHigh=${Math.floor(256 * MIB * 0.9)}`,
+    );
+    await preparePreviewGroup(deps, C("app"), { cpus: 1 }, 1);
+    expect(commands()).toContain(
+      `systemctl set-property ${slice} CPUQuota=100% MemoryMax=infinity MemoryHigh=infinity`,
+    );
+  });
+
+  it("lifts a cap that left previews.limits in the cgroupfs group", async () => {
+    const { runner } = fakeRunner(() => ({ stdout: "cgroupfs\n" }));
+    const root = tempFolder();
+    writeFileSync(join(root, "cgroup.controllers"), "cpu memory");
+    const deps = { runner, platform: "linux" as const, cgroupRoot: root };
+    const folder = join(root, groupCgroupName(C("app")));
+    await preparePreviewGroup(deps, C("app"), { cpus: 0.5, memoryBytes: 256 * MIB }, 1);
+    await preparePreviewGroup(deps, C("app"), { cpus: 0.5 }, 1);
+    expect(readFileSync(join(folder, "cpu.max"), "utf8")).toBe("50000 100000");
+    expect(readFileSync(join(folder, "memory.max"), "utf8")).toBe("max");
+    await preparePreviewGroup(deps, C("app"), { memoryBytes: 128 * MIB }, 1);
+    expect(readFileSync(join(folder, "cpu.max"), "utf8")).toBe("max");
+    expect(readFileSync(join(folder, "memory.max"), "utf8")).toBe(String(128 * MIB));
+  });
+
+  it("leaves a control file out when its controller is off in the group", async () => {
+    const { runner } = fakeRunner(() => ({ stdout: "cgroupfs\n" }));
+    const root = tempFolder();
+    writeFileSync(join(root, "cgroup.controllers"), "memory");
+    const plan = await preparePreviewGroup(
+      { runner, platform: "linux", cgroupRoot: root },
+      C("app"),
+      { memoryBytes: 64 * MIB },
+      1,
+    );
+    expect(plan.mode).toBe("cgroupfs");
+    expect(existsSync(join(root, groupCgroupName(C("app")), "cpu.max"))).toBe(false);
+  });
+
   it("divides the cap across the running previews where no cgroup is writable, and says so", async () => {
     const { runner, commands } = fakeRunner();
     const plan = await preparePreviewGroup(

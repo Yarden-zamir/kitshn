@@ -114,10 +114,11 @@ export async function preparePreviewGroup(
   const driver = await deps.runner.run(["docker", "info", "--format", "{{.CgroupDriver}}"]);
   if (driver.code === 0 && driver.stdout.trim() === "systemd") {
     const slice = `${name}.slice`;
+    // Both dimensions every time: the slice is persistent, so a dimension that left `previews.limits` must reset.
     const properties = [
-      ...(limits.cpus === undefined ? [] : [`CPUQuota=${Math.round(limits.cpus * 100)}%`]),
+      limits.cpus === undefined ? "CPUQuota=" : `CPUQuota=${Math.round(limits.cpus * 100)}%`,
       ...(limits.memoryBytes === undefined
-        ? []
+        ? ["MemoryMax=infinity", "MemoryHigh=infinity"]
         : [`MemoryMax=${limits.memoryBytes}`, `MemoryHigh=${Math.floor(limits.memoryBytes * 0.9)}`]),
     ];
     const set = await deps.runner.run(["systemctl", "set-property", slice, ...properties]);
@@ -128,10 +129,18 @@ export async function preparePreviewGroup(
   try {
     const folder = join(root, name);
     mkdirSync(folder, { recursive: true });
-    if (limits.cpus !== undefined)
-      writeFileSync(join(folder, "cpu.max"), `${Math.round(limits.cpus * CPU_PERIOD_US)} ${CPU_PERIOD_US}`);
-    if (limits.memoryBytes !== undefined)
-      writeFileSync(join(folder, "memory.max"), String(limits.memoryBytes));
+    // Both files every time, as for the slice: `max` lifts a dimension that left `previews.limits`. A file that is not
+    // there (its controller is off in the group) holds no cap to lift.
+    const cap = (file: string, value: string | undefined) => {
+      const path = join(folder, file);
+      if (value !== undefined) writeFileSync(path, value);
+      else if (existsSync(path)) writeFileSync(path, "max");
+    };
+    cap(
+      "cpu.max",
+      limits.cpus === undefined ? undefined : `${Math.round(limits.cpus * CPU_PERIOD_US)} ${CPU_PERIOD_US}`,
+    );
+    cap("memory.max", limits.memoryBytes === undefined ? undefined : String(limits.memoryBytes));
     return { group, limits, mode: "cgroupfs", cgroupParent: `/${name}`, effective: limits, warning: null };
   } catch (error) {
     return divided(group, limits, count, `The daemon cannot write the cgroup ${name} (${String(error)})`);
