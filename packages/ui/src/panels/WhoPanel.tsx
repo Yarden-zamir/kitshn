@@ -1,8 +1,8 @@
 // The Who panel: every Member in a directory, and the Inspector of the picked one. It opens wide (Split view), turns
 // narrow beside the map in Lens mode (`Focus on map`), and on a phone shows one pane at a time. `/` finds, `f` toggles
-// the map lens.
+// the map lens. A Member row, or the name in the Inspector, drags onto the map to wire the Member there.
 import type { Graph, MemberId, RoomId } from "@kitshn/core/client";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { AskView } from "../ask/model.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -33,6 +33,11 @@ export interface WhoPanelProps {
   /** The Member that the map highlights. */
   readonly focused: MemberId | null;
   readonly onFocusMember: (memberId: MemberId | null) => void;
+  /**
+   * A press on a Member row or on the name in the Inspector, which the map turns into a drag-to-wire past its slop
+   * (`RoomsMapHandle.startMemberDrag`). While it drags, who-panel.css lets a Split view panel fade and pass the drop.
+   */
+  readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
   readonly onOpenNewMember: (launch: NewMemberLaunch) => void;
   readonly onEditMember: (memberId: MemberId) => void;
   readonly onOpenInbox: () => void;
@@ -83,7 +88,7 @@ export function WhoPanel(props: WhoPanelProps) {
     }
   }, [lens, props.initialNonce, props.initialMemberId, props.focused, props.onFocusMember]);
 
-  // A Member highlighted elsewhere (the Who drawer) shows here when the panel follows the map.
+  // A Member highlighted elsewhere (a Member chip of the matrix) shows here when the panel follows the map.
   useEffect(() => {
     if (lens && props.focused !== null && props.focused !== picked) setPicked(props.focused);
   }, [lens, props.focused]);
@@ -103,7 +108,7 @@ export function WhoPanel(props: WhoPanelProps) {
       return;
     }
     props.onFocusMember(selected.id);
-    // On a phone the map needs the whole screen: the panel closes and the Who pill keeps the highlight.
+    // On a phone the map needs the whole screen: the panel closes and the highlight pill of the map keeps it.
     if (isPhone()) props.onClose();
     else setLens(true);
   };
@@ -152,6 +157,7 @@ export function WhoPanel(props: WhoPanelProps) {
             requestAnimationFrame(() => document.getElementById(headingId)?.focus());
           }}
           searchRef={searchRef}
+          onDragMember={props.onDragMember}
         />
         <div className="who-insp" aria-label="Member Inspector" role="region">
           {lens && (
@@ -189,6 +195,7 @@ export function WhoPanel(props: WhoPanelProps) {
               onOpenInbox={props.onOpenInbox}
               onJumpRoom={props.onJumpRoom}
               nav={props.nav}
+              onDragMember={props.onDragMember}
             />
           )}
         </div>

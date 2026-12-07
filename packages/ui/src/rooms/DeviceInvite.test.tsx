@@ -18,16 +18,23 @@ function renderApp() {
 
 const openWho = async () => {
   await screen.findByRole("region", { name: "Room Games" });
-  await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
-  return screen.getByRole("complementary", { name: "Who" });
+  await userEvent.click(screen.getByRole("button", { name: "Who" }));
+  return screen.getByRole("dialog", { name: /^Who/ });
+};
+const members = (who: HTMLElement) => within(who).getByRole("listbox", { name: "Members" });
+/** The device kind of the New Member wizard, from the header of the Who panel. */
+const newDevice = async (who: HTMLElement) => {
+  await userEvent.click(within(who).getByRole("button", { name: "+ Add member" }));
+  const form = await screen.findByRole("dialog", { name: "New Member" });
+  await userEvent.click(within(form).getByRole("button", { name: /^Device/ }));
+  return form;
 };
 
 describe("device invites", () => {
   it("makes an invite in the picked set and shows its link, code, QR code and time left", async () => {
     const { invite } = renderApp();
     const who = await openWho();
-    await userEvent.click(within(who).getByRole("button", { name: "+ Device" }));
-    const form = await screen.findByRole("dialog", { name: "New Member" });
+    const form = await newDevice(who);
     await userEvent.type(within(form).getByLabelText("Device name"), "Pixel 9");
     await userEvent.click(within(form).getByRole("button", { name: /^family · / }));
     await userEvent.click(within(form).getByRole("button", { name: "Make invite" }));
@@ -48,8 +55,7 @@ describe("device invites", () => {
   it("leaves the set to the Worker when the inviter keeps their own group", async () => {
     const { invite } = renderApp();
     const who = await openWho();
-    await userEvent.click(within(who).getByRole("button", { name: "+ Device" }));
-    const form = await screen.findByRole("dialog", { name: "New Member" });
+    const form = await newDevice(who);
     await userEvent.type(within(form).getByLabelText("Device name"), "laptop");
     await userEvent.click(within(form).getByRole("button", { name: "Make invite" }));
     expect(invite).toHaveBeenCalledWith("laptop", null);
@@ -58,13 +64,14 @@ describe("device invites", () => {
     ).toBeTruthy();
   });
 
-  const editLaptop = async (who: HTMLElement) => {
-    const chip = within(who).getByRole("button", { name: /claude-laptop/ });
-    chip.focus();
-    await userEvent.keyboard("{Enter}");
-    await userEvent.click(within(who).getByRole("button", { name: "Edit claude-laptop" }));
-    return screen.findByRole("dialog", { name: "Edit claude-laptop" });
+  /** Picks a Member in the Who panel and opens its editor from `More actions`. */
+  const editMember = async (who: HTMLElement, name: string) => {
+    await userEvent.click(within(members(who)).getByRole("option", { name: new RegExp(`^${name}`) }));
+    await userEvent.click(within(who).getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit identity…" }));
+    return screen.findByRole("dialog", { name: `Edit ${name}` });
   };
+  const editLaptop = (who: HTMLElement) => editMember(who, "claude-laptop");
 
   it("revokes a token Member through device.revoke after a separate confirm", async () => {
     const { revoke } = renderApp();
@@ -77,7 +84,9 @@ describe("device invites", () => {
     await userEvent.click(within(edit).getByRole("button", { name: "Revoke for good" }));
     expect(revoke).toHaveBeenCalledWith("claude-laptop");
     expect(screen.queryByRole("dialog", { name: "Edit claude-laptop" })).toBeNull();
-    await waitFor(() => expect(within(who).queryByRole("button", { name: /claude-laptop/ })).toBeNull());
+    await waitFor(() =>
+      expect(within(members(who)).queryByRole("option", { name: /^claude-laptop/ })).toBeNull(),
+    );
     expect(screen.queryByText(/service token stays/)).toBeNull();
   });
 
@@ -104,12 +113,7 @@ describe("device invites", () => {
 
   it("offers Revoke on token Members only", async () => {
     renderApp();
-    const who = await openWho();
-    const chip = within(who).getByRole("button", { name: /^dana/ });
-    chip.focus();
-    await userEvent.keyboard("{Enter}");
-    await userEvent.click(within(who).getByRole("button", { name: "Edit dana" }));
-    const edit = await screen.findByRole("dialog", { name: "Edit dana" });
+    const edit = await editMember(await openWho(), "dana");
     expect(within(edit).queryByRole("button", { name: "Revoke…" })).toBeNull();
   });
 });

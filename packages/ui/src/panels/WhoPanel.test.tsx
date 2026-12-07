@@ -114,6 +114,25 @@ describe("WhoPanel", () => {
     expect(panel.classList.contains("lens")).toBe(false);
   });
 
+  it("hands a press on a Member row, or on the name in Lens mode, to the map drag, and a click still selects", async () => {
+    const onDragMember = vi.fn();
+    const { panel, list, inspector, open } = setup({ onDragMember });
+    expect(within(panel).getByText("Drag a Member onto a Room, card or tier to wire it.")).toBeTruthy();
+    const dana = within(list).getByRole("option", { name: /^dana/ });
+    fireEvent.pointerDown(dana, { button: 0 });
+    expect(onDragMember).toHaveBeenLastCalledWith("dana", expect.anything());
+    await open("dana");
+    expect(within(list).getByRole("option", { name: /^dana/ }).getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(within(inspector).getByRole("button", { name: "Focus on map" }));
+    onDragMember.mockClear();
+    fireEvent.pointerDown(within(inspector).getByRole("heading", { name: "dana" }), { button: 0 });
+    expect(onDragMember).toHaveBeenLastCalledWith("dana", expect.anything());
+    // The copy button of the external id keeps its own press.
+    onDragMember.mockClear();
+    fireEvent.pointerDown(within(inspector).getByRole("button", { name: /^Copy / }), { button: 0 });
+    expect(onDragMember).not.toHaveBeenCalled();
+  });
+
   it("edits a group: blocks a cycle, previews the diff and saves member.set", async () => {
     const input = demoGraph(NOW);
     const nested: GraphInput = {

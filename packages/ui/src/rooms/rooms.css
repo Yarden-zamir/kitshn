@@ -824,9 +824,8 @@
 .tier-mark {
   background: var(--sc, var(--info));
 }
-/* `everyone` in the Wire editor and the Who drawer, green as its chips (matrix-diff.css). */
-.btn.everyone:not([aria-pressed="true"]),
-.who-member.who-everyone:not([aria-pressed="true"]) {
+/* `everyone` in the Wire editor, green as its chips (matrix-diff.css). */
+.btn.everyone:not([aria-pressed="true"]) {
   background: color-mix(in srgb, var(--green) 35%, var(--surface));
 }
 
@@ -1114,89 +1113,35 @@
   background: var(--raised);
 }
 
-/* --- Who: a floating button that opens the drawer -------------------------------------------------------- */
+/* --- Who: the highlight pill at the top left, while a Member lights the map --------------------------------- */
 .who-dock {
   position: absolute;
   left: 10px;
   top: 10px;
-  bottom: 64px;
   z-index: 30;
-  pointer-events: none;
+  /* Clear of `.map-tools` at the top right, whose Canvas mode switch shows on a desktop only. */
+  max-width: min(24rem, calc(100% - 27rem));
 }
-.who-dock > * {
-  pointer-events: auto;
-}
-.who {
-  width: 15rem;
-  max-height: 100%;
+.who-pill {
   display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-room);
-  box-shadow: var(--shadow);
-  animation: born 240ms var(--spring);
-  transform-origin: 0 0;
+  min-width: 0;
 }
-.who-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 8px 7px 12px;
-  background: var(--raised);
-  border-bottom: var(--bw) solid var(--border);
-  border-radius: 10px 10px 0 0;
+.who-pill > .btn {
+  border-radius: 0;
 }
-.who-head .label {
-  flex: 1;
+.who-pill > .btn:first-child {
+  border-radius: var(--r-ctl) 0 0 var(--r-ctl);
 }
-.who-list {
-  overflow: auto;
-  padding: 6px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+.who-pill > .btn:last-child {
+  margin-left: calc(-1 * var(--bw));
+  border-radius: 0 var(--r-ctl) var(--r-ctl) 0;
 }
-.who-section {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
+.who-pill-main {
+  min-width: 0;
 }
-.who-section .label {
-  padding: 2px 6px;
-}
-.who-member {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 1.9rem;
-  padding: 3px 8px;
-  font-size: 0.8rem;
-  font-weight: 700;
-  text-align: left;
-  border: var(--bw) solid transparent;
-  border-radius: var(--r-ctl);
-  cursor: grab;
-  touch-action: none;
-  transition:
-    background 120ms,
-    transform 140ms var(--spring),
-    box-shadow 140ms var(--spring);
-}
-.who-member:hover {
-  background: var(--raised);
-}
-.who-member[aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border-color: var(--border);
-  box-shadow: var(--shadow-sm);
-}
-.who-member[aria-pressed="true"] .count {
-  color: inherit;
-}
-.who-member .clip {
-  flex: 1;
+.who-pill-count {
+  font-family: var(--mono);
+  font-weight: 600;
 }
 .member-revoke {
   margin-right: auto;
@@ -1219,24 +1164,6 @@
 .member-revoke-row {
   display: flex;
   gap: 6px;
-}
-.who-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 8px 0 12px;
-  font-size: 0.72rem;
-  border-top: var(--bw) solid var(--hairline);
-}
-.who-foot + .who-hint {
-  border-top: 0;
-}
-.who-hint {
-  margin: 0;
-  padding: 6px 12px 9px;
-  font-size: 0.72rem;
-  color: var(--muted);
-  border-top: var(--bw) solid var(--hairline);
 }
 .count {
   font-family: var(--mono);
@@ -1513,17 +1440,13 @@ button.chip:hover .chip-tag {
   }
 }
 @media (max-width: 720px) {
-  /* On a phone the Who button sits in the pager. */
-  .map .who-fab {
-    display: none;
-  }
   .pick-bar {
     bottom: calc(62px + env(safe-area-inset-bottom));
   }
   .who-dock {
     left: 8px;
     top: 8px;
-    bottom: 70px;
+    max-width: calc(100% - 12.5rem);
   }
   .matrix {
     left: 8px;
@@ -1642,8 +1565,7 @@ button.chip:hover .chip-tag {
   .edge-bar,
   .ghost-stack,
   .ghost-card,
-  .matrix,
-  .who {
+  .matrix {
     transition: none !important;
     animation: none !important;
   }
