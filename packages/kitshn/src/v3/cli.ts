@@ -556,7 +556,7 @@ async function deployApp(
           ),
         );
       }
-      await callData(client, FIELD_TARGETS.compose.deploy, {
+      const deployed = await callData(client, FIELD_TARGETS.compose.deploy, {
         cardId: targetCardId,
         compose: text,
         env,
@@ -569,6 +569,9 @@ async function deployApp(
         actions,
         ...previewLimits,
       });
+      // K-906: the daemon says when the previews do not share one cap (`compose-divided`).
+      if (isRecord(deployed) && typeof deployed["warning"] === "string")
+        io.err(`kitshn: warning: ${deployed["warning"]}`);
       return done(hostnames.map((h) => `https://${h}`));
     }
     case "cf-app": {
