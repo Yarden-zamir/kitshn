@@ -49,7 +49,7 @@
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🚪</span>
             <h2>Access control</h2>
-            <p>Rooms, Wires and the <code>public</code> flag become Access policies. Cloudflare checks them at its edge on every visit.</p>
+            <p>Rooms and Wires, including Wires of the built-in <code>Everyone</code> Member, become Access policies. Cloudflare checks them at its edge on every visit.</p>
           </li>
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🔌</span>
@@ -165,8 +165,9 @@
             </div>
             <div class="mini-room private">
               <span class="mini-name">Private</span>
-              <span class="mini-none">No Wires</span>
-              <span class="mini-card"><i></i>My site <span class="sticker ok">public</span></span>
+              <span class="mini-none">No Room Wires</span>
+              <span class="mini-card"><i></i>My site <span class="mini-pill">⚡ 1</span></span>
+              <span class="mini-wires"><span class="mini-wire everyone">🌐 Everyone · <b>view</b></span></span>
             </div>
           </div>
           <div class="compile-arrow" aria-hidden="true"><span>kitshn writes</span></div>
@@ -200,7 +201,7 @@
           <figcaption>
             A card gets its own Wires plus the Wires of its Folder and Room. One function, <code>effectiveAudience</code>,
             turns them into one set of policies per card: <code>people</code>, <code>people-passkey</code>,
-            <code>tokens</code>, or <code>bypass</code> for a <code>public</code> card. Each address of the card is one
+            <code>tokens</code>, or <code>bypass</code> for a card that <code>Everyone</code> can view. Each address of the card is one
             Access application. Wires scoped to some operations or that ask an approver first stay out of Access:
             kitshn checks them on each <code>/op</code> call.
           </figcaption>

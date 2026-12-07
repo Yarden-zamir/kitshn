@@ -270,7 +270,6 @@ export function demoPanelsSource({
       title: "PR #88 Fix feed paging",
     },
   ];
-  let tokens = 0;
   let rekeys = 0;
   const cards = () => graph().cards;
 
@@ -422,11 +421,6 @@ export function demoPanelsSource({
         throw new PluginOpRefused(
           "askId" in result ? "This change waits for an approval." : result.error.message,
         );
-    },
-    async joinToken() {
-      await wait();
-      tokens += 1;
-      return { token: `kjt_demo${String(tokens).padStart(4, "0")}`, expiresAt: Date.now() + HOUR };
     },
     async resetKey(placeId) {
       await wait();

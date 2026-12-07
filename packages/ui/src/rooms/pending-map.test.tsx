@@ -239,12 +239,11 @@ describe("right-click menus", () => {
     expect(await screen.findByRole("dialog", { name: "New Room" })).toBeTruthy();
   });
 
-  it("gives a Room its actions, with the gate of Make public under the label", async () => {
+  it("gives a Room its actions, with no public shortcut: Everyone is wired as any Member", async () => {
     renderApp();
     fireEvent.contextMenu(await room("Games"), { clientX: 40, clientY: 40 });
     const menu = await screen.findByRole("menu", { name: "Room Games actions" });
-    const publish = within(menu).getByRole("menuitem", { name: /Make public ✋/ });
-    expect(publish.textContent).toContain("Asks dana");
+    expect(within(menu).queryByRole("menuitem", { name: /public/i })).toBeNull();
     expect(within(menu).getByRole("menuitem", { name: /Delete room/ })).toHaveProperty("disabled", true);
   });
 

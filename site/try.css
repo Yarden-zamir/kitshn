@@ -186,7 +186,7 @@
   background: var(--canvas);
 }
 
-/* A site: a browser's top bar, a picture of the site, and its name. Grey until a Wire or Public reaches it. Its left and
+/* A site: a browser's top bar, a picture of the site, and its name. Grey until a Wire reaches it. Its left and
    top are its centre. */
 .try-card {
   position: absolute;
@@ -254,7 +254,7 @@
   text-overflow: ellipsis;
   border-top: var(--bw) solid var(--ink);
 }
-/* Public is its own switch on each card, apart from the Room: grey when off, green when on. */
+/* Everyone is its own switch on each card, apart from the Room: a view Wire for Everyone, grey when off, green when on. */
 .try-pub {
   position: absolute;
   top: 2px;

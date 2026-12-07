@@ -186,6 +186,8 @@ export function demoGraph(now: number): GraphInput {
       card("notes-page", "file", PRIVATE_ROOM_ID, { title: "notes.html", status: "online" }),
       card("vite", "local-port", PRIVATE_ROOM_ID, { title: "localhost:5173", status: "offline" }),
       card("trip-video", "file", PRIVATE_ROOM_ID, { title: "trip.mp4", status: "online" }),
+      // The card of the DNS zone of this kitshn, as the Worker makes it (zones.ts): in Private, named by its domain.
+      card("zone-example_com", "zone", PRIVATE_ROOM_ID, { name: "example.com" }),
       ...DEMO_ENV_CARDS,
     ],
     members: [
@@ -525,6 +527,7 @@ export function demoRoomsSource({
   for (const entry of log) history.set(entry.id as ChangeId, snapshot);
   const listeners = new Set<(event: LiveEvent) => void>();
   let ids = 0;
+  let joinCodes = 0;
   const wait = () => new Promise((resolve) => setTimeout(resolve, latencyMs));
   const emit = (event: LiveEvent) => {
     for (const listener of listeners) listener(event);
@@ -701,6 +704,15 @@ export function demoRoomsSource({
       return { ok: true, data: { paused: paused() } };
     }
     if (paused()) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    if (call.name === "machine.join") {
+      // As the Worker: a one-time code, and no change until the machine joins.
+      const roomId = call.input.roomId ?? PRIVATE_ROOM_ID;
+      if (!snapshot.graph.rooms.some((room) => room.id === roomId))
+        return refuse("not-found", `No Room ${roomId}.`);
+      joinCodes += 1;
+      const token = `kjt_demo${String(joinCodes).padStart(4, "0")}`;
+      return { ok: true, data: { token, expiresAt: Date.now() + HOUR, roomId } };
+    }
     if (
       call.name === "wire.set" &&
       call.input.targetKind === "room" &&

@@ -29,7 +29,9 @@ interface View {
  * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
  * `create`: the topbar `+` menu. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
  * Machines panel with studio open. `machine-card`: the card panel of studio. `hoist`: the Confirm bar of a clicked
- * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move.
+ * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `public-full` and
+ * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
+ * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  */
 type Shot =
   | "fit"
@@ -54,7 +56,12 @@ type Shot =
   | "machines"
   | "machine-card"
   | "hoist"
-  | "flight";
+  | "flight"
+  | "public-full"
+  | "public-overview"
+  | "join"
+  | "zone"
+  | "new-room";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -63,6 +70,9 @@ const UI_SHOTS = [
   "machine-card",
   "hoist",
   "flight",
+  "join",
+  "zone",
+  "new-room",
 ] as const satisfies readonly Shot[];
 const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
 
@@ -76,6 +86,8 @@ const VIEWS: readonly View[] = [
       "fit",
       "full",
       "overview",
+      "public-full",
+      "public-overview",
       "settings",
       ...EXEC_SHOTS,
       "history",
@@ -219,8 +231,35 @@ async function shootWho(page: Page, shot: "who" | "who-lens" | "who-group" | "wi
   }
 }
 
+/** Adds a `view` Wire of Everyone on Games through its Access Matrix, so Games turns public. */
+async function makeGamesPublic(page: Page) {
+  await page
+    .locator(".map .room-tab")
+    .filter({ has: page.locator(".clip", { hasText: /^Games$/ }) })
+    .click();
+  const matrix = page.getByRole("dialog", { name: "Access for Games" });
+  await matrix.getByRole("button", { name: "Add a Member at VIEW" }).click();
+  await matrix.getByRole("group", { name: "Who" }).getByRole("button", { name: "Everyone" }).click();
+  await matrix.getByRole("button", { name: "Add Wire" }).click();
+  await page.getByRole("region", { name: "Room Games" }).getByRole("img", { name: "Public" }).waitFor();
+  await matrix.getByRole("button", { name: "Close access" }).click();
+}
+
 async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
-  if (shot === "create" || shot === "new-card") {
+  if (shot === "join") {
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "Add machine" }).click();
+    await page.getByRole("dialog", { name: "Add a machine" }).getByLabel("Name (optional)").fill("garage");
+  } else if (shot === "new-room") {
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "New Room" }).click();
+    const dialog = page.getByRole("dialog", { name: "New Room" });
+    await dialog.getByLabel("Name").fill("Blog");
+    await dialog.getByText("Public · a Wire for Everyone to view").click();
+  } else if (shot === "zone") {
+    const panel = await openCard(page, "example.com");
+    await panel.getByRole("note").first().scrollIntoViewIfNeeded();
+  } else if (shot === "create" || shot === "new-card") {
     await page.getByRole("button", { name: "New" }).click();
     if (shot === "new-card") {
       await page.getByRole("menuitem", { name: "New Card" }).click();
@@ -275,11 +314,19 @@ async function shoot(page: Page, shot: Shot) {
   }
   if ((EXEC_SHOTS as readonly Shot[]).includes(shot))
     return shootExec(page, shot as (typeof EXEC_SHOTS)[number]);
+  const lod = shot === "public-full" ? "full" : shot === "public-overview" ? "overview" : shot;
+  if (lod !== shot) await makeGamesPublic(page);
   const fit = page.getByRole("button", { name: "Fit", exact: true });
   await fit.click();
-  if (shot === "full" || shot === "overview") {
+  if (lod === "full" || lod === "overview") {
     await page.waitForTimeout(350);
-    await zoomTo(page, shot);
+    await zoomTo(page, lod);
+  }
+  // The pointer over Games shows its Room actions with the green Wire count (overview hides them, the globe stays).
+  if (lod !== shot) {
+    const games = page.getByRole("region", { name: "Room Games" });
+    const box = await games.boundingBox();
+    if (box) await games.hover({ position: { x: box.width - 30, y: box.height - 20 } });
   }
   if (shot === "settings") {
     await page.getByRole("button", { name: "Panels ▾" }).click();

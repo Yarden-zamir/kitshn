@@ -434,6 +434,30 @@ describe("Access Matrix", () => {
     expect(mcPill.classList.contains("public")).toBe(true);
     expect(within(games).queryByText("PUBLIC")).toBeNull();
   });
+
+  it("marks a Room that Everyone views with a green globe and a green Wire count", async () => {
+    renderApp();
+    const games = await room("Games");
+    expect(within(games).queryByRole("img", { name: "Public" })).toBeNull();
+    await userEvent.click(within(games).getByRole("button", { name: /^Games \d+$/ }));
+    const matrix = screen.getByRole("dialog", { name: "Access for Games" });
+    await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at VIEW" }));
+    await userEvent.click(
+      within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
+    );
+    await userEvent.click(within(matrix).getByRole("button", { name: "Add Wire" }));
+    expect(await within(games).findByRole("img", { name: "Public" })).toBeTruthy();
+    const count = within(games).getByRole("button", { name: /, public$/ });
+    expect(count.classList.contains("public")).toBe(true);
+  });
+
+  it("explains on a zone card what its use Wires do", async () => {
+    renderApp();
+    await room("Private");
+    fireEvent.keyDown(tile(/^example\.com/), { key: "Enter" });
+    const matrix = screen.getByRole("dialog", { name: "Access for example.com" });
+    expect(within(matrix).getByRole("note").textContent).toContain("claim new hostnames in this DNS zone");
+  });
 });
 
 describe("Who drawer", () => {

@@ -790,6 +790,12 @@ export const AccessMatrix = memo(function AccessMatrix({
         )}
       </header>
 
+      {card?.kind === "zone" && (
+        <p className="matrix-note" role="note">
+          A <strong>use</strong> Wire here lets a Member, repo or machine claim new hostnames in this DNS
+          zone. Hostnames that a card holds already stay with it.
+        </p>
+      )}
       {inside && (
         <p className="matrix-rollup" data-testid="rollup">
           {inside.wires === 0

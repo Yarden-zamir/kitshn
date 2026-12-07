@@ -63,6 +63,7 @@ const CARDS = [
   "notes.html",
   "localhost:5173",
   "trip.mp4",
+  "example.com",
 ];
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
 const MEMBERS = ["you", "sam", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
@@ -125,6 +126,17 @@ const CHECKS: readonly Check[] = [
       await page.getByRole("button", { name: "New" }).click();
       await page.getByRole("menuitem", { name: item }).click();
       await page.getByRole("dialog", { name: item }).waitFor();
+    }),
+  ),
+  ...([false, true] as const).map((minted) =>
+    map(minted ? "add-machine-command" : "add-machine", async (page) => {
+      await page.getByRole("button", { name: "New" }).click();
+      await page.getByRole("menuitem", { name: "Add machine" }).click();
+      const join = page.getByRole("dialog", { name: "Add a machine" });
+      await join.getByRole("group", { name: "Room" }).waitFor();
+      if (!minted) return;
+      await join.getByRole("button", { name: "Make join command" }).click();
+      await join.getByLabel("Join command").waitFor();
     }),
   ),
   map("room-matrix", async (page) => {

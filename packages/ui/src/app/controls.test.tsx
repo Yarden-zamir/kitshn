@@ -31,7 +31,7 @@ const room = (name: string) => screen.findByRole("region", { name: `Room ${name}
 const tile = (name: RegExp) => screen.getByRole("button", { name });
 const dialog = (name: string | RegExp) => screen.findByRole("dialog", { name });
 /** Picks one item of the topbar `+` menu. */
-async function openCreate(item: "New Room" | "New Card" | "New Member") {
+async function openCreate(item: "New Room" | "New Card" | "New Member" | "Add machine") {
   await userEvent.click(screen.getByRole("button", { name: "New" }));
   await userEvent.click(
     within(screen.getByRole("menu", { name: "New" })).getByRole("menuitem", { name: item }),
@@ -349,7 +349,7 @@ describe("Inbox", () => {
 });
 
 describe("card menu", () => {
-  it("opens on right-click with Open, Access Matrix, Move to…, public and Copy address", async () => {
+  it("opens on right-click with Open, Access Matrix, Move to… and Copy address, and no public shortcut", async () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
@@ -358,20 +358,8 @@ describe("card menu", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual([
-      "Open",
-      "Access Matrix",
-      "Move to…",
-      "View history",
-      "Make public",
-      "Copy address",
-      "Delete card",
-    ]);
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "Make public" }));
-    expect(call).toHaveBeenCalledWith(
-      "wire.set",
-      expect.objectContaining({ targetKind: "card", targetId: "riffle", who: "everyone", level: "view" }),
-    );
+    ).toEqual(["Open", "Access Matrix", "Move to…", "View history", "Copy address", "Delete card"]);
+    await userEvent.keyboard("{Escape}");
 
     await userEvent.click(screen.getByRole("button", { name: "Actions for riffle" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
@@ -398,7 +386,7 @@ describe("card menu", () => {
 });
 
 describe("topbar + menu", () => {
-  it("opens New Room, New Card and New Member from one + menu", async () => {
+  it("opens New Room, New Card, New Member and Add machine from one + menu", async () => {
     renderApp();
     await room("Games");
     await userEvent.click(screen.getByRole("button", { name: "New" }));
@@ -406,10 +394,34 @@ describe("topbar + menu", () => {
       within(screen.getByRole("menu", { name: "New" }))
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["New Room", "New Card", "New Member"]);
+    ).toEqual(["New Room", "New Card", "New Member", "Add machine"]);
     await userEvent.keyboard("{Escape}");
     await openCreate("New Member");
     expect(await dialog("New Member")).toBeTruthy();
+  });
+
+  it("joins a machine into a chosen Room with machine.join, and Private sends no roomId", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    await openCreate("Add machine");
+    const form = await dialog("Add a machine");
+    await userEvent.click(
+      within(within(form).getByRole("group", { name: "Room" })).getByRole("button", { name: "Private" }),
+    );
+    await userEvent.type(within(form).getByLabelText("Name (optional)"), "garage{Enter}");
+    expect(call).toHaveBeenLastCalledWith("machine.join", { name: "garage" });
+    expect((await within(form).findByLabelText("Join command")).textContent).toContain("kjt_demo0001");
+    expect(within(form).getByText(/lands in Private/)).toBeTruthy();
+    await userEvent.click(within(form).getByRole("button", { name: "Done" }));
+
+    await openCreate("Add machine");
+    const again = await dialog("Add a machine");
+    await userEvent.click(
+      within(within(again).getByRole("group", { name: "Room" })).getByRole("button", { name: "Machines" }),
+    );
+    await userEvent.click(within(again).getByRole("button", { name: "Make join command" }));
+    expect(call).toHaveBeenLastCalledWith("machine.join", { roomId: "machines" });
+    expect(await within(again).findByText(/lands in Machines/)).toBeTruthy();
   });
 
   it("creates a card of a chosen kind in a chosen Room and opens its panel", async () => {
@@ -513,7 +525,8 @@ describe("⌘K palette", () => {
     const groups = within(palette)
       .getAllByRole("group")
       .map((group) => group.getAttribute("aria-label"));
-    expect(groups).toEqual(["Quick actions", "Panels", "Rooms", "Cards", "Members"]);
+    // An empty query shows at most 50 entries, so the last heading may fall past the cut.
+    expect(groups.slice(0, 4)).toEqual(["Quick actions", "Panels", "Rooms", "Cards"]);
     for (const option of within(palette).getAllByRole("option"))
       expect(option.querySelector(".palette-icon")?.firstElementChild).toBeTruthy();
     await userEvent.type(within(palette).getByRole("combobox"), "sam");

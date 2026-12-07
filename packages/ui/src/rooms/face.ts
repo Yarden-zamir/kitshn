@@ -32,6 +32,7 @@ const KINDS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   page: { icon: "file", label: "Page" },
   folder: { icon: "folder", label: "Folder" },
   site: { icon: "globe", label: "Static site" },
+  zone: { icon: "globe", label: "DNS zone" },
   "site.static": { icon: "globe", label: "Static site" },
   "site.live": { icon: "plug", label: "Live site" },
   "secret-store": { icon: "lock", label: "Secret store" },
