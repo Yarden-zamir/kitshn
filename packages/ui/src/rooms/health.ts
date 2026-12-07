@@ -1,5 +1,6 @@
 // How the map shows the health of a Compose card (`cardHealth` of `/api/state`, kept live by `card.health`).
 import type { CardHealth, CardProblem } from "@kitshn/core/client";
+import type { DotState } from "../primitives/Dot.tsx";
 
 export interface HealthBadge {
   /** The badge text of a tile of 2 or more cells. */
@@ -48,4 +49,24 @@ export const healthText = (health: CardHealth): string => {
   const badge = HEALTH_BADGES[health.state];
   const name = badge?.label ?? "Stopped";
   return health.service === null ? name : `${name} in ${health.service}`;
+};
+
+/**
+ * The status LED of a card once its health is known: a stopped app is stopped, an app that the kernel killed or that
+ * keeps crashing is offline, and an app that fails a health check or is restarting has an unknown status. The plugin
+ * status alone stays `online` while the daemon reports these problems.
+ */
+export const effectiveStatus = (status: DotState, health: CardHealth | undefined): DotState => {
+  switch (health?.state) {
+    case "stopped":
+      return "stopped";
+    case "oom-killed":
+    case "crash-loop":
+      return "offline";
+    case "unhealthy":
+    case "restarting":
+      return "unknown";
+    case undefined:
+      return status;
+  }
 };

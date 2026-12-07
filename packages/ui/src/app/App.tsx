@@ -45,6 +45,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, kindLabel } from "../rooms/face.ts";
+import { effectiveStatus } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
@@ -1051,6 +1052,8 @@ function CardPanel({
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
+  const health = snapshot.cardHealth?.[card.id];
+  const status = effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({
     source,
@@ -1091,8 +1094,8 @@ function CardPanel({
           {/* A machine shows its live connection in its details below. */}
           {!place && (
             <>
-              <Dot state={face.status} />
-              <span className="muted">{DOT_TEXT[face.status]}</span>
+              <Dot state={status} />
+              <span className="muted">{DOT_TEXT[status]}</span>
             </>
           )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
@@ -1116,7 +1119,7 @@ function CardPanel({
             }}
           />
         )}
-        {face.address !== null && <AddressPill address={face.address} status={face.status} />}
+        {face.address !== null && <AddressPill address={face.address} status={status} />}
         {face.address !== null && (
           <CardSitePreview
             card={card}
@@ -1137,7 +1140,7 @@ function CardPanel({
             cardId={card.id}
             title={face.title}
             stats={source.panels.stats}
-            health={snapshot.cardHealth?.[card.id] ?? null}
+            health={health ?? null}
           />
         )}
         <AccessMatrix

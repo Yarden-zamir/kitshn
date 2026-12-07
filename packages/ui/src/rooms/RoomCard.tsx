@@ -27,7 +27,7 @@ import {
   type Span,
 } from "./grid.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
-import { HEALTH_BADGES, healthText } from "./health.ts";
+import { HEALTH_BADGES, effectiveStatus, healthText } from "./health.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
@@ -239,11 +239,8 @@ export function TileFace(props: TileFaceProps) {
       <TileGlyph icon={face.icon} favicon={look.favicon} />
     </span>,
   );
-  const status = tip(
-    tips,
-    DOT_TEXT[face.status],
-    <Dot state={face.status} label={`${face.title} is ${face.status}`} />,
-  );
+  const dot = effectiveStatus(face.status, props.health);
+  const status = tip(tips, DOT_TEXT[dot], <Dot state={dot} label={`${face.title} is ${dot}`} />);
   const kindTag = <span className="kind-tag">{card.kind}</span>;
   if (w === 1)
     return (
@@ -436,6 +433,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   /** Settings → "Show card part tooltips". */
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
+  const dot = effectiveStatus(face.status, props.health);
   return (
     <>
       <div
@@ -444,8 +442,8 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         aria-label={[
           face.title,
           card.kind,
-          face.status,
-          ...(props.health ? [healthText(props.health)] : []),
+          dot,
+          ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
           ...(activity ? [activityLabel(activity)] : []),
@@ -458,7 +456,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           `s${rect.w}x${rect.h}`,
           card.kind === MACHINE_KIND && "machine",
           props.lit ? "lit" : "muted",
-          (face.status === "offline" || face.status === "stopped") && "down",
+          (dot === "offline" || dot === "stopped") && "down",
           props.selected && "selected",
           props.dim && "dim",
           props.pushedTo && "pushed",
