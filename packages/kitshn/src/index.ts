@@ -294,6 +294,17 @@ export const compose = (
       readonly build?: boolean;
       /** Default `["docker"]`. */
       readonly runsOn?: readonly string[];
+      /**
+       * `"recreate"` (default) runs `docker compose up` in place. `"blue-green"` starts the new release next to the old
+       * one, waits for `healthcheck`, then switches traffic with no downtime; with `port`, listen on `${KITSHN_PORT}`.
+       */
+      readonly strategy?: "recreate" | "blue-green";
+      /** Blue-green only. `path`: an HTTP path that answers 200 to 399; without it, kitshn waits for a connection. */
+      readonly healthcheck?: {
+        readonly path?: string;
+        readonly timeoutMs?: number;
+        readonly intervalMs?: number;
+      };
       /** A dump command that runs in `service` before each backup; kitshn backs up every named volume. */
       readonly backup?: { readonly service: ComposeService; readonly dump: readonly string[] };
       readonly actions?: { readonly [name: string]: Action };

@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { COMMIT_SHA, type ComposeOpOutput } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
@@ -64,6 +65,12 @@ export const USAGE = `kitshn check [--dir <app>] [--server <url>]     run and ch
 kitshn types [--dir <app>] [--server <url>]     write kitshn-env.d.ts for the editor; with --server, with
                                                the Rooms, Members, store keys and plugins of that kitshn
 kitshn deploy [--dir <app>] [--app <key>]      deploy each app with its plugin's deploy op
+kitshn restart <card> [--service <name>]       restart the running containers of a Compose app
+kitshn rollback <card> [--release <tag>] [--dir <app>]
+                                               start a release that the machine keeps (default: the one
+                                               before the active release), with no rebuild
+kitshn redeploy <card> [--rebuild]             deploy an app again with its current store values: on its
+                                               machine, through its GitHub workflow, or print the command
 kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]
                                                the logs of a card: <plugin>.logs, or <plugin>.logs_live
 kitshn share <file|localhost:<port>> --card <id> --hostname <name>
@@ -292,6 +299,29 @@ const readRepoFile = (dir: string, path: string) => {
 const composeNeedsBuild = (compose: NonNullable<App["compose"]>, text: string) =>
   compose.build === true || (compose.build !== false && /^\s*build\s*:/m.test(text));
 
+/** The commit that a deploy ships, for its release record: `GITHUB_SHA`, else `git rev-parse HEAD`, else none. */
+function commitOf(dir: string, env: Readonly<Record<string, string | undefined>>): string | undefined {
+  let sha = env["GITHUB_SHA"];
+  if (sha === undefined)
+    try {
+      sha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      return undefined;
+    }
+  return COMMIT_SHA.test(sha) ? sha : undefined;
+}
+
+/** What a Compose deploy sends besides its app (#384): how it switches, its health check and its commit. */
+const releaseFields = (compose: NonNullable<App["compose"]>, commit: string | undefined) => ({
+  ...(compose.strategy === undefined ? {} : { strategy: compose.strategy }),
+  ...(compose.healthcheck === undefined ? {} : { healthcheck: compose.healthcheck }),
+  ...(commit === undefined ? {} : { commit }),
+});
+
 /** Prepares an assets folder from a build artifact (when passed by the workflow) before upload. */
 function prepareArtifact(
   dir: string,
@@ -339,6 +369,7 @@ async function deployComposeBundle(
   dump: { readonly service: string; readonly command: readonly string[] } | null,
   actions: NonNullable<App["actions"]>,
   io: CliIo,
+  commit: string | undefined,
 ): Promise<string[]> {
   const archive = execFileSync(
     "tar",
@@ -365,6 +396,7 @@ async function deployComposeBundle(
     env,
     dump,
     actions,
+    ...releaseFields(compose, commit),
   })) as { jobId: string; machine: string };
   io.err(`kitshn: building and starting ${cardId} on ${started.machine} (job ${started.jobId})...`);
   let offset = 0;
@@ -525,6 +557,7 @@ async function deployApp(
       // Always sent, so an Action that the recipe drops leaves the card body too.
       const actions = app.actions ?? {};
       const text = readRepoFile(dir, compose.file);
+      const commit = commitOf(dir, io.env);
       if (composeNeedsBuild(compose, text)) {
         return done(
           await deployComposeBundle(
@@ -539,6 +572,7 @@ async function deployApp(
             dump,
             actions,
             io,
+            commit,
           ),
         );
       }
@@ -553,6 +587,7 @@ async function deployApp(
         port: compose.port ?? null,
         dump,
         actions,
+        ...releaseFields(compose, commit),
       });
       return done(hostnames.map((h) => `https://${h}`));
     }
@@ -882,6 +917,68 @@ async function kindOfCard(
   return pluginKindOf(entry[1]);
 }
 
+// ── restart, rollback, redeploy (#384) ───────────────────────────────────────
+
+async function restart(client: OpClient, io: CliIo, cardId: string, service: string | undefined) {
+  const data = (await callData(client, "compose.restart", {
+    cardId,
+    ...(service === undefined ? {} : { service }),
+  })) as ComposeOpOutput<"compose.restart">;
+  io.out(
+    `kitshn: restarted ${service ?? "every service"} of ${cardId}${data.releaseTag === null ? "" : ` (release ${data.releaseTag})`}.`,
+  );
+  return EXIT.ok;
+}
+
+/**
+ * Starts a release that the machine keeps. With the recipe of the app in `dir`, the CLI reads its env as a deploy does
+ * (stores, then `KITSHN_<KEY>` params); else kitshn reads it from the stores that the caller may use.
+ */
+async function rollback(
+  client: OpClient,
+  io: CliIo,
+  dir: string,
+  cardId: string,
+  release: string | undefined,
+) {
+  let env: Record<string, string> | undefined;
+  if (existsSync(join(dir, RECIPE_FILE))) {
+    const deployParams = readDeployParams(io.env);
+    const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), deployParams.secrets);
+    const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
+    if (app !== undefined) env = (await appEnv(client, app, cardId, false, deployParams.values)).values;
+  }
+  const data = (await callData(client, "compose.rollback", {
+    cardId,
+    ...(release === undefined ? {} : { releaseTag: release }),
+    ...(env === undefined ? {} : { env }),
+  })) as ComposeOpOutput<"compose.rollback">;
+  io.out(
+    `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
+  );
+  return EXIT.ok;
+}
+
+async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: boolean) {
+  const data = (await callData(client, "deploy.redeploy", {
+    cardId,
+    ...(rebuild ? { rebuild: true } : {}),
+  })) as ComposeOpOutput<"deploy.redeploy">;
+  switch (data.mode) {
+    case "machine":
+      io.out(
+        `kitshn: ${cardId} runs release ${data.releaseTag} again with the current store values (job ${data.jobId}).`,
+      );
+      return EXIT.ok;
+    case "github-dispatch":
+      io.out(`kitshn: started kitshn.yml of ${data.repo} on ${data.branch}: ${data.url}`);
+      return EXIT.ok;
+    case "cli-required":
+      io.out(`kitshn: kitshn cannot redeploy ${cardId} by itself. Run in its repo: ${data.command}`);
+      return EXIT.failed;
+  }
+}
+
 // ── share ────────────────────────────────────────────────────────────────────
 
 const LOCALHOST = "localhost:";
@@ -976,11 +1073,17 @@ const OPTIONS = {
   timeout: { type: "string" },
   user: { type: "string" },
   follow: { type: "boolean" },
+  service: { type: "string" },
+  release: { type: "string" },
+  rebuild: { type: "boolean" },
 } as const;
 
 /** The commands that call kitshn, so they need a server and credentials. `check`, `types` and `try` call one only with --server. */
 export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "deploy",
+  "restart",
+  "rollback",
+  "redeploy",
   "logs",
   "share",
   "op",
@@ -1110,6 +1213,17 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     switch (command) {
       case "deploy":
         return await deploy(client, io, dir, values.app ?? null);
+      case "restart":
+        return await restart(client, io, rest[0] ?? usage("restart needs a card id."), values.service);
+      case "rollback":
+        return await rollback(client, io, dir, rest[0] ?? usage("rollback needs a card id."), values.release);
+      case "redeploy":
+        return await redeploy(
+          client,
+          io,
+          rest[0] ?? usage("redeploy needs a card id."),
+          values.rebuild ?? false,
+        );
       case "logs": {
         const cardId = rest[0] ?? usage("logs needs a card id.");
         const tail = Number(values.tail ?? "200");
