@@ -1265,17 +1265,21 @@ describe("CLI passkey login", () => {
     const shown = await view(handoff.id);
     expect(shown.status).toBe(200);
     expect(shown.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(shown.headers.get("content-security-policy")).toContain("base-uri 'none'");
+    expect(shown.headers.get("x-content-type-options")).toBe("nosniff");
     expect(shown.headers.get("x-frame-options")).toBe("DENY");
     const html = await shown.text();
     expect(html).toContain(handoff.userCode);
     expect(html).toContain("owner@example.com");
+    expect(html).toContain("Approve only if you ran");
     expect(html).toContain(`action="/op/passkey/cli?code=${encodeURIComponent(handoff.id)}"`);
 
     const approved = await approve(handoff.id, csrfOf(html));
     expect(approved.status).toBe(200);
     expect(await approved.text()).toContain("Passkey confirmed");
-    // A second approval of the same handoff finds it approved.
+    // A view or second approval of the same handoff finds it already approved.
     expect((await view(handoff.id)).status).toBe(410);
+    expect((await approve(handoff.id, csrfOf(html))).status).toBe(410);
 
     const taken = (await (await poll(handoff.id, handoff.pollToken)).json()) as {
       data: { status: string; token: string };
@@ -1295,8 +1299,12 @@ describe("CLI passkey login", () => {
     // The page needs the passkey app; the plain login does not open it.
     const plain = await call("admin-aud", "owner@example.com", `/op/passkey/cli?code=${handoff.id}`);
     expect(plain.status).toBe(403);
+    // An approval before any page view has no form token yet (`csrfHash: null`).
+    expect((await approve(handoff.id, "anything")).status).toBe(403);
     // Another person sees neither the page nor the poll, and cannot approve.
-    expect((await view(handoff.id, "second@example.com")).status).toBe(403);
+    const otherView = await view(handoff.id, "second@example.com");
+    expect(otherView.status).toBe(403);
+    expect(await otherView.text()).toContain("/cdn-cgi/access/logout");
     expect((await poll(handoff.id, handoff.pollToken, "second@example.com")).status).toBe(404);
     const csrf = csrfOf(await (await view(handoff.id)).text());
     expect((await approve(handoff.id, csrf, "second@example.com")).status).toBe(403);
@@ -1334,12 +1342,19 @@ describe("CLI passkey login", () => {
     expect(await rows()).toEqual([]);
   });
 
-  it("keeps at most 10 open handoffs per person", async () => {
-    const { start, poll, rows } = await setup();
+  it("keeps at most 10 open handoffs per person and sweeps expired handoffs on alarm", async () => {
+    const { object, start, poll, rows } = await setup();
     const first = await start();
     for (let i = 0; i < 10; i++) await start();
     expect(await rows()).toHaveLength(10);
     expect((await poll(first.id, first.pollToken)).status).toBe(404);
+    await runInDurableObject(object, async (instance, durable) => {
+      durable.storage.sql.exec(
+        "UPDATE secrets SET value = json_set(value, '$.expiresAt', 0) WHERE name LIKE 'passkey-cli:%'",
+      );
+      await instance.alarm();
+    });
+    expect(await rows()).toEqual([]);
   });
 });
 

@@ -17,6 +17,7 @@ import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from ".
 import {
   ACCESS_TOKEN_HEADER,
   configDir,
+  isJwt,
   jwtClaims,
   liveToken,
   openBrowser,
@@ -1050,10 +1051,15 @@ export async function login(
       keptSessions = true;
     }
   }
-  const passkeyToken = passkey ? await passkeyCliLogin(origin, kitshn, io, fetcher) : null;
+  const passkeyToken = passkey ? await passkeyCliLogin(origin, kitshn, email, io, fetcher) : null;
   const where = await store.write(origin, { kitshn, sessions, passkey: passkeyToken });
+  const passkeyExp = passkeyToken === null ? null : jwtClaims(passkeyToken).exp;
+  const passkeyLeft =
+    passkeyExp === null
+      ? ""
+      : ` Passkey valid for ~${Math.max(1, Math.round((passkeyExp * 1000 - Date.now()) / 60_000))}m.`;
   io.out(
-    `kitshn: logged in to ${origin}${email === null ? "" : ` as ${email}`}. The tokens are in ${where}.`,
+    `kitshn: logged in to ${origin}${email === null ? "" : ` as ${email}`}. The tokens are in ${where}.${passkeyLeft}`,
   );
   if (hosts.length === 0)
     io.err(
@@ -1070,14 +1076,22 @@ export async function login(
   return EXIT.ok;
 }
 
-/** How often `kitshn login --passkey` asks whether the browser approved. */
+/** How often `kitshn login --passkey` asks whether the browser approved, and the max wait ceiling. */
 const PASSKEY_POLL_MS = 1500;
+const PASSKEY_MAX_WAIT_MS = 6 * 60_000;
+const USER_CODE = /^[A-Z0-9-]{4,32}$/;
 
 /**
  * The passkey token for the CLI (section 2.2): kitshn starts a handoff with the plain login `kitshn`, the person
  * approves it in a browser behind the passkey Access app, and the CLI polls until kitshn hands it that app's token.
  */
-async function passkeyCliLogin(origin: string, kitshn: string, io: CliIo, fetcher: Fetch): Promise<string> {
+async function passkeyCliLogin(
+  origin: string,
+  kitshn: string,
+  email: string | null,
+  io: CliIo,
+  fetcher: Fetch,
+): Promise<string> {
   const post = async (path: string, body: unknown) => {
     const response = await fetcher(new URL(path, origin), {
       method: "POST",
@@ -1094,25 +1108,62 @@ async function passkeyCliLogin(origin: string, kitshn: string, io: CliIo, fetche
     return { status: response.status, isJson: answer !== null, data, message };
   };
   const started = await post("/api/passkey/cli", {});
-  // An older kitshn has no such route: the Worker answers 404, or the asset fallback answers a page or a 405.
-  if (started.status === 404 || started.status === 405 || !started.isJson)
+  // An older kitshn has no such route: the Worker answers 404, or the asset fallback answers 405.
+  if (started.status === 404 || started.status === 405)
     return fail(
       `${origin} does not support /api/passkey/cli yet, so it has no CLI passkey login. Update its kitshn first.`,
     );
-  const { id, pollToken, userCode, url } = started.data ?? {};
+  if (!started.isJson)
+    return fail(
+      `${origin}/api/passkey/cli returned a non-JSON response (HTTP ${started.status}); your kitshn login may have expired or the server may need updating.`,
+    );
+  const { id, pollToken, userCode, url, expiresAt } = started.data ?? {};
   if (typeof id !== "string" || typeof pollToken !== "string" || typeof url !== "string")
     return fail(`the passkey login did not start: ${started.message}.`);
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return fail("the passkey login link from the server is not a valid URL.");
+  }
+  if (parsedUrl.origin !== origin || parsedUrl.pathname !== "/op/passkey/cli")
+    return fail(`refused passkey login link outside ${origin}/op/passkey/cli.`);
+  const safeCode = typeof userCode === "string" && USER_CODE.test(userCode) ? userCode : "";
+  if (safeCode === "") return fail("the passkey login returned an invalid confirmation code.");
   io.err("kitshn: confirm your passkey in a browser (desktop or phone):");
-  io.err(`  ${url}`);
-  io.err(`  code: ${text(userCode)}`);
-  (io.openUrl ?? openBrowser)(url);
+  io.err(`  ${parsedUrl.href}`);
+  io.err(`  code: ${safeCode}`);
+  (io.openUrl ?? openBrowser)(parsedUrl.href);
   const sleep = io.sleep ?? wait;
+  const ceiling = Date.now() + PASSKEY_MAX_WAIT_MS;
+  const deadline =
+    typeof expiresAt === "number" && Number.isFinite(expiresAt) ? Math.min(expiresAt, ceiling) : ceiling;
   for (;;) {
+    if (Date.now() >= deadline)
+      return fail(
+        "the passkey login expired before the browser approved it. Run kitshn login --passkey again.",
+      );
     await sleep(PASSKEY_POLL_MS);
-    const polled = await post("/api/passkey/cli/poll", { id, pollToken });
+    let polled: Awaited<ReturnType<typeof post>>;
+    try {
+      polled = await post("/api/passkey/cli/poll", { id, pollToken });
+    } catch {
+      continue;
+    }
+    if (polled.status === 429 || polled.status >= 500) continue;
     const status = polled.data?.["status"];
     const token = polled.data?.["token"];
-    if (status === "approved" && typeof token === "string" && token !== "") return token;
+    if (status === "approved") {
+      if (typeof token !== "string" || !isJwt(token))
+        return fail("the passkey login returned a malformed token.");
+      if (liveToken(token) === null)
+        return fail(
+          "the passkey session has less than a minute left. Confirm a fresh passkey and run kitshn login --passkey again.",
+        );
+      if (email !== null && jwtClaims(token).email !== email)
+        return fail("the passkey token belonged to a different account than your kitshn login.");
+      return token;
+    }
     if (status !== "pending")
       return fail(
         polled.status === 404

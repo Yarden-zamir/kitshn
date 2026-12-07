@@ -63,11 +63,23 @@ const sameHash = (hash: string, stored: string | null) => {
 
 /** Deletes the handoffs that expired. The alarm and every handoff route call it. */
 export function sweepPasskeyCli(sql: SqlStorage, now: number): void {
+  // `name LIKE ?` and `json_valid(value)` keep `json_extract` away from the sealed non-JSON kernel secret rows.
   sql.exec(
-    "DELETE FROM secrets WHERE name LIKE ? AND json_extract(value, '$.expiresAt') <= ?",
+    "DELETE FROM secrets WHERE name LIKE ? AND json_valid(value) AND json_extract(value, '$.expiresAt') <= ?",
     `${KEY_PREFIX}%`,
     now,
   );
+}
+
+/** The soonest expiry of any stored CLI passkey handoff, for `scheduleAlarm`. */
+export function nextPasskeyCliExpiry(sql: SqlStorage): number | null {
+  const row = sql
+    .exec<{ at: number | null }>(
+      "SELECT min(json_extract(value, '$.expiresAt')) AS at FROM secrets WHERE name LIKE ? AND json_valid(value)",
+      `${KEY_PREFIX}%`,
+    )
+    .toArray()[0];
+  return row?.at ?? null;
 }
 
 const readHandoff = (sql: SqlStorage, key: string): Handoff | null => {
@@ -84,7 +96,7 @@ const deleteHandoff = (sql: SqlStorage, key: string) => sql.exec("DELETE FROM se
 
 export interface PasskeyCliContext {
   readonly storage: DurableObjectStorage;
-  readonly caller: { readonly verifier: Verifier; readonly externalId: string };
+  readonly caller: { readonly verifier: Verifier; readonly externalId: string; readonly passkey: boolean };
   readonly now: number;
 }
 
@@ -118,7 +130,7 @@ async function start(url: URL, { storage, caller, now }: PasskeyCliContext): Pro
     sweepPasskeyCli(sql, now);
     const open = sql
       .exec<{ name: string }>(
-        "SELECT name FROM secrets WHERE name LIKE ? AND json_extract(value, '$.email') = ? ORDER BY json_extract(value, '$.createdAt')",
+        "SELECT name FROM secrets WHERE name LIKE ? AND json_valid(value) AND json_extract(value, '$.email') = ? ORDER BY json_extract(value, '$.createdAt')",
         `${KEY_PREFIX}%`,
         caller.externalId,
       )
@@ -206,6 +218,12 @@ async function confirm(request: Request, url: URL, { storage, caller, now }: Pas
     return page(405, "Open the link from your terminal", paragraph("This page takes GET and POST only."));
   if (caller.verifier !== "person")
     return page(403, "Only a person logs in with a passkey", paragraph("Sign in as a person, not a token."));
+  if (!caller.passkey)
+    return page(
+      403,
+      "Passkey login required",
+      paragraph("This page needs a session of the passkey Access app."),
+    );
   if (request.method === "GET") {
     const code = url.searchParams.get("code") ?? "";
     const key = await keyOf(code);
@@ -218,7 +236,11 @@ async function confirm(request: Request, url: URL, { storage, caller, now }: Pas
       return handoff;
     });
     if (typeof found === "string") return refusalPage(found);
-    return page(200, "Approve the CLI login", confirmBody(caller.externalId, found.userCode, code, csrf));
+    return page(
+      200,
+      "Approve the CLI login",
+      confirmBody(caller.externalId, found.userCode, found.createdAt, code, csrf),
+    );
   }
   // A body that is no form reads as empty, which no handoff matches.
   const form = await request.formData().catch(() => new FormData());
@@ -252,9 +274,11 @@ async function confirm(request: Request, url: URL, { storage, caller, now }: Pas
   return page(200, "Passkey confirmed", paragraph("You can close this tab and return to your terminal."));
 }
 
-const confirmBody = (email: string, userCode: string, code: string, csrf: string) => `
+const formatUtcTime = (ms: number) => `${new Date(ms).toISOString().slice(11, 19)} UTC`;
+
+const confirmBody = (email: string, userCode: string, createdAt: number, code: string, csrf: string) => `
 <p>Signed in as <strong>${escapeHtml(email)}</strong>.</p>
-<p>Check that this code matches your terminal.</p>
+<p>Approve only if you ran <strong>kitshn login --passkey</strong> yourself just now (started at ${escapeHtml(formatUtcTime(createdAt))}) and this code matches your terminal.</p>
 <p class="code">${escapeHtml(userCode)}</p>
 <form method="POST" action="${escapeHtml(`${PASSKEY_CLI_PATH}?code=${encodeURIComponent(code)}`)}">
 <input type="hidden" name="code" value="${escapeHtml(code)}">
@@ -264,7 +288,11 @@ const confirmBody = (email: string, userCode: string, code: string, csrf: string
 
 const refusalPage = (refusal: Refusal) => {
   const { status, title, text } = REFUSALS[refusal];
-  return page(status, title, paragraph(text));
+  const extra =
+    refusal === "other-person"
+      ? `<p><a href="/cdn-cgi/access/logout">Sign out of Cloudflare Access</a> to switch accounts.</p>`
+      : "";
+  return page(status, title, `${paragraph(text)}${extra}`);
 };
 
 // ── responses ────────────────────────────────────────────────────────────────
@@ -276,10 +304,11 @@ const json = (status: number, body: unknown) =>
 const HTML_HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "no-referrer",
   "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
 };
 
 const STYLE = `

@@ -53,7 +53,7 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
-import { isPasskeyCliPath, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
+import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
@@ -158,6 +158,7 @@ import {
   ForwardedCaller,
   LAYOUT_PATH,
   PASSKEY_CLI_PATH,
+  PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
   PLUGINS_PATH,
   STATE_PATH,
@@ -1289,12 +1290,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
     }
     const memberId = resolved.memberId;
-    if (isPasskeyCliPath(path))
-      return passkeyCliRoute(request, {
+    if (isPasskeyCliPath(path)) {
+      const response = await passkeyCliRoute(request, {
         storage: this.ctx.storage,
         caller: forwarded.value,
         now: Date.now(),
       });
+      if (request.method === "POST" && response.ok && path !== PASSKEY_CLI_POLL_PATH)
+        await this.scheduleAlarm(null);
+      return response;
+    }
     const hint = path.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
     const caller: Caller = {
@@ -1858,12 +1863,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A5: an expired Pass that no daemon redeemed ends its Job, so the Job never stays queued.
     const pass = store.nextPassExpiry(sql);
+    const passkeyCli = nextPasskeyCliExpiry(sql);
     const times = [
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
       daily,
       offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
       pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
+      passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
     ].filter((time): time is number => time !== null);
     if (times.length === 0) return;
     const next = Math.min(...times);
