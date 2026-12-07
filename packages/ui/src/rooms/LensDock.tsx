@@ -131,12 +131,12 @@ function filters(graph: Graph, lens: BaseLens, onLens: (lens: BaseLens) => void)
     }
     case "placement": {
       const places = [...graph.cards.values()].filter((card) => card.kind === "place");
-      const where = (filter: PlaceFilter) =>
-        filter === "all"
-          ? "All"
-          : filter === "edge"
-            ? "Edge"
-            : cardFace(graph.cards.get(filter as CardId) ?? places[0]!).title;
+      const where = (filter: PlaceFilter) => {
+        if (filter === "all") return "All";
+        if (filter === "edge") return "Edge";
+        const found = graph.cards.get(filter as CardId);
+        return found === undefined ? "All" : `@${cardFace(found).title}`;
+      };
       const pick = (placeFilter: PlaceFilter) => onLens({ ...lens, placeFilter });
       return (
         <>
@@ -225,7 +225,13 @@ export function LensDock(props: LensDockProps) {
   const { graph, lens, onLens, overlays, onOverlays, pendingCount, envCount, hasApps, sheet } = props;
   const row2 = filters(graph, lens, onLens);
   return (
-    <div className={cx("lens-dock", sheet && "sheet")} role="toolbar" aria-label="Lenses">
+    <div
+      className={cx("lens-dock", sheet && "sheet")}
+      role="toolbar"
+      aria-label="Lenses"
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+    >
       <div className="lens-row">
         <Segmented<BaseLensId>
           label="Lens"

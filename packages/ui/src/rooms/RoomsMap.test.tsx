@@ -706,6 +706,41 @@ describe("canvas lenses", () => {
     expect(sessionStorage.getItem("kitshn.ui.lens.v1")).toBe(JSON.stringify({ id: "clean" }));
   });
 
+  it("starts no marquee and no fit from a press or double-click on the lens dock", async () => {
+    renderApp();
+    await room("Games");
+    const mapEl = screen.getByRole("application", { name: "Rooms map" });
+    const worldEl = document.querySelector(".world") as HTMLElement;
+    fireEvent.wheel(mapEl, { deltaX: -60, deltaY: -20 });
+    const before = worldEl.style.transform;
+    const dock = screen.getByRole("toolbar", { name: "Lenses" });
+    fireEvent.doubleClick(dock);
+    expect(worldEl.style.transform).toBe(before);
+    fireEvent.pointerDown(dock, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 300, clientY: 300 });
+    expect(document.querySelector(".marquee")).toBeNull();
+    fireEvent.pointerUp(window, { clientX: 300, clientY: 300 });
+  });
+
+  it("runs stores.check once per map, not again each time a lens that needs it comes back", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "check");
+    renderApp(source);
+    await room("Games");
+    // Env alerts start on, so the checks run at once.
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.allSettled(check.mock.results.map((result) => result.value));
+    });
+    const calls = check.mock.calls.length;
+    // With Env alerts off, Links needs the checks and Clean does not.
+    await userEvent.keyboard("{Shift>}E{/Shift}");
+    await userEvent.keyboard("2");
+    await userEvent.keyboard("1");
+    await userEvent.keyboard("2");
+    expect(check).toHaveBeenCalledTimes(calls);
+  });
+
   it("ignores lens keys typed into a field", async () => {
     renderApp();
     await room("Games");

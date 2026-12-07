@@ -10,6 +10,7 @@ import {
   daemonGrants,
   effectiveAudience,
   higherLevel,
+  isFullGrant,
   leavesOf,
   ownerPlace,
   targetKey,
@@ -471,11 +472,13 @@ export function prepareLens(input: LensInput): PreparedLens {
           const grants = effectiveAudience(graph, cardTarget(card.id), now).grants;
           const everyone = grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID);
           const danger = everyone.some((grant) => atLeast(grant.level, "use") || !belowTop(grant));
-          if (everyone.length > 0) open += 1;
+          // An op-scoped or asks-gated view grant is not a public view: the green pill means anyone can open it.
+          const publicView = everyone.some(isFullGrant);
+          if (danger || publicView) open += 1;
           tiles.set(card.id, {
             ...blankTile(null),
             pips: pipsOf(grants.filter(belowTop), false),
-            public: everyone.length === 0 ? null : danger ? "danger" : "public",
+            public: danger ? "danger" : publicView ? "public" : null,
           });
         }
         announce = `Access lens: ${open} public ${open === 1 ? "card" : "cards"}`;
@@ -499,7 +502,7 @@ export function prepareLens(input: LensInput): PreparedLens {
         if (hit) shown += 1;
         tiles.set(card.id, {
           ...blankTile(placeFilter === "all" && !problemsOnly ? null : hit ? "hit" : "dim"),
-          outline: problemsOnly && hit ? outline : null,
+          outline: hit ? outline : null,
           host:
             host === null
               ? { label: "edge", slot: -1 }

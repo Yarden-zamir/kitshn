@@ -245,6 +245,20 @@ describe("canvas lenses", () => {
     );
   });
 
+  it("gives no green public pill to an everyone view Wire that is op-scoped or waits on an ask", () => {
+    const base = demoGraph(NOW);
+    expect(resolveLens(input(baseLens("access")), null).announce).toBe("Access lens: 3 public cards");
+    for (const gate of [{ ops: ["site.view"] }, { asks: "you" as MemberId }]) {
+      const gated = buildGraph({
+        ...base,
+        wires: base.wires.map((wire) => (wire.id === "w-trek-everyone" ? { ...wire, ...gate } : wire)),
+      });
+      const resolved = resolveLens(input(baseLens("access"), {}, gated), null);
+      expect(resolved.tiles.get(C("trek-site"))?.public).toBeNull();
+      expect(resolved.announce).toBe("Access lens: 2 public cards");
+    }
+  });
+
   it("filters Placement to one machine, tethers its cards, and lights only the problems", () => {
     const studio = resolveLens(
       input({ id: "placement", placeFilter: C("studio"), problemsOnly: false }),
@@ -265,6 +279,10 @@ describe("canvas lenses", () => {
     expect(problems.tiles.get(C("photos"))).toMatchObject({ tone: "hit", outline: "problem" });
     expect(problems.tiles.get(C("pr-415"))).toMatchObject({ tone: "hit", outline: "warn" });
     expect(problems.tiles.get(C("riffle"))?.tone).toBe("dim");
+    // The Placement legend names the outlines, so they show without the problems-only filter too.
+    expect(all.tiles.get(C("photos"))?.outline).toBe("problem");
+    expect(all.tiles.get(C("pr-415"))?.outline).toBe("warn");
+    expect(studio.tiles.get(C("riffle"))?.outline).toBeNull();
   });
 
   it("blooms a Private store that an app reads, and tags apps whose env blocks a deploy only with Env alerts on", async () => {

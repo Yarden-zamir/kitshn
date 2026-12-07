@@ -63,6 +63,22 @@ describe("phone map", () => {
     expect(rooms()).toHaveLength(all);
   });
 
+  it("pans no map from a finger on the lens sheet, and closes the sheet on Escape before it steps the lens back", async () => {
+    renderApp();
+    await screen.findByRole("region", { name: "Room Games" });
+    await userEvent.click(screen.getByRole("button", { name: "Lens: Clean" }));
+    await userEvent.keyboard("2");
+    const sheet = screen.getByRole("toolbar", { name: "Lenses" });
+    const before = world();
+    fireEvent.pointerDown(sheet, finger(1, 100, 100));
+    fireEvent.pointerMove(window, finger(1, 140, 170));
+    fireEvent.pointerUp(window, finger(1, 140, 170));
+    expect(world()).toBe(before);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("toolbar", { name: "Lenses" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Lens: Links" })).toBeTruthy();
+  });
+
   it("jumps to the next room from the pager in one glide, and keeps the other rooms", async () => {
     renderApp();
     await screen.findByRole("region", { name: "Room Games" });

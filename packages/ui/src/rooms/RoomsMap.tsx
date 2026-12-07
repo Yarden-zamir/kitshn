@@ -55,6 +55,7 @@ import {
   cardAnchors,
   escapeLens,
   focusLens,
+  lensFilterSet,
   liveLens,
   needsEnvChecks,
   prepareLens,
@@ -770,6 +771,13 @@ export function RoomsMap(props: RoomsMapProps) {
     highlight !== null
       ? !highlight.rooms.has(folderId) && !cards.some((card) => highlight.cards.has(card.id))
       : cards.length > 0 && cards.every((card) => tileOf(card.id)?.tone === "dim");
+  /** A filtered Placement lens dims a top-level Room that holds no matching card, as it dims a Folder. */
+  const placementMiss = (box: RoomBox) =>
+    lens.id === "placement" &&
+    lensFilterSet(lens) &&
+    !box.items.some((item) =>
+      (item.kind === "card" ? [item.card] : item.cards).some((card) => tileOf(card.id)?.tone === "hit"),
+    );
 
   // One `stores.check` per app card that the viewer may check with no Ask or passkey, once per map change, and only
   // while a lens shows env (Env alerts, Links, Placement, or a store or app under the focus). Known limit: N calls for
@@ -792,6 +800,7 @@ export function RoomsMap(props: RoomsMapProps) {
       return;
     }
     let live = true;
+    let done = false;
     void Promise.all(
       (checkable.split("\0") as CardId[]).map((cardId) =>
         envCheck({ cardId }).then(
@@ -800,12 +809,14 @@ export function RoomsMap(props: RoomsMapProps) {
         ),
       ),
     ).then((answers) => {
+      done = true;
       if (live) setChecks(new Map(answers.filter((answer) => answer !== null)));
     });
     return () => {
       live = false;
-      // A fetch cut short by a newer map runs again for it.
-      if (checkedFor.current?.graph === graph) checkedFor.current = null;
+      // A fetch cut short by a newer map runs again for it. A finished one stays, or the effect re-runs on every
+      // hover that flips `wantChecks` and fetches again.
+      if (!done && checkedFor.current?.graph === graph) checkedFor.current = null;
     };
   }, [graph, envCheck, checkable, wantChecks]);
   const envCount =
@@ -2109,6 +2120,7 @@ export function RoomsMap(props: RoomsMapProps) {
     else if (openFolder !== null) setOpenFolder(null);
     else if (picking !== null) setPicking(null);
     else if (selection.size > 0 || selectedRooms.size > 0) clearSelection();
+    else if (lensSheet) setLensSheet(false);
     else if (free && lens.id !== "clean") setLens(escapeLens(lens));
   });
   useEffect(() => {
@@ -2781,7 +2793,11 @@ export function RoomsMap(props: RoomsMapProps) {
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         const target = event.target as Element;
-        if (target.closest("[data-card], [data-folder], button, input, a, .knob, .matrix, .who, .pick-bar"))
+        if (
+          target.closest(
+            "[data-card], [data-folder], button, input, a, .knob, .matrix, .who, .pick-bar, .lens-dock",
+          )
+        )
           return;
         stopMotion();
         const start = { x: event.clientX, y: event.clientY };
@@ -2830,7 +2846,8 @@ export function RoomsMap(props: RoomsMapProps) {
       onContextMenu={onMapContextMenu}
       onDoubleClick={(event) => {
         const target = event.target as Element;
-        if (target.closest("[data-card], [data-folder], button, input, .matrix, .who, .window")) return;
+        if (target.closest("[data-card], [data-folder], button, input, .matrix, .who, .window, .lens-dock"))
+          return;
         const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
         const index = roomElement
           ? boxes.findIndex((each) => roomDrop(each.room.id) === roomElement.dataset.drop)
@@ -2865,7 +2882,7 @@ export function RoomsMap(props: RoomsMapProps) {
                 landedRooms.has(box.room.id) && drag?.kind !== "room" && "landed",
                 overRoom(box.room.id) && "over",
                 summing(box.room.id) && "sum",
-                highlight !== null && (lit ? "lit" : "dim"),
+                highlight !== null ? (lit ? "lit" : "dim") : placementMiss(box) && "dim",
                 matrixRoomId === box.room.id && "open",
                 chosenRooms.has(box.room.id) && "selected",
                 fileOver === box.room.id && "over",
