@@ -9,6 +9,11 @@ import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
 export const CALLER_HEADER = "x-kitshn-v3-caller";
 export const PASSKEY_PREFIX = "/op/passkey/";
 export const PASSKEY_START_PATH = `${PASSKEY_PREFIX}start`;
+/** The browser page of the CLI passkey login (passkey-cli.ts), behind the passkey Access app. */
+export const PASSKEY_CLI_PATH = `${PASSKEY_PREFIX}cli`;
+/** The CLI side of that login, behind the plain login: start a handoff, then poll it. */
+export const PASSKEY_CLI_API_PATH = "/api/passkey/cli";
+export const PASSKEY_CLI_POLL_PATH = `${PASSKEY_CLI_API_PATH}/poll`;
 export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
 export const PASSKEY_CHANNEL = "kitshn-passkey";
 /** GitHub Actions OIDC bypass path (Access has a public policy on `/deploy`, verified here by `githubVerifier`). */
@@ -157,6 +162,8 @@ export const isKernelPath = (path: string) =>
   path === STATE_PATH ||
   path === LAYOUT_PATH ||
   path === PLUGINS_PATH ||
+  path === PASSKEY_CLI_API_PATH ||
+  path === PASSKEY_CLI_POLL_PATH ||
   path.startsWith(CARDS_PREFIX) ||
   path.startsWith(ASKS_PREFIX) ||
   path.startsWith(ASKS_ALIAS_PREFIX) ||

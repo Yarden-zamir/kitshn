@@ -1,8 +1,9 @@
-// `kitshn login`: the Cloudflare Access login of a person, for the CLI. cloudflared does the
-// browser login and its token exchange; kitshn keeps the tokens of three Access apps in the OS keychain, or in a 0600
-// file: the kitshn host (`/op`), the passkey route (`/op/passkey`, K-1723) and `kitshn sessions` (the session hosts).
-// Known limit: cloudflared keeps its own copy of each token in ~/.cloudflared (0600). Revisit with a native Access
-// transfer flow if that copy matters.
+// `kitshn login`: the Cloudflare Access login of a person, for the CLI. kitshn keeps the tokens of three Access apps
+// in the OS keychain, or in a 0600 file: the kitshn host (`/op`), the passkey route (`/op/passkey`, K-1723) and
+// `kitshn sessions` (the session hosts). cloudflared does the browser login and its token exchange for the kitshn host
+// and the session hosts; the passkey token comes from a browser approval that kitshn hands to the CLI
+// (`passkeyCliLogin` in remote.ts). Known limit: cloudflared keeps its own copy of each of its tokens in ~/.cloudflared
+// (0600). Revisit with a native Access transfer flow if that copy matters.
 import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -52,6 +53,7 @@ export function liveToken(token: string | null, now = Date.now()): string | null
 const NAMES = ["kitshn", "sessions", "passkey"] as const;
 /** A JWT is base64url parts and dots, so it is safe as one word of a `security -i` line. */
 const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+export const isJwt = (value: string): boolean => JWT.test(value);
 const SERVICE = "kitshn";
 
 interface Tool {
@@ -229,6 +231,39 @@ export function cloudflaredLogin(url: string): Promise<string> {
       else reject(new CliError(`cloudflared access login ${url} gave no token (exit ${code}).`));
     });
   });
+}
+
+/**
+ * Opens an `http:` or `https:` URL in the default browser, best effort: on a headless or SSH machine nothing opens,
+ * and the person opens the printed link on another device. Never invokes a shell (`cmd.exe` would interpret `&`, `|`,
+ * `^`, `%VAR%` in query strings).
+ */
+export function openBrowser(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+  const href = parsed.href;
+  const [command, args]: readonly [string, readonly string[]] =
+    process.platform === "darwin"
+      ? ["open", [href]]
+      : process.platform === "win32"
+        ? ["rundll32", ["url.dll,FileProtocolHandler", href]]
+        : ["xdg-open", [href]];
+  try {
+    const child = spawn(command, [...args], {
+      stdio: "ignore",
+      detached: true,
+      ...(process.platform === "win32" ? { windowsHide: true } : {}),
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // No browser here: the printed link still works.
+  }
 }
 
 /** The tokens of `origin` for a call, or a `CliError` that says to log in. */

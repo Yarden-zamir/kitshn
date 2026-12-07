@@ -77,6 +77,8 @@ export interface CliIo {
   readonly login?: LoginStore;
   /** The browser login to one Access app, which answers its token; `cloudflaredLogin` by default. */
   readonly accessLogin?: (url: string) => Promise<string>;
+  /** Opens a page in the browser, best effort; `openBrowser` by default. */
+  readonly openUrl?: (url: string) => void;
   /** Opens the socket of a Session; the global WebSocket by default. */
   readonly openSocket?: OpenSocket;
   /** The command that runs `kitshn-ssh`, for the ProxyCommand of `kitshn ssh`; `kitshn-ssh` on the PATH by default. */

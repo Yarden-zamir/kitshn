@@ -111,7 +111,7 @@ jobs:
 | `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
 | `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Env values come from `.env.local` and `--env`, with the defaults of the recipe; every missing or wrong key fails before Docker or wrangler starts. `--check` stops after the route check. |
 | `kitshn op <name> [<json input> \| --input <file\|->] [--passkey] [--body <file>] [--intent <text>]` | Calls any kernel or plugin op. `--input` reads the JSON input from a file, or from stdin with `-`: use it for an input that is too large for an argument (keep the JSON small when combined with `--body`, because it travels in a header). |
-| `kitshn login [--passkey]` | Logs a person in through the browser (needs `cloudflared`) and keeps the Access tokens in the OS keychain, or in a 0600 file. `--passkey` also logs in to the passkey route. |
+| `kitshn login [--passkey]` | Logs a person in through the browser (needs `cloudflared`) and keeps the Access tokens in the OS keychain, or in a 0600 file. `--passkey` also logs in to the passkey route: it prints a link and a code, and waits until the person opens the link in a browser (desktop or phone), checks the code and approves. |
 
 - Every command but `check`, `types` and `try` needs `--server <url>` or `KITSHN_SERVER`; those three call a server only with `--server`.
 - Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), the OIDC token of a GitHub Actions run with `id-token: write`, or a person's `kitshn login`.

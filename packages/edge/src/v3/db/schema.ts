@@ -166,8 +166,8 @@ export const TABLES = {
     expires_at INTEGER NOT NULL,
     used_nonce TEXT
   ) STRICT`,
-  // The secrets of the kernel itself (the SSH CA key, the service token of the session proxy), sealed with a key from
-  // the Worker secret KITSHN_STORES_KEY. Out of the state export, as `values` is.
+  // Kernel-only secrets (SSH CA key and session relay token, sealed with KITSHN_STORES_KEY) plus short-lived unsealed
+  // `passkey-cli:*` handoff rows (swept on expiry and deleted on redeem). Out of the state export, as `values` is.
   secrets: "CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
 } as const satisfies Record<string, string>;
 
