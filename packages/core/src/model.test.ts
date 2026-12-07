@@ -10,6 +10,8 @@ import {
   opPatternCovers,
   ownerPlace,
   leavesOf,
+  zoneCardId,
+  zoneCardIdsOf,
   type GraphInput,
 } from "./model.ts";
 import { C, M, card, leaf, onCard, onRoom, room, set, wire, world } from "./testkit.ts";
@@ -209,5 +211,21 @@ describe("inheritance", () => {
   it("throws on an unknown target", () => {
     expect(() => effectiveWires(graph, onCard("nope"))).toThrow(MissingError);
     expect(() => getCard(graph, C("nope"))).toThrow(MissingError);
+  });
+});
+
+describe("zone cards", () => {
+  it("gives each zone one fixed card id, and a hostname its zones from the longest", () => {
+    expect(zoneCardId("Example.COM")).toBe("zone-example_com");
+    expect(zoneCardId("a-b.c.com")).not.toBe(zoneCardId("a.b-c.com"));
+    expect(zoneCardId("")).toBeNull();
+    expect(zoneCardId("bad_name.com")).toBeNull();
+    expect(zoneCardId(`${"a".repeat(60)}.com`)).toBeNull();
+    expect(zoneCardIdsOf("App.dev.example.com")).toEqual([
+      "zone-app_dev_example_com",
+      "zone-dev_example_com",
+      "zone-example_com",
+      "zone-com",
+    ]);
   });
 });

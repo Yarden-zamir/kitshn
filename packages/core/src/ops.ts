@@ -243,6 +243,13 @@ export const kernelOps = {
     description: "Set the labels of a machine, which deploys match against runsOn.",
     ask: { text: "set the labels of the machine {placeId} to {labels}" },
   }),
+  "machine.join": defineOp({
+    input: Schema.Struct({ name: Schema.optionalKey(Name), roomId: Schema.optionalKey(RoomId) }),
+    output: Schema.Struct({ token: Schema.String, expiresAt: Time, roomId: RoomId }),
+    description:
+      "Make a one-time join code (1 hour) for a new machine. Its place card lands in roomId (default Private), so it needs control on that Room. Run `kitshn join <token>` on the machine.",
+    ask: { text: "add a new machine[ named {name}][ to the Room {roomId}]" },
+  }),
   "ask.answer": defineOp({
     input: Schema.Union([
       Schema.Struct({ askId: AskId, answer: Schema.Literal("deny") }),
@@ -321,10 +328,10 @@ export const opNames = Object.keys(kernelOps) as OpName[];
 export const routeOpNames = [
   "change.read",
   "layout.set",
-  "machine.join",
   "machine.read",
   "machine.reset",
   "session.sign_out_all",
+  "zone.expose",
 ] as const;
 export type RouteOpName = (typeof routeOpNames)[number];
 

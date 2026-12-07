@@ -1,13 +1,17 @@
-// K-602, K-1706: machine joins and key codes. An owner makes a one-time code on the map. The machine trades it on a
-// public route below the `/join` Access path, where the code itself is the secret. `kitshn join` and `kitshn rekey`
+// K-602, K-1706: machine joins and key codes. The op `machine.join` (op.ts) makes a one-time code. The machine trades it
+// on a public route below the `/join` Access path, where the code itself is the secret. `kitshn join` and `kitshn rekey`
 // (packages/daemon/src/v3/setup-cli.ts) send these requests and read `{ error }` on a refusal.
 import {
+  KITSHN_ROOM_ID,
   PLACE_KIND,
   PRIVATE_ROOM_ID,
+  evaluateRule,
+  roomTarget,
   type CardId,
   type ChangeId,
   type Graph,
   type MemberId,
+  type RoomId,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { fingerprintOf, parsePublicKey, sealJoin } from "../shared/machine.ts";
@@ -32,14 +36,18 @@ const MACHINES_PREFIXES = ["/api/machines/", `${PASSKEY_PREFIX}machines/`] as co
 const JOIN_TOKEN_NAME = "join-token";
 const RESET_KEY_SUFFIX = "/reset-key";
 
-const JOIN_KIND = "join";
+export const JOIN_KIND = "join";
 const REKEY_KIND = "rekey";
 /** A join code and a rekey code work this long. */
 export const JOIN_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 const JoinRecord = Schema.Struct({
   name: Schema.NullOr(Schema.String),
+  /** The Room of the place card; missing: Private. Optional so a code made before Rooms took codes stays valid. */
+  roomId: Schema.optionalKey(Schema.String),
   createdBy: Schema.String,
+  /** Whether the joiner proved a passkey when making this code. Optional for pre-existing codes. */
+  createdPasskey: Schema.optionalKey(Schema.Boolean),
   createdAt: Schema.Int,
   expiresAt: Schema.Int,
 });
@@ -47,9 +55,6 @@ const RekeyRecord = Schema.Struct({
   placeId: Schema.String,
   createdBy: Schema.String,
   expiresAt: Schema.Int,
-});
-const JoinInput = Schema.Struct({
-  name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))),
 });
 const Code = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 const ExchangeInput = Schema.Struct({ code: Code, publicKey: Schema.Unknown });
@@ -126,28 +131,63 @@ export function sweep<R extends { readonly expiresAt: number }>(
   }
 }
 
-/**
- * Owner route: a join code that shows once. Only its SHA-256 hash stays, in `plugin_kv`. A pause stops it, because a
- * new machine raises access (K-1504). `POST /join/exchange` redeems it.
- */
-export async function mintJoin(request: Request, context: JoinContext, viewer: MemberId): Promise<Response> {
-  const sql = context.storage.sql;
-  if (pauseModeOf(sql) !== "off") return error(423, "paused", "kitshn is paused, so no machine joins.");
-  if (context.account === null)
-    return error(503, "internal", "kitshn has no Cloudflare API token here, so no machine joins.");
-  const input = await readBody(request, JoinInput);
-  if (Option.isNone(input)) return error(400, "invalid", "Send { name? } as JSON.");
+/** A new join code and its SHA-256 hash, made before the op transaction because hashing awaits. */
+export async function newJoinCode(): Promise<{ readonly token: string; readonly hash: string }> {
   const token = newCode("kjt_");
-  const expiresAt = context.now + JOIN_TOKEN_TTL_MS;
+  return { token, hash: await sha256Hex(token) };
+}
+
+/**
+ * `machine.join` (op.ts), after the one rule: stores the hash of a code that shows once, in `plugin_kv`. A pause stops
+ * the op, because a new machine raises access (K-1504). `POST /join/exchange` redeems it.
+ */
+export function storeJoin(
+  sql: SqlStorage,
+  code: { readonly hash: string },
+  join: {
+    readonly name: string | null;
+    readonly roomId: RoomId | null;
+    readonly createdBy: MemberId;
+    readonly createdPasskey: boolean;
+  },
+  now: number,
+): number {
+  const expiresAt = now + JOIN_TOKEN_TTL_MS;
   const record: typeof JoinRecord.Type = {
-    name: input.value.name ?? null,
-    createdBy: viewer,
-    createdAt: context.now,
+    name: join.name,
+    ...(join.roomId === null ? {} : { roomId: join.roomId }),
+    createdBy: join.createdBy,
+    createdPasskey: join.createdPasskey,
+    createdAt: now,
     expiresAt,
   };
-  sweep(sql, JOIN_KIND, decodeJoin, context.now);
-  store.putPluginKv(sql, JOIN_KIND, await sha256Hex(token), encode(record));
-  return Response.json({ ok: true, data: { token, expiresAt } }, { status: 201 });
+  sweep(sql, JOIN_KIND, decodeJoin, now);
+  store.putPluginKv(sql, JOIN_KIND, code.hash, encode(record));
+  return expiresAt;
+}
+
+/**
+ * Why a join code may not make its machine now, or null. The code took the one rule when it was made; its maker must
+ * still hold a Wire on the Room (a Wire that asks counts, since the approval was used then), and the Room must exist.
+ */
+function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number): string | null {
+  const roomId = (record.roomId ?? null) as RoomId | null;
+  if (roomId !== null && !graph.rooms.has(roomId))
+    return "The Room of this join code is gone. Make a new code with Add machine.";
+  if (!graph.members.has(record.createdBy as MemberId))
+    return "The Member who made this join code is gone. Make a new code with Add machine.";
+  const verdict = evaluateRule(
+    graph,
+    {
+      caller: record.createdBy as MemberId,
+      passkey: record.createdPasskey ?? true,
+      requirements: [{ ...roomTarget(roomId ?? KITSHN_ROOM_ID), level: "control", op: "machine.join" }],
+    },
+    now,
+  );
+  return verdict.verdict === "refuse"
+    ? "The Member who made this join code no longer controls its Room. Make a new code with Add machine."
+    : null;
 }
 
 /** The Access service token and the remotely managed tunnel of a new machine (K-107, K-603). */
@@ -209,6 +249,11 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   }
   if (account === null)
     return answer(refuse(503, "kitshn has no Cloudflare API token here, so no machine joins."));
+  const refusal = joinRefusal(loadGraph(sql), record, now);
+  if (refusal !== null) {
+    store.deletePluginKv(sql, JOIN_KIND, hash);
+    return answer(refuse(403, refusal));
+  }
   store.deletePluginKv(sql, JOIN_KIND, hash);
 
   const placeId = crypto.randomUUID() as CardId;
@@ -232,10 +277,13 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   const name = record.name ?? "machine";
   // A pause can start while Cloudflare makes the machine; the new machine waits for Resume too (K-1504). No await
   // comes between this check and the write.
-  if (pauseModeOf(sql) !== "off") {
+  // The Room or the maker's Wire can go while Cloudflare makes the machine too.
+  const late = pauseModeOf(sql) !== "off" ? "kitshn is paused, so no machine joins." : null;
+  const lateRefusal = late ?? joinRefusal(loadGraph(sql), record, now);
+  if (lateRefusal !== null) {
     await made.undo();
-    store.putPluginKv(sql, JOIN_KIND, hash, blob);
-    return answer(refuse(423, "kitshn is paused, so no machine joins."));
+    if (late !== null) store.putPluginKv(sql, JOIN_KIND, hash, blob);
+    return answer(refuse(late !== null ? 423 : 403, lateRefusal));
   }
   let changeId: ChangeId;
   try {
@@ -246,10 +294,13 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
         id: placeId,
         kind: PLACE_KIND,
         placeId: null,
-        roomId: PRIVATE_ROOM_ID,
+        roomId: (record.roomId ?? PRIVATE_ROOM_ID) as RoomId,
         body: {
           name,
           machine: {
+            // The Member that made the code and whether it proved a passkey: a new hostname of this machine's plugins needs its grant (hosts.ts).
+            joinedBy: record.createdBy,
+            joinedPasskey: record.createdPasskey ?? true,
             clientId: token.client_id,
             serviceTokenId: token.id,
             tunnelId: tunnel.id,

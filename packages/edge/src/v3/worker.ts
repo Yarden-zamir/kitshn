@@ -243,7 +243,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               ].sort();
               return { teamDomain: env.ACCESS_TEAM_DOMAIN, audiences };
             },
-            validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
+            validateHostnames: (cardId, hostnames, claimant) =>
+              this.validateDeployHostnames(cardId, hostnames, claimant),
             onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
@@ -255,6 +256,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override masterKey(): string | null {
     return this.env.KITSHN_STORES_KEY || null;
+  }
+
+  protected override zones(): readonly string[] {
+    const { env } = this;
+    const extra = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES).map((zone) => zone.name);
+    return env.KITSHN_ZONE ? [env.KITSHN_ZONE, ...extra] : extra;
   }
 
   protected override deployment(): Deployment {

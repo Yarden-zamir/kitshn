@@ -7,6 +7,7 @@ import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "../s
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
+  deleteWire,
   getCard,
   getRoom,
   putCard,
@@ -16,6 +17,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
 const testEnv = env as unknown as TestEnv;
@@ -973,5 +975,93 @@ describe("the suggest of a first deploy (K-819)", () => {
       expect(whos.sort()).toEqual(["everyone", "family", "repo:acme/shop"]);
       expect(getRoom(sql, getCard(sql, shopCard)!.roomId)?.name).toBe("Apps");
     });
+  });
+});
+
+describe("zone cards on deploys", () => {
+  const ZONE = "zone-example_com";
+  const input = { key: "app", kind: "cf-app", hostnames: ["shop.example.com"] };
+  const shopCard = "app-shop-777-prod";
+  const approveOnce = (askId: string) => ({
+    askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  });
+
+  it("asks for the zone in the same Ask as the first deploy, and keeps the app's hostnames free after", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.zoneNames = ["example.com", "other.org"];
+      syncZoneCards(state.storage.sql, ["example.com", "other.org"]);
+    });
+    // In Private the repo holds nothing on the zone card: the zone joins the first deploy's Ask, and a timed approval
+    // grants it on the zone card itself, not on Private.
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.status).toBe(202);
+    const view = await askView(object, ana, asked.body.askId!);
+    expect(view.text).toContain("shop.example.com");
+    const approved = await op(object, ana, "ask.answer", {
+      ...approveOnce(asked.body.askId!),
+      duration: "1h",
+      targetScope: "room",
+    });
+    expect(approved.body.ok).toBe(true);
+    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
+      cardId: shopCard,
+      created: true,
+    });
+    await inDb(object, (sql) => {
+      const zoneWires = [...loadGraph(sql).wires.values()].filter((each) => each.targetId === ZONE);
+      expect(zoneWires).toMatchObject([
+        { targetKind: "card", who: "repo:acme/shop", level: "use", ops: ["deploy.ensure_card"] },
+      ]);
+      for (const each of zoneWires) deleteWire(sql, each.id);
+    });
+
+    // Without any zone grant, the app keeps deploying: its card holds its hostname, and a preview shares its zone.
+    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
+      cardId: shopCard,
+      created: false,
+    });
+    expect(
+      await data(object, shopPreview, "deploy.preview_ensure", {
+        cardId: shopCard,
+        pr: 5,
+        hostname: "shop-pr-5.example.com",
+      }),
+    ).toMatchObject({ cardId: "app-shop-777-pr-5" });
+    // A preview in a zone where the app holds nothing needs that zone's grant.
+    const elsewhere = await op(object, shopPreview, "deploy.preview_ensure", {
+      cardId: shopCard,
+      pr: 5,
+      hostname: "shop-pr-5.other.org",
+    });
+    expect(elsewhere.status).toBe(403);
+    expect(elsewhere.body.error?.message).toContain("zone-other_org");
+  });
+
+  it("refuses a first-deploy Ask approval when the approver lacks use on the zone card", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.zoneNames = ["example.com"];
+      syncZoneCards(state.storage.sql, ["example.com"]);
+    });
+    await inDb(object, (sql) => {
+      addMemberEdge(sql, "approvers", "bob");
+      putWire(sql, wire("w-bob-deployments", { targetId: "deployments", who: "bob" }));
+    });
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.status).toBe(202);
+    // Bob controls Deployments and is in approvers, but lacks use on the zone card in Private.
+    const refused = await op(object, bob, "ask.answer", approveOnce(asked.body.askId!));
+    expect(refused.status).toBe(403);
+    // Once Bob holds use on the zone card, he can approve once.
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-bob-zone", { targetKind: "card", targetId: ZONE, who: "bob", level: "use" }));
+    });
+    const approved = await op(object, bob, "ask.answer", approveOnce(asked.body.askId!));
+    expect(approved.body.ok).toBe(true);
   });
 });

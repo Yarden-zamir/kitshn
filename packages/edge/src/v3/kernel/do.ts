@@ -16,6 +16,7 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  type Requirement,
   type OpError,
   type RouteOpName,
   type Verifier,
@@ -64,6 +65,13 @@ import {
 import { backups, dailyBackupCards, nextDailyBackupAt, type Backups, type BucketLister } from "./backup.ts";
 import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
+import {
+  syncZoneCards,
+  zoneClaimRefusal,
+  zoneRequirements,
+  type HostClaim,
+  type HostClaimant,
+} from "./zones.ts";
 import { envOfCard, recipeCards } from "./recipes.ts";
 import type { StoreApps } from "../plugins/stores.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
@@ -110,7 +118,6 @@ import {
   exchangeJoin,
   exchangeRekey,
   machineAdminRoute,
-  mintJoin,
   resetKey,
   type JoinAnswer,
   type JoinContext,
@@ -399,6 +406,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
     startStorage(ctx.storage, Date.now());
+    // The zones come from the Worker settings, which change only with a deploy, and a deploy starts a new object.
+    syncZoneCards(ctx.storage.sql, this.zones());
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
     closeUntagged(ctx);
@@ -673,11 +682,35 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Rejects reserved, out-of-zone, or already-claimed hostnames before a deploy mutates a card. */
-  protected validateDeployHostnames(cardId: CardId, hostnames: readonly string[]): void {
+  /**
+   * The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), each with a zone card. None in the base class. The
+   * constructor reads it, so an override reads only `env`.
+   */
+  protected zones(): readonly string[] {
+    return [];
+  }
+
+  /** `use` on the zone card of each hostname that the card does not hold yet (zones.ts), for an op that can Ask. */
+  protected deployZoneRequirements(claim: HostClaim, op: string): Requirement[] {
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    return zoneRequirements(graph, claimedHostnames(sql, graph), claim, op);
+  }
+
+  /**
+   * Refuses a hostname that `cardId` may not claim: outside the zones, a host of kitshn, held by another card, or, with
+   * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op.
+   */
+  protected validateDeployHostnames(
+    cardId: CardId,
+    hostnames: readonly string[],
+    claimant?: HostClaimant,
+  ): void {
     const sql = this.ctx.storage.sql;
     const cf = this.cloudflare();
     const extraZoneNames = (cf?.extraZones ?? []).map((zone) => zone.name);
-    const claimed = claimedHostnames(sql, loadGraph(sql));
+    const graph = loadGraph(sql);
+    const claimed = claimedHostnames(sql, graph);
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
       // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
@@ -696,6 +729,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
     }
+    if (claimant === undefined) return;
+    const claim = { cardId, hostnames, previewOf: claimant.previewOf ?? null };
+    const { memberId, passkey, op, now } = claimant;
+    const refused = zoneClaimRefusal(graph, claimed, [{ memberId, passkey }], claim, op, now);
+    if (refused !== null) throw new PluginError("refused", `Refused: ${refused}.`);
   }
 
   /**
@@ -963,7 +1001,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge,
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames) => this.validateDeployHostnames(cardId, hostnames),
+      validateHostnames: (cardId, hostnames, claimant) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant),
+      zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       onBundleDone: (bundleId) => this.onBundleDone(bundleId),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -1266,18 +1306,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const machineRoute = machineAdminRoute(path);
     if (machineRoute !== null) {
       if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
-      // A machine join and a new key raise access, so they need what an owner op needs: a passkey where the Wire asks one.
+      if (machineRoute.kind === "join") {
+        // The route of the map and the CLI for the op `machine.join`: the same rule, Asks and Pause.
+        const body = await readJson(request);
+        if (Option.isNone(body)) return error(400, "invalid", "Send { name?, roomId? } as JSON.");
+        const outcome = await this.op(caller, "machine.join", body.value);
+        return outcome.result.ok ? Response.json(outcome.result, { status: 201 }) : answer(outcome);
+      }
+      // A new key raises access, so it needs what an owner op needs: a passkey where the Wire asks one.
       const refused = topRoomRefusal(
         graph,
         memberId,
-        `machine.${machineRoute.kind}` satisfies RouteOpName,
+        "machine.reset" satisfies RouteOpName,
         caller.passkey,
         now,
       );
       if (refused !== null) return refused;
-      return machineRoute.kind === "join"
-        ? mintJoin(request, this.joinContext(graph, now), memberId)
-        : this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
+      return this.settle(await resetKey(machineRoute.placeId, this.joinContext(graph, now), memberId));
     }
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
@@ -1712,6 +1757,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       onApprovedAsk: (spec) => this.approvedAsk(spec),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),
+      joinsMachines: this.accountApi() !== null,
+      zones: this.zones(),
     });
     this.publish(outcome.events);
     for (const { event } of outcome.events)

@@ -54,6 +54,7 @@ import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { holdsTopRoom } from "./state.ts";
+import { previewParent, type HostClaim, type HostClaimant } from "./zones.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
 import { defaultScriptName } from "../plugins/cf-app.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
@@ -250,8 +251,17 @@ export interface DeployPluginConfig {
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */
   readonly scheduleReconcile: () => Promise<void>;
-  /** Validates that `cardId` may claim every hostname (zone, reserved hosts, no conflict with other cards). */
-  readonly validateHostnames?: (cardId: CardId, hostnames: readonly string[]) => void;
+  /**
+   * Validates that `cardId` may claim every hostname (zone, reserved hosts, no conflict with other cards) and, with a
+   * claimant, that it holds `use` on the zone card of each new hostname (zones.ts).
+   */
+  readonly validateHostnames?: (
+    cardId: CardId,
+    hostnames: readonly string[],
+    claimant?: HostClaimant,
+  ) => void;
+  /** `use` on the zone card of each hostname that the card does not hold yet, for the gate of a first deploy. */
+  readonly zoneRequirements?: (claim: HostClaim, op: string) => Requirement[];
   /** Deletes an R2 bundle when a compose job fails to dispatch. */
   readonly onBundleDone?: (bundleId: string) => void;
   /** The zones and the trusted GitHub owners of this kitshn, for `deploy.context`. */
@@ -465,12 +475,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}`;
           let placeId: CardId | null = null;
           let answer: AskSpec["answer"] = null;
+          // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
+          const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
           if (input.kind === CF_APP_KIND) {
             const gated = await gateDeployEnsure(storage, caller.memberId, {
               askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
-              requirements: [roomNeed],
+              requirements: [roomNeed, ...zoneNeeds],
+              askable: zoneNeeds,
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
@@ -484,7 +497,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const runnable = candidates.filter((place) => verdictOn(place) === "run");
             const direct = runnable.find((place) => place.online) ?? runnable[0] ?? null;
             const roomRuns = runs(graph, caller.memberId, roomNeed, now).verdict === "run";
-            const requirements: Requirement[] = [roomNeed];
+            const requirements: Requirement[] = [roomNeed, ...zoneNeeds];
             // The caller already holds the Room: the Ask goes to the approver of a machine, or the call is refused.
             let askedPlace: PlaceCandidate | null = null;
             if (roomRuns && direct === null) {
@@ -502,6 +515,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               op: ENSURE_OP,
               text,
               requirements,
+              askable: zoneNeeds,
               placeCriteria: { runsOn },
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
@@ -663,7 +677,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (existingParent !== input.cardId)
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
-          config.validateHostnames?.(previewId, [input.hostname]);
+          config.validateHostnames?.(previewId, [input.hostname], {
+            memberId: context.caller.memberId,
+            passkey: context.caller.passkey ?? false,
+            op: `${DEPLOY_PLUGIN}.preview_ensure`,
+            now: context.now,
+            previewOf: input.cardId,
+          });
           const skipped: string[] = [];
           // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
           storage.transactionSync(() => {
@@ -877,7 +897,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
           if (card.placeId === null)
             throw new PluginError("invalid", `Card ${input.cardId} runs on no machine.`);
-          config.validateHostnames?.(input.cardId, input.hostnames);
+          config.validateHostnames?.(input.cardId, input.hostnames, {
+            memberId: context.caller.memberId,
+            passkey: context.caller.passkey ?? false,
+            op: `${DEPLOY_PLUGIN}.compose_start`,
+            now: context.now,
+            previewOf: previewParent(card.body),
+          });
           checkHostActions(
             loadGraph(sql),
             { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
