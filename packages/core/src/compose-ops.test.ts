@@ -1,7 +1,12 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { renderAsk } from "./ask.ts";
-import { composeOps, DeployMetaSchema as DeployMeta, type ComposeOpName, type ComposeOpRequest } from "./compose-ops.ts";
+import {
+  composeOps,
+  DeployMetaSchema as DeployMeta,
+  type ComposeOpName,
+  type ComposeOpRequest,
+} from "./compose-ops.ts";
 import { JOB_KINDS } from "./jobs.ts";
 
 /** One input per op with only what a client must send. A new op fails to compile here until it has a sample. */
@@ -16,7 +21,9 @@ describe("compose op contracts", () => {
     expect(Object.keys(composeOps).toSorted()).toEqual(Object.keys(samples).toSorted());
     for (const name of Object.keys(samples) as ComposeOpName[]) {
       const op = composeOps[name];
-      const input = Schema.decodeUnknownSync(op.input as Schema.Decoder<Record<string, unknown>>)(samples[name]);
+      const input = Schema.decodeUnknownSync(op.input as Schema.Decoder<Record<string, unknown>>)(
+        samples[name],
+      );
       expect(renderAsk(op.ask, input, { card: '"Shop" (app)' })).not.toContain("{");
     }
   });

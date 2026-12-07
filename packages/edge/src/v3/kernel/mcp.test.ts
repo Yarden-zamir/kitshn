@@ -80,7 +80,8 @@ describe("compose tools", () => {
   it("offer restart and rollback with their input fields and the Ask arguments", () => {
     const properties = (tool: string) =>
       Object.keys(
-        (composeTools.find((each) => each.name === tool)?.inputSchema as { properties?: object }).properties ?? {},
+        (composeTools.find((each) => each.name === tool)?.inputSchema as { properties?: object })
+          .properties ?? {},
       );
     expect(properties("compose.rollback")).toEqual(
       expect.arrayContaining(["cardId", "releaseTag", "env", "_intent", "_duration"]),

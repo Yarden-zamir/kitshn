@@ -689,7 +689,11 @@ async function withJob(
     typeof output === "object" && output !== null && "deploy" in output
       ? ((output as { deploy: unknown }).deploy as store.Json)
       : undefined;
-  const done: store.Job = { ...job, state: "succeeded", ...(deploy === undefined ? {} : { progress: { deploy } }) };
+  const done: store.Job = {
+    ...job,
+    state: "succeeded",
+    ...(deploy === undefined ? {} : { progress: { deploy } }),
+  };
   save(done);
   await onJobDone?.(done);
   return output;

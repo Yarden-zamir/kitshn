@@ -142,7 +142,9 @@ export interface StoresConfig {
    * A production value of a store changed (`set` or `delete` with `preview: false`), or the bindings of an app card
    * did. The kernel checks the apps that read it for config drift (#384).
    */
-  readonly onEnvChange?: (change: { readonly storeId: CardId } | { readonly appCardId: CardId }) => Promise<void>;
+  readonly onEnvChange?: (
+    change: { readonly storeId: CardId } | { readonly appCardId: CardId },
+  ) => Promise<void>;
 }
 
 const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });

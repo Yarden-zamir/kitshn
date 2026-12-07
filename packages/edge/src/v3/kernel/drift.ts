@@ -30,7 +30,12 @@ function canonical(value: unknown): string {
 async function fingerprintKey(masterKey: string): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey("raw", encoder.encode(masterKey), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode("kitshn deploy env fingerprint") },
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(),
+      info: encoder.encode("kitshn deploy env fingerprint"),
+    },
     base,
     { name: "HMAC", hash: "SHA-256", length: 256 },
     false,
@@ -53,7 +58,9 @@ export async function envFingerprint(
     await fingerprintKey(masterKey),
     encoder.encode(canonical({ cardId, env, bindings })),
   );
-  return Array.from(new Uint8Array(signature).slice(0, 8), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(signature).slice(0, 8), (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 export function readFingerprint(sql: SqlStorage, cardId: CardId): string | null {
@@ -132,7 +139,9 @@ function readsStore(deps: DriftDeps, cardId: CardId, storeId: CardId): boolean {
     ...Object.values(bindings.pins ?? {}),
     ...Object.values(bindings.aliases ?? {}).map((alias) => alias.storeId),
     ...Object.values(env.env).flatMap((spec) => (spec.kind !== "literal" && spec.from ? [spec.from] : [])),
-    ...(bindings.noConvention === true ? [] : [conventionStore(cardId, "secret"), conventionStore(cardId, "value")]),
+    ...(bindings.noConvention === true
+      ? []
+      : [conventionStore(cardId, "secret"), conventionStore(cardId, "value")]),
   ]);
   return named.has(storeId);
 }

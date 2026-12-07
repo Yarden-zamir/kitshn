@@ -237,12 +237,18 @@ export const Healthcheck = Schema.Struct({
   path: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\/[\x21-\x7e]{0,511}$/))),
   timeoutMs: Schema.optionalKey(
     Schema.Int.check(
-      Schema.isBetween({ minimum: HEALTHCHECK_LIMITS.timeoutMs.min, maximum: HEALTHCHECK_LIMITS.timeoutMs.max }),
+      Schema.isBetween({
+        minimum: HEALTHCHECK_LIMITS.timeoutMs.min,
+        maximum: HEALTHCHECK_LIMITS.timeoutMs.max,
+      }),
     ),
   ),
   intervalMs: Schema.optionalKey(
     Schema.Int.check(
-      Schema.isBetween({ minimum: HEALTHCHECK_LIMITS.intervalMs.min, maximum: HEALTHCHECK_LIMITS.intervalMs.max }),
+      Schema.isBetween({
+        minimum: HEALTHCHECK_LIMITS.intervalMs.min,
+        maximum: HEALTHCHECK_LIMITS.intervalMs.max,
+      }),
     ),
   ),
 });

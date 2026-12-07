@@ -126,4 +126,7 @@ export type CardDeployState = typeof CardDeployStateSchema.Type;
 export type CardConfigDrift = typeof CardConfigDriftSchema.Type;
 export type RedeployOutput = typeof RedeployOutput.Type;
 /** The compose ops that run on a machine, which the MCP server lists as static tools. */
-export const COMPOSE_MACHINE_OPS = ["compose.restart", "compose.rollback"] as const satisfies readonly ComposeOpName[];
+export const COMPOSE_MACHINE_OPS = [
+  "compose.restart",
+  "compose.rollback",
+] as const satisfies readonly ComposeOpName[];
