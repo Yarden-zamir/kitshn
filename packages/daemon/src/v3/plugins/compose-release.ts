@@ -1,4 +1,4 @@
-// Safe Compose deploys (#384): releases, blue/green slots, the health check gate, the cutover and boot recovery.
+// Safe Compose deploys (#384, K-829): releases, blue/green slots, the health check gate, the cutover and boot recovery.
 //
 // A deploy runs in a Compose project: `<cardId>` for an app that never switched slots, else `<cardId>-b` or
 // `<cardId>-g`. `recreate` updates the active project in place; `blue-green` starts the other slot, checks it, and

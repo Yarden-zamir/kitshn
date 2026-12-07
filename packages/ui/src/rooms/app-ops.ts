@@ -61,6 +61,7 @@ export const httpAppOps: AppOpsSource = {
   remove: (cardId, volumes) => callPluginOp("compose.remove", { cardId, volumes }),
   teardown: (cardId) => callPluginOp("cf-app.teardown", { cardId }),
   restart: (cardId, opts) => callPluginOp("compose.restart", { cardId }, null, opts),
-  rollback: (cardId, releaseTag, opts) => callPluginOp("compose.rollback", { cardId, releaseTag }, null, opts),
+  rollback: (cardId, releaseTag, opts) =>
+    callPluginOp("compose.rollback", { cardId, releaseTag }, null, opts),
   redeploy: (cardId, opts) => callPluginOp("deploy.redeploy", { cardId }, null, opts),
 };

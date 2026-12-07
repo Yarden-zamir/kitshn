@@ -224,7 +224,12 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
       createdAt: now - 3 * HOUR,
       endedAt: now - 2 * HOUR,
     }),
-    job("restart", { kind: "restart", state: "succeeded", createdAt: now - 70 * MINUTE, endedAt: now - 70 * MINUTE }),
+    job("restart", {
+      kind: "restart",
+      state: "succeeded",
+      createdAt: now - 70 * MINUTE,
+      endedAt: now - 70 * MINUTE,
+    }),
     job("deploy-4", {
       kind: "deploy",
       state: "succeeded",

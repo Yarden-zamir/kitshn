@@ -20,13 +20,7 @@ import type { BackupHook, BackupPath } from "../backup.ts";
 import type { JobOutcome, MachineIdentity } from "../connect.ts";
 import type { AccessTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
-import {
-  type ComposeDeployCommand,
-  type DeployReport,
-  type Exposure,
-  Healthcheck,
-  type Service,
-} from "../protocol.ts";
+import { type ComposeDeployCommand, type Exposure, Healthcheck, type Service } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { withAppEnv } from "../../appEnv.ts";
 import { Command, Hostname, Port, Text, cardOf, decode } from "./common.ts";
