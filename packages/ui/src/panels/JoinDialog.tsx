@@ -64,7 +64,9 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onClose }: JoinD
 
   const [name, setName] = useState("");
   const [roomId, setRoomId] = useState<RoomId>(() => {
-    if (gateFor(PRIVATE_ROOM_ID).kind === "allow") return PRIVATE_ROOM_ID;
+    // Prefer Private whenever the viewer can join there (including behind a passkey or Ask) so an owner never
+    // accidentally joins a machine into a shared Room.
+    if (gateFor(PRIVATE_ROOM_ID).kind !== "deny") return PRIVATE_ROOM_ID;
     const room =
       rooms.find((each) => gateFor(each.id).kind === "allow") ??
       rooms.find((each) => gateFor(each.id).kind !== "deny");

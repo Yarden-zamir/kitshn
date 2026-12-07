@@ -4,6 +4,7 @@
 // diff (MatrixDiff.tsx) stands in for the editable tiers.
 import {
   LEVELS,
+  ZONE_KIND,
   effectiveWires,
   getMember,
   effectiveAudience,
@@ -790,7 +791,7 @@ export const AccessMatrix = memo(function AccessMatrix({
         )}
       </header>
 
-      {card?.kind === "zone" && (
+      {card?.kind === ZONE_KIND && (
         <p className="matrix-note" role="note">
           A <strong>use</strong> Wire here lets a Member, repo or machine claim new hostnames in this DNS
           zone. Hostnames that a card holds already stay with it.

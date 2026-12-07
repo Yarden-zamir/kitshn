@@ -1,3 +1,4 @@
+import type { AskId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -400,14 +401,17 @@ describe("topbar + menu", () => {
     expect(await dialog("New Member")).toBeTruthy();
   });
 
-  it("joins a machine into a chosen Room with machine.join, and Private sends no roomId", async () => {
+  it("defaults Add machine to Private for a passkey-gated owner, omits roomId for Private, and passes chosen roomId", async () => {
     const { call } = renderApp();
     await room("Games");
     await openCreate("Add machine");
     const form = await dialog("Add a machine");
-    await userEvent.click(
-      within(within(form).getByRole("group", { name: "Room" })).getByRole("button", { name: "Private" }),
-    );
+    // Even though the demo owner's kitshn Wire needs a passkey, Private stays selected by default.
+    expect(
+      within(within(form).getByRole("group", { name: "Room" }))
+        .getByRole("button", { name: "Private" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     await userEvent.type(within(form).getByLabelText("Name (optional)"), "garage{Enter}");
     expect(call).toHaveBeenLastCalledWith("machine.join", { name: "garage" });
     expect((await within(form).findByLabelText("Join command")).textContent).toContain("kjt_demo0001");
@@ -424,11 +428,30 @@ describe("topbar + menu", () => {
     expect(await within(again).findByText(/lands in Machines/)).toBeTruthy();
   });
 
-  it("creates a card of a chosen kind in a chosen Room and opens its panel", async () => {
+  it("shows a refusal in Add machine and closes on an Ask", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    call.mockResolvedValueOnce({ ok: false, error: { code: "paused", message: "kitshn is paused." } });
+    await openCreate("Add machine");
+    const form = await dialog("Add a machine");
+    await userEvent.click(within(form).getByRole("button", { name: "Make join command" }));
+    expect(await within(form).findByText("kitshn is paused.")).toBeTruthy();
+
+    call.mockResolvedValueOnce({ ok: false, askId: "ask-join-1" as AskId });
+    await userEvent.click(within(form).getByRole("button", { name: "Make join command" }));
+    expect(screen.queryByRole("dialog", { name: "Add a machine" })).toBeNull();
+  });
+
+  it("defaults New Card to Private for a passkey-gated owner, creates in a chosen Room, and opens its panel", async () => {
     const { call } = renderApp();
     await room("Games");
     await openCreate("New Card");
     const form = await dialog("New Card");
+    expect(
+      within(within(form).getByRole("group", { name: "Room" }))
+        .getByRole("button", { name: "Private" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     await userEvent.click(
       within(within(form).getByRole("group", { name: "Kind" })).getByRole("button", { name: "Value store" }),
     );

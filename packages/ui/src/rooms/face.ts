@@ -1,5 +1,5 @@
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
-import type { Card } from "@kitshn/core/client";
+import { ZONE_KIND, type Card } from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
 import type { IconName } from "../primitives/Icons.tsx";
 
@@ -32,7 +32,7 @@ const KINDS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   page: { icon: "file", label: "Page" },
   folder: { icon: "folder", label: "Folder" },
   site: { icon: "globe", label: "Static site" },
-  zone: { icon: "globe", label: "DNS zone" },
+  [ZONE_KIND]: { icon: "globe", label: "DNS zone" },
   "site.static": { icon: "globe", label: "Static site" },
   "site.live": { icon: "plug", label: "Live site" },
   "secret-store": { icon: "lock", label: "Secret store" },

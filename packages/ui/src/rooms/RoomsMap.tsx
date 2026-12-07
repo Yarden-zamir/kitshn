@@ -2682,7 +2682,7 @@ export function RoomsMap(props: RoomsMapProps) {
           const rows = Math.max(box.rows + (pendingPlan.extraRows.get(box.room.id) ?? 0), preview?.rows ?? 0);
           const lit = highlight !== null && roomInHighlight(highlight, box);
           const direct = directWires(graph, roomTarget(box.room.id));
-          const isPublic = !box.isPrivate && publicRooms.has(box.room.id);
+          const isPublic = publicRooms.has(box.room.id);
           const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
           const isRenaming = renaming?.roomId === box.room.id;
           const items = roomItems(box);
