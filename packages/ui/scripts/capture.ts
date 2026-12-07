@@ -269,8 +269,10 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const metrics = panel.getByRole("region", { name: `Metrics of ${name}` });
     // The demo viewer reaches both through a passkey Wire, so the metrics read on Load metrics only.
     const load = metrics.getByRole("button", { name: "Load metrics" });
+    const cpu = metrics.getByRole("group", { name: /^CPU/ });
+    await load.or(cpu).first().waitFor();
     if (await load.isVisible()) await load.click();
-    await metrics.getByRole("group", { name: /^CPU/ }).waitFor();
+    await cpu.waitFor();
     await metrics.scrollIntoViewIfNeeded();
   } else if (shot === "zone") {
     const panel = await openCard(page, "example.com");
