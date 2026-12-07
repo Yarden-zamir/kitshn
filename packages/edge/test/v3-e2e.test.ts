@@ -4606,7 +4606,8 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       placeId: "vps-1",
       window: "6h",
       intervalMs: 180_000,
-      deploys: [{ jobId: "deploy-1", state: "succeeded" }],
+      // The tests share one object, so other deploys of groceries can be in the window too.
+      deploys: expect.arrayContaining([expect.objectContaining({ jobId: "deploy-1", state: "succeeded" })]),
     });
     expect(daemon.messages.find((message) => message.type === "stats")).toMatchObject({
       target: { kind: "compose", cardId: "groceries" },
@@ -4615,7 +4616,11 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
     });
     expect((await op("partner", "place.stats", { cardId: "vps-1" })).status).toBe(403);
     const place = await op("owner", "place.stats", { cardId: "vps-1", window: "1h", maxPoints: 60 });
-    expect(place.body.data).toMatchObject({ cardId: "vps-1", cpuCores: 4, deploys: [{ jobId: "deploy-1" }] });
+    expect(place.body.data).toMatchObject({
+      cardId: "vps-1",
+      cpuCores: 4,
+      deploys: expect.arrayContaining([expect.objectContaining({ jobId: "deploy-1" })]),
+    });
     // The wrong kind of card, and a card that does not exist.
     expect((await op("owner", "compose.stats", { cardId: "vps-1" })).status).toBe(400);
     expect((await op("owner", "place.stats", { cardId: "nope" })).status).toBe(404);
@@ -4686,7 +4691,13 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
     socket.accept();
     const events: Array<{ type: string; cardId?: string; health?: unknown }> = [];
     socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
-    const oom = { state: "oom-killed", since: Date.now(), service: "web", restarts: 0, exitCode: 137 };
+    const oom = {
+      state: "oom-killed",
+      since: Date.now(),
+      service: "web",
+      restarts: 0,
+      exitCode: 137,
+    } as const;
     // A card of another place is dropped: `minecraft` is a port card.
     daemon.send({ type: "card-health-sync", cards: { groceries: oom, minecraft: oom } });
     await until(() => events.some((event) => event.type === "card.health"), "a card.health event");

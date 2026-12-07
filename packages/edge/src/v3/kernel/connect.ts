@@ -66,12 +66,15 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
-import { DeployActions, checkHostActions, previewDeployOf } from "./deploy.ts";
-import { RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
+import { checkHostActions, previewDeployOf } from "./deploy.ts";
+import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
 
-/** What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. */
+/**
+ * What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. Its own schema, not a spread of
+ * `DeployActions`: deploy.ts imports this module, so its exports are not set yet when this one loads.
+ */
 const ComposeDeployFields = Schema.Struct({
-  ...DeployActions.fields,
+  actions: Schema.optionalKey(RecipeActions),
   previewLimits: Schema.optionalKey(RecipePreviewLimits),
 });
 import { endJob, jobEvent, startedJob } from "./exec.ts";
