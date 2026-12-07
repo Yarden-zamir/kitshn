@@ -1822,7 +1822,7 @@ button.chip:hover .chip-tag {
 .map[data-lod="overview"] .world .kind-tag,
 .map[data-lod="overview"] .world .art-lines,
 .map[data-lod="overview"] .world .art-desc,
-.map[data-lod="overview"] .world .tile .wire-pill {
+.map[data-lod="overview"] .world .tile .wire-pill:not(.public) {
   display: none;
 }
 .map[data-lod="overview"] .world .tile {
@@ -1832,9 +1832,14 @@ button.chip:hover .chip-tag {
   width: 11px;
   height: 11px;
 }
-.map[data-lod="overview"] .world .tile .tier-mark {
+.map[data-lod="overview"] .world .tile .tier-mark,
+.map[data-lod="overview"] .world .tile .wire-pill.public {
   padding: 2px 7px;
   font-size: 13px;
+}
+.map[data-lod="overview"] .world .tile .wire-pill.public .icon {
+  width: 11px;
+  height: 11px;
 }
 .map[data-lod="overview"] .world .tile.s1x1 {
   gap: 5px;

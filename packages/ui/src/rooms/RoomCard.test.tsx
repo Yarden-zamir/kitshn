@@ -24,6 +24,7 @@ describe("card tile tooltips", () => {
     expect(tipOf(within(trek).getByRole("img", { name: /trek-site is online/ }))).toBe("Online");
     // No separate PUBLIC sticker on card tiles; instead the direct-Wire pill turns green when it makes the card public.
     expect(within(trek).queryByText("PUBLIC")).toBeNull();
+    expect(trek.getAttribute("aria-label")).toContain("public");
     const trekPill = within(trek).getByLabelText("1 direct Wire, makes this card public");
     expect(trekPill.classList.contains("public")).toBe(true);
     expect(tipOf(trekPill)).toBe(PUBLIC_WIRE_TIP);

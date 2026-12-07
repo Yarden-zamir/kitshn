@@ -83,7 +83,7 @@ export function FolderWindow(props: FolderWindowProps) {
             </button>
           </Tooltip>
         )}
-        {wirePill(props.directWires, "Folder", true, props.directPublic)}
+        {wirePill(props.directWires, "Folder", { directPublic: props.directPublic })}
         <Button size="sm" onClick={props.onAccess}>
           Access
         </Button>

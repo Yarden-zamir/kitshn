@@ -19,7 +19,7 @@
   border-left: 4px solid var(--sc);
   transition: background 140ms;
 }
-/* A Wire of `everyone` (anyone on the internet) reads green wherever the map shows it, as the PUBLIC tag does. */
+/* A Wire of `everyone` (anyone on the internet) reads green wherever the map shows it, as the public Wire pill does. */
 .chip.everyone {
   background: color-mix(in srgb, var(--green) 35%, var(--surface));
 }

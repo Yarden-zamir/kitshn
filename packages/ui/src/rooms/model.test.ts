@@ -79,6 +79,43 @@ describe("rooms view model", () => {
       new Set(["card:trek-site", "room:previews"]),
     );
 
+    // A card in Private with a direct everyone Wire, or reached via a Member set containing everyone, is marked.
+    const privateAndSet = buildGraph({
+      ...base.graph,
+      members: [
+        ...base.graph.members,
+        { kind: "set", id: "guests" as MemberId, name: "Guests", memberIds: [EVERYONE_MEMBER_ID] },
+      ],
+      wires: [
+        ...base.graph.wires,
+        {
+          id: "w-private-everyone" as WireId,
+          targetKind: "card",
+          targetId: card("notes-page"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+        {
+          id: "w-set-everyone" as WireId,
+          targetKind: "card",
+          targetId: card("minecraft"),
+          who: "guests" as MemberId,
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    });
+    expect(directPublicTargetKeys(privateAndSet, NOW)).toEqual(
+      new Set(["card:trek-site", "card:notes-page", "card:minecraft"]),
+    );
+
     // Expired, passkey-gated, asks-gated or scoped-ops everyone Wires do not make a card public.
     const nonPublicDirect = buildGraph({
       ...base.graph,
@@ -104,6 +141,28 @@ describe("rooms view model", () => {
           ops: null,
           needsPasskey: false,
           asks: "you" as MemberId,
+          endsAt: null,
+        },
+        {
+          id: "w-passkey" as WireId,
+          targetKind: "card",
+          targetId: card("notes-page"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: null,
+          needsPasskey: true,
+          asks: null,
+          endsAt: null,
+        },
+        {
+          id: "w-scoped" as WireId,
+          targetKind: "card",
+          targetId: card("trip-video"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: ["card.read"],
+          needsPasskey: false,
+          asks: null,
           endsAt: null,
         },
       ],

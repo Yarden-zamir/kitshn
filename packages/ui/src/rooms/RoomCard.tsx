@@ -98,7 +98,14 @@ const tip = (on: boolean, content: string, element: ReactElement<{ "aria-describ
   on ? <Tooltip content={content}>{element}</Tooltip> : element;
 
 /** The `⚡ N` pill of the direct Wires on a card or Folder. Turns green when a direct Wire makes it public. */
-export const wirePill = (count: number, on: "card" | "Folder", tips = true, directPublic = false) =>
+export const wirePill = (
+  count: number,
+  on: "card" | "Folder",
+  {
+    tips = true,
+    directPublic = false,
+  }: { readonly tips?: boolean | undefined; readonly directPublic?: boolean | undefined } = {},
+) =>
   count > 0 &&
   tip(
     tips,
@@ -185,7 +192,7 @@ export interface TileFaceProps {
   readonly w: number;
   readonly h: number;
   readonly activity: Activity | undefined;
-  /** Tier, public and Wire marks. The drag ghost shows none. */
+  /** Tier and direct-Wire marks. The drag ghost shows none. */
   readonly marks?: ReactNode;
   /** Tooltips on the icon and the status LED. The drag ghost shows none. */
   readonly tips: boolean;
@@ -416,6 +423,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           card.kind,
           face.status,
           ...(props.lit ? [] : ["private"]),
+          ...(props.directPublic ? ["public"] : []),
           ...(activity ? [activityLabel(activity)] : []),
           ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
         ].join(", ")}
@@ -460,7 +468,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           marks={
             <>
               {reachMark(props.reach)}
-              {wirePill(props.directWires, "card", tips, props.directPublic)}
+              {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>
           }
@@ -607,6 +615,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
       tabIndex={0}
       aria-label={[
         `Folder ${room.name}, ${cards.length} cards`,
+        ...(props.directPublic ? ["public"] : []),
         ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
       ].join(", ")}
       aria-expanded={props.open}
@@ -638,7 +647,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         marks={
           <>
             {reachMark(props.reach)}
-            {wirePill(props.directWires, "Folder", tips, props.directPublic)}
+            {wirePill(props.directWires, "Folder", { tips, directPublic: props.directPublic })}
             {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
           </>
         }
