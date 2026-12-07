@@ -1,0 +1,129 @@
+// The op contracts of safe Compose deploys (#384): `compose.restart` and `compose.rollback` (machine ops of the
+// `compose` plugin) and `deploy.redeploy` (a kernel op of the `deploy` plugin), with the release record that a deploy
+// Job keeps (`DeployMetaSchema`) and the state of an app card (`CardDeployStateSchema`, `CardConfigDriftSchema`). The MCP server lists
+// the machine ops as static tools; the CLI and the UI import the types through `@kitshn/core/client`.
+import { Schema } from "effect";
+import {
+  COMMIT_SHA,
+  COMPOSE_RESTART_ASK,
+  COMPOSE_ROLLBACK_ASK,
+  DEPLOY_REDEPLOY_ASK,
+  DEPLOY_SLOTS,
+  DEPLOY_STRATEGIES,
+  IMAGE_DIGEST,
+  RELEASE_TAG,
+} from "./deploys.ts";
+import type { AskTemplate } from "./ask.ts";
+import type { Level } from "./model.ts";
+import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
+
+const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
+export const ReleaseTagSchema = Schema.String.check(Schema.isPattern(RELEASE_TAG));
+export const CommitShaSchema = Schema.String.check(Schema.isPattern(COMMIT_SHA));
+export const ImageDigestSchema = Schema.String.check(Schema.isPattern(IMAGE_DIGEST));
+export const DeployStrategySchema = Schema.Literals(DEPLOY_STRATEGIES);
+export const DeploySlotSchema = Schema.Literals(DEPLOY_SLOTS);
+const ServiceName = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/));
+/** The values that a rollback starts the release with. They go to `docker compose` only, never to disk. */
+const Env = Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(32_768))).check(
+  Schema.isMaxProperties(200),
+);
+
+/**
+ * What one deploy, rollback or restart left running, as the daemon reports it and the Job keeps it in `progress`.
+ * `retainedReleases`: the releases that the machine still keeps for rollback after this Job, newest first.
+ */
+export const DeployMetaSchema = Schema.Struct({
+  releaseTag: ReleaseTagSchema,
+  previousReleaseTag: Schema.NullOr(ReleaseTagSchema),
+  commit: Schema.NullOr(CommitShaSchema),
+  imageDigest: Schema.NullOr(ImageDigestSchema),
+  strategy: DeployStrategySchema,
+  slot: Schema.NullOr(DeploySlotSchema),
+  retainedReleases: Schema.Array(ReleaseTagSchema).check(Schema.isMaxLength(20)),
+});
+
+/** `card.body.deploy`: the release that runs now, from the last Job that changed it. */
+export const CardDeployStateSchema = Schema.Struct({
+  activeRelease: ReleaseTagSchema,
+  retainedReleases: Schema.Array(ReleaseTagSchema),
+  strategy: DeployStrategySchema,
+  commit: Schema.NullOr(CommitShaSchema),
+  at: Time,
+});
+
+/** `card.body.configDrift`: a store that the app reads changed after its last deploy. Names stores, never values. */
+export const CardConfigDriftSchema = Schema.Struct({
+  since: Time,
+  stores: Schema.Array(CardId).check(Schema.isMaxLength(50)),
+});
+
+const RedeployOutput = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("machine"), releaseTag: ReleaseTagSchema, jobId: Text }),
+  Schema.Struct({ mode: Schema.Literal("github-dispatch"), repo: Text, branch: Text, url: Text }),
+  Schema.Struct({ mode: Schema.Literal("cli-required"), command: Text }),
+]);
+
+export interface ComposeOpDef<I extends Schema.Top, O extends Schema.Top> {
+  readonly input: I;
+  readonly output: O;
+  readonly level: Level;
+  readonly description: string;
+  readonly ask: AskTemplate;
+}
+const defineComposeOp = <I extends Schema.Top, O extends Schema.Top>(def: ComposeOpDef<I, O>) => def;
+
+export const composeOps = {
+  "compose.restart": defineComposeOp({
+    input: Schema.Struct({ cardId: CardId, service: Schema.optionalKey(ServiceName) }),
+    output: Schema.Struct({
+      restarted: Schema.Literal(true),
+      activeSlot: Schema.NullOr(DeploySlotSchema),
+      releaseTag: Schema.NullOr(ReleaseTagSchema),
+    }),
+    level: "control",
+    description:
+      "Restart the running containers of a Compose app card (its active slot), or only one service. No rebuild.",
+    ask: COMPOSE_RESTART_ASK,
+  }),
+  "compose.rollback": defineComposeOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      /** Missing: the release before the active one. */
+      releaseTag: Schema.optionalKey(ReleaseTagSchema),
+      /** Missing: kitshn reads the values from the stores of the app, which the caller must be able to use. */
+      env: Schema.optionalKey(Env),
+    }),
+    output: Schema.Struct({
+      releaseTag: ReleaseTagSchema,
+      previousReleaseTag: Schema.NullOr(ReleaseTagSchema),
+      commit: Schema.NullOr(CommitShaSchema),
+      imageDigest: Schema.NullOr(ImageDigestSchema),
+      strategy: DeployStrategySchema,
+      retainedReleases: Schema.Array(ReleaseTagSchema),
+    }),
+    level: "control",
+    description:
+      "Start a release that the machine kept (default: the one before the active release) with no rebuild. A blue-green app switches only after its health check passes.",
+    ask: COMPOSE_ROLLBACK_ASK,
+  }),
+  "deploy.redeploy": defineComposeOp({
+    input: Schema.Struct({ cardId: CardId, rebuild: Schema.optionalKey(Schema.Boolean) }),
+    output: RedeployOutput,
+    level: "control",
+    description:
+      "Redeploy an app card with its current store values: on its machine from the active release when kitshn holds every key, else through its GitHub workflow, else it answers the CLI command to run.",
+    ask: DEPLOY_REDEPLOY_ASK,
+  }),
+};
+
+type ComposeOps = typeof composeOps;
+export type ComposeOpName = keyof ComposeOps;
+export type ComposeOpRequest<K extends ComposeOpName> = ComposeOps[K]["input"]["Encoded"];
+export type ComposeOpOutput<K extends ComposeOpName> = ComposeOps[K]["output"]["Type"];
+export type DeployMeta = typeof DeployMetaSchema.Type;
+export type CardDeployState = typeof CardDeployStateSchema.Type;
+export type CardConfigDrift = typeof CardConfigDriftSchema.Type;
+export type RedeployOutput = typeof RedeployOutput.Type;
+/** The compose ops that run on a machine, which the MCP server lists as static tools. */
+export const COMPOSE_MACHINE_OPS = ["compose.restart", "compose.rollback"] as const satisfies readonly ComposeOpName[];

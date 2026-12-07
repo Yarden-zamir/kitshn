@@ -344,6 +344,19 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
     "ALTER TABLE rooms DROP COLUMN public",
     "ALTER TABLE cards DROP COLUMN public",
   ],
+  // Safe Compose deploys (#384): `jobs` takes the kinds `rollback` and `restart`. It rolls forward only: an older Worker
+  // cannot read those kinds. SQLite cannot change a CHECK, so the table is rebuilt with every column.
+  [
+    jobsTable("jobs_next"),
+    `INSERT INTO jobs_next (id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal,
+       ended_at, notify)
+     SELECT id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal, ended_at,
+       notify FROM jobs`,
+    "DROP TABLE jobs",
+    "ALTER TABLE jobs_next RENAME TO jobs",
+    "CREATE INDEX jobs_place_state ON jobs (place_id, state)",
+    "CREATE INDEX jobs_created_at ON jobs (created_at)",
+  ],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;

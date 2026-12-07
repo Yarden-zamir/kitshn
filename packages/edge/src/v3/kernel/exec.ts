@@ -12,6 +12,8 @@ import {
   actionAsk,
   actionOp,
   actionOpInput,
+  DeployMetaSchema,
+  type DeployMeta,
   askBinding,
   cardTarget,
   decodeExecOpInput,
@@ -191,7 +193,15 @@ export const jobView = (graph: Graph, job: store.Job): JobView =>
     signal: job.signal ?? null,
     createdAt: job.createdAt,
     endedAt: job.endedAt ?? null,
+    deploy: deployOf(job.progress),
   }) as JobView;
+
+/** The release record that a deploy, rollback or restart Job keeps in `progress.deploy`, or null. */
+export const deployOf = (progress: store.Json | null): DeployMeta | null => {
+  if (typeof progress !== "object" || progress === null || Array.isArray(progress)) return null;
+  const decoded = Schema.decodeUnknownOption(DeployMetaSchema)((progress as Record<string, store.Json>)["deploy"]);
+  return Option.isSome(decoded) ? decoded.value : null;
+};
 
 /** The live event of a Job. */
 export const jobEvent = (job: store.Job): Broadcast => ({

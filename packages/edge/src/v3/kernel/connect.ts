@@ -402,6 +402,8 @@ const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
 /** The job kinds that a `call` op of a machine plugin records, by its short name. `remove` is the teardown of a card. */
 const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
   deploy: "deploy",
+  rollback: "rollback",
+  restart: "restart",
   backup: "backup",
   restore: "restore",
   teardown: "teardown",
@@ -470,6 +472,8 @@ export class ConnectBridge {
       redeem: async () => ({ ok: false, error: "This kitshn takes no Sessions." }),
       sshCaPublicKey: async () => null,
     },
+    /** A job that `sendJob` sent ended (a Compose bundle deploy writes its release state). */
+    private readonly jobDone: (job: store.Job) => void = () => {},
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -934,13 +938,19 @@ export class ConnectBridge {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, String(message.id));
     if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
-    const { ok, output, backup } = message.result;
+    const { ok, output, backup, deploy } = message.result;
     const bundleId =
       isObject(job.progress) && typeof job.progress["bundleId"] === "string"
         ? job.progress["bundleId"]
         : null;
     const progress =
-      backup === undefined ? job.progress : { ...(isObject(job.progress) ? job.progress : {}), ...backup };
+      backup === undefined && deploy === undefined
+        ? job.progress
+        : {
+            ...(isObject(job.progress) ? job.progress : {}),
+            ...backup,
+            ...(deploy === undefined ? {} : { deploy: deploy as unknown as store.Json }),
+          };
     const next: store.Job = {
       ...job,
       state: ok ? "succeeded" : "failed",
@@ -948,6 +958,7 @@ export class ConnectBridge {
       progress,
     };
     store.putJob(sql, next);
+    this.jobDone(next);
     if (!ok && output !== "" && readJobOutputState(sql, job.id).offset === 0) {
       appendJobOutput(sql, job.id, output.slice(-JOB_SUMMARY_MAX_CHARS));
     }

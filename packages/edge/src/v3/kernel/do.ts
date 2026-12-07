@@ -46,12 +46,12 @@ import {
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { sqlAllowedRuns } from "../plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { answerableAsks, answersAsk, askUrl, askView, callerAsks, sha256Hex, type AskSpec } from "./asks.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { deployOf, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
@@ -73,7 +73,8 @@ import {
   type HostClaimant,
 } from "./zones.ts";
 import { envOfCard, recipeCards } from "./recipes.ts";
-import type { StoreApps } from "../plugins/stores.ts";
+import type { StoreApps, StoresConfig } from "../plugins/stores.ts";
+import { deployed, envChanged, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   reconcileCloudflare,
@@ -427,6 +428,43 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected masterKey(): string | null {
     return null;
+  }
+
+  /** What the `stores` plugin and the drift check read; null without KITSHN_STORES_KEY. */
+  protected storesConfig(sql: SqlStorage): StoresConfig | null {
+    const masterKey = this.masterKey();
+    if (masterKey === null) return null;
+    return {
+      masterKey,
+      cards: sqlCards(sql),
+      rows: sqlValues(sql),
+      apps: this.storeApps(sql),
+      onEnvChange: (change) => envChanged(this.driftDeps(), change),
+    };
+  }
+
+  private driftDeps(): DriftDeps {
+    const sql = this.ctx.storage.sql;
+    return {
+      sql,
+      stores: this.storesConfig(sql),
+      now: () => Date.now(),
+      changed: () => this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+    };
+  }
+
+  /**
+   * A Job ended. A deploy or rollback of an app that succeeded stores the release that runs now and the fingerprint of
+   * its env, which clears its drift (#384). A failure here only logs: the Job itself succeeded.
+   */
+  protected async jobDone(job: store.Job): Promise<void> {
+    if (job.state !== "succeeded" || job.cardId === null) return;
+    if (job.kind !== "deploy" && job.kind !== "rollback") return;
+    try {
+      await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
+    } catch (error) {
+      console.error(`v3 deploy state of ${job.cardId} not saved`, error);
+    }
   }
 
   /** K-1714: the key of `askBinding`, derived once per instance. */
@@ -1093,6 +1131,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   return ca === null ? null : caPublicLine(ca);
                 },
               },
+              (job) => void this.jobDone(job),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -1755,6 +1794,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
+      onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),
       joinsMachines: this.accountApi() !== null,

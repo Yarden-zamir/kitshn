@@ -40,7 +40,7 @@ import {
   type GithubVerifyConfig,
 } from "./plugins/github.ts";
 import { rerunWorkflowRun } from "./plugins/github-app.ts";
-import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "./plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlCfKv } from "./plugins/sql.ts";
 import { storesPlugin } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 import { PASS_PARAM, SESSION_PATH } from "@kitshn/core";
@@ -210,14 +210,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
             }),
-      env.KITSHN_STORES_KEY
-        ? storesPlugin({
-            masterKey: env.KITSHN_STORES_KEY,
-            cards,
-            rows: sqlValues(sql),
-            apps: this.storeApps(sql),
-          })
-        : off("stores", "KITSHN_STORES_KEY"),
+      ((stores) => (stores === null ? off("stores", "KITSHN_STORES_KEY") : storesPlugin(stores)))(
+        this.storesConfig(sql),
+      ),
       env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID
         ? cfAppPlugin({
             accountId: env.CLOUDFLARE_ACCOUNT_ID,
