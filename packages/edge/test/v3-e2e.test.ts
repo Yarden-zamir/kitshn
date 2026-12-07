@@ -4555,3 +4555,162 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 });
+
+describe("machine metrics and Compose health (protocol 4.1)", () => {
+  /** A daemon of protocol 4.1 that answers every `stats` request with `data`. */
+  async function statsDaemon(protocol = V3_PROTOCOL) {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    await answer(daemon, key, protocol);
+    daemon.send({ type: "status", version: "3.0.0", os: "linux", plugins: [] });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type !== "stats") return;
+      const target = message["target"] as { kind: string };
+      daemon.send({
+        type: "result",
+        id: message["id"],
+        ok: true,
+        data:
+          target.kind === "place"
+            ? { intervalMs: 30_000, cpuCores: 4, memTotalBytes: 8e9, samples: [] }
+            : {
+                intervalMs: 180_000,
+                samples: [{ at: Date.now(), cpuPct: 12, memUsedBytes: 1e6, memLimitBytes: 0 }],
+                containers: [],
+                health: null,
+                previewLimits: null,
+              },
+      });
+    });
+    await daemon.next("grants");
+    return daemon;
+  }
+
+  it("answers compose.stats and place.stats at view from the daemon, with the deploys of the window", async () => {
+    const daemon = await statsDaemon();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    await runInDurableObject(object, (_, durable) => {
+      durable.storage.sql.exec(
+        `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
+         VALUES ('deploy-1', 'vps-1', 'groceries', 'deploy', 'owner', 'succeeded', NULL, NULL, ?)`,
+        Date.now() - 60_000,
+      );
+    });
+    // partner sees `groceries` through the household set, but not the machine.
+    const stats = await op("partner", "compose.stats", { cardId: "groceries", window: "6h" });
+    expect(stats.status).toBe(200);
+    expect(stats.body.data).toMatchObject({
+      cardId: "groceries",
+      placeId: "vps-1",
+      window: "6h",
+      intervalMs: 180_000,
+      deploys: [{ jobId: "deploy-1", state: "succeeded" }],
+    });
+    expect(daemon.messages.find((message) => message.type === "stats")).toMatchObject({
+      target: { kind: "compose", cardId: "groceries" },
+      windowMs: 21_600_000,
+      maxPoints: 120,
+    });
+    expect((await op("partner", "place.stats", { cardId: "vps-1" })).status).toBe(403);
+    const place = await op("owner", "place.stats", { cardId: "vps-1", window: "1h", maxPoints: 60 });
+    expect(place.body.data).toMatchObject({ cardId: "vps-1", cpuCores: 4, deploys: [{ jobId: "deploy-1" }] });
+    // The wrong kind of card, and a card that does not exist.
+    expect((await op("owner", "compose.stats", { cardId: "vps-1" })).status).toBe(400);
+    expect((await op("owner", "place.stats", { cardId: "nope" })).status).toBe(404);
+    daemon.socket.close();
+  });
+
+  it("forwards a preview cap only for a preview card, never for production (K-906)", async () => {
+    const daemon = await statsDaemon();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    await runInDurableObject(object, (_, durable) =>
+      putCard(durable.storage.sql, {
+        id: "groceries-pr-7",
+        kind: "compose-app",
+        placeId: "vps-1",
+        roomId: "family",
+        body: { previewOf: "groceries", pr: 7 },
+      }),
+    );
+    const deploy = async (cardId: string, hostname: string) => {
+      const bundleId = crypto.randomUUID();
+      await runInDurableObject(object, (_, durable) =>
+        putBundleRecord(durable.storage.sql, bundleId, {
+          cardId: cardId as never,
+          placeId: "vps-1" as never,
+          createdAt: Date.now(),
+        }),
+      );
+      const seen = daemon.messages.length;
+      const started = await op("owner", "deploy.compose_start", {
+        cardId,
+        bundleId,
+        file: "compose.yaml",
+        hostnames: [hostname],
+        port: null,
+        environment: "production",
+        recipeKey: "groceries",
+        env: {},
+        dump: null,
+        previewLimits: { cpus: 1, memory: "512m" },
+      });
+      expect([started.status, JSON.stringify(started.body)]).toEqual([200, expect.anything()]);
+      return (await daemon.next("job", seen))["command"] as Record<string, unknown>;
+    };
+    const prod = await deploy("groceries", "groceries.example.com");
+    expect(prod).not.toHaveProperty("previewGroup");
+    expect(prod).not.toHaveProperty("previewLimits");
+    const preview = await deploy("groceries-pr-7", "groceries-pr-7.example.com");
+    expect(preview).toMatchObject({
+      previewGroup: "groceries",
+      previewLimits: { cpus: 1, memoryBytes: 512 * 1024 * 1024 },
+    });
+    daemon.socket.close();
+  });
+
+  it("answers offline for a daemon of protocol 4.0 and sends it no stats request", async () => {
+    const daemon = await statsDaemon("4.0.0");
+    const stats = await op("owner", "compose.stats", { cardId: "groceries" });
+    expect(stats.status).toBe(503);
+    expect(daemon.messages.some((message) => message.type === "stats")).toBe(false);
+    daemon.socket.close();
+  });
+
+  it("keeps a problem in plugin_kv, shows it in /api/state, pushes it to tabs that see the card, and writes nothing for the same state", async () => {
+    const daemon = await statsDaemon();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const tab = await send("partner", "/ws", { headers: { upgrade: "websocket" } });
+    const socket = tab.webSocket!;
+    socket.accept();
+    const events: Array<{ type: string; cardId?: string; health?: unknown }> = [];
+    socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
+    const oom = { state: "oom-killed", since: Date.now(), service: "web", restarts: 0, exitCode: 137 };
+    // A card of another place is dropped: `minecraft` is a port card.
+    daemon.send({ type: "card-health-sync", cards: { groceries: oom, minecraft: oom } });
+    await until(() => events.some((event) => event.type === "card.health"), "a card.health event");
+    expect(events.filter((event) => event.type === "card.health")).toEqual([
+      { type: "card.health", cardId: "groceries", health: oom },
+    ]);
+    expect((await state("partner")).cardHealth).toEqual({ groceries: oom });
+    await runInDurableObject(object, async (_, durable) => {
+      const { applyCardHealthSync, seesCard, storedHealth } = await import("../src/v3/kernel/stats.ts");
+      const sql = durable.storage.sql;
+      const graph = loadGraph(sql);
+      expect(storedHealth(sql, "vps-1" as never)).toEqual({ groceries: oom });
+      // A steady-state reconnect changes nothing, so nothing is written or pushed.
+      expect(applyCardHealthSync(sql, graph, "vps-1" as never, { groceries: oom })).toEqual([]);
+      expect(seesCard(graph, "partner" as never, "groceries" as never, Date.now())).toBe(true);
+      expect(seesCard(graph, "partner" as never, "vps-1" as never, Date.now())).toBe(false);
+    });
+    daemon.send({ type: "card-health", cardId: "groceries", health: null });
+    await until(() => events.filter((event) => event.type === "card.health").length === 2, "the recovery");
+    await runInDurableObject(object, (_, durable) => {
+      expect(getPluginKv(durable.storage.sql, "card-health", "vps-1")).toBeNull();
+    });
+    expect((await state("owner")).cardHealth).toEqual({});
+    socket.close();
+    daemon.socket.close();
+  });
+});

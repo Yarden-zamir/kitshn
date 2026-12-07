@@ -41,6 +41,7 @@ import {
   type LoadedRecipe,
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
+import { stats, windowOf } from "./stats.ts";
 import {
   ENSURED_FIELDS,
   FIELD_TARGETS,
@@ -87,6 +88,9 @@ kitshn forward <machine> <port>[:<local>]      forward a TCP port of a machine t
 kitshn connect <port card> [--port <local>]    connect to a port card on localhost
 kitshn cp <from> <to>                          copy a file or folder into the folder <to>; one side is
                                                <machine>:<path>
+kitshn stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]
+                                               the CPU, memory and disk of a machine, or the CPU, memory,
+                                               health and preview cap of a Compose app; default 6h
 kitshn jobs <card> [<jobId>] [--json]          the Jobs of a card or machine, or one Job
 kitshn jobs logs|attach|stop <card> <jobId> [--follow] [--stdin]
                                                read the output of a Job, attach to it, or stop it
@@ -327,6 +331,9 @@ function prepareArtifact(
     );
 }
 
+/** The cap of a preview deploy, as the recipe writes it; empty for production. */
+type PreviewLimitsField = { readonly previewLimits?: NonNullable<NonNullable<App["previews"]>["limits"]> };
+
 async function deployComposeBundle(
   client: OpClient,
   dir: string,
@@ -338,6 +345,7 @@ async function deployComposeBundle(
   env: Record<string, string>,
   dump: { readonly service: string; readonly command: readonly string[] } | null,
   actions: NonNullable<App["actions"]>,
+  previewLimits: PreviewLimitsField,
   io: CliIo,
 ): Promise<string[]> {
   const archive = execFileSync(
@@ -365,6 +373,7 @@ async function deployComposeBundle(
     env,
     dump,
     actions,
+    ...previewLimits,
   })) as { jobId: string; machine: string };
   io.err(`kitshn: building and starting ${cardId} on ${started.machine} (job ${started.jobId})...`);
   let offset = 0;
@@ -525,6 +534,10 @@ async function deployApp(
       // Always sent, so an Action that the recipe drops leaves the card body too.
       const actions = app.actions ?? {};
       const text = readRepoFile(dir, compose.file);
+      // K-906: only a preview sends its cap; the Worker forwards it only for a preview card too.
+      const limits = app.previews?.limits;
+      const previewLimits: PreviewLimitsField =
+        previewHostname !== null && limits !== undefined ? { previewLimits: limits } : {};
       if (composeNeedsBuild(compose, text)) {
         return done(
           await deployComposeBundle(
@@ -538,6 +551,7 @@ async function deployApp(
             env,
             dump,
             actions,
+            previewLimits,
             io,
           ),
         );
@@ -553,6 +567,7 @@ async function deployApp(
         port: compose.port ?? null,
         dump,
         actions,
+        ...previewLimits,
       });
       return done(hostnames.map((h) => `https://${h}`));
     }
@@ -976,6 +991,8 @@ const OPTIONS = {
   timeout: { type: "string" },
   user: { type: "string" },
   follow: { type: "boolean" },
+  window: { type: "string" },
+  kind: { type: "string" },
 } as const;
 
 /** The commands that call kitshn, so they need a server and credentials. `check`, `types` and `try` call one only with --server. */
@@ -991,6 +1008,7 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "connect",
   "cp",
   "jobs",
+  "stats",
   "asks",
   "login",
 ]);
@@ -1171,6 +1189,18 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           follow: values.follow ?? false,
           stdin: values.stdin ?? false,
         });
+      }
+      case "stats": {
+        const name = rest[0] ?? usage("stats needs a machine or a Compose card.");
+        const window = windowOf(values.window);
+        const kind = values.kind;
+        const target =
+          kind === undefined
+            ? await remote.statsTarget(client, name)
+            : kind === "place" || kind === "compose"
+              ? ({ cardId: name, kind } as const)
+              : usage(`--kind takes place or compose, not ${kind}.`);
+        return await stats(client, io, target, window, values.json ?? false);
       }
       case "asks": {
         if (rest[0] === undefined) return (await remote.asks(target, values.json ?? false)) ?? EXIT.ok;

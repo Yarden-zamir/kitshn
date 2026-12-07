@@ -52,6 +52,7 @@ import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { isStatsOp, seesCard } from "./stats.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
@@ -1112,6 +1113,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (
       isOpName(name) ||
       isExecOp(name) ||
+      isStatsOp(name) ||
       edge.ops.has(name) ||
       edge.plugins.has(name.slice(0, name.indexOf(".")))
     )
@@ -1762,6 +1764,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<OpOutcome> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
+    const bridge = this.bridge();
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       registry: this.registryFor(name, input),
@@ -1771,6 +1774,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       onApprovedAsk: (spec) => this.approvedAsk(spec),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),
+      ...(bridge === null
+        ? {}
+        : { stats: { speaksStats: (placeId) => bridge.speaksStats(placeId), stats: bridge.stats } }),
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
     });
@@ -1801,11 +1807,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!(ACTIVE_JOB_STATES as readonly string[]).includes(event.state))
         this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
     }
+    let graph: Graph | null = null;
     for (const { event, to } of broadcasts) {
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
-          : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
+          : "card" in to
+            ? this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
+                graph ??= loadGraph(this.ctx.storage.sql);
+                const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
+                  MemberId | undefined;
+                return viewer !== undefined && seesCard(graph, viewer, to.card as CardId, Date.now());
+              })
+            : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
       for (const socket of sockets) {
         try {

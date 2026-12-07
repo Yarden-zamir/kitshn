@@ -1,7 +1,16 @@
 // The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the kernel OpRegistry and the
 // plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
 // (pillar 3).
-import { ASK_DURATIONS, execOps, kernelOps, opNames, type AskDuration, type ExecOpName } from "@kitshn/core";
+import {
+  ASK_DURATIONS,
+  execOps,
+  kernelOps,
+  opNames,
+  statsOpNames,
+  statsOps,
+  type AskDuration,
+  type ExecOpName,
+} from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
 import { INTENT_ARG, INTENT_MAX_CHARS } from "@kitshn/core";
@@ -97,13 +106,19 @@ export const execTools: readonly McpTool[] = EXEC_TOOLS.map((name) => {
   return tool(name, def.input, { description: def.description, read: "read" in def && def.read === true });
 });
 
+/** The stats ops: reads that an agent calls like any tool (`readOnlyHint`). */
+export const statsTools: readonly McpTool[] = statsOpNames.map((name) =>
+  tool(name, statsOps[name].input, { description: statsOps[name].description, read: true }),
+);
+
 /**
- * The kernel tools, the exec tools and every plugin `call` op. An op with a raw body needs HTTP (`/op/<name>`), so
+ * The kernel tools, the exec tools, the stats tools and every plugin `call` op. An op with a raw body needs HTTP (`/op/<name>`), so
  * JSON-RPC does not offer it.
  */
 export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...kernelTools,
   ...execTools,
+  ...statsTools,
   ...[...(registry?.ops.values() ?? [])]
     .filter(({ op }) => op.body !== "bytes")
     .map(({ name, op }) =>

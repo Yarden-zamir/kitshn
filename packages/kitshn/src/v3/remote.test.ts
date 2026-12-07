@@ -1131,3 +1131,90 @@ describe("Session routes", () => {
     });
   });
 });
+
+describe("kitshn stats", () => {
+  const placeData = {
+    cardId: "place-1",
+    window: "1h",
+    intervalMs: 30_000,
+    cpuCores: 4,
+    memTotalBytes: 8 * 1024 ** 3,
+    samples: [
+      {
+        at: 1,
+        cpuPct: 10,
+        memUsedBytes: 1024 ** 3,
+        diskUsedBytes: 10 * 1024 ** 3,
+        diskTotalBytes: 100 * 1024 ** 3,
+      },
+      {
+        at: 2,
+        cpuPct: 80,
+        memUsedBytes: 2 * 1024 ** 3,
+        diskUsedBytes: 11 * 1024 ** 3,
+        diskTotalBytes: 100 * 1024 ** 3,
+      },
+    ],
+    deploys: [],
+  };
+  const composeData = {
+    cardId: "web",
+    placeId: "place-1",
+    window: "6h",
+    intervalMs: 180_000,
+    samples: [{ at: 1, cpuPct: 50, memUsedBytes: 200 * 1024 ** 2, memLimitBytes: 0 }],
+    containers: [
+      {
+        name: "web-app-1",
+        service: "app",
+        state: "running",
+        health: null,
+        restarts: 2,
+        exitCode: 137,
+        oomKilled: true,
+        startedAt: 1,
+        cpuPct: 50,
+        memUsedBytes: 200 * 1024 ** 2,
+        memLimitBytes: 0,
+      },
+    ],
+    health: { state: "oom-killed", since: 1, service: "app", restarts: 2, exitCode: 137 },
+    previewLimits: {
+      group: "web",
+      cpus: 1,
+      memoryBytes: 256 * 1024 ** 2,
+      mode: "compose-divided",
+      effective: { cpus: 1, memoryBytes: 256 * 1024 ** 2 },
+      warning: "This darwin machine has no cgroup v2.",
+    },
+    deploys: [{ jobId: "7", at: 1, endedAt: 2, state: "succeeded" }],
+  };
+  const answer = (call: Recorded): Reply =>
+    call.path === "/op/place.stats"
+      ? run(placeData)
+      : call.path === "/op/compose.stats"
+        ? run(composeData)
+        : run({});
+
+  it("reads a machine by name with place.stats, and a Compose card with compose.stats", async () => {
+    expect(await cli(["stats", "box", "--window", "1h"], answer, null)).toBe(EXIT.ok);
+    expect(op("place.stats")?.input).toEqual({ cardId: "place-1", window: "1h" });
+    expect(lines.join("\n")).toContain("peak 80.0% of 4 cores");
+    lines = [];
+    expect(await cli(["stats", "web"], answer, null)).toBe(EXIT.ok);
+    expect(op("compose.stats")?.input).toEqual({ cardId: "web", window: "6h" });
+    const text = lines.join("\n");
+    expect(text).toContain("Health  oom-killed (app)");
+    expect(text).toContain("Preview cap  1 CPUs and 256 MiB for all previews of web (compose-divided)");
+    expect(text).toContain("Warning  This darwin machine has no cgroup v2.");
+  });
+
+  it("prints JSON with --json, takes --kind with no lookup, and refuses another card kind or window", async () => {
+    expect(await cli(["stats", "web", "--kind", "compose", "--json"], answer, null)).toBe(EXIT.ok);
+    expect(JSON.parse(lines.at(-1)!)).toEqual(composeData);
+    expect(server?.calls.some((call) => call.path === "/op/state.read")).toBe(false);
+    expect(await cli(["stats", "db"], answer, null)).toBe(EXIT.usage);
+    expect(await cli(["stats", "web", "--window", "7d"], answer, null)).toBe(EXIT.usage);
+    expect(await cli(["stats", "web", "--kind", "port"], answer, null)).toBe(EXIT.usage);
+  });
+});
