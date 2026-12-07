@@ -875,7 +875,7 @@ describe("kitshn login", () => {
     expect(lines.at(-1)).toContain("as me@example.com");
   });
 
-  it("prefers a connected v3 place over an offline or legacy place, and keeps --passkey working if sessions login fails", async () => {
+  it("prefers connected v3 places, tries the next candidate on failure, and keeps --passkey working when all fail", async () => {
     const mixed = {
       places: [
         { placeId: "old-box", name: "old", connected: false, protocol: "offline" },
@@ -885,17 +885,72 @@ describe("kitshn login", () => {
       cards: [],
       zone: "example.com",
     };
-    const store = memory();
-    const { code, urls, origin } = await login(["--passkey"], mixed, store, async (url) => {
-      if (url.startsWith("https://kitshn-s-")) throw new Error("DNS resolution failed");
+    const fallbackStore = memory();
+    const fallback = await login(["--passkey"], mixed, fallbackStore, async (url) => {
+      if (url === "https://kitshn-s-live-box.example.com/") throw new Error("DNS resolution failed.");
       return live;
     });
-    expect(code).toBe(EXIT.ok);
-    expect(urls).toEqual([`${origin}/`, "https://kitshn-s-live-box.example.com/", `${origin}/op/passkey/`]);
-    expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: null, passkey: live });
+    expect(fallback.code).toBe(EXIT.ok);
+    expect(fallback.urls).toEqual([
+      `${fallback.origin}/`,
+      "https://kitshn-s-live-box.example.com/",
+      "https://kitshn-s-old-box.example.com/",
+      `${fallback.origin}/op/passkey/`,
+    ]);
+    expect(fallbackStore.tokens.get(fallback.origin)).toEqual({
+      kitshn: live,
+      sessions: live,
+      passkey: live,
+    });
+
+    const failedStore = memory();
+    const failed = await login(["--passkey"], mixed, failedStore, async (url) => {
+      if (url.startsWith("https://kitshn-s-")) throw new Error("DNS resolution failed.");
+      return live;
+    });
+    expect(failed.code).toBe(EXIT.ok);
+    expect(failed.urls).toEqual([
+      `${failed.origin}/`,
+      "https://kitshn-s-live-box.example.com/",
+      "https://kitshn-s-old-box.example.com/",
+      `${failed.origin}/op/passkey/`,
+    ]);
+    expect(failedStore.tokens.get(failed.origin)).toEqual({ kitshn: live, sessions: null, passkey: live });
     expect(lines.at(-1)).toContain(
-      "skipped sessions login (kitshn-s-live-box.example.com): DNS resolution failed",
+      "skipped sessions login (kitshn-s-old-box.example.com): DNS resolution failed. Run kitshn login again once a session host is reachable",
     );
+  });
+
+  it("keeps a live matching sessions token on sessions login failure, and drops an expired or other-user one", async () => {
+    const one = {
+      places: [{ placeId: "live-box", name: "live", connected: true, protocol: "v3" }],
+      cards: [],
+      zone: "example.com",
+    };
+    const failSessions = async (url: string) => {
+      if (url.startsWith("https://kitshn-s-")) throw new Error("Access timeout.");
+      return live;
+    };
+    const existing = jwt({ exp: Math.floor(Date.now() / 1000) + 7200, email: "me@example.com" });
+    const otherUser = jwt({ exp: Math.floor(Date.now() / 1000) + 7200, email: "other@example.com" });
+    const expired = jwt({ exp: 1, email: "me@example.com" });
+
+    for (const [prior, expected] of [
+      [existing, existing],
+      [otherUser, null],
+      [expired, null],
+    ] as const) {
+      const store = memory();
+      // Pre-populate whatever origin fakeKitshn binds to by wrapping read to return the prior token.
+      const seeded: LoginStore = {
+        read: async () => ({ kitshn: live, sessions: prior, passkey: null }),
+        write: store.write,
+      };
+      const result = await login(["--passkey"], one, seeded, failSessions);
+      expect(result.code).toBe(EXIT.ok);
+      expect(store.tokens.get(result.origin)).toEqual({ kitshn: live, sessions: expected, passkey: live });
+      if (expected !== null) expect(lines.at(-1)).toContain("kept your existing sessions token");
+    }
   });
 
   it("finds the sessions app for a guest that sees only a card on a machine, and needs no plugins.list", async () => {

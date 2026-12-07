@@ -2788,7 +2788,7 @@ describe("tunnel rules of placed cards (#348)", () => {
       sql.exec(
         "INSERT OR REPLACE INTO plugin_kv (plugin_kind, scope_key, blob) VALUES (?, ?, ?)",
         "daemon-exposures",
-        "vps-1/session",
+        "vps-1/exec",
         new TextEncoder().encode(
           JSON.stringify([
             {
@@ -2820,8 +2820,13 @@ describe("tunnel rules of placed cards (#348)", () => {
       body: {
         domain: "kitshn-s-vps-1.example.com",
         destinations: [{ type: "public", uri: "kitshn-s-vps-1.example.com" }],
+        eager_redirect_cookie_setting: false,
       },
     });
+    const dnsHosts = cf.calls.flatMap((call) =>
+      call.op === "put" && call.kind === "dns" ? [(call.body as { name?: string }).name] : [],
+    );
+    expect(dnsHosts).toEqual(["kitshn-s-vps-1.example.com"]);
   });
 
   it("holds the tunnels and sets a retry when the first read of the Access applications fails", async () => {

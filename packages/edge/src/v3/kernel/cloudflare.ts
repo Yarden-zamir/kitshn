@@ -515,10 +515,13 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
 
 /**
  * Who the `kitshn sessions` app admits (section 2.2): every person leaf, the service token of every token leaf and of
- * every machine, and the relay token of the Worker. Its hosts are only the session hosts present in `exposures` (so
- * every host in `self_hosted_domains` has a reconciled DNS CNAME and tunnel ingress: Cloudflare Access chains login
- * callbacks across all `self_hosted_domains`, so one unresolvable host breaks login for every machine). null without a
- * zone. A leaf with no service token id stays out, as in `policiesOf`.
+ * every machine, and the relay token of the Worker. Its hosts are only the session hosts present in `exposures`, so
+ * unexposed machines never enter `self_hosted_domains` (where an unresolvable host would break login when Cloudflare
+ * Access's eager redirect cookie setting is on, or if chosen as `domain`). Known limit: `exposures` reflects planned
+ * rather than already-applied DNS/tunnel records, so a host whose DNS/tunnel apply is still retrying is included;
+ * `eager_redirect_cookie_setting: false` on `kitshn sessions` prevents it from blocking other hosts. Revisit if
+ * `sessionsAccess` should filter by applied DNS rows in `cf_objects`. null without a zone. A leaf with no service
+ * token id stays out, as in `policiesOf`.
  */
 export function sessionsAccess(
   graph: Graph,
@@ -567,10 +570,10 @@ export async function reconcileCloudflare(input: {
   const tunnels = placedTunnels(sql, graph, config);
   const serviceTokenId = serviceTokenIds(sql, graph);
   const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null, exposures);
-  // Every exposure and every placed card may need an Access application, which the engine may adopt. The sessions app
-  // lists only machines whose session host is in `exposures` (DNS + tunnel ingress).
+  // Every exposure and every placed card may need an Access application, which the engine may adopt. `sessions.hostnames`
+  // is a subset of `exposures`, so `exposures.length > 0` already covers the sessions app.
   const listed =
-    tunnels.size > 0 || exposures.length > 0 || (sessions?.hostnames.length ?? 0) > 0
+    tunnels.size > 0 || exposures.length > 0
       ? await listedAccessApps(sql, config.client, now)
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;

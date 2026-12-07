@@ -968,12 +968,12 @@ export async function waitAsk(remote: Remote, value: string, timeoutMs: number |
 // ── login ───────────────────────────────────────────────────────────────────
 
 /**
- * The session host of a machine that this person reaches: any of them gives the token of the `kitshn sessions` app.
- * Prefers a connected v3 machine first (guaranteed to have an exposed session host), then non-legacy places, then the
- * machines of visible cards (for guests that see cards without their place card).
+ * Candidate session hosts of machines that this person reaches, in preference order: any of them gives the token of
+ * the `kitshn sessions` app. Prefers connected v3 machines first (most likely to have an exposed session host), then
+ * other non-legacy places, then the machines of visible cards (for guests that see cards without their place card).
  */
-function anySessionHost(state: Awaited<ReturnType<typeof readState>>): string | null {
-  if (state.zone === null) return null;
+function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
+  if (state.zone === null) return [];
   const legacyPlaces = new Set(
     state.places.filter((place) => place.protocol === "legacy").map((place) => place.placeId),
   );
@@ -988,17 +988,22 @@ function anySessionHost(state: Awaited<ReturnType<typeof readState>>): string | 
       .map((card) => card.placeId)
       .filter((placeId): placeId is string => placeId !== null && !legacyPlaces.has(placeId)),
   ];
+  const seen = new Set<string>();
+  const hosts: string[] = [];
   for (const placeId of placeIds) {
     const host = placeId === "" ? null : sessionHostname(placeId, state.zone);
-    if (host !== null) return host;
+    if (host !== null && !seen.has(host)) {
+      seen.add(host);
+      hosts.push(host);
+    }
   }
-  return null;
+  return hosts;
 }
 
 /**
  * `kitshn login [--passkey]`: the Access login of a person to the kitshn host, then to the `kitshn sessions` app (one
  * app for every session host, so one token opens a Session to each), and with `--passkey` to the passkey route.
- * A failed sessions login warns and continues so `--passkey` and `/op` logins still succeed when a session host is down.
+ * A failed sessions login warns and continues so `--passkey` and `/op` logins still succeed when session hosts fail.
  */
 export async function login(
   server: string,
@@ -1011,31 +1016,49 @@ export async function login(
   const origin = new URL(server).origin;
   io.err(`kitshn: log in to ${origin} in the browser.`);
   const kitshn = await accessLogin(`${origin}/`);
+  const email = jwtClaims(kitshn).email;
   const client = opClient(server, async () => ({ [ACCESS_TOKEN_HEADER]: kitshn }), fetcher);
-  const host = anySessionHost(await readState(client));
+  const hosts = sessionHosts(await readState(client));
   let sessions: string | null = null;
+  let failedHost: string | null = null;
   let sessionsError: string | null = null;
-  if (host !== null) {
+  for (const host of hosts) {
     try {
       sessions = await accessLogin(`https://${host}/`);
+      failedHost = null;
+      sessionsError = null;
+      break;
     } catch (error) {
+      failedHost = host;
       sessionsError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  let keptSessions = false;
+  if (sessions === null && sessionsError !== null) {
+    const prev = await store.read(origin);
+    const prevSessions = liveToken(prev?.sessions ?? null);
+    if (prevSessions !== null && email !== null && jwtClaims(prevSessions).email === email) {
+      sessions = prevSessions;
+      keptSessions = true;
     }
   }
   const passkeyToken = passkey ? await accessLogin(`${origin}/op/passkey/`) : null;
   const where = await store.write(origin, { kitshn, sessions, passkey: passkeyToken });
-  const email = jwtClaims(kitshn).email;
   io.out(
     `kitshn: logged in to ${origin}${email === null ? "" : ` as ${email}`}. The tokens are in ${where}.`,
   );
-  if (host === null)
+  if (hosts.length === 0)
     io.err(
       "kitshn: you reach no machine with a session host yet. Run kitshn login again once you do, to open Sessions.",
     );
-  else if (sessionsError !== null)
+  else if (sessionsError !== null) {
+    const reason = sessionsError.replace(/\.+$/, "");
     io.err(
-      `kitshn: skipped sessions login (${host}): ${sessionsError}. Run kitshn login again once a machine is online to open Sessions.`,
+      keptSessions
+        ? `kitshn: skipped sessions login (${failedHost}): ${reason}; kept your existing sessions token.`
+        : `kitshn: skipped sessions login (${failedHost}): ${reason}. Run kitshn login again once a session host is reachable to open Sessions.`,
     );
+  }
   return EXIT.ok;
 }
 
