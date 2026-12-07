@@ -6,6 +6,7 @@ import { KITSHN_ROOM_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   getCard,
+  getPluginKv,
   jobsOfCard,
   putCard,
   putJob,
@@ -15,7 +16,7 @@ import {
   type Job,
   type Wire,
 } from "../src/v3/db/store.ts";
-import { readFingerprint } from "../src/v3/kernel/drift.ts";
+import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
@@ -23,6 +24,7 @@ import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "
 const testEnv = env as unknown as TestEnv;
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
 const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
+const bob: Identity = { verifier: "person", externalId: "bob@example.com" };
 const shop: Identity = { verifier: "repo", externalId: "acme/shop", oidcRepoId: "777", oidcRunId: "9001" };
 
 const wire = (id: string, fields: Partial<Wire>): Wire => ({
@@ -237,6 +239,23 @@ describe("config drift", () => {
     expect((await bodyOf(object))["configDrift"]).toBeUndefined();
   });
 
+  it("drops the release state, the drift and the fingerprint when the app is torn down", async () => {
+    const object = await seed();
+    await deployed(object);
+    await data(object, ana, "stores.set", {
+      cardId: "web-secrets",
+      key: "DB",
+      value: "second-secret",
+      preview: false,
+    });
+    expect(await bodyOf(object)).toHaveProperty("configDrift");
+    await deployed(object, "teardown");
+    const body = await bodyOf(object);
+    expect(body).not.toHaveProperty("deploy");
+    expect(body).not.toHaveProperty("configDrift");
+    expect(await inDb(object, (sql) => getPluginKv(sql, ENV_FINGERPRINT_KIND, "web"))).toBeNull();
+  });
+
   it("marks nothing for an app that kitshn never fingerprinted", async () => {
     const object = await seed();
     await data(object, ana, "stores.set", {
@@ -273,6 +292,24 @@ describe("deploy.redeploy", () => {
       "777 default",
       "777 default",
     ]);
+  });
+
+  it("refuses a caller that may not use a store of the app, and never runs the workflow for it", async () => {
+    const object = await seed();
+    await deployed(object);
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "bob",
+        kind: "leaf",
+        verifier: "person",
+        externalId: bob.externalId,
+        body: { name: "bob" },
+      });
+      putWire(sql, wire("w-bob", { targetKind: "card", targetId: "web", who: "bob" }));
+    });
+    const answer = await op(object, bob, "deploy.redeploy", { cardId: "web" });
+    expect(answer.error?.code).toBe("refused");
+    expect(await runInDurableObject(stub(object), (instance) => instance.dispatches)).toEqual([]);
   });
 
   it("answers the CLI command for an app with no repo, and refuses a card that is no app", async () => {

@@ -219,7 +219,8 @@ function storeAccess(config: StoresConfig) {
   /**
    * The production values that the stores give an app card from its stored recipe: its `env` keys (with the defaults
    * of value keys) and every key of its `stores` bags. `required`: the keys that no store gives, which have no default
-   * and are not optional, so a deploy needs a `KITSHN_<KEY>` param for them. Null for a card with no stored recipe.
+   * and are not optional, so a deploy needs a `KITSHN_<KEY>` param for them. `denied`: a problem is a store that the
+   * caller may not see or use. Null for a card with no stored recipe.
    */
   async function prodEnv(
     cardId: CardId,
@@ -228,6 +229,7 @@ function storeAccess(config: StoresConfig) {
     readonly values: Record<string, string>;
     readonly required: readonly string[];
     readonly problems: readonly string[];
+    readonly denied: boolean;
     readonly bindings: EnvBindingsType;
   } | null> {
     const apps = config.apps;
@@ -237,9 +239,11 @@ function storeAccess(config: StoresConfig) {
     const stores = view(runs);
     const values: Record<string, string> = {};
     const problems: string[] = [];
+    let denied = false;
     for (const bag of stored.stores ?? []) {
       if (!stores.usable(bag)) {
         problems.push(`the store ${bag} is not usable`);
+        denied = true;
         continue;
       }
       const secret = storeOf(bag as CardId).secret;
@@ -249,6 +253,7 @@ function storeAccess(config: StoresConfig) {
     const resolved = await envValues({ cardId, env: stored.env, bindings, previewSwap: {} }, stores, false);
     Object.assign(values, resolved.values);
     problems.push(...resolved.problems.map((each) => `${each.key} ${each.message}`));
+    denied ||= resolved.problems.some((each) => each.denied);
     const required: string[] = [];
     for (const key of resolved.missing) {
       const spec = stored.env[key];
@@ -256,7 +261,7 @@ function storeAccess(config: StoresConfig) {
       if (spec.kind === "value" && spec.default !== undefined) values[key] = spec.default;
       else if (spec.optional !== true) required.push(key);
     }
-    return { values, required, problems, bindings };
+    return { values, required, problems, denied, bindings };
   }
 
   return { keyOnce, storeOf, plain, view, prodEnv };
@@ -410,11 +415,12 @@ export function storesPlugin(config: StoresConfig): Plugin {
               const card = input.cardId;
               const bindings = apps.bindings(card);
               if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-              return envValues(
+              const { values, missing, problems } = await envValues(
                 { cardId: card, env: input.env, bindings, previewSwap: input.previewStores ?? {} },
                 viewFor(context, apps.graph()),
                 context.caller.preview,
               );
+              return { values, missing, problems: problems.map(({ key, message }) => ({ key, message })) };
             },
           }),
           /** `control` on the app card: the store cards wired to it, its pins, aliases and convention opt-out. */

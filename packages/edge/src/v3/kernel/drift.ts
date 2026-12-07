@@ -127,6 +127,22 @@ export async function deployed(deps: DriftDeps, cardId: CardId, deploy: DeployMe
   deps.changed();
 }
 
+/**
+ * A teardown of `cardId` succeeded: nothing runs, so its release state, its drift and its fingerprint go. A later deploy
+ * starts with no fingerprint, as a first deploy does.
+ */
+export function removed(deps: DriftDeps, cardId: CardId): void {
+  const { sql } = deps;
+  store.deletePluginKv(sql, ENV_FINGERPRINT_KIND, cardId);
+  const card = store.getCard(sql, cardId);
+  if (card === null || !APP_KINDS.includes(card.kind)) return;
+  const body = bodyOf(card);
+  if (!("deploy" in body) && !("configDrift" in body)) return;
+  const { deploy: _deploy, configDrift: _drift, ...rest } = body;
+  store.putCard(sql, { ...card, body: rest });
+  deps.changed();
+}
+
 /** Whether an app reads keys of `storeId`: its bags, its bindings, a `from` of its env, or its convention stores. */
 function readsStore(deps: DriftDeps, cardId: CardId, storeId: CardId): boolean {
   const apps = deps.stores?.apps;

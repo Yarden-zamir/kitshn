@@ -297,10 +297,16 @@ export function pinVolumes(config: unknown, cardId: CardId, project: string): un
 }
 
 /**
- * The settings that a release keeps: `${VAR}` lines left as they are (`config --no-interpolate`), and each service on
- * its tagged image with no build and no pull. So a rollback needs neither the source nor a registry.
+ * The settings that a release keeps: `${VAR}` lines left as they are (`config --no-interpolate`), and each tagged
+ * service on its tagged image with no build and no pull. So a rollback needs neither the source nor a registry. A
+ * service with no container (a profile that did not run) has no image to tag, so it stays as the source wrote it.
  */
-export function releaseSettings(raw: unknown, cardId: CardId, tag: string): unknown {
+export function releaseSettings(
+  raw: unknown,
+  cardId: CardId,
+  tag: string,
+  tagged: ReadonlySet<string>,
+): unknown {
   if (typeof raw !== "object" || raw === null) throw new Error("docker compose config gave no settings.");
   const services = (raw as { services?: unknown }).services;
   if (typeof services !== "object" || services === null)
@@ -310,6 +316,7 @@ export function releaseSettings(raw: unknown, cardId: CardId, tag: string): unkn
     ...rest,
     services: Object.fromEntries(
       Object.entries(services as Record<string, Record<string, unknown>>).map(([service, settings]) => {
+        if (!tagged.has(service)) return [service, settings];
         const { build: _build, ...kept } = settings;
         return [
           service,
@@ -326,8 +333,11 @@ export function releaseSettings(raw: unknown, cardId: CardId, tag: string): unkn
 export interface Source {
   /** `docker compose config` of the source for the env of a slot, interpolated, as `up` reads it on stdin. */
   config(project: string, env: Readonly<Record<string, string>>): Promise<string>;
-  /** A deploy: the settings to keep, with `${VAR}` lines as they are. Null for a rollback of a kept release. */
-  keep(project: string, env: Readonly<Record<string, string>>): Promise<unknown> | null;
+  /**
+   * A deploy: the settings to keep, with `${VAR}` lines as they are. Null for a rollback of a kept release. It gets no
+   * app env: Compose fills a bare `environment: [KEY]` from its environment even with `--no-interpolate` (K-822).
+   */
+  keep(project: string): Promise<unknown> | null;
   readonly projectDir: string;
   readonly cwd: string;
   readonly build: boolean;
@@ -363,9 +373,9 @@ export interface RolloutDeps {
 const compose = (project: string, ...args: string[]) =>
   ["docker", "compose", "-p", project, ...args] as const;
 
-/** `service sha256:...` per container of a project, to tag its images. */
+/** `service sha256:...` per container of a project, to tag its images. `-a`: a one-shot init service has exited. */
 async function imagesOf(runner: Runner, project: string): Promise<Map<string, string>> {
-  const ids = (await must(runner, "docker compose ps", [...compose(project, "ps", "-q")]))
+  const ids = (await must(runner, "docker compose ps", [...compose(project, "ps", "-a", "-q")]))
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
@@ -407,13 +417,13 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   mkdirSync(socketDir, { recursive: true });
   // Rootless Docker writes the socket as another user (prepareAppFolders).
   if (process.platform !== "win32" && slot !== null) chmodSync(socketDir, 0o777);
-  // A blue/green port app listens on a port of its own, behind the proxy on the recipe port.
-  const slotPort =
-    plan.port === null ? null : blueGreen ? await freePort() : (previous?.activePort ?? plan.port);
+  // A blue/green port app listens on a port of its own, behind the proxy on the recipe port. A recreate app listens on
+  // the recipe port itself, so the proxy of an earlier blue/green deploy stops before `up` (below).
+  const slotPort = plan.port === null ? null : blueGreen ? await freePort() : plan.port;
   const env = plan.env({ socketDir, port: slotPort });
   const release = source.release ?? newReleaseTag(new Date(), plan.commit);
   const config = await source.config(project, env);
-  const kept = await source.keep(project, env);
+  const kept = await source.keep(project);
   const pendingFile = pendingFileOf(data, cardId);
   if (blueGreen) writeJson(pendingFile, { slot: slot!, fromSlot, release, port: slotPort } satisfies Pending);
   const clearPending = () => rmSync(pendingFile, { force: true });
@@ -421,6 +431,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   const timeoutSeconds = Math.ceil(
     (plan.healthcheck?.timeoutMs ?? HEALTHCHECK_LIMITS.timeoutMs.default) / 1000,
   );
+  if (!blueGreen) stopProxy(data, cardId);
   emit(`kitshn: starting ${cardId} release ${release} in ${project} (${strategy})...\n`);
   const decoder = new TextDecoder();
   const code = await runner.stream(
@@ -475,7 +486,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     mkdirSync(folder, { recursive: true });
     writeFileSync(
       join(folder, "compose.yaml"),
-      JSON.stringify(releaseSettings(kept, cardId, release), null, 2),
+      JSON.stringify(releaseSettings(kept, cardId, release, new Set(services)), null, 2),
     );
     writeJson(join(folder, "meta.json"), {
       releaseTag: release,
@@ -499,8 +510,10 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
 
   const older = (previous?.releases ?? []).filter((tag) => tag !== release);
   const releases = source.release === null ? [release, ...older] : (previous?.releases ?? [release]);
-  const retained = releases.slice(0, deps.keep);
-  const pruned = releases.slice(deps.keep).filter((tag) => tag !== release);
+  // The active release always stays, even a rollback to one past the limit (KITSHN_KEEP_RELEASES went down).
+  const head = releases.slice(0, deps.keep);
+  const retained = head.includes(release) ? head : [...head.slice(0, -1), release];
+  const pruned = releases.filter((tag) => !retained.includes(tag));
   writeJson(recordFileOf(data, cardId), {
     ...plan.record,
     port: plan.port,

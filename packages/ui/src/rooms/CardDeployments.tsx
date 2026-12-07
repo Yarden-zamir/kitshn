@@ -53,6 +53,17 @@ const STANDING_TAG: Partial<
   pruned: { tone: "stone", text: "Pruned" },
 };
 
+/** The Worker may want a passkey that the preview did not see (a partial map): retry once through it (K-1723). */
+async function withPasskeyRetry(
+  call: (opts: GateCall) => Promise<PluginOpResult>,
+  opts: GateCall,
+): Promise<PluginOpResult> {
+  const result = await call(opts);
+  if (opts.passkey !== true && !result.ok && "error" in result && result.error.code === "passkey")
+    return call({ ...opts, passkey: true });
+  return result;
+}
+
 /** Deployments: the release history of an app card. Nothing for a card with no deploy, rollback or restart Job. */
 export function CardDeployments(props: CardDeploymentsProps) {
   const { card, graph, viewer, now, gateOptions, jobs, source, onOpen, onChanged } = props;
@@ -68,11 +79,11 @@ export function CardDeployments(props: CardDeploymentsProps) {
   const rollbackGate = cardOpGate(graph, viewer, card, "control", "compose.rollback", now, gateOptions);
   const title = cardFace(card).title;
 
-  const send = async (request: () => Promise<PluginOpResult>, done: string) => {
+  const send = async (request: (opts: GateCall) => Promise<PluginOpResult>, opts: GateCall, done: string) => {
     setBusy(true);
     setOutcome(null);
     try {
-      const result = await request();
+      const result = await withPasskeyRetry(request, opts);
       setOutcome({
         text: result.ok ? done : (resultNotice(result) ?? "kitshn refused it."),
         askId: !result.ok && "askId" in result ? result.askId : null,
@@ -84,11 +95,12 @@ export function CardDeployments(props: CardDeploymentsProps) {
     setBusy(false);
   };
   const restart = (opts: GateCall) =>
-    void send(() => source.restart(card.id, opts), `Restarted ${title}. No rebuild, same release.`);
+    void send((each) => source.restart(card.id, each), opts, `Restarted ${title}. No rebuild, same release.`);
   const rollback = (tag: string, opts: GateCall) => {
     setPicked(null);
     void send(
-      () => source.rollback(card.id, tag, opts),
+      (each) => source.rollback(card.id, tag, each),
+      opts,
       `${title} runs release ${tag} again${state?.strategy === "blue-green" ? " (it switched after its health check)" : ""}.`,
     );
   };
@@ -276,7 +288,7 @@ export function DriftBanner({ card, graph, viewer, now, gateOptions, source }: D
   const redeploy = async (opts: GateCall) => {
     setBusy(true);
     try {
-      const answer = await source.redeploy(card.id, opts);
+      const answer = await withPasskeyRetry((each) => source.redeploy(card.id, each), opts);
       setResult(redeployed(title, answer));
     } catch (error) {
       setResult({ kind: "refused", text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });

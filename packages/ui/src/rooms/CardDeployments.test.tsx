@@ -126,6 +126,18 @@ describe("Deployments", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("retries once through the passkey route when the Worker wants a passkey that the map did not see", async () => {
+    const ops = source();
+    ops.restart.mockResolvedValueOnce({ ok: false, error: { code: "passkey", message: "needs a passkey" } });
+    const { rows, onChanged } = renderDeployments("riffle", ops);
+    await userEvent.click(within(rows()[0]!).getByRole("button", { name: "Restart" }));
+    expect(ops.restart.mock.calls).toEqual([
+      ["riffle", { passkey: false, intent: undefined }],
+      ["riffle", { passkey: true, intent: undefined }],
+    ]);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
   it("rolls back to a kept release after a confirm that says how it switches", async () => {
     const { ops, rows } = renderDeployments("riffle");
     await userEvent.click(within(rows()[1]!).getByRole("button", { name: "Rollback" }));

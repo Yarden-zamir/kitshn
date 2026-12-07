@@ -202,10 +202,10 @@ function sourceOf(
       const config = await readConfig(runner, project, file, where.cwd, env, true);
       return JSON.stringify(pinVolumes(withAppEnv(config, { fromEnv: Object.keys(env) }), cardId, project));
     },
-    keep: (project, env) =>
+    keep: (project) =>
       where.release !== null
         ? null
-        : readConfig(runner, project, file, where.cwd, env, false).then((raw) =>
+        : readConfig(runner, project, file, where.cwd, {}, false).then((raw) =>
             pinVolumes(raw, cardId, project),
           ),
   };
@@ -558,8 +558,9 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
             const tag = input.releaseTag ?? previousRelease(app);
             const file = releaseFile(data, cardId, tag);
             const folders = prepareAppFolders(data, cardId);
+            let output = "";
             const deploy = await rollout(
-              rolloutDeps(),
+              rolloutDeps((text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
               planOf(access, cardId, folders, {
                 env: input.env ?? {},
                 recipeKey: app.recipeKey,
@@ -577,7 +578,9 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
                 build: false,
                 release: tag,
               }),
-            );
+            ).catch((error: unknown) => {
+              throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
+            });
             const { releaseTag, previousReleaseTag, commit, imageDigest, strategy, retainedReleases } =
               deploy;
             return {

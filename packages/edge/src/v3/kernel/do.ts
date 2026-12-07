@@ -74,7 +74,7 @@ import {
 } from "./zones.ts";
 import { envOfCard, recipeCards } from "./recipes.ts";
 import { callerProdEnv, type StoreApps, type StoresConfig } from "../plugins/stores.ts";
-import { deployed, envChanged, type DriftDeps } from "./drift.ts";
+import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   reconcileCloudflare,
@@ -455,13 +455,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * A Job ended. A deploy or rollback of an app that succeeded stores the release that runs now and the fingerprint of
-   * its env, which clears its drift (#384). A failure here only logs: the Job itself succeeded.
+   * its env, which clears its drift (#384); a teardown drops them. A failure here only logs: the Job itself succeeded.
    */
   protected async jobDone(job: store.Job): Promise<void> {
     if (job.state !== "succeeded" || job.cardId === null) return;
-    if (job.kind !== "deploy" && job.kind !== "rollback") return;
     try {
-      await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
+      if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
+      else if (job.kind === "deploy" || job.kind === "rollback")
+        await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
     } catch (error) {
       console.error(`v3 deploy state of ${job.cardId} not saved`, error);
     }
@@ -794,29 +795,41 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * #384: the production env of an app as the caller may read it from the stores, for a rollback or a redeploy. Throws
-   * `invalid` with the reason when kitshn cannot give every key: no stored recipe, a store the caller may not use, or a
-   * key that no store gives (a `KITSHN_<KEY>` param of the workflow).
+   * #384: the production env of an app as the caller may read it from the stores, for a rollback or a redeploy.
+   * `elsewhere`: kitshn cannot give every key (no stored recipe, or a key that no store gives, a `KITSHN_<KEY>` param of
+   * the workflow), so the env must come from the repo. A store that the caller may not use throws `refused`, and a
+   * value or binding that is wrong throws `invalid`: neither may fall back to the workflow, which runs as the repo.
    */
-  private async appEnvFor(
+  private async appEnvOf(
     cardId: CardId,
     caller: { readonly memberId: MemberId; readonly passkey: boolean },
-  ): Promise<Record<string, string>> {
+  ): Promise<{ readonly values: Record<string, string> } | { readonly elsewhere: string }> {
     const sql = this.ctx.storage.sql;
     const stores = this.storesConfig(sql);
     const env = stores === null ? null : await callerProdEnv(stores, cardId, { ...caller, now: Date.now() });
     if (env === null)
-      throw new PluginError(
-        "invalid",
-        `kitshn holds no stored recipe of ${cardId}, so it cannot tell its env. Run kitshn rollback from its repo, or pass env.`,
-      );
+      return {
+        elsewhere: `kitshn holds no stored recipe of ${cardId}, so it cannot tell its env. Run kitshn rollback from its repo, or pass env.`,
+      };
     if (env.problems.length > 0)
-      throw new PluginError("invalid", `The env of ${cardId} is not ready: ${env.problems.join("; ")}.`);
-    if (env.required.length > 0)
       throw new PluginError(
-        "invalid",
-        `No store gives ${env.required.join(", ")} of ${cardId}. Put them in a store of the app, or run kitshn rollback from its workflow.`,
+        env.denied ? "refused" : "invalid",
+        `The env of ${cardId} is not ready: ${env.problems.join("; ")}.`,
       );
+    if (env.required.length > 0)
+      return {
+        elsewhere: `No store gives ${env.required.join(", ")} of ${cardId}. Put them in a store of the app, or run kitshn rollback from its workflow.`,
+      };
+    return { values: env.values };
+  }
+
+  /** `appEnvOf` for a rollback, which has no workflow to fall back to: `elsewhere` throws `invalid`. */
+  private async appEnvFor(
+    cardId: CardId,
+    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+  ): Promise<Record<string, string>> {
+    const env = await this.appEnvOf(cardId, caller);
+    if ("elsewhere" in env) throw new PluginError("invalid", env.elsewhere);
     return env.values;
   }
 
@@ -1151,12 +1164,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       redeploy: {
         env: async (cardId, caller) => {
-          try {
-            return await this.appEnvFor(cardId, caller);
-          } catch (error) {
-            if (error instanceof PluginError && error.code === "invalid") return null;
-            throw error;
-          }
+          const env = await this.appEnvOf(cardId, caller);
+          return "elsewhere" in env ? null : env.values;
         },
         machine: (cardId, placeId, caller, input) => this.machineRedeploy(cardId, placeId, caller, input),
         dispatch: (repoId, branch) => this.dispatchWorkflow(repoId, branch),

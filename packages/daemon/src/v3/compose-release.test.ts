@@ -18,6 +18,7 @@ import {
   freePort,
   keepReleases,
   pinVolumes,
+  proxyUpstream,
   readRecord,
   recoverReleases,
   releaseSettings,
@@ -62,7 +63,9 @@ afterEach(() => {
  * A fake Docker. `up` of a project starts an HTTP server on the socket or the port that the slot gets, as an app does,
  * unless `healthy` says no; `ps` and `inspect` give one container per project.
  */
-function docker(options: { healthy?: (project: string) => boolean; upCode?: number } = {}) {
+function docker(
+  options: { healthy?: (project: string) => boolean; upCode?: number; services?: readonly string[] } = {},
+) {
   let image = 0;
   return fakeRunner((command, call) => {
     const project = call.argv[3] ?? "";
@@ -83,8 +86,13 @@ function docker(options: { healthy?: (project: string) => boolean; upCode?: numb
       }
       return {};
     }
-    if (command.includes(" ps -q")) return { stdout: `${project}-container\n` };
-    if (command.startsWith("docker inspect")) return { stdout: `web ${digest(String(++image % 10))}\n` };
+    if (command.includes(" ps -a -q")) return { stdout: `${project}-container\n` };
+    if (command.startsWith("docker inspect"))
+      return {
+        stdout: (options.services ?? ["web"])
+          .map((service) => `${service} ${digest(String(++image % 10))}\n`)
+          .join(""),
+      };
     if (command.includes(" logs ")) return { stdout: `${project} | boom\n` };
   });
 }
@@ -124,6 +132,41 @@ describe("compose releases", () => {
       activeRelease: tag,
       releases: [tag],
       activeSlot: null,
+    });
+  });
+
+  it("reads the settings to keep with no app value in the environment of docker compose", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await host.call("compose.deploy", at("shop", deployInput));
+    const keep = calls.find((call) => call.argv.includes("--no-interpolate"));
+    // Compose fills a bare `environment: [TOKEN]` from its own environment even with --no-interpolate.
+    expect(keep?.options?.env).toEqual({});
+  });
+
+  it("tags the image of a one-shot init service that has exited, and keeps an untagged service as it is", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker({ services: ["migrate", "web"] });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
+      deploy: { releaseTag: string };
+    };
+    const tag = result.deploy.releaseTag;
+    expect(commandsOf(calls)).toContain("docker compose -p shop ps -a -q");
+    expect(commandsOf(calls)).toContain(`docker tag ${digest("1")} kitshn-rel/shop:${tag}-migrate`);
+    expect(
+      releaseSettings(
+        { services: { web: { build: "." }, debug: { build: "./debug", profiles: ["debug"] } } },
+        C("shop"),
+        "t1",
+        new Set(["web"]),
+      ),
+    ).toEqual({
+      services: {
+        web: { image: "kitshn-rel/shop:t1-web", pull_policy: "never" },
+        debug: { build: "./debug", profiles: ["debug"] },
+      },
     });
   });
 
@@ -224,6 +267,30 @@ describe("compose releases", () => {
     ).rejects.toThrow("keeps no release 20200101000000-gone");
   });
 
+  it("keeps the release that a rollback starts when it is past a lowered KITSHN_KEEP_RELEASES", async () => {
+    const data = tempFolder();
+    const { runner } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const tags: string[] = [];
+    for (let i = 0; i < 3; i++)
+      tags.push(
+        ((await host.call("compose.deploy", at("shop", deployInput))) as { deploy: { releaseTag: string } })
+          .deploy.releaseTag,
+      );
+    process.env["KITSHN_KEEP_RELEASES"] = "2";
+    try {
+      await host.call("compose.rollback", at("shop", { releaseTag: tags[0] }));
+    } finally {
+      delete process.env["KITSHN_KEEP_RELEASES"];
+    }
+    expect(readRecord(data, C("shop"))).toMatchObject({
+      activeRelease: tags[0],
+      releases: [tags[2], tags[0]],
+    });
+    expect(existsSync(join(data, "apps", "shop", "releases", tags[0]!))).toBe(true);
+    expect(existsSync(join(data, "apps", "shop", "releases", tags[1]!))).toBe(false);
+  });
+
   it("prunes the oldest releases past KITSHN_KEEP_RELEASES", async () => {
     const data = tempFolder();
     const { runner, calls } = docker();
@@ -290,6 +357,30 @@ describe("compose releases", () => {
       await host.call("compose.deploy", at("shop", input));
       expect(await get()).toBe("shop-g");
       expect(host.exposures()[0]).toMatchObject({ service: { kind: "port", port } });
+    } finally {
+      stopProxy(data, C("shop"));
+    }
+  });
+
+  it("stops the proxy when a blue/green port app goes back to recreate, so the app takes the recipe port", async () => {
+    const data = tempFolder();
+    const port = await freePort();
+    const { runner, calls } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    try {
+      const input = {
+        ...deployInput,
+        port,
+        strategy: "blue-green",
+        healthcheck: { path: "/", intervalMs: 100, timeoutMs: 2000 },
+      };
+      await host.call("compose.deploy", at("shop", input));
+      expect(proxyUpstream(data, C("shop"))).not.toBeNull();
+      await host.call("compose.deploy", at("shop", { ...input, strategy: "recreate" }));
+      expect(proxyUpstream(data, C("shop"))).toBeNull();
+      expect(upOf(calls).at(-1)?.options?.env?.["KITSHN_PORT"]).toBe(String(port));
+      expect(readRecord(data, C("shop"))).toMatchObject({ strategy: "recreate", activePort: null });
+      expect((await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: "close" } })).ok).toBe(true);
     } finally {
       stopProxy(data, C("shop"));
     }
@@ -395,7 +486,12 @@ describe("compose settings", () => {
 
   it("drops the build and the project name of a kept release", () => {
     expect(
-      releaseSettings({ name: "shop-b", services: { web: { build: ".", image: "x" } } }, C("shop"), "t1"),
+      releaseSettings(
+        { name: "shop-b", services: { web: { build: ".", image: "x" } } },
+        C("shop"),
+        "t1",
+        new Set(["web"]),
+      ),
     ).toEqual({
       services: { web: { image: "kitshn-rel/shop:t1-web", pull_policy: "never" } },
     });
