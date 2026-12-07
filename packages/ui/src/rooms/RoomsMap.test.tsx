@@ -681,3 +681,35 @@ describe("Folders", () => {
     expect(await screen.findByText(/Folder Previews was empty, so it is gone/)).toBeTruthy();
   });
 });
+
+describe("canvas lenses", () => {
+  const lensButton = (name: string) =>
+    within(screen.getByRole("toolbar", { name: "Lenses" })).getByRole("button", {
+      name: new RegExp(`^${name} lens`),
+    });
+
+  it("switches lenses by key, keeps the Who pick in step with Access, and steps back with Escape", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.keyboard("2");
+    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector(".lens-edges")).not.toBeNull();
+    // A Who pick from Links shows Access on that Member; clearing it goes back to Links.
+    const sam = within(await openWho()).getByRole("button", { name: /^sam/ });
+    await userEvent.click(sam);
+    expect(lensButton("Access").getAttribute("aria-pressed")).toBe("true");
+    expect(tile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
+    await userEvent.click(sam);
+    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    await userEvent.keyboard("{Escape}");
+    expect(lensButton("Clean").getAttribute("aria-pressed")).toBe("true");
+    expect(sessionStorage.getItem("kitshn.ui.lens.v1")).toBe(JSON.stringify({ id: "clean" }));
+  });
+
+  it("ignores lens keys typed into a field", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "3");
+    expect(lensButton("Clean").getAttribute("aria-pressed")).toBe("true");
+  });
+});
