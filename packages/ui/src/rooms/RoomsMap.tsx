@@ -107,10 +107,10 @@ import {
   PRIVATE_ROOM_ID,
   cardDeleteBlock,
   foldersOf,
+  directPublicTargetKeys,
   directWires,
   layoutRoomsFrom,
   litCardIds,
-  publicCardIds,
   roomColors,
   memberReach,
   packRoomSlots,
@@ -670,7 +670,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const bornRooms = useArrivals(boxRoomIds, LAND_MS);
   const litCards = useMemo(() => litCardIds(graph, now), [graph, now]);
   const litIds = useMemo(() => [...litCards], [litCards]);
-  const publicCards = useMemo(() => publicCardIds(graph, now), [graph, now]);
+  const directPublic = useMemo(() => directPublicTargetKeys(graph, now), [graph, now]);
   const bloomed = useArrivals(litIds, BLOOM_MS);
   const highlight = useMemo<Highlight | null>(
     () =>
@@ -2098,6 +2098,7 @@ export function RoomsMap(props: RoomsMapProps) {
             drag.intent.folder.id === item.room.id
           }
           directWires={directWires(graph, roomTarget(item.room.id)).length}
+          directPublic={directPublic.has(targetKey(roomTarget(item.room.id)))}
           open={openFolder === item.room.id}
           pendingMove={pendingFrom.get(item.rect.id)}
           onOpenMove={setOpenMoveId}
@@ -2127,8 +2128,8 @@ export function RoomsMap(props: RoomsMapProps) {
           drag?.kind === "card" && drag.intent?.kind === "folder-new" && drag.intent.target.id === card.id
         }
         directWires={directWires(graph, cardTarget(card.id)).length}
+        directPublic={directPublic.has(targetKey(cardTarget(card.id)))}
         lit={litCards.has(card.id)}
-        everyone={publicCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}
         onOpenMove={setOpenMoveId}
@@ -2869,6 +2870,7 @@ export function RoomsMap(props: RoomsMapProps) {
             rows={Math.max(folderPack.rows, folderPreview?.rows ?? 0)}
             cardCount={folderPack.cardCount}
             directWires={directWires(graph, roomTarget(folder.id)).length}
+            directPublic={directPublic.has(targetKey(roomTarget(folder.id)))}
             hoistRecommended={(recommendedHoistCounts.get(folder.id) ?? 0) > 0}
             over={overRoom(folder.id) || fileOver === folder.id}
             moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}

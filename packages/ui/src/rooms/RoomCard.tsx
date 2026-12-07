@@ -51,6 +51,8 @@ interface TileProps {
   readonly reach: Level | null | undefined;
   readonly target: boolean;
   readonly directWires: number;
+  /** True when a direct Wire on this card or Folder makes it public while its enclosing Room is not. */
+  readonly directPublic?: boolean;
   /**
    * A move of this card or Folder waits for an approval, or for the Worker (a move of this tab under way): it shows
    * dimmed where it still is, with a sticker.
@@ -95,13 +97,18 @@ const wireCount = (count: number) => `${count} direct ${count === 1 ? "Wire" : "
 const tip = (on: boolean, content: string, element: ReactElement<{ "aria-describedby"?: string }>) =>
   on ? <Tooltip content={content}>{element}</Tooltip> : element;
 
-/** The `⚡ N` pill of the direct Wires on a card, Folder or Room. `tips: false` leaves out its tooltip. */
-export const wirePill = (count: number, on: "card" | "Folder", tips = true) =>
+/** The `⚡ N` pill of the direct Wires on a card or Folder. Turns green when a direct Wire makes it public. */
+export const wirePill = (count: number, on: "card" | "Folder", tips = true, directPublic = false) =>
   count > 0 &&
   tip(
     tips,
-    `${wireCount(count)} on this ${on}`,
-    <span className="wire-pill" aria-label={wireCount(count)}>
+    directPublic
+      ? `${wireCount(count)} on this ${on} — includes Everyone, making it public`
+      : `${wireCount(count)} on this ${on}`,
+    <span
+      className={cx("wire-pill", directPublic && "public")}
+      aria-label={directPublic ? `${wireCount(count)}, makes this ${on} public` : wireCount(count)}
+    >
       <Icon name="bolt" />
       {count}
     </span>,
@@ -304,8 +311,6 @@ export interface RoomCardProps extends TileProps {
   readonly roomId: RoomId;
   /** Bloom: false renders the artwork grayscale (no Wire of anyone). */
   readonly lit: boolean;
-  /** Anyone views the card through a Wire of `everyone`: the green PUBLIC tag. */
-  readonly everyone: boolean;
   /** The card turned lit just now: a one-shot bloom. */
   readonly bloomed: boolean;
   readonly selected: boolean;
@@ -455,8 +460,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           marks={
             <>
               {reachMark(props.reach)}
-              {props.everyone && tip(tips, PUBLIC_TIP, <span className="tier-mark public">PUBLIC</span>)}
-              {wirePill(props.directWires, "card", tips)}
+              {wirePill(props.directWires, "card", tips, props.directPublic)}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>
           }
@@ -634,7 +638,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         marks={
           <>
             {reachMark(props.reach)}
-            {wirePill(props.directWires, "Folder", tips)}
+            {wirePill(props.directWires, "Folder", tips, props.directPublic)}
             {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
           </>
         }

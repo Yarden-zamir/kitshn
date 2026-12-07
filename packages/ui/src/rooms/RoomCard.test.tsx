@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { buildGraph, type RoomId } from "@kitshn/core/client";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
-import { FolderFace, PUBLIC_TIP, RESIZE_TIP, folderSlots } from "./RoomCard.tsx";
+import { FolderFace, RESIZE_TIP, folderSlots } from "./RoomCard.tsx";
 
 beforeEach(() => localStorage.clear());
 
@@ -13,25 +13,31 @@ const tile = (name: RegExp) => screen.getByRole("button", { name });
 const tipOf = (element: Element | null) =>
   document.getElementById(element?.getAttribute("aria-describedby") ?? "")?.textContent;
 
+const PUBLIC_WIRE_TIP = "1 direct Wire on this card — includes Everyone, making it public";
+
 describe("card tile tooltips", () => {
-  it("explains the icon, the status LED, PUBLIC, the Wire count and the resize knob, with no native title", async () => {
+  it("explains the icon, the status LED, direct-public Wire pill, Wire count and resize knob, with no native title", async () => {
     render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
     await screen.findByRole("region", { name: "Room Sites" });
     const trek = tile(/^trek-site/);
     expect(tipOf(trek.querySelector(".tile-icon"))).toBe("Static site");
     expect(tipOf(within(trek).getByRole("img", { name: /trek-site is online/ }))).toBe("Online");
-    expect(tipOf(within(trek).getByText("PUBLIC"))).toBe(PUBLIC_TIP);
+    // No separate PUBLIC sticker on card tiles; instead the direct-Wire pill turns green when it makes the card public.
+    expect(within(trek).queryByText("PUBLIC")).toBeNull();
+    const trekPill = within(trek).getByLabelText("1 direct Wire, makes this card public");
+    expect(trekPill.classList.contains("public")).toBe(true);
+    expect(tipOf(trekPill)).toBe(PUBLIC_WIRE_TIP);
     expect(tipOf(trek.querySelector(".knob"))).toBe(RESIZE_TIP);
     expect(tipOf(within(tile(/^pi,/)).getByRole("img", { name: /pi is offline/ }))).toBe("Offline");
     expect(tipOf(within(tile(/^config/)).getByRole("img", { name: /config is unknown/ }))).toBe(
       "Status unknown",
     );
-    expect(tipOf(within(tile(/^minecraft/)).getByLabelText("1 direct Wire"))).toBe(
-      "1 direct Wire on this card",
-    );
+    const mcPill = within(tile(/^minecraft/)).getByLabelText("1 direct Wire");
+    expect(mcPill.classList.contains("public")).toBe(false);
+    expect(tipOf(mcPill)).toBe("1 direct Wire on this card");
 
-    await userEvent.hover(within(trek).getByText("PUBLIC"));
-    expect((await screen.findByRole("tooltip")).textContent).toBe(PUBLIC_TIP);
+    await userEvent.hover(trekPill);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(PUBLIC_WIRE_TIP);
     expect(document.querySelectorAll(".map [title], .map select")).toHaveLength(0);
   });
 });
@@ -43,7 +49,9 @@ describe("card part tooltips setting", () => {
     await screen.findByRole("region", { name: "Room Sites" });
     const trek = tile(/^trek-site/);
     expect(trek.querySelector(".tile-icon")?.getAttribute("aria-describedby")).toBeNull();
-    expect(within(trek).getByText("PUBLIC").getAttribute("aria-describedby")).toBeNull();
+    expect(
+      within(trek).getByLabelText("1 direct Wire, makes this card public").getAttribute("aria-describedby"),
+    ).toBeNull();
     expect(trek.querySelector(".knob")?.getAttribute("aria-describedby")).toBeNull();
   });
 });

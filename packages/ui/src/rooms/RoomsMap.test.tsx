@@ -429,7 +429,10 @@ describe("Access Matrix", () => {
       "wire.set",
       expect.objectContaining({ targetKind: "card", targetId: "minecraft", who: "everyone", level: "view" }),
     );
-    expect(await within(await room("Games")).findByText("PUBLIC")).toBeTruthy();
+    const games = await room("Games");
+    const mcPill = await within(games).findByLabelText("2 direct Wires, makes this card public");
+    expect(mcPill.classList.contains("public")).toBe(true);
+    expect(within(games).queryByText("PUBLIC")).toBeNull();
   });
 });
 

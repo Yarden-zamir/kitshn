@@ -108,12 +108,27 @@ export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
   );
 }
 
-/** The cards that anyone views at `now`: `everyone` holds a full-level grant on them (the PUBLIC tag). */
-export function publicCardIds(graph: Graph, now: number): ReadonlySet<CardId> {
-  const open = new Set<CardId>();
-  for (const id of graph.cards.keys())
-    if (everyoneViews(effectiveAudience(graph, cardTarget(id), now))) open.add(id);
-  return open;
+/**
+ * The target keys (`card:<id>` or `room:<id>` for a Folder) where a direct Wire makes the target public (`everyone`
+ * views it at `now`) when its enclosing Room would not. Computed in one pass over Rooms first so cards inside an
+ * already-public Room need no per-card audience check.
+ */
+export function directPublicTargetKeys(graph: Graph, now: number): ReadonlySet<string> {
+  const publicRooms = new Set<RoomId>();
+  for (const id of graph.rooms.keys())
+    if (everyoneViews(effectiveAudience(graph, roomTarget(id), now))) publicRooms.add(id);
+
+  const direct = new Set<string>();
+  for (const card of graph.cards.values()) {
+    if (publicRooms.has(card.roomId)) continue;
+    if (everyoneViews(effectiveAudience(graph, cardTarget(card.id), now)))
+      direct.add(targetKey(cardTarget(card.id)));
+  }
+  for (const room of graph.rooms.values()) {
+    if (room.parentRoomId === null || publicRooms.has(room.parentRoomId)) continue;
+    if (publicRooms.has(room.id)) direct.add(targetKey(roomTarget(room.id)));
+  }
+  return direct;
 }
 
 /** Every lit card id in `graph` at `now`, computed in one pass so callers do not repeat `isLit` per card. */

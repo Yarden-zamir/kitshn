@@ -771,7 +771,7 @@
   min-width: 0;
 }
 
-/* Marks: the tier of the highlighted Member, PUBLIC, and the direct-Wire pill. */
+/* Marks: the tier of the highlighted Member, and the direct-Wire pill (green when it makes the target public). */
 .wire-pill,
 .tier-mark {
   display: inline-flex;
@@ -789,15 +789,15 @@
 .wire-pill {
   background: var(--accent);
 }
+.wire-pill.public {
+  background: var(--green);
+}
 .wire-pill .icon {
   width: 9px;
   height: 9px;
 }
 .tier-mark {
   background: var(--sc, var(--info));
-}
-.tier-mark.public {
-  background: var(--green);
 }
 /* `everyone` in the Wire editor and the Who drawer, green as its chips (matrix-diff.css). */
 .btn.everyone:not([aria-pressed="true"]),
