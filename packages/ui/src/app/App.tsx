@@ -73,6 +73,7 @@ import { BackupsPanel } from "../panels/BackupsPanel.tsx";
 import { HistoryPanel, type HistoryFilterInit } from "../panels/HistoryPanel.tsx";
 import { LibraryPanel } from "../panels/LibraryPanel.tsx";
 import { PlaceDetail } from "../panels/MachineDetail.tsx";
+import { JoinDialog } from "../panels/JoinDialog.tsx";
 import { MachinesPanel } from "../panels/MachinesPanel.tsx";
 import { PluginsPanel } from "../panels/PluginsPanel.tsx";
 import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels/PauseDialog.tsx";
@@ -179,7 +180,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
   const [newRoom, setNewRoom] = useState(false);
   const [newCard, setNewCard] = useState(false);
-  /** The `+` menu of the topbar: New Room, New Card, New Member. */
+  /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
+  const [joining, setJoining] = useState(false);
+  /** The `+` menu of the topbar: New Room, New Card, New Member, Add machine. */
   const [createMenu, setCreateMenu] = useState<MenuAnchor | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   /** The Member editor of an existing Member. */
@@ -431,6 +434,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       icon: "person",
       keywords: "add member person",
       run: () => setWizard({}),
+    },
+    {
+      id: "add-machine",
+      label: "Add machine",
+      icon: "machine",
+      keywords: "new machine join server computer",
+      run: () => setJoining(true),
     },
   ] as const satisfies readonly {
     id: string;
@@ -781,7 +791,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             {panel === "machines" && (
               <MachinesPanel
                 source={source.panels}
-                origin={window.location.origin}
+                onAdd={() => setJoining(true)}
                 graph={ready}
                 nav={entityNav}
                 onRemove={(cardId) => store.run("card.delete", { cardId })}
@@ -888,6 +898,16 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               openCardPanel(cardId);
             }}
             onClose={() => setNewCard(false)}
+          />
+        )}
+        {ready && snapshot && joining && (
+          <JoinDialog
+            graph={ready}
+            snapshot={snapshot}
+            now={now}
+            run={store.run}
+            origin={window.location.origin}
+            onClose={() => setJoining(false)}
           />
         )}
         {ready && snapshot && editedMember && (

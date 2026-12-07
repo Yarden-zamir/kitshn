@@ -11,6 +11,7 @@ import { EVERYONE_MEMBER_ID } from "./model.ts";
 import type { useRooms } from "./store.ts";
 
 const MAX_NAME = 80;
+const FORM_ID = "new-room-form";
 
 export interface NewRoomDialogProps {
   readonly run: ReturnType<typeof useRooms>["run"];
@@ -26,21 +27,28 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
 
   const create = async () => {
     setSending(true);
+    setAlert(null);
     try {
       const created = await run("room.create", { name: name.trim(), parentRoomId: null });
-      const share =
-        created.ok && isPublic
+      if (created.ok) {
+        const share = isPublic
           ? newWireCall(roomTarget(created.data.roomId), EVERYONE_MEMBER_ID, "view")
           : null;
-      const notice =
-        resultNotice(created) ??
-        (share?.name === "wire.set" ? resultNotice(await run(share.name, share.input)) : null);
-      if (notice === null) onClose();
-      else setAlert(notice);
+        if (share?.name === "wire.set") await run(share.name, share.input);
+        // The Room exists now, so the dialog closes either way: the store shows a refused or asked Wire as its notice,
+        // and a second click would make a second Room.
+        onClose();
+      } else if ("askId" in created) {
+        // The store already shows the Ask notice; close so a second click cannot open a duplicate Ask.
+        onClose();
+      } else {
+        setAlert(resultNotice(created));
+      }
     } catch (error) {
       setAlert(String(error));
+    } finally {
+      setSending(false);
     }
-    setSending(false);
   };
 
   return (
@@ -51,13 +59,14 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!ready} onClick={() => void create()}>
+          <Button type="submit" form={FORM_ID} variant="primary" disabled={!ready}>
             Create Room
           </Button>
         </>
       }
     >
       <form
+        id={FORM_ID}
         className="form"
         onSubmit={(event) => {
           event.preventDefault();
@@ -76,7 +85,11 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
           checked={isPublic}
           onChange={(event) => setPublic(event.target.checked)}
         />
-        <p className="matrix-note">A new Room has no Wires. Drag a Member onto it to give access.</p>
+        <p className="matrix-note">
+          {isPublic
+            ? "It starts with a view Wire for Everyone: anyone on the internet sees it and every card in it. Only owners and you can change it."
+            : "Only owners and you reach a new Room. Drag a Member onto it to give access."}
+        </p>
         {alert !== null && (
           <p className="matrix-alert" role="alert">
             {alert}

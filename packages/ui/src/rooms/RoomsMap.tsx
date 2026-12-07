@@ -43,7 +43,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
-import { kernelCall, newWireCall, publicCalls } from "./apply.ts";
+import { newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import { StoreConnectors } from "./StoreConnectors.tsx";
@@ -69,7 +69,7 @@ import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
 import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
 import { MoveHeadline, cardsSubject, memberIcon } from "./MatrixDiff.tsx";
-import { folderMoveDiff, kernelGate, moveDiff, moveGate, worstGate } from "./impact.ts";
+import { folderMoveDiff, kernelGate, moveDiff, moveGate } from "./impact.ts";
 import { GATE_GLYPH, gateSentence } from "./ActionGate.tsx";
 import {
   CELL_H,
@@ -111,6 +111,7 @@ import {
   directWires,
   layoutRoomsFrom,
   litCardIds,
+  publicRoomIds,
   roomColors,
   memberReach,
   packRoomSlots,
@@ -266,6 +267,8 @@ const MAX_WINDOW = 6;
 const PHONE_TOP = 10;
 /** A room tilts this much of a card's tilt while it moves: it is much bigger. */
 const ROOM_TILT = 0.3;
+/** The green globe and Wire count of a Room that `everyone` views. */
+const PUBLIC_ROOM_TIP = "Includes Everyone: every card in this Room is public.";
 /** A touch press that stays this long on a card enters selection mode instead of a drag. Its menu is on `⋯`. */
 const LONG_PRESS_MS = 400;
 /** The one transition of a jump (Fit, a room focus, the zoom buttons). Matches `.world.glide` in rooms.css. */
@@ -670,7 +673,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const bornRooms = useArrivals(boxRoomIds, LAND_MS);
   const litCards = useMemo(() => litCardIds(graph, now), [graph, now]);
   const litIds = useMemo(() => [...litCards], [litCards]);
-  const directPublic = useMemo(() => directPublicTargetKeys(graph, now), [graph, now]);
+  const publicRooms = useMemo(() => publicRoomIds(graph, now), [graph, now]);
+  const directPublic = useMemo(
+    () => directPublicTargetKeys(graph, now, publicRooms),
+    [graph, now, publicRooms],
+  );
   const bloomed = useArrivals(litIds, BLOOM_MS);
   const highlight = useMemo<Highlight | null>(
     () =>
@@ -2238,24 +2245,7 @@ export function RoomsMap(props: RoomsMapProps) {
       (error: unknown) => store.setNotice(`Could not copy ${url}: ${String(error)}`),
     );
   };
-  /** Make public / Turn public off, with its gate: a passkey or an approval shows under the label. */
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
-  /** A shortcut for the `everyone` Wire of a card or Room: on adds a full-level `view` Wire, off deletes its own. */
-  const publicItem = (target: Target): MenuItem => {
-    const on = publicCalls(graph, target, false).length === 0;
-    const calls = publicCalls(graph, target, on);
-    const gate = worstGate(
-      calls.map((call) => kernelGate(graph, snapshot.viewer, kernelCall(call), now, gateOpts)),
-    );
-    const text = on ? "Make public" : "Turn public off";
-    return {
-      id: "public",
-      label: gate.kind === "allow" ? text : `${text} ${GATE_GLYPH[gate.kind]}`,
-      disabled: gate.kind === "deny",
-      ...(gate.kind === "allow" ? {} : { hint: gateSentence(gate) }),
-      onSelect: () => void store.runBatch(calls),
-    };
-  };
   const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>
     onOpenHistory ? [{ id: "history", label: "View history", onSelect: () => onOpenHistory(init) }] : [];
   const cardItems = (card: Card): MenuItem[] => {
@@ -2265,7 +2255,6 @@ export function RoomsMap(props: RoomsMapProps) {
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
       ...historyItem({ cardId: card.id }),
-      publicItem(cardTarget(card.id)),
       {
         id: "copy",
         label: "Copy address",
@@ -2299,7 +2288,7 @@ export function RoomsMap(props: RoomsMapProps) {
   });
   /** The actions of a top-level Room: its `⋯` menu and its right-click menu. */
   const roomItems = (box: RoomBox): MenuItem[] => [
-    // The kernel never wires, renames or publishes Private.
+    // The kernel never wires or renames Private.
     ...(box.isPrivate
       ? []
       : [
@@ -2313,7 +2302,6 @@ export function RoomsMap(props: RoomsMapProps) {
       label: "New folder",
       onSelect: () => void store.run("room.create", { name: "New folder", parentRoomId: box.room.id }),
     },
-    ...(box.isPrivate ? [] : [publicItem(roomTarget(box.room.id))]),
     deleteItem(box.room, "Delete room", box.isPrivate, box.items.length === 0),
   ];
   /** The Rooms that a Folder can move into, with the gate of each move under its name. */
@@ -2377,7 +2365,6 @@ export function RoomsMap(props: RoomsMapProps) {
           void store.run("room.turn_into_room", { roomId: folder.id });
         },
       },
-      publicItem(roomTarget(folder.id)),
       deleteItem(folder, "Delete folder", false, empty),
     ];
   };
@@ -2695,6 +2682,7 @@ export function RoomsMap(props: RoomsMapProps) {
           const rows = Math.max(box.rows + (pendingPlan.extraRows.get(box.room.id) ?? 0), preview?.rows ?? 0);
           const lit = highlight !== null && roomInHighlight(highlight, box);
           const direct = directWires(graph, roomTarget(box.room.id));
+          const isPublic = publicRooms.has(box.room.id);
           const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
           const isRenaming = renaming?.roomId === box.room.id;
           const items = roomItems(box);
@@ -2782,6 +2770,13 @@ export function RoomsMap(props: RoomsMapProps) {
                       <span className="count">{box.cardCount}</span>
                       {box.isPrivate && <span className="room-note">· 0 Wires</span>}
                     </button>
+                    {isPublic && (
+                      <Tooltip content={PUBLIC_ROOM_TIP}>
+                        <span className="room-public" role="img" aria-label="Public">
+                          <Icon name="globe" />
+                        </span>
+                      </Tooltip>
+                    )}
                     {recommendedHoistCount > 0 && (
                       <Tooltip
                         content={
@@ -2806,15 +2801,29 @@ export function RoomsMap(props: RoomsMapProps) {
                   </span>
                 )}
                 <div className="room-actions">
-                  {!box.isPrivate && (
-                    <Button
-                      size="sm"
-                      pressed={matrixRoomId === box.room.id}
-                      onClick={() => toggleMatrix(box.room.id)}
-                    >
-                      {tierCounts(direct)}
-                    </Button>
-                  )}
+                  {!box.isPrivate &&
+                    (isPublic ? (
+                      <Tooltip content={PUBLIC_ROOM_TIP}>
+                        <Button
+                          size="sm"
+                          className="public"
+                          pressed={matrixRoomId === box.room.id}
+                          aria-label={`${tierCounts(direct)}, public`}
+                          onClick={() => toggleMatrix(box.room.id)}
+                        >
+                          <Icon name="globe" />
+                          {tierCounts(direct)}
+                        </Button>
+                      </Tooltip>
+                    ) : (
+                      <Button
+                        size="sm"
+                        pressed={matrixRoomId === box.room.id}
+                        onClick={() => toggleMatrix(box.room.id)}
+                      >
+                        {tierCounts(direct)}
+                      </Button>
+                    ))}
                   <Button size="sm" icon aria-label={`Focus ${box.room.name}`} onClick={() => focusRoom(box)}>
                     <Icon name="search" />
                   </Button>
@@ -2833,7 +2842,7 @@ export function RoomsMap(props: RoomsMapProps) {
               >
                 {box.items.length === 0 && (
                   <p className="room-empty">
-                    {box.isPrivate ? "Drop here to make a card private" : "Drop cards here"}
+                    {box.isPrivate ? "Drop here to remove Room Wires" : "Drop cards here"}
                   </p>
                 )}
                 {box.items.map((item) => renderItem(item, box.room.id, preview))}

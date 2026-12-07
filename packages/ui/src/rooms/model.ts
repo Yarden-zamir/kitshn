@@ -108,16 +108,24 @@ export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
   );
 }
 
+/** The Rooms and Folders that `everyone` views at `now`: every card inside them is public. */
+export function publicRoomIds(graph: Graph, now: number): ReadonlySet<RoomId> {
+  const open = new Set<RoomId>();
+  for (const id of graph.rooms.keys())
+    if (everyoneViews(effectiveAudience(graph, roomTarget(id), now))) open.add(id);
+  return open;
+}
+
 /**
  * The target keys (`card:<id>` or `room:<id>` for a Folder) where a direct Wire makes the target public (`everyone`
  * views it at `now`) when its enclosing Room would not. Computed in one pass over Rooms first so cards inside an
  * already-public Room need no per-card audience check.
  */
-export function directPublicTargetKeys(graph: Graph, now: number): ReadonlySet<string> {
-  const publicRooms = new Set<RoomId>();
-  for (const id of graph.rooms.keys())
-    if (everyoneViews(effectiveAudience(graph, roomTarget(id), now))) publicRooms.add(id);
-
+export function directPublicTargetKeys(
+  graph: Graph,
+  now: number,
+  publicRooms: ReadonlySet<RoomId> = publicRoomIds(graph, now),
+): ReadonlySet<string> {
   const direct = new Set<string>();
   for (const card of graph.cards.values()) {
     if (publicRooms.has(card.roomId)) continue;

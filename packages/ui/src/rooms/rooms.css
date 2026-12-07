@@ -236,6 +236,31 @@
   transform: translate(1px, 1px) rotate(-4deg);
   box-shadow: none;
 }
+/* A Room that `everyone` views: a green globe on its tab and a green Wire count, as the public `.wire-pill`. */
+.room-public {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: #19191b;
+  background: var(--green);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  box-shadow: var(--shadow-sm);
+}
+.room-public .icon {
+  width: 14px;
+  height: 14px;
+}
+.room-actions .btn.public:not([aria-pressed="true"]) {
+  color: #19191b;
+  background: var(--green);
+}
+.room-actions .btn.public .icon {
+  width: 12px;
+  height: 12px;
+}
 .room-tab:hover {
   transform: translate(-1px, -1px);
   box-shadow: var(--shadow);

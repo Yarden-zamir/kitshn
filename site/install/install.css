@@ -329,10 +329,12 @@ section[id] {
   border: 1.5px solid var(--ink);
   border-radius: var(--pill);
 }
+/* The green direct-Wire pill of a card that a Wire of Everyone makes public, as in the app. */
 .see-public {
   margin-left: 0.3rem;
   padding: 0 0.35rem;
-  font-size: 0.7rem;
+  font-family: var(--mono);
+  font-size: 0.66rem;
   font-style: normal;
   background: var(--green);
   border: 1.5px solid var(--ink);

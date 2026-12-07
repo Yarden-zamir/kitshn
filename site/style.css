@@ -667,7 +667,8 @@ section {
 }
 
 /* 2: the code lands on the map as a private card, grey, and the drag into a public room turns it to colour. A room
-   is a rounded rectangle (12px, as in the app), and PUBLIC reads green, as the app's PUBLIC tag does. */
+   is a rounded rectangle (12px, as in the app), and its Wire for Everyone reads green with a globe, as the app marks a
+   public Room. */
 .map {
   container-type: inline-size;
 }
@@ -696,6 +697,9 @@ section {
   border-bottom: var(--bw) solid var(--ink);
 }
 .map-public {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 0 4px;
   font: 600 0.62rem/1.35 var(--mono);
   background: var(--green);

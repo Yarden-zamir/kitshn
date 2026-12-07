@@ -1,31 +1,20 @@
-// Machines (admin): the `place` cards with their daemon LED, version and cards, `+ Add machine`, which mints a join token
-// that shows once, and per machine its details (MachineDetail.tsx): labels, plugins, cards, Reset key and Remove.
+// Machines (admin): the `place` cards with their daemon LED, version and cards, `+ Add machine` (JoinDialog.tsx, which
+// the app owns), and per machine its details (MachineDetail.tsx): labels, plugins, cards, Reset key and Remove.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
-import { CopyButton } from "../primitives/CopyButton.tsx";
-import { Dialog } from "../primitives/Dialog.tsx";
 import { Dot } from "../primitives/Dot.tsx";
-import { Field } from "../primitives/Field.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
-import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
-import { Loaded, messageOf, useLoad, when, type Load } from "./load.tsx";
+import { Loaded, useLoad, type Load } from "./load.tsx";
 import { MachineDetail, hostedCards, pluginsOf, type RemoveMachine } from "./MachineDetail.tsx";
-import {
-  joinCommand,
-  windowsJoinCommand,
-  type JoinToken,
-  type Machine,
-  type PanelsSource,
-  type PluginsList,
-} from "./source.ts";
+import type { Machine, PanelsSource, PluginsList } from "./source.ts";
 
 export interface MachinesPanelProps {
   readonly source: PanelsSource;
-  /** The kitshn origin that the join command names. */
-  readonly origin: string;
+  /** `+ Add machine`: opens the join dialog. */
+  readonly onAdd: () => void;
   readonly graph?: Graph;
   readonly nav?: EntityNav;
   /** Offers Remove on each machine when given. */
@@ -33,10 +22,9 @@ export interface MachinesPanelProps {
   readonly onClose: () => void;
 }
 
-export function MachinesPanel({ source, origin, graph, nav, onRemove, onClose }: MachinesPanelProps) {
+export function MachinesPanel({ source, onAdd, graph, nav, onRemove, onClose }: MachinesPanelProps) {
   const { state, reload } = useLoad(source.machines);
   const plugins = useLoad(source.plugins).state;
-  const [adding, setAdding] = useState(false);
   return (
     <OverlayPanel heading="Machines" onClose={onClose}>
       <div className="ops-panel">
@@ -45,7 +33,7 @@ export function MachinesPanel({ source, origin, graph, nav, onRemove, onClose }:
             {state.status === "ready" &&
               `${state.data.filter((machine) => machine.online).length} of ${state.data.length} online`}
           </span>
-          <Button size="sm" variant="primary" onClick={() => setAdding(true)}>
+          <Button size="sm" variant="primary" onClick={onAdd}>
             + Add machine
           </Button>
         </div>
@@ -79,7 +67,6 @@ export function MachinesPanel({ source, origin, graph, nav, onRemove, onClose }:
           }
         </Loaded>
       </div>
-      {adding && <JoinDialog source={source} origin={origin} onClose={() => setAdding(false)} />}
     </OverlayPanel>
   );
 }
@@ -140,107 +127,5 @@ function MachineItem({
         />
       )}
     </li>
-  );
-}
-
-type Join =
-  | { readonly status: "form"; readonly error: string | null }
-  | { readonly status: "sending" }
-  | { readonly status: "shown"; readonly token: JoinToken };
-
-type JoinOs = "unix" | "windows";
-
-const JOIN_OS_OPTIONS: readonly SegmentedOption<JoinOs>[] = [
-  { value: "unix", label: "Linux / macOS" },
-  { value: "windows", label: "Windows" },
-];
-
-const JOIN_COMMAND: Record<JoinOs, (origin: string, token: string) => string> = {
-  unix: joinCommand,
-  windows: windowsJoinCommand,
-};
-
-/**
- * Asks for an optional name, then shows the join command once, for Linux / macOS or for Windows.
- * Closing the dialog drops the token for good.
- */
-function JoinDialog({ source, origin, onClose }: MachinesPanelProps) {
-  const [name, setName] = useState("");
-  const [join, setJoin] = useState<Join>({ status: "form", error: null });
-  // The new machine is often the one that opens this dialog, so its OS is the first guess.
-  const [os, setOs] = useState<JoinOs>(() => (navigator.userAgent.includes("Windows") ? "windows" : "unix"));
-  const mint = async () => {
-    setJoin({ status: "sending" });
-    const label = name.trim() === "" ? null : name.trim();
-    try {
-      const token = await source.joinToken(label);
-      setJoin({ status: "shown", token });
-    } catch (error) {
-      setJoin({ status: "form", error: messageOf(error) });
-    }
-  };
-  const command = join.status === "shown" ? JOIN_COMMAND[os](origin, join.token.token) : null;
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      heading="Add a machine"
-      footer={
-        join.status === "shown" ? (
-          <Button variant="primary" onClick={onClose}>
-            Done
-          </Button>
-        ) : (
-          <>
-            <Button onClick={onClose}>Cancel</Button>
-            <Button variant="primary" disabled={join.status === "sending"} onClick={() => void mint()}>
-              Make join command
-            </Button>
-          </>
-        )
-      }
-    >
-      {command !== null && join.status === "shown" ? (
-        <div className="ops-panel">
-          <p>Run this on the new machine. It shows only once and works until {when(join.token.expiresAt)}.</p>
-          <div className="ops-row">
-            <Segmented
-              label="Operating system of the new machine"
-              options={JOIN_OS_OPTIONS}
-              value={os}
-              onChange={setOs}
-            />
-          </div>
-          <pre className="mono ops-secret" aria-label="Join command">
-            {command}
-          </pre>
-          {os === "windows" && (
-            <p className="muted ops-meta">
-              Use a normal PowerShell window, not one that runs as administrator.
-            </p>
-          )}
-          <div className="ops-row">
-            <CopyButton text={command} label="Copy the join command" />
-          </div>
-        </div>
-      ) : (
-        <form
-          className="ops-panel"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void mint();
-          }}
-        >
-          <Field
-            label="Name (optional)"
-            value={name}
-            maxLength={80}
-            placeholder="studio"
-            onChange={(event) => setName(event.target.value)}
-            error={join.status === "form" ? join.error : null}
-          />
-        </form>
-      )}
-    </Dialog>
   );
 }

@@ -81,12 +81,13 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
   const [other, setOther] = useState("");
   const [name, setName] = useState("");
   const [roomId, setRoomId] = useState<RoomId>(() => {
-    const allowed = rooms.find((room) => gateFor(room.id, SECRET_STORE).kind === "allow");
-    if (allowed) {
-      return gateFor(PRIVATE_ROOM_ID, SECRET_STORE).kind === "allow" ? PRIVATE_ROOM_ID : allowed.id;
-    }
-    const actionable = rooms.find((room) => gateFor(room.id, SECRET_STORE).kind !== "deny");
-    return actionable?.id ?? PRIVATE_ROOM_ID;
+    // Prefer Private whenever the viewer can create there (including behind a passkey or Ask) so an owner never
+    // accidentally drops a new card into a shared Room.
+    if (gateFor(PRIVATE_ROOM_ID, SECRET_STORE).kind !== "deny") return PRIVATE_ROOM_ID;
+    const room =
+      rooms.find((each) => gateFor(each.id, SECRET_STORE).kind === "allow") ??
+      rooms.find((each) => gateFor(each.id, SECRET_STORE).kind !== "deny");
+    return room?.id ?? PRIVATE_ROOM_ID;
   });
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);

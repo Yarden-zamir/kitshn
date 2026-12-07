@@ -68,12 +68,6 @@ export interface RekeyCode {
   readonly command: string;
 }
 
-export interface JoinToken {
-  /** Shown once: the Worker keeps only its hash. */
-  readonly token: string;
-  readonly expiresAt: number;
-}
-
 export interface LibraryItem {
   readonly id: CardId;
   readonly kind: string;
@@ -170,7 +164,6 @@ export interface PanelsSource {
   readonly changeDetail: (changeId: string) => Promise<ChangeDetail>;
   readonly jobs: () => Promise<readonly Job[]>;
   readonly machines: () => Promise<readonly Machine[]>;
-  readonly joinToken: (name: string | null) => Promise<JoinToken>;
   /** Forgets the key of a machine and closes its connection; the machine waits for `kitshn rekey <code>`. */
   readonly resetKey: (placeId: CardId) => Promise<RekeyCode>;
   /** Replaces the manual labels of a machine (`place.set_labels`). A refusal throws with its text. */
@@ -399,7 +392,7 @@ async function act(method: "POST" | "DELETE", path: string, body?: unknown): Pro
 }
 
 /**
- * Sends a machine owner route (`join-token`, `<placeId>/reset-key`). When the Wire on the top Room needs a passkey, it
+ * Sends a machine owner route (`<placeId>/reset-key`; the map joins a machine with the op `machine.join`). When the Wire on the top Room needs a passkey, it
  * sends the same route again through the passkey Access app (K-1723).
  */
 async function machineAct(route: string, body?: unknown): Promise<unknown> {
@@ -460,12 +453,6 @@ export const httpPanelsSource: PanelsSource = {
     // When the Wire on the top Room needs a passkey, send the op again through the passkey Access app (K-1723).
     const passkey = !result.ok && "error" in result && result.error.code === "passkey";
     pluginData(passkey ? await callOp("place.set_labels", input, { passkey: true }) : result);
-  },
-  async joinToken(name) {
-    const data = await machineAct("join-token", name === null ? {} : { name });
-    if (!isRecord(data) || typeof data.token !== "string" || typeof data.expiresAt !== "number")
-      throw new Error("/api/machines/join-token: no token");
-    return { token: data.token, expiresAt: data.expiresAt };
   },
   async resetKey(placeId) {
     const route = `${encodeURIComponent(placeId)}/reset-key`;

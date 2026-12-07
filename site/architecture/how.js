@@ -15,7 +15,7 @@ const PARTS = {
   visitor: {
     name: "Visitors",
     where: "Anywhere",
-    does: "Anyone who opens an app: people and tokens that hold a Wire on its card or its Room, your machines, or the public for a card with public on. They open an app's address, and Access allows or blocks the request. They never interact with kitshn.",
+    does: "Anyone who opens an app: people and tokens that hold a Wire on its card or its Room, your machines, or anyone when Everyone holds a view Wire. They open an app's address, and Access allows or blocks the request. They never interact with kitshn.",
   },
   access: {
     name: "Cloudflare Access",

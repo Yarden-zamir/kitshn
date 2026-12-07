@@ -1,6 +1,6 @@
 // The try-it map on the home page and on /enterprise/: a small picture of kitshn v3 sharing, in plain script like the
 // rest of the site. It shares no code with the product and talks to nothing. Each card lives in exactly one Room. A
-// Room holds Wires, and each Wire gives a group of people a level. Private is the flush Room with no Wire. The Public
+// Room holds Wires, and each Wire gives a group of people a level. Private is the flush Room with no Wire. The Everyone
 // switch on each card gives it a view Wire for Everyone: anyone with the address, in whichever Room the card lives.
 // The opening shows the whole way: add a site, which starts in Private, then drag it into the first Room.
 (() => {
@@ -8,7 +8,7 @@
   if (!root) return;
 
   const PICTURES = {
-    // The rack stays left of the Public switch in the top-right corner of the card.
+    // The rack stays left of the Everyone switch in the top-right corner of the card.
     server: `<rect width="132" height="38" fill="#ffe6c7"/><rect x="8" y="19" width="116" height="16" rx="3" fill="#19191b"/><circle cx="18" cy="27" r="3.5" fill="#6ee7a0"/><circle cx="29" cy="27" r="3.5" fill="#ffd23f"/><path d="M44 23h70M44 27h70M44 31h70" stroke="#f4f4ef" stroke-width="2"/>`,
     me: `<rect width="132" height="64" fill="#fff7d1"/><circle cx="23" cy="22" r="12" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/><rect x="44" y="13" width="76" height="6" fill="#19191b"/><rect x="44" y="24" width="52" height="4" fill="#19191b66"/><rect x="11" y="44" width="110" height="12" rx="3" fill="#ff9fb2"/>`,
     trip: `<rect width="132" height="64" fill="#d9f1ff"/><path d="M14 50C42 10 72 60 118 14" fill="none" stroke="#19191b" stroke-width="2" stroke-dasharray="4 4"/><circle cx="14" cy="50" r="5" fill="#ff9fb2" stroke="#19191b" stroke-width="1.5"/><circle cx="118" cy="14" r="5" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/>`,
@@ -451,7 +451,7 @@
 
   function keys(card) {
     card.el.addEventListener("keydown", (event) => {
-      // Keys on the Public switch inside the card belong to the switch.
+      // Keys on the Everyone switch inside the card belong to the switch.
       if (event.target !== card.el) return;
       const delta = {
         ArrowLeft: [-1, 0],
@@ -492,8 +492,8 @@
     const pub = document.createElement("button");
     pub.type = "button";
     pub.className = "try-pub";
-    pub.innerHTML = `${GLOBE}<span>Public</span>`;
-    pub.setAttribute("aria-label", `Public: ${each.name}`);
+    pub.innerHTML = `${GLOBE}<span>Everyone</span>`;
+    pub.setAttribute("aria-label", `View Wire for Everyone: ${each.name}`);
     el.append(pub);
     stage.append(el);
     const card = { roomId: "private", public: false, ...each, x, y, el, pub };
@@ -504,7 +504,7 @@
     return card;
   }
 
-  /** A new site: it is online at once, and private until it is dragged into a Room or made public. */
+  /** A new site: it is online at once, and private until it is dragged into a Room or gets a Wire for Everyone. */
   function createSite(name) {
     const used = cards.filter((card) => !CARDS.some((each) => each.id === card.id));
     const first = !cards.some((card) => card.id === "habits");
