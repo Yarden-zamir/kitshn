@@ -16,6 +16,7 @@ import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
+  directPublicTargetKeys,
   isLit,
   layoutRooms,
   litCardIds,
@@ -53,6 +54,120 @@ describe("rooms view model", () => {
     expect(litCardIds(g, NOW + 25 * 3_600_000)).toEqual(
       new Set([...g.cards.keys()].filter((id) => isLit(g, id, NOW + 25 * 3_600_000))),
     );
+  });
+
+  it("marks only targets whose direct Wire makes them public when their enclosing Room is not", () => {
+    const base = snapshot();
+    // Demo has trek-site wired directly to everyone inside non-public Sites.
+    expect(directPublicTargetKeys(buildGraph(base.graph), NOW)).toEqual(new Set(["card:trek-site"]));
+
+    // Once Sites itself is wired to everyone, trek-site's direct Wire no longer makes it public on its own.
+    const publicSites = applyCall(
+      base,
+      newWireCall(roomTarget(room("sites")), EVERYONE_MEMBER_ID, "view"),
+      "w-s",
+    );
+    expect(directPublicTargetKeys(buildGraph(publicSites.graph), NOW)).toEqual(new Set());
+
+    // A Folder wired directly to everyone inside a non-public parent Room marks the Folder, not its cards.
+    const publicPreviews = applyCall(
+      base,
+      newWireCall(roomTarget(room("previews")), EVERYONE_MEMBER_ID, "view"),
+      "w-p",
+    );
+    expect(directPublicTargetKeys(buildGraph(publicPreviews.graph), NOW)).toEqual(
+      new Set(["card:trek-site", "room:previews"]),
+    );
+
+    // A card in Private with a direct everyone Wire, or reached via a Member set containing everyone, is marked.
+    const privateAndSet = buildGraph({
+      ...base.graph,
+      members: [
+        ...base.graph.members,
+        { kind: "set", id: "guests" as MemberId, name: "Guests", memberIds: [EVERYONE_MEMBER_ID] },
+      ],
+      wires: [
+        ...base.graph.wires,
+        {
+          id: "w-private-everyone" as WireId,
+          targetKind: "card",
+          targetId: card("notes-page"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+        {
+          id: "w-set-everyone" as WireId,
+          targetKind: "card",
+          targetId: card("minecraft"),
+          who: "guests" as MemberId,
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    });
+    expect(directPublicTargetKeys(privateAndSet, NOW)).toEqual(
+      new Set(["card:trek-site", "card:notes-page", "card:minecraft"]),
+    );
+
+    // Expired, passkey-gated, asks-gated or scoped-ops everyone Wires do not make a card public.
+    const nonPublicDirect = buildGraph({
+      ...base.graph,
+      wires: [
+        ...base.graph.wires.filter((wire) => wire.id !== "w-trek-everyone"),
+        {
+          id: "w-expired" as WireId,
+          targetKind: "card",
+          targetId: card("docs"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: NOW - 1,
+        },
+        {
+          id: "w-asks" as WireId,
+          targetKind: "card",
+          targetId: card("minecraft"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: "you" as MemberId,
+          endsAt: null,
+        },
+        {
+          id: "w-passkey" as WireId,
+          targetKind: "card",
+          targetId: card("notes-page"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: null,
+          needsPasskey: true,
+          asks: null,
+          endsAt: null,
+        },
+        {
+          id: "w-scoped" as WireId,
+          targetKind: "card",
+          targetId: card("trip-video"),
+          who: EVERYONE_MEMBER_ID,
+          level: "view",
+          ops: ["card.read"],
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    });
+    expect(directPublicTargetKeys(nonPublicDirect, NOW)).toEqual(new Set());
   });
 
   it("computes every member's reached-room count in one pass, matching memberReach", () => {

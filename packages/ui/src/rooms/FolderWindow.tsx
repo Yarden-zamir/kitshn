@@ -21,6 +21,7 @@ export interface FolderWindowProps {
   readonly rows: number;
   readonly cardCount: number;
   readonly directWires: number;
+  readonly directPublic?: boolean;
   readonly hoistRecommended?: boolean;
   readonly over: boolean;
   readonly dim: boolean;
@@ -82,7 +83,7 @@ export function FolderWindow(props: FolderWindowProps) {
             </button>
           </Tooltip>
         )}
-        {wirePill(props.directWires, "Folder")}
+        {wirePill(props.directWires, "Folder", { directPublic: props.directPublic })}
         <Button size="sm" onClick={props.onAccess}>
           Access
         </Button>
