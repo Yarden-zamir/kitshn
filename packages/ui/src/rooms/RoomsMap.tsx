@@ -877,6 +877,12 @@ export function RoomsMap(props: RoomsMapProps) {
 
   // --- view ------------------------------------------------------------------------------------------------
 
+  /** The height of the floating lens dock at the bottom, so Fit keeps every room above it. */
+  const dockReserve = () => {
+    const dock = viewport.current?.querySelector<HTMLElement>(".lens-dock:not(.sheet)");
+    return dock ? dock.offsetHeight + 14 : 0;
+  };
+
   const measureViewport = useCallback((): CachedRect | null => {
     const element = viewport.current;
     if (!element) return null;
@@ -969,7 +975,7 @@ export function RoomsMap(props: RoomsMapProps) {
         applyView(
           phoneRef.current
             ? mobileSnapView(first, rect.width, PHONE_TOP)
-            : fitView(boxesRef.current, rect.width, rect.height),
+            : fitView(boxesRef.current, rect.width, rect.height - dockReserve()),
         );
       }
     };
@@ -1017,7 +1023,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const fit = () => {
     const rect = measureViewport();
-    if (rect) glideTo(fitView(boxes, rect.width, rect.height));
+    if (rect) glideTo(fitView(boxes, rect.width, rect.height - dockReserve()));
   };
   /** Shows one room: on a phone at full width with its title at the top, on a desktop whole. */
   const focusRoom = (box: RoomBox) => {
@@ -1048,7 +1054,9 @@ export function RoomsMap(props: RoomsMapProps) {
         fitted.current = true;
         // A phone opens on the first room at a readable size; a desktop opens on every room.
         applyView(
-          phone ? mobileSnapView(first, rect.width, PHONE_TOP) : fitView(boxes, rect.width, rect.height),
+          phone
+            ? mobileSnapView(first, rect.width, PHONE_TOP)
+            : fitView(boxes, rect.width, rect.height - dockReserve()),
         );
         return;
       }

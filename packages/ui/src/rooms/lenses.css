@@ -65,6 +65,8 @@
   position: absolute;
   z-index: 5;
   translate: -50% -50%;
+  /* The world is 0 wide, so a shrink-to-fit pill would wrap to its narrowest word. */
+  width: max-content;
   padding: 0 5px;
   font: 600 0.68rem var(--mono);
   color: var(--ink);
@@ -93,6 +95,7 @@
 }
 .lens-env-tag {
   position: absolute;
+  width: max-content;
   z-index: 6;
   translate: -100% 0;
   pointer-events: none;
