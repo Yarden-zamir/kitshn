@@ -208,7 +208,18 @@ type DragKind =
       /** A Folder lands only in a slot of a top-level Room: Folders hold no Folders. */
       readonly intent: SlotIntent | null;
     }
-  | { readonly kind: "who"; readonly who: MemberId; readonly over: string | null }
+  | {
+      readonly kind: "who";
+      readonly who: MemberId;
+      readonly over: string | null;
+      /** The pressed row or handle rect: staying inside it acts as a cancel zone so sloppy clicks never wire. */
+      readonly originRect: {
+        readonly left: number;
+        readonly right: number;
+        readonly top: number;
+        readonly bottom: number;
+      } | null;
+    }
   | {
       readonly kind: "room";
       readonly roomId: RoomId;
@@ -263,7 +274,7 @@ const GHOST_BEHIND = 3;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
-/** On a phone a room jump puts the room title at the top: the Who button sits in the pager. */
+/** On a phone a room jump puts the room title near the top edge. */
 const PHONE_TOP = 10;
 /** A room tilts this much of a card's tilt while it moves: it is much bigger. */
 const ROOM_TILT = 0.3;
@@ -689,9 +700,13 @@ export function RoomsMap(props: RoomsMapProps) {
             : null,
     [who, graph, now, spotlight, search],
   );
-  /** The highlighted Member, which the pill at the top left names with the top-level Rooms it reaches. */
+  /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
   const activeMember = who === null ? undefined : graph.members.get(who);
   const whoRooms = activeMember && highlight ? reachedRooms(graph, highlight) : 0;
+  // Clear a stale highlighted id when that Member leaves the graph, so Escape isn't spent on a dead id.
+  useEffect(() => {
+    if (who !== null && !graph.members.has(who)) setWho(null);
+  }, [who, graph]);
 
   const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
   const folderParent = folder ? boxes.find((box) => box.room.id === folder.parentRoomId) : undefined;
@@ -1192,7 +1207,17 @@ export function RoomsMap(props: RoomsMapProps) {
   /** A drop of a Member from the Who panel: a full Wire for the Member, `everyone` too, never on the Private room. */
   const wireWho = (who: MemberId, value: string) => {
     const spot = parseDrop(value);
-    const at = (target: Target, level: Level) => void store.runCall(newWireCall(target, who, level));
+    const memberName = graph.members.get(who)?.name ?? who;
+    const targetName = (target: Target) => {
+      if (target.targetKind === "room") return graph.rooms.get(target.targetId)?.name ?? target.targetId;
+      const card = graph.cards.get(target.targetId);
+      return card ? cardFace(card).title : target.targetId;
+    };
+    const at = (target: Target, level: Level) =>
+      void store.runCall(newWireCall(target, who, level)).then((result) => {
+        if (result.ok)
+          store.setNotice(`${memberName} now has ${level} on ${targetName(target)}. Undo reverts it.`);
+      });
     switch (spot.kind) {
       case "room":
         if (spot.roomId === PRIVATE_ROOM_ID)
@@ -1276,8 +1301,9 @@ export function RoomsMap(props: RoomsMapProps) {
     window.addEventListener("pointermove", stableDragListeners.move);
     window.addEventListener("pointerup", stableDragListeners.up);
     window.addEventListener("pointercancel", stableDragListeners.up);
-    window.addEventListener("keydown", stableDragListeners.modifier);
-    window.addEventListener("keyup", stableDragListeners.modifier);
+    // Capture phase so Escape mid-drag cancels the drag before an OverlayPanel closes itself.
+    window.addEventListener("keydown", stableDragListeners.modifier, true);
+    window.addEventListener("keyup", stableDragListeners.modifier, true);
     window.addEventListener("selectstart", stableDragListeners.selectStart);
   }, [stableDragListeners]);
 
@@ -1287,10 +1313,18 @@ export function RoomsMap(props: RoomsMapProps) {
     window.removeEventListener("pointermove", stableDragListeners.move);
     window.removeEventListener("pointerup", stableDragListeners.up);
     window.removeEventListener("pointercancel", stableDragListeners.up);
-    window.removeEventListener("keydown", stableDragListeners.modifier);
-    window.removeEventListener("keyup", stableDragListeners.modifier);
+    window.removeEventListener("keydown", stableDragListeners.modifier, true);
+    window.removeEventListener("keyup", stableDragListeners.modifier, true);
     window.removeEventListener("selectstart", stableDragListeners.selectStart);
   }, [stableDragListeners]);
+
+  const cancelDrag = useCallback(() => {
+    cancelLongPress();
+    detachDragListeners();
+    viewport.current?.classList.remove("pan-active", "drag-active");
+    clearRoomTilts(dragRef.current);
+    commitDragState(null);
+  }, [clearRoomTilts, commitDragState, detachDragListeners]);
 
   /** Starts a drag in `dragRef` without forcing a React render on press; visual drag state commits only once moved. */
   const beginDrag = (next: Drag) => {
@@ -1301,7 +1335,8 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const press = (event: ReactPointerEvent<HTMLElement>, kind: DragKind) => {
     if (event.button !== 0) return;
-    event.stopPropagation();
+    // Keep pointerdown bubbling for Who rows so an open Menu's outside-click listener still closes it.
+    if (kind.kind !== "who") event.stopPropagation();
     stopMotion();
     const start = { x: event.clientX, y: event.clientY };
     const touch = event.pointerType === "touch";
@@ -1332,7 +1367,16 @@ export function RoomsMap(props: RoomsMapProps) {
       if (room.parentRoomId !== null) setOpenFolder(room.id);
     },
     highlight: (memberId) => setWho(memberId),
-    startMemberDrag: (memberId, event) => press(event, { kind: "who", who: memberId, over: null }),
+    startMemberDrag: (memberId, event) => {
+      // Touch devices use the Who panel as a bottom sheet over the map, so skip drag-to-wire on touch.
+      if (event.pointerType === "touch") return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const originRect =
+        rect.width > 0 && rect.height > 0
+          ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+          : null;
+      press(event, { kind: "who", who: memberId, over: null, originRect });
+    },
   }));
 
   /** The selection that tiles show: the marquee under way, the touch draft, or the selection. */
@@ -1627,13 +1671,25 @@ export function RoomsMap(props: RoomsMapProps) {
     if (touches.current.has(event.pointerId)) touches.current.set(event.pointerId, pointer);
     const current = dragRef.current;
     if (!current) return;
+    // A mouse button released outside the window drops `pointerup`; cancel cleanly on the next move.
+    if (event.pointerType === "mouse" && event.buttons === 0) {
+      cancelDrag();
+      return;
+    }
     if (current.kind === "pinch") {
       pinchTo(current);
       return;
     }
     const sx = pointer.x - current.start.x;
     const sy = pointer.y - current.start.y;
-    if (!current.moved && Math.hypot(sx, sy) < current.slop) return;
+    const inWhoOrigin =
+      current.kind === "who" &&
+      current.originRect !== null &&
+      pointer.x >= current.originRect.left &&
+      pointer.x <= current.originRect.right &&
+      pointer.y >= current.originRect.top &&
+      pointer.y <= current.originRect.bottom;
+    if (!current.moved && (Math.hypot(sx, sy) < current.slop || inWhoOrigin)) return;
     const firstMove = !current.moved;
     cancelLongPress();
     const dx = sx / viewRef.current.s;
@@ -1782,9 +1838,9 @@ export function RoomsMap(props: RoomsMapProps) {
         return;
       }
       case "who": {
-        // A panel over the map (the Who panel in Lens mode) is no drop: the Room under it stays out of reach.
+        // Returning onto the pressed row or onto an open overlay panel cancels the drop target.
         const top = document.elementsFromPoint(pointer.x, pointer.y)[0];
-        const over = top?.closest(".overlay") ? null : dropAt(pointer, () => true);
+        const over = inWhoOrigin || top?.closest(".overlay") ? null : dropAt(pointer, () => true);
         const next: Drag = { ...current, ...moved, over };
         dragRef.current = next;
         syncDragDom(next);
@@ -1878,11 +1934,17 @@ export function RoomsMap(props: RoomsMapProps) {
     }
   });
 
-  /** ⌘ or Ctrl, pressed or let go mid-drag, flips Sum (a card) or nest (a Room) at once, with no pointer move. */
+  /** Escape cancels an active drag; ⌘ or Ctrl flips Sum (a card) or nest (a Room) mid-drag. */
   const onModifier = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Meta" && event.key !== "Control") return;
     const current = dragRef.current;
     if (!current || !current.moved) return;
+    if (event.type === "keydown" && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDrag();
+      return;
+    }
+    if (event.key !== "Meta" && event.key !== "Control") return;
     const held = event.metaKey || event.ctrlKey;
     if (current.kind === "card" && current.sum !== held) commitDragState({ ...current, sum: held });
     if (current.kind === "room" && current.group.length === 0 && current.nest !== held) {
@@ -1949,7 +2011,10 @@ export function RoomsMap(props: RoomsMapProps) {
     else if (selection.size > 0 || selectedRooms.size > 0) clearSelection();
   });
   useEffect(() => {
-    const release = () => setSpace(false);
+    const release = () => {
+      setSpace(false);
+      if (dragRef.current !== null) cancelDrag();
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
     window.addEventListener("blur", release);
@@ -1958,7 +2023,7 @@ export function RoomsMap(props: RoomsMapProps) {
       window.removeEventListener("keyup", onKey);
       window.removeEventListener("blur", release);
     };
-  }, []);
+  }, [cancelDrag]);
 
   // --- render ----------------------------------------------------------------------------------------------
 
@@ -2909,13 +2974,14 @@ export function RoomsMap(props: RoomsMapProps) {
       </div>
       <div className="map-shield" aria-hidden="true" />
 
-      {activeMember && (
+      {activeMember && picking === null && (
         <div className="who-dock" onPointerDown={(event) => event.stopPropagation()}>
           <span className="who-pill">
             <Button
               size="sm"
               variant="primary"
               className="who-pill-main"
+              aria-label={`${activeMember.name}, ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}: open in Who`}
               onClick={() => onInspectMember?.(activeMember.id)}
             >
               <Icon name={memberIcon(activeMember)} />

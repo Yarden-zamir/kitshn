@@ -516,10 +516,16 @@
   font-size: 0.72rem;
   color: var(--muted);
 }
-/* A Member row and the name in the Inspector drag onto the map. A finger still scrolls the list up and down. */
+/* Member rows keep `pointer` (click selects); only the Inspector drag handle shows `grab`. */
 .who-drag-handle {
   cursor: grab;
   touch-action: pan-y;
+}
+.who-row.who-drag-handle {
+  cursor: pointer;
+}
+.who-ident-icon {
+  display: inline-flex;
 }
 /* While a Member drags out of a Split view panel, the panel fades and lets the drop reach the map under it. Lens
    mode sits beside the map and stays. `.map` is the RoomsMap root, a sibling before the panel in `.stage`. */

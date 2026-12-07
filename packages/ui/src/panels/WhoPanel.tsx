@@ -28,7 +28,7 @@ export interface WhoPanelProps {
   readonly asks: readonly AskView[];
   /** The Member that the panel opens on. */
   readonly initialMemberId: MemberId | null;
-  /** A new value asks an open panel to show `initialMemberId` again, as a chip or `Manage` does. */
+  /** A new value asks an open panel to show `initialMemberId` again, as a Member chip or highlight pill does. */
   readonly initialNonce?: number;
   /** The Member that the map highlights. */
   readonly focused: MemberId | null;
@@ -78,7 +78,7 @@ export function WhoPanel(props: WhoPanelProps) {
   const selected = (picked !== null && graph.members.get(picked)) || first?.member || null;
   const focused = selected !== null && props.focused === selected.id;
 
-  // In Lens mode a new external request (`Manage`, Member chip) moves the map highlight too.
+  // In Lens mode a new external request (Member chip, highlight pill) moves the map highlight too.
   const lastNonce = useRef(props.initialNonce);
   useEffect(() => {
     if (lastNonce.current === props.initialNonce) return;
@@ -88,9 +88,13 @@ export function WhoPanel(props: WhoPanelProps) {
     }
   }, [lens, props.initialNonce, props.initialMemberId, props.focused, props.onFocusMember]);
 
-  // A Member highlighted elsewhere (a Member chip of the matrix) shows here when the panel follows the map.
+  // Keep Lens mode synced with external highlight changes: follow a new Member, and leave Lens when cleared.
+  const prevFocused = useRef(props.focused);
   useEffect(() => {
+    const before = prevFocused.current;
+    prevFocused.current = props.focused;
     if (lens && props.focused !== null && props.focused !== picked) setPicked(props.focused);
+    else if (lens && before !== null && props.focused === null) setLens(false);
   }, [lens, props.focused]);
 
   /** `open`: a click or Enter, which shows the Inspector of a narrow panel. Arrow keys stay in the list. */
@@ -195,7 +199,8 @@ export function WhoPanel(props: WhoPanelProps) {
               onOpenInbox={props.onOpenInbox}
               onJumpRoom={props.onJumpRoom}
               nav={props.nav}
-              onDragMember={props.onDragMember}
+              // In Split view you drag rows from the directory; in Lens mode the Inspector header drags too.
+              onDragMember={lens ? props.onDragMember : undefined}
             />
           )}
         </div>

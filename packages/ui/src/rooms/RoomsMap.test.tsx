@@ -76,7 +76,7 @@ async function focusOnMap(who: HTMLElement, name: string) {
     }),
   );
 }
-const pill = () => screen.queryByRole("button", { name: /· \d+ rooms?$/ });
+const pill = () => screen.queryByRole("button", { name: /: open in Who$/ });
 
 describe("Rooms map", () => {
   it("shows Private flush with muted cards, and blooms the cards that a Wire reaches", async () => {
@@ -500,8 +500,16 @@ describe("Who panel on the map", () => {
     expect((await room("Machines")).classList.contains("dim")).toBe(true);
     expect(mapTile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
     expect(mapTile(/^studio/).classList.contains("dim")).toBe(true);
-    expect(pill()?.textContent).toMatch(/^sam· \d+ rooms$/);
+    expect(pill()?.getAttribute("aria-label")).toMatch(/^sam, \d+ rooms?: open in Who$/);
 
+    // Clearing the highlight while the panel is in Lens mode exits Lens mode cleanly.
+    expect(who.classList.contains("lens")).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    expect(pill()).toBeNull();
+    expect(who.classList.contains("lens")).toBe(false);
+    expect((await room("Machines")).classList.contains("dim")).toBe(false);
+
+    await focusOnMap(who, "sam");
     await userEvent.click(within(who).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: /^Who/ })).toBeNull();
     await userEvent.click(pill()!);
@@ -539,20 +547,56 @@ describe("Who panel on the map", () => {
       "wire.set",
       expect.objectContaining({ targetKind: "room", targetId: "games", who: "dana", level: "view" }),
     );
+    expect(await screen.findByText("dana now has view on Games. Undo reverts it.")).toBeTruthy();
     expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
   });
 
-  it("drops nothing on a panel over the map, and nothing on a cancelled touch", async () => {
+  it("never wires on a sloppy click inside the row, touch press, Escape, blur, lost button, or panel drop", async () => {
     const { call } = renderApp();
     const games = await room("Games");
     const who = await openWho();
+    const row = memberRow(who, "dana");
+
+    // Sloppy 12px press-move-release staying inside the row's own bounding box never fades or wires.
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 240, 44));
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [games] });
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 32, clientY: 20 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+    fireEvent.pointerUp(window, { pointerType: "mouse", clientX: 32, clientY: 20 });
+    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
+
+    // Touch press on a Member row never starts drag-to-wire.
+    fireEvent.pointerDown(row, { button: 0, pointerType: "touch", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "touch", clientX: 400, clientY: 400 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+    fireEvent.pointerUp(window, { pointerType: "touch", clientX: 400, clientY: 400 });
+
+    // Escape mid-drag cancels the drag without closing the Who panel or wiring.
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+    expect(screen.getByRole("dialog", { name: /^Who/ })).toBeTruthy();
+    fireEvent.pointerUp(window, { pointerType: "mouse", clientX: 400, clientY: 400 });
+
+    // Window blur or a mouse move with buttons=0 cancels an active drag so the panel never stays stuck faded.
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    fireEvent.blur(window);
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 0, clientX: 410, clientY: 410 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+
+    // Dropping over an overlay panel wires nothing.
     Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [who, games] });
-    fireEvent.pointerDown(memberRow(who, "dana"), { button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerMove(window, { clientX: 400, clientY: 400 });
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
     release();
-    hold(memberRow(who, "dana"), games);
-    fireEvent.pointerCancel(window, { clientX: 400, clientY: 400 });
-    Reflect.deleteProperty(document, "elementsFromPoint");
     expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
   });
 

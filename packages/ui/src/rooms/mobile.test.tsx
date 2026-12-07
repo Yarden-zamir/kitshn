@@ -90,9 +90,9 @@ describe("phone map", () => {
     await userEvent.click(within(who).getByRole("button", { name: "Focus on map" }));
     // The map needs the whole phone screen: the panel closes and the pill holds the highlight.
     expect(screen.queryByRole("dialog", { name: /^Who/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^sam · \d+ rooms$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^sam, \d+ rooms?: open in Who$/ })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
-    expect(screen.queryByRole("button", { name: /^sam · / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /: open in Who$/ })).toBeNull();
   });
 
   it("enters selection mode on a long-press, toggles cards on tap, and opens the Group Detail panel on Done", async () => {

@@ -206,18 +206,21 @@ export function WhoInspector(props: WhoInspectorProps) {
   return (
     <div className="who-insp-body" onKeyDown={onKeyDown}>
       <header className="who-insp-head">
-        <div
-          className={cx("who-ident", props.onDragMember && "who-drag-handle")}
-          onPointerDown={(event) => {
-            // The copy button of the external id keeps its own press.
-            if (event.target instanceof Element && event.target.closest("button") === null)
-              props.onDragMember?.(member.id, event);
-          }}
-        >
-          <KindTile graph={graph} member={member} large />
+        <div className="who-ident">
+          <span
+            className={cx("who-ident-icon", props.onDragMember && "who-drag-handle")}
+            onPointerDown={(event) => props.onDragMember?.(member.id, event)}
+          >
+            <KindTile graph={graph} member={member} large />
+          </span>
           <div className="who-ident-text">
             <div className="who-title-row">
-              <h3 id={props.headingId} tabIndex={-1}>
+              <h3
+                id={props.headingId}
+                tabIndex={-1}
+                className={cx(props.onDragMember && "who-drag-handle")}
+                onPointerDown={(event) => props.onDragMember?.(member.id, event)}
+              >
                 {member.name}
               </h3>
               <Tag tone={everyone ? "green" : group ? "violet" : "plain"}>

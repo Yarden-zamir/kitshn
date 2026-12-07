@@ -123,12 +123,17 @@ describe("WhoPanel", () => {
     expect(onDragMember).toHaveBeenLastCalledWith("dana", expect.anything());
     await open("dana");
     expect(within(list).getByRole("option", { name: /^dana/ }).getAttribute("aria-selected")).toBe("true");
+    // In Split view the Inspector name is selectable text, not a drag handle.
+    onDragMember.mockClear();
+    fireEvent.pointerDown(within(inspector).getByRole("heading", { name: "dana" }), { button: 0 });
+    expect(onDragMember).not.toHaveBeenCalled();
     await userEvent.click(within(inspector).getByRole("button", { name: "Focus on map" }));
     onDragMember.mockClear();
     fireEvent.pointerDown(within(inspector).getByRole("heading", { name: "dana" }), { button: 0 });
     expect(onDragMember).toHaveBeenLastCalledWith("dana", expect.anything());
-    // The copy button of the external id keeps its own press.
+    // The external id text and copy button stay selectable and clickable without starting a drag.
     onDragMember.mockClear();
+    fireEvent.pointerDown(within(inspector).getByText("dana@example.com"), { button: 0 });
     fireEvent.pointerDown(within(inspector).getByRole("button", { name: /^Copy / }), { button: 0 });
     expect(onDragMember).not.toHaveBeenCalled();
   });

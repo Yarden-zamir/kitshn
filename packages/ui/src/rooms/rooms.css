@@ -1139,7 +1139,11 @@
 .who-pill-main {
   min-width: 0;
 }
+.who-pill-main .clip {
+  min-width: 4ch;
+}
 .who-pill-count {
+  flex: none;
   font-family: var(--mono);
   font-weight: 600;
 }
@@ -1443,10 +1447,18 @@ button.chip:hover .chip-tag {
   .pick-bar {
     bottom: calc(62px + env(safe-area-inset-bottom));
   }
+  /* Dock above the pager so the pill gets the full phone width and stays clear of the snapped Room tab and zoom tools. */
   .who-dock {
     left: 8px;
-    top: 8px;
-    max-width: calc(100% - 12.5rem);
+    right: 8px;
+    top: auto;
+    bottom: calc(62px + env(safe-area-inset-bottom));
+    max-width: none;
+    display: flex;
+    justify-content: center;
+  }
+  .who-pill {
+    max-width: 100%;
   }
   .matrix {
     left: 8px;
