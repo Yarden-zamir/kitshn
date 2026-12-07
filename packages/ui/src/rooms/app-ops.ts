@@ -1,9 +1,9 @@
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
 // that stop the app but keep the card (`compose.remove` on its machine, `cf-app.teardown` on Cloudflare).
-import type { CardId } from "@kitshn/core/client";
+import type { CardId, ComposeOpOutput } from "@kitshn/core/client";
 import type { Diagnostics } from "@kitshn/edge/reads";
 import { isRecord } from "../lib/kernel.ts";
-import { callPluginOp, pluginData, type PluginOpResult } from "../lib/op.ts";
+import { callPluginOp, pluginData, type CallOpOptions, type PluginOpResult } from "../lib/op.ts";
 
 export type CardDiagnostics = Extract<Diagnostics, { readonly scope: "card" }>;
 export type CfObject = CardDiagnostics["cloudflare"][number];
@@ -16,7 +16,17 @@ export interface AppOpsSource {
   readonly remove: (cardId: CardId, volumes: boolean) => Promise<PluginOpResult>;
   /** `cf-app.teardown`: deletes the Worker script and its KV namespaces. */
   readonly teardown: (cardId: CardId) => Promise<PluginOpResult>;
+  /** `compose.restart`: restarts the containers of the active release, with no rebuild. */
+  readonly restart: (cardId: CardId, opts?: GateCall) => Promise<PluginOpResult>;
+  /** `compose.rollback`: starts a release that the machine keeps; kitshn reads the env from the stores. */
+  readonly rollback: (cardId: CardId, releaseTag: string, opts?: GateCall) => Promise<PluginOpResult>;
+  /** `deploy.redeploy`: the app again with its current store values (`RedeployOutput` in `data`). */
+  readonly redeploy: (cardId: CardId, opts?: GateCall) => Promise<PluginOpResult>;
 }
+
+/** How a gated control sends its op: through the passkey route, and with the Why of an Ask. */
+export type GateCall = Pick<CallOpOptions, "passkey" | "intent">;
+export type RedeployOutput = ComposeOpOutput<"deploy.redeploy">;
 
 export type AppKind = "compose" | "worker";
 /**
@@ -50,4 +60,7 @@ export const httpAppOps: AppOpsSource = {
     cardDiagnostics(pluginData(await callPluginOp("diagnostics.read", { cardId }))),
   remove: (cardId, volumes) => callPluginOp("compose.remove", { cardId, volumes }),
   teardown: (cardId) => callPluginOp("cf-app.teardown", { cardId }),
+  restart: (cardId, opts) => callPluginOp("compose.restart", { cardId }, null, opts),
+  rollback: (cardId, releaseTag, opts) => callPluginOp("compose.rollback", { cardId, releaseTag }, null, opts),
+  redeploy: (cardId, opts) => callPluginOp("deploy.redeploy", { cardId }, null, opts),
 };

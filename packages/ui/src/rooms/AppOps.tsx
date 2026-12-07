@@ -1,7 +1,7 @@
-// The operations section of a card panel: its Cloudflare Problems (`diagnostics.read`), its Actions, its Deploys / Jobs
-// (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
+// The operations section of a card panel: its Cloudflare Problems (`diagnostics.read`), its Actions, the Deployments of
+// an app card, its Deploys / Jobs (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
 // The delete dialog of an app card warns that `card.delete` alone leaves the app running.
-import type { Card, CardId, ExecOpOutput, Graph, JobId, MemberId } from "@kitshn/core/client";
+import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
 import { pluginData, resultNotice, type PluginOpResult } from "../lib/op.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
@@ -12,6 +12,8 @@ import { Checkbox } from "../primitives/Toggle.tsx";
 import type { RunAction } from "./actions.ts";
 import { appKindOf, problemsOf, type AppKind, type AppOpsSource, type CfObject } from "./app-ops.ts";
 import { CardActions, CardJobs } from "./CardJobs.tsx";
+import { CardDeployments } from "./CardDeployments.tsx";
+import { isDeployJob } from "./deployments.ts";
 import { cardFace } from "./face.ts";
 import type { GateOptions } from "./impact.ts";
 import type { JobsSource } from "./jobs.ts";
@@ -91,6 +93,15 @@ export function CardOps(props: CardOpsProps) {
       {jobs.state.status === "failed" && (
         <p className="muted card-ops-hint">Jobs are hidden: {jobs.state.message}</p>
       )}
+      {jobs.state.status === "ready" && app !== null && (
+        <CardDeployments
+          {...props}
+          jobs={jobs.state.data.jobs}
+          source={source}
+          onOpen={setOpen}
+          onChanged={jobs.reload}
+        />
+      )}
       {jobs.state.status === "ready" && (
         <CardJobs
           {...props}
@@ -99,6 +110,8 @@ export function CardOps(props: CardOpsProps) {
           open={open}
           onOpen={setOpen}
           onChanged={jobs.reload}
+          // An app card lists its deploys, rollbacks and restarts under Deployments.
+          {...(app === null ? {} : { shown: (job: JobView) => !isDeployJob(job) })}
         />
       )}
       {app !== null && (

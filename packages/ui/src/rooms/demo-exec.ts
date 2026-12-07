@@ -119,6 +119,32 @@ export const demoLogs =
 
 const YOU = "you" as MemberId;
 
+/** The releases of riffle, newest first (#384): the machine keeps three; the oldest was pruned. */
+export const RIFFLE_RELEASES = [
+  "20261207094200-9f3c2a1-4b7e",
+  "20261206181500-77d01be-a2c9",
+  "20261205120300-3e8a9f0-11d4",
+  "20261203081000-c41b7d2-9e05",
+] as const;
+const RIFFLE_COMMITS = [
+  "9f3c2a1d84e6b0c55f1a2e3d4c5b6a7980f1e2d3",
+  "77d01be5c3a9f8e7d6c5b4a3928170f6e5d4c3b2",
+  "3e8a9f0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+  "c41b7d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c",
+] as const;
+/** The release record of riffle release `index`, as the daemon reports it. */
+const riffleRelease = (index: number, previous: number | null): NonNullable<JobView["deploy"]> => ({
+  releaseTag: RIFFLE_RELEASES[index]!,
+  previousReleaseTag: previous === null ? null : RIFFLE_RELEASES[previous]!,
+  commit: RIFFLE_COMMITS[index]!,
+  imageDigest: `sha256:${(index + 1).toString(16).repeat(64)}`,
+  strategy: "blue-green",
+  slot: index % 2 === 0 ? "g" : "b",
+  retainedReleases: RIFFLE_RELEASES.slice(index, index + 3),
+});
+/** The jellyfin release that runs with old store values (its card is out of date). */
+export const JELLYFIN_RELEASE = "20261206210000-5d2e8c4-7a10";
+
 /**
  * The Jobs of one card: on riffle a running Action, a lost run, a failed run and a deploy; on studio a run of
  * another caller, whose output waits for your passkey; on any other card a deploy.
@@ -152,6 +178,25 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
         endedAt: now - 12 * MINUTE,
       }),
     ];
+  if (cardId === "jellyfin")
+    return [
+      ...mine,
+      job("deploy", {
+        kind: "deploy",
+        state: "succeeded",
+        createdAt: now - 14 * HOUR,
+        endedAt: now - 14 * HOUR,
+        deploy: {
+          releaseTag: JELLYFIN_RELEASE,
+          previousReleaseTag: null,
+          commit: "5d2e8c4a1b0f9e8d7c6b5a49382716f5e4d3c2b1",
+          imageDigest: `sha256:${"e".repeat(64)}`,
+          strategy: "recreate",
+          slot: null,
+          retainedReleases: [JELLYFIN_RELEASE],
+        },
+      }),
+    ];
   if (cardId !== "riffle")
     return [...mine, job("deploy", { kind: "deploy", state: "succeeded", createdAt: now - 2 * HOUR })];
   return [
@@ -179,7 +224,42 @@ function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): 
       createdAt: now - 3 * HOUR,
       endedAt: now - 2 * HOUR,
     }),
-    job("deploy", { kind: "deploy", state: "succeeded", createdAt: now - 26 * HOUR }),
+    job("restart", { kind: "restart", state: "succeeded", createdAt: now - 70 * MINUTE, endedAt: now - 70 * MINUTE }),
+    job("deploy-4", {
+      kind: "deploy",
+      state: "succeeded",
+      createdAt: now - 2 * HOUR,
+      endedAt: now - 2 * HOUR,
+      deploy: riffleRelease(0, 1),
+    }),
+    job("deploy-3", {
+      kind: "deploy",
+      state: "failed",
+      summary: "the health check of riffle-g did not pass within 30 s. riffle-b still serves.",
+      createdAt: now - 5 * HOUR,
+      endedAt: now - 5 * HOUR,
+    }),
+    job("deploy-2", {
+      kind: "deploy",
+      state: "succeeded",
+      createdAt: now - 18 * HOUR,
+      endedAt: now - 18 * HOUR,
+      deploy: riffleRelease(1, 2),
+    }),
+    job("deploy-1", {
+      kind: "deploy",
+      state: "succeeded",
+      createdAt: now - 2 * 24 * HOUR,
+      endedAt: now - 2 * 24 * HOUR,
+      deploy: riffleRelease(2, 3),
+    }),
+    job("deploy-0", {
+      kind: "deploy",
+      state: "succeeded",
+      createdAt: now - 4 * 24 * HOUR,
+      endedAt: now - 4 * 24 * HOUR,
+      deploy: riffleRelease(3, null),
+    }),
   ];
 }
 

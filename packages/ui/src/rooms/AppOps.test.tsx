@@ -58,6 +58,9 @@ function fakeSource(read: AppOpsSource["diagnostics"] = async () => diagnostics(
     diagnostics: vi.fn(read),
     remove: vi.fn<AppOpsSource["remove"]>(async () => ({ ok: true, data: null })),
     teardown: vi.fn<AppOpsSource["teardown"]>(async () => ({ ok: true, data: {} })),
+    restart: vi.fn<AppOpsSource["restart"]>(async () => ({ ok: true, data: { restarted: true } })),
+    rollback: vi.fn<AppOpsSource["rollback"]>(async () => ({ ok: true, data: {} })),
+    redeploy: vi.fn<AppOpsSource["redeploy"]>(async () => ({ ok: true, data: { mode: "machine" } })),
   } satisfies AppOpsSource;
 }
 
@@ -161,11 +164,15 @@ describe("CardOps", () => {
       within(list)
         .getAllByRole("listitem")
         .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["exec.run lost", "exec.run failed", "deploy succeeded"]);
+    ).toEqual(["exec.run lost", "exec.run failed"]);
     expect(within(list).getByText(/exit code is unknown/)).toBeTruthy();
     expect(within(list).getByText("exit 3")).toBeTruthy();
-    // A deploy has no spool, so it offers no output; ended runs offer it, never Attach or Stop.
+    // Ended runs offer their output, never Attach or Stop.
     expect(within(list).getAllByRole("button", { name: "Output" })).toHaveLength(2);
+    // An app card lists its deploy under Deployments; it has no spool, so it offers no output.
+    const deployments = screen.getByRole("region", { name: "Deployments" });
+    expect(within(deployments).getByRole("listitem", { name: "deploy succeeded" })).toBeTruthy();
+    expect(within(deployments).queryByRole("button", { name: "Output" })).toBeNull();
     expect(within(list).queryByRole("button", { name: /^(Attach|Stop)/ })).toBeNull();
   });
 

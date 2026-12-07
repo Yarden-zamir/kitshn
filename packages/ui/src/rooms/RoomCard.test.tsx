@@ -43,6 +43,16 @@ describe("card tile tooltips", () => {
   });
 });
 
+describe("card tile drift", () => {
+  it("tags an app whose store values changed after its deploy, and names the store in the tooltip", async () => {
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Home lab" });
+    const tag = within(tile(/^riffle/)).getByText("Out of date");
+    expect(tipOf(tag.closest(".tile-drift"))).toContain("(secrets)");
+    expect(within(tile(/^trek-site/)).queryByText("Out of date")).toBeNull();
+  });
+});
+
 describe("card part tooltips setting", () => {
   it("leaves out the card part tooltips when Settings turns them off", async () => {
     localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ tooltips: false }));
