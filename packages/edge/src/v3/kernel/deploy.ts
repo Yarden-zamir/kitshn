@@ -29,6 +29,7 @@ import {
   CardDeployStateSchema,
   CommitShaSchema,
   DeployStrategySchema,
+  HealthcheckSchema,
   composeOps,
   redeployCommand,
 } from "@kitshn/core";
@@ -40,7 +41,7 @@ import {
   VALUE_STORE,
   pluginNameProblem,
 } from "../shared/kinds.ts";
-import { Healthcheck, type JobCommand, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
+import type { JobCommand, PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   RecipeActions,
   Suggest,
@@ -915,7 +916,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           actions: Schema.optionalKey(RecipeActions),
           /** #384: how the machine switches to the new release, and the commit that the bundle holds. */
           strategy: Schema.optionalKey(DeployStrategySchema),
-          healthcheck: Schema.optionalKey(Healthcheck),
+          healthcheck: Schema.optionalKey(HealthcheckSchema),
           commit: Schema.optionalKey(CommitShaSchema),
         }),
         output: Schema.Struct({ jobId: Schema.String, machine: Schema.String }),
@@ -1040,7 +1041,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const appKey =
             typeof body["appKey"] === "string"
               ? body["appKey"]
-              : (Object.entries(stored?.current.cards ?? {}).find(([, id]) => id === input.cardId)?.[0] ?? null);
+              : (Object.entries(stored?.current.cards ?? {}).find(([, id]) => id === input.cardId)?.[0] ??
+                null);
           const caller = { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false };
           const active = Schema.decodeUnknownOption(CardDeployStateSchema)(body["deploy"]);
           const redeploy = config.redeploy;

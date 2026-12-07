@@ -14,7 +14,7 @@ import type { OpClient } from "./client.ts";
 import { callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
 import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, repoOf } from "./evaluate.ts";
-import { cardOf, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
+import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
 
 /** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
 declare const KITSHN_RECIPE_DTS: string;
@@ -51,6 +51,14 @@ export function loadRecipe(
     return fail(
       `${RECIPE_FILE} has ${issues.length} issue(s):\n${issues.map((issue) => `  ${issue.path || "(recipe)"}: ${issue.message}`).join("\n")}`,
     );
+  const fileIssues = Object.entries(apps as Apps).flatMap(([key, app]) => {
+    const file = app.compose === undefined ? null : join(dir, app.compose.file);
+    const problem =
+      file === null || !existsSync(file) ? null : composeFileIssue(app.compose!, readFileSync(file, "utf8"));
+    return problem === null ? [] : [`  ${key}.compose: ${problem}`];
+  });
+  if (fileIssues.length > 0)
+    return fail(`${RECIPE_FILE} has ${fileIssues.length} issue(s):\n${fileIssues.join("\n")}`);
   const sha256 = createHash("sha256")
     .update(readFileSync(join(dir, RECIPE_FILE)))
     .digest("hex");

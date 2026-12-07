@@ -5,6 +5,7 @@
 import { Schema } from "effect";
 import {
   COMMIT_SHA,
+  HEALTHCHECK_LIMITS,
   COMPOSE_RESTART_ASK,
   COMPOSE_ROLLBACK_ASK,
   DEPLOY_REDEPLOY_ASK,
@@ -23,6 +24,27 @@ export const CommitShaSchema = Schema.String.check(Schema.isPattern(COMMIT_SHA))
 export const ImageDigestSchema = Schema.String.check(Schema.isPattern(IMAGE_DIGEST));
 export const DeployStrategySchema = Schema.Literals(DEPLOY_STRATEGIES);
 export const DeploySlotSchema = Schema.Literals(DEPLOY_SLOTS);
+/** How a Compose app checks that a new slot serves (`compose.healthcheck` of a recipe). */
+export const HealthcheckSchema = Schema.Struct({
+  /** An HTTP path that answers 200 to 399. Missing: kitshn only checks that the socket or port takes a connection. */
+  path: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\/[\x21-\x7e]{0,511}$/))),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: HEALTHCHECK_LIMITS.timeoutMs.min,
+        maximum: HEALTHCHECK_LIMITS.timeoutMs.max,
+      }),
+    ),
+  ),
+  intervalMs: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: HEALTHCHECK_LIMITS.intervalMs.min,
+        maximum: HEALTHCHECK_LIMITS.intervalMs.max,
+      }),
+    ),
+  ),
+});
 const ServiceName = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/));
 /** The values that a rollback starts the release with. They go to `docker compose` only, never to disk. */
 const Env = Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(32_768))).check(
@@ -125,6 +147,7 @@ export type DeployMeta = typeof DeployMetaSchema.Type;
 export type CardDeployState = typeof CardDeployStateSchema.Type;
 export type CardConfigDrift = typeof CardConfigDriftSchema.Type;
 export type RedeployOutput = typeof RedeployOutput.Type;
+export type HealthcheckSpec = typeof HealthcheckSchema.Type;
 /** The compose ops that run on a machine, which the MCP server lists as static tools. */
 export const COMPOSE_MACHINE_OPS = [
   "compose.restart",

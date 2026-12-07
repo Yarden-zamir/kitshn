@@ -1,0 +1,291 @@
+// Safe Compose deploys in the Worker (#384): the release state of a card, config drift after a store change, the
+// routing of `deploy.redeploy`, and the release record of a Job in `jobs.list`.
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { KITSHN_ROOM_ID } from "@kitshn/core";
+import { describe, expect, it } from "vitest";
+import {
+  getCard,
+  jobsOfCard,
+  putCard,
+  putJob,
+  putMember,
+  putRoom,
+  putWire,
+  type Job,
+  type Wire,
+} from "../src/v3/db/store.ts";
+import { readFingerprint } from "../src/v3/kernel/drift.ts";
+import { jobView } from "../src/v3/kernel/exec.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+
+const testEnv = env as unknown as TestEnv;
+type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
+const ana: Identity = { verifier: "person", externalId: "ana@example.com" };
+const shop: Identity = { verifier: "repo", externalId: "acme/shop", oidcRepoId: "777", oidcRunId: "9001" };
+
+const wire = (id: string, fields: Partial<Wire>): Wire => ({
+  id,
+  targetKind: "room",
+  targetId: KITSHN_ROOM_ID,
+  who: "ana",
+  level: "control",
+  ops: null,
+  needsPasskey: false,
+  asks: null,
+  endsAt: null,
+  ...fields,
+});
+
+const stub = (object: string) => testEnv.KITSHN_V3.getByName(object);
+const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
+  runInDurableObject(stub(object), (_, state) => body(state.storage.sql));
+
+async function op(object: string, who: Identity, name: string, input: unknown) {
+  const response = await worker.fetch(
+    new Request(`https://kit.example.com/op/${name}`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      headers: {
+        [TEST_OBJECT_HEADER]: object,
+        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
+      },
+    }),
+    testEnv,
+  );
+  return (await response.json()) as {
+    ok: boolean;
+    data?: Record<string, unknown>;
+    error?: { code: string; message: string };
+  };
+}
+const data = async (object: string, who: Identity, name: string, input: unknown) => {
+  const answer = await op(object, who, name, input);
+  if (!answer.ok) throw new Error(`${name}: ${JSON.stringify(answer)}`);
+  return answer.data as Record<string, unknown>;
+};
+
+const RELEASE = "20261207120000-abc1234-1a2b";
+const meta = {
+  releaseTag: RELEASE,
+  previousReleaseTag: null,
+  commit: "abc1234",
+  imageDigest: `sha256:${"a".repeat(64)}`,
+  strategy: "blue-green",
+  slot: "b",
+  retainedReleases: [RELEASE],
+};
+
+/**
+ * ana owns kitshn. `web` is a compose-app of the repo acme/shop (id 777) on the machine `box`, with the convention
+ * store `web-secrets` (DB) and a stored recipe whose env reads DB.
+ */
+async function seed(body: Record<string, unknown> = {}) {
+  const object = crypto.randomUUID();
+  await inDb(object, (sql) => {
+    putRoom(sql, { id: "team", parentRoomId: null, name: "team" });
+    putMember(sql, {
+      id: "ana",
+      kind: "leaf",
+      verifier: "person",
+      externalId: ana.externalId,
+      body: { name: "ana" },
+    });
+    putMember(sql, {
+      id: "repo:acme/shop",
+      kind: "leaf",
+      verifier: "repo",
+      externalId: "acme/shop",
+      body: {},
+    });
+    putWire(sql, wire("w-owner", {}));
+    putWire(sql, wire("w-shop", { targetId: "team", who: "repo:acme/shop" }));
+    putCard(sql, { id: "box", kind: "place", placeId: null, roomId: "team", body: { name: "box" } });
+    putCard(sql, {
+      id: "web",
+      kind: "compose-app",
+      placeId: "box",
+      roomId: "team",
+      body: { name: "web", appKey: "app", repoId: "777", ...body },
+    });
+    putCard(sql, { id: "web-secrets", kind: "secret-store", placeId: null, roomId: "team", body: {} });
+    putCard(sql, { id: "other", kind: "secret-store", placeId: null, roomId: "team", body: {} });
+  });
+  await data(object, ana, "stores.set", {
+    cardId: "web-secrets",
+    key: "DB",
+    value: "first-secret",
+    preview: false,
+  });
+  await data(object, shop, "deploy.recipe_save", {
+    source: { commit: "abc1234", sha256: "f".repeat(64) },
+    inputs: {
+      zone: "example.com",
+      zones: ["example.com"],
+      repo: { owner: "acme", name: "shop", slug: "shop" },
+    },
+    apps: {
+      app: {
+        compose: { file: "compose.yml", hostname: "shop.example.com", strategy: "blue-green" },
+        env: { DB: { kind: "secret" } },
+      },
+    },
+    cards: { app: "web" },
+  });
+  return object;
+}
+
+const deployJob = (object: string, kind: Job["kind"] = "deploy"): Job => ({
+  id: `job-${object.slice(0, 8)}-${kind}`,
+  placeId: "box",
+  cardId: "web",
+  kind,
+  caller: "ana",
+  state: "succeeded",
+  progress: { deploy: meta },
+  summary: null,
+  createdAt: 1,
+});
+
+/** A deploy of `web` ended, as the daemon reports it. */
+async function deployed(object: string, kind: Job["kind"] = "deploy") {
+  await runInDurableObject(stub(object), async (instance, state) => {
+    const job = deployJob(object, kind);
+    putJob(state.storage.sql, job);
+    await instance.finishJob(job);
+  });
+}
+
+const bodyOf = (object: string) =>
+  inDb(object, (sql) => getCard(sql, "web")!.body as Record<string, unknown>);
+
+describe("the release state of an app card", () => {
+  it("keeps the active release and a fingerprint of its env after a deploy", async () => {
+    const object = await seed();
+    await deployed(object);
+    const body = await bodyOf(object);
+    expect(body["deploy"]).toMatchObject({
+      activeRelease: RELEASE,
+      retainedReleases: [RELEASE],
+      strategy: "blue-green",
+    });
+    expect(await inDb(object, (sql) => readFingerprint(sql, "web" as never))).toMatch(/^[0-9a-f]{16}$/);
+    // A restart changes no release, so it keeps no fingerprint of its own.
+    expect(JSON.stringify(body)).not.toContain("first-secret");
+  });
+
+  it("answers the release record of a Job in jobs.list, and records rollback and restart Jobs", async () => {
+    const object = await seed();
+    await deployed(object, "rollback");
+    await inDb(object, (sql) => putJob(sql, { ...deployJob(object, "restart"), progress: null }));
+    // `jobs.list` answers `jobView` of each row; the kernel tests have no machines, so it runs here directly.
+    const listed = await inDb(object, (sql) =>
+      jobsOfCard(sql, "web", ["rollback", "restart"]).map((job) => jobView(loadGraph(sql), job)),
+    );
+    expect(listed.map((job) => [job.kind, job.deploy])).toEqual(
+      expect.arrayContaining([
+        ["rollback", meta],
+        ["restart", null],
+      ]),
+    );
+  });
+});
+
+describe("config drift", () => {
+  it("marks an app out of date when a store that it reads changes, and clears it when the edit is undone", async () => {
+    const object = await seed();
+    await deployed(object);
+    await data(object, ana, "stores.set", {
+      cardId: "web-secrets",
+      key: "DB",
+      value: "second-secret",
+      preview: false,
+    });
+    const drifted = await bodyOf(object);
+    expect(drifted["configDrift"]).toEqual({ since: expect.any(Number), stores: ["web-secrets"] });
+    expect(JSON.stringify(drifted)).not.toContain("second-secret");
+
+    await data(object, ana, "stores.set", {
+      cardId: "web-secrets",
+      key: "DB",
+      value: "first-secret",
+      preview: false,
+    });
+    expect((await bodyOf(object))["configDrift"]).toBeUndefined();
+  });
+
+  it("ignores preview values and stores that the app does not read, and counts a bindings change", async () => {
+    const object = await seed();
+    await deployed(object);
+    await data(object, ana, "stores.set", {
+      cardId: "web-secrets",
+      key: "DB",
+      value: "for-previews",
+      preview: true,
+    });
+    await data(object, ana, "stores.set", { cardId: "other", key: "DB", value: "elsewhere", preview: false });
+    expect((await bodyOf(object))["configDrift"]).toBeUndefined();
+
+    await data(object, ana, "stores.set_bindings", {
+      cardId: "web",
+      bindings: { stores: ["other"], pins: { DB: "other" } },
+    });
+    expect((await bodyOf(object))["configDrift"]).toEqual({ since: expect.any(Number), stores: [] });
+    // A new deploy takes the current values, so the app is up to date again.
+    await deployed(object);
+    expect((await bodyOf(object))["configDrift"]).toBeUndefined();
+  });
+
+  it("marks nothing for an app that kitshn never fingerprinted", async () => {
+    const object = await seed();
+    await data(object, ana, "stores.set", {
+      cardId: "web-secrets",
+      key: "DB",
+      value: "second-secret",
+      preview: false,
+    });
+    expect((await bodyOf(object))["configDrift"]).toBeUndefined();
+  });
+});
+
+describe("deploy.redeploy", () => {
+  it("restarts the active release on the machine when kitshn holds every key", async () => {
+    const object = await seed();
+    await deployed(object);
+    // The kernel tests have no `/connect`, so the machine path ends at the missing daemon link.
+    const answer = await op(object, ana, "deploy.redeploy", { cardId: "web" });
+    expect(answer.error?.code).toBe("offline");
+  });
+
+  it("runs the GitHub workflow when it must rebuild or a key comes from no store", async () => {
+    const object = await seed();
+    await deployed(object);
+    expect(await data(object, ana, "deploy.redeploy", { cardId: "web", rebuild: true })).toEqual({
+      mode: "github-dispatch",
+      repo: "acme/shop",
+      branch: "main",
+      url: "https://github.com/acme/shop/actions/workflows/kitshn.yml",
+    });
+    await data(object, ana, "stores.delete", { cardId: "web-secrets", key: "DB", preview: false });
+    expect((await data(object, ana, "deploy.redeploy", { cardId: "web" }))["mode"]).toBe("github-dispatch");
+    expect(await runInDurableObject(stub(object), (instance) => instance.dispatches)).toEqual([
+      "777 default",
+      "777 default",
+    ]);
+  });
+
+  it("answers the CLI command for an app with no repo, and refuses a card that is no app", async () => {
+    const object = await seed({ repoId: undefined });
+    await inDb(object, (sql) => {
+      const card = getCard(sql, "web")!;
+      const { repoId: _repoId, ...rest } = card.body as Record<string, unknown>;
+      putCard(sql, { ...card, body: rest as never });
+    });
+    expect(await data(object, ana, "deploy.redeploy", { cardId: "web" })).toEqual({
+      mode: "cli-required",
+      command: "kitshn deploy --app app",
+    });
+    expect((await op(object, ana, "deploy.redeploy", { cardId: "web-secrets" })).error?.code).toBe("invalid");
+  });
+});

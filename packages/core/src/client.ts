@@ -28,6 +28,7 @@ export type {
   ComposeOpOutput,
   ComposeOpRequest,
   DeployMeta,
+  HealthcheckSpec,
   RedeployOutput,
 } from "./compose-ops.ts";
 export type {

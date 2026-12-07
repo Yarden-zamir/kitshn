@@ -15,6 +15,7 @@ import {
   VERIFIERS,
   type DaemonGrants,
   type DeployMeta,
+  type HealthcheckSpec,
 } from "@kitshn/core/client";
 import { PLUGIN_NAME } from "@kitshn/edge/attest";
 import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
@@ -231,9 +232,8 @@ const RestoreCommand = Schema.Struct({
 });
 /** Legacy subset: the one job that a daemon of any protocol still gets (K-724), so it can update itself. */
 const UpdateCommand = Schema.Struct({ kind: Schema.Literal("update"), version: Text });
-/** How a Compose app checks that a new slot serves (`compose.healthcheck` of a recipe). */
+/** How a Compose app checks that a new slot serves (`HealthcheckSchema` of `@kitshn/core`). */
 export const Healthcheck = Schema.Struct({
-  /** An HTTP path that answers 200 to 399. Missing: kitshn only checks that the socket or port takes a connection. */
   path: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\/[\x21-\x7e]{0,511}$/))),
   timeoutMs: Schema.optionalKey(
     Schema.Int.check(
@@ -253,6 +253,8 @@ export const Healthcheck = Schema.Struct({
   ),
 });
 export type Healthcheck = typeof Healthcheck.Type;
+const _healthcheckMatchesCore: HealthcheckSpec = {} as Healthcheck;
+void _healthcheckMatchesCore;
 export const DeployStrategy = Schema.Literals(DEPLOY_STRATEGIES);
 export const CommitSha = Schema.String.check(Schema.isPattern(COMMIT_SHA));
 const ReleaseTag = Schema.String.check(Schema.isPattern(RELEASE_TAG));

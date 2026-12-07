@@ -836,7 +836,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const save = (job: store.Job) => {
       store.putJob(sql, job);
       const { id: jobId, state, kind } = job;
-      this.publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" }]);
+      this.publish([
+        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" },
+      ]);
     };
     const job: store.Job = {
       id: crypto.randomUUID(),
@@ -854,18 +856,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       output = await bridge.machineCall(placeId, cardId, "compose.rollback", caller.memberId, input);
     } catch (error) {
-      save({ ...job, state: "failed", summary: error instanceof Error ? error.message : "The redeploy failed." });
+      save({
+        ...job,
+        state: "failed",
+        summary: error instanceof Error ? error.message : "The redeploy failed.",
+      });
       throw error;
     }
     const deploy = deployOf({
-      deploy: (typeof output === "object" && output !== null ? (output as { deploy?: unknown }).deploy : null) as store.Json,
+      deploy: (typeof output === "object" && output !== null
+        ? (output as { deploy?: unknown }).deploy
+        : null) as store.Json,
     });
-    const done: store.Job = { ...job, state: "succeeded", progress: { deploy: deploy as unknown as store.Json } };
+    const done: store.Job = {
+      ...job,
+      state: "succeeded",
+      progress: { deploy: deploy as unknown as store.Json },
+    };
     save(done);
     await this.jobDone(done);
     return { jobId: job.id, releaseTag: deploy?.releaseTag ?? input.releaseTag };
   }
-
 
   /** Sends one Web Push message (K-1907). Tests override it, so they never reach a push service. */
   protected sendPush(

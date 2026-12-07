@@ -1261,12 +1261,20 @@ export class ConnectBridge {
                   `The config of ${kind} does not fit its schema: ${issuesText}.`,
                 );
               // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
-              if (!plugin.external && name === COMPOSE_ROLLBACK_OP && isRecord(rawInput) && rawInput["env"] === undefined) {
+              if (
+                !plugin.external &&
+                name === COMPOSE_ROLLBACK_OP &&
+                isRecord(rawInput) &&
+                rawInput["env"] === undefined
+              ) {
                 const env = await this.appEnv(cardId, {
                   memberId: context.caller.memberId,
                   passkey: context.caller.passkey ?? false,
                 });
-                return this.call(placeId, { ...message(context.caller.memberId), input: { ...rawInput, env } });
+                return this.call(placeId, {
+                  ...message(context.caller.memberId),
+                  input: { ...rawInput, env },
+                });
               }
               return !plugin.external && name === COMPOSE_DEPLOY_OP
                 ? this.composeDeploy(
@@ -1432,8 +1440,16 @@ export class ConnectBridge {
    * Calls an op of a built-in plugin on the machine of a card for a Member, after the caller passed the rule of the op
    * that calls it (`deploy.redeploy`). Throws `offline` when the machine does not run that op.
    */
-  machineCall(placeId: CardId, cardId: CardId, op: string, memberId: MemberId, input: unknown): Promise<unknown> {
-    const plugin = this.socketOf(placeId)?.attachment.plugins.find((each) => each.plugin === op.split(".")[0]);
+  machineCall(
+    placeId: CardId,
+    cardId: CardId,
+    op: string,
+    memberId: MemberId,
+    input: unknown,
+  ): Promise<unknown> {
+    const plugin = this.socketOf(placeId)?.attachment.plugins.find(
+      (each) => each.plugin === op.split(".")[0],
+    );
     if (plugin === undefined || plugin.external || !plugin.ops.some((each: OpSpec) => each.name === op))
       return Promise.reject(new PluginError("offline", `The machine ${placeId} does not run ${op}.`));
     const leaf = getLeaf(loadGraph(this.ctx.storage.sql), memberId);
