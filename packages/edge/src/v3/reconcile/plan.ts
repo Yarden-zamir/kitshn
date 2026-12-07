@@ -73,12 +73,13 @@ export interface PlanInput {
 }
 
 /**
- * The one Access application of every session host (section 3, K-637). Access proves "a known kitshn member";
+ * The one Access application of every exposed session host (section 3, K-637). Access proves "a known kitshn member";
  * the Pass decides. It admits each person leaf and the service token of each device, token and machine, and the
- * service token of the Worker's own relay. The reconciler builds it from the place cards and is its only writer.
+ * service token of the Worker's own relay. The reconciler builds it from the exposed session hosts and is its only
+ * writer.
  */
 export interface SessionsAccess {
-  /** The session host of each machine (`sessionHostname`), lowercase. */
+  /** The exposed session host of each machine (`sessionHostname`), lowercase. */
   readonly hostnames: readonly string[];
   /** The email of each person leaf. */
   readonly people: readonly string[];
@@ -90,7 +91,7 @@ export interface SessionsAccess {
 export const SESSIONS_APP_KEY = ":sessions";
 export const SESSIONS_APP_NAME = `${ACCESS_NAME_PREFIX}sessions` as const;
 
-/** The policies and the application of `kitshn sessions`, or none while no machine has a session host. */
+/** The policies and the application of `kitshn sessions`, or none while no machine exposes a session host. */
 function sessionsObjects(sessions: SessionsAccess): DesiredCfObject[] {
   const hosts = unique(sessions.hostnames.map((host) => host.toLowerCase()));
   const [first] = hosts;
@@ -131,6 +132,9 @@ function sessionsObjects(sessions: SessionsAccess): DesiredCfObject[] {
         destinations: hosts.map((uri) => ({ type: "public" as const, uri })),
         session_duration: formatDuration(SESSION_MS),
         same_site_cookie_attribute: "lax",
+        // Browser Sessions relay through the Worker, and the CLI uses one JWT across all session hosts, so Access
+        // never needs to chain redirect cookies across every host in `destinations`.
+        eager_redirect_cookie_setting: false,
         policyKeys: policies.map((each) => each.key),
       },
     },
@@ -240,6 +244,8 @@ export type AccessAppBody = {
   readonly destinations?: ReadonlyArray<{ readonly type: "public"; readonly uri: string }>;
   readonly session_duration: string;
   readonly same_site_cookie_attribute: "lax";
+  /** Preemptive multi-host cookie redirect chain; off for `kitshn sessions` so login never chains across other hosts. */
+  readonly eager_redirect_cookie_setting?: boolean;
   /** Keys of `access_policy` objects in precedence order; the engine puts their Cloudflare ids in. */
   readonly policyKeys: readonly string[];
 };

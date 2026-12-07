@@ -43,6 +43,7 @@ describe("planDesired", () => {
           ],
           session_duration: "720h",
           same_site_cookie_attribute: "lax",
+          eager_redirect_cookie_setting: false,
           policyKeys: [`${SESSIONS_APP_KEY}:people`, `${SESSIONS_APP_KEY}:tokens`],
         },
       },

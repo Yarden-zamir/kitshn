@@ -158,7 +158,7 @@ const isKitshnName = (body: Json | null) => {
 
 /**
  * The hostnames that an Access app body guards: its `domain` and each `destinations` URI. The `kitshn sessions` app
- * guards the session host of every machine, and names only the first one in `domain`.
+ * guards every exposed session host, and names only the first one in `domain`.
  */
 export function appHostnames(body: Json | null): string[] {
   const domain = field(body, "domain");

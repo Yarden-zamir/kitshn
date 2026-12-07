@@ -515,18 +515,28 @@ export function serviceTokenIds(sql: SqlStorage, graph: Graph): PlanInput["servi
 
 /**
  * Who the `kitshn sessions` app admits (section 2.2): every person leaf, the service token of every token leaf and of
- * every machine, and the relay token of the Worker. Its hosts are the session hosts of the machines. null without a
- * zone. A leaf with no service token id stays out, as in `policiesOf`.
+ * every machine, and the relay token of the Worker. Its hosts are only the session hosts present in `exposures`, so
+ * unexposed machines never enter `self_hosted_domains` (where an unresolvable host would break login when Cloudflare
+ * Access's eager redirect cookie setting is on, or if chosen as `domain`). Known limit: `exposures` reflects planned
+ * rather than already-applied DNS/tunnel records, so a host whose DNS/tunnel apply is still retrying is included;
+ * `eager_redirect_cookie_setting: false` on `kitshn sessions` prevents it from blocking other hosts. Revisit if
+ * `sessionsAccess` should filter by applied DNS rows in `cf_objects`. null without a zone. A leaf with no service
+ * token id stays out, as in `policiesOf`.
  */
 export function sessionsAccess(
   graph: Graph,
   zone: string | null,
   serviceTokenId: PlanInput["serviceTokenId"],
   relayTokenId: string | null,
+  exposures: readonly Pick<Exposure, "hostname">[],
 ): SessionsAccess | null {
   if (zone === null) return null;
   const machines = placeMachines(graph);
-  const hostnames = [...machines.keys()].flatMap((placeId) => sessionHostname(placeId, zone) ?? []);
+  const exposed = new Set(exposures.map((each) => each.hostname.toLowerCase()));
+  const hostnames = [...machines.keys()].flatMap((placeId) => {
+    const host = sessionHostname(placeId, zone);
+    return host !== null && exposed.has(host) ? [host] : [];
+  });
   const people: string[] = [];
   const tokenIds: string[] = relayTokenId === null ? [] : [relayTokenId];
   for (const member of graph.members.values()) {
@@ -559,11 +569,11 @@ export async function reconcileCloudflare(input: {
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
   const tunnels = placedTunnels(sql, graph, config);
   const serviceTokenId = serviceTokenIds(sql, graph);
-  const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null);
-  // Every exposure, every placed card and the `kitshn sessions` app may need an Access application, which the engine
-  // may adopt. The sessions app exists as soon as a machine joins, before its daemon reports any exposure.
+  const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null, exposures);
+  // Every exposure and every placed card may need an Access application, which the engine may adopt. `sessions.hostnames`
+  // is a subset of `exposures`, so `exposures.length > 0` already covers the sessions app.
   const listed =
-    tunnels.size > 0 || exposures.length > 0 || (sessions?.hostnames.length ?? 0) > 0
+    tunnels.size > 0 || exposures.length > 0
       ? await listedAccessApps(sql, config.client, now)
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;
