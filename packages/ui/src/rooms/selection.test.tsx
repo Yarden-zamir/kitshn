@@ -29,6 +29,11 @@ const impactHead = () => {
 };
 /** The op names that the source got, in order. */
 const names = (call: ReturnType<typeof renderApp>["call"]) => call.mock.calls.map(([name]) => name);
+/** Clicks Confirm in the Confirm bar of a clicked Hoist or New Room. */
+const confirm = async (panel: HTMLElement, bar: "Confirm hoist" | "Confirm new Room") =>
+  userEvent.click(
+    within(within(panel).getByRole("group", { name: bar })).getByRole("button", { name: "Confirm" }),
+  );
 
 /** A press and a release on the same spot: a click to the map. */
 function click(element: HTMLElement, init: PointerEventInit = {}) {
@@ -464,7 +469,10 @@ describe("selection", () => {
     expect(within(panel).getByRole("status").textContent).toContain("trip.mp4 keeps the same access");
     expect(call).not.toHaveBeenCalled();
 
+    // A click keeps the preview with a Confirm bar; only Confirm runs it.
     await userEvent.click(newRoom);
+    expect(call).not.toHaveBeenCalled();
+    await confirm(panel, "Confirm new Room");
     await waitFor(() => expect(names(call)).toEqual(["room.create", "wire.set", "card.move", "wire.delete"]));
     expect(call.mock.calls[0]?.[1]).toEqual({ name: "trip.mp4", parentRoomId: null });
     expect(call.mock.calls[1]?.[1]).toMatchObject({ targetKind: "room", who: "dana", level: "view" });
@@ -493,6 +501,7 @@ describe("selection", () => {
     expect(call).not.toHaveBeenCalled();
 
     await userEvent.click(within(panel).getByRole("button", { name: NEW_ROOM }));
+    await confirm(panel, "Confirm new Room");
     await waitFor(() => expect(names(call)).toContain("card.move"));
     const onRoom = call.mock.calls.filter(([name]) => name === "wire.set").map(([, input]) => input);
     expect(onRoom.map((input) => (input as { who: string }).who).toSorted()).toEqual([
@@ -502,7 +511,7 @@ describe("selection", () => {
     ]);
   });
 
-  it("hoists one Wire of a card with ↑, and asks for a second click when the hoist widens access", async () => {
+  it("hoists one Wire of a card with ↑, and asks for a Confirm when the hoist widens access", async () => {
     const { call } = renderApp();
     await room("Sites");
     fireEvent.keyDown(tile(/^docs/), { key: "Enter" });
@@ -524,12 +533,12 @@ describe("selection", () => {
       expect(within(panel).getByRole("status").textContent).toMatch(/other cards in Sites also get sam VIEW/);
     });
     expect(call).not.toHaveBeenCalled();
-    await userEvent.click(within(panel).getByRole("button", { name: "Hoist anyway" }));
+    await confirm(panel, "Confirm hoist");
     await waitFor(() => expect(names(call)).toEqual(["wire.set", "wire.delete"]));
     expect(call.mock.calls[0]?.[1]).toMatchObject({ targetKind: "room", targetId: "sites", who: "sam" });
   });
 
-  it("asks for a second click when a hoist gives control of the Room itself", async () => {
+  it("asks for a Confirm when a hoist gives control of the Room itself", async () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.keyDown(tile(/^minecraft/), { key: "Enter" });
@@ -540,9 +549,30 @@ describe("selection", () => {
     expect(call).not.toHaveBeenCalled();
     // The armed hoist stays when the pointer leaves the matrix: only a run, Cancel or Escape ends it.
     await userEvent.unhover(within(panel).getByRole("dialog", { name: "Access for minecraft" }));
-    const anyway = within(panel).getByRole("button", { name: /^Hoist anyway/ });
-    fireEvent.keyDown(anyway, { key: "Escape" });
-    expect(within(panel).queryByRole("button", { name: /^Hoist anyway/ })).toBeNull();
+    const bar = within(panel).getByRole("group", { name: "Confirm hoist" });
+    fireEvent.keyDown(within(bar).getByRole("button", { name: "Confirm" }), { key: "Escape" });
+    expect(within(panel).queryByRole("group", { name: "Confirm hoist" })).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("previews New Room on hover at once, and a click keeps it with a Confirm bar until Cancel", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^minecraft/), { key: "Enter" });
+    const panel = screen.getByRole("dialog", { name: "minecraft" });
+    const newRoom = within(panel).getByRole("button", { name: NEW_ROOM });
+    await userEvent.hover(newRoom);
+    // No rest before the preview: it shows on the same hover.
+    expect(within(panel).getByText("Preview · new Room")).toBeTruthy();
+    await userEvent.click(newRoom);
+    const bar = within(panel).getByRole("group", { name: "Confirm new Room" });
+    expect(within(bar).getByRole("button", { name: "Confirm" })).toBeTruthy();
+    // A sticky preview stays when the pointer crosses the other footer button.
+    await userEvent.hover(within(panel).getByRole("button", { name: /Hoist to Games/ }));
+    expect(within(panel).getByText("Preview · new Room")).toBeTruthy();
+    await userEvent.click(within(bar).getByRole("button", { name: "Cancel" }));
+    expect(within(panel).queryByRole("group", { name: "Confirm new Room" })).toBeNull();
+    expect(within(panel).queryByText("Preview · new Room")).toBeNull();
     expect(call).not.toHaveBeenCalled();
   });
 
@@ -625,6 +655,8 @@ describe("selection", () => {
     expect(within(panel).getByRole("status").textContent).toContain("Sites holds dana VIEW already");
     call.mockClear();
     await userEvent.click(hoistAll);
+    expect(call).not.toHaveBeenCalled();
+    await confirm(panel, "Confirm hoist");
     await waitFor(() => expect(names(call)).toEqual(["wire.delete"]));
   });
 

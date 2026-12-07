@@ -390,6 +390,7 @@ describe("over the Worker", () => {
     });
     render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
+    await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     const labels = within(item).getByRole("list", { name: "Labels of studio" });
     expect(within(labels).getByText("arch:arm64")).toBeTruthy();
     // A fact label is read-only: only manual labels have a remove button.
@@ -431,6 +432,7 @@ describe("over the Worker", () => {
     });
     render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
+    await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     await userEvent.type(within(item).getByLabelText("New label for studio"), "gpu{Enter}");
     await waitFor(() => expect(http.routes()).toContain("POST /op/passkey/place.set_labels"));
     expect(http.sent.find((each) => each.route === "POST /op/passkey/place.set_labels")?.body).toEqual({
@@ -461,6 +463,7 @@ describe("over the Worker", () => {
     });
     render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
+    await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     const input = within(item).getByLabelText("New label for studio");
     await userEvent.type(input, "doc");
     await userEvent.click(within(item).getByRole("button", { name: "Remove label deploy" }));
@@ -480,6 +483,7 @@ describe("over the Worker", () => {
     });
     render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
+    await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     expect(within(item).getByText("No labels yet.")).toBeTruthy();
     await userEvent.type(within(item).getByLabelText("New label for studio"), "gpu{Enter}");
     expect(await within(item).findByText("Could not save the labels: Needs control on studio.")).toBeTruthy();
@@ -679,8 +683,10 @@ describe("over the Worker", () => {
     });
     render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
     const pi = await screen.findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
-    expect(http.routes()).toEqual(["GET /api/machines"]);
+    // The panel reads the machines and their plugins; nothing is sent before the confirm.
+    expect(http.routes().toSorted()).toEqual(["GET /api/machines", "GET /api/plugins"]);
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
     expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe("kitshn rekey kjr_x");
     expect(http.sent.at(-1)).toEqual({ route: "POST /api/machines/my%20pi/reset-key", body: null });
@@ -698,6 +704,7 @@ describe("over the Worker", () => {
     });
     render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
     const pi = await screen.findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
     expect((await within(pi).findByRole("alert")).textContent).toBe(
@@ -727,13 +734,14 @@ describe("over the Worker", () => {
     });
     render(<MachinesPanel source={source} origin="https://kit.example.com" onClose={noop} />);
     const pi = await screen.findByRole("listitem", { name: "pi" });
+    await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
     expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe("kitshn rekey kjr_x");
     await userEvent.click(screen.getByRole("button", { name: "+ Add machine" }));
     await userEvent.type(screen.getByLabelText("Name (optional)"), "pi{Enter}");
     await screen.findByLabelText("Join command");
-    expect(http.sent.slice(1)).toEqual([
+    expect(http.sent.filter((each) => each.route.startsWith("POST "))).toEqual([
       { route: "POST /api/machines/pi/reset-key", body: null },
       { route: "POST /op/passkey/machines/pi/reset-key", body: null },
       { route: "POST /api/machines/join-token", body: { name: "pi" } },

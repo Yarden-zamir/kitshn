@@ -1,6 +1,6 @@
 // The Rooms store: the server snapshot, the optimistic view over it (`useOptimistic`), the session Undo stack,
 // and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
-import type { Card, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
+import type { Card, CardId, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { OpTransportError, resultNotice } from "../lib/op.ts";
@@ -45,6 +45,18 @@ const unreached = (error: unknown): OpResult<OpName> =>
         error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
       };
 
+/**
+ * A `card.move` that waits for the Worker: the map draws it as a pending move until the answer lands. `passkey`: the
+ * move waits for the viewer's passkey (K-1723).
+ */
+export interface Flight {
+  readonly cardId: CardId;
+  readonly toRoomId: RoomId;
+  /** The batch that sends it, so two moves of the same card stay apart. */
+  readonly batch: number;
+  readonly passkey: boolean;
+}
+
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
@@ -56,6 +68,8 @@ async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
   { intent }: BatchOptions,
+  /** The batch retries through the passkey app from here on. */
+  onPasskey: () => void,
 ): Promise<OpResult<OpName>[]> {
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
@@ -73,6 +87,7 @@ async function sendCalls(
     if (!usePasskey && !result.ok && "error" in result && result.error.code === "passkey") {
       // Retry once through the passkey Access app (K-1723) and reuse it for the rest of the batch.
       usePasskey = true;
+      onPasskey();
       result = await send(call, true);
     }
     results.push(result);
@@ -105,9 +120,22 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [live, setLive] = useState<LiveStatus>("connecting");
   const [view, addOptimistic] = useOptimistic(
     snapshot,
-    (current: RoomsSnapshot | null, { call, batch, index }: Pending) =>
-      current === null ? null : applyCall(current, call, optimisticId(call, batch, index)),
+    (current: RoomsSnapshot | null, { call, batch, index }: Pending) => {
+      if (current === null) return null;
+      // A card move stays where it is until the Worker answers: `flights` draws it as a pending move meanwhile, so a
+      // move that waits for a passkey or a slow answer never looks done before it is.
+      if (call.name === "card.move") return current;
+      // A Folder that such a move empties goes once the move lands, so no card points at a Room that is gone.
+      if (
+        call.name === "room.delete" &&
+        current.graph.cards.some((card) => card.roomId === call.input.roomId)
+      )
+        return current;
+      return applyCall(current, call, optimisticId(call, batch, index));
+    },
   );
+  /** The card moves under way, which the map draws as pending moves. Each batch clears independently when it ends. */
+  const [flights, setFlights] = useState<readonly Flight[]>([]);
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
   const running = useRef(0);
@@ -206,7 +234,22 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       }
       running.current += 1;
       const batch = (batchSeq.current += 1);
-      startTransition(async () => {
+      const batchFlights: readonly Flight[] = calls.flatMap((call) =>
+        call.name === "card.move"
+          ? [{ cardId: call.input.cardId, toRoomId: call.input.toRoomId, batch, passkey: false }]
+          : [],
+      );
+      if (batchFlights.length > 0) setFlights((current) => [...current, ...batchFlights]);
+      const clearFlights = () => {
+        if (batchFlights.length > 0)
+          setFlights((current) => current.filter((flight) => flight.batch !== batch));
+      };
+      // Pure card-move batches (plus their trailing folder deletes) draw via `flights`, not `useOptimistic`. Running
+      // them outside `startTransition` prevents React from entangling overlapping moves (e.g. a passkey wait).
+      const hasOptimistic = calls.some(
+        (call) => call.name !== "card.move" && !(call.name === "room.delete" && batchFlights.length > 0),
+      );
+      const runWork = async () => {
         const finish = () => {
           running.current -= 1;
           if (running.current === 0 && missed.current) {
@@ -215,8 +258,16 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           }
         };
         const execute = async () => {
-          calls.forEach((call, index) => addOptimistic({ call, batch, index }));
-          const results = await sendCalls(source, calls, options);
+          if (hasOptimistic) {
+            calls.forEach((call, index) => {
+              addOptimistic({ call, batch, index });
+            });
+          }
+          const results = await sendCalls(source, calls, options, () =>
+            setFlights((current) =>
+              current.map((flight) => (flight.batch === batch ? { ...flight, passkey: true } : flight)),
+            ),
+          );
           const batchChangeIds: string[] = [];
           for (const result of results) {
             if (!result.ok) continue;
@@ -247,14 +298,17 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
               : loaded.status === "error"
                 ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
                 : { next: null, failure: null };
-          startTransition(() => {
+          const commit = () => {
             if (reloaded.next !== null) setSnapshot(reloaded.next);
+            clearFlights();
             const lastResult = results.at(-1);
             setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );
-          });
+          };
+          if (hasOptimistic) startTransition(commit);
+          else commit();
           return results;
         };
         try {
@@ -262,11 +316,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           finish();
           resolve(results);
         } catch (error) {
+          clearFlights();
           finish();
           // Only a bug lands here: the Worker calls above catch their own failures.
           reject(error instanceof Error ? error : new Error(String(error)));
         }
-      });
+      };
+      if (hasOptimistic) startTransition(runWork);
+      else void runWork();
     });
 
   /** Runs one op with an instant optimistic result. Resolves with the Worker's answer. */
@@ -286,6 +343,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   return {
     snapshot: view,
+    flights,
     load,
     live,
     reload,

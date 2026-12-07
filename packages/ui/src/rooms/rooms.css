@@ -2388,6 +2388,27 @@ button.chip:hover .chip-tag {
 .matrix-strip > * + * {
   margin-left: 5px;
 }
+/* The Confirm bar of a clicked Hoist or New Room: its gate, then Cancel and Confirm. */
+.matrix-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 10px;
+  background: var(--tint);
+  border-top: var(--bw) solid var(--border);
+}
+.matrix-confirm > .impact-row {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: 0.78rem;
+}
+.matrix-confirm-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
 .move-summary .impact-why {
   flex: 1 1 10rem;
 }
@@ -2616,6 +2637,15 @@ button.chip:hover .chip-tag {
   background: var(--info);
   color: #19191b;
 }
+/* A move of this tab under way (FlightMoveLayer): the blue of your own move, and nothing to click. */
+.pending-ghost.flight,
+.pending-sticker.flight {
+  cursor: default;
+}
+.pending-ghost.flight:hover {
+  translate: none;
+  box-shadow: none;
+}
 .pending-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2668,4 +2698,67 @@ button.chip:hover .chip-tag {
    height, and a pill that slides from under the pointer ends the preview that moved it. */
 .dialog:has(.move-picker) {
   margin-top: 10vh;
+}
+
+/* --- New Card dialog (NewCardDialog.tsx) ---------------------------------------------------------------------- */
+.new-card-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.new-card-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: 6px;
+}
+.new-card-kind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring);
+}
+.new-card-kind:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow);
+}
+.new-card-kind:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.new-card-kind:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.new-card-kind[aria-pressed="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+.new-card-kind-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+.new-card-kind[aria-pressed="true"] .new-card-kind-icon {
+  color: var(--accent-fg);
+  background: var(--surface);
 }

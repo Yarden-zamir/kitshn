@@ -54,9 +54,10 @@ export function MenuPopover({ label, items, anchor, onClose, opener }: MenuPopov
   useLayoutEffect(() => {
     const element = menu.current;
     if (!element) return;
-    const rect = element.getBoundingClientRect();
-    element.style.left = `${Math.max(EDGE, Math.min(anchor.x, window.innerWidth - rect.width - EDGE))}px`;
-    element.style.top = `${Math.max(EDGE, Math.min(anchor.y, window.innerHeight - rect.height - EDGE))}px`;
+    // The layout size, not the box: the pop-in starts scaled down, which would let a menu near the edge spill over.
+    const { offsetWidth: width, offsetHeight: height } = element;
+    element.style.left = `${Math.max(EDGE, Math.min(anchor.x, window.innerWidth - width - EDGE))}px`;
+    element.style.top = `${Math.max(EDGE, Math.min(anchor.y, window.innerHeight - height - EDGE))}px`;
     element.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
   }, [anchor]);
 

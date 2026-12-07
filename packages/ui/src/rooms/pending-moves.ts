@@ -1,20 +1,41 @@
-// The moves that wait for an approval: pending `card.move` and `room.move` Asks, read from the exact Ask text
-// (`<op> <canonical JSON input>`, askText in packages/edge/src/v3/kernel/asks.ts). The map draws each one as a
-// ghost at the destination with a connector from the origin.
+// The moves that wait: pending `card.move` and `room.move` Asks, read from the exact Ask text (`<op> <canonical JSON
+// input>`, askText in packages/edge/src/v3/kernel/asks.ts), and the card moves of this tab that wait for the Worker
+// (`Flight`, store.ts). The map draws each one as a ghost at the destination with a connector from the origin.
 import type { Card, CardId, Graph, Room, RoomId } from "@kitshn/core/client";
 import { statusAt, type AskView } from "../ask/model.ts";
 import { cardFace } from "./face.ts";
+import type { Flight } from "./store.ts";
 
 export type MoveSubject =
   { readonly kind: "card"; readonly card: Card } | { readonly kind: "folder"; readonly room: Room };
 
-export interface PendingMove {
-  readonly ask: AskView;
-  /** The viewer made the Ask, so they can cancel it. Else the viewer answers it. */
-  readonly mine: boolean;
+/** What the map draws of a move: what moves, from where, to where. */
+export interface MovePath {
   readonly subject: MoveSubject;
   readonly from: Room;
   readonly to: Room;
+}
+
+export interface PendingMove extends MovePath {
+  readonly ask: AskView;
+  /** The viewer made the Ask, so they can cancel it. Else the viewer answers it. */
+  readonly mine: boolean;
+}
+
+/** A card move of this tab that waits for the Worker, or for the viewer's passkey. */
+export interface FlightMove extends MovePath {
+  readonly flight: Flight;
+}
+
+/** The card moves under way that the map can draw: a card it sees, into another Room it sees. */
+export function flightMoves(graph: Graph, flights: readonly Flight[]): FlightMove[] {
+  return flights.flatMap((flight) => {
+    const card = graph.cards.get(flight.cardId);
+    const from = card && graph.rooms.get(card.roomId);
+    const to = graph.rooms.get(flight.toRoomId);
+    if (!card || !from || !to || from.id === to.id) return [];
+    return [{ flight, subject: { kind: "card", card }, from, to }];
+  });
 }
 
 type MoveInput =
@@ -89,7 +110,7 @@ export function pendingMoves(
 }
 
 /** The number of ghost cards that each top-level Room shows: a move into a Folder lands in the Folder's Room. */
-export function ghostCounts(moves: readonly PendingMove[]): Map<RoomId, number> {
+export function ghostCounts(moves: readonly MovePath[]): Map<RoomId, number> {
   const counts = new Map<RoomId, number>();
   for (const { to } of moves) {
     const top = to.parentRoomId ?? to.id;

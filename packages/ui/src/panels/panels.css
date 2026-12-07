@@ -217,3 +217,29 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* One machine (MachineDetail.tsx): the Machines panel and the card panel of a `place` card. */
+.machine-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.machine-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  min-width: 0;
+}
+.machine-detail .machine-labels {
+  padding-top: 0;
+  border-top: 0;
+}
+.machine-confirm {
+  padding: 7px 9px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}

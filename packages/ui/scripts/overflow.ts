@@ -114,11 +114,18 @@ const CHECKS: readonly Check[] = [
       .click()
       .then(() => page.getByRole("dialog").waitFor()),
   ),
-  map("new-room", (page) =>
+  map("create-menu", (page) =>
     page
-      .getByRole("button", { name: "+ Room" })
+      .getByRole("button", { name: "New" })
       .click()
-      .then(() => page.getByRole("dialog").waitFor()),
+      .then(() => page.getByRole("menu", { name: "New" }).waitFor()),
+  ),
+  ...(["New Room", "New Card"] as const).map((item) =>
+    map(item.toLowerCase().replace(" ", "-"), async (page) => {
+      await page.getByRole("button", { name: "New" }).click();
+      await page.getByRole("menuitem", { name: item }).click();
+      await page.getByRole("dialog", { name: item }).waitFor();
+    }),
   ),
   map("room-matrix", async (page) => {
     await page

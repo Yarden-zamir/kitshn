@@ -127,15 +127,23 @@ import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
-import { moveCards, type useRooms } from "./store.ts";
+import { moveCards, type Flight, type useRooms } from "./store.ts";
 import { WhoDrawer } from "./WhoDrawer.tsx";
 import {
+  FlightMoveLayer,
   PendingMoveDialog,
   PendingMoveLayer,
   answerMove as answerMoveAsk,
   placeMoves,
 } from "./PendingMoves.tsx";
-import { ghostCounts, pendingMoves, subjectName, type PendingMove } from "./pending-moves.ts";
+import {
+  flightMoves,
+  ghostCounts,
+  pendingMoves,
+  subjectName,
+  type FlightMove,
+  type PendingMove,
+} from "./pending-moves.ts";
 import type { AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 
@@ -432,6 +440,8 @@ export interface RoomsMapProps {
     ReturnType<typeof useRooms>,
     "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta"
   >;
+  /** The card moves of this tab under way (`useRooms().flights`): each draws as a pending move until it ends. */
+  readonly flights?: readonly Flight[];
   /** The job or upload that runs on each card. */
   readonly activity: ReadonlyMap<CardId, Activity>;
   /** The selected cards: a click selects one and opens it, Shift, ⌘ or Ctrl and a click or a marquee select several. */
@@ -472,6 +482,7 @@ export interface RoomsMapProps {
 }
 
 const NO_ASKS: readonly AskView[] = [];
+const NO_FLIGHTS: readonly Flight[] = [];
 
 /** What the command palette asks of the map. */
 export interface RoomsMapHandle {
@@ -494,6 +505,7 @@ export function RoomsMap(props: RoomsMapProps) {
     spotlight,
     now,
     store,
+    flights,
     activity,
     selection,
     onSelect,
@@ -617,18 +629,28 @@ export function RoomsMap(props: RoomsMapProps) {
     () => (pendingOnMap ? pendingMoves(graph, asksToAnswer, myAsks, now) : []),
     [pendingOnMap, graph, asksToAnswer, myAsks, now],
   );
+  // The moves under way show even with the pending moves hidden: they end by themselves in a moment.
+  const flying = useMemo(() => flightMoves(graph, flights ?? NO_FLIGHTS), [graph, flights]);
+  const allMoves = useMemo(() => [...moves, ...flying], [moves, flying]);
   // A string key, so the clock tick that rebuilds `moves` does not lay the rooms out again.
-  const ghostKey = JSON.stringify([...ghostCounts(moves)]);
+  const ghostKey = JSON.stringify([...ghostCounts(allMoves)]);
   const boxes = useMemo(
     () =>
       layoutRoomsFrom(graph, layout.rooms, layout.slots, new Map(JSON.parse(ghostKey) as [RoomId, number][])),
     [graph, layout.rooms, layout.slots, ghostKey],
   );
-  const pendingPlan = useMemo(() => placeMoves(graph, boxes, moves), [graph, boxes, moves]);
+  const pendingPlan = useMemo(() => {
+    const { places, extraRows } = placeMoves(graph, boxes, allMoves);
+    return {
+      extraRows,
+      asks: places.flatMap((place) => ("ask" in place.move ? [{ ...place, move: place.move }] : [])),
+      flights: places.flatMap((place) => ("flight" in place.move ? [{ ...place, move: place.move }] : [])),
+    };
+  }, [graph, boxes, allMoves]);
   /** The pending move of each card and Folder that waits to leave. The first Ask wins when two move the same one. */
   const pendingFrom = useMemo(() => {
-    const byTarget = new Map<string, PendingMove>();
-    for (const move of moves) {
+    const byTarget = new Map<string, PendingMove | FlightMove>();
+    for (const move of allMoves) {
       const { subject } = move;
       const key = targetKey(
         subject.kind === "card" ? cardTarget(subject.card.id) : roomTarget(subject.room.id),
@@ -636,7 +658,7 @@ export function RoomsMap(props: RoomsMapProps) {
       if (!byTarget.has(key)) byTarget.set(key, move);
     }
     return byTarget;
-  }, [moves]);
+  }, [allMoves]);
   /** The Ask of the pending move whose dialog is open. */
   const [openMoveId, setOpenMoveId] = useState<AskView["id"] | null>(null);
   const openMove = moves.find((move) => move.ask.id === openMoveId);
@@ -1099,8 +1121,18 @@ export function RoomsMap(props: RoomsMapProps) {
           void sum(card, intent.roomId);
           return;
         }
-        if (!commitSlot(intent) || intent.roomId === card.roomId) return;
-        void moveAll([card], intent.roomId);
+        if (!grids.has(intent.roomId)) {
+          roomGone(intent.roomId);
+          return;
+        }
+        if (intent.roomId === card.roomId) {
+          commitSlot(intent);
+          return;
+        }
+        // Save the destination slot only after the move lands so the origin tile stays put while in flight.
+        void moveAll([card], intent.roomId).then((ok) => {
+          if (ok) commitSlot(intent);
+        });
         return;
       }
       case "folder-new":
@@ -1131,11 +1163,17 @@ export function RoomsMap(props: RoomsMapProps) {
           roomGone(intent.roomId);
           return;
         }
-        onLayout((current) => commitGroupSlots(current, grid, intent, lifted(card), group.map(lifted)));
         const leaving = all.filter((each) => each.roomId !== intent.roomId);
-        if (leaving.length === 0) return;
+        const placed = lifted(card);
+        const rest = group.map(lifted);
+        if (leaving.length === 0) {
+          onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest));
+          return;
+        }
         landRooms([intent.roomId]);
-        void moveAll(leaving, intent.roomId);
+        void moveAll(leaving, intent.roomId).then((ok) => {
+          if (ok) onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest));
+        });
         return;
       }
       case "folder-new":
@@ -2811,7 +2849,8 @@ export function RoomsMap(props: RoomsMapProps) {
           );
         })}
 
-        <PendingMoveLayer places={pendingPlan.places} onOpen={setOpenMoveId} />
+        <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
+        <FlightMoveLayer places={pendingPlan.flights} />
         <StoreConnectors
           graph={graph}
           viewer={snapshot.viewer}
