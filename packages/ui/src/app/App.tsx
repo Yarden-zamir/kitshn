@@ -344,12 +344,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setSpotlight(null);
     setInboxOpen(false);
   }, []);
-  /** `null`: the New Member wizard; an id: the editor of that Member. */
-  const editMember = useCallback((member: MemberId | null) => {
-    if (member === null) setWizard({});
-    else setMemberEdit(member);
-  }, []);
-  const inviteDevice = useCallback(() => setWizard({ initialKind: "device" }), []);
   /** Opens the Who panel on a Member, or on the first one. */
   const inspectMember = useCallback((memberId: MemberId | null) => {
     setInboxOpen(false);
@@ -727,8 +721,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onOpenCard={openCardPanel}
               envCheck={source.stores.check}
               removedApps={removedApps}
-              onEditMember={editMember}
-              onInviteDevice={inviteDevice}
               onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
               asksToAnswer={asks}
               myAsks={myAsks}
@@ -754,6 +746,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 initialNonce={whoInit.nonce}
                 focused={mapWho}
                 onFocusMember={(memberId) => map.current?.highlight(memberId)}
+                onDragMember={(memberId, event) => map.current?.startMemberDrag(memberId, event)}
                 onOpenNewMember={setWizard}
                 onEditMember={setMemberEdit}
                 onOpenInbox={openInbox}

@@ -203,7 +203,7 @@ export interface AccessMatrixProps {
   readonly store?: RoomsStore | undefined;
   /** Moves the card: the matrix then starts with the Room line and the Move picker. */
   readonly onMove?: ((toRoomId: RoomId, intent?: string) => void) | undefined;
-  /** The tier under a dragged Who chip. */
+  /** The tier under a dragged Member from the Who panel. */
   readonly dropTier: Level | null;
   readonly highlight: MemberId | null;
   /** Absent when a panel around the matrix has its own Close. */

@@ -1622,7 +1622,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
-   * the Who drawer name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
+   * the Who panel name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
    * of that group (`attestedGroupId`), which the first such leaf makes. Only the first call does this, so a leaf that
    * an owner took out of the set stays out. A read (`create` false) makes no leaf and gets null; a pause makes none
    * either (K-1504), as a new Member can raise access. Known limit: the leaf stays after its last token expires; an

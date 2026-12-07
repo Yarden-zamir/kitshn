@@ -395,6 +395,18 @@ export function memberReach(graph: Graph, memberId: MemberId, now: number): High
   return { label: member?.name ?? memberId, cards, rooms };
 }
 
+/** The top-level Rooms that a highlight touches: the count on the highlight pill of the map. */
+export const reachedRooms = (graph: Graph, highlight: Highlight): number => {
+  const rooms = new Set<RoomId>();
+  const top = (id: RoomId) => graph.rooms.get(id)?.parentRoomId ?? id;
+  for (const id of highlight.rooms) rooms.add(top(id));
+  for (const id of highlight.cards.keys()) {
+    const card = graph.cards.get(id);
+    if (card) rooms.add(top(card.roomId));
+  }
+  return rooms.size;
+};
+
 /** The cards whose title, kind or address holds `query`. */
 export function searchReach(graph: Graph, query: string): Highlight {
   const needle = query.trim().toLowerCase();

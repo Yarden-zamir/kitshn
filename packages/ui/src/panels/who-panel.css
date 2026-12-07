@@ -510,6 +510,35 @@
   justify-self: start;
 }
 
+/* Drag-to-wire from the panel. */
+.who-drag-hint {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+/* Member rows keep `pointer` (click selects); only the Inspector drag handle shows `grab`. */
+.who-drag-handle {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.who-row.who-drag-handle {
+  cursor: pointer;
+}
+.who-ident-icon {
+  display: inline-flex;
+}
+/* While a Member drags out of a Split view panel, the panel fades and lets the drop reach the map under it. Lens
+   mode sits beside the map and stays. `.map` is the RoomsMap root, a sibling before the panel in `.stage`. */
+.map.who-drag ~ .who-overlay:not(.lens) {
+  opacity: 0.25;
+  pointer-events: none;
+}
+@media (hover: none) {
+  .who-drag-hint {
+    display: none;
+  }
+}
+
 /* On a phone a panel is a full-width bottom sheet, the Who panel too (overlay-panel.css). */
 @media (max-width: 720px) {
   .overlay.who-overlay:not(.enlarged),
