@@ -2764,7 +2764,7 @@ describe("tunnel rules of placed cards (#348)", () => {
     expect(await read(T + ACCESS_APPS_MS)).toEqual(first);
   });
 
-  it("adopts the kitshn sessions app of a joined machine before its daemon reports any exposure", async () => {
+  it("adopts kitshn sessions with only machines that exposed a session host, leaving out unexposed machines", async () => {
     const cf = new FakeCloudflare();
     cf.accessApps = [
       { id: "app-sessions", name: "kitshn sessions", domain: "kitshn-s-vps-1.example.com", aud: "aud-s" },
@@ -2776,20 +2776,52 @@ describe("tunnel rules of placed cards (#348)", () => {
         kind: "place",
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        body: { machine: { clientId: "vps-1.access" } },
+        body: { machine: { clientId: "vps-1.access", tunnelId: "tun-vps-1" } },
       });
+      putCard(sql, {
+        id: "offline-1",
+        kind: "place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        body: { machine: { clientId: "offline-1.access", tunnelId: "tun-offline-1" } },
+      });
+      sql.exec(
+        "INSERT OR REPLACE INTO plugin_kv (plugin_kind, scope_key, blob) VALUES (?, ?, ?)",
+        "daemon-exposures",
+        "vps-1/session",
+        new TextEncoder().encode(
+          JSON.stringify([
+            {
+              cardId: "vps-1",
+              hostname: "kitshn-s-vps-1.example.com",
+              service: { kind: "port", port: 9123 },
+            },
+          ]),
+        ),
+      );
       return reconcileCloudflare({
         sql,
         graph: loadGraph(sql),
         registry: createRegistry([]),
-        config: { ...config, client: cf },
+        config: {
+          ...config,
+          tunnelOf: (placeId) => (placeId === "vps-1" ? "tun-vps-1" : "tun-offline-1"),
+          client: cf,
+        },
         now: 1_000_000_000_000,
         expired: [],
       });
     });
     expect(cf.lists).toBe(1);
     const app = cf.calls.find((call) => call.op === "put" && call.kind === "access_app");
-    expect(app).toMatchObject({ key: ":sessions", id: "app-sessions" });
+    expect(app).toMatchObject({
+      key: ":sessions",
+      id: "app-sessions",
+      body: {
+        domain: "kitshn-s-vps-1.example.com",
+        destinations: [{ type: "public", uri: "kitshn-s-vps-1.example.com" }],
+      },
+    });
   });
 
   it("holds the tunnels and sets a retry when the first read of the Access applications fails", async () => {

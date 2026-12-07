@@ -11,11 +11,13 @@ const place = (id: string, body: unknown) => ({
 });
 
 describe("sessionsAccess", () => {
-  it("admits every person, token and machine, and the relay, at the session host of each joined machine", () => {
+  it("admits every person, token and machine, and the relay, only at exposed session hosts", () => {
     const graph = buildGraph({
       rooms: [{ id: "private" as RoomId, parentRoomId: null, name: "Private" }],
       cards: [
         place("mac", { machine: { clientId: "mac.access", serviceTokenId: "st-mac" } }),
+        // A joined machine that has never exposed a session host stays out of self_hosted_domains.
+        place("offline-box", { machine: { clientId: "offline.access", serviceTokenId: "st-offline" } }),
         // A machine that never joined has no session host; an id that is no DNS label gets none either.
         place("draft", { name: "draft" }),
         place("Bad_Id", { machine: { clientId: "bad.access" } }),
@@ -56,18 +58,20 @@ describe("sessionsAccess", () => {
       ],
     });
     const tokenIds: Record<string, string> = { "token phone.access": "st-phone", "place mac": "st-mac" };
+    const exposures = [{ hostname: "kitshn-s-mac.example.com" }];
     const access = sessionsAccess(
       graph,
       "example.com",
       ({ verifier, externalId }) => tokenIds[`${verifier} ${externalId}`] ?? null,
       "st-relay",
+      exposures,
     );
     expect(access).toEqual({
       hostnames: ["kitshn-s-mac.example.com"],
       people: ["ana@example.com", "guest@example.com"],
       tokenIds: ["st-relay", "st-phone", "st-mac"],
     });
-    expect(sessionsAccess(graph, null, () => null, null)).toBeNull();
+    expect(sessionsAccess(graph, null, () => null, null, exposures)).toBeNull();
   });
 });
 

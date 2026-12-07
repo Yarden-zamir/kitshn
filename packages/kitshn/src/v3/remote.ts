@@ -42,6 +42,8 @@ export interface Remote {
 interface Place {
   readonly placeId: string;
   readonly name: string;
+  readonly connected: boolean;
+  readonly protocol: string;
 }
 interface CardRef {
   readonly id: string;
@@ -76,6 +78,8 @@ async function readState(client: OpClient) {
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
       name: text(place["name"]),
+      connected: place["connected"] === true,
+      protocol: text(place["protocol"]),
     })),
     cards: list(state["cards"]).map((card): CardRef => ({
       id: text(card["id"]),
@@ -965,16 +969,27 @@ export async function waitAsk(remote: Remote, value: string, timeoutMs: number |
 
 /**
  * The session host of a machine that this person reaches: any of them gives the token of the `kitshn sessions` app.
- * The place cards come first, then the machines of the other cards, such as the machine of a port card.
+ * Prefers a connected v3 machine first (guaranteed to have an exposed session host), then non-legacy places, then the
+ * machines of visible cards (for guests that see cards without their place card).
  */
 function anySessionHost(state: Awaited<ReturnType<typeof readState>>): string | null {
   if (state.zone === null) return null;
+  const legacyPlaces = new Set(
+    state.places.filter((place) => place.protocol === "legacy").map((place) => place.placeId),
+  );
   const placeIds = [
-    ...state.places.map((place) => place.placeId),
-    ...state.cards.map((card) => card.placeId),
+    ...state.places
+      .filter((place) => place.connected && place.protocol === "v3")
+      .map((place) => place.placeId),
+    ...state.places
+      .filter((place) => !(place.connected && place.protocol === "v3") && place.protocol !== "legacy")
+      .map((place) => place.placeId),
+    ...state.cards
+      .map((card) => card.placeId)
+      .filter((placeId): placeId is string => placeId !== null && !legacyPlaces.has(placeId)),
   ];
   for (const placeId of placeIds) {
-    const host = placeId === null || placeId === "" ? null : sessionHostname(placeId, state.zone);
+    const host = placeId === "" ? null : sessionHostname(placeId, state.zone);
     if (host !== null) return host;
   }
   return null;
@@ -983,6 +998,7 @@ function anySessionHost(state: Awaited<ReturnType<typeof readState>>): string | 
 /**
  * `kitshn login [--passkey]`: the Access login of a person to the kitshn host, then to the `kitshn sessions` app (one
  * app for every session host, so one token opens a Session to each), and with `--passkey` to the passkey route.
+ * A failed sessions login warns and continues so `--passkey` and `/op` logins still succeed when a session host is down.
  */
 export async function login(
   server: string,
@@ -997,7 +1013,15 @@ export async function login(
   const kitshn = await accessLogin(`${origin}/`);
   const client = opClient(server, async () => ({ [ACCESS_TOKEN_HEADER]: kitshn }), fetcher);
   const host = anySessionHost(await readState(client));
-  const sessions = host === null ? null : await accessLogin(`https://${host}/`);
+  let sessions: string | null = null;
+  let sessionsError: string | null = null;
+  if (host !== null) {
+    try {
+      sessions = await accessLogin(`https://${host}/`);
+    } catch (error) {
+      sessionsError = error instanceof Error ? error.message : String(error);
+    }
+  }
   const passkeyToken = passkey ? await accessLogin(`${origin}/op/passkey/`) : null;
   const where = await store.write(origin, { kitshn, sessions, passkey: passkeyToken });
   const email = jwtClaims(kitshn).email;
@@ -1007,6 +1031,10 @@ export async function login(
   if (host === null)
     io.err(
       "kitshn: you reach no machine with a session host yet. Run kitshn login again once you do, to open Sessions.",
+    );
+  else if (sessionsError !== null)
+    io.err(
+      `kitshn: skipped sessions login (${host}): ${sessionsError}. Run kitshn login again once a machine is online to open Sessions.`,
     );
   return EXIT.ok;
 }

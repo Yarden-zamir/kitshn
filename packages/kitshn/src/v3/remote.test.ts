@@ -842,7 +842,12 @@ describe("kitshn login", () => {
   };
 
   /** `kitshn login` against a kitshn whose `state.read` answers `seen`; answers the URLs of its Access logins. */
-  async function login(argv: readonly string[], seen: object, store: LoginStore) {
+  async function login(
+    argv: readonly string[],
+    seen: object,
+    store: LoginStore,
+    onLogin?: (url: string) => Promise<string>,
+  ) {
     const urls: string[] = [];
     server = await fakeKitshn((call) => (call.path === "/op/state.read" ? run(seen) : refuse("no")));
     const code = await runCli(["login", ...argv, "--server", server.url], {
@@ -854,7 +859,7 @@ describe("kitshn login", () => {
       login: store,
       accessLogin: async (url) => {
         urls.push(url);
-        return live;
+        return onLogin ? onLogin(url) : live;
       },
     });
     return { code, urls, origin: new URL(server.url).origin };
@@ -868,6 +873,29 @@ describe("kitshn login", () => {
     expect(server!.calls[0]?.headers["cf-access-token"]).toBe(live);
     expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: live, passkey: live });
     expect(lines.at(-1)).toContain("as me@example.com");
+  });
+
+  it("prefers a connected v3 place over an offline or legacy place, and keeps --passkey working if sessions login fails", async () => {
+    const mixed = {
+      places: [
+        { placeId: "old-box", name: "old", connected: false, protocol: "offline" },
+        { placeId: "legacy-box", name: "legacy", connected: true, protocol: "legacy" },
+        { placeId: "live-box", name: "live", connected: true, protocol: "v3" },
+      ],
+      cards: [],
+      zone: "example.com",
+    };
+    const store = memory();
+    const { code, urls, origin } = await login(["--passkey"], mixed, store, async (url) => {
+      if (url.startsWith("https://kitshn-s-")) throw new Error("DNS resolution failed");
+      return live;
+    });
+    expect(code).toBe(EXIT.ok);
+    expect(urls).toEqual([`${origin}/`, "https://kitshn-s-live-box.example.com/", `${origin}/op/passkey/`]);
+    expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: null, passkey: live });
+    expect(lines.at(-1)).toContain(
+      "skipped sessions login (kitshn-s-live-box.example.com): DNS resolution failed",
+    );
   });
 
   it("finds the sessions app for a guest that sees only a card on a machine, and needs no plugins.list", async () => {
