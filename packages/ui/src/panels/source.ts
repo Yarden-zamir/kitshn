@@ -1,6 +1,6 @@
 // Where the operational panels read and act: the parity routes of packages/edge/src/v3/kernel/parity.ts and two plugin
 // ops. `httpPanelsSource` talks to the Worker; demo.ts fakes it. Reads answer bare JSON; actions answer `{ ok, data }`.
-import type { CardId } from "@kitshn/core/client";
+import type { CardId, StatsOpOutput, StatsWindow } from "@kitshn/core/client";
 import {
   historySearch,
   type ChangeDetail,
@@ -184,7 +184,25 @@ export interface PanelsSource {
   /** Lets a blocked run through the preview gate and reruns it (`github.rerun_on_allow`). */
   readonly allowRun: (cardId: CardId, runId: string) => Promise<void>;
   readonly backups: BackupActions;
+  /** The CPU, memory and disk of a machine or a Compose app, from its daemon. */
+  readonly stats: StatsSource;
 }
+
+/**
+ * `compose.stats` and `place.stats` (`statsOps` of the core). A refusal, an Ask or an offline machine throws with its
+ * text. The Worker owns the output, so `data` passes as is.
+ */
+export interface StatsSource {
+  readonly compose: (cardId: CardId, window: StatsWindow) => Promise<StatsOpOutput<"compose.stats">>;
+  readonly place: (cardId: CardId, window: StatsWindow) => Promise<StatsOpOutput<"place.stats">>;
+}
+
+export const httpStats: StatsSource = {
+  compose: async (cardId, window) =>
+    pluginData(await callPluginOp("compose.stats", { cardId, window })) as StatsOpOutput<"compose.stats">,
+  place: async (cardId, window) =>
+    pluginData(await callPluginOp("place.stats", { cardId, window })) as StatsOpOutput<"place.stats">,
+};
 
 /** The kind of a job that the Backups panel shows. */
 export const BACKUP_KINDS = new Set(["backup", "restore"]);
@@ -504,6 +522,7 @@ export const httpPanelsSource: PanelsSource = {
   async allowRun(cardId, runId) {
     pluginData(await callPluginOp("github.rerun_on_allow", { cardId, runId }));
   },
+  stats: httpStats,
   backups: {
     async backup(cardId) {
       pluginData(await callPluginOp("backup.run", { cardId }));

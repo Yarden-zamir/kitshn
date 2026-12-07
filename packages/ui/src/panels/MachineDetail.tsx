@@ -10,6 +10,7 @@ import { Dot } from "../primitives/Dot.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
+import { PlaceStats } from "../viewers/PlaceStats.tsx";
 import { Loaded, messageOf, useLoad, when, type Load } from "./load.tsx";
 import {
   MACHINE_LABEL,
@@ -90,6 +91,8 @@ export function MachineDetail({
         <span className="grow" />
         {room && <RoomChip room={room} nav={nav} />}
       </div>
+
+      {machine.online && <PlaceStats placeId={machine.id} name={machine.name} stats={source.stats} />}
 
       <section className="machine-section" aria-label={`Labels of ${machine.name} section`}>
         <span className="label">Labels</span>
@@ -325,7 +328,11 @@ export function PlaceDetail(props: PlaceDetailProps) {
   return props.admin ? (
     <AdminPlaceDetail {...props} />
   ) : (
-    <HostedOnly graph={props.graph} place={props.place} nav={props.nav} />
+    <>
+      {/* `place.stats` needs only `view`, so a viewer who is no admin sees the metrics too. */}
+      <PlaceStats placeId={props.place.id} name={cardFace(props.place).title} stats={props.source.stats} />
+      <HostedOnly graph={props.graph} place={props.place} nav={props.nav} />
+    </>
   );
 }
 

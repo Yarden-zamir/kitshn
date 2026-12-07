@@ -67,6 +67,8 @@ import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
 import { AppTabs, type AppTab } from "../viewers/AppTabs.tsx";
+import { CardStats } from "../viewers/CardStats.tsx";
+import { COMPOSE_APP_KIND } from "@kitshn/edge/kinds";
 import { appKindOf } from "../rooms/app-ops.ts";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
@@ -1136,6 +1138,14 @@ function CardPanel({
             <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
             {activity.text !== null && <span className="mono">{activity.text}</span>}
           </p>
+        )}
+        {card.kind === COMPOSE_APP_KIND && card.placeId !== null && (
+          <CardStats
+            cardId={card.id}
+            title={face.title}
+            stats={source.panels.stats}
+            health={snapshot.cardHealth?.[card.id] ?? null}
+          />
         )}
         <AccessMatrix
           graph={graph}

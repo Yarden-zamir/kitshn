@@ -824,6 +824,29 @@
 .tier-mark {
   background: var(--sc, var(--info));
 }
+/* The health of a Compose card (health.ts): coral for a killed or looping container, warning for a failed check or a
+   restart. Dark text on both, as the Wire pill, so it reads in light and dark mode. */
+.health-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.02em;
+  color: #19191b;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  box-shadow: var(--shadow-sm);
+}
+.health-badge.coral {
+  background: var(--coral);
+}
+.health-badge.warning {
+  background: var(--warning);
+}
 /* `everyone` in the Wire editor and the Who drawer, green as its chips (matrix-diff.css). */
 .btn.everyone:not([aria-pressed="true"]),
 .who-member.who-everyone:not([aria-pressed="true"]) {

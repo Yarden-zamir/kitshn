@@ -6,6 +6,7 @@ import {
   type AskDuration,
   type AskId,
   type Card,
+  type CardHealth,
   type CardId,
   type Member,
   type MemberId,
@@ -39,6 +40,8 @@ export interface KernelState {
   readonly pendingAsksCount: number;
   /** Optional warm cached site metadata per visible card id (omitted by older Workers). */
   readonly siteMeta?: Readonly<Record<string, unknown>>;
+  /** The Compose cards with a health problem; a missing card is healthy (omitted by older Workers). */
+  readonly cardHealth?: Readonly<Record<string, CardHealth>>;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;

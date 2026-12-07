@@ -129,3 +129,22 @@ describe("Folder face", () => {
     expect(container.querySelector(".folder-count")?.textContent).toBe("5");
   });
 });
+
+describe("card health badges", () => {
+  it("shows OOMKilled and Unhealthy with a tooltip, short on a 1×1 tile, and names them in the tile", async () => {
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    const riffle = tile(/^riffle,/);
+    expect(riffle.getAttribute("aria-label")).toContain("Unhealthy in web");
+    const unhealthy = within(riffle).getByRole("img", { name: "Unhealthy in web" });
+    expect(unhealthy.classList.contains("warning")).toBe(true);
+    expect(tipOf(unhealthy)).toBe("Unhealthy: a container fails its health check.");
+    const preview = tile(/^pr-88/);
+    const oom = within(preview).getByRole("img", { name: "OOMKilled in web" });
+    expect(oom.classList.contains("coral")).toBe(true);
+    // The badge text follows the tile size: the demo tiles of both are 1×1 or larger.
+    expect(["OOM", "OOMKilled"]).toContain(oom.textContent);
+    // A card with no problem has no badge.
+    expect(tile(/^trek-site/).querySelector(".health-badge")).toBeNull();
+  });
+});

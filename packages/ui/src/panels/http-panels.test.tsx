@@ -666,8 +666,16 @@ describe("over the Worker", () => {
     const pi = await screen.findByRole("listitem", { name: "pi" });
     await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
-    // The panel reads the machines and their plugins; nothing is sent before the confirm.
-    expect(http.routes().toSorted()).toEqual(["GET /api/machines", "GET /api/plugins"]);
+    // The panel reads the machines, their plugins and the metrics of an online one; nothing is sent before the confirm.
+    expect(http.routes().toSorted()).toEqual([
+      "GET /api/machines",
+      "GET /api/plugins",
+      "POST /op/place.stats",
+    ]);
+    expect(http.sent.find((each) => each.route === "POST /op/place.stats")?.body).toEqual({
+      cardId: "my pi",
+      window: "6h",
+    });
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
     expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe("kitshn rekey kjr_x");
     expect(http.sent.at(-1)).toEqual({ route: "POST /api/machines/my%20pi/reset-key", body: null });
@@ -714,7 +722,9 @@ describe("over the Worker", () => {
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key" }));
     expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe("kitshn rekey kjr_x");
-    expect(http.sent.filter((each) => each.route.startsWith("POST "))).toEqual([
+    expect(
+      http.sent.filter((each) => each.route.startsWith("POST ") && each.route !== "POST /op/place.stats"),
+    ).toEqual([
       { route: "POST /api/machines/pi/reset-key", body: null },
       { route: "POST /op/passkey/machines/pi/reset-key", body: null },
     ]);

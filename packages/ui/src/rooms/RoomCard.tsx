@@ -1,4 +1,4 @@
-import type { Card, CardId, Level, Room, RoomId } from "@kitshn/core/client";
+import type { Card, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import {
   memo,
   useState,
@@ -27,6 +27,7 @@ import {
   type Span,
 } from "./grid.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
+import { HEALTH_BADGES, healthText } from "./health.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
@@ -178,6 +179,19 @@ const chromeBar = (host: string) => (
   </span>
 );
 
+/** The badge of a health problem of a Compose card: short on a 1×1 tile, its full name on a larger one. */
+export const healthBadge = (health: CardHealth | undefined, tips: boolean, compact: boolean) => {
+  const badge = health === undefined ? null : HEALTH_BADGES[health.state];
+  if (health === undefined || badge === null) return null;
+  return tip(
+    tips,
+    badge.text,
+    <span className={cx("health-badge", badge.tone)} role="img" aria-label={healthText(health)}>
+      {compact ? badge.short : badge.label}
+    </span>,
+  );
+};
+
 const jobTag = (activity: Activity, withText: boolean) => (
   <span className="tile-job">
     <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
@@ -198,6 +212,8 @@ export interface TileFaceProps {
   readonly tips: boolean;
   /** How the tile shows its site. The drag ghost shows it with no live frame. */
   readonly site?: TileSite;
+  /** The health problem of a Compose card; undefined when it is healthy. */
+  readonly health?: CardHealth | undefined;
 }
 
 export interface TileSite {
@@ -232,6 +248,7 @@ export function TileFace(props: TileFaceProps) {
   if (w === 1)
     return (
       <>
+        {props.health && <span className="tile-badges start">{healthBadge(props.health, tips, true)}</span>}
         <span className="tile-badges">
           {marks}
           {status}
@@ -262,6 +279,7 @@ export function TileFace(props: TileFaceProps) {
             )}
           </span>
           <span className="tile-marks">
+            {healthBadge(props.health, tips, false)}
             {marks}
             {status}
           </span>
@@ -306,6 +324,7 @@ export function TileFace(props: TileFaceProps) {
       <span className="tile-titlebar">
         <span className="tile-name clip">{face.title}</span>
         {kindTag}
+        {healthBadge(props.health, tips, false)}
         {marks}
         {status}
       </span>
@@ -336,6 +355,8 @@ export interface RoomCardProps extends TileProps {
   readonly siteMeta: SiteMetaStore;
   /** False when the map zoom is below the live-preview threshold, unmounting tile iframes cleanly. */
   readonly liveZoom?: boolean;
+  /** The health problem of a Compose card (`cardHealth` of the snapshot); undefined when it is healthy. */
+  readonly health?: CardHealth | undefined;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -422,6 +443,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           face.title,
           card.kind,
           face.status,
+          ...(props.health ? [healthText(props.health)] : []),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
           ...(activity ? [activityLabel(activity)] : []),
@@ -465,6 +487,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           activity={activity}
           tips={tips}
           site={site}
+          health={props.health}
           marks={
             <>
               {reachMark(props.reach)}
