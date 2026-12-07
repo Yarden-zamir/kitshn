@@ -104,7 +104,8 @@ const VIEWS: readonly View[] = [
     width: 390,
     height: 844,
     themes: ["light", "dark"],
-    shots: ["fit", ...EXEC_SHOTS, "history", "who", "who-group", "wizard", ...UI_SHOTS],
+    // `who-lens` on a phone: Focus on map closes the panel, and the highlight pill holds the Member.
+    shots: ["fit", ...EXEC_SHOTS, "history", "who", "who-lens", "who-group", "wizard", ...UI_SHOTS],
   },
 ];
 

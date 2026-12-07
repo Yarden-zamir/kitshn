@@ -1,8 +1,8 @@
 // The Who panel: every Member in a directory, and the Inspector of the picked one. It opens wide (Split view), turns
 // narrow beside the map in Lens mode (`Focus on map`), and on a phone shows one pane at a time. `/` finds, `f` toggles
-// the map lens.
+// the map lens. A Member row, or the name in the Inspector, drags onto the map to wire the Member there.
 import type { Graph, MemberId, RoomId } from "@kitshn/core/client";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { AskView } from "../ask/model.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -28,11 +28,16 @@ export interface WhoPanelProps {
   readonly asks: readonly AskView[];
   /** The Member that the panel opens on. */
   readonly initialMemberId: MemberId | null;
-  /** A new value asks an open panel to show `initialMemberId` again, as a chip or `Manage` does. */
+  /** A new value asks an open panel to show `initialMemberId` again, as a Member chip or highlight pill does. */
   readonly initialNonce?: number;
   /** The Member that the map highlights. */
   readonly focused: MemberId | null;
   readonly onFocusMember: (memberId: MemberId | null) => void;
+  /**
+   * A press on a Member row or on the name in the Inspector, which the map turns into a drag-to-wire past its slop
+   * (`RoomsMapHandle.startMemberDrag`). While it drags, who-panel.css lets a Split view panel fade and pass the drop.
+   */
+  readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
   readonly onOpenNewMember: (launch: NewMemberLaunch) => void;
   readonly onEditMember: (memberId: MemberId) => void;
   readonly onOpenInbox: () => void;
@@ -73,7 +78,7 @@ export function WhoPanel(props: WhoPanelProps) {
   const selected = (picked !== null && graph.members.get(picked)) || first?.member || null;
   const focused = selected !== null && props.focused === selected.id;
 
-  // In Lens mode a new external request (`Manage`, Member chip) moves the map highlight too.
+  // In Lens mode a new external request (Member chip, highlight pill) moves the map highlight too.
   const lastNonce = useRef(props.initialNonce);
   useEffect(() => {
     if (lastNonce.current === props.initialNonce) return;
@@ -83,9 +88,13 @@ export function WhoPanel(props: WhoPanelProps) {
     }
   }, [lens, props.initialNonce, props.initialMemberId, props.focused, props.onFocusMember]);
 
-  // A Member highlighted elsewhere (the Who drawer) shows here when the panel follows the map.
+  // Keep Lens mode synced with external highlight changes: follow a new Member, and leave Lens when cleared.
+  const prevFocused = useRef(props.focused);
   useEffect(() => {
+    const before = prevFocused.current;
+    prevFocused.current = props.focused;
     if (lens && props.focused !== null && props.focused !== picked) setPicked(props.focused);
+    else if (lens && before !== null && props.focused === null) setLens(false);
   }, [lens, props.focused]);
 
   /** `open`: a click or Enter, which shows the Inspector of a narrow panel. Arrow keys stay in the list. */
@@ -103,7 +112,7 @@ export function WhoPanel(props: WhoPanelProps) {
       return;
     }
     props.onFocusMember(selected.id);
-    // On a phone the map needs the whole screen: the panel closes and the Who pill keeps the highlight.
+    // On a phone the map needs the whole screen: the panel closes and the highlight pill of the map keeps it.
     if (isPhone()) props.onClose();
     else setLens(true);
   };
@@ -152,6 +161,7 @@ export function WhoPanel(props: WhoPanelProps) {
             requestAnimationFrame(() => document.getElementById(headingId)?.focus());
           }}
           searchRef={searchRef}
+          onDragMember={props.onDragMember}
         />
         <div className="who-insp" aria-label="Member Inspector" role="region">
           {lens && (
@@ -189,6 +199,8 @@ export function WhoPanel(props: WhoPanelProps) {
               onOpenInbox={props.onOpenInbox}
               onJumpRoom={props.onJumpRoom}
               nav={props.nav}
+              // In Split view you drag rows from the directory; in Lens mode the Inspector header drags too.
+              onDragMember={lens ? props.onDragMember : undefined}
             />
           )}
         </div>

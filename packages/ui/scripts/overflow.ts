@@ -201,6 +201,24 @@ const CHECKS: readonly Check[] = [
       await panel.getByRole("region", { name: "Member Inspector" }).waitFor();
     }),
   ),
+  // The highlight pill, alone on the map: clear of the zoom tools and pager, and with a readable Member name.
+  map("who-pill", async (page) => {
+    const panel = await openWho(page);
+    await panel.getByRole("listbox", { name: "Members" }).getByRole("option", { name: /^dana/ }).click();
+    await panel.getByRole("button", { name: "Focus on map" }).click();
+    // A phone closes the panel by itself; a desktop keeps it in Lens mode over the tools.
+    if (await panel.isVisible()) await panel.getByRole("button", { name: "Close" }).click();
+    const pill = await page.locator(".who-dock").boundingBox();
+    const tools = await page.locator(".map-tools").boundingBox();
+    const name = await page.locator(".who-pill-main .clip").boundingBox();
+    if (!pill || !tools || !name) throw new Error("no highlight pill, name or map tools");
+    if (pill.x + pill.width > tools.x && pill.y < tools.y + tools.height && tools.y < pill.y + pill.height)
+      throw new Error(
+        `the highlight pill (right edge ${pill.x + pill.width}) overlaps the map tools (${tools.x})`,
+      );
+    if (name.width < 28)
+      throw new Error(`the highlight pill name was crushed to ${Math.round(name.width)}px`);
+  }),
   map("who-group-edit", async (page) => {
     const panel = await openWho(page);
     await panel

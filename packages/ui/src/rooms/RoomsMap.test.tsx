@@ -23,6 +23,9 @@ const scale = () => {
 };
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
 const tile = (name: RegExp) => screen.getByRole("button", { name });
+/** A tile on the map, while a panel that names the same cards is open. */
+const mapTile = (name: RegExp) =>
+  within(screen.getByRole("application", { name: "Rooms map" })).getByRole("button", { name });
 
 /** Presses `from`, moves past the drag slop over `over` (what `elementsFromPoint` answers), and keeps holding. */
 function hold(from: HTMLElement, over: HTMLElement, keys: { readonly metaKey?: boolean } = {}) {
@@ -54,10 +57,26 @@ const impactHead = () => {
   const head = document.querySelector(".impact-bar .impact-head");
   return head ? [...head.children].map((part) => part.textContent).join(" ") : undefined;
 };
+/** Opens the Who panel from the topbar, the one Who entry point. */
 async function openWho() {
-  await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
-  return screen.getByRole("complementary", { name: "Who" });
+  await userEvent.click(screen.getByRole("button", { name: "Who" }));
+  return screen.getByRole("dialog", { name: /^Who/ });
 }
+/** The Member row of the Who panel. */
+const memberRow = (who: HTMLElement, name: string) =>
+  within(within(who).getByRole("listbox", { name: "Members" })).getByRole("option", {
+    name: new RegExp(`^${name}`),
+  });
+/** Picks a Member in the Who panel and lights it on the map with `Focus on map`. */
+async function focusOnMap(who: HTMLElement, name: string) {
+  await userEvent.click(memberRow(who, name));
+  await userEvent.click(
+    within(within(who).getByRole("region", { name: "Member Inspector" })).getByRole("button", {
+      name: "Focus on map",
+    }),
+  );
+}
+const pill = () => screen.queryByRole("button", { name: /: open in Who$/ });
 
 describe("Rooms map", () => {
   it("shows Private flush with muted cards, and blooms the cards that a Wire reaches", async () => {
@@ -80,7 +99,8 @@ describe("Rooms map", () => {
   it("renders no native title and no <select>, with every panel open", async () => {
     renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
-    await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
+    await openWho();
+    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
     await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
     fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
     expect(screen.getByRole("dialog", { name: "Access for Home lab" })).toBeTruthy();
@@ -460,35 +480,124 @@ describe("Access Matrix", () => {
   });
 });
 
-describe("Who drawer", () => {
-  it("starts collapsed and highlights where a Member reaches, dimming the rest", async () => {
+describe("Who panel on the map", () => {
+  it("has one Who button: no floating drawer, and Who in the canvas menu opens the panel", async () => {
     renderApp();
     await room("Games");
-    expect(screen.queryByRole("complementary", { name: "Who" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
-    const sam = within(screen.getByRole("complementary", { name: "Who" })).getByRole("button", {
-      name: /^sam/,
-    });
-    sam.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(sam.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("button", { name: /^Who/ })).toHaveLength(1);
+    expect(document.querySelector(".who-dock")).toBeNull();
+    fireEvent.contextMenu(screen.getByRole("application", { name: "Rooms map" }), { clientX: 5, clientY: 5 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Who" }));
+    expect(screen.getByRole("dialog", { name: /^Who/ })).toBeTruthy();
+  });
+
+  it("highlights where a Member reaches from Focus on map, with a pill that reopens the panel and clears", async () => {
+    renderApp();
+    await room("Games");
+    const who = await openWho();
+    await focusOnMap(who, "sam");
     expect((await room("Games")).classList.contains("lit")).toBe(true);
     expect((await room("Machines")).classList.contains("dim")).toBe(true);
-    expect(tile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
-    expect(tile(/^studio/).classList.contains("dim")).toBe(true);
+    expect(mapTile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
+    expect(mapTile(/^studio/).classList.contains("dim")).toBe(true);
+    expect(pill()?.getAttribute("aria-label")).toMatch(/^sam, \d+ rooms?: open in Who$/);
+
+    // Clearing the highlight while the panel is in Lens mode exits Lens mode cleanly.
+    expect(who.classList.contains("lens")).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    expect(pill()).toBeNull();
+    expect(who.classList.contains("lens")).toBe(false);
+    expect((await room("Machines")).classList.contains("dim")).toBe(false);
+
+    await focusOnMap(who, "sam");
+    await userEvent.click(within(who).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: /^Who/ })).toBeNull();
+    await userEvent.click(pill()!);
+    const reopened = screen.getByRole("dialog", { name: /^Who/ });
+    expect(within(reopened).getByRole("heading", { name: "sam" })).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    expect(pill()).toBeNull();
+    expect((await room("Machines")).classList.contains("dim")).toBe(false);
   });
 
   it("highlights public Rooms and cards for Everyone", async () => {
     renderApp();
     await room("Games");
-    const everyone = within(await openWho()).getByRole("button", { name: /Everyone/ });
-    everyone.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(everyone.getAttribute("aria-pressed")).toBe("true");
-    expect(tile(/^trek-site/).classList.contains("dim")).toBe(false);
-    expect(tile(/^riffle/).classList.contains("dim")).toBe(true);
+    await focusOnMap(await openWho(), "Everyone");
+    expect(mapTile(/^trek-site/).classList.contains("dim")).toBe(false);
+    expect(mapTile(/^riffle/).classList.contains("dim")).toBe(true);
     expect((await room("Sites")).classList.contains("lit")).toBe(true);
     expect((await room("Games")).classList.contains("dim")).toBe(true);
+  });
+
+  it("wires a Member dragged from the panel onto a Room, and a click only selects it", async () => {
+    const { call } = renderApp();
+    const games = await room("Games");
+    const who = await openWho();
+    await userEvent.click(memberRow(who, "dana"));
+    expect(memberRow(who, "dana").getAttribute("aria-selected")).toBe("true");
+    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
+
+    hold(memberRow(who, "dana"), games);
+    expect(ghostPill()).toBe("dana: drop on a Room, card or tier");
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(true);
+    release();
+    expect(call).toHaveBeenCalledWith(
+      "wire.set",
+      expect.objectContaining({ targetKind: "room", targetId: "games", who: "dana", level: "view" }),
+    );
+    expect(await screen.findByText("dana now has view on Games. Undo reverts it.")).toBeTruthy();
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+  });
+
+  it("never wires on a sloppy click inside the row, touch press, Escape, blur, lost button, or panel drop", async () => {
+    const { call } = renderApp();
+    const games = await room("Games");
+    const who = await openWho();
+    const row = memberRow(who, "dana");
+
+    // Sloppy 12px press-move-release staying inside the row's own bounding box never fades or wires.
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 240, 44));
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [games] });
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 32, clientY: 20 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+    fireEvent.pointerUp(window, { pointerType: "mouse", clientX: 32, clientY: 20 });
+    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
+
+    // Touch press on a Member row never starts drag-to-wire.
+    fireEvent.pointerDown(row, { button: 0, pointerType: "touch", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "touch", clientX: 400, clientY: 400 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+    fireEvent.pointerUp(window, { pointerType: "touch", clientX: 400, clientY: 400 });
+
+    // Escape mid-drag cancels the drag without closing the Who panel or wiring.
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+    expect(screen.getByRole("dialog", { name: /^Who/ })).toBeTruthy();
+    fireEvent.pointerUp(window, { pointerType: "mouse", clientX: 400, clientY: 400 });
+
+    // Window blur or a mouse move with buttons=0 cancels an active drag so the panel never stays stuck faded.
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    fireEvent.blur(window);
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 0, clientX: 410, clientY: 410 });
+    expect(document.querySelector(".map")?.classList.contains("who-drag")).toBe(false);
+
+    // Dropping over an overlay panel wires nothing.
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [who, games] });
+    fireEvent.pointerDown(row, { button: 0, pointerType: "mouse", clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(window, { pointerType: "mouse", buttons: 1, clientX: 400, clientY: 400 });
+    release();
+    expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
   });
 
   it("drags Everyone onto a tier like any Member, and never onto the Private room", async () => {
@@ -497,7 +606,7 @@ describe("Who drawer", () => {
     fireEvent.contextMenu(tile(/^minecraft/), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Access Matrix" }));
     const matrix = screen.getByRole("dialog", { name: "Access for minecraft" });
-    const everyone = within(await openWho()).getByRole("button", { name: /Everyone/ });
+    const everyone = memberRow(await openWho(), "Everyone");
     drag(everyone, await room("Private"));
     expect(await screen.findByText("The Private room holds no Wires. Drop on a card instead.")).toBeTruthy();
     expect(call).not.toHaveBeenCalledWith("wire.set", expect.anything());
