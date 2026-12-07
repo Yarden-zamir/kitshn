@@ -73,7 +73,7 @@ import {
   type HostClaimant,
 } from "./zones.ts";
 import { envOfCard, recipeCards } from "./recipes.ts";
-import type { StoreApps, StoresConfig } from "../plugins/stores.ts";
+import { callerProdEnv, type StoreApps, type StoresConfig } from "../plugins/stores.ts";
 import { deployed, envChanged, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
@@ -782,6 +782,91 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /**
+   * #384: starts the `kitshn.yml` workflow of a repo for a redeploy. null: no GitHub App is configured, so the caller
+   * runs `kitshn deploy` itself.
+   */
+  protected dispatchWorkflow(
+    _repoId: string,
+    _branch: string | null,
+  ): Promise<{ repo: string; branch: string; url: string }> | null {
+    return null;
+  }
+
+  /**
+   * #384: the production env of an app as the caller may read it from the stores, for a rollback or a redeploy. Throws
+   * `invalid` with the reason when kitshn cannot give every key: no stored recipe, a store the caller may not use, or a
+   * key that no store gives (a `KITSHN_<KEY>` param of the workflow).
+   */
+  private async appEnvFor(
+    cardId: CardId,
+    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+  ): Promise<Record<string, string>> {
+    const sql = this.ctx.storage.sql;
+    const stores = this.storesConfig(sql);
+    const env = stores === null ? null : await callerProdEnv(stores, cardId, { ...caller, now: Date.now() });
+    if (env === null)
+      throw new PluginError(
+        "invalid",
+        `kitshn holds no stored recipe of ${cardId}, so it cannot tell its env. Run kitshn rollback from its repo, or pass env.`,
+      );
+    if (env.problems.length > 0)
+      throw new PluginError("invalid", `The env of ${cardId} is not ready: ${env.problems.join("; ")}.`);
+    if (env.required.length > 0)
+      throw new PluginError(
+        "invalid",
+        `No store gives ${env.required.join(", ")} of ${cardId}. Put them in a store of the app, or run kitshn rollback from its workflow.`,
+      );
+    return env.values;
+  }
+
+  /**
+   * #384: `deploy.redeploy` on the machine: the active release starts again with the current store values, as a
+   * `rollback` Job, so a blue/green app switches only after its health check.
+   */
+  private async machineRedeploy(
+    cardId: CardId,
+    placeId: CardId,
+    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+    input: { readonly releaseTag: string; readonly env: Record<string, string> },
+  ): Promise<{ jobId: string; releaseTag: string }> {
+    const bridge = this.bridge();
+    if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
+    const sql = this.ctx.storage.sql;
+    const save = (job: store.Job) => {
+      store.putJob(sql, job);
+      const { id: jobId, state, kind } = job;
+      this.publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" }]);
+    };
+    const job: store.Job = {
+      id: crypto.randomUUID(),
+      placeId,
+      cardId,
+      kind: "rollback",
+      caller: caller.memberId,
+      state: "running",
+      progress: null,
+      summary: "redeploy with the current store values",
+      createdAt: Date.now(),
+    };
+    save(job);
+    let output: unknown;
+    try {
+      output = await bridge.machineCall(placeId, cardId, "compose.rollback", caller.memberId, input);
+    } catch (error) {
+      save({ ...job, state: "failed", summary: error instanceof Error ? error.message : "The redeploy failed." });
+      throw error;
+    }
+    const deploy = deployOf({
+      deploy: (typeof output === "object" && output !== null ? (output as { deploy?: unknown }).deploy : null) as store.Json,
+    });
+    const done: store.Job = { ...job, state: "succeeded", progress: { deploy: deploy as unknown as store.Json } };
+    save(done);
+    await this.jobDone(done);
+    return { jobId: job.id, releaseTag: deploy?.releaseTag ?? input.releaseTag };
+  }
+
+
   /** Sends one Web Push message (K-1907). Tests override it, so they never reach a push service. */
   protected sendPush(
     target: PushTarget,
@@ -1053,6 +1138,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         };
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
+      redeploy: {
+        env: async (cardId, caller) => {
+          try {
+            return await this.appEnvFor(cardId, caller);
+          } catch (error) {
+            if (error instanceof PluginError && error.code === "invalid") return null;
+            throw error;
+          }
+        },
+        machine: (cardId, placeId, caller, input) => this.machineRedeploy(cardId, placeId, caller, input),
+        dispatch: (repoId, branch) => this.dispatchWorkflow(repoId, branch),
+      },
     });
     const device = devicePlugin({
       storage: this.ctx.storage,
@@ -1132,6 +1229,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 },
               },
               (job) => void this.jobDone(job),
+              (cardId, caller) => this.appEnvFor(cardId, caller),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();

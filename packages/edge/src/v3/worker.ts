@@ -39,7 +39,7 @@ import {
   parseTrustedActorsEnv,
   type GithubVerifyConfig,
 } from "./plugins/github.ts";
-import { rerunWorkflowRun } from "./plugins/github-app.ts";
+import { dispatchWorkflow, rerunWorkflowRun } from "./plugins/github-app.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv } from "./plugins/sql.ts";
 import { storesPlugin } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
@@ -291,6 +291,15 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
     if (!id || !key) return null;
     return rerunWorkflowRun({ id, key }, repoId, runId).then(() => undefined);
+  }
+
+  protected override dispatchWorkflow(
+    repoId: string,
+    branch: string | null,
+  ): Promise<{ repo: string; branch: string; url: string }> | null {
+    const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
+    if (!id || !key) return null;
+    return dispatchWorkflow({ id, key }, repoId, branch);
   }
 
   protected override onBundleDone(bundleId: string): void {

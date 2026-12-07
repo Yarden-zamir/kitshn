@@ -94,6 +94,18 @@ export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: st
 }
 
 /**
+ * #384: starts the repo's `kitshn.yml` on `branch` (null: the default branch), so a redeploy that the machine cannot do
+ * by itself runs the workflow with its own secrets. The workflow needs a `workflow_dispatch` trigger.
+ */
+export async function dispatchWorkflow(app: GitHubApp, repoId: string, branch: string | null) {
+  const { token, name } = await actionsToken(app, repoId);
+  const ref = branch ?? record(await call(token, "GET", `/repos/${name}`))["default_branch"];
+  if (typeof ref !== "string" || ref === "") throw new Error(`GitHub named no default branch of ${name}.`);
+  await call(token, "POST", `/repos/${name}/actions/workflows/kitshn.yml/dispatches`, { ref });
+  return { repo: name, branch: ref, url: `https://github.com/${name}/actions/workflows/kitshn.yml` };
+}
+
+/**
  * K-718, K-819: a token for the repo with this id and only Actions, and the repo's current full name from that token.
  * kitshn names the repo by its id, never by a name that a rename or a new repo can take over.
  */
