@@ -55,10 +55,16 @@ export const isStatsOp = (name: string): name is StatsOpName => isStatsOpName(na
 
 const invalid = (message: string) => new OpFailure("invalid", message);
 
-/** The card of a stats op: it exists, and it is of the kind that the op targets. */
-function statsCard(graph: Graph, name: StatsOpName, cardId: CardId): { card: Card; placeId: CardId } {
+/** The card of a stats op. Only its existence is checked before the gate, so a refusal never tells its kind. */
+function statsCard(graph: Graph, cardId: CardId): Card {
   const card = graph.cards.get(cardId);
   if (card === undefined) throw new OpFailure("not-found", `No card ${cardId}.`);
+  return card;
+}
+
+/** After the gate: the card is of the kind that the op targets, and runs on a machine. */
+function statsPlace(name: StatsOpName, card: Card): CardId {
+  const cardId = card.id;
   const target = statsOps[name].target;
   if (target === "place" && card.kind !== PLACE_KIND)
     throw invalid(`Card ${cardId} is a ${card.kind}, not a machine.`);
@@ -66,7 +72,7 @@ function statsCard(graph: Graph, name: StatsOpName, cardId: CardId): { card: Car
     throw invalid(`Card ${cardId} is a ${card.kind}, not a Compose app.`);
   const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
   if (placeId === null) throw invalid(`Card ${cardId} runs on no machine.`);
-  return { card, placeId: placeId as CardId };
+  return placeId as CardId;
 }
 
 /** The deploys of a card, or of every card of a machine, since `from`. A read: no write. */
@@ -114,11 +120,12 @@ export async function runStats(
   const hash = await askBinding(plugins.askKey, text, input);
   // No await from here to the rule: the rule and the card see one graph.
   const graph = loadGraph(sql);
-  const { card, placeId } = statsCard(graph, name, input.cardId);
+  const card = statsCard(graph, input.cardId);
   // A read runs during a Pause too, and writes nothing unless an approval of an Ask is used.
   const paused = pauseModeOf(sql) !== "off";
   const gated = gate(storage, graph, caller, { op: name, text, hash, requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
+  const placeId = statsPlace(name, card);
   if (gated.approval !== null) {
     const approval = gated.approval;
     storage.transactionSync(() => markUsed(sql, approval.id as AskId, now));

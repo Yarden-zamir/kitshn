@@ -4615,6 +4615,8 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       maxPoints: 120,
     });
     expect((await op("partner", "place.stats", { cardId: "vps-1" })).status).toBe(403);
+    // A caller who cannot see the card learns nothing of its kind.
+    expect((await op("partner", "compose.stats", { cardId: "vps-1" })).status).toBe(403);
     const place = await op("owner", "place.stats", { cardId: "vps-1", window: "1h", maxPoints: 60 });
     expect(place.body.data).toMatchObject({
       cardId: "vps-1",
@@ -4723,5 +4725,66 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
     expect((await state("owner")).cardHealth).toEqual({});
     socket.close();
     daemon.socket.close();
+  });
+
+  it("answers the stats ops during a Pause, since they are reads", async () => {
+    const daemon = await statsDaemon();
+    expect((await op("owner", "pause.set", { paused: true })).status).toBe(200);
+    try {
+      expect((await op("partner", "compose.stats", { cardId: "groceries" })).status).toBe(200);
+      expect((await op("owner", "place.stats", { cardId: "vps-1" })).status).toBe(200);
+    } finally {
+      await op("owner", "pause.set", { paused: false });
+      daemon.socket.close();
+    }
+  });
+
+  it("pushes card.health of a Private card to no tab that cannot reach it", async () => {
+    const daemon = await statsDaemon();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    await runInDurableObject(object, (_, durable) =>
+      putCard(durable.storage.sql, {
+        id: "hidden-app",
+        kind: "compose-app",
+        placeId: "vps-1",
+        roomId: PRIVATE_ROOM_ID,
+        body: {},
+      }),
+    );
+    const listen = async (who: "owner" | "partner") => {
+      const socket = (await send(who, "/ws", { headers: { upgrade: "websocket" } })).webSocket!;
+      socket.accept();
+      const events: Array<{ type: string; cardId?: string }> = [];
+      socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
+      return { socket, health: () => events.filter((event) => event.type === "card.health") };
+    };
+    const owner = await listen("owner");
+    const partner = await listen("partner");
+    try {
+      // Probing the kind of a card that the caller cannot see answers 403, never the 400 of a wrong kind.
+      expect((await op("partner", "place.stats", { cardId: "hidden-app" })).status).toBe(403);
+      const crash = {
+        state: "crash-loop",
+        since: Date.now(),
+        service: "web",
+        restarts: 5,
+        exitCode: 1,
+      } as const;
+      daemon.send({ type: "card-health", cardId: "hidden-app", health: crash });
+      // The owner tab gets it, so the push already went out when the partner tab is checked.
+      await until(() => owner.health().length === 1, "the card.health event of the owner tab");
+      expect(owner.health()).toEqual([{ type: "card.health", cardId: "hidden-app", health: crash }]);
+      expect(partner.health()).toEqual([]);
+      expect((await state("partner")).cardHealth).not.toHaveProperty("hidden-app");
+    } finally {
+      daemon.send({ type: "card-health", cardId: "hidden-app", health: null });
+      await until(() => owner.health().length === 2, "the recovery");
+      await runInDurableObject(object, (_, durable) =>
+        durable.storage.sql.exec("DELETE FROM cards WHERE id = 'hidden-app'"),
+      );
+      owner.socket.close();
+      partner.socket.close();
+      daemon.socket.close();
+    }
   });
 });
