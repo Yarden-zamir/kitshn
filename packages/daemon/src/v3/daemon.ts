@@ -45,7 +45,8 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
-import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
+import { composeApps, composePlugin, composePreviewLimits, deployComposeBundle } from "./plugins/compose.ts";
+import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner } from "./run.ts";
@@ -73,6 +74,8 @@ export function jobRunner(
     readonly identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">;
     readonly access?: AccessTable;
     readonly fetcher?: typeof fetch;
+    /** A bundle deploy succeeded (metrics.ts). */
+    readonly onDeployed?: (cardId: CardId) => void;
   },
 ): JobRunner {
   return {
@@ -99,7 +102,10 @@ export function jobRunner(
               identity: compose.identity,
               ...(compose.access === undefined ? {} : { access: compose.access }),
               ...(compose.fetcher === undefined ? {} : { fetcher: compose.fetcher }),
-              onDeployed: () => host.refreshExposures(),
+              onDeployed: (cardId) => {
+                host.refreshExposures();
+                compose.onDeployed?.(cardId);
+              },
             },
             command,
             onProgress,
@@ -136,6 +142,8 @@ export interface DaemonOptions {
   readonly sessionListen?: SessionListen;
   /** How often the daemon pings kitshn (`KEEPALIVE_MS`). */
   readonly keepaliveMs?: number;
+  /** How often the daemon samples its metrics (`METRICS_INTERVAL_MS`); 0 samples nothing. */
+  readonly metricsMs?: number;
 }
 
 /** The machine paths of this platform; kitshn runs on Linux, macOS and Windows only (K-601). */
@@ -498,8 +506,24 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
   const placeId = identity.machineId as CardId;
+  let current: Connection | null = null;
+  const metrics = new Metrics({
+    runner,
+    apps: () => composeApps(data).map((app) => app.cardId),
+    previewLimits: (cardId) => composePreviewLimits(data, cardId),
+    onHealth: (cardId, health) => current?.cardHealth(cardId, health),
+    host: () => readHost(data),
+    log,
+  });
   const host = new PluginHost([
-    composePlugin({ data, runner, access }),
+    composePlugin({
+      data,
+      runner,
+      access,
+      log,
+      onDeployed: (cardId) => metrics.deployed(cardId),
+      onRemoved: (cardId) => metrics.remove(cardId),
+    }),
     localhost,
     portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
     execPlugin(placeId, machine, () => sessionService),
@@ -515,7 +539,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   await resumeQuiesced(env, log);
   await finishRestores(env, log);
 
-  let current: Connection | null = null;
   /** New on each start, so kitshn tells a restart from a reconnect (`ConnectionDeps.bootId`). */
   const bootId = randomUUID();
   /** Whether kitshn accepted the current connection. */
@@ -578,6 +601,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   }, 10_000);
   const prune = setInterval(() => jobs.prune(), 3600_000);
   const stopSessions = () => {
+    metrics.stop();
     clearInterval(sessionCheck);
     clearInterval(lease);
     clearInterval(prune);
@@ -656,6 +680,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   }, options.probeMs ?? 15_000);
 
   const stopping = new AbortController();
+  metrics.start(options.metricsMs ?? METRICS_INTERVAL_MS);
   void connectLoop(
     {
       identity,
@@ -669,7 +694,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       reach,
       states,
       exposures,
-      jobs: jobRunner(host, env, options.update, { identity, access }),
+      jobs: jobRunner(host, env, options.update, {
+        identity,
+        access,
+        onDeployed: (cardId) => metrics.deployed(cardId),
+      }),
+      metrics: {
+        stats: (target, windowMs, maxPoints) =>
+          target.kind === "place"
+            ? metrics.placeStats(windowMs, maxPoints)
+            : metrics.composeStats(target.cardId, windowMs, maxPoints),
+        health: () => metrics.health.snapshot(),
+      },
       exec: execPort(jobs, sessions, { home: homedir() }),
       health,
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),

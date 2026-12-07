@@ -10,6 +10,7 @@ export * from "./jobs.ts";
 export * from "./base64.ts";
 export * from "./session.ts";
 export * from "./json-schema.ts";
+export * from "./health.ts";
 export type {
   ActionOpInput,
   ExecOpInput,
@@ -20,6 +21,19 @@ export type {
   RunOutput,
   SessionGrant,
 } from "./exec-ops.ts";
+export type {
+  ComposeSample,
+  ComposeStatsData,
+  ContainerSnapshot,
+  DeployMarker,
+  PlaceSample,
+  PlaceStatsData,
+  PreviewLimitsView,
+  StatsOpInput,
+  StatsOpName,
+  StatsOpOutput,
+  StatsOpRequest,
+} from "./stats-ops.ts";
 export type {
   ApprovedRoom,
   ApprovedWire,
