@@ -1,18 +1,12 @@
 // The `stores` plugin ops of `secret-store` and `value-store` cards (packages/edge/src/v3/plugins/stores.ts), and the
 // decoder of their output. A secret store lists key names only; `stores.read` reveals one value. The env ops
 // (`stores.check`, `stores.set_bindings`, `stores.consumers`) never answer a secret value.
-import {
-  cardTarget,
-  evaluateRule,
-  type Card,
-  type CardId,
-  type Graph,
-  type MemberId,
-} from "@kitshn/core/client";
+import { type Card, type CardId, type Graph, type MemberId } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/reads";
 import type { AppEnvCheck, EnvBindings, EnvSchema } from "@kitshn/edge/store-env";
 import { isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData } from "../lib/op.ts";
+import { canRunPassive } from "../lib/passive.ts";
 
 export const SECRET_STORE = "secret-store";
 export const VALUE_STORE = "value-store";
@@ -22,20 +16,8 @@ export const isStoreCard = (card: Card) => card.kind === SECRET_STORE || card.ki
  * Whether a passive `stores.check` runs with no approval or passkey prompt. Passive callers (map badges, tab badge)
  * must not create pending Asks when the viewer reaches the card only through an `asks` Wire (or needs a passkey).
  */
-export function canCheckEnv(graph: Graph, viewer: MemberId, cardId: CardId, now: number): boolean {
-  if (!graph.members.has(viewer) || !graph.cards.has(cardId)) return false;
-  return (
-    evaluateRule(
-      graph,
-      {
-        caller: viewer,
-        passkey: false,
-        requirements: [{ ...cardTarget(cardId), level: "view", op: "stores.check" }],
-      },
-      now,
-    ).verdict === "run"
-  );
-}
+export const canCheckEnv = (graph: Graph, viewer: MemberId, cardId: CardId, now: number): boolean =>
+  canRunPassive(graph, viewer, cardId, "stores.check", now);
 
 /** A store key is an environment variable name, because `stores.inject` hands keys to workloads as variables. */
 export const STORE_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;

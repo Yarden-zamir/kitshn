@@ -1,5 +1,6 @@
 // The CPU and memory of a Compose app over 1h, 6h or 24h, its deploys, its health and the shared cap of its previews
-// (`compose.stats`). It reads on open, on a window change and on Refresh only: no polling.
+// (`compose.stats`). It reads on open, on a window change and on Refresh only: no polling. When reading would ask for
+// an approval or a passkey, it reads only on Load metrics, so opening the card never files an Ask.
 import type { CardHealth, CardId, StatsWindow } from "@kitshn/core/client";
 import { useState } from "react";
 import { Loaded, useLoad } from "../panels/load.tsx";
@@ -9,6 +10,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { HEALTH_BADGES } from "../rooms/health.ts";
 import { Sparkline } from "./Sparkline.tsx";
+import { StatsPrompt } from "./StatsPrompt.tsx";
 import { WINDOW_OPTIONS, bytesText, cpusText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
 import "./stats.css";
 
@@ -18,9 +20,20 @@ export interface CardStatsProps {
   readonly stats: StatsSource;
   /** The live health of the card from the map, which can be newer than the last read. */
   readonly health: CardHealth | null;
+  /** Whether `compose.stats` runs with no approval or passkey prompt (`canRunPassive`): only then does it read on open. */
+  readonly passive: boolean;
 }
 
-export function CardStats({ cardId, title, stats, health }: CardStatsProps) {
+export function CardStats(props: CardStatsProps) {
+  const [asked, setAsked] = useState(false);
+  return props.passive || asked ? (
+    <CardStatsRead {...props} />
+  ) : (
+    <StatsPrompt title={props.title} onLoad={() => setAsked(true)} />
+  );
+}
+
+function CardStatsRead({ cardId, title, stats, health }: CardStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
   const { state, reload } = useLoad(() => stats.compose(cardId, window), `${cardId} ${window}`);
   return (

@@ -362,7 +362,7 @@ describe("over the Worker", () => {
       },
     });
     const onAdd = vi.fn();
-    render(<MachinesPanel source={source} onAdd={onAdd} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={onAdd} onClose={noop} />);
     const studio = await screen.findByRole("listitem", { name: "studio" });
     expect(within(studio).getByRole("img", { name: "offline" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "+ Add machine" }));
@@ -384,7 +384,7 @@ describe("over the Worker", () => {
       "GET /api/machines": { machines: [studio] },
       "POST /op/place.set_labels": { ok: true, data: { changeId: "c1" } },
     });
-    render(<MachinesPanel source={source} onAdd={noop} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={noop} onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
     await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     const labels = within(item).getByRole("list", { name: "Labels of studio" });
@@ -426,7 +426,7 @@ describe("over the Worker", () => {
       "POST /op/place.set_labels": { ok: false, error: { code: "passkey", message: "Needs a passkey." } },
       "POST /op/passkey/place.set_labels": { ok: true, data: { changeId: "c1" } },
     });
-    render(<MachinesPanel source={source} onAdd={noop} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={noop} onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
     await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     await userEvent.type(within(item).getByLabelText("New label for studio"), "gpu{Enter}");
@@ -457,7 +457,7 @@ describe("over the Worker", () => {
       },
       "POST /op/place.set_labels": { ok: true, data: { changeId: "c1" } },
     });
-    render(<MachinesPanel source={source} onAdd={noop} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={noop} onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
     await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     const input = within(item).getByLabelText("New label for studio");
@@ -477,7 +477,7 @@ describe("over the Worker", () => {
         error: { code: "forbidden", message: "Needs control on studio." },
       },
     });
-    render(<MachinesPanel source={source} onAdd={noop} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={noop} onClose={noop} />);
     const item = await screen.findByRole("listitem", { name: "studio" });
     await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
     expect(within(item).getByText("No labels yet.")).toBeTruthy();
@@ -662,7 +662,7 @@ describe("over the Worker", () => {
         },
       },
     });
-    render(<MachinesPanel source={source} onAdd={noop} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={noop} onClose={noop} />);
     const pi = await screen.findByRole("listitem", { name: "pi" });
     await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
@@ -691,7 +691,7 @@ describe("over the Worker", () => {
         error: { code: "refused", message: "Only an owner of admin reads or does this." },
       },
     });
-    render(<MachinesPanel source={source} onAdd={noop} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={noop} onClose={noop} />);
     const pi = await screen.findByRole("listitem", { name: "pi" });
     await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));
@@ -716,7 +716,7 @@ describe("over the Worker", () => {
         data: { machineId: "pi", code: "kjr_x", expiresAt: NOW + 3_600_000, command: "kitshn rekey kjr_x" },
       },
     });
-    render(<MachinesPanel source={source} onAdd={noop} onClose={noop} />);
+    render(<MachinesPanel passiveStats={() => true} source={source} onAdd={noop} onClose={noop} />);
     const pi = await screen.findByRole("listitem", { name: "pi" });
     await userEvent.click(within(pi).getByRole("button", { name: "Details of pi" }));
     await userEvent.click(within(pi).getByRole("button", { name: "Reset key…" }));

@@ -19,10 +19,20 @@ export interface MachinesPanelProps {
   readonly nav?: EntityNav;
   /** Offers Remove on each machine when given. */
   readonly onRemove?: RemoveMachine;
+  /** Whether `place.stats` of a machine reads when its details open (`canRunPassive`). */
+  readonly passiveStats: (placeId: CardId) => boolean;
   readonly onClose: () => void;
 }
 
-export function MachinesPanel({ source, onAdd, graph, nav, onRemove, onClose }: MachinesPanelProps) {
+export function MachinesPanel({
+  source,
+  onAdd,
+  graph,
+  nav,
+  onRemove,
+  passiveStats,
+  onClose,
+}: MachinesPanelProps) {
   const { state, reload } = useLoad(source.machines);
   const plugins = useLoad(source.plugins).state;
   return (
@@ -50,6 +60,7 @@ export function MachinesPanel({ source, onAdd, graph, nav, onRemove, onClose }: 
                     machine={machine}
                     plugins={plugins}
                     graph={graph}
+                    passiveStats={passiveStats(machine.id)}
                     nav={nav}
                     onRemove={
                       onRemove &&
@@ -77,6 +88,7 @@ function MachineItem({
   machine,
   plugins,
   graph,
+  passiveStats,
   nav,
   onRemove,
   onChanged,
@@ -85,6 +97,7 @@ function MachineItem({
   readonly machine: Machine;
   readonly plugins: Load<PluginsList>;
   readonly graph: Graph | undefined;
+  readonly passiveStats: boolean;
   readonly nav: EntityNav | undefined;
   readonly onRemove: RemoveMachine | undefined;
   readonly onChanged: () => void;
@@ -119,6 +132,7 @@ function MachineItem({
         <MachineDetail
           source={source}
           machine={machine}
+          passiveStats={passiveStats}
           plugins={pluginsOf(plugins, machine.id)}
           graph={graph}
           nav={nav}

@@ -1,5 +1,6 @@
 // The CPU, memory and disk of a machine over 1h, 6h or 24h, with the deploys on it (`place.stats`). It reads on open,
-// on a window change and on Refresh only: no polling.
+// on a window change and on Refresh only: no polling. When reading would ask for an approval or a passkey, it reads
+// only on Load metrics.
 import type { CardId, StatsWindow } from "@kitshn/core/client";
 import { useState } from "react";
 import { Loaded, useLoad } from "../panels/load.tsx";
@@ -7,18 +8,28 @@ import type { StatsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Sparkline } from "./Sparkline.tsx";
+import { StatsPrompt } from "./StatsPrompt.tsx";
 import { WINDOW_OPTIONS, bytesText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
 import "./stats.css";
 
-export function PlaceStats({
-  placeId,
-  name,
-  stats,
-}: {
+export interface PlaceStatsProps {
   readonly placeId: CardId;
   readonly name: string;
   readonly stats: StatsSource;
-}) {
+  /** Whether `place.stats` runs with no approval or passkey prompt (`canRunPassive`): only then does it read on open. */
+  readonly passive: boolean;
+}
+
+export function PlaceStats(props: PlaceStatsProps) {
+  const [asked, setAsked] = useState(false);
+  return props.passive || asked ? (
+    <PlaceStatsRead {...props} />
+  ) : (
+    <StatsPrompt title={props.name} className="machine-section" onLoad={() => setAsked(true)} />
+  );
+}
+
+function PlaceStatsRead({ placeId, name, stats }: PlaceStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
   const { state, reload } = useLoad(() => stats.place(placeId, window), `${placeId} ${window}`);
   return (
