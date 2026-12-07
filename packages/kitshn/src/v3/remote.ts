@@ -14,7 +14,14 @@ import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { hasOidc, opClient, serviceToken, type Fetch, type OpClient } from "./client.ts";
 import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
-import { ACCESS_TOKEN_HEADER, configDir, jwtClaims, liveToken, type LoginStore } from "./login.ts";
+import {
+  ACCESS_TOKEN_HEADER,
+  configDir,
+  jwtClaims,
+  liveToken,
+  openBrowser,
+  type LoginStore,
+} from "./login.ts";
 import {
   Session,
   SessionError,
@@ -1002,7 +1009,8 @@ function sessionHosts(state: Awaited<ReturnType<typeof readState>>): string[] {
 
 /**
  * `kitshn login [--passkey]`: the Access login of a person to the kitshn host, then to the `kitshn sessions` app (one
- * app for every session host, so one token opens a Session to each), and with `--passkey` to the passkey route.
+ * app for every session host, so one token opens a Session to each), and with `--passkey` to the passkey route
+ * (`passkeyCliLogin`).
  * A failed sessions login warns and continues so `--passkey` and `/op` logins still succeed when session hosts fail.
  */
 export async function login(
@@ -1042,7 +1050,7 @@ export async function login(
       keptSessions = true;
     }
   }
-  const passkeyToken = passkey ? await accessLogin(`${origin}/op/passkey/`) : null;
+  const passkeyToken = passkey ? await passkeyCliLogin(origin, kitshn, io, fetcher) : null;
   const where = await store.write(origin, { kitshn, sessions, passkey: passkeyToken });
   io.out(
     `kitshn: logged in to ${origin}${email === null ? "" : ` as ${email}`}. The tokens are in ${where}.`,
@@ -1060,6 +1068,58 @@ export async function login(
     );
   }
   return EXIT.ok;
+}
+
+/** How often `kitshn login --passkey` asks whether the browser approved. */
+const PASSKEY_POLL_MS = 1500;
+
+/**
+ * The passkey token for the CLI (section 2.2): kitshn starts a handoff with the plain login `kitshn`, the person
+ * approves it in a browser behind the passkey Access app, and the CLI polls until kitshn hands it that app's token.
+ */
+async function passkeyCliLogin(origin: string, kitshn: string, io: CliIo, fetcher: Fetch): Promise<string> {
+  const post = async (path: string, body: unknown) => {
+    const response = await fetcher(new URL(path, origin), {
+      method: "POST",
+      headers: { [ACCESS_TOKEN_HEADER]: kitshn, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const answer: unknown = await response.json().catch(() => null);
+    const data =
+      isRecord(answer) && answer["ok"] === true && isRecord(answer["data"]) ? answer["data"] : null;
+    const message =
+      isRecord(answer) && isRecord(answer["error"]) && typeof answer["error"]["message"] === "string"
+        ? answer["error"]["message"]
+        : `HTTP ${response.status}`;
+    return { status: response.status, isJson: answer !== null, data, message };
+  };
+  const started = await post("/api/passkey/cli", {});
+  // An older kitshn has no such route: the Worker answers 404, or the asset fallback answers a page or a 405.
+  if (started.status === 404 || started.status === 405 || !started.isJson)
+    return fail(
+      `${origin} does not support /api/passkey/cli yet, so it has no CLI passkey login. Update its kitshn first.`,
+    );
+  const { id, pollToken, userCode, url } = started.data ?? {};
+  if (typeof id !== "string" || typeof pollToken !== "string" || typeof url !== "string")
+    return fail(`the passkey login did not start: ${started.message}.`);
+  io.err("kitshn: confirm your passkey in a browser (desktop or phone):");
+  io.err(`  ${url}`);
+  io.err(`  code: ${text(userCode)}`);
+  (io.openUrl ?? openBrowser)(url);
+  const sleep = io.sleep ?? wait;
+  for (;;) {
+    await sleep(PASSKEY_POLL_MS);
+    const polled = await post("/api/passkey/cli/poll", { id, pollToken });
+    const status = polled.data?.["status"];
+    const token = polled.data?.["token"];
+    if (status === "approved" && typeof token === "string" && token !== "") return token;
+    if (status !== "pending")
+      return fail(
+        polled.status === 404
+          ? "the passkey login expired before the browser approved it. Run kitshn login --passkey again."
+          : `the passkey login failed: ${polled.message}.`,
+      );
+  }
 }
 
 // ── logs --live ─────────────────────────────────────────────────────────────

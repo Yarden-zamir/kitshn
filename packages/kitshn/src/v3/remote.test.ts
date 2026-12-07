@@ -841,15 +841,48 @@ describe("kitshn login", () => {
     };
   };
 
-  /** `kitshn login` against a kitshn whose `state.read` answers `seen`; answers the URLs of its Access logins. */
+  /** The token of the passkey Access app that the browser approval hands over. */
+  const passkeyToken = jwt({ exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com", aud: "pk" });
+  const HANDOFF = {
+    id: "h1",
+    pollToken: "p1",
+    userCode: "ABCD-EFGH",
+    url: "https://kit.example.com/op/passkey/cli?code=h1",
+    expiresAt: Date.now() + 300_000,
+  };
+  const expired: Reply = {
+    json: { ok: false, error: { code: "not-found", message: "Passkey login expired or unknown." } },
+    status: 404,
+  };
+  const pending = run({ status: "pending", expiresAt: HANDOFF.expiresAt });
+  const approved = run({ status: "approved", token: passkeyToken });
+  /** The CLI passkey handoff of a kitshn: it starts `HANDOFF`, and each poll answers the next of `polls`. */
+  const handoff =
+    (polls: Reply[] = [pending, approved]) =>
+    (call: Recorded): Reply | null =>
+      call.path === "/api/passkey/cli"
+        ? { json: { ok: true, data: HANDOFF }, status: 201 }
+        : call.path === "/api/passkey/cli/poll"
+          ? (polls.shift() ?? expired)
+          : null;
+
+  /**
+   * `kitshn login` against a kitshn whose `state.read` answers `seen` and whose passkey handoff is `passkey`; answers
+   * the URLs of its Access logins, the pages that it opened and its waits.
+   */
   async function login(
     argv: readonly string[],
     seen: object,
     store: LoginStore,
     onLogin?: (url: string) => Promise<string>,
+    passkey: (call: Recorded) => Reply | null = handoff(),
   ) {
     const urls: string[] = [];
-    server = await fakeKitshn((call) => (call.path === "/op/state.read" ? run(seen) : refuse("no")));
+    const opened: string[] = [];
+    const sleeps: number[] = [];
+    server = await fakeKitshn(
+      (call) => (call.path === "/op/state.read" ? run(seen) : passkey(call)) ?? refuse("no"),
+    );
     const code = await runCli(["login", ...argv, "--server", server.url], {
       env: {},
       cwd: dir,
@@ -861,18 +894,48 @@ describe("kitshn login", () => {
         urls.push(url);
         return onLogin ? onLogin(url) : live;
       },
+      openUrl: (url) => void opened.push(url),
+      sleep: async (ms) => void sleeps.push(ms),
     });
-    return { code, urls, origin: new URL(server.url).origin };
+    return { code, urls, opened, sleeps, origin: new URL(server.url).origin };
   }
 
   it("logs in to the kitshn host, the sessions app of any machine and the passkey route", async () => {
     const store = memory();
-    const { code, urls, origin } = await login(["--passkey"], STATE, store);
+    const { code, urls, opened, sleeps, origin } = await login(["--passkey"], STATE, store);
     expect(code).toBe(EXIT.ok);
-    expect(urls).toEqual([`${origin}/`, "https://kitshn-s-place-1.example.com/", `${origin}/op/passkey/`]);
+    expect(urls).toEqual([`${origin}/`, "https://kitshn-s-place-1.example.com/"]);
     expect(server!.calls[0]?.headers["cf-access-token"]).toBe(live);
-    expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: live, passkey: live });
+    // The passkey handoff goes with the plain login, and the CLI prints the link and the code before it waits.
+    const polls = server!.calls.filter((call) => call.path === "/api/passkey/cli/poll");
+    expect(polls.map((call) => [call.headers["cf-access-token"], call.input])).toEqual([
+      [live, { id: "h1", pollToken: "p1" }],
+      [live, { id: "h1", pollToken: "p1" }],
+    ]);
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        "kitshn: confirm your passkey in a browser (desktop or phone):",
+        `  ${HANDOFF.url}`,
+        "  code: ABCD-EFGH",
+      ]),
+    );
+    expect(opened).toEqual([HANDOFF.url]);
+    expect(sleeps).toEqual([1500, 1500]);
+    expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: live, passkey: passkeyToken });
     expect(lines.at(-1)).toContain("as me@example.com");
+  });
+
+  it("fails --passkey when the handoff expires or the kitshn has no handoff route, and stores nothing", async () => {
+    const store = memory();
+    const late = await login(["--passkey"], STATE, store, undefined, handoff([pending, expired]));
+    expect(late.code).toBe(EXIT.failed);
+    expect(lines.at(-1)).toContain("the passkey login expired before the browser approved it");
+    // An older kitshn: its Worker does not route /api/passkey/cli.
+    const older = await login(["--passkey"], STATE, store, undefined, () => ({ json: null, status: 404 }));
+    expect(older.code).toBe(EXIT.failed);
+    expect(older.opened).toEqual([]);
+    expect(lines.at(-1)).toContain("does not support /api/passkey/cli yet");
+    expect(store.tokens.size).toBe(0);
   });
 
   it("prefers connected v3 places, tries the next candidate on failure, and keeps --passkey working when all fail", async () => {
@@ -895,12 +958,11 @@ describe("kitshn login", () => {
       `${fallback.origin}/`,
       "https://kitshn-s-live-box.example.com/",
       "https://kitshn-s-old-box.example.com/",
-      `${fallback.origin}/op/passkey/`,
     ]);
     expect(fallbackStore.tokens.get(fallback.origin)).toEqual({
       kitshn: live,
       sessions: live,
-      passkey: live,
+      passkey: passkeyToken,
     });
 
     const failedStore = memory();
@@ -913,9 +975,12 @@ describe("kitshn login", () => {
       `${failed.origin}/`,
       "https://kitshn-s-live-box.example.com/",
       "https://kitshn-s-old-box.example.com/",
-      `${failed.origin}/op/passkey/`,
     ]);
-    expect(failedStore.tokens.get(failed.origin)).toEqual({ kitshn: live, sessions: null, passkey: live });
+    expect(failedStore.tokens.get(failed.origin)).toEqual({
+      kitshn: live,
+      sessions: null,
+      passkey: passkeyToken,
+    });
     expect(lines.at(-1)).toContain(
       "skipped sessions login (kitshn-s-old-box.example.com): DNS resolution failed. Run kitshn login again once a session host is reachable",
     );
@@ -948,7 +1013,11 @@ describe("kitshn login", () => {
       };
       const result = await login(["--passkey"], one, seeded, failSessions);
       expect(result.code).toBe(EXIT.ok);
-      expect(store.tokens.get(result.origin)).toEqual({ kitshn: live, sessions: expected, passkey: live });
+      expect(store.tokens.get(result.origin)).toEqual({
+        kitshn: live,
+        sessions: expected,
+        passkey: passkeyToken,
+      });
       if (expected !== null) expect(lines.at(-1)).toContain("kept your existing sessions token");
     }
   });

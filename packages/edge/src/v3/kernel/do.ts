@@ -53,6 +53,7 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
+import { isPasskeyCliPath, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
@@ -156,6 +157,7 @@ import {
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
+  PASSKEY_CLI_PATH,
   PASSKEY_PREFIX,
   PLUGINS_PATH,
   STATE_PATH,
@@ -1262,14 +1264,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         : publicOp
           ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
           : url.pathname;
-    const opPath = path.startsWith("/op/") || path === "/mcp";
+    // The page of the CLI passkey login sits below `/op/passkey/` but runs no op.
+    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
+    const opPath = opCall || path === "/mcp";
     // A machine, or a plugin subject of it, reads the Asks that its calls made (`ask-status` of the plugin socket).
     const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX) && path !== "/api/asks/pending";
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     // Only a call that can run an op makes the leaf of a new attested subject.
-    const makesLeaf =
-      (request.method === "POST" && path.startsWith("/op/")) || (path === "/mcp" && isToolCall(mcpBody));
+    const makesLeaf = (request.method === "POST" && opCall) || (path === "/mcp" && isToolCall(mcpBody));
     const resolved = await this.callerOf(request, graph, forwarded.value, { opPath, askRead, makesLeaf });
     if (resolved instanceof Response) return resolved;
     const { labels, plugin } = resolved;
@@ -1286,6 +1289,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
     }
     const memberId = resolved.memberId;
+    if (isPasskeyCliPath(path))
+      return passkeyCliRoute(request, {
+        storage: this.ctx.storage,
+        caller: forwarded.value,
+        now: Date.now(),
+      });
     const hint = path.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
     const caller: Caller = {
@@ -1920,6 +1929,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const now = Date.now();
       for (const expiredBundle of sweepExpiredBundles(this.ctx.storage.sql, now))
         this.onBundleDone(expiredBundle);
+      try {
+        sweepPasskeyCli(this.ctx.storage.sql, now);
+      } catch (sweepError) {
+        console.error("v3 expired CLI passkey logins not swept", sweepError);
+      }
       try {
         const sql = this.ctx.storage.sql;
         const ended = this.ctx.storage.transactionSync(() => prunePasses(sql, now));

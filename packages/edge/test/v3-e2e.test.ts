@@ -55,7 +55,7 @@ import {
   actorIdOf,
 } from "../src/v3/migrate/v2/model.ts";
 import { seed } from "../src/v3/migrate/v2/seed.ts";
-import { getMeta, putMeta } from "../src/v3/db/store.ts";
+import { getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { TAB_TAG } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
@@ -1199,6 +1199,147 @@ describe("first-owner bootstrap", () => {
     expect((await call("partner", "/api/state")).status).toBe(403);
     // A seeded store seeds nothing more, not even the localhost demo.
     expect((await stateOf("dev")).cards.map((card) => card.kind)).toEqual(["zone"]);
+  });
+});
+
+describe("CLI passkey login", () => {
+  const PASSKEY_AUD = "passkey-aud";
+  /** A store of its own, whose owners are the two people of OWNER_EMAILS. */
+  async function setup() {
+    const object = v3Env.KITSHN.getByName(crypto.randomUUID());
+    const verify = v3Verifier({ ...v3Env, ACCESS_PASSKEY_AUD: PASSKEY_AUD });
+    /** A call with an Access token of `email` from the app of `aud`, as Access sends it. */
+    const call = async (aud: string, email: string, path: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set("cf-access-jwt-assertion", await accessToken(aud, { email }));
+      const routed = await routeKernel(
+        new Request(`https://${HOST}${path}`, { ...init, headers }),
+        object,
+        verify,
+      );
+      if (routed === null) throw new Error(`no kernel route for ${path}`);
+      return routed;
+    };
+    const start = async (email = "owner@example.com") => {
+      const response = await call("admin-aud", email, "/api/passkey/cli", { method: "POST" });
+      expect(response.status).toBe(201);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const body = (await response.json()) as {
+        data: { id: string; pollToken: string; userCode: string; url: string; expiresAt: number };
+      };
+      return body.data;
+    };
+    const poll = async (id: string, pollToken: string, email = "owner@example.com") =>
+      call("admin-aud", email, "/api/passkey/cli/poll", {
+        method: "POST",
+        body: JSON.stringify({ id, pollToken }),
+      });
+    const view = (code: string, email = "owner@example.com") =>
+      call(PASSKEY_AUD, email, `/op/passkey/cli?code=${encodeURIComponent(code)}`);
+    const approve = (code: string, csrf: string, email = "owner@example.com") =>
+      call(PASSKEY_AUD, email, `/op/passkey/cli?code=${encodeURIComponent(code)}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ code, csrf }).toString(),
+      });
+    const csrfOf = (html: string) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const rows = () =>
+      runInDurableObject(object, (_, durable) =>
+        durable.storage.sql
+          .exec<{ name: string }>("SELECT name FROM secrets WHERE name LIKE 'passkey-cli:%'")
+          .toArray(),
+      );
+    return { object, call, start, poll, view, approve, csrfOf, rows };
+  }
+
+  it("hands the passkey token of a browser approval to the CLI once", async () => {
+    const { start, poll, view, approve, csrfOf, rows } = await setup();
+    const handoff = await start();
+    expect(handoff.userCode).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+    expect(handoff.url).toBe(`https://${HOST}/op/passkey/cli?code=${encodeURIComponent(handoff.id)}`);
+    expect(await (await poll(handoff.id, handoff.pollToken)).json()).toEqual({
+      ok: true,
+      data: { status: "pending", expiresAt: handoff.expiresAt },
+    });
+
+    const shown = await view(handoff.id);
+    expect(shown.status).toBe(200);
+    expect(shown.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(shown.headers.get("x-frame-options")).toBe("DENY");
+    const html = await shown.text();
+    expect(html).toContain(handoff.userCode);
+    expect(html).toContain("owner@example.com");
+    expect(html).toContain(`action="/op/passkey/cli?code=${encodeURIComponent(handoff.id)}"`);
+
+    const approved = await approve(handoff.id, csrfOf(html));
+    expect(approved.status).toBe(200);
+    expect(await approved.text()).toContain("Passkey confirmed");
+    // A second approval of the same handoff finds it approved.
+    expect((await view(handoff.id)).status).toBe(410);
+
+    const taken = (await (await poll(handoff.id, handoff.pollToken)).json()) as {
+      data: { status: string; token: string };
+    };
+    expect(taken.data.status).toBe("approved");
+    const claims = JSON.parse(
+      atob(taken.data.token.split(".")[1]!.replaceAll("-", "+").replaceAll("_", "/")),
+    );
+    expect(claims).toMatchObject({ aud: PASSKEY_AUD, email: "owner@example.com" });
+    expect(await rows()).toEqual([]);
+    expect((await poll(handoff.id, handoff.pollToken)).status).toBe(404);
+  });
+
+  it("refuses the wrong app, person, form token, poll token, caller kind, and an expired handoff", async () => {
+    const { object, call, start, poll, view, approve, csrfOf, rows } = await setup();
+    const handoff = await start();
+    // The page needs the passkey app; the plain login does not open it.
+    const plain = await call("admin-aud", "owner@example.com", `/op/passkey/cli?code=${handoff.id}`);
+    expect(plain.status).toBe(403);
+    // Another person sees neither the page nor the poll, and cannot approve.
+    expect((await view(handoff.id, "second@example.com")).status).toBe(403);
+    expect((await poll(handoff.id, handoff.pollToken, "second@example.com")).status).toBe(404);
+    const csrf = csrfOf(await (await view(handoff.id)).text());
+    expect((await approve(handoff.id, csrf, "second@example.com")).status).toBe(403);
+    expect((await approve(handoff.id, "wrong")).status).toBe(403);
+    expect((await poll(handoff.id, "wrong")).status).toBe(404);
+    // A newer view replaces the form token of the older one.
+    const newer = csrfOf(await (await view(handoff.id)).text());
+    expect((await approve(handoff.id, csrf)).status).toBe(403);
+    expect((await view("unknown")).status).toBe(404);
+    // Only a person starts or polls a handoff.
+    const machine = await routeKernel(
+      new Request(`https://${HOST}/api/passkey/cli`, {
+        method: "POST",
+        headers: {
+          "cf-access-jwt-assertion": await accessToken("connect-aud", { common_name: MACHINE_CLIENT_ID }),
+        },
+      }),
+      object,
+      v3Verifier(v3Env),
+    );
+    expect(machine?.status).toBe(403);
+
+    // The handoff stays out of the state export.
+    const exported = await runInDurableObject(object, (_, durable) => stateRows(durable.storage.sql));
+    expect(Object.keys(exported)).not.toContain("secrets");
+    expect(JSON.stringify(exported)).not.toContain("passkey-cli:");
+
+    await runInDurableObject(object, (_, durable) =>
+      durable.storage.sql.exec(
+        "UPDATE secrets SET value = json_set(value, '$.expiresAt', 0) WHERE name LIKE 'passkey-cli:%'",
+      ),
+    );
+    expect((await approve(handoff.id, newer)).status).toBe(404);
+    expect((await poll(handoff.id, handoff.pollToken)).status).toBe(404);
+    expect(await rows()).toEqual([]);
+  });
+
+  it("keeps at most 10 open handoffs per person", async () => {
+    const { start, poll, rows } = await setup();
+    const first = await start();
+    for (let i = 0; i < 10; i++) await start();
+    expect(await rows()).toHaveLength(10);
+    expect((await poll(first.id, first.pollToken)).status).toBe(404);
   });
 });
 

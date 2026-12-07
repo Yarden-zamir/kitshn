@@ -1,8 +1,9 @@
-// `kitshn login`: the Cloudflare Access login of a person, for the CLI. cloudflared does the
-// browser login and its token exchange; kitshn keeps the tokens of three Access apps in the OS keychain, or in a 0600
-// file: the kitshn host (`/op`), the passkey route (`/op/passkey`, K-1723) and `kitshn sessions` (the session hosts).
-// Known limit: cloudflared keeps its own copy of each token in ~/.cloudflared (0600). Revisit with a native Access
-// transfer flow if that copy matters.
+// `kitshn login`: the Cloudflare Access login of a person, for the CLI. kitshn keeps the tokens of three Access apps
+// in the OS keychain, or in a 0600 file: the kitshn host (`/op`), the passkey route (`/op/passkey`, K-1723) and
+// `kitshn sessions` (the session hosts). cloudflared does the browser login and its token exchange for the kitshn host
+// and the session hosts; the passkey token comes from a browser approval that kitshn hands to the CLI
+// (`passkeyCliLogin` in remote.ts). Known limit: cloudflared keeps its own copy of each of its tokens in ~/.cloudflared
+// (0600). Revisit with a native Access transfer flow if that copy matters.
 import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -229,6 +230,27 @@ export function cloudflaredLogin(url: string): Promise<string> {
       else reject(new CliError(`cloudflared access login ${url} gave no token (exit ${code}).`));
     });
   });
+}
+
+/**
+ * Opens `url` in the default browser, best effort: on a headless or SSH machine nothing opens, and the person opens the
+ * printed link on another device.
+ */
+export function openBrowser(url: string): void {
+  // `start` takes its first quoted word as a window title, so an empty title goes first.
+  const [command, args]: readonly [string, readonly string[]] =
+    process.platform === "darwin"
+      ? ["open", [url]]
+      : process.platform === "win32"
+        ? ["cmd", ["/c", "start", "", url]]
+        : ["xdg-open", [url]];
+  try {
+    const child = spawn(command, [...args], { stdio: "ignore", detached: true });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // No browser here: the printed link still works.
+  }
 }
 
 /** The tokens of `origin` for a call, or a `CliError` that says to log in. */
