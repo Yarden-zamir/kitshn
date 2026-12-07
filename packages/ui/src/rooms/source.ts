@@ -47,6 +47,8 @@ export interface RoomsSnapshot {
   readonly admin: boolean;
   /** The `ui_layout` body of the map scope. */
   readonly layout: Layout;
+  /** The recipe `needs` between visible cards (app card → the cards that it needs), for the Links lens. */
+  readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
 }
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
@@ -128,6 +130,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   viewer: state.viewer,
   admin: state.admin,
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
+  recipeNeeds: isRecord(state.recipeNeeds) ? state.recipeNeeds : {},
 });
 
 /** The Rooms snapshot of a `GET /api/state` body. */

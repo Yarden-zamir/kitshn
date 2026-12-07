@@ -27,6 +27,7 @@ import {
   type Span,
 } from "./grid.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
+import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
@@ -167,6 +168,46 @@ type OpenMove = (askId: PendingMove["ask"]["id"]) => void;
 
 const reachMark = (reach: Level | null | undefined) =>
   reach && <span className={cx("tier-mark", `tier-${reach}`)}>{LEVEL_MARK[reach]}</span>;
+
+/** The words of a lens on a tile, for its accessible name. */
+const lensWords = (lens: TileLens | undefined): string[] =>
+  lens === undefined
+    ? []
+    : [
+        ...(lens.public === null ? [] : [lens.public === "danger" ? "public above view" : "public"]),
+        ...lens.pips.map((pip) => PIP_TEXT[pip]),
+        ...(lens.host === null ? [] : [`runs on ${lens.host.label}`]),
+        ...(lens.outline === null ? [] : [lens.outline === "problem" ? "has a problem" : "needs a look"]),
+      ];
+
+/** The marks of a lens on a tile: the PUBLIC pill, the gate pips and the host pill. */
+const lensMarks = (lens: TileLens | undefined, tips: boolean) =>
+  lens !== undefined && (
+    <>
+      {lens.public !== null &&
+        tip(
+          tips,
+          lens.public === "danger"
+            ? "Everyone holds more than view here: anyone on the internet can change it."
+            : "Everyone reaches this card: anyone with the link can view it.",
+          <span className={cx("lens-public", lens.public === "danger" && "danger")}>PUBLIC</span>,
+        )}
+      {lens.pips.length > 0 &&
+        tip(
+          tips,
+          `A Wire here ${lens.pips.map((pip) => PIP_TEXT[pip]).join(", ")}.`,
+          <span className="lens-pips">{lens.pips.map((pip) => PIP_GLYPH[pip]).join("")}</span>,
+        )}
+      {lens.host !== null &&
+        tip(
+          tips,
+          lens.host.slot < 0 ? "Runs on the edge: no machine." : `Runs on ${lens.host.label.slice(1)}.`,
+          <span className="lens-host" data-slot={lens.host.slot < 0 ? undefined : lens.host.slot}>
+            {lens.host.label}
+          </span>,
+        )}
+    </>
+  );
 
 /** The mini browser chrome of a wide card: three dots and its address, like a launcher widget. */
 const chromeBar = (host: string) => (
@@ -336,6 +377,10 @@ export interface RoomCardProps extends TileProps {
   readonly siteMeta: SiteMetaStore;
   /** False when the map zoom is below the live-preview threshold, unmounting tile iframes cleanly. */
   readonly liveZoom?: boolean;
+  /** What the active lens shows on this tile (lenses.ts), beyond `dim` and `reach`. */
+  readonly lens?: TileLens | undefined;
+  /** K-808: a Private store that an app reads shows its color. */
+  readonly bloom?: boolean;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -426,6 +471,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           ...(props.directPublic ? ["public"] : []),
           ...(activity ? [activityLabel(activity)] : []),
           ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
+          ...lensWords(props.lens),
         ].join(", ")}
         aria-pressed={props.selected}
         data-card={card.id}
@@ -437,6 +483,9 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           (face.status === "offline" || face.status === "stopped") && "down",
           props.selected && "selected",
           props.dim && "dim",
+          props.lens?.tone === "dim-soft" && "lens-soft",
+          props.lens?.outline != null && `lens-${props.lens.outline}`,
+          props.bloom && "lens-bloom",
           props.pushedTo && "pushed",
           props.target && "folder-target",
           props.lifted && "lifted",
@@ -468,6 +517,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           marks={
             <>
               {reachMark(props.reach)}
+              {lensMarks(props.lens, tips)}
               {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>

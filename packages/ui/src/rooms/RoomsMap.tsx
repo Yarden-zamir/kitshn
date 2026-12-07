@@ -32,7 +32,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { readUiPrefs, useUiPrefs } from "../lib/prefs.ts";
+import { readUiPrefs, useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -46,8 +46,25 @@ import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
-import { StoreConnectors } from "./StoreConnectors.tsx";
-import type { StoresSource } from "../viewers/stores.ts";
+import type { AppEnvCheck } from "@kitshn/edge/store-env";
+import { canCheckEnv, type StoresSource } from "../viewers/stores.ts";
+import {
+  BASE_LENS_IDS,
+  LENS_LABEL,
+  baseLens,
+  cardAnchors,
+  escapeLens,
+  focusLens,
+  liveLens,
+  needsEnvChecks,
+  prepareLens,
+  readLens,
+  writeLens,
+  type BaseLens,
+  type TileLens,
+} from "./lenses.ts";
+import { LensDock } from "./LensDock.tsx";
+import { LensOverlay, useHoverCard } from "./LensOverlay.tsx";
 import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
@@ -113,7 +130,6 @@ import {
   litCardIds,
   publicRoomIds,
   roomColors,
-  memberReach,
   packRoomSlots,
   roomInHighlight,
   savedSpan,
@@ -289,6 +305,9 @@ const MODES = [
 ] as const;
 type Mode = (typeof MODES)[number]["value"];
 const NO_CARDS: ReadonlySet<CardId> = new Set();
+const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
+const NO_MOVES: readonly PendingMove[] = [];
+const NO_NEEDS: Readonly<Record<string, readonly CardId[]>> = {};
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -494,7 +513,21 @@ export interface RoomsMapHandle {
   readonly focusRoom: (roomId: RoomId) => void;
   /** Highlights where a Member reaches, as a click in the Who drawer does. null clears it. */
   readonly highlight: (memberId: MemberId | null) => void;
+  /** Switches the canvas lens (lenses.ts), as the lens dock does. */
+  readonly setLens: (lens: BaseLens) => void;
 }
+
+/**
+ * The lens of this tab, and the lens that a Who pick left: clearing the Member goes back to it, so a pick in the Who
+ * drawer from another lens is a round trip.
+ */
+interface LensSlot {
+  readonly lens: BaseLens;
+  readonly beforeWho: BaseLens | null;
+}
+
+/** Keys of the lens shortcuts are ignored while one of these has the focus. */
+const KEEPS_KEYS = "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']";
 
 const hasFiles = (event: ReactDragEvent) => event.dataTransfer.types.includes("Files");
 
@@ -574,8 +607,29 @@ export function RoomsMap(props: RoomsMapProps) {
   const [fileOver, setFileOver] = useState<RoomId | null>(null);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [whoOpen, setWhoOpen] = useState(false);
-  const [who, setWho] = useState<MemberId | null>(null);
+  const [lensSlot, setLensSlot] = useState<LensSlot>(() => ({ lens: readLens(), beforeWho: null }));
+  const lens = useMemo(() => liveLens(lensSlot.lens, graph), [lensSlot.lens, graph]);
+  useEffect(() => writeLens(lensSlot.lens), [lensSlot.lens]);
+  const setLens = useCallback((next: BaseLens) => setLensSlot({ lens: next, beforeWho: null }), []);
+  /** The Member of the Access lens is the Who highlight: the Who drawer and the lens dock set the same state. */
+  const who = lens.id === "access" ? lens.memberId : null;
+  const setWho = useCallback(
+    (next: MemberId | null | ((current: MemberId | null) => MemberId | null)) =>
+      setLensSlot((slot) => {
+        const current = slot.lens.id === "access" ? slot.lens.memberId : null;
+        const value = typeof next === "function" ? next(current) : next;
+        if (value !== null)
+          return {
+            lens: { id: "access", memberId: value },
+            beforeWho: slot.lens.id === "access" ? slot.beforeWho : slot.lens,
+          };
+        if (slot.lens.id !== "access") return slot;
+        return { lens: slot.beforeWho ?? { id: "access", memberId: null }, beforeWho: null };
+      }),
+    [],
+  );
   useEffect(() => onHighlightChange?.(who), [who]);
+  const [lensSheet, setLensSheet] = useState(false);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
@@ -626,12 +680,14 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const asksToAnswer = asksGiven ?? NO_ASKS;
   const myAsks = myAsksGiven ?? NO_ASKS;
-  /** The topbar toggle next to Inbox hides the pending moves on the map; the Inbox keeps them. */
-  const { pendingOnMap } = uiPrefs;
-  const moves = useMemo(
-    () => (pendingOnMap ? pendingMoves(graph, asksToAnswer, myAsks, now) : []),
-    [pendingOnMap, graph, asksToAnswer, myAsks, now],
+  /** The Pending overlay (the lens dock, or the topbar toggle next to Inbox) hides the moves on the map; the Inbox keeps them. */
+  const { pendingOnMap, envAlerts } = uiPrefs;
+  const overlays = useMemo(() => ({ pendingMoves: pendingOnMap, envAlerts }), [pendingOnMap, envAlerts]);
+  const everyPending = useMemo(
+    () => pendingMoves(graph, asksToAnswer, myAsks, now),
+    [graph, asksToAnswer, myAsks, now],
   );
+  const moves = pendingOnMap ? everyPending : NO_MOVES;
   // The moves under way show even with the pending moves hidden: they end by themselves in a moment.
   const flying = useMemo(() => flightMoves(graph, flights ?? NO_FLIGHTS), [graph, flights]);
   const allMoves = useMemo(() => [...moves, ...flying], [moves, flying]);
@@ -679,16 +735,84 @@ export function RoomsMap(props: RoomsMapProps) {
     [graph, now, publicRooms],
   );
   const bloomed = useArrivals(litIds, BLOOM_MS);
-  const highlight = useMemo<Highlight | null>(
+  /** A spotlight wins over the search, and both win over the lens. */
+  const override = useMemo<Highlight | null>(
     () =>
-      who !== null && graph.members.has(who)
-        ? memberReach(graph, who, now)
-        : spotlight != null && graph.cards.has(spotlight)
-          ? { label: spotlight, cards: new Map([[spotlight, null]]), rooms: new Set<RoomId>() }
-          : search.trim() !== ""
-            ? searchReach(graph, search)
-            : null,
-    [who, graph, now, spotlight, search],
+      spotlight != null && graph.cards.has(spotlight)
+        ? { label: spotlight, cards: new Map([[spotlight, null]]), rooms: new Set<RoomId>() }
+        : search.trim() !== ""
+          ? searchReach(graph, search)
+          : null,
+    [graph, spotlight, search],
+  );
+  const [checks, setChecks] = useState<ReadonlyMap<CardId, AppEnvCheck>>(NO_CHECKS);
+  const recipeNeeds = snapshot.recipeNeeds ?? NO_NEEDS;
+  const prepared = useMemo(
+    () => prepareLens({ graph, now, lens, overlays, override, recipeNeeds, checks, activity }),
+    [graph, now, lens, overlays, override, recipeNeeds, checks, activity],
+  );
+  /** The cards whose hover changes the lens: the ends of its edges, or the machines of Placement. */
+  const hoverable = useMemo<ReadonlySet<CardId>>(() => {
+    if (lens.id === "access") return NO_CARDS;
+    if (lens.id === "placement")
+      return new Set(
+        [...graph.cards.values()].filter((card) => card.kind === "place").map((card) => card.id),
+      );
+    return new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to]));
+  }, [lens.id, graph, prepared]);
+  const hover = useHoverCard(hoverable);
+  const focus = hover ?? (selection.size === 1 ? [...selection][0]! : null);
+  const resolved = useMemo(() => focusLens(prepared, focus), [prepared, focus]);
+  const highlight = resolved.highlight;
+  const tileOf = (cardId: CardId): TileLens | undefined => resolved.tiles.get(cardId);
+  /** A Folder dims when the highlight misses it and all its cards, or when the lens dims every card in it. */
+  const folderDim = (folderId: RoomId, cards: readonly Card[]) =>
+    highlight !== null
+      ? !highlight.rooms.has(folderId) && !cards.some((card) => highlight.cards.has(card.id))
+      : cards.length > 0 && cards.every((card) => tileOf(card.id)?.tone === "dim");
+
+  // One `stores.check` per app card that the viewer may check with no Ask or passkey, once per map change, and only
+  // while a lens shows env (Env alerts, Links, Placement, or a store or app under the focus). Known limit: N calls for
+  // N apps; revisit with a batch read if maps grow past a few dozen apps. A card with no stored recipe answers
+  // not-found and draws no tag.
+  const checkable = [...graph.cards.values()]
+    .filter((card) => appKindOf(card.kind) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
+    .map((card) => card.id)
+    .join("\0");
+  const wantChecks =
+    envCheck !== undefined &&
+    needsEnvChecks(lens, overlays, focus === null ? undefined : graph.cards.get(focus));
+  const checkedFor = useRef<{ readonly graph: Graph; readonly key: string } | null>(null);
+  useEffect(() => {
+    if (!wantChecks || envCheck === undefined) return;
+    if (checkedFor.current?.graph === graph && checkedFor.current.key === checkable) return;
+    checkedFor.current = { graph, key: checkable };
+    if (checkable === "") {
+      setChecks(NO_CHECKS);
+      return;
+    }
+    let live = true;
+    void Promise.all(
+      (checkable.split("\0") as CardId[]).map((cardId) =>
+        envCheck({ cardId }).then(
+          (answer) => [cardId, answer] as const,
+          () => null,
+        ),
+      ),
+    ).then((answers) => {
+      if (live) setChecks(new Map(answers.filter((answer) => answer !== null)));
+    });
+    return () => {
+      live = false;
+      // A fetch cut short by a newer map runs again for it.
+      if (checkedFor.current?.graph === graph) checkedFor.current = null;
+    };
+  }, [graph, envCheck, checkable, wantChecks]);
+  const envCount =
+    checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
+  const hasApps = useMemo(
+    () => [...graph.cards.values()].some((card) => appKindOf(card.kind) !== null),
+    [graph],
   );
 
   const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
@@ -709,6 +833,17 @@ export function RoomsMap(props: RoomsMapProps) {
   const folderPack = useMemo(
     () => (folder && folderCols !== null ? packRoomSlots(graph, folder, layout.slots, folderCols) : null),
     [graph, folder, layout.slots, folderCols],
+  );
+
+  const anchors = useMemo(
+    () =>
+      cardAnchors(
+        boxes,
+        folder && windowPlace && folderPack
+          ? { roomId: folder.id, place: windowPlace, items: folderPack.items }
+          : null,
+      ),
+    [boxes, folder, windowPlace, folderPack],
   );
 
   const grids = useMemo(() => {
@@ -990,6 +1125,7 @@ export function RoomsMap(props: RoomsMapProps) {
       if (room.parentRoomId !== null) setOpenFolder(room.id);
     },
     highlight: (memberId) => setWho(memberId),
+    setLens,
   }));
 
   // Two fingers on a trackpad pan; a pinch on it (a wheel with ctrlKey) zooms toward the pointer.
@@ -1936,12 +2072,36 @@ export function RoomsMap(props: RoomsMapProps) {
       setSpace(event.type === "keydown");
       return;
     }
-    if (event.type !== "keydown" || event.key !== "Escape" || renaming || moving !== null) return;
+    if (event.type !== "keydown" || renaming || moving !== null) return;
+    const free =
+      !event.defaultPrevented &&
+      !(event.target instanceof Element && event.target.closest(KEEPS_KEYS) !== null) &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey;
+    if (free) {
+      // `1`–`4` pick a base lens; Shift+P and Shift+E switch the overlays.
+      const index = event.shiftKey ? -1 : ["1", "2", "3", "4"].indexOf(event.key);
+      const id = BASE_LENS_IDS[index];
+      if (id !== undefined) {
+        if (id !== lens.id) setLens(baseLens(id));
+        return;
+      }
+      if (event.shiftKey && event.key.toLowerCase() === "p") {
+        writeUiPrefs({ pendingOnMap: !pendingOnMap });
+        return;
+      }
+      if (event.shiftKey && event.key.toLowerCase() === "e") {
+        writeUiPrefs({ envAlerts: !envAlerts });
+        return;
+      }
+    }
+    if (event.key !== "Escape") return;
     if (matrix !== null) setMatrix(null);
     else if (openFolder !== null) setOpenFolder(null);
-    else if (who !== null) setWho(null);
     else if (picking !== null) setPicking(null);
     else if (selection.size > 0 || selectedRooms.size > 0) clearSelection();
+    else if (free && lens.id !== "clean") setLens(escapeLens(lens));
   });
   useEffect(() => {
     const release = () => setSpace(false);
@@ -2083,7 +2243,6 @@ export function RoomsMap(props: RoomsMapProps) {
     const sized =
       drag?.kind === "tile-size" && drag.rect.id === item.rect.id && drag.preview ? drag.preview.slot : null;
     if (item.kind === "folder") {
-      const inFolder = (id: CardId) => highlight?.cards.has(id) ?? false;
       return (
         <FolderTile
           key={item.rect.id}
@@ -2093,11 +2252,7 @@ export function RoomsMap(props: RoomsMapProps) {
           roomId={roomId}
           rect={sized ?? item.rect}
           pushedTo={sized ? undefined : pushedTo}
-          dim={
-            highlight !== null &&
-            !highlight.rooms.has(item.room.id) &&
-            !item.cards.some((c) => inFolder(c.id))
-          }
+          dim={folderDim(item.room.id, item.cards)}
           reach={undefined}
           target={
             drag?.kind === "card" &&
@@ -2129,8 +2284,10 @@ export function RoomsMap(props: RoomsMapProps) {
         roomId={roomId}
         rect={sized ?? item.rect}
         pushedTo={sized ? undefined : pushedTo}
-        dim={highlight !== null && !highlight.cards.has(card.id)}
-        reach={highlight?.cards.get(card.id)}
+        dim={tileOf(card.id)?.tone === "dim"}
+        reach={tileOf(card.id)?.tier}
+        lens={tileOf(card.id)}
+        bloom={resolved.bloomedStores.has(card.id)}
         target={
           drag?.kind === "card" && drag.intent?.kind === "folder-new" && drag.intent.target.id === card.id
         }
@@ -2861,14 +3018,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
         <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
         <FlightMoveLayer places={pendingPlan.flights} />
-        <StoreConnectors
-          graph={graph}
-          viewer={snapshot.viewer}
-          now={now}
-          boxes={boxes}
-          selection={selection}
-          check={envCheck}
-        />
+        <LensOverlay resolved={resolved} anchors={anchors} />
 
         {folder && folderParent && windowPlace && folderPack && (
           <FolderWindow
@@ -2884,10 +3034,10 @@ export function RoomsMap(props: RoomsMapProps) {
             over={overRoom(folder.id) || fileOver === folder.id}
             moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
             landed={landedRooms.has(folder.id)}
-            dim={
-              highlight !== null &&
-              !folderPack.items.some((item) => item.kind === "card" && highlight.cards.has(item.card.id))
-            }
+            dim={folderDim(
+              folder.id,
+              folderPack.items.flatMap((item) => (item.kind === "card" ? [item.card] : [])),
+            )}
             onHeadDown={(event) => press(event, { kind: "window", roomId: folder.id, origin: windowPlace })}
             onResizeStart={(event) =>
               press(event, { kind: "window-size", roomId: folder.id, origin: windowPlace })
@@ -2955,6 +3105,30 @@ export function RoomsMap(props: RoomsMapProps) {
         </Button>
       </div>
 
+      <p className="lens-sr" aria-live="polite">
+        {resolved.announce}
+      </p>
+      {(phone
+        ? lensSheet
+        : picking === null && selectedRooms.size <= 1 && !(drag?.moved && drag.kind !== "pan")) && (
+        <LensDock
+          graph={graph}
+          lens={lens}
+          onLens={setLens}
+          overlays={overlays}
+          onOverlays={(patch) =>
+            writeUiPrefs({
+              ...(patch.pendingMoves === undefined ? {} : { pendingOnMap: patch.pendingMoves }),
+              ...(patch.envAlerts === undefined ? {} : { envAlerts: patch.envAlerts }),
+            })
+          }
+          pendingCount={everyPending.length}
+          envCount={envCount}
+          hasApps={hasApps}
+          sheet={phone}
+        />
+      )}
+
       {drag?.kind === "marquee" && drag.moved && (
         <div ref={marqueeRef} className="marquee" aria-hidden="true" style={marqueeStyle(drag)} />
       )}
@@ -3005,6 +3179,14 @@ export function RoomsMap(props: RoomsMapProps) {
           </Button>
           <Button size="sm" icon aria-label="Who" pressed={whoOpen} onClick={() => setWhoOpen(!whoOpen)}>
             <Icon name="people" />
+          </Button>
+          <Button
+            size="sm"
+            pressed={lensSheet}
+            aria-label={`Lens: ${LENS_LABEL[lens.id]}`}
+            onClick={() => setLensSheet(!lensSheet)}
+          >
+            {LENS_LABEL[lens.id]}
           </Button>
         </nav>
       )}

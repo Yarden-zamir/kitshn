@@ -401,6 +401,32 @@ export async function storeConsumers(
   return { consumers, wanted };
 }
 
+/**
+ * The `needs` of one stored recipe as card pairs (app card → the cards of the apps that it needs), for the Links lens
+ * of the map. Only pairs where `visible` holds both cards, so a viewer never learns of a hidden card. Adds to `into`.
+ */
+export function recipeNeedsOf(
+  current: {
+    readonly apps: Readonly<Record<string, unknown>>;
+    readonly cards: Readonly<Record<string, string>>;
+  },
+  visible: (cardId: string) => boolean,
+  into: Record<string, string[]> = {},
+): Record<string, string[]> {
+  for (const [key, app] of Object.entries(current.apps)) {
+    const from = current.cards[key];
+    if (from === undefined || !visible(from)) continue;
+    const needs = (app as { needs?: { apps?: unknown } } | null)?.needs?.apps;
+    if (!Array.isArray(needs)) continue;
+    const to = needs.flatMap((dep) => {
+      const card = typeof dep === "string" ? current.cards[dep] : undefined;
+      return card !== undefined && card !== from && visible(card) ? [card] : [];
+    });
+    if (to.length > 0) into[from] = [...new Set([...(into[from] ?? []), ...to])];
+  }
+  return into;
+}
+
 // The map UI reads the env ops through these, so it never imports a module that holds `effect`.
 export type { StoreConsumers } from "./reads.ts";
 export type {

@@ -25,6 +25,8 @@ export interface UiPrefs {
   readonly livePreviewsAbove: LivePreviewZoom;
   /** The map draws pending moves: ghost cards, connectors and the pending stickers on their origins. */
   readonly pendingOnMap: boolean;
+  /** The map tags each app card whose env stops its next deploy (the Env alerts overlay of the lenses). */
+  readonly envAlerts: boolean;
 }
 
 export const UI_PREFS_KEY = "kitshn.ui.prefs";
@@ -36,6 +38,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   overviewBelow: 0.55,
   livePreviewsAbove: 0.65,
   pendingOnMap: true,
+  envAlerts: true,
 };
 /** `writeUiPrefs` fires it, because the `storage` event reaches only the other tabs. */
 const CHANGE_EVENT = "kitshn-ui-prefs";
@@ -74,6 +77,7 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
       LIVE_PREVIEW_ZOOM_OPTIONS.find((zoom) => zoom === value.livePreviewsAbove) ??
       DEFAULT_UI_PREFS.livePreviewsAbove,
     pendingOnMap: flag(value.pendingOnMap, DEFAULT_UI_PREFS.pendingOnMap),
+    envAlerts: flag(value.envAlerts, DEFAULT_UI_PREFS.envAlerts),
   };
 }
 

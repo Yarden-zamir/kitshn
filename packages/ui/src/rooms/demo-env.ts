@@ -4,6 +4,7 @@
 import type { Card, CardId, GraphInput, Room, RoomId, Wire, WireId, MemberId } from "@kitshn/core/client";
 import {
   checkAppEnv,
+  recipeNeedsOf,
   storeConsumers,
   type EnvBindings,
   type EnvSchema,
@@ -168,6 +169,13 @@ export const DEMO_RECIPE: StoredRecipe = {
   current: snapshot(false),
   previous: snapshot(true),
 };
+
+/** The `recipeNeeds` of `GET /api/state` for the demo graph: the Worker's own derivation over `DEMO_RECIPE`. */
+export const demoRecipeNeeds = (graph: GraphInput): Record<string, CardId[]> =>
+  recipeNeedsOf(DEMO_RECIPE.current, (cardId) => graph.cards.some((card) => card.id === cardId)) as Record<
+    string,
+    CardId[]
+  >;
 
 export function demoRecipes(wait: () => Promise<unknown>): RecipesSource {
   return {
