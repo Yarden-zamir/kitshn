@@ -1,7 +1,7 @@
 // The compiled recipes that production deploys store (docs/internals/deploys.md K-803): `{ current, previous }` per
 // GitHub repo id in `plugin_kv`, with an index from each app card to its repo. The map, MCP, agents and
 // `kitshn check --server` read them, so nobody runs repo code to see what an app declares.
-import type { CardId } from "@kitshn/core";
+import type { Card, CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   StoredRecipe,
@@ -111,4 +111,32 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
     env: decoded._tag === "Some" ? decoded.value : {},
     previewStores: swap._tag === "Some" ? swap.value : {},
   };
+}
+
+/**
+ * The `needs` of every stored recipe as card pairs (`app card → the cards of the apps that it needs`), for the map's
+ * Links lens. Only pairs whose both cards are in `cards` (what the viewer sees), so it names no hidden card.
+ */
+export function recipeNeedsMap(sql: SqlStorage, cards: readonly Card[]): Record<string, string[]> {
+  const visible = new Set<string>(cards.map((card) => card.id));
+  const out: Record<string, string[]> = {};
+  for (const row of sql
+    .exec<{ blob: ArrayBuffer }>("SELECT blob FROM plugin_kv WHERE plugin_kind = ?", RECIPE_KIND)
+    .toArray()) {
+    const decoded = decodeStored(new TextDecoder().decode(row.blob));
+    if (decoded._tag !== "Some") continue;
+    const { apps, cards: cardOf } = decoded.value.current;
+    for (const [key, app] of Object.entries(apps)) {
+      const from = cardOf[key];
+      if (from === undefined || !visible.has(from)) continue;
+      const needs = (app as { needs?: { apps?: unknown } } | null)?.needs?.apps;
+      if (!Array.isArray(needs)) continue;
+      const to = needs.flatMap((dep) => {
+        const card = typeof dep === "string" ? cardOf[dep] : undefined;
+        return card !== undefined && visible.has(card) && card !== from ? [card] : [];
+      });
+      if (to.length > 0) out[from] = [...new Set([...(out[from] ?? []), ...to])];
+    }
+  }
+  return out;
 }
