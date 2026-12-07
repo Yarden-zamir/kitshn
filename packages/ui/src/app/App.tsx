@@ -604,7 +604,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             ref={createButton}
             size="sm"
             variant="primary"
-            aria-label="Create"
+            aria-label="New"
             aria-haspopup="menu"
             aria-expanded={createMenu !== null}
             disabled={ready === null}
@@ -877,11 +877,16 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
-        {ready && newCard && (
+        {ready && snapshot && newCard && (
           <NewCardDialog
             graph={ready}
+            snapshot={snapshot}
+            now={now}
             run={store.run}
-            onCreated={(cardId) => entityNav.onOpenCard?.(cardId)}
+            onCreated={(cardId, roomId) => {
+              map.current?.focusRoom(roomId);
+              openCardPanel(cardId);
+            }}
             onClose={() => setNewCard(false)}
           />
         )}
@@ -926,7 +931,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
         {createMenu && (
           <MenuPopover
-            label="Create"
+            label="New"
             anchor={createMenu}
             opener={createButton}
             onClose={(refocus) => {

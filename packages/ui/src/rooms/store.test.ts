@@ -398,4 +398,53 @@ describe("moveCards", () => {
       "games",
     );
   });
+
+  it("clears a landed batch's flight and updates the snapshot while another batch stays in flight", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(
+      hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
+    );
+    const first = graph.cards.get("docs" as CardId);
+    const second = graph.cards.get("notes" as CardId);
+    if (!first || !second) throw new Error("missing demo cards");
+    const gateA = held<void>();
+    const gateB = held<void>();
+    const send = source.call;
+    vi.spyOn(source, "call")
+      .mockImplementationOnce(async (name, input) => {
+        await gateA.promise;
+        return send(name, input);
+      })
+      .mockImplementationOnce(async (name, input) => {
+        await gateB.promise;
+        return send(name, input);
+      });
+
+    let doneA: Promise<unknown> = Promise.resolve();
+    let doneB: Promise<unknown> = Promise.resolve();
+    act(() => {
+      doneA = moveCards(hook.result.current, graph, [first], "games" as RoomId);
+      doneB = moveCards(hook.result.current, graph, [second], "games" as RoomId);
+    });
+    expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["docs", "notes"]);
+
+    gateA.release();
+    await act(async () => {
+      await doneA;
+    });
+    // Batch A landed immediately even though Batch B is still in flight.
+    expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["notes"]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "games",
+    );
+
+    gateB.release();
+    await act(async () => {
+      await doneB;
+    });
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "notes")?.roomId).toBe(
+      "games",
+    );
+  });
 });

@@ -9,6 +9,7 @@ import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
+import { cardFace } from "../rooms/face.ts";
 import { Loaded, messageOf, useLoad, when, type Load } from "./load.tsx";
 import {
   MACHINE_LABEL,
@@ -362,7 +363,7 @@ function HostedOnly({
   readonly place: Card;
   readonly nav?: EntityNav | undefined;
 }) {
-  return <HostedCards name={place.id} cards={hostedCards(graph, place.id)} nav={nav} />;
+  return <HostedCards name={cardFace(place).title} cards={hostedCards(graph, place.id)} nav={nav} />;
 }
 
 /** The cards that run on a machine, as chips that open each card. */

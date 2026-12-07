@@ -368,12 +368,15 @@ export const AccessMatrix = memo(function AccessMatrix({
       : null;
   const moveShown = moving && action === null ? movePreview(moving, moveTo) : null;
 
+  const hasArmedPlan =
+    action?.sticky === true && (hoisting !== null || (making !== null && roomGate !== null));
+
   /**
    * Starts a preview from a hover or keyboard focus, at once. A sticky preview (one with a Confirm bar) stays as it is,
    * so a pointer that crosses the other footer button does not swap what Confirm runs.
    */
   const preview = (next: Action["kind"]) => {
-    if (action?.kind === next || action?.sticky) return;
+    if (hasArmedPlan || (action?.kind === next && (hoisting !== null || making !== null))) return;
     footTop.current = actions.current?.querySelector(".matrix-footer")?.getBoundingClientRect().top ?? null;
     setAction(
       next === "hoist"
@@ -384,7 +387,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   /** Ends a preview that a hover or focus started. `kind`: only that preview. */
   const endPreview = (only?: Action["kind"]) => {
     setAction((current) =>
-      current === null || current.sticky || (only !== undefined && current.kind !== only) ? current : null,
+      current === null || hasArmedPlan || (only !== undefined && current.kind !== only) ? current : null,
     );
   };
   const cancel = () => {

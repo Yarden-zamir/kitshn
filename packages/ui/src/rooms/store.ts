@@ -134,16 +134,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       return applyCall(current, call, optimisticId(call, batch, index));
     },
   );
-  /** The card moves under way, which the map draws as pending moves. They end with their batch, landed or refused. */
-  const [flights, addFlight] = useOptimistic(
-    [] as readonly Flight[],
-    (current: readonly Flight[], change: Flight | { readonly passkeyBatch: number }) =>
-      "passkeyBatch" in change
-        ? current.map((flight) =>
-            flight.batch === change.passkeyBatch ? { ...flight, passkey: true } : flight,
-          )
-        : [...current, change],
-  );
+  /** The card moves under way, which the map draws as pending moves. Each batch clears independently when it ends. */
+  const [flights, setFlights] = useState<readonly Flight[]>([]);
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
   const running = useRef(0);
@@ -242,7 +234,22 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       }
       running.current += 1;
       const batch = (batchSeq.current += 1);
-      startTransition(async () => {
+      const batchFlights: readonly Flight[] = calls.flatMap((call) =>
+        call.name === "card.move"
+          ? [{ cardId: call.input.cardId, toRoomId: call.input.toRoomId, batch, passkey: false }]
+          : [],
+      );
+      if (batchFlights.length > 0) setFlights((current) => [...current, ...batchFlights]);
+      const clearFlights = () => {
+        if (batchFlights.length > 0)
+          setFlights((current) => current.filter((flight) => flight.batch !== batch));
+      };
+      // Pure card-move batches (plus their trailing folder deletes) draw via `flights`, not `useOptimistic`. Running
+      // them outside `startTransition` prevents React from entangling overlapping moves (e.g. a passkey wait).
+      const hasOptimistic = calls.some(
+        (call) => call.name !== "card.move" && !(call.name === "room.delete" && batchFlights.length > 0),
+      );
+      const runWork = async () => {
         const finish = () => {
           running.current -= 1;
           if (running.current === 0 && missed.current) {
@@ -251,13 +258,15 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           }
         };
         const execute = async () => {
-          calls.forEach((call, index) => {
-            addOptimistic({ call, batch, index });
-            if (call.name === "card.move")
-              addFlight({ cardId: call.input.cardId, toRoomId: call.input.toRoomId, batch, passkey: false });
-          });
+          if (hasOptimistic) {
+            calls.forEach((call, index) => {
+              addOptimistic({ call, batch, index });
+            });
+          }
           const results = await sendCalls(source, calls, options, () =>
-            startTransition(() => addFlight({ passkeyBatch: batch })),
+            setFlights((current) =>
+              current.map((flight) => (flight.batch === batch ? { ...flight, passkey: true } : flight)),
+            ),
           );
           const batchChangeIds: string[] = [];
           for (const result of results) {
@@ -289,14 +298,17 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
               : loaded.status === "error"
                 ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
                 : { next: null, failure: null };
-          startTransition(() => {
+          const commit = () => {
             if (reloaded.next !== null) setSnapshot(reloaded.next);
+            clearFlights();
             const lastResult = results.at(-1);
             setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
             setUndo((stack) =>
               results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
             );
-          });
+          };
+          if (hasOptimistic) startTransition(commit);
+          else commit();
           return results;
         };
         try {
@@ -304,11 +316,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           finish();
           resolve(results);
         } catch (error) {
+          clearFlights();
           finish();
           // Only a bug lands here: the Worker calls above catch their own failures.
           reject(error instanceof Error ? error : new Error(String(error)));
         }
-      });
+      };
+      if (hasOptimistic) startTransition(runWork);
+      else void runWork();
     });
 
   /** Runs one op with an instant optimistic result. Resolves with the Worker's answer. */

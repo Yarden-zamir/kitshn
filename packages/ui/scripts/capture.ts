@@ -221,7 +221,7 @@ async function shootWho(page: Page, shot: "who" | "who-lens" | "who-group" | "wi
 
 async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
   if (shot === "create" || shot === "new-card") {
-    await page.getByRole("button", { name: "Create" }).click();
+    await page.getByRole("button", { name: "New" }).click();
     if (shot === "new-card") {
       await page.getByRole("menuitem", { name: "New Card" }).click();
       await page.getByRole("dialog", { name: "New Card" }).getByLabel("Name").fill("flags");

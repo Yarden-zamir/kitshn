@@ -1121,8 +1121,18 @@ export function RoomsMap(props: RoomsMapProps) {
           void sum(card, intent.roomId);
           return;
         }
-        if (!commitSlot(intent) || intent.roomId === card.roomId) return;
-        void moveAll([card], intent.roomId);
+        if (!grids.has(intent.roomId)) {
+          roomGone(intent.roomId);
+          return;
+        }
+        if (intent.roomId === card.roomId) {
+          commitSlot(intent);
+          return;
+        }
+        // Save the destination slot only after the move lands so the origin tile stays put while in flight.
+        void moveAll([card], intent.roomId).then((ok) => {
+          if (ok) commitSlot(intent);
+        });
         return;
       }
       case "folder-new":
@@ -1153,11 +1163,17 @@ export function RoomsMap(props: RoomsMapProps) {
           roomGone(intent.roomId);
           return;
         }
-        onLayout((current) => commitGroupSlots(current, grid, intent, lifted(card), group.map(lifted)));
         const leaving = all.filter((each) => each.roomId !== intent.roomId);
-        if (leaving.length === 0) return;
+        const placed = lifted(card);
+        const rest = group.map(lifted);
+        if (leaving.length === 0) {
+          onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest));
+          return;
+        }
         landRooms([intent.roomId]);
-        void moveAll(leaving, intent.roomId);
+        void moveAll(leaving, intent.roomId).then((ok) => {
+          if (ok) onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest));
+        });
         return;
       }
       case "folder-new":

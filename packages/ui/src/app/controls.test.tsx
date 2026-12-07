@@ -32,9 +32,9 @@ const tile = (name: RegExp) => screen.getByRole("button", { name });
 const dialog = (name: string | RegExp) => screen.findByRole("dialog", { name });
 /** Picks one item of the topbar `+` menu. */
 async function openCreate(item: "New Room" | "New Card" | "New Member") {
-  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  await userEvent.click(screen.getByRole("button", { name: "New" }));
   await userEvent.click(
-    within(screen.getByRole("menu", { name: "Create" })).getByRole("menuitem", { name: item }),
+    within(screen.getByRole("menu", { name: "New" })).getByRole("menuitem", { name: item }),
   );
 }
 
@@ -401,9 +401,9 @@ describe("topbar + menu", () => {
   it("opens New Room, New Card and New Member from one + menu", async () => {
     renderApp();
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
     expect(
-      within(screen.getByRole("menu", { name: "Create" }))
+      within(screen.getByRole("menu", { name: "New" }))
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual(["New Room", "New Card", "New Member"]);
@@ -435,17 +435,37 @@ describe("topbar + menu", () => {
     expect(screen.queryByRole("dialog", { name: "New Card" })).toBeNull();
   });
 
-  it("checks the kind name of Other kind before it sends", async () => {
+  it("checks the kind name of Other kind and File paths before it sends", async () => {
     const { call } = renderApp();
     await room("Games");
     await openCreate("New Card");
     const form = await dialog("New Card");
     await userEvent.click(within(form).getByRole("button", { name: "Other kind" }));
-    await userEvent.type(within(form).getByLabelText("Kind name"), "Bad Kind");
-    await userEvent.type(within(form).getByLabelText("Name"), "x");
-    expect((within(form).getByRole("button", { name: "Create card" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
+    const kindField = within(form).getByLabelText("Kind name");
+    const nameField = within(form).getByLabelText("Name");
+    const submit = within(form).getByRole("button", { name: "Create card" }) as HTMLButtonElement;
+
+    await userEvent.type(kindField, "Bad Kind");
+    await userEvent.type(nameField, "x");
+    expect(submit.disabled).toBe(true);
+
+    // Built-in kitshn kinds (including zone and cf-app) are refused under Other kind.
+    await userEvent.clear(kindField);
+    await userEvent.type(kindField, "cf-app");
+    expect(submit.disabled).toBe(true);
+    await userEvent.clear(kindField);
+    await userEvent.type(kindField, "zone");
+    expect(submit.disabled).toBe(true);
+
+    // Invalid relative paths are refused for File cards.
+    await userEvent.click(within(form).getByRole("button", { name: "File" }));
+    await userEvent.clear(nameField);
+    await userEvent.type(nameField, "../secret");
+    expect(submit.disabled).toBe(true);
+    await userEvent.clear(nameField);
+    await userEvent.type(nameField, "dir/");
+    expect(submit.disabled).toBe(true);
+
     expect(call).not.toHaveBeenCalledWith("card.create", expect.anything());
   });
 });
