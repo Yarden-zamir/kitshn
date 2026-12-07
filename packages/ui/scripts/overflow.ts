@@ -136,7 +136,7 @@ const CHECKS: readonly Check[] = [
       await join.getByRole("group", { name: "Room" }).waitFor();
       if (!minted) return;
       await join.getByRole("button", { name: "Make join command" }).click();
-      await join.getByLabel("Join command").waitFor();
+      await join.getByLabel("Join command", { exact: true }).waitFor();
     }),
   ),
   map("room-matrix", async (page) => {

@@ -322,8 +322,8 @@ async function shoot(page: Page, shot: Shot) {
     await page.waitForTimeout(350);
     await zoomTo(page, lod);
   }
-  // The pointer over Games shows its Room actions with the green Wire count (overview hides them, the globe stays).
-  if (lod !== shot) {
+  // The pointer over Games shows its Room actions with the green Wire count. Overview hides them; the globe stays.
+  if (shot === "public-full") {
     const games = page.getByRole("region", { name: "Room Games" });
     const box = await games.boundingBox();
     if (box) await games.hover({ position: { x: box.width - 30, y: box.height - 20 } });
