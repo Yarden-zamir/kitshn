@@ -45,7 +45,13 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
-import { composePlugin, deployComposeBundle } from "./plugins/compose.ts";
+import {
+  activeProjectOf,
+  composePlugin,
+  composeSocketFolder,
+  deployComposeBundle,
+} from "./plugins/compose.ts";
+import { recoverReleases } from "./plugins/compose-release.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner } from "./run.ts";
@@ -514,6 +520,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   // K-1816, K-1820: a daemon that stopped in the middle of a backup or a restore finishes it first.
   await resumeQuiesced(env, log);
   await finishRestores(env, log);
+  // #384: a blue/green rollout that a stop cut short finishes or goes, and port apps get their proxy again.
+  await recoverReleases(data, runner, (cardId) => composeSocketFolder(data, cardId), log);
 
   let current: Connection | null = null;
   /** New on each start, so kitshn tells a restart from a reconnect (`ConnectionDeps.bootId`). */
@@ -535,6 +543,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     redeem: (request) => redeemOverLink(() => current, request),
     log,
     home: homedir(),
+    projectOf: (cardId) => activeProjectOf(data, cardId),
   });
   sessions.listen(listen);
 

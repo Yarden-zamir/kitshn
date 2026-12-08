@@ -10,7 +10,14 @@
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
 import type { CardId, DaemonGrants, JobId } from "@kitshn/core/client";
 import { KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
-import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
+import type {
+  BackupReport,
+  DeployReport,
+  ExposureOutcome,
+  JobOutput,
+  JobSpec,
+  Redeemed,
+} from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";
 import type { AccessTable, GrantTable } from "./grants.ts";
@@ -44,7 +51,13 @@ export interface MachineIdentity {
   readonly clientSecret: string;
 }
 
-export type JobOutcome = { readonly ok: boolean; readonly output: string; readonly backup?: BackupReport };
+export type JobOutcome = {
+  readonly ok: boolean;
+  readonly output: string;
+  readonly backup?: BackupReport;
+  /** A Compose deploy: the release that it left running (#384). */
+  readonly deploy?: DeployReport;
+};
 
 /** The jobs of the kernel `jobs` table that run on this machine. */
 export interface JobRunner {

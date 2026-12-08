@@ -26,6 +26,7 @@ import {
   type GridRect,
   type Span,
 } from "./grid.ts";
+import { configDriftOf, driftText } from "./deployments.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
@@ -178,6 +179,19 @@ const chromeBar = (host: string) => (
   </span>
 );
 
+/** "Out of date": a store value that the app reads changed after its deploy (#384). The tooltip names the stores. */
+const driftTag = (card: Card, tips: boolean) => {
+  const drift = configDriftOf(card);
+  if (drift === null) return null;
+  return tip(
+    tips,
+    driftText(drift),
+    <span className="tile-drift">
+      <Tag tone="warning">Out of date</Tag>
+    </span>,
+  );
+};
+
 const jobTag = (activity: Activity, withText: boolean) => (
   <span className="tile-job">
     <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
@@ -238,7 +252,7 @@ export function TileFace(props: TileFaceProps) {
         </span>
         {icon}
         <span className="tile-name">{face.title}</span>
-        {activity && jobTag(activity, false)}
+        {activity ? jobTag(activity, false) : driftTag(card, tips)}
       </>
     );
   if (h === 1)
@@ -251,6 +265,8 @@ export function TileFace(props: TileFaceProps) {
             <span className="tile-name clip">{face.title}</span>
             {activity ? (
               jobTag(activity, true)
+            ) : configDriftOf(card) !== null ? (
+              driftTag(card, tips)
             ) : (
               <span className="tile-sub">
                 {look.subDescription && meta?.description != null
@@ -302,7 +318,11 @@ export function TileFace(props: TileFaceProps) {
           )}
         </span>
       )}
-      {activity && <span className="art-job">{jobTag(activity, true)}</span>}
+      {activity ? (
+        <span className="art-job">{jobTag(activity, true)}</span>
+      ) : (
+        configDriftOf(card) !== null && <span className="art-job">{driftTag(card, tips)}</span>
+      )}
       <span className="tile-titlebar">
         <span className="tile-name clip">{face.title}</span>
         {kindTag}

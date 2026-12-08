@@ -7,6 +7,7 @@ export * from "./compile.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";
 export * from "./jobs.ts";
+export * from "./deploys.ts";
 export * from "./base64.ts";
 export * from "./session.ts";
 export * from "./json-schema.ts";
@@ -20,6 +21,16 @@ export type {
   RunOutput,
   SessionGrant,
 } from "./exec-ops.ts";
+export type {
+  CardConfigDrift,
+  CardDeployState,
+  ComposeOpName,
+  ComposeOpOutput,
+  ComposeOpRequest,
+  DeployMeta,
+  HealthcheckSpec,
+  RedeployOutput,
+} from "./compose-ops.ts";
 export type {
   ApprovedRoom,
   ApprovedWire,

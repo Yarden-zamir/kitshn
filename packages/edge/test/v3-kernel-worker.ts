@@ -10,7 +10,7 @@ import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import type { Plugin } from "../src/v3/plugins/contract.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
-import { sqlCards, sqlValues } from "../src/v3/plugins/sql.ts";
+import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { storesPlugin } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
@@ -135,6 +135,22 @@ export class TestKitshnV3 extends KitshnV3 {
     return Promise.resolve(target.endpoint.includes("gone") ? "gone" : "delivered");
   }
 
+  /** `<repoId> <branch>` of each workflow that a redeploy started. */
+  readonly dispatches: string[] = [];
+  protected override dispatchWorkflow(repoId: string, branch: string | null) {
+    this.dispatches.push(`${repoId} ${branch ?? "default"}`);
+    return Promise.resolve({
+      repo: "acme/shop",
+      branch: branch ?? "main",
+      url: "https://github.com/acme/shop/actions/workflows/kitshn.yml",
+    });
+  }
+
+  /** A Job ended, as a daemon or an op reports it (`jobDone`). */
+  finishJob(job: Parameters<KitshnV3["jobDone"]>[0]): Promise<void> {
+    return this.jobDone(job);
+  }
+
   protected override rerunWorkflow(repoId: string, runId: string): Promise<void> {
     this.reruns.push(`${repoId} ${runId}`);
     return Promise.resolve();
@@ -175,7 +191,7 @@ export class TestKitshnV3 extends KitshnV3 {
   protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
     const cards = sqlCards(sql);
     return [
-      storesPlugin({ masterKey: TEST_MASTER_KEY, cards, rows: sqlValues(sql), apps: this.storeApps(sql) }),
+      storesPlugin(this.storesConfig(sql)!),
       filesPlugin({ bucket: this.bucket, cards }),
       cfAppPlugin({
         accountId: "acct",

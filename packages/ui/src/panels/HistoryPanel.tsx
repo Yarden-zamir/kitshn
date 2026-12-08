@@ -95,6 +95,8 @@ const JOB_VERB: Record<string, string> = {
   "exec.run": "Ran a command on",
   action: "Ran an Action on",
   deploy: "Deployed",
+  rollback: "Rolled back",
+  restart: "Restarted",
   teardown: "Tore down",
   backup: "Backed up",
   restore: "Restored",

@@ -3,7 +3,20 @@
 //    they flow in Sessions, which clients open on the session endpoint of the daemon (`session.ts` of `@kitshn/core`).
 // 2. The local plugin socket: newline-delimited JSON between the daemon and external plugin processes.
 // Both sides decode with these schemas.
-import { DAEMON_VERIFIERS, LEVELS, VERIFIERS, type DaemonGrants } from "@kitshn/core/client";
+import {
+  COMMIT_SHA,
+  DAEMON_VERIFIERS,
+  DEPLOY_SLOTS,
+  DEPLOY_STRATEGIES,
+  HEALTHCHECK_LIMITS,
+  IMAGE_DIGEST,
+  LEVELS,
+  RELEASE_TAG,
+  VERIFIERS,
+  type DaemonGrants,
+  type DeployMeta,
+  type HealthcheckSpec,
+} from "@kitshn/core/client";
 import { PLUGIN_NAME } from "@kitshn/edge/attest";
 import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
 import { Schema } from "effect";
@@ -219,6 +232,48 @@ const RestoreCommand = Schema.Struct({
 });
 /** Legacy subset: the one job that a daemon of any protocol still gets (K-724), so it can update itself. */
 const UpdateCommand = Schema.Struct({ kind: Schema.Literal("update"), version: Text });
+/** How a Compose app checks that a new slot serves (`HealthcheckSchema` of `@kitshn/core`). */
+export const Healthcheck = Schema.Struct({
+  path: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\/[\x21-\x7e]{0,511}$/))),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: HEALTHCHECK_LIMITS.timeoutMs.min,
+        maximum: HEALTHCHECK_LIMITS.timeoutMs.max,
+      }),
+    ),
+  ),
+  intervalMs: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: HEALTHCHECK_LIMITS.intervalMs.min,
+        maximum: HEALTHCHECK_LIMITS.intervalMs.max,
+      }),
+    ),
+  ),
+});
+export type Healthcheck = typeof Healthcheck.Type;
+const _healthcheckMatchesCore: HealthcheckSpec = {} as Healthcheck;
+void _healthcheckMatchesCore;
+export const DeployStrategy = Schema.Literals(DEPLOY_STRATEGIES);
+export const CommitSha = Schema.String.check(Schema.isPattern(COMMIT_SHA));
+const ReleaseTag = Schema.String.check(Schema.isPattern(RELEASE_TAG));
+
+/** What a Compose deploy, rollback or restart left running (`DeployMeta` of `@kitshn/core`). */
+export const DeployReport = Schema.Struct({
+  releaseTag: ReleaseTag,
+  previousReleaseTag: Schema.NullOr(ReleaseTag),
+  commit: Schema.NullOr(CommitSha),
+  imageDigest: Schema.NullOr(Schema.String.check(Schema.isPattern(IMAGE_DIGEST))),
+  strategy: DeployStrategy,
+  slot: Schema.NullOr(Schema.Literals(DEPLOY_SLOTS)),
+  retainedReleases: Schema.Array(ReleaseTag).check(Schema.isMaxLength(20)),
+});
+export type DeployReport = typeof DeployReport.Type;
+// The report is the core type, so the daemon and the Worker cannot drift apart.
+const _reportMatchesCore: DeployMeta = {} as DeployReport;
+void _reportMatchesCore;
+
 /** A Compose app deploy from a source bundle in R2, run asynchronously so long builds never hit proxy timeouts. */
 const ComposeDeployCommand = Schema.Struct({
   kind: Schema.Literal("compose-deploy"),
@@ -233,6 +288,11 @@ const ComposeDeployCommand = Schema.Struct({
   dump: Schema.NullOr(
     Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
   ),
+  /** Missing: `recreate`, as from a Worker before #384. */
+  strategy: Schema.optionalKey(DeployStrategy),
+  healthcheck: Schema.optionalKey(Healthcheck),
+  /** The commit that the bundle holds, for the release record. */
+  commit: Schema.optionalKey(CommitSha),
 });
 export type ComposeDeployCommand = typeof ComposeDeployCommand.Type;
 export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand, ComposeDeployCommand]);
@@ -572,6 +632,7 @@ export const DaemonV3Message = Schema.Union([
       ok: Schema.Boolean,
       output: Schema.String,
       backup: Schema.optionalKey(BackupReport),
+      deploy: Schema.optionalKey(DeployReport),
     }),
   }),
   /** Capability 5. With `expectedRev`, the Worker refuses the write when the stored revision is another one. */

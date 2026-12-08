@@ -4,6 +4,7 @@
 // server lists them as static tools, and the CLI and the UI import the types through `@kitshn/core/client`.
 import { Effect, Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
+import { DeployMetaSchema } from "./compose-ops.ts";
 import { JOB_KINDS, JOB_STATES } from "./jobs.ts";
 import type { Level } from "./model.ts";
 import { CardIdSchema as CardId, IdSchema, MemberIdSchema as MemberId, TimeSchema as Time } from "./ops.ts";
@@ -130,6 +131,8 @@ const JobView = Schema.Struct({
   signal: Schema.NullOr(Text),
   createdAt: Time,
   endedAt: Schema.NullOr(Time),
+  /** A deploy, rollback or restart of a Compose app: the release that it left running. */
+  deploy: Schema.optionalKey(Schema.NullOr(DeployMetaSchema)),
 });
 
 const Offset = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
