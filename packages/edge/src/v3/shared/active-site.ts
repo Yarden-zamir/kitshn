@@ -39,8 +39,9 @@ export function activeConfigOf(body: unknown): ActiveConfig | null {
 
 export type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 
-/** The shared scope. Any other scope is the principal id of a person's `kv/me/*` keys. */
+/** The shared scope. Personal scopes use `personalScope(id)` so a Member named `"shared"` never collides. */
 export const SHARED_SCOPE = "shared";
+export const personalScope = (principalId: string) => `p:${principalId}`;
 /** `/_kitshn/state` is this key in the shared scope. */
 export const STATE_KEY = "state";
 /**
@@ -52,6 +53,14 @@ const RESERVED_SHARED_KEYS: ReadonlySet<string> = new Set(["me", STATE_KEY]);
 export const MAX_KEY_LENGTH = 128;
 /** The largest stored value, in UTF-8 bytes of its JSON. */
 export const MAX_VALUE_BYTES = 256 * 1024;
+/** Maximum object nesting depth of an RFC 7396 JSON Merge Patch, preventing stack overflow on pathological input. */
+export const MAX_PATCH_DEPTH = 32;
+
+export class PatchDepthError extends Error {
+  constructor() {
+    super(`A merge patch may be nested at most ${MAX_PATCH_DEPTH} levels deep.`);
+  }
+}
 
 /** Why a key is not valid, or null. A key has no `/`, so `kv/me/<key>` never reads as a shared key. */
 export function keyProblem(key: string, scope: "shared" | "me"): string | null {
@@ -78,13 +87,14 @@ const isObject = (value: Json | undefined): value is { readonly [key: string]: J
  * RFC 7396 JSON Merge Patch: an object patch changes only the keys that it names, and `null` removes a key, so two
  * writers that patch sibling keys never clobber each other. Any other patch replaces the value.
  */
-export function mergePatch(target: Json | undefined, patch: Json): Json {
+export function mergePatch(target: Json | undefined, patch: Json, depth = 0): Json {
+  if (depth > MAX_PATCH_DEPTH) throw new PatchDepthError();
   if (!isObject(patch)) return patch;
   // A Map, then `fromEntries`: an assignment of the key `__proto__` would change the prototype instead.
   const result = new Map<string, Json>(isObject(target) ? Object.entries(target) : []);
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) result.delete(key);
-    else result.set(key, mergePatch(result.get(key), value));
+    else result.set(key, mergePatch(result.get(key), value, depth + 1));
   }
   return Object.fromEntries(result);
 }
@@ -143,6 +153,7 @@ export type KvWriteResult =
   | { readonly ok: true; readonly entry: KvEntry | null }
   | { readonly ok: false; readonly reason: "conflict"; readonly current: EntryView }
   | { readonly ok: false; readonly reason: "too-large"; readonly message: string }
+  | { readonly ok: false; readonly reason: "invalid"; readonly message: string }
   /** A delete of a key that does not exist. */
   | { readonly ok: false; readonly reason: "missing" };
 
@@ -189,7 +200,7 @@ export type LiveMessage =
 
 /** Who receives a `kv` event of `scope`: everyone for the shared scope, else only that principal. */
 export const receives = (viewer: LiveViewer, scope: string) =>
-  scope === SHARED_SCOPE || viewer.principalId === scope;
+  scope === SHARED_SCOPE || (viewer.principalId !== null && personalScope(viewer.principalId) === scope);
 
 // ── The backend ──────────────────────────────────────────────────────────────
 

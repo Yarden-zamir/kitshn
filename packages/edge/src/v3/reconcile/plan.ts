@@ -504,7 +504,7 @@ export function siteLoginAccess(
   if (card?.kind !== SITE_KIND || !access.bypass || !hasActiveFeatures(activeConfigOf(card.body)))
     return null;
   const writers = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
-    (grant) => isFullGrant(grant) && atLeast(grant.level, "use"),
+    (grant) => isFullGrant(grant) && !grant.needsPasskey && atLeast(grant.level, "use"),
   );
   if (writers.some((grant) => grant.leafId === EVERYONE_MEMBER_ID)) return null;
   const allow = access.allow.filter((entry) =>

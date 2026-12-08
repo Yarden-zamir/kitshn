@@ -3,6 +3,7 @@
 // lazy: nothing names it for a plain static site, so such a site has no object and no row.
 import { DurableObject } from "cloudflare:workers";
 import {
+  PatchDepthError,
   encodeValue,
   meets,
   mergePatch,
@@ -37,6 +38,11 @@ const ATTACHMENT_MAX_BYTES = 8 * 1024;
 const NAME_MAX_CHARS = 80;
 /** A client message is a small command; anything larger is ignored. */
 const MESSAGE_MAX_CHARS = 1024;
+/** Abuse caps for an Active Site DO: sockets per site, per principal/anonymous, and keys per scope. */
+const MAX_SOCKETS = 200;
+const MAX_SOCKETS_PER_PRINCIPAL = 10;
+const MAX_ANONYMOUS_SOCKETS = 100;
+const MAX_KEYS_PER_SCOPE = 500;
 
 function boundedViewer(viewer: LiveViewer): LiveViewer {
   const bounded = { principalId: viewer.principalId, name: viewer.name?.slice(0, NAME_MAX_CHARS) ?? null };
@@ -69,6 +75,8 @@ export class SiteDO extends DurableObject {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     ctx.storage.sql.exec(SCHEMA);
+    // Plain `"ping"` keepalives answer `"pong"` without waking a hibernated DO.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   private entry(scope: string, key: string): KvEntry | null {
@@ -106,7 +114,24 @@ export class SiteDO extends DurableObject {
       this.broadcast({ type: "kv", scope, key, value: null, version: 0, updatedAt: now, updatedBy: by });
       return { ok: true, entry: null };
     }
-    const value = change.kind === "put" ? change.value : mergePatch(current?.value, change.patch);
+    if (current === null) {
+      const [row] = sql
+        .exec<{ count: number }>("SELECT COUNT(*) AS count FROM kv WHERE scope = ?", scope)
+        .toArray();
+      if ((row?.count ?? 0) >= MAX_KEYS_PER_SCOPE)
+        return {
+          ok: false,
+          reason: "too-large",
+          message: `This scope already holds the maximum of ${MAX_KEYS_PER_SCOPE} keys.`,
+        };
+    }
+    let value: Json;
+    try {
+      value = change.kind === "put" ? change.value : mergePatch(current?.value, change.patch);
+    } catch (error) {
+      if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
+      throw error;
+    }
     const encoded = encodeValue(value);
     if ("problem" in encoded) return { ok: false, reason: "too-large", message: encoded.problem };
     const entry: KvEntry = { value, version: (current?.version ?? 0) + 1, updatedAt: now, updatedBy: by };
@@ -125,12 +150,40 @@ export class SiteDO extends DurableObject {
     return { ok: true, entry };
   }
 
+  /** RPC: disconnect open live sockets when Lockdown or a grant change revokes access. */
+  async closeSockets(onlyAnonymous = false): Promise<void> {
+    const sockets = this.ctx.getWebSockets();
+    const kept: WebSocket[] = [];
+    let closedAny = false;
+    for (const socket of sockets) {
+      const viewer = viewerOf(socket);
+      if (onlyAnonymous && viewer.principalId !== null) {
+        kept.push(socket);
+        continue;
+      }
+      closedAny = true;
+      try {
+        socket.close(1008, "access changed");
+      } catch {
+        // Already closed.
+      }
+    }
+    if (closedAny && kept.length > 0) this.sendPresence(kept);
+  }
+
   /** The live upgrade of a viewer that the router proved. */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
       return new Response("Expected a WebSocket.", { status: 426 });
     const viewer = parseViewer(request.headers.get(VIEWER_HEADER));
     if (viewer === null) return new Response("No viewer.", { status: 400 });
+    const open = this.ctx.getWebSockets();
+    if (open.length >= MAX_SOCKETS)
+      return new Response("Too many live connections on this site.", { status: 429 });
+    const sameViewer = open.filter((socket) => viewerOf(socket).principalId === viewer.principalId).length;
+    const cap = viewer.principalId === null ? MAX_ANONYMOUS_SOCKETS : MAX_SOCKETS_PER_PRINCIPAL;
+    if (sameViewer >= cap)
+      return new Response("Too many live connections for this visitor.", { status: 429 });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(boundedViewer(viewer));

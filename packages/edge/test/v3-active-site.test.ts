@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { putMeta } from "../src/v3/db/store.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import type { ActiveConfig } from "../src/v3/shared/active-site.ts";
+import { personalScope, type ActiveConfig } from "../src/v3/shared/active-site.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
@@ -356,7 +356,7 @@ describe("an Active Site", () => {
     expect((await write(host, "/_kitshn/kv/me/secret", emails.bob, "PUT", "mine")).status).toBe(200);
     await until(() => kvEvents(bob.messages).length === 1, "Bob's own event");
     expect(kvEvents(bob.messages)[0]).toMatchObject({
-      scope: leaves.bob,
+      scope: personalScope(leaves.bob),
       key: "secret",
       value: "mine",
       version: 1,
@@ -396,6 +396,19 @@ describe("an Active Site", () => {
     const before = ana.messages.length;
     ana.socket.send(JSON.stringify({ type: "ping" }));
     await until(() => ana.messages.length > before, "the ping answer");
+
+    // Lockdown closes open live sockets immediately and drops anonymous reads.
+    let anonClosed = false;
+    anonymous.socket.addEventListener("close", () => {
+      anonClosed = true;
+    });
+    expect((await op("pause.set", { paused: true, lockdown: true })).ok).toBe(true);
+    try {
+      await until(() => anonClosed, "lockdown closes anonymous socket");
+      expect((await visit(host, "/_kitshn/state", null)).status).toBe(401);
+    } finally {
+      expect((await op("pause.set", { paused: false })).ok).toBe(true);
+    }
     for (const socket of [ana, anonymous]) socket.socket.close(1000, "done");
   });
 

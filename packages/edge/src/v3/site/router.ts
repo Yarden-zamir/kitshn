@@ -11,6 +11,7 @@ import {
   etagOf,
   keyProblem,
   parseIfMatch,
+  personalScope,
   viewOf,
   type ActiveFeature,
   type ActiveSiteBackend,
@@ -98,9 +99,32 @@ async function readBody(request: Request): Promise<{ value: Json } | Response> {
   const length = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(length) && length > MAX_BODY_BYTES)
     return fail(413, "too-large", `A body holds at most ${MAX_BODY_BYTES} bytes.`);
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES)
-    return fail(413, "too-large", `A body holds at most ${MAX_BODY_BYTES} bytes.`);
+  const body = request.body;
+  if (body === null) return fail(400, "invalid", "The body is not JSON.");
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return fail(413, "too-large", `A body holds at most ${MAX_BODY_BYTES} bytes.`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(bytes);
   try {
     return { value: JSON.parse(text) as Json };
   } catch {
@@ -132,7 +156,7 @@ async function kv(
     return fail(401, "sign-in", "Sign in to keep keys of your own.", { login: LOGIN_PATH });
   if (!can(caller.level, need)) return refuse(site, need);
   if (backend === null) return fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
-  const scope = target.personal ? (caller.principalId as string) : SHARED_SCOPE;
+  const scope = target.personal ? personalScope(caller.principalId as string) : SHARED_SCOPE;
 
   if (method === "GET") {
     const entry = await backend.read(scope, target.key);
@@ -161,6 +185,8 @@ async function kv(
       return fail(404, "not-found", `No key ${target.key}.`);
     case "too-large":
       return fail(413, "too-large", result.message);
+    case "invalid":
+      return fail(400, "invalid", result.message);
   }
 }
 

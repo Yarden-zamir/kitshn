@@ -285,6 +285,9 @@ export function resolveActiveSite(
   if (!graph.cards.has(cardId)) return { kind: "none" };
   const pauseMode = pauseModeOf(sql);
   const lockdown = pauseMode === "lockdown";
+  const publicLevel = siteLevel(graph, cardId, null, false, lockdown, viewer.now);
+  // Mirror `readable`: a Pause closes private sites (and Lockdown drops public Bypass too).
+  const readClosed = pauseMode !== "off" && publicLevel === null;
   const { login } = viewer;
   const leafId = login === null ? null : findLeaf(graph, "person", login.email.toLowerCase());
   const caller: SiteCaller =
@@ -296,7 +299,7 @@ export function resolveActiveSite(
           name: null,
           kind: "everyone",
           sets: [],
-          level: siteLevel(graph, cardId, null, false, lockdown, viewer.now),
+          level: readClosed ? null : publicLevel,
         }
       : (() => {
           const principal = principalOf(graph, leafId);
@@ -312,7 +315,9 @@ export function resolveActiveSite(
             name: principal.name,
             kind: principal.kind === "identity" ? "identity" : leaf.verifier,
             sets,
-            level: siteLevel(graph, cardId, leafId, login?.passkey === true, lockdown, viewer.now),
+            level: readClosed
+              ? null
+              : siteLevel(graph, cardId, leafId, login?.passkey === true, lockdown, viewer.now),
           };
         })();
   return { kind: "site", cardId, config, paused: pauseMode !== "off", caller };

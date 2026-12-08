@@ -69,8 +69,8 @@ const cookieValues = (header: string | null, name: string) =>
     .map((part) => part.slice(name.length + 1));
 
 /**
- * The Access tokens of a content read: the header, the step cookies, then the session cookie. Only content reads
- * (GET and HEAD) take cookies: a browser sends them on cross-site requests too, so a route that changes state must not.
+ * The Access tokens of a site/content request: the header, the step cookies, then the session cookie. Content reads
+ * (GET/HEAD) and CSRF-guarded Active Site writes (`site/router.ts`) use these cookies.
  */
 export function contentTokens(request: Request): string[] {
   const header = request.headers.get(ACCESS_JWT_HEADER);

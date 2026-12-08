@@ -45,7 +45,7 @@ import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import { routeActiveSite } from "./site/router.ts";
 import { ACTIVE_PREFIX } from "./shared/active-site.ts";
-import { EVERYONE_MEMBER_ID, principalOf, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
   githubAppClient,
   githubPlugin,
@@ -374,6 +374,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       extraZones: parseExtraZones(this.env.KITSHN_ZONE, this.env.KITSHN_ZONES).map((zone) => zone.name),
       reservedHosts: libraryHosts(this.env.KITSHN_ZONE),
     };
+  }
+
+  protected override closeSiteSockets(cardId: CardId, onlyAnonymous: boolean): Promise<void> {
+    const sites = this.env.SITE_DO;
+    if (sites === undefined) return Promise.resolve();
+    return sites.getByName(cardId).closeSockets(onlyAnonymous);
   }
 
   protected override deviceApp(): boolean {

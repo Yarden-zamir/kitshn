@@ -90,6 +90,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       case "missing":
         throw new PluginError("not-found", `No key ${key} on ${cardId}.`);
       case "too-large":
+      case "invalid":
         throw new PluginError("invalid", result.message);
     }
   }
