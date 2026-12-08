@@ -1,0 +1,116 @@
+# Use kitshn from your terminal
+
+The `kitshn` CLI does more than deploy. It keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
+
+## Before you start
+
+Get the CLI from the edge release (`kitshn.tgz` or `kitshn.mjs`), or use the `kitshn` binary of a joined machine. Then point it at your kitshn and log in once:
+
+```sh
+export KITSHN_SERVER=https://kitshn.example.com
+kitshn login
+```
+
+On a joined machine, the binary takes the server from `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or the GitHub Actions OIDC token instead of `kitshn login`.
+
+## Keep secrets off your disk: `kitshn vault`
+
+Keep each project's keys in a `secret-store` or `value-store` card instead of a `.env` file. A store is its card id, or its title in any case.
+
+```sh
+kitshn vault list                    # the stores that you see
+kitshn vault list personal           # the key names of one store, never a value
+
+kitshn vault run personal -- npm run dev
+kitshn vault run shared,personal -- ./deploy.sh   # a later store wins a key that both give
+```
+
+`vault run` puts every key of the stores into the command's environment, writes nothing to disk, forwards Ctrl-C and exits with the command's code.
+
+Read, write and remove one key:
+
+```sh
+kitshn vault get personal GITHUB_TOKEN | gh auth login --with-token
+printf %s "$NEW_TOKEN" | kitshn vault set personal GITHUB_TOKEN
+kitshn vault delete personal OLD_KEY
+```
+
+`set` reads the value from stdin only, so it never shows in `ps` or your shell history. It cuts one trailing newline; `--raw` keeps it.
+
+## Git over HTTPS with no saved token: `kitshn git-cred`
+
+For a GitHub repo that has a `repo` card, git asks kitshn for a short-lived token each time it needs one. No personal access token is kept on the machine.
+
+```sh
+git config --global credential.https://github.com.helper '!kitshn git-cred'
+git config --global credential.https://github.com.useHttpPath true
+```
+
+`useHttpPath` makes git send the repo path, so kitshn can find the card. The helper above gives read access. To push, use `'!kitshn git-cred --write'`, which needs `control` on the `repo` card. A remote with no `repo` card gets no answer, so git falls through to its next helper.
+
+## Share a dev server for a while: `kitshn share <port>`
+
+```sh
+kitshn share 5173                      # private to you, for 1 hour
+kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
+```
+
+It makes a temporary card on this joined machine (else the only online one, or `--machine <name>`) in the machine's Room, prints its address (`<port>-<machine>.<zone>`, or `--hostname <name>`), and deletes the card when you press Ctrl-C or the `--ttl` ends (default `1h`, at most `7d`). `--room <room>` puts the card in another Room, so the Wires of that Room apply. The `--public` Wire ends with the TTL on the server, even if the CLI is killed. A card that a killed CLI could not delete stays on the map until you delete it there.
+
+## Call kitshn tools: `kitshn tool` and `kitshn mcp`
+
+The MCP tools of kitshn are the ops that take and give JSON. Call them from a shell:
+
+```sh
+kitshn tool list
+kitshn tool call jobs.list --arg cardId=box
+kitshn tool call state.read --json
+```
+
+Each `--arg key=value` sets one argument. Its value is a JSON literal (`true`, `3`, `["a"]`) or else text. A tool error exits 1, and an Ask prints its `/ask` link and exits 3.
+
+To give a local MCP client (an editor or coding agent) the same tools, add one server to its config:
+
+```json
+{ "mcpServers": { "kitshn": { "command": "kitshn", "args": ["mcp"], "env": { "KITSHN_SERVER": "https://kitshn.example.com" } } } }
+```
+
+`kitshn mcp` uses your `kitshn login` or `KITSHN_TOKEN` and reads it on each call. When your login expires, tool calls fail until you run `kitshn login` again in a terminal; the client needs no restart.
+
+## Run a build on another machine: `kitshn run --sync`
+
+```sh
+kitshn run gpu-box --sync --out dist -- make build
+kitshn run gpu-box --sync --dir ./model --cwd train --out checkpoints -- python train.py
+```
+
+It sends a copy of the folder (default: the current one) to a new scratch folder on the machine, runs the command there with its output streamed to you, copies each `--out` path back, and deletes the scratch folder, also after a failure or Ctrl-C. In a git repo it sends the files that git shows, without the ignored ones; elsewhere it sends every file but `.git` and `node_modules`. The command gets no stdin, and the machine needs `sh` and `tar`.
+
+Without `--out`, a run is one `exec.run` call; with `--out`, it is two. Each run of the same command makes the same calls, so after you approve an Ask `once`, run the command again and it goes through.
+
+## Reach your cards from local tools: `kitshn mesh`
+
+On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. The daemon adds the machine's token.
+
+It is off by default, because on a machine shared by several OS users, any of them could use the machine's access through the local port. Turn it on in the daemon's service environment:
+
+```sh
+# Linux (systemd)
+systemctl --user edit kitshn        # add the two lines below, then save
+#   [Service]
+#   Environment=KITSHN_MESH_PORT=on
+systemctl --user restart kitshn
+
+# macOS (until you log out)
+launchctl setenv KITSHN_MESH_PORT on
+launchctl kickstart -k gui/$(id -u)/com.kitshn.daemon
+```
+
+`on` uses port 4783; a number picks another port. Then list the addresses:
+
+```sh
+kitshn mesh
+curl http://photos.kitshn.localhost:4783/
+```
+
+Each card is at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of its hostname (or its card id, when two cards share that label). Every `*.localhost` name points to your own machine with no DNS or hosts file. The mesh listens on `127.0.0.1` and `::1` only, checks the Wires on each request, and refuses requests that a page of another site sends.
