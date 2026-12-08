@@ -54,7 +54,9 @@ import {
   BASE_LENS_IDS,
   LENS_LABEL,
   baseLens,
-  cardAnchors,
+  cardEnd,
+  edgeAnchors,
+  endCard,
   escapeLens,
   focusLens,
   lensFilterSet,
@@ -64,10 +66,11 @@ import {
   readLens,
   writeLens,
   type BaseLens,
+  type EdgeEnd,
   type TileLens,
 } from "./lenses.ts";
 import { LensDock } from "./LensDock.tsx";
-import { LensOverlay, useHoverCard } from "./LensOverlay.tsx";
+import { LensOverlay, useHoverEnd } from "./LensOverlay.tsx";
 import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
@@ -321,6 +324,7 @@ const MODES = [
 ] as const;
 type Mode = (typeof MODES)[number]["value"];
 const NO_CARDS: ReadonlySet<CardId> = new Set();
+const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
 const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
 const NO_NEEDS: Readonly<Record<string, readonly CardId[]>> = {};
@@ -770,17 +774,18 @@ export function RoomsMap(props: RoomsMapProps) {
     () => prepareLens({ graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity }),
     [graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity],
   );
-  /** The cards whose hover changes the lens: the ends of its edges, or the machines of Placement. */
-  const hoverable = useMemo<ReadonlySet<CardId>>(() => {
-    if (lens.id === "access") return NO_CARDS;
+  /** What a hover changes the lens on: the ends of its edges and the cards they light, or the machines of Placement. */
+  const hoverable = useMemo<ReadonlySet<EdgeEnd>>(() => {
+    if (lens.id === "access") return NO_ENDS;
     if (lens.id === "placement")
       return new Set(
-        [...graph.cards.values()].filter((card) => card.kind === "place").map((card) => card.id),
+        [...graph.cards.values()].filter((card) => card.kind === "place").map((card) => cardEnd(card.id)),
       );
-    return new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to]));
+    return new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to, ...edge.cards.map(cardEnd)]));
   }, [lens.id, graph, prepared]);
-  const hover = useHoverCard(hoverable);
-  const focus = hover ?? (selection.size === 1 ? [...selection][0]! : null);
+  const hover = useHoverEnd(hoverable);
+  const focus = hover ?? (selection.size === 1 ? cardEnd([...selection][0]!) : null);
+  const focusCard = focus === null ? null : endCard(focus);
   const resolved = useMemo(() => focusLens(prepared, focus), [prepared, focus]);
   const highlight = resolved.highlight;
   const tileOf = (cardId: CardId): TileLens | undefined => resolved.tiles.get(cardId);
@@ -811,7 +816,7 @@ export function RoomsMap(props: RoomsMapProps) {
   );
   const wantChecks =
     envCheck !== undefined &&
-    needsEnvChecks(lens, overlays, focus === null ? undefined : graph.cards.get(focus));
+    needsEnvChecks(lens, overlays, focusCard === null ? undefined : graph.cards.get(focusCard));
   /** The map that the last started checks are for. A started fetch finishes even when the lens stops wanting it (the
    * pointer left the card), so a quick hover never fetches again; only a newer map or unmount drops its answer. */
   const checkedFor = useRef<{ readonly graph: Graph; readonly key: string } | null>(null);
@@ -877,7 +882,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const anchors = useMemo(
     () =>
-      cardAnchors(
+      edgeAnchors(
         boxes,
         folder && windowPlace && folderPack
           ? { roomId: folder.id, place: windowPlace, items: folderPack.items }

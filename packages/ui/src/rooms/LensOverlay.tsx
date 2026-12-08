@@ -1,24 +1,35 @@
 // The world-space layer of a lens (lenses.ts): its edges, the pills of the focused edges, and the env tags of app
 // tiles. It sits inside `.world`, so pan and zoom move it on the compositor with no render. It never takes a pointer.
-import type { CardId, Graph } from "@kitshn/core/client";
+import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import { useEffect, useId, useMemo, useState } from "react";
 import { cx } from "../primitives/cx.ts";
 import { cardFace } from "./face.ts";
 import type { Box } from "./grid.ts";
-import { layoutEdges, type Anchor, type ResolvedLens } from "./lenses.ts";
+import { cardEnd, layoutEdges, roomEnd, type Anchor, type EdgeEnd, type ResolvedLens } from "./lenses.ts";
 import "./lenses.css";
 
 /**
- * The card under the pointer, when it is one of `relevant`; else null. It renders again only when the pointer enters
- * or leaves such a card, so a pointer over the rest of the map costs nothing.
+ * The card, Folder or Room under the pointer, when it is one of `relevant`; else null. A card wins over its Folder and
+ * a Folder over its Room. It renders again only when the pointer enters or leaves such an end, so a pointer over the
+ * rest of the map costs nothing.
  */
-export function useHoverCard(relevant: ReadonlySet<CardId>): CardId | null {
-  const [hover, setHover] = useState<CardId | null>(null);
+export function useHoverEnd(relevant: ReadonlySet<EdgeEnd>): EdgeEnd | null {
+  const [hover, setHover] = useState<EdgeEnd | null>(null);
   useEffect(() => {
     const onOver = (event: PointerEvent) => {
-      const tile = (event.target as Element | null)?.closest?.("[data-card]");
-      const id = (tile?.getAttribute("data-card") ?? null) as CardId | null;
-      setHover(id !== null && relevant.has(id) ? id : null);
+      const target = event.target as Element | null;
+      const card = target?.closest?.("[data-card]")?.getAttribute("data-card");
+      const folder = target?.closest?.("[data-folder]")?.getAttribute("data-folder");
+      const room = target
+        ?.closest?.("[data-drop^='room|']")
+        ?.getAttribute("data-drop")
+        ?.slice("room|".length);
+      const ends = [
+        card ? cardEnd(card as CardId) : null,
+        folder ? roomEnd(folder as RoomId) : null,
+        room ? roomEnd(room as RoomId) : null,
+      ];
+      setHover(ends.find((end) => end !== null && relevant.has(end)) ?? null);
     };
     document.addEventListener("pointerover", onOver);
     return () => document.removeEventListener("pointerover", onOver);
@@ -28,7 +39,7 @@ export function useHoverCard(relevant: ReadonlySet<CardId>): CardId | null {
 
 export interface LensOverlayProps {
   readonly resolved: ResolvedLens;
-  readonly anchors: ReadonlyMap<CardId, Anchor>;
+  readonly anchors: ReadonlyMap<EdgeEnd, Anchor>;
   readonly graph: Graph;
 }
 
@@ -40,10 +51,10 @@ interface EnvTag {
 }
 
 /** One env tag per anchor: the apps of one closed Folder share its tile, so their keys add up on one tag there. */
-function envTagsOf(resolved: ResolvedLens, anchors: ReadonlyMap<CardId, Anchor>, graph: Graph): EnvTag[] {
+function envTagsOf(resolved: ResolvedLens, anchors: ReadonlyMap<EdgeEnd, Anchor>, graph: Graph): EnvTag[] {
   const tags = new Map<string, EnvTag>();
   for (const [appId, count] of resolved.envTags) {
-    const anchor = anchors.get(appId);
+    const anchor = anchors.get(cardEnd(appId));
     const card = graph.cards.get(appId);
     if (anchor === undefined || card === undefined) continue;
     const seen = tags.get(anchor.key);
@@ -80,8 +91,8 @@ export function LensOverlay({ resolved, anchors, graph }: LensOverlayProps) {
                 viewBox="0 0 10 10"
                 refX="7"
                 refY="5"
-                markerWidth="7"
-                markerHeight="7"
+                markerWidth={kind === "peer" ? 9 : 7}
+                markerHeight={kind === "peer" ? 9 : 7}
                 orient="auto-start-reverse"
                 markerUnits="userSpaceOnUse"
               >

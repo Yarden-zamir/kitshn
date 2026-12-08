@@ -7,7 +7,6 @@ import {
   KITSHN_ROOM_ID,
   atLeast,
   cardTarget,
-  daemonGrants,
   effectiveAudience,
   higherLevel,
   isFullGrant,
@@ -22,6 +21,7 @@ import {
   type Level,
   type MemberId,
   type RoomId,
+  type Target,
 } from "@kitshn/core/client";
 import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
 import { bindingsOf, isStoreCard } from "../viewers/stores.ts";
@@ -214,17 +214,27 @@ export function linkState(check: AppEnvCheck | undefined, storeId: string) {
 }
 
 export interface PeerLink {
-  /** The machine whose daemon links to the card. */
+  /** The machine whose daemon links to the cards. */
   readonly placeId: CardId;
-  readonly cardId: CardId;
+  /** Where the Wires sit: one card, or the Room or Folder whose cards the machine reaches through them. */
+  readonly target: Target;
+  /** The best level of those Wires. */
   readonly level: Level;
+  /** The cards on another machine that the machine reaches through Wires on `target`. */
+  readonly cards: readonly CardId[];
 }
+
+/** The Wires that the top Room gives every card: the lenses leave them out, or they would reach every tile. */
+const belowTop = (grant: Grant) =>
+  !(grant.source.on.targetKind === "room" && grant.source.on.targetId === KITSHN_ROOM_ID);
 
 /**
  * The cards on another machine that each machine's daemon reaches through `kitshn link`, as `reachOf` in
- * packages/edge/src/v3/kernel/connect.ts reads them: the best level of the machine's place leaf in the card's
- * `daemonGrants`. Known limit: the map does not know which card has a tunnel or a claimed address, so it draws a link
- * that the Worker may not offer yet. Revisit if `GET /api/state` ever carries the reach of each machine.
+ * packages/edge/src/v3/kernel/connect.ts reads them: the full-level grants of the machine's place leaf. One link per
+ * Wire target, so a Room Wire draws one arrow to its Room and not one to each card in it. Wires on the top Room are
+ * left out: they reach every card, so they would tie each machine to the whole map. Known limit: the map does not know
+ * which card has a tunnel or a claimed address, so it draws a link that the Worker may not offer yet. Revisit if
+ * `GET /api/state` ever carries the reach of each machine.
  */
 export function peerLinks(graph: Graph, now: number): PeerLink[] {
   const placeOfLeaf = new Map<MemberId, CardId>();
@@ -236,20 +246,24 @@ export function peerLinks(graph: Graph, now: number): PeerLink[] {
     )
       placeOfLeaf.set(member.id, member.externalId as CardId);
   if (placeOfLeaf.size === 0) return [];
-  const links: PeerLink[] = [];
+  const links = new Map<string, { placeId: CardId; target: Target; level: Level; cards: Set<CardId> }>();
   for (const card of graph.cards.values()) {
     const host = ownerPlace(card);
     if (host === null) continue;
-    const best = new Map<CardId, Level>();
-    for (const row of daemonGrants(graph, card.id, now).rows) {
-      const placeId = placeOfLeaf.get(row.leafId);
-      if (placeId === undefined || placeId === host) continue;
-      const seen = best.get(placeId);
-      best.set(placeId, seen === undefined ? row.level : higherLevel(seen, row.level));
+    for (const grant of effectiveAudience(graph, cardTarget(card.id), now).grants) {
+      const placeId = placeOfLeaf.get(grant.leafId);
+      if (placeId === undefined || placeId === host || !isFullGrant(grant) || !belowTop(grant)) continue;
+      const key = `${placeId}>${targetKey(grant.source.on)}`;
+      const seen = links.get(key);
+      if (seen === undefined)
+        links.set(key, { placeId, target: grant.source.on, level: grant.level, cards: new Set([card.id]) });
+      else {
+        seen.level = higherLevel(seen.level, grant.level);
+        seen.cards.add(card.id);
+      }
     }
-    for (const [placeId, level] of best) links.push({ placeId, cardId: card.id, level });
   }
-  return links;
+  return [...links.values()].map((link) => ({ ...link, cards: [...link.cards] }));
 }
 
 /** The recipe `needs` (app card → the cards that it needs) whose both cards are on the map. */
@@ -269,14 +283,26 @@ export function needsLinks(
 // --- resolved lens ---------------------------------------------------------------------------------------------
 
 export type EdgeKind = LinkKind | "tether";
+/**
+ * An end of an edge, as `targetKey` writes it: a card, or the Room or Folder that a peer link reaches through a Room
+ * Wire. A Room and a card may share an id, so the kind is part of the end.
+ */
+export type EdgeEnd = `card:${string}` | `room:${string}`;
+export const cardEnd = (cardId: CardId): EdgeEnd => `card:${cardId}`;
+export const roomEnd = (roomId: RoomId): EdgeEnd => `room:${roomId}`;
+/** The card of a card end; null for a Room end. */
+export const endCard = (end: EdgeEnd): CardId | null =>
+  end.startsWith("card:") ? (end.slice("card:".length) as CardId) : null;
 /** `focus`: the edge touches the focused card and shows its pill. `dim`: another card has the focus. */
 export type EdgeState = "focus" | "rest" | "dim";
 
 export interface LensEdge {
   readonly key: string;
   readonly kind: EdgeKind;
-  readonly from: CardId;
-  readonly to: CardId;
+  readonly from: EdgeEnd;
+  readonly to: EdgeEnd;
+  /** The cards that the edge lights: its two cards, or a machine and the cards that it reaches in a Room. */
+  readonly cards: readonly CardId[];
   /** Store links only: found by name, a failing key, or a key that two stores give. */
   readonly tone: "by-name" | "bad" | "amb" | null;
   /** The midpoint pill, shown only while the edge has the focus. */
@@ -373,10 +399,6 @@ function pipsOf(grants: readonly Grant[], withOps: boolean): Pip[] {
   return pips;
 }
 
-/** The Wires that the top Room gives every card: the overview leaves them out, or every tile would carry a pip. */
-const belowTop = (grant: Grant) =>
-  !(grant.source.on.targetKind === "room" && grant.source.on.targetId === KITSHN_ROOM_ID);
-
 /** Everything a lens shows except what depends on the focused card. */
 export function prepareLens(input: LensInput): PreparedLens {
   const { graph, now, overlays, override, checks, activity, cardHealth } = input;
@@ -398,8 +420,9 @@ export function prepareLens(input: LensInput): PreparedLens {
     return {
       key: `store ${link.storeId}>${link.appId}`,
       kind: "store" as const,
-      from: link.storeId,
-      to: link.appId,
+      from: cardEnd(link.storeId),
+      to: cardEnd(link.appId),
+      cards: [link.storeId, link.appId],
       tone: state.bad
         ? ("bad" as const)
         : state.amb
@@ -430,26 +453,31 @@ export function prepareLens(input: LensInput): PreparedLens {
           edges.push({
             key: `needs ${appId}>${neededId}`,
             kind: "needs",
-            from: appId,
-            to: neededId,
+            from: cardEnd(appId),
+            to: cardEnd(neededId),
+            cards: [appId, neededId],
             tone: null,
             label: "needs",
             arrow: true,
             incident: false,
           });
       if (lens.kinds.peer)
-        for (const { placeId, cardId, level } of peerLinks(graph, now))
+        for (const { placeId, target, level, cards } of peerLinks(graph, now))
           edges.push({
-            key: `peer ${placeId}>${cardId}`,
+            key: `peer ${placeId}>${targetKey(target)}`,
             kind: "peer",
-            from: placeId,
-            to: cardId,
+            from: cardEnd(placeId),
+            to: target.targetKind === "room" ? roomEnd(target.targetId) : cardEnd(target.targetId),
+            cards: [placeId, ...cards],
             tone: null,
-            label: `peer · ${level}`,
+            label:
+              target.targetKind === "room"
+                ? `peer · ${level} · ${cards.length} ${cards.length === 1 ? "card" : "cards"}`
+                : `peer · ${level}`,
             arrow: true,
             incident: false,
           });
-      const linked = new Set(edges.flatMap((edge) => [edge.from, edge.to]));
+      const linked = new Set(edges.flatMap((edge) => edge.cards));
       if (override === null)
         for (const card of graph.cards.values())
           tiles.set(card.id, blankTile(linked.has(card.id) ? "hit" : "dim-soft"));
@@ -528,8 +556,9 @@ export function prepareLens(input: LensInput): PreparedLens {
           edges.push({
             key: `tether ${host}>${card.id}`,
             kind: "tether",
-            from: host,
-            to: card.id,
+            from: cardEnd(host),
+            to: cardEnd(card.id),
+            cards: [host, card.id],
             tone: null,
             label: null,
             arrow: false,
@@ -564,12 +593,15 @@ export function prepareLens(input: LensInput): PreparedLens {
 }
 
 /**
- * The lens around the focused card (under the pointer, or the one selected card). Links: the focus and its
- * neighbours light, the rest dims, and only the edges of the focus show their pills.
+ * The lens around the focus: the card, Room or Folder under the pointer, or the one selected card. Links: the focus
+ * and its neighbours light, the rest dims, and only the edges of the focus show their pills. A card inside the Room
+ * of a peer link focuses that link too.
  */
-export function focusLens(prepared: PreparedLens, focus: CardId | null): ResolvedLens {
-  const touches = (edge: { from: CardId; to: CardId }) =>
-    focus !== null && (edge.from === focus || edge.to === focus);
+export function focusLens(prepared: PreparedLens, focus: EdgeEnd | null): ResolvedLens {
+  const focusCard = focus === null ? null : endCard(focus);
+  const touches = (edge: Pick<LensEdge, "from" | "to" | "cards">) =>
+    focus !== null &&
+    (edge.from === focus || edge.to === focus || (focusCard !== null && edge.cards.includes(focusCard)));
   const edges: LensEdge[] = prepared.edges.flatMap(({ incident, ...edge }) => {
     if (incident && !touches(edge)) return [];
     const state: EdgeState = touches(edge)
@@ -581,7 +613,8 @@ export function focusLens(prepared: PreparedLens, focus: CardId | null): Resolve
   });
   let tiles = prepared.tiles;
   if (prepared.lens.id === "links" && prepared.highlight === null && focus !== null && edges.some(touches)) {
-    const near = new Set([focus, ...edges.filter(touches).flatMap((edge) => [edge.from, edge.to])]);
+    const near = new Set<CardId>(edges.filter(touches).flatMap((edge) => edge.cards));
+    if (focusCard !== null) near.add(focusCard);
     const next = new Map<CardId, TileLens>();
     // A tile whose tone stays keeps its object, so the memoized tiles of the map do not render again on each hover.
     for (const [cardId, tile] of prepared.tiles) {
@@ -600,12 +633,15 @@ export function focusLens(prepared: PreparedLens, focus: CardId | null): Resolve
   };
 }
 
-export const resolveLens = (input: LensInput, focus: CardId | null): ResolvedLens =>
+export const resolveLens = (input: LensInput, focus: EdgeEnd | null): ResolvedLens =>
   focusLens(prepareLens(input), focus);
 
 // --- geometry --------------------------------------------------------------------------------------------------
 
-/** Where an edge ends for a card: its tile, or the tile of its closed Folder (the `key` is shared by its cards). */
+/**
+ * Where an edge ends: a card tile, the tile of the closed Folder that holds the card, or the head of a Room. The `key`
+ * is shared by the ends that sit on the same box, so an edge between two of them draws nothing.
+ */
 export interface Anchor {
   readonly key: string;
   readonly box: Box;
@@ -625,35 +661,55 @@ const rectBox = (
   return { x: origin.x + x, y: origin.y + y, width: spanPx(rect.w, CELL_W), height: spanPx(rect.h, CELL_H) };
 };
 
-/** The anchor of every card on the map: a card in a closed Folder ends at the Folder tile, in an open one at its cell. */
-export function cardAnchors(boxes: readonly RoomBox[], open: OpenWindow | null): ReadonlyMap<CardId, Anchor> {
-  const anchors = new Map<CardId, Anchor>();
+/**
+ * The anchor of every card and Room on the map. A card in a closed Folder ends at the Folder tile, in an open one at
+ * its cell. A top-level Room ends at its head strip, a closed Folder at its tile, and an open Folder at its window head.
+ */
+export function edgeAnchors(
+  boxes: readonly RoomBox[],
+  open: OpenWindow | null,
+): ReadonlyMap<EdgeEnd, Anchor> {
+  const anchors = new Map<EdgeEnd, Anchor>();
   const windowCells = new Map<CardId, Box>();
-  if (open !== null)
+  if (open !== null) {
     for (const item of open.items)
       if (item.kind === "card")
         windowCells.set(
           item.card.id,
           rectBox({ x: open.place.x + PAD, y: open.place.y + WIN_HEAD + PAD }, item.rect),
         );
+    anchors.set(roomEnd(open.roomId), {
+      key: roomEnd(open.roomId),
+      box: {
+        x: open.place.x,
+        y: open.place.y,
+        width: PAD * 2 + spanPx(open.place.cols, CELL_W),
+        height: WIN_HEAD,
+      },
+    });
+  }
   for (const box of boxes) {
+    anchors.set(roomEnd(box.room.id), {
+      key: roomEnd(box.room.id),
+      box: { x: box.x, y: box.y, width: box.width, height: HEAD },
+    });
     const origin = { x: box.x + PAD, y: box.y + HEAD + PAD };
     for (const item of box.items) {
       if (item.kind === "card") {
-        anchors.set(item.card.id, {
+        anchors.set(cardEnd(item.card.id), {
           key: targetKey(cardTarget(item.card.id)),
           box: rectBox(origin, item.rect),
         });
         continue;
       }
       const tile = rectBox(origin, item.rect);
+      const folder = { key: `folder:${item.room.id}`, box: tile };
+      if (open?.roomId !== item.room.id) anchors.set(roomEnd(item.room.id), folder);
       for (const card of item.cards) {
         const cell = open?.roomId === item.room.id ? windowCells.get(card.id) : undefined;
         anchors.set(
-          card.id,
-          cell === undefined
-            ? { key: `folder:${item.room.id}`, box: tile }
-            : { key: targetKey(cardTarget(card.id)), box: cell },
+          cardEnd(card.id),
+          cell === undefined ? folder : { key: targetKey(cardTarget(card.id)), box: cell },
         );
       }
     }
@@ -688,7 +744,7 @@ function exitPoint(box: Box, dx: number, dy: number, gap: number) {
  */
 export function layoutEdges(
   edges: readonly LensEdge[],
-  anchors: ReadonlyMap<CardId, Anchor>,
+  anchors: ReadonlyMap<EdgeEnd, Anchor>,
 ): EdgeGeometry[] {
   const groups = new Map<string, LensEdge[]>();
   for (const edge of edges) {

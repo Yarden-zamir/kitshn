@@ -2,6 +2,12 @@
    lens dock (LensDock.tsx). Map-only CSS: it stays out of primitives.css, so the /ask budget never pays for it. */
 
 /* --- edges ------------------------------------------------------------------------------------------------ */
+/* The line colors of the link kinds. The pastel tokens fade into the dot grid and the Room tints, so the lines take a
+   deep tone in light mode and a bright one in dark mode (`color-scheme` follows the theme). */
+:root {
+  --link-peer: light-dark(#1d4ed8, #60a5fa);
+  --link-needs: light-dark(#7c3aed, #b79eff);
+}
 .lens-edges {
   position: absolute;
   top: 0;
@@ -12,11 +18,13 @@
   overflow: visible;
   pointer-events: none;
 }
+/* A halo of canvas under each line, so it reads over the dots, a Room tint or a card title. */
 .lens-edge-case {
   fill: none;
   stroke: var(--canvas);
-  stroke-width: 6;
+  stroke-width: 7;
   stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .lens-edge-line {
   fill: none;
@@ -42,23 +50,31 @@
   stroke-width: 2.5;
 }
 .lens-edge.needs .lens-edge-line {
-  stroke: var(--violet);
+  stroke: var(--link-needs);
   stroke-width: 2.5;
 }
+.lens-edge.peer .lens-edge-case {
+  stroke-width: 8;
+}
 .lens-edge.peer .lens-edge-line {
-  stroke: var(--info);
-  stroke-width: 2.5;
-  stroke-dasharray: 1 5;
+  stroke: var(--link-peer);
+  stroke-width: 3;
 }
 .lens-edge.tether .lens-edge-line {
   stroke: var(--info);
   stroke-dasharray: 5 4;
 }
+.lens-arrow path {
+  stroke: var(--canvas);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
 .lens-arrow.needs path {
-  fill: var(--violet);
+  fill: var(--link-needs);
 }
 .lens-arrow.peer path {
-  fill: var(--info);
+  fill: var(--link-peer);
 }
 
 .lens-label {
@@ -90,8 +106,8 @@
   background: var(--violet);
 }
 .lens-label.peer {
-  color: #19191b;
-  background: var(--info);
+  color: light-dark(#ffffff, #19191b);
+  background: var(--link-peer);
 }
 .lens-env-tag {
   position: absolute;
@@ -266,11 +282,11 @@
   stroke-dasharray: 5 4;
 }
 .lens-swatch.needs line {
-  stroke: var(--violet);
+  stroke: var(--link-needs);
 }
 .lens-swatch.peer line {
-  stroke: var(--info);
-  stroke-dasharray: 1 4;
+  stroke: var(--link-peer);
+  stroke-width: 3;
 }
 .lens-swatch.tether line {
   stroke: var(--info);
@@ -319,4 +335,8 @@
 }
 .lens-picker .clip {
   min-width: 4ch;
+}
+/* The canvas stroke of an arrow head runs past its viewBox. */
+.lens-arrow {
+  overflow: visible;
 }
