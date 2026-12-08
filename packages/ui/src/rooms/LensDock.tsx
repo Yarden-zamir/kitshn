@@ -215,7 +215,7 @@ function legend(lens: BaseLens): ReactNode {
           </span>
           <span>
             <span className="lens-outline-swatch warn" aria-hidden="true" />
-            Unknown or env blocks
+            Unknown, health, drift or env
           </span>
         </>
       );

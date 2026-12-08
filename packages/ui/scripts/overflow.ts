@@ -132,10 +132,68 @@ async function focusDana(page: Page) {
   if (await panel.isVisible()) await panel.getByRole("button", { name: "Close" }).click();
 }
 
+/**
+ * Runs in the page. The parts of every one-row tile (`1×1`, `2×1`, `3×1`) that cover each other or pass the tile's
+ * border: its icon, its text, its tags and the marks of a lens. A part counts only where it shows, inside every box
+ * above it that clips.
+ */
+function tileOverlaps(): string[] {
+  const PARTS =
+    ".tile-icon, .tile-name, .tile-sub, .tile-drift, .tile-job, .health-badge, .tier-mark, .wire-pill, .lens-public, .lens-pips, .lens-host, .pending-sticker, .dot";
+  const shown = (el: Element, tile: Element) => {
+    let { left, top, right, bottom } = el.getBoundingClientRect();
+    for (let up = el.parentElement; up !== null && up !== tile.parentElement; up = up.parentElement) {
+      if (getComputedStyle(up).overflow === "visible") continue;
+      const clip = up.getBoundingClientRect();
+      left = Math.max(left, clip.left);
+      top = Math.max(top, clip.top);
+      right = Math.min(right, clip.right);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    return right - left > 0.5 && bottom - top > 0.5 ? { left, top, right, bottom } : null;
+  };
+  const name = (el: Element) =>
+    `.${[...el.classList].join(".")} "${(el.textContent ?? "").trim().slice(0, 16)}"`;
+  const found: string[] = [];
+  for (const tile of document.querySelectorAll(".world .tile.s1x1, .world .tile.s2x1, .world .tile.s3x1")) {
+    const edge = tile.getBoundingClientRect();
+    const inner = {
+      top: edge.top + tile.clientTop,
+      bottom: edge.top + tile.clientTop + tile.clientHeight,
+    };
+    for (const el of tile.querySelectorAll(PARTS)) {
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
+        found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
+    }
+    const parts = [...tile.querySelectorAll(PARTS)].flatMap((el) => {
+      const box = shown(el, tile);
+      return box === null ? [] : [{ el, box }];
+    });
+    for (const [i, a] of parts.entries())
+      for (const b of parts.slice(i + 1)) {
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+        const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+        if (w > 0.5 && h > 0.5)
+          found.push(
+            `${tile.getAttribute("data-card")} (${[...tile.classList].find((c) => /^s\dx\d$/.test(c))}): ${name(a.el)} covers ${name(b.el)} by ${Math.round(w)}×${Math.round(h)}px`,
+          );
+      }
+  }
+  return found;
+}
+
+/** Fails when a part of a one-row tile covers another (`tileOverlaps`). */
+async function tilesApart(page: Page) {
+  const found = await page.evaluate(tileOverlaps);
+  if (found.length > 0) throw new Error(`tile parts overlap: ${found.join("; ")}`);
+}
+
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
-  map("map", async () => {}),
+  map("map", tilesApart),
   map("palette", (page) => page.getByRole("button", { name: "Find" }).click()),
   map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
   map("pause", (page) =>
@@ -251,6 +309,21 @@ const CHECKS: readonly Check[] = [
   map("lens-links", async (page) => {
     await openLens(page, "Links");
     await apart(page, ".lens-dock", ".pager");
+  }),
+  // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
+  map("lens-marks-placement", async (page) => {
+    await openLens(page, "Placement");
+    await tilesApart(page);
+  }),
+  map("lens-marks-access", async (page) => {
+    await openLens(page, "Access");
+    await tilesApart(page);
+  }),
+  map("lens-marks-access-member", async (page) => {
+    const dock = await openLens(page, "Access");
+    await dock.getByRole("button", { name: /^Who/ }).click();
+    await page.getByRole("menuitem", { name: /^dana/ }).click();
+    await tilesApart(page);
   }),
   map("lens-placement", async (page) => {
     const dock = await openLens(page, "Placement");

@@ -112,9 +112,6 @@
 .tile.lens-soft {
   opacity: 0.48;
 }
-.tile.lens-hit {
-  opacity: 1;
-}
 .tile.lens-problem {
   outline: 3px solid var(--coral);
   outline-offset: 2px;
@@ -161,6 +158,18 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-tag);
 }
+/* A tile one row high leaves its text the room: the host name clips sooner. */
+.tile.s2x1 .lens-host {
+  max-width: 4.5rem;
+}
+/* 1×1: the host as a swatch of its machine color; its tooltip and label name it. */
+.lens-host.compact {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+}
 .lens-host[data-slot="0"] {
   --hc: var(--info);
 }
@@ -198,9 +207,6 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow);
-}
-.lens-dock[hidden] {
-  display: none;
 }
 .lens-row {
   display: flex;

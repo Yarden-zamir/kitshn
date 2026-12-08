@@ -182,8 +182,15 @@ const lensWords = (lens: TileLens | undefined): string[] =>
         ...(lens.outline === null ? [] : [lens.outline === "problem" ? "has a problem" : "needs a look"]),
       ];
 
-/** The marks of a lens on a tile: the PUBLIC pill, the gate pips and the host pill. */
-const lensMarks = (lens: TileLens | undefined, tips: boolean) =>
+/** Whether a lens puts a mark of its own on the tile (`lensMarks`). */
+const hasLensMarks = (lens: TileLens | undefined): boolean =>
+  lens !== undefined && (lens.public !== null || lens.pips.length > 0 || lens.host !== null);
+
+/**
+ * The marks of a lens on a tile: the PUBLIC pill, the gate pips and the host pill. `compact` (a 1×1 tile, whose badge
+ * row has no room for a name) draws the host as a swatch of its machine color, named by its tooltip and label.
+ */
+const lensMarks = (lens: TileLens | undefined, tips: boolean, compact: boolean) =>
   lens !== undefined && (
     <>
       {lens.public !== null &&
@@ -204,9 +211,18 @@ const lensMarks = (lens: TileLens | undefined, tips: boolean) =>
         tip(
           tips,
           lens.host.slot < 0 ? "Runs on the edge: no machine." : `Runs on ${lens.host.label.slice(1)}.`,
-          <span className="lens-host" data-slot={lens.host.slot < 0 ? undefined : lens.host.slot}>
-            {lens.host.label}
-          </span>,
+          compact ? (
+            <span
+              className="lens-host compact"
+              data-slot={lens.host.slot < 0 ? undefined : lens.host.slot}
+              role="img"
+              aria-label={`Runs on ${lens.host.label}`}
+            />
+          ) : (
+            <span className="lens-host" data-slot={lens.host.slot < 0 ? undefined : lens.host.slot}>
+              {lens.host.label}
+            </span>
+          ),
         )}
     </>
   );
@@ -269,6 +285,8 @@ export interface TileFaceProps {
   readonly site?: TileSite;
   /** The health problem of a Compose card; undefined when it is healthy. */
   readonly health?: CardHealth | undefined;
+  /** A lens mark is in `marks`: a 1×1 tile then leaves the health to its status LED, so its badge row stays short. */
+  readonly lensMarked?: boolean;
 }
 
 export interface TileSite {
@@ -302,7 +320,7 @@ export function TileFace(props: TileFaceProps) {
       <>
         <span className="tile-badges">
           {/* Not top left: the `⋯` menu button of a hovered or selected tile sits there. */}
-          {healthBadge(props.health, tips, true)}
+          {!props.lensMarked && healthBadge(props.health, tips, true)}
           {marks}
           {status}
         </span>
@@ -557,10 +575,11 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           tips={tips}
           site={site}
           health={props.health}
+          lensMarked={hasLensMarks(props.lens)}
           marks={
             <>
               {reachMark(props.reach)}
-              {lensMarks(props.lens, tips)}
+              {lensMarks(props.lens, tips, rect.w === 1)}
               {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>

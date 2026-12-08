@@ -1,8 +1,10 @@
 // The world-space layer of a lens (lenses.ts): its edges, the pills of the focused edges, and the env tags of app
 // tiles. It sits inside `.world`, so pan and zoom move it on the compositor with no render. It never takes a pointer.
-import type { CardId } from "@kitshn/core/client";
+import type { CardId, Graph } from "@kitshn/core/client";
 import { useEffect, useId, useMemo, useState } from "react";
 import { cx } from "../primitives/cx.ts";
+import { cardFace } from "./face.ts";
+import type { Box } from "./grid.ts";
 import { layoutEdges, type Anchor, type ResolvedLens } from "./lenses.ts";
 import "./lenses.css";
 
@@ -27,15 +29,43 @@ export function useHoverCard(relevant: ReadonlySet<CardId>): CardId | null {
 export interface LensOverlayProps {
   readonly resolved: ResolvedLens;
   readonly anchors: ReadonlyMap<CardId, Anchor>;
+  readonly graph: Graph;
 }
 
-export function LensOverlay({ resolved, anchors }: LensOverlayProps) {
+interface EnvTag {
+  readonly key: string;
+  readonly box: Box;
+  readonly count: number;
+  readonly titles: readonly string[];
+}
+
+/** One env tag per anchor: the apps of one closed Folder share its tile, so their keys add up on one tag there. */
+function envTagsOf(resolved: ResolvedLens, anchors: ReadonlyMap<CardId, Anchor>, graph: Graph): EnvTag[] {
+  const tags = new Map<string, EnvTag>();
+  for (const [appId, count] of resolved.envTags) {
+    const anchor = anchors.get(appId);
+    const card = graph.cards.get(appId);
+    if (anchor === undefined || card === undefined) continue;
+    const seen = tags.get(anchor.key);
+    tags.set(anchor.key, {
+      key: anchor.key,
+      box: anchor.box,
+      count: (seen?.count ?? 0) + count,
+      titles: [...(seen?.titles ?? []), cardFace(card).title],
+    });
+  }
+  return [...tags.values()];
+}
+
+const envLabel = ({ titles, count }: EnvTag) =>
+  titles.length === 1
+    ? `${titles[0]}: ${count} env ${count === 1 ? "key blocks" : "keys block"} the next deploy`
+    : `${titles.join(", ")}: ${count} env keys block their next deploys`;
+
+export function LensOverlay({ resolved, anchors, graph }: LensOverlayProps) {
   const id = useId();
   const drawn = useMemo(() => layoutEdges(resolved.edges, anchors), [resolved.edges, anchors]);
-  const tags = [...resolved.envTags].flatMap(([appId, count]) => {
-    const anchor = anchors.get(appId);
-    return anchor === undefined ? [] : [{ appId, box: anchor.box, count }];
-  });
+  const tags = envTagsOf(resolved, anchors, graph);
   const arrow = (kind: "needs" | "peer") => `${id}-arrow-${kind}`;
   return (
     <>
@@ -87,15 +117,15 @@ export function LensOverlay({ resolved, anchors }: LensOverlayProps) {
           </span>
         ),
       )}
-      {tags.map(({ appId, box, count }) => (
+      {tags.map((tag) => (
         <span
-          key={`env ${appId}`}
+          key={`env ${tag.key}`}
           className="lens-env-tag tag coral"
-          style={{ left: box.x + box.width - 8, top: box.y - 8 }}
+          style={{ left: tag.box.x + tag.box.width - 8, top: tag.box.y - 8 }}
           role="note"
-          aria-label={`${appId}: ${count} env ${count === 1 ? "key blocks" : "keys block"} the next deploy`}
+          aria-label={envLabel(tag)}
         >
-          ⚠ {count} env
+          ⚠ {tag.count} env
         </span>
       ))}
     </>

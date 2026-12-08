@@ -214,6 +214,16 @@ describe("canvas lenses", () => {
     expect(resolved.tiles.get(C("notes"))?.tone).toBe("dim");
   });
 
+  it("drops the gate pips of the Access lens while a search takes over its highlight", () => {
+    const graph = demo();
+    const sam: BaseLens = { id: "access", memberId: "sam" as MemberId };
+    expect(resolveLens(input(sam, {}, graph), null).tiles.get(C("minecraft"))?.pips).toEqual(["timed"]);
+    const searched = resolveLens(input(sam, { override: searchReach(graph, "minecraft") }, graph), null);
+    expect(searched.highlight?.label).toBe("minecraft");
+    expect(searched.tiles.get(C("minecraft"))).toMatchObject({ tone: "hit", pips: [] });
+    expect([...searched.tiles.values()].every((tile) => tile.pips.length === 0)).toBe(true);
+  });
+
   it("shows where a Member reaches in Access, with its tier and the gates of its Wires", () => {
     const resolved = resolveLens(input({ id: "access", memberId: "sam" as MemberId }), null);
     expect(resolved.highlight?.label).toBe("sam");
@@ -304,6 +314,26 @@ describe("canvas lenses", () => {
     );
     expect(sick.tiles.get(C("pr-88"))).toMatchObject({ tone: "hit", outline: "problem" });
     expect(sick.tiles.get(C("jellyfin"))).toMatchObject({ tone: "hit", outline: "warn" });
+  });
+
+  it("gives no Placement outline to a card that reports no status: a store, a repo or a zone", () => {
+    const base = demoGraph(NOW);
+    // A card id that names an Object.prototype key reads no health from the plain `cardHealth` record.
+    const graph = buildGraph({
+      ...base,
+      cards: [
+        ...base.cards,
+        { id: C("constructor"), kind: "value-store", placeId: null, roomId: "stores" as RoomId, body: {} },
+      ],
+    });
+    const problems = resolveLens(
+      input({ id: "placement", placeFilter: "all", problemsOnly: true }, {}, graph),
+      null,
+    );
+    for (const id of ["flags", "notes-secrets", "riffle-gh", "zone-example_com", "constructor"])
+      expect(problems.tiles.get(C(id)), id).toMatchObject({ tone: "dim", outline: null });
+    // An app with no status still needs a look.
+    expect(problems.tiles.get(C("pr-415"))).toMatchObject({ tone: "hit", outline: "warn" });
   });
 
   it("blooms a Private store that an app reads, and tags apps whose env blocks a deploy only with Env alerts on", async () => {

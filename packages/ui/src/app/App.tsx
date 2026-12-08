@@ -46,7 +46,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, kindLabel } from "../rooms/face.ts";
-import { effectiveStatus } from "../rooms/health.ts";
+import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
@@ -1064,7 +1064,7 @@ function CardPanel({
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
-  const health = snapshot.cardHealth?.[card.id];
+  const health = healthOf(snapshot.cardHealth ?? {}, card.id);
   const status = effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({

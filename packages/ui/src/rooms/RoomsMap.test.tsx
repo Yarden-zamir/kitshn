@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { CELL_H, CELL_W, GAP } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
@@ -872,6 +873,50 @@ describe("canvas lenses", () => {
     await userEvent.keyboard("1");
     await userEvent.keyboard("2");
     expect(check).toHaveBeenCalledTimes(calls);
+  });
+
+  it("lets a stores.check that a hover started finish, so quick hovers with Env alerts off fetch once", async () => {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ envAlerts: false }));
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const answer = source.stores.check.bind(source.stores);
+    const held: (() => void)[] = [];
+    const check = vi
+      .spyOn(source.stores, "check")
+      .mockImplementation((ref) => new Promise((done) => held.push(() => done(answer(ref)))));
+    renderApp(source);
+    await room("Web apps");
+    // Clean with Env alerts off needs no check until an app or store has the focus.
+    expect(check).not.toHaveBeenCalled();
+    const notes = mapTile(/^notes, /);
+    fireEvent.pointerOver(notes);
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    const burst = check.mock.calls.length;
+    for (let pass = 0; pass < 3; pass += 1) {
+      fireEvent.pointerOver(document.body);
+      fireEvent.pointerOver(notes);
+    }
+    expect(check).toHaveBeenCalledTimes(burst);
+    // The checks that the first hover started still land, and the focused links show their key counts.
+    await act(async () => {
+      for (const release of held) release();
+      await Promise.allSettled(check.mock.results.map((result) => result.value));
+    });
+    await waitFor(() => expect(document.querySelector(".lens-label")?.textContent).toMatch(/\d+ keys?$/));
+    expect(check).toHaveBeenCalledTimes(burst);
+  });
+
+  it("counts the pill's rooms from the Member's reach while a search takes over the highlight", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.keyboard("3");
+    const dock = screen.getByRole("toolbar", { name: "Lenses" });
+    await userEvent.click(within(dock).getByRole("button", { name: /^Who/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "sam" }));
+    const before = pill()?.getAttribute("aria-label");
+    expect(before).toMatch(/^sam, \d+ rooms?: open in Who$/);
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "trek");
+    expect(pill()?.getAttribute("aria-label")).toBe(before);
+    expect(mapTile(/^minecraft/).querySelector(".lens-pips")).toBeNull();
   });
 
   it("ignores lens keys typed into a field", async () => {

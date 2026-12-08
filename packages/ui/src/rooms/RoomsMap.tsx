@@ -131,6 +131,7 @@ import {
   directWires,
   layoutRoomsFrom,
   litCardIds,
+  memberReach,
   publicRoomIds,
   roomColors,
   packRoomSlots,
@@ -165,6 +166,7 @@ import {
   type PendingMove,
 } from "./pending-moves.ts";
 import type { AskView } from "../ask/model.ts";
+import { healthOf } from "./health.ts";
 import type { AskSource } from "../ask/source.ts";
 
 type Point = { readonly x: number; readonly y: number };
@@ -676,6 +678,8 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The pan speed of the last moves, in px per ms, and when the last move came. */
   const velocity = useRef({ x: 0, y: 0, at: 0 });
   const phone = usePhone();
+  // The phone lens sheet yields to the pick bar of a touch selection, and is shut on a wider screen.
+  const lensSheetOpen = phone && lensSheet && picking === null;
   /** Where a press outside the open Folder window started: a click there (no drag) closes the window. */
   const outsidePress = useRef<Point | null>(null);
 
@@ -797,24 +801,35 @@ export function RoomsMap(props: RoomsMapProps) {
   // while a lens shows env (Env alerts, Links, Placement, or a store or app under the focus). Known limit: N calls for
   // N apps; revisit with a batch read if maps grow past a few dozen apps. A card with no stored recipe answers
   // not-found and draws no tag.
-  const checkable = [...graph.cards.values()]
-    .filter((card) => appKindOf(card.kind) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
-    .map((card) => card.id)
-    .join("\0");
+  const checkable = useMemo(
+    () =>
+      [...graph.cards.values()]
+        .filter((card) => appKindOf(card.kind) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
+        .map((card) => card.id)
+        .join("\0"),
+    [graph, snapshot.viewer, now],
+  );
   const wantChecks =
     envCheck !== undefined &&
     needsEnvChecks(lens, overlays, focus === null ? undefined : graph.cards.get(focus));
+  /** The map that the last started checks are for. A started fetch finishes even when the lens stops wanting it (the
+   * pointer left the card), so a quick hover never fetches again; only a newer map or unmount drops its answer. */
   const checkedFor = useRef<{ readonly graph: Graph; readonly key: string } | null>(null);
+  useEffect(
+    () => () => {
+      checkedFor.current = null;
+    },
+    [graph, checkable],
+  );
   useEffect(() => {
     if (!wantChecks || envCheck === undefined) return;
     if (checkedFor.current?.graph === graph && checkedFor.current.key === checkable) return;
-    checkedFor.current = { graph, key: checkable };
+    const mine = { graph, key: checkable };
+    checkedFor.current = mine;
     if (checkable === "") {
       setChecks(NO_CHECKS);
       return;
     }
-    let live = true;
-    let done = false;
     void Promise.all(
       (checkable.split("\0") as CardId[]).map((cardId) =>
         envCheck({ cardId }).then(
@@ -823,15 +838,8 @@ export function RoomsMap(props: RoomsMapProps) {
         ),
       ),
     ).then((answers) => {
-      done = true;
-      if (live) setChecks(new Map(answers.filter((answer) => answer !== null)));
+      if (checkedFor.current === mine) setChecks(new Map(answers.filter((answer) => answer !== null)));
     });
-    return () => {
-      live = false;
-      // A fetch cut short by a newer map runs again for it. A finished one stays, or the effect re-runs on every
-      // hover that flips `wantChecks` and fetches again.
-      if (!done && checkedFor.current?.graph === graph) checkedFor.current = null;
-    };
   }, [graph, envCheck, checkable, wantChecks]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
@@ -841,7 +849,11 @@ export function RoomsMap(props: RoomsMapProps) {
   );
   /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
   const activeMember = who === null ? undefined : graph.members.get(who);
-  const whoRooms = activeMember && highlight ? reachedRooms(graph, highlight) : 0;
+  // From the Member's own reach, not `highlight`: a search that takes over the highlight leaves the pill count alone.
+  const whoRooms = useMemo(
+    () => (activeMember ? reachedRooms(graph, memberReach(graph, activeMember.id, now)) : 0),
+    [graph, activeMember, now],
+  );
 
   const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
   const folderParent = folder ? boxes.find((box) => box.room.id === folder.parentRoomId) : undefined;
@@ -2186,7 +2198,7 @@ export function RoomsMap(props: RoomsMapProps) {
     if (matrix !== null) setMatrix(null);
     else if (openFolder !== null) setOpenFolder(null);
     // The phone lens sheet hides the highlight pill, so it closes before the pick that it hides clears.
-    else if (lensSheet) setLensSheet(false);
+    else if (lensSheetOpen) setLensSheet(false);
     // Clearing a Who pick goes back to the lens before it, or to the Access overview when it was picked in Access.
     else if (who !== null) setWho(null);
     else if (picking !== null) setPicking(null);
@@ -2388,7 +2400,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         landed={landed === item.rect.id}
         activity={activity.get(card.id)}
-        health={cardHealth[card.id]}
+        health={healthOf(cardHealth, card.id)}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}
@@ -3115,7 +3127,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
         <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
         <FlightMoveLayer places={pendingPlan.flights} />
-        <LensOverlay resolved={resolved} anchors={anchors} />
+        <LensOverlay resolved={resolved} anchors={anchors} graph={graph} />
 
         {folder && folderParent && windowPlace && folderPack && (
           <FolderWindow
@@ -3153,7 +3165,7 @@ export function RoomsMap(props: RoomsMapProps) {
       </div>
       <div className="map-shield" aria-hidden="true" />
 
-      {activeMember && picking === null && !(phone && lensSheet) && (
+      {activeMember && picking === null && !lensSheetOpen && (
         <div className="who-dock" onPointerDown={(event) => event.stopPropagation()}>
           <span className="who-pill">
             <Button
@@ -3212,7 +3224,7 @@ export function RoomsMap(props: RoomsMapProps) {
         {resolved.announce}
       </p>
       {(phone
-        ? lensSheet
+        ? lensSheetOpen
         : picking === null && selectedRooms.size <= 1 && !(drag?.moved && drag.kind !== "pan")) && (
         <LensDock
           graph={graph}
@@ -3282,9 +3294,9 @@ export function RoomsMap(props: RoomsMapProps) {
           </Button>
           <Button
             size="sm"
-            pressed={lensSheet}
+            pressed={lensSheetOpen}
             aria-label={`Lens: ${LENS_LABEL[lens.id]}`}
-            onClick={() => setLensSheet(!lensSheet)}
+            onClick={() => setLensSheet(!lensSheetOpen)}
           >
             {LENS_LABEL[lens.id]}
           </Button>

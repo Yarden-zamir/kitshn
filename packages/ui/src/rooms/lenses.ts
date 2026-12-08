@@ -30,7 +30,7 @@ import { appKindOf } from "./app-ops.ts";
 import { configDriftOf } from "./deployments.ts";
 import { cardFace } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
-import { effectiveStatus } from "./health.ts";
+import { effectiveStatus, healthOf } from "./health.ts";
 import { WIN_HEAD } from "./FolderWindow.tsx";
 import { PRIVATE_ROOM_ID, memberReach, type GridItem, type Highlight, type RoomBox } from "./model.ts";
 
@@ -302,7 +302,7 @@ export interface TileLens {
   readonly tone: TileTone;
   /**
    * Placement problems: coral for a card that is down, failed, out of memory or crash looping; amber for an unknown
-   * status, a failed health check, a blocking env or a config that is out of date.
+   * status of a card that reports one, a failed health check, a blocking env or a config that is out of date.
    */
   readonly outline: "problem" | "warn" | null;
   /** The level of the highlighted Member (Access) or the spotlight, as the CTRL/USE/VIEW mark. */
@@ -499,13 +499,16 @@ export function prepareLens(input: LensInput): PreparedLens {
       for (const card of graph.cards.values()) {
         const host = ownerPlace(card);
         const place = host === null ? undefined : graph.cards.get(host);
-        const status = effectiveStatus(cardFace(card).status, cardHealth[card.id]);
+        const health = healthOf(cardHealth, card.id);
+        const status = effectiveStatus(cardFace(card).status, health);
+        // Stores, repos and zones report no status, so their `unknown` is no warning.
+        const reportsStatus = health !== undefined || appKindOf(card.kind) !== null || card.kind === "place";
         const failed = activity.get(card.id)?.state === "failed";
         const env = checks.get(card.id)?.blocksDeploy.length ?? 0;
         const outline =
           PROBLEM_STATES.has(status) || failed
             ? "problem"
-            : status === "unknown" || env > 0 || configDriftOf(card) !== null
+            : (status === "unknown" && reportsStatus) || env > 0 || configDriftOf(card) !== null
               ? "warn"
               : null;
         const onFilter =
@@ -544,7 +547,8 @@ export function prepareLens(input: LensInput): PreparedLens {
     }
   }
 
-  // The spotlight, the search or the Member decides the tone and the tier of every tile.
+  // The spotlight, the search or the Member decides the tone and the tier of every tile. The gate pips belong to the
+  // lens answer, so a spotlight or a search that takes over drops them with the tiers they sat beside.
   if (highlight !== null)
     for (const card of graph.cards.values()) {
       const base = tiles.get(card.id) ?? blankTile(null);
@@ -552,6 +556,7 @@ export function prepareLens(input: LensInput): PreparedLens {
         ...base,
         tone: highlight.cards.has(card.id) ? "hit" : "dim",
         tier: highlight.cards.get(card.id) ?? null,
+        pips: highlight === override ? NO_PIPS : base.pips,
       });
     }
 
@@ -578,8 +583,11 @@ export function focusLens(prepared: PreparedLens, focus: CardId | null): Resolve
   if (prepared.lens.id === "links" && prepared.highlight === null && focus !== null && edges.some(touches)) {
     const near = new Set([focus, ...edges.filter(touches).flatMap((edge) => [edge.from, edge.to])]);
     const next = new Map<CardId, TileLens>();
-    for (const [cardId, tile] of prepared.tiles)
-      next.set(cardId, { ...tile, tone: near.has(cardId) ? "hit" : "dim" });
+    // A tile whose tone stays keeps its object, so the memoized tiles of the map do not render again on each hover.
+    for (const [cardId, tile] of prepared.tiles) {
+      const tone = near.has(cardId) ? "hit" : "dim";
+      next.set(cardId, tile.tone === tone ? tile : { ...tile, tone });
+    }
     tiles = next;
   }
   return {

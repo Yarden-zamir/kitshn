@@ -122,12 +122,12 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
 /** The `needs` of every stored recipe as card pairs, kept to the cards in `cards` (what the viewer sees). */
 export function recipeNeedsMap(sql: SqlStorage, cards: readonly Card[]): Record<string, string[]> {
   const visible = new Set<string>(cards.map((card) => card.id));
-  const out: Record<string, string[]> = {};
-  for (const row of sql
+  const currents = sql
     .exec<{ blob: ArrayBuffer }>("SELECT blob FROM plugin_kv WHERE plugin_kind = ?", RECIPE_KIND)
-    .toArray()) {
-    const decoded = decodeStored(new TextDecoder().decode(row.blob));
-    if (decoded._tag === "Some") recipeNeedsOf(decoded.value.current, (id) => visible.has(id), out);
-  }
-  return out;
+    .toArray()
+    .flatMap((row) => {
+      const decoded = decodeStored(new TextDecoder().decode(row.blob));
+      return decoded._tag === "Some" ? [decoded.value.current] : [];
+    });
+  return recipeNeedsOf(currents, (id) => visible.has(id));
 }
