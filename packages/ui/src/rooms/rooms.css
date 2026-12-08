@@ -140,6 +140,13 @@
   animation: room-pulse 320ms var(--spring);
 }
 
+/* A drop from outside the page (files, a folder, links) lands here: a dashed ink frame outside the accent ring of
+   `.over`, so it reads apart from a card drag. */
+.room.drop-target {
+  outline: 2.5px dashed var(--ink);
+  outline-offset: 7px;
+}
+
 /* Flush Private: calm paper, a dashed muted border, no shadow and no ring. */
 .room.private {
   z-index: 0;

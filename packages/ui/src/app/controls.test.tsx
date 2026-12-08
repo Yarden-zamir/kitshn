@@ -1,7 +1,7 @@
 import type { AskId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveEvent, RoomsSource } from "../rooms/source.ts";
 import { App } from "./App.tsx";
@@ -23,9 +23,8 @@ function renderApp() {
     },
   };
   const call = vi.spyOn(live, "call");
-  const upload = vi.spyOn(live, "upload");
   render(<App demo source={live} />);
-  return { call, upload, push: (event: LiveEvent) => act(() => push(event)) };
+  return { call, push: (event: LiveEvent) => act(() => push(event)) };
 }
 
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
@@ -575,7 +574,7 @@ describe("⌘K palette", () => {
   });
 });
 
-describe("live jobs and file drop", () => {
+describe("live jobs and passkey toasts", () => {
   it("shows a job.updated badge on its card, and a card-less job in the topbar", async () => {
     const { push } = renderApp();
     await room("Games");
@@ -612,27 +611,6 @@ describe("live jobs and file drop", () => {
     expect(screen.getByText("1 job running")).toBeTruthy();
   });
 
-  it("makes a file card from a file dropped on a Room and uploads it", async () => {
-    const { call, upload } = renderApp();
-    const games = await room("Games");
-    // happy-dom has no hit testing: the drop point is over the Games room.
-    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [games] });
-    onTestFinished(() => {
-      Reflect.deleteProperty(document, "elementsFromPoint");
-    });
-    const file = new File(["hello"], "hello.txt", { type: "text/plain" });
-    fireEvent.drop(games, { dataTransfer: { types: ["Files"], files: [file] } });
-    await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("card.create", {
-        kind: "file",
-        roomId: "games",
-        placeId: null,
-        body: { hostname: null, title: "hello.txt", name: "hello.txt" },
-      }),
-    );
-    await waitFor(() => expect(upload).toHaveBeenCalledWith(expect.any(String), file));
-    expect(await within(games).findByRole("button", { name: /^hello\.txt/ })).toBeTruthy();
-  });
   it("offers a Confirm passkey toast action that handles both a blocked popup and a completed handshake", async () => {
     const { call } = renderApp();
     await room("Games");

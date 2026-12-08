@@ -1,6 +1,7 @@
 // Turns a browser `DataTransfer` into a `DroppedPayload`: the files of a dropped folder (walked through
 // `webkitGetAsEntry`), loose files, a URL list, or plain text such as an `.env` snippet.
 
+import { takeDataTransfer, type TakenDrop } from "./take.ts";
 import type { DroppedFile, DroppedPayload } from "./types.ts";
 
 /** Folders and files that a drop never takes: VCS data, dependencies, caches and OS litter. */
@@ -125,31 +126,20 @@ async function walk(entry: FileSystemEntry, prefix: string, out: { path: string;
  * Reads a drop. The entries and the text are taken before the first `await`: a `DataTransfer` is empty once the
  * event handler returns.
  */
-export async function normalizeDataTransfer(dt: DataTransfer): Promise<DroppedPayload> {
-  const entries: FileSystemEntry[] = [];
-  const looseFiles: File[] = [];
-  for (const item of Array.from(dt.items)) {
-    if (item.kind !== "file") continue;
-    const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
-    if (entry !== null) entries.push(entry);
-    else {
-      const file = item.getAsFile();
-      if (file !== null) looseFiles.push(file);
-    }
-  }
-  // A browser without entries still lists the files.
-  if (entries.length === 0 && looseFiles.length === 0) looseFiles.push(...Array.from(dt.files));
-  const uris = dt.getData("text/uri-list");
-  const plain = dt.getData("text/plain");
+export const normalizeDataTransfer = (dt: DataTransfer): Promise<DroppedPayload> =>
+  normalizeTaken(takeDataTransfer(dt));
 
-  const files: { path: string; file: File }[] = looseFiles.map((file) => ({ path: file.name, file }));
+/** Reads what `takeDataTransfer` took during the `drop` event: walks the folders, then the URL list, then the text. */
+export async function normalizeTaken(taken: TakenDrop): Promise<DroppedPayload> {
+  const { entries } = taken;
+  const files: { path: string; file: File }[] = taken.looseFiles.map((file) => ({ path: file.name, file }));
   const single =
     entries.length === 1 && entries[0] !== undefined && isFolderEntry(entries[0]) ? entries[0] : null;
   if (single !== null) for (const child of await entriesOf(single)) await walk(child, "", files);
   else for (const entry of entries) await walk(entry, "", files);
 
   if (files.length > 0) return payloadOf({ files, folderName: single?.name ?? null });
-  const listed = uris === "" ? [] : uriList(uris);
+  const listed = taken.uriList === "" ? [] : uriList(taken.uriList);
   if (listed.length > 0) return payloadOf({ urls: listed });
-  return payloadOf(splitText(plain));
+  return payloadOf(splitText(taken.plain));
 }

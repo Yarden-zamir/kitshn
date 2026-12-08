@@ -34,6 +34,8 @@ interface View {
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
  * studio in its card panel.
+ * `drop-over`: a file dragged from the desktop over Games, with its drop frame and pill. `drop-dialog`: the drop dialog
+ * of that file once it lands.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
  * "Out of date" banner of riffle after Redeploy.
  * `lens-links`: the Links lens with its topbar popover open and notes-api under the pointer. `lens-peers`: only the
@@ -80,7 +82,9 @@ type Shot =
   | "machine-stats"
   | "deployments"
   | "rollback"
-  | "drift";
+  | "drift"
+  | "drop-over"
+  | "drop-dialog";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -95,6 +99,8 @@ const UI_SHOTS = [
   "panels-menu",
   "stats",
   "machine-stats",
+  "drop-over",
+  "drop-dialog",
 ] as const satisfies readonly Shot[];
 const EXEC_SHOTS = [
   "ask",
@@ -307,8 +313,29 @@ async function makeGamesPublic(page: Page) {
   await matrix.getByRole("button", { name: "Close access" }).click();
 }
 
+/** Drags `index.html` from the desktop over Games, as Chromium sends it; `drop` lets it go and waits for the dialog. */
+async function dragFileOverGames(page: Page, drop: boolean) {
+  await page.getByRole("button", { name: "Fit", exact: true }).click();
+  await page.waitForTimeout(350);
+  const games = page.getByRole("region", { name: "Room Games" });
+  const box = await games.boundingBox();
+  if (box === null) throw new Error("Room Games is not on the screen.");
+  // Low in the Room, below its tiles: the pill and the frame show with no tile under the pointer.
+  const point = { clientX: box.x + box.width * 0.55, clientY: box.y + box.height * 0.85 };
+  const dataTransfer = await page.evaluateHandle(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["<h1>Trip notes</h1>"], "index.html", { type: "text/html" }));
+    return dt;
+  });
+  for (const type of drop ? ["dragenter", "dragover", "drop"] : ["dragenter", "dragover"])
+    await games.dispatchEvent(type, { dataTransfer, ...point, bubbles: true, cancelable: true });
+  if (drop) await page.getByRole("dialog", { name: "Drop on the map" }).waitFor();
+}
+
 async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
-  if (shot === "join") {
+  if (shot === "drop-over" || shot === "drop-dialog") {
+    await dragFileOverGames(page, shot === "drop-dialog");
+  } else if (shot === "join") {
     await page.getByRole("button", { name: "New" }).click();
     await page.getByRole("menuitem", { name: "Add machine" }).click();
     await page.getByRole("dialog", { name: "Add a machine" }).getByLabel("Name (optional)").fill("garage");

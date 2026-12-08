@@ -14,7 +14,17 @@ import {
   type RoomId,
   type Target,
 } from "@kitshn/core/client";
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
@@ -59,10 +69,12 @@ import { glyph } from "../rooms/RoomCard.tsx";
 import { publicCalls } from "../rooms/apply.ts";
 import { publicGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
+import type { TakenDrop } from "../rooms/drop/take.ts";
+import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { moveCards, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
-import { FileViewer, formatBytes } from "../viewers/FileViewer.tsx";
+import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
@@ -86,6 +98,23 @@ import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 
+/** The drop dialog loads with the rest of the drop code, on the first drop that needs a choice. */
+const DropDialog = lazy(() =>
+  import("../rooms/drop/DropDialog.tsx").then((module) => ({ default: module.DropDialog })),
+);
+
+/** The rest of the drop code, loaded on the first drop on the map. */
+const loadDrop = () => import("../rooms/drop/pipeline.ts");
+
+/** A drop on the map that waits for the person to pick or settle its choice in the drop dialog. */
+interface DropChoice {
+  readonly candidates: readonly DropCandidate[];
+  readonly roomId: RoomId;
+  readonly ops: DropOps;
+}
+
+const cardsText = (count: number) => (count === 1 ? "1 card" : `${count} cards`);
+
 const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }> = {
   connecting: { dot: "unknown", text: "Connecting" },
   open: { dot: "online", text: "Live" },
@@ -97,8 +126,6 @@ const THEME_ICON: Record<Theme, IconName> = { system: "auto", light: "sun", dark
 
 /** Card kinds that hold a file, so their panel shows the upload viewer. */
 const FILE_KINDS = new Set(["file", "site"]);
-/** The card kind that a file dropped on the map makes (the `files` plugin). */
-const FILE_KIND = "file";
 const CLOCK_MS = 30_000;
 const NO_COLORS: ReadonlyMap<RoomId, string> = new Map();
 const NO_CARDS: ReadonlySet<CardId> = new Set();
@@ -203,6 +230,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [liveTick, setLiveTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
+  const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
   /** The card that a panel points at on the map. */
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
   /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
@@ -365,30 +393,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setInboxOpen(true);
   };
 
-  /** Each dropped file becomes a `file` card in the Room, then its bytes upload (`files.publish`). */
-  const dropFiles = async (roomId: RoomId, files: readonly File[]) => {
-    for (const file of files) {
-      const created = await store.run("card.create", {
-        kind: FILE_KIND,
-        roomId,
-        placeId: null,
-        body: { hostname: null, title: file.name, name: file.name.slice(0, 200) },
-      });
-      // A refusal already shows as the map notice.
-      if (!created.ok) return;
-      const upload = { id: `upload-${created.data.cardId}`, cardId: created.data.cardId, kind: "upload" };
-      putActivity({ ...upload, state: "running", text: file.name });
-      try {
-        await source.upload(created.data.cardId, file);
-        putActivity({ ...upload, state: "succeeded", text: formatBytes(file.size) });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        putActivity({ ...upload, state: "failed", text: message });
-        store.setNotice(`Could not upload ${file.name}: ${message}`);
-      }
-    }
-  };
-
   const snapshot = store.snapshot;
   const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
   const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
@@ -398,6 +402,74 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
+
+  /** A drop made its cards: select them and say so. The kernel calls already refreshed the map. */
+  const dropDone = (result: DropResult, choice: DropCandidate) => {
+    if (result.cardIds.length > 0) selectCards(new Set(result.cardIds));
+    store.setNotice(`Made ${choice.label}: ${cardsText(result.cardIds.length)} on the map.`);
+  };
+
+  /**
+   * A drop from outside the page on a Room. The drop code loads now, not with the map. One choice with nothing to
+   * settle runs at once; any other drop opens the drop dialog. The demo map always opens the dialog, and its Deploy says
+   * that the demo deploys nothing.
+   */
+  /** Prevents a second drop from overwriting the first while it is still reading or running at once. */
+  const dropBusy = useRef(false);
+
+  const runDrop = async (roomId: RoomId, taken: TakenDrop) => {
+    if (ready === null) return;
+    const graphNow = ready;
+    store.setNotice("Reading the drop…");
+    // `plugins.list` answers owners only; anyone else matches against the machine cards (dropMachinesOf).
+    const plugins =
+      snapshot?.admin === true ? source.panels.plugins().catch(() => null) : Promise.resolve(null);
+    const failed =
+      (what: string, leftCards: (error: unknown) => readonly CardId[] = () => []) =>
+      (error: unknown): null => {
+        // The cards that a failed drop could not take back (its message names them): selected, so they are easy to delete.
+        const left = leftCards(error);
+        if (left.length > 0) selectCards(new Set(left));
+        store.setNotice(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      };
+    const drop = await loadDrop().catch(failed("Could not load the drop code"));
+    if (drop === null) return;
+    const plan = await drop
+      .planDrop(taken, drop.matchContextOf(graphNow, roomId, await plugins), !demo)
+      .catch(failed("Could not read the drop"));
+    if (plan === null) return;
+    if (plan.kind === "none") {
+      store.setNotice(
+        "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
+      );
+      return;
+    }
+    if (plan.kind === "choose") {
+      store.setNotice(null);
+      const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
+      setDropChoice({ candidates: plan.candidates, roomId, ops });
+      return;
+    }
+    const { choice } = plan;
+    store.setNotice(`Making ${choice.label}…`);
+    const ops = drop.httpDropOps(store.run, (text) => store.setNotice(`${choice.label}: ${text}`));
+    const result = await choice
+      .run(drop.defaultInput(choice, roomId), ops)
+      .catch(failed(`Could not make ${choice.label}`, drop.leftCardsOf));
+    if (result !== null) dropDone(result, choice);
+  };
+
+  const dropOn = async (roomId: RoomId, taken: TakenDrop) => {
+    if (dropBusy.current) {
+      store.setNotice("Wait for the current drop to finish.");
+      return;
+    }
+    dropBusy.current = true;
+    await runDrop(roomId, taken).finally(() => {
+      dropBusy.current = false;
+    });
+  };
   const cardActivity = useMemo(() => byCard(activities.values()), [activities]);
   const looseJobs = useMemo(
     () => [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length,
@@ -712,7 +784,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onOpenCard={openCardPanel}
               envCheck={source.stores.check}
               removedApps={removedApps}
-              onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
+              onDrop={(roomId, taken) => void dropOn(roomId, taken)}
               asksToAnswer={asks}
               myAsks={myAsks}
               askSource={source.asks}
@@ -875,6 +947,18 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
+        {ready && dropChoice && (
+          <Suspense fallback={null}>
+            <DropDialog
+              candidates={dropChoice.candidates}
+              roomId={dropChoice.roomId}
+              rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}
+              ops={dropChoice.ops}
+              onDone={dropDone}
+              onClose={() => setDropChoice(null)}
+            />
+          </Suspense>
+        )}
         {ready && snapshot && newCard && (
           <NewCardDialog
             graph={ready}
