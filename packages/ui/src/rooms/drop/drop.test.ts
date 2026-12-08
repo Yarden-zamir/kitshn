@@ -160,9 +160,9 @@ describe("files", () => {
     expect(calls[1]?.input).toMatchObject({ path: "index.html", contentType: "text/html; charset=utf-8" });
   });
 
-  it("a .md file is a file first, and a styled site from markdown second", async () => {
+  it("a .md file is a styled site from markdown first, and a file second", async () => {
     const payload = loose(file("notes.md", "# Title\n\n- one\n- **two**\n"));
-    expect(await ids(payload)).toEqual(["files:file", "files:site"]);
+    expect(await ids(payload)).toEqual(["files:site", "files:file"]);
     const site = await pick(payload, "files:site");
     const { ops, calls } = fakeOps();
     await site.run(input(site), ops);

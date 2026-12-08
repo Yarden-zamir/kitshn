@@ -159,7 +159,7 @@ const filesHandler: DropHandler = {
           cardKind: "site",
           label: "Site from markdown",
           description: "Turn the markdown into a styled page and publish it as a site.",
-          priority: 55,
+          priority: 80,
           needsInput: [],
           optionalInput: ["hostname"],
           defaultTitle: stem(one.path),
