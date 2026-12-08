@@ -2,6 +2,7 @@
 // `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
 // publish replaces the old bytes in place and every address stays the same.
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
+import { isRelativePath } from "../shared/paths.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -41,13 +42,6 @@ export const FilesData = Schema.Struct({ hostname: Schema.NullOr(Hostname), name
 
 /** All objects of a card live under one prefix, which is also the target of its exposure. */
 export const cardPrefix = (cardId: CardId) => `files/${cardId}/`;
-
-/** A relative path of a site: no empty, `.` or `..` segment, no backslash and no control character. */
-export const isRelativePath = (path: string) =>
-  path.length > 0 &&
-  path.length <= 512 &&
-  ![...path].some((char) => char === "\\" || char.charCodeAt(0) < 0x20 || char === "\u007f") &&
-  !path.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
 
 function checkPath(path: string): string {
   if (!isRelativePath(path))

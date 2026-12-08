@@ -19,6 +19,10 @@ function fakeApi(answers: Record<string, unknown> = {}) {
     async upload(path, form) {
       calls.push(`UPLOAD ${path} ${[...form.keys()].join(",")}`);
     },
+    async uploadAssets(path, jwt, contentType, body) {
+      calls.push(`ASSETS ${path} ${jwt} ${contentType} ${await new Response(body).text()}`);
+      return jwt === "last" ? "completion-jwt" : null;
+    },
   };
   return { api, calls };
 }
@@ -107,6 +111,55 @@ describe("cf-app", () => {
       },
     ]);
     expect(calls).toContain(`UPLOAD ${scripts}/kitshn-app-gr52-1-prod metadata,worker.js`);
+  });
+
+  it("assets_upload forwards one multipart bucket with the session token and answers the completion token", async () => {
+    const { api, calls } = fakeApi();
+    const body = (text: string) => new Response(text).body!;
+    const upload = (jwt: string) =>
+      callPlugin(
+        plugin(api),
+        "cf-app.assets_upload",
+        { cardId: "app1", jwt, contentType: "multipart/form-data; boundary=x" },
+        { body: body("--x--") },
+      );
+    expect(await upload("first")).toEqual({ jwt: null });
+    expect(await upload("last")).toEqual({ jwt: "completion-jwt" });
+    expect(calls).toEqual([
+      "ASSETS /accounts/acct/workers/assets/upload?base64=true first multipart/form-data; boundary=x --x--",
+      "ASSETS /accounts/acct/workers/assets/upload?base64=true last multipart/form-data; boundary=x --x--",
+    ]);
+    await expect(
+      callPlugin(
+        plugin(api),
+        "cf-app.assets_upload",
+        { cardId: "app1", jwt: "j", contentType: "text/plain" },
+        { body: body("x") },
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("assets_upload answers offline when Cloudflare is busy, so the map retries, and invalid on a refusal", async () => {
+    for (const [status, code] of [
+      [503, "offline"],
+      [429, "offline"],
+      [401, "invalid"],
+    ] as const) {
+      const api: CloudflareApi = {
+        ...fakeApi().api,
+        uploadAssets: async () => {
+          throw new CloudflareError(status, "POST failed");
+        },
+      };
+      await expect(
+        callPlugin(
+          plugin(api),
+          "cf-app.assets_upload",
+          { cardId: "app1", jwt: "j", contentType: "multipart/form-data; boundary=x" },
+          { body: new Response("--x--").body! },
+        ),
+      ).rejects.toMatchObject({ code, message: expect.stringContaining(`HTTP ${status}`) });
+    }
   });
 
   it("creates KV namespaces via storage and skips crons on preview deploys", async () => {

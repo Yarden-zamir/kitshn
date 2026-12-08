@@ -196,3 +196,66 @@ export async function repoToken(
     throw new Error("GitHub sent no installation token.");
   return { token: access["token"], expiresAt: access["expires_at"], installationId: id };
 }
+
+/** `owner/name` of a GitHub repo: the characters that GitHub allows in a login and in a repo name. */
+const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** GitHub caps an owner at 39 and a repo name at 100 characters; 200 for both bounds the lookup with room to spare. */
+const MAX_REPO_NAME = 200;
+
+/** The parts of an `owner/name`, or null when it is not one. */
+export function parseRepoName(repo: string): { readonly owner: string; readonly name: string } | null {
+  if (repo.length > MAX_REPO_NAME || !REPO_NAME.test(repo)) return null;
+  const [owner, name] = repo.split("/");
+  const dots = (part: string) => part === "." || part === "..";
+  if (!owner || !name || dots(owner) || dots(name)) return null;
+  return { owner, name };
+}
+
+/** What a `repo` card needs of a repo, read with a token that has only Metadata: read. */
+export interface ResolvedRepo {
+  readonly repo: string;
+  readonly repoId: string;
+  readonly private: boolean;
+  readonly defaultBranch: string;
+}
+
+/**
+ * The id, full name, visibility and default branch of a repo that the kitshn App is installed on. The token that reads
+ * them has only Metadata: read and lives in this call. A repo that no installation holds throws `NotInstalled`.
+ */
+export async function resolveRepo(app: GitHubApp, repo: string): Promise<ResolvedRepo> {
+  const parts = parseRepoName(repo);
+  if (parts === null) throw new Error(`${repo} is not owner/name.`);
+  const { owner, name } = parts;
+  const notInstalled = () =>
+    new NotInstalled(`The kitshn GitHub App is not installed on ${owner}/${name} (K-1766).`);
+  const jwt = await appJwt(app);
+  let token: string;
+  try {
+    const installationId = record(await call(jwt, "GET", `/repos/${owner}/${name}/installation`))["id"];
+    if (typeof installationId !== "number") throw new Error("GitHub sent an installation without an id.");
+    const access = record(
+      await call(jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
+        repositories: [name],
+        permissions: { metadata: "read" },
+      }),
+    );
+    if (typeof access["token"] !== "string") throw new Error("GitHub sent no installation token.");
+    token = access["token"];
+  } catch (error) {
+    // 404: no installation of the owner holds the repo. 422: the installation does not select this repo.
+    if (error instanceof GitHubError && [404, 422].includes(error.status)) throw notInstalled();
+    throw error;
+  }
+  let found: Record<string, unknown>;
+  try {
+    found = record(await call(token, "GET", `/repos/${owner}/${name}`));
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) throw notInstalled();
+    throw error;
+  }
+  const { full_name: fullName, id, private: isPrivate, default_branch: defaultBranch } = found;
+  if (typeof fullName !== "string" || typeof id !== "number" || typeof defaultBranch !== "string")
+    throw new Error("GitHub sent a repo without a name, an id or a default branch.");
+  return { repo: fullName, repoId: String(id), private: isPrivate === true, defaultBranch };
+}

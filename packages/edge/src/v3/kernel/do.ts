@@ -1356,6 +1356,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       Date.now(),
     );
+    if (decision.verdict === "refuse" && decision.reason === "missing" && decision.passkeyHelps)
+      return {
+        ok: false,
+        status: 403,
+        code: "passkey",
+        message: "This upload needs a passkey: retry on /op/passkey/bundle.",
+      };
     if (decision.verdict !== "run")
       return {
         ok: false,

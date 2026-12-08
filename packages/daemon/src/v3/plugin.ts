@@ -8,6 +8,7 @@ import {
   type Exposure,
   type OpSpec,
   type PluginRecipe,
+  type DropAccept,
   type PluginReport,
   pluginOf,
 } from "./protocol.ts";
@@ -83,6 +84,7 @@ export interface ExternalPlugin {
   readonly version: string;
   readonly ops: readonly OpSpec[];
   readonly recipe?: PluginRecipe;
+  readonly accepts?: readonly DropAccept[];
   call(op: string, context: OpContext): Promise<unknown>;
   openSession(op: string, context: OpContext, peer: ExternalSessionPeer): ExternalSession;
 }
@@ -195,6 +197,7 @@ export class PluginHost {
       external: true,
       ops: [...plugin.ops],
       ...(plugin.recipe === undefined ? {} : { recipe: plugin.recipe }),
+      ...(plugin.accepts === undefined ? {} : { accepts: plugin.accepts }),
     }));
     return [...builtIns, ...externals];
   }

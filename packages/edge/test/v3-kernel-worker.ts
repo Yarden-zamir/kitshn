@@ -72,6 +72,7 @@ export class MemoryBucket implements Bucket {
 const workersApi: CloudflareApi = {
   call: async <T>(method: string) => (method === "GET" ? [] : {}) as T,
   upload: async () => {},
+  uploadAssets: async () => null,
 };
 
 /** The Cloudflare account calls of a machine join. Each made object gets the next number. */

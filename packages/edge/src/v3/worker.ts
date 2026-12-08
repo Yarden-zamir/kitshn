@@ -19,7 +19,13 @@ import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import type { ContentAnswer } from "./kernel/content.ts";
-import { createV3Verifier, routeKernel, toForwardedCaller, type Verify } from "./kernel/router.ts";
+import {
+  PASSKEY_PREFIX,
+  createV3Verifier,
+  routeKernel,
+  toForwardedCaller,
+  type Verify,
+} from "./kernel/router.ts";
 import {
   accessKeys,
   cfAccessPlugin,
@@ -579,6 +585,7 @@ async function handleBundleUpload(
   env: V3Env,
   stub: DurableObjectStub<ProductionKitshnV3>,
   verify: Verify,
+  passkeyRoute: boolean,
 ): Promise<Response> {
   if (request.method !== "POST")
     return Response.json(
@@ -595,6 +602,15 @@ async function handleBundleUpload(
     return Response.json(
       { ok: false, error: { code: "refused", message: "Sign in first." } },
       { status: 401 },
+    );
+  // As routeKernel does: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app counts.
+  if (passkeyRoute && !identity.passkeyApp)
+    return Response.json(
+      {
+        ok: false,
+        error: { code: "passkey", message: "This route needs a session of the passkey Access app." },
+      },
+      { status: 403 },
     );
   let cardId = "";
   try {
@@ -622,7 +638,7 @@ async function handleBundleUpload(
       { ok: false, error: { code: "invalid", message: "The source bundle is larger than 95 MB." } },
       { status: 413 },
     );
-  const auth = await stub.authorizeBundle(toForwardedCaller(identity, false), cardId);
+  const auth = await stub.authorizeBundle(toForwardedCaller(identity, passkeyRoute), cardId);
   if (!auth.ok)
     return Response.json(
       { ok: false, error: { code: auth.code, message: auth.message } },
@@ -725,7 +741,10 @@ export default {
       });
     }
     if (url.pathname === "/deploy/bundle" || url.pathname === "/op/bundle")
-      return handleBundleUpload(request, env, stub, verify);
+      return handleBundleUpload(request, env, stub, verify, false);
+    // K-1723: the passkey Access app covers `/op/passkey/*`, so a caller whose Wire needs a passkey uploads here.
+    if (url.pathname === `${PASSKEY_PREFIX}bundle`)
+      return handleBundleUpload(request, env, stub, verify, true);
     if (url.pathname.startsWith("/connect/bundle/"))
       return handleMachineBundleDownload(
         request,

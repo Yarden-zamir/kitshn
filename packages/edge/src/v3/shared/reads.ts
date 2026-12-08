@@ -4,6 +4,7 @@
 import { LEVELS, PAUSE_MODES, VERIFIERS } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
+import { DropAccept } from "../../../../daemon/src/v3/protocol.ts";
 
 const Level = Schema.Literals(LEVELS);
 const OpListing = Schema.Struct({
@@ -27,6 +28,8 @@ const MachinePlugin = Schema.Struct({
   version: Schema.String,
   scope: Schema.Literals(["builtin", "external"]),
   ops: Schema.Array(OpListing),
+  /** What the plugin takes when a person drops it on the map. Only an external plugin that declares it has it. */
+  accepts: Schema.optionalKey(Schema.Array(DropAccept)),
 });
 export const MachineInfo = Schema.Struct({
   placeId: Schema.String,

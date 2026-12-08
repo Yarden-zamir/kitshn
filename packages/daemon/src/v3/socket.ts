@@ -17,6 +17,7 @@
 import { INTENT_HEADER, type CardId, type DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
+  acceptProblem,
   BARE_PLUGIN_OPS,
   PLUGIN_HEADER,
   attestedExternalId,
@@ -369,11 +370,16 @@ class PluginSession {
     const schemaProblem = schema === undefined ? null : jsonSchemaProblem(schema);
     if (schemaProblem !== null)
       return refuse(`the recipe schema of ${message.plugin} is not valid: ${schemaProblem}.`);
+    for (const accept of message.accepts ?? []) {
+      const problem = acceptProblem(message.plugin, message.ops, accept);
+      if (problem !== null) return refuse(`the drop accept ${accept.label} is not valid: ${problem}.`);
+    }
     const external: ExternalPlugin = {
       name: message.plugin,
       version: message.version,
       ops: message.ops,
       ...(message.recipe === undefined ? {} : { recipe: message.recipe }),
+      ...(message.accepts === undefined ? {} : { accepts: message.accepts }),
       call: (op, context) => this.#callPlugin(op, context),
       openSession: (op, context, peer) => this.#openSession(op, context, peer),
     };

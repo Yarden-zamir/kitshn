@@ -267,6 +267,42 @@ describe("local plugin socket", () => {
     expect(host.report()).toEqual([expect.objectContaining({ plugin: "t3code", external: true, recipe })]);
   });
 
+  it("reports the drop accepts of an external plugin, and refuses one that names no call op of it", async () => {
+    const accepts = [{ label: "Open logs", extensions: [".log"], op: "t3code.logs" }];
+    const { path, host } = await setup();
+    const client = pluginClient(path);
+    client.send({ ...t3, accepts });
+    expect(await client.reply("1")).toMatchObject({ ok: true });
+    expect(host.report()).toEqual([expect.objectContaining({ plugin: "t3code", accepts })]);
+
+    const second = await setup();
+    const stray = pluginClient(second.path);
+    stray.send({
+      ...t3,
+      accepts: [{ label: "Tail", urlPatterns: ["https://x.io/"], op: "t3code.logs_live" }],
+    });
+    expect(await stray.reply("1")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no call op of t3code"),
+    });
+    await stray.closed;
+    expect(second.host.report()).toEqual([]);
+
+    // A card kind of another plugin, such as `compose-app`, is refused too.
+    const third = await setup();
+    const forged = pluginClient(third.path);
+    forged.send({
+      ...t3,
+      accepts: [{ label: "App", extensions: [".x"], op: "t3code.logs", cardKind: "compose-app" }],
+    });
+    expect(await forged.reply("1")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("compose-app is no card kind of t3code"),
+    });
+    await forged.closed;
+    expect(third.host.report()).toEqual([]);
+  });
+
   it("knows a machine visitor as its place and says why a check fails", async () => {
     const { path, grants, access, token } = await setup();
     access.replace("team.example.com", [

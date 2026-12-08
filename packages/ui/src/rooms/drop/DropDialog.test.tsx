@@ -1,0 +1,161 @@
+import type { CardId, RoomId } from "@kitshn/core/client";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { DropFailed } from "./deploy.ts";
+import { DropDialog } from "./DropDialog.tsx";
+import type { DropCandidate, DropMachine, DropOps } from "./types.ts";
+
+const ROOM = "team" as RoomId;
+const machine = (id: string): DropMachine => ({
+  id: id as CardId,
+  name: id,
+  online: true,
+  plugins: null,
+  accepts: [],
+});
+const ops: DropOps = {
+  kernel: vi.fn() as unknown as DropOps["kernel"],
+  plugin: vi.fn(),
+  uploadBundle: vi.fn(),
+};
+
+const choice = (extra: Partial<DropCandidate>): DropCandidate => ({
+  plugin: "files",
+  id: "files:file",
+  cardKind: "file",
+  label: "File",
+  description: "Keep the file as a file card.",
+  priority: 60,
+  needsInput: [],
+  defaultTitle: "notes.txt",
+  run: vi.fn(async () => ({ cardIds: ["c1" as CardId] })),
+  ...extra,
+});
+
+function setup(candidates: readonly DropCandidate[]) {
+  const onDone = vi.fn();
+  const onClose = vi.fn();
+  render(<DropDialog candidates={candidates} roomId={ROOM} ops={ops} onDone={onDone} onClose={onClose} />);
+  return { onDone, onClose, user: userEvent.setup() };
+}
+
+describe("DropDialog", () => {
+  it("picks the first available choice, and a switch takes the defaults of the new one", async () => {
+    const site = choice({
+      plugin: "files",
+      id: "files:site",
+      label: "Static site",
+      description: "Publish the folder as a site.",
+      priority: 100,
+      defaultTitle: "blog",
+      optionalInput: ["hostname"],
+    });
+    const cf = choice({
+      plugin: "cf-app",
+      id: "cf-app:assets",
+      label: "Cloudflare static site",
+      description: "Deploy as Workers static assets.",
+      note: "Note for Cloudflare.",
+      defaultTitle: "blog-cf",
+    });
+    const blocked = choice({ id: "cf-app:build", label: "Worker", unavailable: "Needs a build first." });
+    const { user } = setup([site, cf, blocked]);
+    expect(screen.getByRole("button", { name: /^Static site/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Publish the folder as a site.")).toBeTruthy();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("blog");
+    expect(screen.getByLabelText("Address (optional)")).toBeTruthy();
+    // Focusable with its reason, but a click does not pick it.
+    const worker = screen.getByRole("button", { name: /^Worker/ });
+    expect(worker.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Needs a build first.")).toBeTruthy();
+    await user.click(worker);
+    expect(worker.getAttribute("aria-pressed")).toBe("false");
+
+    await user.click(screen.getByRole("button", { name: /^Cloudflare static site/ }));
+    expect(screen.getByText("Deploy as Workers static assets.")).toBeTruthy();
+    expect(screen.getByText("Note for Cloudflare.")).toBeTruthy();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("blog-cf");
+    expect(screen.queryByLabelText("Address (optional)")).toBeNull();
+
+    // A name the person typed stays when they switch.
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "my blog");
+    await user.click(screen.getByRole("button", { name: /^Static site/ }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("my blog");
+  });
+
+  it("asks for the machine and the address, then runs the choice with them and closes", async () => {
+    const run = vi.fn(async () => ({ cardIds: ["c9" as CardId] }));
+    const compose = choice({
+      plugin: "compose",
+      id: "compose:folder",
+      label: "Compose app",
+      needsInput: ["machine", "hostname"],
+      optionalInput: ["port"],
+      machines: [machine("vps"), machine("pi")],
+      defaultTitle: "shop",
+      defaultPort: 8080,
+      run,
+    });
+    const { user, onDone, onClose } = setup([compose]);
+    await user.click(screen.getByRole("button", { name: "Deploy Compose app" }));
+    expect(screen.getByText("Pick a machine.")).toBeTruthy();
+    expect(screen.getByText("Give it an address.")).toBeTruthy();
+    expect(run).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "pi" }));
+    await user.type(screen.getByLabelText("Address"), "Shop.Example.com");
+    await user.clear(screen.getByLabelText("Port (optional)"));
+    await user.type(screen.getByLabelText("Port (optional)"), "9000");
+    await user.click(screen.getByRole("button", { name: "Deploy Compose app" }));
+    expect(run).toHaveBeenCalledWith(
+      { title: "shop", roomId: ROOM, machineId: "pi", hostname: "shop.example.com", port: 9000 },
+      expect.objectContaining({ progress: expect.any(Function) }),
+    );
+    expect(onDone).toHaveBeenCalledWith({ cardIds: ["c9"] }, compose);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("shows the progress and the error of a failed run and stays open", async () => {
+    const run = vi.fn(async (_input: unknown, deps: DropOps) => {
+      deps.progress?.("Uploading 1 of 2: a.txt");
+      throw new Error("The machine pi is not connected.");
+    });
+    const { user, onDone, onClose } = setup([choice({ run })]);
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("The machine pi is not connected.");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does not deploy again after a failed drop left a card that it could not take back", async () => {
+    const run = vi.fn(async () => {
+      throw new DropFailed("Upload failed. The drop could not take back c7: delete it on the map.", [
+        "c7" as CardId,
+      ]);
+    });
+    const { user } = setup([choice({ run })]);
+    const deploy = screen.getByRole("button", { name: "Deploy File" }) as HTMLButtonElement;
+    await user.click(deploy);
+    expect((await screen.findByRole("alert")).textContent).toContain("c7");
+    expect(deploy.disabled).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a bad address and an out-of-range port", async () => {
+    const run = vi.fn(async () => ({ cardIds: [] }));
+    const { user } = setup([
+      choice({ needsInput: ["hostname", "port"], defaultHostname: "bad_host", defaultPort: 70000, run }),
+    ]);
+    await user.click(screen.getByRole("button", { name: "Deploy File" }));
+    expect(screen.getByText("Use a lower-case name such as app.example.com.")).toBeTruthy();
+    expect(screen.getByText("A port is a number from 1 to 65535.")).toBeTruthy();
+    // A top label of digits is no domain.
+    await user.clear(screen.getByLabelText("Address"));
+    await user.type(screen.getByLabelText("Address"), "app.example.123");
+    expect(screen.getByText("Use a lower-case name such as app.example.com.")).toBeTruthy();
+    expect(run).not.toHaveBeenCalled();
+  });
+});

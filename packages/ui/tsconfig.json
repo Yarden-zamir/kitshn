@@ -6,5 +6,8 @@
     "types": ["node", "vite/client"],
     "erasableSyntaxOnly": true
   },
-  "include": ["src", "scripts", "*.ts"]
+  "include": ["src", "scripts", "*.ts"],
+  // A contract test runs UI code against an edge plugin, whose imports need the Workers types that the UI does not
+  // load. Vitest still runs it, and the edge typecheck covers the plugin side.
+  "exclude": ["src/**/*.contract.test.ts"]
 }

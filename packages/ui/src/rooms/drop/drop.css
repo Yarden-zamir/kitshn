@@ -1,0 +1,92 @@
+/* The drop dialog (DropDialog.tsx). Map-only, so it loads with the map, never with /ask. */
+.drop-section {
+  display: grid;
+  gap: 4px;
+}
+.drop-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 6px;
+}
+.drop-choice {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 6px 9px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring);
+}
+.drop-choice:hover:not(:disabled, [aria-disabled="true"]) {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow);
+}
+.drop-choice:active:not(:disabled, [aria-disabled="true"]) {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.drop-choice:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.drop-choice[aria-pressed="true"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+.drop-choice:disabled,
+.drop-choice[aria-disabled="true"] {
+  color: var(--muted);
+  background: var(--raised);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.drop-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.drop-choice-label {
+  overflow: hidden;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drop-choice-why {
+  font-size: 0.7rem;
+  line-height: 1.3;
+}
+.drop-description,
+.drop-progress {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.drop-progress {
+  font-family: var(--mono);
+  color: var(--ink);
+}
+.drop-note {
+  margin: 0;
+  padding: 6px 9px;
+  font-size: 0.78rem;
+  color: var(--ink);
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+@media (prefers-reduced-motion: reduce) {
+  .drop-choice {
+    transition: none;
+  }
+}

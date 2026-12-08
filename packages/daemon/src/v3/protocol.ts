@@ -621,12 +621,43 @@ export const PluginRecipe = Schema.Struct({
 });
 export type PluginRecipe = typeof PluginRecipe.Type;
 
+/** A list of short strings. The caps keep every accept of a machine inside the 16 KiB socket attachment (connect.ts). */
+const acceptList = (count: number, length: number) =>
+  Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(length))).check(
+    Schema.isMaxLength(count),
+  );
+
+/**
+ * What an external plugin takes when a person drops it on the map: files by extension or name, or URLs by prefix. The
+ * map offers `label` next to the built-in choices and, on a pick, creates a card of `cardKind` (default: the plugin
+ * name) on the machine and calls `op` with `{ cardId, urls, text, files }` (packages/ui/src/rooms/drop). Optional, so
+ * a daemon of protocol 4.1 that sends none still decodes.
+ */
+export const DropAccept = Schema.Struct({
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(60)),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  /** A card kind that the plugin owns (`pluginOwnsKind`). */
+  cardKind: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))),
+  /** Lower-case extensions with their dot, such as `.blend`. */
+  extensions: Schema.optionalKey(acceptList(10, 24)),
+  /** Exact file names, such as `Procfile`. */
+  filenames: Schema.optionalKey(acceptList(10, 64)),
+  /** URL prefixes, such as `https://www.figma.com/file/`. Prefixes, not patterns, so no plugin can make the map slow. */
+  urlPatterns: Schema.optionalKey(acceptList(5, 128)),
+  /** A `call` op of the same plugin. */
+  op: OpName,
+});
+export type DropAccept = typeof DropAccept.Type;
+/** At most 5 accepts per plugin: about 2 KB of JSON at most each. */
+const DropAccepts = Schema.Array(DropAccept).check(Schema.isMaxLength(5));
+
 export const PluginReport = Schema.Struct({
   plugin: PluginName,
   version: Text,
   external: Schema.Boolean,
   ops: Schema.Array(OpSpec),
   recipe: Schema.optionalKey(PluginRecipe),
+  accepts: Schema.optionalKey(DropAccepts),
 });
 export type PluginReport = typeof PluginReport.Type;
 
@@ -786,6 +817,7 @@ export const PluginMessage = Schema.Union([
     version: Text,
     ops: Schema.Array(OpSpec),
     recipe: Schema.optionalKey(PluginRecipe),
+    accepts: Schema.optionalKey(DropAccepts),
   }),
   /** Capability 4: may the visitor with these identity headers reach the card at this level? */
   Schema.Struct({

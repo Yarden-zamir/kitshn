@@ -511,7 +511,61 @@ describe("/connect", () => {
     }
   });
 });
+describe("source bundle uploads", () => {
+  /** A bundle upload of partner@example.com for the `minecraft` card, from the admin or the passkey Access app. */
+  async function upload(path: string, aud: "admin-aud" | "passkey-aud") {
+    const body = new Uint8Array([31, 139, 8, 0]);
+    const request = new Request(`https://${HOST}${path}`, {
+      method: "POST",
+      headers: {
+        "cf-access-jwt-assertion": await accessToken(aud, { email: "partner@example.com" }),
+        "content-type": "application/gzip",
+        "content-length": String(body.length),
+        "x-kitshn-input": JSON.stringify({ cardId: "minecraft" }),
+      },
+      body,
+    });
+    const response = await worker.fetch(request, { ...v3Env, ACCESS_PASSKEY_AUD: "passkey-aud" });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  }
+
+  it("asks for a passkey when the Wire needs one, and takes the upload on /op/passkey/bundle", async () => {
+    await state("dev");
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+      putWire(durable.storage.sql, {
+        id: "w-partner-minecraft-control",
+        targetKind: "card",
+        targetId: "minecraft",
+        who: "partner",
+        level: "control",
+        ops: null,
+        needsPasskey: true,
+        asks: null,
+        endsAt: null,
+      }),
+    );
+    expect(await upload("/op/bundle", "admin-aud")).toMatchObject({
+      status: 403,
+      body: { ok: false, error: { code: "passkey" } },
+    });
+    // The passkey route takes only a session of the passkey Access app.
+    expect(await upload("/op/passkey/bundle", "admin-aud")).toMatchObject({
+      status: 403,
+      body: { ok: false, error: { code: "passkey" } },
+    });
+    expect(await upload("/op/passkey/bundle", "passkey-aud")).toMatchObject({
+      status: 200,
+      body: { ok: true, data: { bundleId: expect.any(String) } },
+    });
+  });
+});
+
 describe("plugins.list and state.read on the production Worker", () => {
+  /** A drop accept of an external plugin, which `/api/plugins` forwards for the map. */
+  const T3_ACCEPTS = [{ label: "Open in t3", extensions: [".t3"], op: "t3.open" }];
+  /** An accept that names an op of another plugin: the Worker keeps it out of `/api/plugins`. */
+  const FORGED_ACCEPT = { label: "Stop the app", extensions: [".t3"], op: "compose.down" };
+
   it("names the plugins that are off and why, the connected daemon with its plugins, and the runtime", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
@@ -527,7 +581,13 @@ describe("plugins.list and state.read on the production Worker", () => {
           external: false,
           ops: [{ name: "compose.logs", mode: "call", level: "use" }],
         },
-        { plugin: "t3", version: "1.2.0", external: true, ops: [] },
+        {
+          plugin: "t3",
+          version: "1.2.0",
+          external: true,
+          ops: [{ name: "t3.open", mode: "call", level: "use" }],
+          accepts: [...T3_ACCEPTS, FORGED_ACCEPT],
+        },
       ],
     });
     await daemon.next("grants");
@@ -559,7 +619,13 @@ describe("plugins.list and state.read on the production Worker", () => {
           scope: "builtin",
           ops: [{ name: "compose.logs", level: "use", mode: "call" }],
         },
-        { name: "t3", version: "1.2.0", scope: "external", ops: [] },
+        {
+          name: "t3",
+          version: "1.2.0",
+          scope: "external",
+          ops: [{ name: "t3.open", level: "use", mode: "call" }],
+          accepts: T3_ACCEPTS,
+        },
       ],
     });
     expect(list.runtime).toMatchObject({

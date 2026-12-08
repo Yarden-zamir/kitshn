@@ -1,7 +1,7 @@
 import type { CardId, Graph, JobId } from "@kitshn/core";
 import { describe, expect, it, vi } from "vitest";
 import { SESSION_EXPOSURE_PLUGIN, type Exposure } from "../../../../daemon/src/v3/protocol.ts";
-import { ConnectBridge, acceptExposures, type ConnectConfig } from "./connect.ts";
+import { ConnectBridge, acceptExposures, fitAttachment, type ConnectConfig } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 
 const id = (text: string) => text as CardId;
@@ -174,5 +174,46 @@ describe("ConnectBridge requests", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("fitAttachment", () => {
+  it("keeps drop accepts that fit the socket attachment, and drops them all when they do not", () => {
+    const accept = { label: "Open", urlPatterns: ["u".repeat(128)], op: "t3.open" };
+    const plugin = (name: string, count: number) => ({
+      plugin: name,
+      version: "1",
+      external: true,
+      ops: [{ name: `${name}.open`, mode: "call" as const, level: "use" as const }],
+      accepts: Array.from({ length: count }, () => accept),
+    });
+    const small = [plugin("t3", 2)];
+    expect(fitAttachment(small)).toBe(small);
+    const many = Array.from({ length: 30 }, (_, index) => plugin(`p${index}`, 5));
+    const fitted = fitAttachment(many);
+    expect(fitted.every((each) => each.accepts === undefined)).toBe(true);
+    expect(fitted.map((each) => each.plugin)).toEqual(many.map((each) => each.plugin));
+
+    // Structured-clone stores non-Latin1 strings at 2 bytes per UTF-16 code unit, so a ~9 KB JSON payload with
+    // non-Latin1 text still exceeds the 12 KiB budget and must have its accepts stripped.
+    const wideAccept = {
+      label: `—${"a".repeat(58)}`,
+      description: `—${"b".repeat(158)}`,
+      extensions: Array.from({ length: 10 }, (_, i) => `.—${"x".repeat(20)}${i}`),
+      filenames: Array.from({ length: 10 }, (_, i) => `—${"f".repeat(61)}${i}`),
+      urlPatterns: Array.from({ length: 5 }, (_, i) => `https://—${"u".repeat(117)}${i}`),
+      op: "t3.open",
+    };
+    const wide = [
+      {
+        plugin: "t3",
+        version: "1",
+        external: true,
+        ops: [{ name: "t3.open", mode: "call" as const, level: "use" as const }],
+        accepts: Array.from({ length: 5 }, () => wideAccept),
+      },
+    ];
+    expect(new TextEncoder().encode(JSON.stringify(wide)).length).toBeLessThan(12 * 1024);
+    expect(fitAttachment(wide)[0]?.accepts).toBeUndefined();
   });
 });

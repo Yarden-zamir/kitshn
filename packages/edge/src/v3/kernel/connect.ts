@@ -324,6 +324,24 @@ export interface MachineReport {
   readonly plugins: readonly PluginReport[];
 }
 
+/** What the plugins of a status may take of the 16 KiB that a Durable Object keeps per socket (`serializeAttachment`). */
+const PLUGINS_ATTACHMENT_BYTES = 12 * 1024;
+
+const stripAccepts = (plugins: readonly PluginReport[]) =>
+  plugins.map(({ accepts: _accepts, ...plugin }) => plugin);
+
+/**
+ * The plugins of a status as the socket attachment keeps them. Drop accepts are capped per plugin (protocol.ts), but
+ * many external plugins — or non-Latin1 text, which V8 structured-clone stores at 2 bytes per UTF-16 code unit — can
+ * still pass the 16 KiB limit; then accepts go, so the rest of the report still lands.
+ */
+export function fitAttachment(plugins: readonly PluginReport[]): readonly PluginReport[] {
+  if (JSON.stringify(plugins).length * 2 <= PLUGINS_ATTACHMENT_BYTES) return plugins;
+  if (!plugins.some((plugin) => plugin.accepts !== undefined)) return plugins;
+  console.warn("the drop accepts of a machine pass the socket attachment budget; the map gets none of them");
+  return stripAccepts(plugins);
+}
+
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, plugins: [] };
 
 /** What a daemon socket keeps across hibernation. */
@@ -699,16 +717,29 @@ export class ConnectBridge {
     switch (message.type) {
       case "answer":
         return refuse(socket, "A second answer.");
-      case "status":
-        socket.serializeAttachment({
+      case "status": {
+        const nextBase = {
           ...attachment,
           version: message.version,
           os: message.os,
           user: message.user ?? null,
-          plugins: message.plugins,
-        });
+        };
+        const plugins = fitAttachment(message.plugins);
+        try {
+          socket.serializeAttachment({ ...nextBase, plugins });
+        } catch (error) {
+          // Structured-clone overhead can still exceed 16 KiB on an edge-case shape; retry without accepts so
+          // `booted` and `updateV3` still run.
+          if (!plugins.some((plugin) => plugin.accepts !== undefined)) throw error;
+          console.warn(
+            "serializeAttachment threw with drop accepts; storing the report without accepts",
+            error,
+          );
+          socket.serializeAttachment({ ...nextBase, plugins: stripAccepts(plugins) });
+        }
         this.booted(attachment.placeId, message.bootId);
         return this.updateV3(socket);
+      }
       case "result": {
         const pending = this.calls.get(message.id);
         if (pending === undefined || pending.placeId !== attachment.placeId) return;
