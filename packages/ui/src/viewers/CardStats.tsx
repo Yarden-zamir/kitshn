@@ -25,11 +25,11 @@ export interface CardStatsProps {
 }
 
 export function CardStats(props: CardStatsProps) {
-  const [asked, setAsked] = useState(false);
-  return props.passive || asked ? (
+  const [askedFor, setAskedFor] = useState<CardId | null>(null);
+  return props.passive || askedFor === props.cardId ? (
     <CardStatsRead {...props} />
   ) : (
-    <StatsPrompt title={props.title} onLoad={() => setAsked(true)} />
+    <StatsPrompt title={props.title} onLoad={() => setAskedFor(props.cardId)} />
   );
 }
 

@@ -6,6 +6,7 @@ import type { StoreConsumers } from "@kitshn/edge/reads";
 import type { AppEnvCheck, EnvBindings, EnvSchema } from "@kitshn/edge/store-env";
 import { isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData } from "../lib/op.ts";
+import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { canRunPassive } from "../lib/passive.ts";
 
 export const SECRET_STORE = "secret-store";
@@ -111,27 +112,32 @@ export function decodeStoreList(value: unknown): StoreList {
 }
 
 export const httpStores: StoresSource = {
-  list: async (cardId) => decodeStoreList(pluginData(await callPluginOp("stores.list", { cardId }))),
+  list: async (cardId) =>
+    decodeStoreList(pluginData(await callPluginOpWithPasskey("stores.list", { cardId }))),
   async read(cardId, key) {
-    const data = pluginData(await callPluginOp("stores.read", { cardId, key }));
+    const data = pluginData(await callPluginOpWithPasskey("stores.read", { cardId, key }));
     if (!isRecord(data) || typeof data.value !== "string")
       throw new Error("stores.read: the answer has no value");
     return data.value;
   },
   async set(cardId, key, value, preview) {
-    pluginData(await callPluginOp("stores.set", { cardId, key, value, preview }));
+    pluginData(await callPluginOpWithPasskey("stores.set", { cardId, key, value, preview }));
   },
   async delete(cardId, key, preview) {
-    pluginData(await callPluginOp("stores.delete", { cardId, key, preview }));
+    pluginData(await callPluginOpWithPasskey("stores.delete", { cardId, key, preview }));
   },
+  // Passive background check on map load/hover: never prompt for a passkey.
   check: async (input) => decodeEnvCheck(pluginData(await callPluginOp("stores.check", input))),
   async setBindings(cardId, bindings) {
-    pluginData(await callPluginOp("stores.set_bindings", { cardId, bindings }));
+    pluginData(await callPluginOpWithPasskey("stores.set_bindings", { cardId, bindings }));
   },
   consumers: async (cardId, candidate) =>
     decodeConsumers(
       pluginData(
-        await callPluginOp("stores.consumers", candidate === undefined ? { cardId } : { cardId, candidate }),
+        await callPluginOpWithPasskey(
+          "stores.consumers",
+          candidate === undefined ? { cardId } : { cardId, candidate },
+        ),
       ),
     ),
 };

@@ -730,6 +730,59 @@ describe("over the Worker", () => {
     ]);
   });
 
+  it("retries compose.stats and place.stats through /op/passkey/<op> when a Wire needs a passkey (K-1723)", async () => {
+    const composeData = {
+      cardId: "atuin",
+      window: "6h",
+      intervalMs: 60_000,
+      samples: [],
+      containers: [],
+      health: null,
+      previewLimits: null,
+      deploys: [],
+    };
+    const placeData = {
+      cardId: "studio",
+      window: "6h",
+      intervalMs: 60_000,
+      cpuCores: 8,
+      memTotalBytes: 16_000,
+      samples: [],
+      deploys: [],
+    };
+    const http = worker({
+      "POST /op/compose.stats": {
+        ok: false,
+        error: { code: "passkey", message: "This op needs a passkey: retry on /op/passkey/compose.stats." },
+      },
+      "POST /op/passkey/compose.stats": { ok: true, data: composeData },
+      "POST /op/place.stats": {
+        ok: false,
+        error: { code: "passkey", message: "This op needs a passkey: retry on /op/passkey/place.stats." },
+      },
+      "POST /op/passkey/place.stats": { ok: true, data: placeData },
+    });
+    expect(await source.stats.compose("atuin" as never, "6h")).toEqual(composeData);
+    expect(await source.stats.place("studio" as never, "6h")).toEqual(placeData);
+    expect(http.routes()).toEqual([
+      "POST /op/compose.stats",
+      "POST /op/passkey/compose.stats",
+      "POST /op/place.stats",
+      "POST /op/passkey/place.stats",
+    ]);
+  });
+
+  it("does not retry compose.stats through /op/passkey on a non-passkey refusal", async () => {
+    const http = worker({
+      "POST /op/compose.stats": {
+        ok: false,
+        error: { code: "refused", message: "No Wire." },
+      },
+    });
+    await expect(source.stats.compose("atuin" as never, "6h")).rejects.toThrow("No Wire.");
+    expect(http.routes()).toEqual(["POST /op/compose.stats"]);
+  });
+
   it("shows a failed read with Retry", async () => {
     worker({ "GET /api/library": { wrong: [] } });
     render(<LibraryPanel source={source} onOpenCard={noop} deleteCard={vi.fn()} onClose={noop} />);

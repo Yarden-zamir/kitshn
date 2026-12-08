@@ -10,7 +10,8 @@ import {
 } from "@kitshn/edge/history";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
-import { callOp, callPluginOp, fetchWithAuthRedirect, OpTransportError, pluginData } from "../lib/op.ts";
+import { callOp, fetchWithAuthRedirect, OpTransportError, pluginData } from "../lib/op.ts";
+import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 export interface Change {
   readonly id: string;
@@ -199,9 +200,13 @@ export interface StatsSource {
 
 export const httpStats: StatsSource = {
   compose: async (cardId, window) =>
-    pluginData(await callPluginOp("compose.stats", { cardId, window })) as StatsOpOutput<"compose.stats">,
+    pluginData(
+      await callPluginOpWithPasskey("compose.stats", { cardId, window }),
+    ) as StatsOpOutput<"compose.stats">,
   place: async (cardId, window) =>
-    pluginData(await callPluginOp("place.stats", { cardId, window })) as StatsOpOutput<"place.stats">,
+    pluginData(
+      await callPluginOpWithPasskey("place.stats", { cardId, window }),
+    ) as StatsOpOutput<"place.stats">,
 };
 
 /** The kind of a job that the Backups panel shows. */
@@ -496,7 +501,7 @@ export const httpPanelsSource: PanelsSource = {
       size: orNull(num),
     }),
   async deleteFiles(cardId) {
-    pluginData(await callPluginOp("files.delete", { cardId, path: null }));
+    pluginData(await callPluginOpWithPasskey("files.delete", { cardId, path: null }));
   },
   notifications: async () => decodeFeed(await getJson("/api/notifications")),
   async mute(kind, until) {
@@ -520,15 +525,15 @@ export const httpPanelsSource: PanelsSource = {
   // Revisit when the github plugin stores blocked runs.
   waitingRuns: async () => [],
   async allowRun(cardId, runId) {
-    pluginData(await callPluginOp("github.rerun_on_allow", { cardId, runId }));
+    pluginData(await callPluginOpWithPasskey("github.rerun_on_allow", { cardId, runId }));
   },
   stats: httpStats,
   backups: {
     async backup(cardId) {
-      pluginData(await callPluginOp("backup.run", { cardId }));
+      pluginData(await callPluginOpWithPasskey("backup.run", { cardId }));
     },
     async restore(cardId, { runId, paths }) {
-      pluginData(await callPluginOp("backup.restore", { cardId, runId, paths }));
+      pluginData(await callPluginOpWithPasskey("backup.restore", { cardId, runId, paths }));
     },
   },
 };

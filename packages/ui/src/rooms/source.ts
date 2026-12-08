@@ -14,7 +14,8 @@ import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf } from "../lib/state.ts";
-import { callOp, callPluginOp, pluginData, type CallOpOptions } from "../lib/op.ts";
+import { callOp, pluginData, type CallOpOptions } from "../lib/op.ts";
+import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
@@ -225,6 +226,6 @@ export const httpRoomsSource: RoomsSource = {
       path: null,
       contentType: file.type === "" ? "application/octet-stream" : file.type,
     };
-    pluginData(await callPluginOp("files.publish", input, file));
+    pluginData(await callPluginOpWithPasskey("files.publish", input, file));
   },
 };
