@@ -604,3 +604,27 @@ describe("Active Site split login", () => {
       expect(apps(objects).map((app) => app.domain)).toEqual(["site.example.com"]);
   });
 });
+
+describe("Active Site hook targets", () => {
+  const board = {
+    id: "board",
+    kind: "site",
+    body: {
+      hostname: "board.example.com",
+      active: { hooks: { submit: { target: { kind: "card", cardId: "site", path: "/in" } } } },
+    },
+  };
+  const tokensOf = (objects: readonly DesiredCfObject[], key: string) =>
+    ofKind(objects, "access_policy").find((policy) => policy.key === key)?.body.include;
+
+  it("admits the relay token on the app of a card that a hook calls, and on no other card", () => {
+    const graph = world([wire("w", { card: "site" }, "alice", { level: "use" })], { cards: [board] });
+    const exposures = [exposure(), { ...exposure({ kind: "r2" }, "board.example.com"), cardId: "board" as CardId }];
+    const { objects } = plan(graph, exposures, T0, "off", { relayTokenId: "token-relay" });
+    expect(tokensOf(objects, "site:tokens")).toEqual([{ service_token: { token_id: "token-relay" } }]);
+    expect(tokensOf(objects, "board:tokens")).toBeUndefined();
+    // Without a relay token, the target app keeps only its Members.
+    const without = plan(graph, exposures).objects;
+    expect(tokensOf(without, "site:tokens")).toBeUndefined();
+  });
+});

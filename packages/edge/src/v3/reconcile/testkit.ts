@@ -69,7 +69,12 @@ export function world(
     /** The kind and body of the card `site`; a `compose-app` with no body by default. */
     site?: Partial<Pick<Card, "kind" | "body">>;
     /** More cards in room `work`, placed on `mac`. */
-    cards?: ReadonlyArray<{ readonly id: string; readonly kind: string; readonly public?: boolean }>;
+    cards?: ReadonlyArray<{
+      readonly id: string;
+      readonly kind: string;
+      readonly public?: boolean;
+      readonly body?: unknown;
+    }>;
   } = {},
 ): Graph {
   const site: Card = {
@@ -86,6 +91,7 @@ export function world(
     id: card.id as CardId,
     kind: card.kind,
     placeId: "mac" as CardId,
+    ...(card.body === undefined ? {} : { body: card.body }),
   }));
   const publicIds = [
     ...(options.publicSite === true ? ["site"] : []),
@@ -134,7 +140,9 @@ export const plan = (
   exposures: readonly Exposure[],
   now = T0,
   pauseMode: PauseMode = "off",
-  more: Partial<Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost">> = {},
+  more: Partial<
+    Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost" | "relayTokenId">
+  > = {},
 ) =>
   planDesired({
     teamName: "team",

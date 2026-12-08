@@ -1,13 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_PUBLIC_RATE_LIMIT,
+  MAX_HOOKS,
   MAX_PATCH_DEPTH,
   PatchDepthError,
+  RETRY_MAX_MS,
   SHARED_SCOPE,
+  activeConfigOf,
+  hasActiveFeatures,
+  hookBody,
+  hookPathProblem,
   keyProblem,
   mergePatch,
+  parseHop,
   parseIfMatch,
   personalScope,
+  rateLimitOf,
   receives,
+  retryDelayMs,
+  takeTurnstile,
+  type HookConfig,
   type Json,
 } from "./active-site.ts";
 
@@ -50,5 +62,78 @@ describe("Active Site helpers", () => {
     expect(keyProblem("state", "me")).toBeNull();
     for (const bad of ["", "x".repeat(129), "a/b", "a\u0000b", "me", "state"])
       expect(keyProblem(bad, "shared"), bad).not.toBeNull();
+  });
+});
+
+describe("Active Site hooks", () => {
+  const card = { kind: "card", cardId: "t3", path: "/api/hooks/x" };
+  const decode = (hooks: unknown) => activeConfigOf({ active: { hooks } });
+
+  it("decodes hook configs, and turns any invalid one into a plain static site", () => {
+    const config = decode({
+      submit: { target: card, delivery: "queue", maxAttempts: 20, rateLimit: false },
+      notify: {
+        target: { kind: "external", urlStore: { storeId: "vault", key: "URL" }, method: "PUT" },
+        envelope: "raw",
+        turnstile: { secretStore: { storeId: "vault", key: "TURNSTILE" } },
+      },
+    });
+    expect(hasActiveFeatures(config)).toBe(true);
+    expect(hasActiveFeatures(decode({}))).toBe(false);
+    const invalid = [
+      { "Bad-Name": { target: card } },
+      { x: { target: { ...card, path: "relative" } } },
+      { x: { target: { ...card, method: "GET" } } },
+      { x: { target: { kind: "external", url: "https://example.org" } } },
+      { x: { target: card, maxAttempts: 51 } },
+      { x: { target: card, maxBodyBytes: 1_048_577 } },
+      { x: { target: card, rateLimit: { max: 0, windowSec: 60 } } },
+      Object.fromEntries(Array.from({ length: MAX_HOOKS + 1 }, (_, i) => [`h${i}`, { target: card }])),
+    ];
+    for (const hooks of invalid) expect(decode(hooks), JSON.stringify(hooks).slice(0, 80)).toBeNull();
+  });
+
+  it("keeps a card path on the card's own origin", () => {
+    expect(hookPathProblem("/api/hooks/x?y=1")).toBeNull();
+    for (const path of ["api", "//evil.com/x", "/a/../b", "/a\\b", "/a#b", "/a b", "/a\u0000"])
+      expect(hookPathProblem(path), path).not.toBeNull();
+  });
+
+  it("reads the hop count, backs off up to an hour, and rate-limits only public-use sites by default", () => {
+    expect([parseHop(null), parseHop("2"), parseHop("-1"), parseHop("1.5"), parseHop("02")]).toEqual([
+      0,
+      2,
+      "invalid",
+      "invalid",
+      "invalid",
+    ]);
+    expect([1, 2, 3].map(retryDelayMs)).toEqual([10_000, 20_000, 40_000]);
+    expect(retryDelayMs(30)).toBe(RETRY_MAX_MS);
+    const hook = { target: card } as HookConfig;
+    expect(rateLimitOf(hook, true)).toEqual(DEFAULT_PUBLIC_RATE_LIMIT);
+    expect(rateLimitOf(hook, false)).toBeNull();
+    expect(rateLimitOf({ ...hook, rateLimit: false }, true)).toBeNull();
+    expect(rateLimitOf({ ...hook, rateLimit: { max: 2, windowSec: 5 } }, false)).toEqual({ max: 2, windowSec: 5 });
+  });
+
+  it("wraps the payload in the kitshn envelope, or sends it raw, and takes the Turnstile field out", () => {
+    const call = {
+      actor: { principalId: "id-ana", name: "Ana", kind: "identity", sets: ["crew"] },
+      cardId: "board",
+      hook: "submit",
+      at: Date.UTC(2026, 0, 2),
+      payload: { summary: "done" },
+    };
+    expect(hookBody(undefined, call)).toEqual({
+      actor: { principalId: "id-ana", name: "Ana", kind: "identity", sets: ["crew"] },
+      cardId: "board",
+      hook: "submit",
+      at: "2026-01-02T00:00:00.000Z",
+      payload: { summary: "done" },
+    });
+    expect(hookBody("raw", call)).toEqual({ summary: "done" });
+    expect(takeTurnstile(null, { _turnstile: "tok", a: 1 })).toEqual({ token: "tok", payload: { a: 1 } });
+    expect(takeTurnstile("head", { _turnstile: "tok" })).toEqual({ token: "head", payload: {} });
+    expect(takeTurnstile(null, [1])).toEqual({ token: null, payload: [1] });
   });
 });

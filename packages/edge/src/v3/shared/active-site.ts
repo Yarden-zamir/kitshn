@@ -107,7 +107,12 @@ export const HookConfigSchema = Schema.Struct({
 });
 export type HookConfig = typeof HookConfigSchema.Type;
 
-const HookName = Schema.String.check(Schema.isPattern(HOOK_NAME_PATTERN));
+// A key schema with a pattern would drop a bad name silently, so a filter refuses the whole record instead.
+const HookNames = Schema.makeFilter(
+  (hooks: Readonly<Record<string, unknown>>) =>
+    Object.keys(hooks).every((name) => HOOK_NAME_PATTERN.test(name)) ||
+    "A hook name is a lowercase slug (a-z, 0-9, _ and -, at most 64 characters).",
+);
 
 /** The optional `active` key of a `site` card body. A missing key, or every feature off, is a plain static site. */
 export const ActiveConfigSchema = Schema.Struct({
@@ -118,7 +123,9 @@ export const ActiveConfigSchema = Schema.Struct({
   /** The WebSocket at `/_kitshn/live`: KV changes, presence and hook deliveries. */
   live: Schema.optionalKey(Schema.Boolean),
   /** Outgoing hooks at `/_kitshn/hook/<name>`. */
-  hooks: Schema.optionalKey(Schema.Record(HookName, HookConfigSchema).check(Schema.isMaxProperties(MAX_HOOKS))),
+  hooks: Schema.optionalKey(
+    Schema.Record(Schema.String, HookConfigSchema).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
+  ),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
