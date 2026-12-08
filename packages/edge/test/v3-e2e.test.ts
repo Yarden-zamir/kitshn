@@ -4799,7 +4799,9 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       const socket = (await send(who, "/ws", { headers: { upgrade: "websocket" } })).webSocket!;
       socket.accept();
       const events: Array<{ type: string; placeId?: string; status?: unknown }> = [];
-      socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
+      socket.addEventListener("message", (event) => {
+        events.push(JSON.parse(String(event.data)));
+      });
       return { socket, events };
     };
     const owner = await tabOf("owner");
