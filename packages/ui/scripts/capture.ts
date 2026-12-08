@@ -36,8 +36,10 @@ interface View {
  * studio in its card panel.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
  * "Out of date" banner of riffle after Redeploy.
- * `lens-links`: the Links lens with notes-api under the pointer. `lens-access`: the Access overview.
- * `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to studio.
+ * `lens-links`: the Links lens with its topbar popover open and notes-api under the pointer. `lens-peers`: only the
+ * peer links, popover shut, with the machine pi under the pointer (its Room arrow to Home lab). `lens-access`: the
+ * Access overview. `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to
+ * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
  */
 type Shot =
   | "fit"
@@ -69,9 +71,11 @@ type Shot =
   | "zone"
   | "new-room"
   | "lens-links"
+  | "lens-peers"
   | "lens-access"
   | "lens-access-member"
   | "lens-placement"
+  | "panels-menu"
   | "stats"
   | "machine-stats"
   | "deployments"
@@ -88,6 +92,7 @@ const UI_SHOTS = [
   "join",
   "zone",
   "new-room",
+  "panels-menu",
   "stats",
   "machine-stats",
 ] as const satisfies readonly Shot[];
@@ -104,6 +109,7 @@ const EXEC_SHOTS = [
 ] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
   "lens-links",
+  "lens-peers",
   "lens-access",
   "lens-access-member",
   "lens-placement",
@@ -242,7 +248,7 @@ async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
 }
 
 async function shootHistory(page: Page, split: boolean) {
-  await page.getByRole("button", { name: "Panels ▾" }).click();
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.getByRole("menuitem", { name: "History" }).click();
   const panel = page.getByRole("dialog", { name: "History" });
   const list = panel.getByRole("list", { name: "History" });
@@ -332,11 +338,14 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
       await page.getByRole("menuitem", { name: "New Card" }).click();
       await page.getByRole("dialog", { name: "New Card" }).getByLabel("Name").fill("flags");
     }
+  } else if (shot === "panels-menu") {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("menu", { name: "Panels" }).waitFor();
   } else if (shot === "palette") {
     await page.getByRole("button", { name: "Find" }).click();
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
   } else if (shot === "machines") {
-    await page.getByRole("button", { name: "Panels ▾" }).click();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page.getByRole("menuitem", { name: "Machines" }).click();
     const panel = page.getByRole("dialog", { name: "Machines" });
     await panel.getByRole("button", { name: "Details of studio" }).click();
@@ -367,7 +376,7 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
 }
 
 async function shootLens(page: Page, shot: (typeof LENS_SHOTS)[number]) {
-  // The demo's New Ask toast sits over the lens sheet of a phone: wait for it and close it.
+  // The demo's New Ask toast sits over the map of a phone: wait for it and close it.
   const dismiss = page.getByRole("button", { name: "Dismiss" });
   await dismiss.waitFor({ timeout: 4000 }).then(
     () => dismiss.click(),
@@ -375,20 +384,28 @@ async function shootLens(page: Page, shot: (typeof LENS_SHOTS)[number]) {
   );
   await page.getByRole("button", { name: "Fit", exact: true }).click();
   await page.waitForTimeout(350);
-  // A phone opens the lens dock as a sheet from the pager.
-  const pagerLens = page.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Lens:/ });
-  if (await pagerLens.isVisible()) await pagerLens.click();
-  const dock = page.getByRole("toolbar", { name: "Lenses" });
-  const lens = shot === "lens-links" ? "Links" : shot === "lens-placement" ? "Placement" : "Access";
-  await dock.getByRole("button", { name: new RegExp(`^${lens} lens`) }).click();
+  await page.getByRole("button", { name: /^Lens: / }).click();
+  const menu = page.getByRole("dialog", { name: "Lenses" });
+  const lens =
+    shot === "lens-links" || shot === "lens-peers"
+      ? "Links"
+      : shot === "lens-placement"
+        ? "Placement"
+        : "Access";
+  await menu.getByRole("button", { name: new RegExp(`^${lens} lens`) }).click();
   if (shot === "lens-access-member") {
-    await dock.getByRole("button", { name: /^Who/ }).click();
+    await menu.getByRole("button", { name: /^Who/ }).click();
     await page.getByRole("menuitem", { name: "sam", exact: true }).click();
   } else if (shot === "lens-placement") {
-    await dock.getByRole("button", { name: /^Where/ }).click();
+    await menu.getByRole("button", { name: /^Machine/ }).click();
     await page.getByRole("menuitem", { name: "@studio" }).click();
-  } else if (shot === "lens-links" && !(await pagerLens.isVisible())) {
+  } else if (shot === "lens-links") {
     await page.locator('[data-card="notes-api"]').dispatchEvent("pointerover", { bubbles: true });
+  } else if (shot === "lens-peers") {
+    await menu.getByRole("button", { name: "Stores", exact: true }).click();
+    await menu.getByRole("button", { name: "Needs", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.locator('[data-card="pi"]').dispatchEvent("pointerover", { bubbles: true });
   }
 }
 
@@ -426,7 +443,7 @@ async function shoot(page: Page, shot: Shot) {
     if (box) await games.hover({ position: { x: box.width - 30, y: box.height - 20 } });
   }
   if (shot === "settings") {
-    await page.getByRole("button", { name: "Panels ▾" }).click();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
     await page.getByRole("heading", { name: "Settings" }).waitFor();
   }

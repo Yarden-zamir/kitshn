@@ -275,11 +275,11 @@
   letter-spacing: 0.04em;
   color: var(--muted);
 }
-.lens-seg {
+.seg.lens-seg {
   display: grid;
   grid-template-columns: 1fr 1fr;
 }
-.lens-seg button {
+.seg.lens-seg button {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;

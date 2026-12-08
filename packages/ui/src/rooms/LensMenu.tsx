@@ -264,7 +264,9 @@ function LensPopover(props: PopoverProps) {
       const rect = opener.current?.getBoundingClientRect();
       if (!element || !rect) return;
       const width = element.offsetWidth;
-      element.style.top = `${rect.bottom + 6}px`;
+      // Below the whole topbar: on a phone it wraps, and a second row may sit under the Eye button.
+      const below = opener.current?.closest(".topbar")?.getBoundingClientRect().bottom ?? rect.bottom;
+      element.style.top = `${below + 6}px`;
       element.style.left = `${Math.max(EDGE, Math.min(rect.right - width, window.innerWidth - width - EDGE))}px`;
     };
     place();
