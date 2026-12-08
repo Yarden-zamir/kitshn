@@ -1485,13 +1485,16 @@ function joinMachine(
 ): OpOutput<"machine.join"> {
   const roomId = input.roomId ?? null;
   if (roomId !== null) getRoom(graph, roomId);
+  // Known before the machine trades the code, so the map can follow the new place card as it lands.
+  const placeId = crypto.randomUUID() as CardId;
   const expiresAt = storeJoin(
     sql,
     code,
+    placeId,
     { name: input.name ?? null, roomId, createdBy: caller.memberId, createdPasskey: caller.passkey },
     now,
   );
-  return { token: code.token, expiresAt, roomId: roomId ?? PRIVATE_ROOM_ID };
+  return { token: code.token, expiresAt, roomId: roomId ?? PRIVATE_ROOM_ID, placeId };
 }
 
 /**

@@ -783,7 +783,7 @@ export function demoRoomsSource({
         return refuse("not-found", `No Room ${roomId}.`);
       joinCodes += 1;
       const token = `kjt_demo${String(joinCodes).padStart(4, "0")}`;
-      return { ok: true, data: { token, expiresAt: Date.now() + HOUR, roomId } };
+      return { ok: true, data: { token, expiresAt: Date.now() + HOUR, roomId, placeId: `demo-join-${joinCodes}` } };
     }
     if (
       call.name === "wire.set" &&

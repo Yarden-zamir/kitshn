@@ -14,7 +14,7 @@ import {
   type RoomId,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { fingerprintOf, parsePublicKey, sealJoin } from "../shared/machine.ts";
+import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "../shared/machine.ts";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
@@ -37,12 +37,34 @@ const JOIN_TOKEN_NAME = "join-token";
 const RESET_KEY_SUFFIX = "/reset-key";
 
 export const JOIN_KIND = "join";
+/** `plugin_kv` rows keyed by service token id: the tokens of join codes that ended unused. */
+export const JOIN_ORPHAN_KIND = "join-orphan";
+/** An orphan token that Cloudflare keeps refusing to delete is logged and forgotten after this many tries. */
+const ORPHAN_ATTEMPTS = 6;
+const ORPHAN_RETRY_MS = 60_000;
 const REKEY_KIND = "rekey";
 /** A join code and a rekey code work this long. */
 export const JOIN_TOKEN_TTL_MS = 60 * 60 * 1000;
 
+/** The Cloudflare answers of the machine provisioning that the join reads. */
+const ServiceToken = Schema.Struct({
+  id: Schema.String,
+  client_id: Schema.String,
+  client_secret: Schema.String,
+});
+type ServiceToken = typeof ServiceToken.Type;
+const Tunnel = Schema.Struct({ id: Schema.String });
+
+const Box = Schema.Struct({ iv: Schema.String, sealed: Schema.String });
+/** The service token that `prewarmJoin` made for a code: its id in the clear for cleanup, the rest sealed with the code. */
+const PrewarmedToken = Schema.Struct({ id: Schema.String, box: Box });
+
 const JoinRecord = Schema.Struct({
   name: Schema.NullOr(Schema.String),
+  /** The id of the place card that this code makes, known from the start so the map can follow it. Optional for older codes. */
+  placeId: Schema.optionalKey(Schema.String),
+  /** The Access service token made with the code, so it propagates while the user runs the command. */
+  token: Schema.optionalKey(PrewarmedToken),
   /** The Room of the place card; missing: Private. Optional so a code made before Rooms took codes stays valid. */
   roomId: Schema.optionalKey(Schema.String),
   createdBy: Schema.String,
@@ -60,18 +82,14 @@ const Code = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
 const ExchangeInput = Schema.Struct({ code: Code, publicKey: Schema.Unknown });
 const RekeyInput = Schema.Struct({ code: Code, machineId: Schema.String, publicKey: Schema.Unknown });
 
-/** The Cloudflare answers of the machine provisioning that the join reads. */
-const ServiceToken = Schema.Struct({
-  id: Schema.String,
-  client_id: Schema.String,
-  client_secret: Schema.String,
-});
-const Tunnel = Schema.Struct({ id: Schema.String });
-
 const encoder = new TextEncoder();
 const encode = (value: unknown) => encoder.encode(JSON.stringify(value)).buffer as ArrayBuffer;
 const decodeJoin = (blob: ArrayBuffer) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(JoinRecord))(new TextDecoder().decode(blob));
+/** A service token of a join code that nobody used, which the alarm deletes from Access. */
+const Orphan = Schema.Struct({ attempts: Schema.Int, retryAt: Schema.Int });
+const decodeOrphan = (blob: ArrayBuffer) =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(Orphan))(new TextDecoder().decode(blob));
 const decodeRekey = (blob: ArrayBuffer) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(RekeyRecord))(new TextDecoder().decode(blob));
 const newCode = (prefix: string) => `${prefix}${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
@@ -144,6 +162,7 @@ export async function newJoinCode(): Promise<{ readonly token: string; readonly 
 export function storeJoin(
   sql: SqlStorage,
   code: { readonly hash: string },
+  placeId: CardId,
   join: {
     readonly name: string | null;
     readonly roomId: RoomId | null;
@@ -155,15 +174,141 @@ export function storeJoin(
   const expiresAt = now + JOIN_TOKEN_TTL_MS;
   const record: typeof JoinRecord.Type = {
     name: join.name,
+    placeId,
     ...(join.roomId === null ? {} : { roomId: join.roomId }),
     createdBy: join.createdBy,
     createdPasskey: join.createdPasskey,
     createdAt: now,
     expiresAt,
   };
-  sweep(sql, JOIN_KIND, decodeJoin, now);
+  sweepJoins(sql, now);
   store.putPluginKv(sql, JOIN_KIND, code.hash, encode(record));
   return expiresAt;
+}
+
+/** Puts a service token on the queue that the alarm deletes from Access. */
+function orphanToken(sql: SqlStorage, tokenId: string, now: number) {
+  store.putPluginKv(sql, JOIN_ORPHAN_KIND, tokenId, encode({ attempts: 0, retryAt: now }));
+}
+
+/** Drops a join code that ends unused; its pre-made service token goes to the alarm for deletion. */
+function dropJoin(sql: SqlStorage, hash: string, record: typeof JoinRecord.Type, now: number) {
+  store.deletePluginKv(sql, JOIN_KIND, hash);
+  if (record.token !== undefined) orphanToken(sql, record.token.id, now);
+}
+
+/** Drops the join codes that ended, so their rows stay few and their service tokens go. */
+export function sweepJoins(sql: SqlStorage, now: number) {
+  for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
+    "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+    JOIN_KIND,
+  )) {
+    const record = decodeJoin(row.blob);
+    if (record.expiresAt <= now) dropJoin(sql, row.scope_key, record, now);
+  }
+}
+
+/**
+ * When the alarm has join work: the end of a code that holds a service token, or the retry of an orphan token. null:
+ * none, so an object with no open code never wakes for it.
+ */
+export function nextJoinDue(sql: SqlStorage): number | null {
+  const times: number[] = [];
+  for (const row of sql.exec<{ plugin_kind: string; blob: ArrayBuffer }>(
+    "SELECT plugin_kind, blob FROM plugin_kv WHERE plugin_kind IN (?, ?)",
+    JOIN_KIND,
+    JOIN_ORPHAN_KIND,
+  )) {
+    if (row.plugin_kind === JOIN_ORPHAN_KIND) times.push(decodeOrphan(row.blob).retryAt);
+    else {
+      const record = decodeJoin(row.blob);
+      if (record.token !== undefined) times.push(record.expiresAt);
+    }
+  }
+  return times.length === 0 ? null : Math.min(...times);
+}
+
+/**
+ * The alarm step: ends the codes that expired, then deletes the service tokens of unused codes from Access. A failed
+ * delete waits longer each time and is forgotten (and logged) after `ORPHAN_ATTEMPTS`, so it never spins the alarm.
+ */
+export async function cleanJoins(sql: SqlStorage, account: AccountApi | null, now: number): Promise<void> {
+  sweepJoins(sql, now);
+  if (account === null) return;
+  const due = [
+    ...sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
+      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
+      JOIN_ORPHAN_KIND,
+    ),
+  ]
+    .map((row) => ({ tokenId: row.scope_key, orphan: decodeOrphan(row.blob) }))
+    .filter(({ orphan }) => orphan.retryAt <= now);
+  await Promise.all(
+    due.map(async ({ tokenId, orphan }) => {
+      try {
+        await account.call("DELETE", `/accounts/${account.accountId}/access/service_tokens/${tokenId}`);
+        store.deletePluginKv(sql, JOIN_ORPHAN_KIND, tokenId);
+      } catch (deleteError) {
+        const attempts = orphan.attempts + 1;
+        if (attempts >= ORPHAN_ATTEMPTS) {
+          console.error(
+            `v3 service token ${tokenId} of an unused join code not deleted; giving up`,
+            deleteError,
+          );
+          store.deletePluginKv(sql, JOIN_ORPHAN_KIND, tokenId);
+          return;
+        }
+        const retryAt = now + ORPHAN_RETRY_MS * 2 ** orphan.attempts;
+        store.putPluginKv(sql, JOIN_ORPHAN_KIND, tokenId, encode({ attempts, retryAt }));
+      }
+    }),
+  );
+}
+
+/**
+ * After `machine.join` answered: makes the Access service token of the new machine now, so Cloudflare has it ready by
+ * the time the machine trades the code (`exchangeJoin` reuses it). The secret is sealed with the code, which the
+ * Worker never stores. A failure leaves the code as it was; the trade then makes the token itself.
+ */
+export async function prewarmJoin(
+  storage: Pick<DurableObjectStorage, "sql">,
+  account: AccountApi | null,
+  code: string,
+  now: number,
+): Promise<boolean> {
+  const sql = storage.sql;
+  if (account === null) return false;
+  const hash = await sha256Hex(code);
+  const before = store.getPluginKv(sql, JOIN_KIND, hash);
+  const placeId = before === null ? undefined : decodeJoin(before).placeId;
+  if (placeId === undefined) return false;
+  let token: ServiceToken;
+  try {
+    token = await createServiceToken(account, placeId as CardId);
+  } catch (tokenError) {
+    console.error(`v3 service token of the join of ${placeId} not made ahead`, tokenError);
+    return false;
+  }
+  const box = await sealWithCode(code, token);
+  // The machine may have traded the code (or it ended) while Cloudflare answered: then no code holds the token.
+  const after = store.getPluginKv(sql, JOIN_KIND, hash);
+  const record = after === null ? null : decodeJoin(after);
+  if (record === null || record.placeId !== placeId || record.token !== undefined) {
+    orphanToken(sql, token.id, now);
+    return false;
+  }
+  store.putPluginKv(sql, JOIN_KIND, hash, encode({ ...record, token: { id: token.id, box } }));
+  return true;
+}
+
+/** The pre-made token of a code, or null when it has none or it does not open with this code. */
+async function prewarmedToken(code: string, record: typeof JoinRecord.Type): Promise<ServiceToken | null> {
+  if (record.token === undefined) return null;
+  try {
+    return Schema.decodeUnknownSync(ServiceToken)(await openWithCode(code, record.token.box));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -190,18 +335,27 @@ function joinRefusal(graph: Graph, record: typeof JoinRecord.Type, now: number):
     : null;
 }
 
-/** The Access service token and the remotely managed tunnel of a new machine (K-107, K-603). */
-async function provision(account: AccountApi, placeId: CardId) {
+/** The Access service token of a new machine (K-107). */
+async function createServiceToken(account: AccountApi, placeId: CardId): Promise<ServiceToken> {
+  return Schema.decodeUnknownSync(ServiceToken)(
+    await account.call("POST", `/accounts/${account.accountId}/access/service_tokens`, {
+      name: `kitshn machine ${placeId}`,
+      duration: "forever",
+    }),
+  );
+}
+
+/**
+ * The Access service token and the remotely managed tunnel of a new machine (K-107, K-603). A pre-made token is used
+ * as it is, and `undo` leaves it: it belongs to the join code until the code ends.
+ */
+async function provision(account: AccountApi, placeId: CardId, prewarmed: ServiceToken | null) {
   const base = `/accounts/${account.accountId}`;
   const made: Array<() => Promise<unknown>> = [];
   try {
-    const token = Schema.decodeUnknownSync(ServiceToken)(
-      await account.call("POST", `${base}/access/service_tokens`, {
-        name: `kitshn machine ${placeId}`,
-        duration: "forever",
-      }),
-    );
-    made.push(() => account.call("DELETE", `${base}/access/service_tokens/${token.id}`));
+    const token = prewarmed ?? (await createServiceToken(account, placeId));
+    if (prewarmed === null)
+      made.push(() => account.call("DELETE", `${base}/access/service_tokens/${token.id}`));
     const tunnel = Schema.decodeUnknownSync(Tunnel)(
       await account.call("POST", `${base}/cfd_tunnel`, {
         name: `kitshn ${placeId}`,
@@ -244,22 +398,24 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   if (blob === null) return answer(refuse(404, "This join code is not valid, or someone used it already."));
   const record = decodeJoin(blob);
   if (record.expiresAt <= now) {
-    store.deletePluginKv(sql, JOIN_KIND, hash);
+    dropJoin(sql, hash, record, now);
     return answer(refuse(410, "This join code expired. Make a new one with Add machine."));
   }
   if (account === null)
     return answer(refuse(503, "kitshn has no Cloudflare API token here, so no machine joins."));
   const refusal = joinRefusal(loadGraph(sql), record, now);
   if (refusal !== null) {
-    store.deletePluginKv(sql, JOIN_KIND, hash);
+    dropJoin(sql, hash, record, now);
     return answer(refuse(403, refusal));
   }
   store.deletePluginKv(sql, JOIN_KIND, hash);
 
-  const placeId = crypto.randomUUID() as CardId;
+  // A code from before `machine.join` named its place, or with no pre-made token, makes them here.
+  const placeId = (record.placeId ?? crypto.randomUUID()) as CardId;
+  const prewarmed = await prewarmedToken(input.value.code, record);
   let made;
   try {
-    made = await provision(account, placeId);
+    made = await provision(account, placeId, prewarmed);
   } catch (provisionError) {
     console.error(`v3 join of ${placeId} failed`, provisionError);
     store.putPluginKv(sql, JOIN_KIND, hash, blob);
@@ -283,6 +439,7 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
   if (lateRefusal !== null) {
     await made.undo();
     if (late !== null) store.putPluginKv(sql, JOIN_KIND, hash, blob);
+    else if (prewarmed !== null) orphanToken(sql, prewarmed.id, now);
     return answer(refuse(late !== null ? 423 : 403, lateRefusal));
   }
   let changeId: ChangeId;

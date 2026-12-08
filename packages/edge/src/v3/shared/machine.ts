@@ -239,21 +239,36 @@ const joinKey = async (code: string) =>
     ["encrypt", "decrypt"],
   );
 
-export async function sealJoin(code: string, secrets: JoinSecrets): Promise<{ iv: string; sealed: string }> {
+/** A box that only the holder of a join code opens: the join secrets, or a value the Worker keeps for that code. */
+export interface SealedBox {
+  readonly iv: string;
+  readonly sealed: string;
+}
+
+/** Encrypts any JSON value with a key from a join code (AES-GCM, a new IV each time). */
+export async function sealWithCode(code: string, value: unknown): Promise<SealedBox> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const sealed = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv },
     await joinKey(code),
-    bytes(JSON.stringify(secrets)),
+    bytes(JSON.stringify(value)),
   );
   return { iv: base64(iv), sealed: base64(new Uint8Array(sealed)) };
 }
 
-export async function openJoin(code: string, box: { iv: string; sealed: string }): Promise<JoinSecrets> {
+/** Decrypts a box of `sealWithCode`; it throws for another code. The caller checks the shape of the value. */
+export async function openWithCode(code: string, box: SealedBox): Promise<unknown> {
   const plain = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: unbase64(box.iv) },
     await joinKey(code),
     unbase64(box.sealed),
   );
-  return JSON.parse(new TextDecoder().decode(plain)) as JoinSecrets;
+  return JSON.parse(new TextDecoder().decode(plain)) as unknown;
+}
+
+export const sealJoin = (code: string, secrets: JoinSecrets): Promise<SealedBox> =>
+  sealWithCode(code, secrets);
+
+export async function openJoin(code: string, box: SealedBox): Promise<JoinSecrets> {
+  return (await openWithCode(code, box)) as JoinSecrets;
 }
