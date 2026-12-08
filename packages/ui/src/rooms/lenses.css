@@ -294,7 +294,7 @@
   border-radius: var(--r-tag);
 }
 .lens-seg button[aria-pressed="true"] .lens-kbd {
-  color: var(--accent-fg);
+  color: inherit;
   border-color: currentColor;
 }
 .lens-row {

@@ -238,6 +238,10 @@ body,
     animation: none;
   }
 }
+/* The hamburger stays at the right end of its row, also when a phone wraps the topbar. */
+.topbar > .tip-anchor:has(> .top-menu) {
+  margin-left: auto;
+}
 /* The menu at the right end of the topbar grows from its right corner. */
 .menu.end {
   transform-origin: top right;

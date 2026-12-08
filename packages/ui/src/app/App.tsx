@@ -663,6 +663,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               ref={panelButton}
               size="sm"
               icon
+              className="top-menu"
               aria-label="Menu"
               aria-haspopup="menu"
               aria-expanded={panelMenu !== null}
