@@ -21,11 +21,11 @@ export interface PlaceStatsProps {
 }
 
 export function PlaceStats(props: PlaceStatsProps) {
-  const [asked, setAsked] = useState(false);
-  return props.passive || asked ? (
+  const [askedFor, setAskedFor] = useState<CardId | null>(null);
+  return props.passive || askedFor === props.placeId ? (
     <PlaceStatsRead {...props} />
   ) : (
-    <StatsPrompt title={props.name} className="machine-section" onLoad={() => setAsked(true)} />
+    <StatsPrompt title={props.name} className="machine-section" onLoad={() => setAskedFor(props.placeId)} />
   );
 }
 

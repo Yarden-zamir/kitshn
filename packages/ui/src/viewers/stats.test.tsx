@@ -144,4 +144,45 @@ describe("passive metrics", () => {
     expect(stats.compose).toHaveBeenCalledWith("minecraft", "6h");
     expect(stats.place).not.toHaveBeenCalled();
   });
+
+  it("resets the Load metrics prompt when switching to another card or machine", async () => {
+    const stats = source();
+    const { rerender } = render(
+      <>
+        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} passive={false} />
+        <PlaceStats placeId={C("studio")} name="studio" stats={stats} passive={false} />
+      </>,
+    );
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Metrics of minecraft" })).getByRole("button", {
+        name: "Load metrics",
+      }),
+    );
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Metrics of studio" })).getByRole("button", {
+        name: "Load metrics",
+      }),
+    );
+    expect(stats.compose).toHaveBeenCalledTimes(1);
+    expect(stats.place).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <>
+        <CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} passive={false} />
+        <PlaceStats placeId={C("pi")} name="pi" stats={stats} passive={false} />
+      </>,
+    );
+    expect(
+      within(screen.getByRole("region", { name: "Metrics of riffle" })).getByRole("button", {
+        name: "Load metrics",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByRole("region", { name: "Metrics of pi" })).getByRole("button", {
+        name: "Load metrics",
+      }),
+    ).toBeTruthy();
+    expect(stats.compose).toHaveBeenCalledTimes(1);
+    expect(stats.place).toHaveBeenCalledTimes(1);
+  });
 });
