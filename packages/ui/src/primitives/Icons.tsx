@@ -71,6 +71,8 @@ const ICONS = {
     </>
   ),
   bell: <path d="M4 11.25V7a4 4 0 0 1 8 0v4.25l1.25 1.5H2.75zM6.5 14.5h3" />,
+  inbox: <path d="M1.75 9.25 3.5 2.75h9l1.75 6.5v4H1.75zM1.75 9.25H5.5L6.5 11h3l1-1.75h3.75" />,
+  menu: <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />,
   person: (
     <>
       <circle cx="8" cy="5" r="2.75" />

@@ -19,7 +19,6 @@ import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
 import { canRunPassive } from "../lib/passive.ts";
-import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
@@ -57,7 +56,6 @@ import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { glyph } from "../rooms/RoomCard.tsx";
-import { pendingMoves } from "../rooms/pending-moves.ts";
 import { publicCalls } from "../rooms/apply.ts";
 import { publicGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
@@ -94,12 +92,8 @@ const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }
   closed: { dot: "offline", text: "Offline" },
 };
 
-/** The theme button turns Auto → Light → Dark → Auto. */
-const THEMES = {
-  system: { label: "Auto", icon: "auto", next: "light" },
-  light: { label: "Light", icon: "sun", next: "dark" },
-  dark: { label: "Dark", icon: "moon", next: "system" },
-} as const satisfies Record<Theme, { label: string; icon: IconName; next: Theme }>;
+/** The icon of each theme, for the `Toggle theme` entry of the palette. Settings holds the theme control. */
+const THEME_ICON: Record<Theme, IconName> = { system: "auto", light: "sun", dark: "moon" };
 
 /** Card kinds that hold a file, so their panel shows the upload viewer. */
 const FILE_KINDS = new Set(["file", "site"]);
@@ -214,6 +208,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
   const [removedApps, setRemovedApps] = useState<ReadonlySet<CardId>>(NO_CARDS);
   const panelButton = useRef<HTMLButtonElement>(null);
+  /** The topbar slot where the map renders its lens menu. */
+  const [lensHost, setLensHost] = useState<HTMLSpanElement | null>(null);
   /** Jobs and uploads by id, the last changed last. */
   const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
   const map = useRef<RoomsMapHandle>(null);
@@ -402,12 +398,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
-  /** The map toggle next to Inbox shows only while a move waits: other Asks draw nothing on the map. */
-  const hasPendingMoves = useMemo(
-    () => ready !== null && pendingMoves(ready, asks, myAsks, now).length > 0,
-    [ready, asks, myAsks, now],
-  );
-  const { pendingOnMap } = useUiPrefs();
   const cardActivity = useMemo(() => byCard(activities.values()), [activities]);
   const looseJobs = useMemo(
     () => [...activities.values()].filter((each) => each.cardId === null && isRunning(each)).length,
@@ -516,7 +506,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       id: "theme",
       group: "Action",
       label: "Toggle theme",
-      icon: <Icon name={THEMES[otherTheme(theme)].icon} />,
+      icon: <Icon name={THEME_ICON[otherTheme(theme)]} />,
       keywords: "dark light",
       run: () => changeTheme(otherTheme(theme)),
     },
@@ -633,19 +623,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           >
             <Icon name="plus" /> <span className="top-label">New</span>
           </Button>
-          <Button
-            ref={panelButton}
-            size="sm"
-            aria-haspopup="menu"
-            aria-expanded={panelMenu !== null}
-            disabled={ready === null}
-            onClick={() => {
-              const rect = panelButton.current?.getBoundingClientRect();
-              setPanelMenu(panelMenu || !rect ? null : { x: rect.left, y: rect.bottom + 4 });
-            }}
-          >
-            Panels ▾
-          </Button>
+          <span className="lens-slot" ref={setLensHost} />
           <Button
             size="sm"
             aria-label="Who"
@@ -655,30 +633,23 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           >
             <Icon name="people" /> <span className="top-label">Who</span>
           </Button>
-          <span className="btn-pair">
+          <Tooltip content="Inbox">
             <Button
               size="sm"
+              icon
+              className="top-inbox"
+              aria-label={asks.length === 0 ? "Inbox" : `Inbox, ${asks.length} waiting`}
               pressed={inboxOpen}
               onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}
             >
-              Inbox <span className="badge">{asks.length}</span>
+              <Icon name="inbox" />
+              {asks.length > 0 && (
+                <span className="badge" aria-hidden="true">
+                  {asks.length}
+                </span>
+              )}
             </Button>
-            {hasPendingMoves && (
-              <Tooltip
-                content={pendingOnMap ? "Hide pending moves on the map." : "Show pending moves on the map."}
-              >
-                <Button
-                  size="sm"
-                  icon
-                  aria-label="Pending moves on map"
-                  pressed={pendingOnMap}
-                  onClick={() => writeUiPrefs({ pendingOnMap: !pendingOnMap })}
-                >
-                  <Icon name="eye" />
-                </Button>
-              </Tooltip>
-            )}
-          </span>
+          </Tooltip>
           <Tooltip content="Undo your last change on the map.">
             <Button size="sm" disabled={!store.canUndo} onClick={store.undo}>
               Undo
@@ -687,14 +658,21 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
             <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
           </Tooltip>
-          <Tooltip content={`Theme: ${THEMES[theme].label}. Click for ${THEMES[THEMES[theme].next].label}.`}>
+          <Tooltip content="Panels & settings">
             <Button
+              ref={panelButton}
               size="sm"
               icon
-              aria-label={`Theme: ${THEMES[theme].label}`}
-              onClick={() => changeTheme(THEMES[theme].next)}
+              aria-label="Menu"
+              aria-haspopup="menu"
+              aria-expanded={panelMenu !== null}
+              disabled={ready === null}
+              onClick={() => {
+                const rect = panelButton.current?.getBoundingClientRect();
+                setPanelMenu(panelMenu || !rect ? null : { x: rect.right, y: rect.bottom + 4 });
+              }}
             >
-              <Icon name={THEMES[theme].icon} />
+              <Icon name="menu" />
             </Button>
           </Tooltip>
         </header>
@@ -745,6 +723,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onInspectMember={inspectMember}
               onNewMember={newMemberFor}
               ref={map}
+              lensHost={lensHost}
             />
             {panel === "who" && (
               <WhoPanel
@@ -972,6 +951,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         {panelMenu && (
           <MenuPopover
             label="Panels"
+            align="end"
             anchor={panelMenu}
             opener={panelButton}
             onClose={(refocus) => {

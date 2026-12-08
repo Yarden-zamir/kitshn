@@ -262,10 +262,10 @@ describe("matrix diffs", () => {
   it("diffs a Folder move, and changes nothing for cards that stay in their Room", () => {
     const g = graph();
     const media = g.rooms.get(room("media"))!;
-    // family keeps use through Games; the asks Wire of claude-laptop sits on Home lab only.
+    // family keeps use through Games; the asks Wire of claude-laptop and the Wire of the pi machine sit on Home lab only.
     expect(
       chips(folderMoveDiff(g, media, room("games"), NOW)).filter((chip) => chip.startsWith("lose")),
-    ).toEqual(["lose use claude-laptop via Home lab"]);
+    ).toEqual(["lose use claude-laptop via Home lab", "lose use agent on pi via Home lab"]);
     const stays = moveDiff(g, [card(g, "riffle")], room("home-lab"), NOW);
     expect(diffWidens(stays) || diffNarrows(stays)).toBe(false);
   });

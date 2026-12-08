@@ -1,5 +1,5 @@
 /* Canvas lenses (lenses.ts): the world-space edges and tags (LensOverlay.tsx), the tile marks of a lens, and the
-   lens dock (LensDock.tsx). Map-only CSS: it stays out of primitives.css, so the /ask budget never pays for it. */
+   lens menu (LensMenu.tsx). Map-only CSS: it stays out of primitives.css, so the /ask budget never pays for it. */
 
 /* --- edges ------------------------------------------------------------------------------------------------ */
 /* The line colors of the link kinds. The pastel tokens fade into the dot grid and the Room tints, so the lines take a
@@ -205,24 +205,97 @@
   --hc: var(--coral);
 }
 
-/* --- dock ------------------------------------------------------------------------------------------------- */
-.lens-dock {
+/* --- lens menu ------------------------------------------------------------------------------------------ */
+/* The Eye button of the topbar, and its `×` back to Clean as one split control. */
+.lens-trigger-pair {
+  display: inline-flex;
+}
+.lens-trigger {
+  position: relative;
+}
+.lens-trigger.on {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.lens-trigger-pair > .tip-anchor:has(+ .tip-anchor) > .btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.lens-trigger-pair > .tip-anchor + .tip-anchor {
+  margin-left: calc(-1 * var(--bw));
+}
+.lens-trigger-pair > .tip-anchor + .tip-anchor > .btn {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+/* An overlay that has something on the map. */
+.lens-mark {
   position: absolute;
-  left: 50%;
-  bottom: calc(14px + env(safe-area-inset-bottom));
-  translate: -50% 0;
-  z-index: 25;
+  top: -4px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  background: var(--coral);
+  border: var(--bw) solid var(--border);
+  border-radius: 50%;
+}
+.lens-pop {
+  position: fixed;
+  z-index: 60;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  max-width: calc(100% - 24px);
-  padding: 6px 8px;
+  gap: 10px;
+  width: 21rem;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 72px);
+  overflow: auto;
+  padding: 10px;
   font-size: 0.8rem;
   background: var(--surface);
   border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
+  border-radius: var(--r-card);
   box-shadow: var(--shadow);
+  transform-origin: top right;
+  animation: menu-in 120ms ease-out;
+}
+.lens-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.lens-section + .lens-section {
+  padding-top: 8px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.lens-title {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.lens-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.lens-seg button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.lens-kbd {
+  margin-left: auto;
+  padding: 0 4px;
+  font: 600 0.65rem var(--mono);
+  color: var(--muted);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-tag);
+}
+.lens-seg button[aria-pressed="true"] .lens-kbd {
+  color: var(--accent-fg);
+  border-color: currentColor;
 }
 .lens-row {
   display: flex;
@@ -230,15 +303,14 @@
   gap: 6px;
   flex-wrap: wrap;
 }
-.lens-row .lens-title {
-  font-size: 0.68rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
+.lens-overlay {
+  font-size: 0.8rem;
 }
-.lens-row .toggle {
-  font-size: 0.78rem;
+.lens-overlay > span {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 2px;
 }
 .lens-count {
   margin-left: 4px;
@@ -309,26 +381,21 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* Phone: the dock is a sheet above the pager, opened from its Lens button. */
-.lens-dock.sheet {
-  left: 8px;
-  right: 8px;
-  bottom: calc(60px + env(safe-area-inset-bottom));
-  translate: none;
-  max-width: none;
-  z-index: 31;
-  padding: 10px;
-  border-radius: var(--r-room);
-}
-.lens-dock.sheet .seg {
-  width: 100%;
-}
 @media (prefers-reduced-motion: reduce) {
   .lens-edge {
     transition: none;
   }
+  .lens-pop {
+    animation: none;
+  }
 }
-/* A long Member or machine name clips inside its picker, so the dock (a phone sheet too) never spills sideways. */
+/* Phone: the popover spans the screen below the topbar. */
+@media (max-width: 720px) {
+  .lens-pop {
+    width: calc(100vw - 16px);
+  }
+}
+/* A long Member or machine name clips inside its picker, so the popover never spills sideways. */
 .lens-picker {
   min-width: 0;
   max-width: 100%;

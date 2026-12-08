@@ -39,8 +39,10 @@ export type MenuAnchor = { readonly x: number; readonly y: number };
 export interface MenuPopoverProps {
   readonly label: string;
   readonly items: readonly MenuItem[];
-  /** The viewport point of the top-left corner. The popover stays inside the window. */
+  /** The viewport point of the top-left corner (the top-right one with `align: "end"`). The popover stays inside the window. */
   readonly anchor: MenuAnchor;
+  /** `end`: the right edge of the popover sits on the anchor, for a button at the right end of a bar. */
+  readonly align?: "start" | "end";
   /** `refocus`: the menu closed from the keyboard or a choice, so the focus goes back to its opener. */
   readonly onClose: (refocus: boolean) => void;
   /** A press here does not close the menu (its own trigger, which toggles it). */
@@ -48,7 +50,7 @@ export interface MenuPopoverProps {
 }
 
 /** The popover of a menu, in a portal: arrow keys move, Escape closes, a press outside closes. */
-export function MenuPopover({ label, items, anchor, onClose, opener }: MenuPopoverProps) {
+export function MenuPopover({ label, items, anchor, align, onClose, opener }: MenuPopoverProps) {
   const menu = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -56,10 +58,11 @@ export function MenuPopover({ label, items, anchor, onClose, opener }: MenuPopov
     if (!element) return;
     // The layout size, not the box: the pop-in starts scaled down, which would let a menu near the edge spill over.
     const { offsetWidth: width, offsetHeight: height } = element;
-    element.style.left = `${Math.max(EDGE, Math.min(anchor.x, window.innerWidth - width - EDGE))}px`;
+    const left = align === "end" ? anchor.x - width : anchor.x;
+    element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
     element.style.top = `${Math.max(EDGE, Math.min(anchor.y, window.innerHeight - height - EDGE))}px`;
     element.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
-  }, [anchor]);
+  }, [anchor, align]);
 
   useEffect(() => {
     const onPointerDown = (event: globalThis.PointerEvent) => {
@@ -89,7 +92,13 @@ export function MenuPopover({ label, items, anchor, onClose, opener }: MenuPopov
   };
 
   return createPortal(
-    <div ref={menu} role="menu" aria-label={label} className="menu" onKeyDown={onMenuKeyDown}>
+    <div
+      ref={menu}
+      role="menu"
+      aria-label={label}
+      className={cx("menu", align === "end" && "end")}
+      onKeyDown={onMenuKeyDown}
+    >
       {items.map((item) => (
         <button
           key={item.id}
