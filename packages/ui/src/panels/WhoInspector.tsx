@@ -1,6 +1,6 @@
 // The Member Inspector of the Who panel: who a Member is, what it reaches (by Room and card, from the core audience
-// engine), its account and groups or, for an account or a group, its sign-ins or members, and its revoke or delete. Every change shows its matrix diff
-// (`MatrixDiff`) and the local K-105 check before it runs.
+// engine), its account and groups or, for an account or a group, its sign-ins or members, and its revoke or delete.
+// Every change shows its matrix diff (`MatrixDiff`) and the local K-105 check before it runs.
 import {
   EVERYONE_MEMBER_ID,
   LEVELS,

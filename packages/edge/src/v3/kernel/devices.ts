@@ -389,7 +389,8 @@ export async function exchangeDevice(request: Request, context: DeviceExchangeCo
     await drop();
     return answer(refuse(410, "The identity of this invite is gone. Ask the owner for a new invite."));
   }
-  const homes = [set, identity].filter((home) => home !== null);
+  // The identity names the device's owner best, so it comes first and answers as the actor.
+  const homes = [identity, set].filter((home) => home !== null);
   const [actor] = homes;
   if (actor === undefined) throw new Error("an invite names neither a set nor an identity");
   const leafId = crypto.randomUUID() as MemberId;
@@ -428,9 +429,7 @@ export async function exchangeDevice(request: Request, context: DeviceExchangeCo
       clientId: token.client_id,
       name: record.name,
       memberId: leafId,
-      // The identity names the device's owner best; an invite without one names its set, as in kitshn 2.
-      actor:
-        identity === null ? { id: actor.id, name: actor.name } : { id: identity.id, name: identity.name },
+      actor: { id: actor.id, name: actor.name },
       serviceToken: { clientId: token.client_id, clientSecret: token.client_secret },
       machines: context.machines(leafId),
       machinesUrl: `${origin}${DEVICE_MACHINES_PATH}`,
