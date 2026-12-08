@@ -46,16 +46,16 @@ git config --global credential.https://github.com.helper '!kitshn git-cred'
 git config --global credential.https://github.com.useHttpPath true
 ```
 
-`useHttpPath` makes git send the repo path, so kitshn can find the card. The helper above gives read access. To push, use `'!kitshn git-cred --write'`, which needs `control` on the `repo` card. A remote with no `repo` card gets no answer, so git falls through to its next helper.
+`useHttpPath` makes git send the repo path, so kitshn can find the card. The helper above gives read access. To push, use `'!kitshn git-cred --write'`, which needs `control` on the `repo` card. A remote with no `repo` card gets no answer, so git falls through to its next helper. If an earlier helper (such as `osxkeychain`) already holds a GitHub token, clear it first or reset the list with an empty `credential.https://github.com.helper` entry before adding `!kitshn git-cred`.
 
 ## Share a dev server for a while: `kitshn share <port>`
 
 ```sh
-kitshn share 5173                      # private to you, for 1 hour
+kitshn share 5173                      # only who the machine's Room already lets in, for 1 hour
 kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
 ```
 
-It makes a temporary card on this joined machine (else the only online one, or `--machine <name>`) in the machine's Room, prints its address (`<port>-<machine>.<zone>`, or `--hostname <name>`), and deletes the card when you press Ctrl-C or the `--ttl` ends (default `1h`, at most `7d`). `--room <room>` puts the card in another Room, so the Wires of that Room apply. The `--public` Wire ends with the TTL on the server, even if the CLI is killed. A card that a killed CLI could not delete stays on the map until you delete it there.
+It makes a temporary card on this joined machine (else the only online one, or `--machine <name>`) in the machine's Room, prints its address (`<port>-<machine>.<zone>`, or `--hostname <name>`), and deletes the card when you press Ctrl-C or the `--ttl` ends (default `1h`, at most `7d`). `--room <room>` puts the card in another Room, so the Wires of that Room apply. The `--public` Wire ends with the TTL on the server, even if the CLI is killed. A card that a killed CLI could not delete, or one kept open for an Ask approval, stays on the map until you delete it there.
 
 ## Call kitshn tools: `kitshn tool` and `kitshn mcp`
 
@@ -113,4 +113,4 @@ kitshn mesh
 curl http://photos.kitshn.localhost:4783/
 ```
 
-Each card is at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of its hostname (or its card id, when two cards share that label). Every `*.localhost` name points to your own machine with no DNS or hosts file. The mesh listens on `127.0.0.1` and `::1` only, checks the Wires on each request, and refuses requests that a page of another site sends.
+Each card is at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of its hostname (or its card id, when two cards share that label). Every `*.localhost` name points to your own machine with no DNS or hosts file. The mesh listens on `127.0.0.1` and `::1` only, checks the Wires on each request, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites.
