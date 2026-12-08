@@ -56,6 +56,7 @@ export const isReservedPluginName = (name: string) =>
 export const BUILT_IN_PLUGINS: readonly string[] = [
   "stores",
   "files",
+  "site",
   CF_APP_KIND,
   "github",
   "cf-access",

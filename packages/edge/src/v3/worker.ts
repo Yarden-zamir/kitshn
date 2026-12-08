@@ -41,6 +41,11 @@ import {
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
 import { filesPlugin, r2Bucket } from "./plugins/files.ts";
+import { sitePlugin } from "./plugins/site.ts";
+import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
+import { routeActiveSite } from "./site/router.ts";
+import { ACTIVE_PREFIX } from "./shared/active-site.ts";
+import { EVERYONE_MEMBER_ID, principalOf, type MemberId } from "@kitshn/core";
 import {
   githubAppClient,
   githubPlugin,
@@ -97,6 +102,9 @@ export interface V3Env {
   /** The master key of `secret-store` cards (at least 32 characters). Without it, the `stores` plugin is off. */
   readonly KITSHN_STORES_KEY?: string;
   readonly BUCKET?: R2Bucket;
+  /** Active Sites: one SQLite object per `site` card that turns on a runtime feature. Optional: without it those
+   * routes answer 503 and the `site` plugin is off. */
+  readonly SITE_DO?: DurableObjectNamespace<SiteDO>;
   readonly GITHUB_APP_ID?: string;
   readonly GITHUB_APP_KEY?: string;
   /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Empty: no repo signs in. */
@@ -255,6 +263,16 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       env.BUCKET
         ? filesPlugin({ bucket: r2Bucket(env.BUCKET), cards })
         : off("files", "The R2 binding BUCKET"),
+      ((sites) =>
+        sites === undefined
+          ? off("site", "The Durable Object binding SITE_DO")
+          : sitePlugin({
+              cards,
+              backend: (cardId) => cloudflareSiteBackend(sites, cardId),
+              principalOf: (memberId: MemberId) =>
+                memberId === EVERYONE_MEMBER_ID ? null : principalOf(loadGraph(sql), memberId).id,
+              configure: (cardId, active, memberId) => this.configureSite(cardId, active, memberId),
+            }))(env.SITE_DO),
     ];
   }
 
@@ -393,6 +411,9 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 }
 
+/** The Active Site object (`site/do.ts`), bound as `SITE_DO`. */
+export { SiteDO };
+
 /** The live v2 class name. A Worker upload binds `KITSHN` to it, so the v3 class takes its place and its storage. */
 export { ProductionKitshnV3 as Kitshn };
 
@@ -523,11 +544,26 @@ export async function serveHost(
     url.protocol = "https:";
     return Response.redirect(url.toString(), 308);
   }
+  const viewer = await contentViewer(request, env, library, stub);
+  // Active Sites: only a site that turns on a runtime feature takes `/_kitshn/*`; any other host serves as before.
+  if (library === null && url.pathname.startsWith(ACTIVE_PREFIX)) {
+    const site = await stub.activeSite(url.hostname, viewer);
+    if (site.kind === "broken") {
+      console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
+      return text(`kitshn cannot serve ${url.hostname} now.`, 503);
+    }
+    if (site.kind === "site") {
+      const sites = env.SITE_DO;
+      return routeActiveSite(request, site, () =>
+        sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId),
+      );
+    }
+  }
   const answer = await stub.content(
     library === null
       ? { kind: "host", hostname: url.hostname, pathname: url.pathname }
       : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
-    await contentViewer(request, env, library, stub),
+    viewer,
   );
   if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
   if (answer.kind === "private")

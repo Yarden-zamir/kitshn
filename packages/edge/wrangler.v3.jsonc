@@ -17,8 +17,17 @@
     "html_handling": "none",
     "run_worker_first": true,
   },
-  "durable_objects": { "bindings": [{ "name": "KITSHN", "class_name": "Kitshn" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Kitshn"] }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "KITSHN", "class_name": "Kitshn" },
+      // Active Sites: one object per site card that turns on a runtime feature (src/v3/site/do.ts).
+      { "name": "SITE_DO", "class_name": "SiteDO" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Kitshn"] },
+    { "tag": "v2", "new_sqlite_classes": ["SiteDO"] },
+  ],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "kitshn" }],
   "vars": {
     "KITSHN_HOST": "localhost",

@@ -59,8 +59,10 @@ import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
+  resolveActiveSite,
   resolveContent,
   signedOutAt,
+  type ActiveSiteAnswer,
   type ContentAnswer,
   type ContentRequest,
 } from "./content.ts";
@@ -94,6 +96,7 @@ import {
   type CloudflareConfig,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
+import type { ActiveConfig } from "../shared/active-site.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -1314,6 +1317,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   content(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
     return resolveContent(this.ctx.storage.sql, request, { login, now: Date.now() });
+  }
+
+  /** RPC of the Worker: the Active Site of a host and who calls it, for its `/_kitshn/*` routes. */
+  activeSite(hostname: string, login: ContentLogin | null): ActiveSiteAnswer {
+    return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now() });
+  }
+
+  /**
+   * `site.configure`: the `active` key of a site card, written as a recorded change (History, Undo), then the
+   * reconciler, which adds or drops the split login app.
+   */
+  protected async configureSite(cardId: CardId, active: ActiveConfig, memberId: MemberId): Promise<string> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const changeId = this.ctx.storage.transactionSync(() => {
+      const card = store.getCard(sql, cardId);
+      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const body =
+        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
+      const writer = new Writer(sql);
+      writer.card(cardId, { ...card, body: { ...body, active } });
+      return commit(sql, writer, memberId, `site.configure ${cardId}`, now, null);
+    });
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    await this.reconcileSoon();
+    return changeId;
   }
 
   /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */

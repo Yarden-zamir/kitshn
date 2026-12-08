@@ -4,10 +4,12 @@ import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
+  cardTarget,
   compileAccess,
   effectiveAudience,
   getLeaf,
   isActive,
+  isFullGrant,
   leavesOf,
   roomTarget,
   type AccessAllow,
@@ -16,6 +18,8 @@ import {
   type Graph,
   type PauseMode,
 } from "@kitshn/core/client";
+import { LOGIN_PATH, activeConfigOf, hasActiveFeatures } from "../shared/active-site.ts";
+import { SITE_KIND } from "../shared/kinds.ts";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
 export const ACCESS_NAME_PREFIX = "kitshn ";
@@ -246,6 +250,8 @@ export type AccessAppBody = {
   readonly same_site_cookie_attribute: "lax";
   /** Preemptive multi-host cookie redirect chain; off for `kitshn sessions` so login never chains across other hosts. */
   readonly eager_redirect_cookie_setting?: boolean;
+  /** false: the session cookie of a path app holds for the whole host, so the Active Site login reaches every path. */
+  readonly path_cookie_attribute?: boolean;
   /** Keys of `access_policy` objects in precedence order; the engine puts their Cloudflare ids in. */
   readonly policyKeys: readonly string[];
 };
@@ -381,14 +387,16 @@ function policiesOf(
   access: AccessPolicy,
   serviceTokenId: PlanInput["serviceTokenId"],
   missingTokens: Set<string>,
+  /** A role prefix for a second app of the card (`login-`), so its policies never share a key with the host app. */
+  scope = "",
 ): Array<Extract<DesiredCfObject, { kind: "access_policy" }>> {
   const policy = (
     role: string,
     body: Pick<AccessPolicyBody, "decision" | "include" | "mfa_config">,
   ): Extract<DesiredCfObject, { kind: "access_policy" }> => ({
     kind: "access_policy",
-    key: `${cardId}:${role}`,
-    body: { name: `${ACCESS_NAME_PREFIX}${cardId} ${role}`, require: [], exclude: [], ...body },
+    key: `${cardId}:${scope}${role}`,
+    body: { name: `${ACCESS_NAME_PREFIX}${cardId} ${scope}${role}`, require: [], exclude: [], ...body },
   });
   // K-403: a card that everyone views lets everyone in, so it needs no identity policy.
   if (access.bypass) return [policy("bypass", { decision: "bypass", include: [{ everyone: {} }] })];
@@ -480,6 +488,31 @@ export function opensPublicOps(graph: Graph, now: number, pauseMode: PauseMode):
   );
 }
 
+/**
+ * Active Sites, public read with signed-in writes: who the login app on `<host>/_kitshn/login` admits, or null for no
+ * such app. It exists only for an Active Site card that everyone views (a Bypass on the host, so not in `lockdown`)
+ * but not uses, and only while a Member other than `everyone` holds a full `use` or `control` grant. It admits only
+ * those Members, so `/_kitshn/me` tells a writer from a reader. A private site and an open one keep one app.
+ */
+export function siteLoginAccess(
+  graph: Graph,
+  cardId: CardId,
+  access: AccessPolicy,
+  now: number,
+): AccessPolicy | null {
+  const card = graph.cards.get(cardId);
+  if (card?.kind !== SITE_KIND || !access.bypass || !hasActiveFeatures(activeConfigOf(card.body)))
+    return null;
+  const writers = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
+    (grant) => isFullGrant(grant) && atLeast(grant.level, "use"),
+  );
+  if (writers.some((grant) => grant.leafId === EVERYONE_MEMBER_ID)) return null;
+  const allow = access.allow.filter((entry) =>
+    writers.some((grant) => grant.leafId === entry.leafId && grant.needsPasskey === entry.needsPasskey),
+  );
+  return allow.length === 0 ? null : { cardId, bypass: false, allow };
+}
+
 /** The key of the `/public/op` application. No card id starts with `:`, so no card key equals one. */
 export const PUBLIC_OP_KEY = ":public-op";
 
@@ -541,6 +574,7 @@ export function planDesired({
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const missingTokens = new Set<string>();
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
+  const loginPolicyKeys = new Map<CardId, string[]>();
   /** The host rule of each tunnel exposure; the path rules come later. */
   const ingress = new Map<string, IngressRule[]>();
   const hostnames = new Set<string>();
@@ -567,6 +601,30 @@ export function planDesired({
         policyKeys: compiled.policyKeys,
       },
     });
+    const login = siteLoginAccess(graph, cardId, compiled.access, now);
+    if (login !== null) {
+      let loginKeys = loginPolicyKeys.get(cardId);
+      if (loginKeys === undefined) {
+        const policies = policiesOf(cardId, login, serviceTokenId, missingTokens, "login-");
+        objects.push(...policies);
+        loginKeys = policies.map((policy) => policy.key);
+        loginPolicyKeys.set(cardId, loginKeys);
+      }
+      const domain = `${hostname}${LOGIN_PATH}`;
+      objects.push({
+        kind: "access_app",
+        key: appKey(cardId, domain),
+        body: {
+          name: `${ACCESS_NAME_PREFIX}${domain}`,
+          type: "self_hosted",
+          domain,
+          session_duration: sessionDuration(login, now),
+          same_site_cookie_attribute: "lax",
+          path_cookie_attribute: false,
+          policyKeys: loginKeys,
+        },
+      });
+    }
     return compiled.access;
   };
 
