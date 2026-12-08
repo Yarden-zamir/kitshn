@@ -1,4 +1,4 @@
-// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `git-cred`, `login` and the remote commands of
+// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `git-cred`, `send`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { execFileSync } from "node:child_process";
@@ -63,6 +63,7 @@ import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
+import { send } from "./send.ts";
 import { vault } from "./vault.ts";
 
 export { EXIT, type CliIo };
@@ -115,6 +116,8 @@ kitshn forward <machine> <port>[:<local>]      forward a TCP port of a machine t
 kitshn connect <port card> [--port <local>]    connect to a port card on localhost
 kitshn cp <from> <to>                          copy a file or folder into the folder <to>; one side is
                                                <machine>:<path>
+kitshn send <path> <machine> [--name <file>]   send one file into ~/Downloads/kitshn-inbox of a machine that
+                                               is online (op beam.send), with a desktop notification there
 kitshn stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]
                                                the CPU, memory and disk of a machine, or the CPU, memory,
                                                health and preview cap of a Compose app; default 6h
@@ -1136,6 +1139,7 @@ const OPTIONS = {
   sync: { type: "boolean" },
   out: { type: "string", multiple: true },
   arg: { type: "string", multiple: true },
+  name: { type: "string" },
 } as const;
 
 /** The commands that call kitshn, so they need a server and credentials. `check`, `types` and `try` call one only with --server. */
@@ -1155,6 +1159,7 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "forward",
   "connect",
   "cp",
+  "send",
   "jobs",
   "stats",
   "asks",
@@ -1381,6 +1386,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           target,
           rest[0] ?? usage("cp needs <from> and <to>."),
           rest[1] ?? usage("cp needs <from> and <to>."),
+        );
+      case "send":
+        if (rest.length > 2) return usage("send takes one file and one machine.");
+        return await send(
+          target,
+          rest[0] ?? usage("send needs a file and a machine."),
+          rest[1] ?? usage("send needs a file and a machine."),
+          values.name,
         );
       case "jobs": {
         const sub = remote.isJobCommand(rest[0]) ? rest[0] : null;

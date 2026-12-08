@@ -563,6 +563,46 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
   };
 }
 
+/**
+ * The stdin of a built-in op Session (`SessionIo.stdin`). `Session.message` already refused input past the credit of
+ * the client, so the queue holds one credit window at most; a chunk's credit goes back once the reader takes the next.
+ */
+function sessionInput(session: Session) {
+  const chunks: Uint8Array[] = [];
+  let ended = false;
+  let wake: (() => void) | null = null;
+  const wakeReader = () => {
+    const next = wake;
+    wake = null;
+    next?.();
+  };
+  return {
+    push(bytes: Uint8Array) {
+      if (ended) return session.close(SESSION_CLOSE.protocol, "stdin after the close of stream 0");
+      chunks.push(bytes);
+      wakeReader();
+    },
+    end() {
+      ended = true;
+      wakeReader();
+    },
+    wake: wakeReader,
+    async *[Symbol.asyncIterator](): AsyncGenerator<Uint8Array> {
+      for (;;) {
+        const chunk = chunks.shift();
+        if (chunk !== undefined) {
+          yield chunk;
+          session.grant(0, chunk.byteLength);
+          continue;
+        }
+        if (ended) return;
+        if (session.isClosed) throw new Error("the Session closed before the end of the input");
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+    },
+  };
+}
+
 /** A plugin op of `mode: "session"`. A built-in plugin writes stream 0; an external one speaks the frames itself. */
 function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { kind: "op" }>): SessionKind {
   const route = host.session(spec.op);
@@ -573,8 +613,13 @@ function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { 
     signal: session.signal,
   };
   if (route.kind === "builtIn") {
+    const input = sessionInput(session);
     route
-      .open(context, { write: (bytes, output) => session.write(0, output, bytes), signal: session.signal })
+      .open(context, {
+        write: (bytes, output) => session.write(0, output, bytes),
+        stdin: input,
+        signal: session.signal,
+      })
       .then(
         (status) => {
           session.ownStatus = status;
@@ -586,8 +631,16 @@ function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { 
         },
       )
       .finally(() => session.close(SESSION_CLOSE.ended, "the op ended"));
-    // A built-in op Session reads no input yet; credits and the rest change nothing.
-    return { frame() {}, closed() {} };
+    return {
+      frame(frame) {
+        if (frame.stream !== 0)
+          return session.close(SESSION_CLOSE.protocol, "the Session of a built-in op has stream 0 only");
+        if (frame.channel === "stdin") input.push(frame.bytes);
+        else if (frame.channel === "close") input.end();
+        // A signal or a resize means nothing to a built-in op.
+      },
+      closed: () => input.wake(),
+    };
   }
   session.passthrough = true;
   const plugin = route.open(context, {

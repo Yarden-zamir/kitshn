@@ -58,6 +58,7 @@ import {
 } from "./plugins/compose.ts";
 import { recoverReleases } from "./plugins/compose-release.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
+import { beamPlugin, desktopNotify, inboxOf } from "./plugins/beam.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
@@ -159,6 +160,10 @@ export interface DaemonOptions {
   readonly metricsMs?: number;
   /** The port of the loopback mesh (mesh.ts), 0 for a free one, null for none. Missing: `KITSHN_MESH_PORT`. */
   readonly meshPort?: number | null;
+  /** The inbox of `beam.send`. Missing: `KITSHN_INBOX_DIR`, else `Downloads/kitshn-inbox` in the home folder. */
+  readonly inbox?: string;
+  /** How `beam.send` shows a desktop notification. Missing: the one of this platform. */
+  readonly notify?: (title: string, body: string) => void;
 }
 
 /** The machine paths of this platform; kitshn runs on Linux, macOS and Windows only (K-601). */
@@ -542,6 +547,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     localhost,
     portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
     execPlugin(placeId, machine, () => sessionService),
+    beamPlugin({
+      inbox: options.inbox ?? inboxOf(process.env, homedir()),
+      notify: options.notify ?? desktopNotify(),
+      log,
+    }),
   ]);
   // The session host follows the zone of `accepted`.
   machine.onChange(() => host.refreshExposures());
