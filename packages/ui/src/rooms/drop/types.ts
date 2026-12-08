@@ -15,6 +15,8 @@ export interface DroppedFile {
 
 export interface DroppedPayload {
   readonly files: readonly DroppedFile[];
+  /** The dropped folder has more files than a drop reads (`MAX_DROP_FILES`); `files` holds the first ones only. */
+  readonly truncated: boolean;
   /** One folder was dropped: `files` hold its contents, relative to it. */
   readonly isFolder: boolean;
   /** The name of the dropped folder, or null. */
@@ -64,7 +66,7 @@ export interface DropInput {
 
 /** The calls an executor makes. `httpDropOps` (deploy.ts) talks to the Worker; tests pass fakes. */
 export interface DropOps {
-  readonly kernel: <K extends "card.create" | "room.create">(
+  readonly kernel: <K extends "card.create" | "card.delete" | "room.create" | "room.delete">(
     name: K,
     input: OpInput<K>,
   ) => Promise<OpResult<K>>;

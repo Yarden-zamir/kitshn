@@ -280,7 +280,16 @@ describe("github ops", () => {
 
   it("resolve_repo refuses a name that is not owner/name, and says not-found when the App lacks the repo", async () => {
     const { github, calls } = await plugin();
-    for (const repo of ["site", "ann/site/x", "https://github.com/ann/site", "ann/..", "ann/ site"])
+    for (const repo of [
+      "site",
+      "ann/site/x",
+      "https://github.com/ann/site",
+      "ann/..",
+      "../site",
+      "./site",
+      "ann/ site",
+      `ann/${"x".repeat(200)}`,
+    ])
       await expect(callPlugin(github, "github.resolve_repo", { repo })).rejects.toMatchObject({
         code: "invalid",
       });

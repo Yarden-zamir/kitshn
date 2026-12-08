@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type { CardId, RoomId } from "@kitshn/core/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canRunImmediately,
   defaultInput,
@@ -8,9 +8,10 @@ import {
   matchDropPayload,
   registerDropHandler,
 } from "./matchers.ts";
-import { normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
+import { deployAssets, DropFailed, MAX_ASSET_BYTES } from "./deploy.ts";
+import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
-import { composePort, parseEnv } from "./text.ts";
+import { composePorts, parseEnv } from "./text.ts";
 import type {
   DropCandidate,
   DropInput,
@@ -58,7 +59,7 @@ interface Call {
   readonly bytes?: Blob | null;
 }
 
-/** Fake ops: each card gets the next id, every call lands in `calls`. */
+/** Fake ops: each card gets the next id, every call lands in `calls`. An `Error` answer refuses that op. */
 function fakeOps(answers: Record<string, unknown> = {}) {
   const calls: Call[] = [];
   const bundles: Blob[] = [];
@@ -67,6 +68,9 @@ function fakeOps(answers: Record<string, unknown> = {}) {
     kernel: (async (name: string, input: unknown) => {
       calls.push({ name, input });
       next += 1;
+      const answer = answers[name];
+      if (answer instanceof Error) return { ok: false, error: { code: "refused", message: answer.message } };
+      if (name === "card.delete" || name === "room.delete") return { ok: true, data: { changeId: "x" } };
       return name === "room.create"
         ? { ok: true, data: { roomId: `folder${next}`, changeId: "x" } }
         : { ok: true, data: { cardId: `card${next}`, changeId: "x" } };
@@ -74,6 +78,7 @@ function fakeOps(answers: Record<string, unknown> = {}) {
     plugin: async (name, input, bytes) => {
       calls.push({ name, input, bytes: bytes ?? null });
       const answer = answers[name] ?? {};
+      if (answer instanceof Error) return { ok: false, error: { code: "internal", message: answer.message } };
       return {
         ok: true,
         data: typeof answer === "function" ? (answer as (input: unknown) => unknown)(input) : answer,
@@ -203,6 +208,61 @@ describe("files", () => {
     );
     expect(payload.files.map((each) => each.path)).toEqual(["index.html"]);
   });
+
+  it("K-805: a site drop never publishes a dot file such as .env or .npmrc", async () => {
+    const payload = folder(
+      "blog",
+      file("index.html"),
+      file(".env", "SECRET=1"),
+      file(".npmrc", "//registry/:_authToken=x"),
+      file("conf/.secret/key.txt"),
+      file("about.html"),
+    );
+    const site = await pick(payload, "files:site");
+    const { ops, calls } = fakeOps();
+    await site.run(input(site), ops);
+    expect(
+      calls
+        .filter((each) => each.name === "files.publish")
+        .map((each) => (each.input as { path: string }).path),
+    ).toEqual(["index.html", "about.html"]);
+  });
+
+  it("takes back the card of a failed upload, so a retry makes no duplicate", async () => {
+    const site = await pick(folder("blog", file("index.html")), "files:site");
+    const failing = fakeOps({ "files.publish": new Error("R2 is down.") });
+    await expect(site.run(input(site), failing.ops)).rejects.toThrow("R2 is down.");
+    expect(failing.calls.map((each) => each.name)).toEqual(["card.create", "files.publish", "card.delete"]);
+    expect(failing.calls[2]?.input).toEqual({ cardId: "card1" });
+
+    // A card that does not go is named, so the dialog does not make it again.
+    const stuck = fakeOps({ "files.publish": new Error("R2 is down."), "card.delete": new Error("no") });
+    const error = await site.run(input(site), stuck.ops).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(DropFailed);
+    expect((error as DropFailed).leftCardIds).toEqual(["card1"]);
+    expect((error as DropFailed).message).toContain("card1");
+  });
+
+  it("checks every site path before it makes the card", async () => {
+    const payload = payloadOf({ files: [file("a\\b.html")], folderName: "x" });
+    const site = await pick(payload, "files:site");
+    const { ops, calls } = fakeOps();
+    await expect(site.run(input(site), ops)).rejects.toThrow("cannot be a path of a site");
+    expect(calls).toEqual([]);
+  });
+
+  it("caps a folder: over the drop cap every choice says so, over the site cap the site cannot run", async () => {
+    const huge = payloadOf({
+      files: Array.from({ length: MAX_DROP_FILES + 1 }, (_, index) => file(`f${index}.txt`)),
+      folderName: "home",
+    });
+    expect([huge.truncated, huge.files.length]).toEqual([true, MAX_DROP_FILES]);
+    const choices = await matchDropPayload(huge, ctx());
+    expect(choices.length).toBeGreaterThan(0);
+    expect(choices.every((each) => each.unavailable?.includes("more than"))).toBe(true);
+    const big = folder("pics", ...Array.from({ length: 501 }, (_, index) => file(`p${index}.jpg`)));
+    expect((await pick(big, "files:site")).unavailable).toContain("at most 500");
+  });
 });
 
 describe("stores", () => {
@@ -219,6 +279,28 @@ describe("stores", () => {
       invalid: 0,
     });
     expect(parseEnv("not env\nA=1").invalid).toBe(1);
+  });
+
+  it("unescapes a double-quoted value in one pass and refuses a quote that does not close", () => {
+    expect(parseEnv('A="a\\"b"\nB="a\\\\nb"\nC="a\\nb"\nD=\'a\\nb\'').entries).toEqual([
+      ["A", 'a"b'],
+      ["B", "a\\nb"],
+      ["C", "a\nb"],
+      ["D", "a\\nb"],
+    ]);
+    const pem = 'OK=1\nKEY="-----BEGIN KEY-----\nabc\n-----END KEY-----"\nNEXT=2';
+    expect(parseEnv(pem)).toEqual({
+      entries: [
+        ["OK", "1"],
+        ["NEXT", "2"],
+      ],
+      invalid: 3,
+    });
+  });
+
+  it("says which lines a store leaves out", async () => {
+    const payload = loose(file(".env", 'A=1\nKEY="multi\nline"\n'));
+    expect((await pick(payload, "stores:secret-store")).note).toContain("2 lines are not KEY=VALUE");
   });
 
   it("an .env file is a secret store, a value store and a file", async () => {
@@ -344,6 +426,24 @@ describe("compose", () => {
     expect(calls.at(-1)?.input).toMatchObject({ file: "compose.yml", port: 8080 });
   });
 
+  it("a synthesized compose.yml takes the port that the person set, or the socket with none", async () => {
+    const payload = folder("api", file("Dockerfile", "FROM node\nEXPOSE 8080\n"));
+    const choice = await pick(payload, "compose:dockerfile");
+    for (const port of [9090, null]) {
+      const { ops, bundles } = fakeOps();
+      await choice.run(input(choice, { port }), ops);
+      expect((await untar(await gunzip(bundles[0]!))).get("compose.yml")).toBe(synthesizeComposeYml(port));
+    }
+  });
+
+  it("guesses no port when several services publish ports", async () => {
+    const text =
+      'services:\n  db:\n    image: postgres\n    ports:\n      - "5432:5432"\n  web:\n    image: nginx\n    ports:\n      - "8080:80"\n';
+    const choice = await pick(folder("shop", file("compose.yml", text)), "compose:folder");
+    expect(choice.defaultPort).toBeUndefined();
+    expect(choice.note).toContain("Several services publish ports");
+  });
+
   it("a lone Dockerfile that copies files warns to drop the folder", async () => {
     const payload = loose(file("Dockerfile", "FROM nginx\nCOPY site /usr/share/nginx/html\n"));
     expect(await ids(payload)).toEqual(["compose:dockerfile", "files:file"]);
@@ -353,7 +453,9 @@ describe("compose", () => {
   it("reads EXPOSE, the published port of a Compose file, and writes a socket compose.yml with no port", () => {
     expect(extractExposePort("FROM x\nexpose 3000 4000\n")).toBe(3000);
     expect(extractExposePort("FROM x\n")).toBeNull();
-    expect(composePort("services:\n  a:\n    ports:\n      - 9000:80/tcp\n")).toBe(9000);
+    expect(composePorts("services:\n  a:\n    ports:\n      - 9000:80/tcp\n      - 9001:81\n")).toEqual([
+      9000,
+    ]);
     expect(synthesizeComposeYml(null)).toContain("${KITSHN_SOCKET_DIR}:${KITSHN_SOCKET_DIR}");
   });
 });
@@ -389,11 +491,49 @@ describe("cf-app", () => {
     expect((calls[2]!.input as { contentType: string }).contentType).toMatch(
       /^multipart\/form-data; boundary=/,
     );
-    expect(calls[3]?.input).toEqual({
-      cardId: "card1",
-      assets: { jwt: "done", headers: "/*\n  X-A: b" },
-      hostnames: [],
+    expect(calls[0]?.input).toMatchObject({ body: { title: "blog" } });
+    expect(calls[0]?.input).not.toHaveProperty("body.hostnames");
+    expect(calls[3]?.input).toEqual({ cardId: "card1", assets: { jwt: "done", headers: "/*\n  X-A: b" } });
+  });
+
+  it("refuses a file over 25 MB before it hashes or makes a card", async () => {
+    const big = { path: "video.mp4", data: { size: MAX_ASSET_BYTES + 1 } as Blob, type: "video/mp4" };
+    const { ops, calls } = fakeOps();
+    await expect(
+      deployAssets([big], { ...input(await pick(folder("s", file("index.html")), "cf-app:assets")) }, ops),
+    ).rejects.toThrow("at most 25 MB");
+    expect(calls).toEqual([]);
+  });
+
+  it("uploads a bucket again while Cloudflare answers busy", async () => {
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((done: () => void) => {
+      done();
+      return 0;
+    }) as unknown as typeof setTimeout);
+    const assets = await pick(folder("blog", file("index.html", "<p>hi</p>")), "cf-app:assets");
+    const { ops, calls } = fakeOps({
+      "cf-app.assets_session": (session: { manifest: Record<string, { hash: string }> }) => ({
+        jwt: "session",
+        buckets: [Object.values(session.manifest).map((each) => each.hash)],
+      }),
     });
+    let busy = 2;
+    const plugin = ops.plugin;
+    const flaky: DropOps = {
+      ...ops,
+      plugin: async (name, body, bytes) =>
+        name === "cf-app.assets_upload" && busy-- > 0
+          ? { ok: false, error: { code: "offline", message: "Cloudflare is busy (HTTP 503)." } }
+          : plugin(name, body, bytes),
+    };
+    await assets.run(input(assets), flaky);
+    expect(calls.map((each) => each.name)).toEqual([
+      "card.create",
+      "cf-app.assets_session",
+      "cf-app.assets_upload",
+      "cf-app.deploy",
+    ]);
+    vi.restoreAllMocks();
   });
 
   it("a site in dist/ publishes dist/ at the root", async () => {
@@ -499,6 +639,11 @@ describe("urls", () => {
     const choice = await pick(payload, "ports:set");
     const { ops, calls } = fakeOps();
     await choice.run(input(choice), ops);
+    // `kitshn connect` reads the port and the protocol of the card body.
+    expect(calls[0]?.input).toMatchObject({
+      kind: "port",
+      body: { title: "tcp 25565", hostname: "port-25565.example.com", port: 25565, protocol: "tcp" },
+    });
     expect(calls[1]?.input).toEqual({
       cardId: "card1",
       hostname: "port-25565.example.com",
@@ -519,7 +664,16 @@ describe("urls", () => {
       expect(await ids(payload)).toEqual(["github:repo"]);
     }
     const choice = await pick(payloadOf({ urls: ["https://github.com/ann/site.git"] }), "github:repo");
-    expect(canRunImmediately([choice])?.id).toBe("github:repo");
+    // A repo card lets workflows deploy, so the person always confirms it.
+    expect(canRunImmediately([choice])).toBeNull();
+    for (const page of [
+      "settings/profile",
+      "orgs/acme",
+      "topics/rust",
+      "marketplace/actions",
+      "sponsors/ann",
+    ])
+      expect(await ids(payloadOf({ urls: [`https://github.com/${page}`] }))).toEqual([]);
     const { ops, calls } = fakeOps({
       "github.resolve_repo": { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "main" },
     });
@@ -560,9 +714,12 @@ describe("external plugins", () => {
               name: "blender",
               version: "1",
               scope: "external" as const,
-              ops: [],
+              ops: [{ name: "blender.render", level: "use" as const, mode: "call" as const }],
               accepts: [
-                { label: "Render", extensions: [".blend"], op: "blender.render", cardKind: "render" },
+                { label: "Render", extensions: [".blend"], op: "blender.render", cardKind: "blender-render" },
+                // Forged: an op and a card kind of other plugins never become choices.
+                { label: "Down", extensions: [".blend"], op: "compose.down" },
+                { label: "App", extensions: [".blend"], op: "blender.render", cardKind: "compose-app" },
               ],
             },
           ],
@@ -578,12 +735,34 @@ describe("external plugins", () => {
     const choice = await pick(payload, "blender:blender.render:Render", ctx({ machines }));
     const { ops, calls } = fakeOps();
     await choice.run(input(choice), ops);
-    expect(calls[0]?.input).toMatchObject({ kind: "render", placeId: "m1", body: { title: "scene" } });
+    expect(calls[0]?.input).toMatchObject({
+      kind: "blender-render",
+      placeId: "m1",
+      body: { title: "scene" },
+    });
     expect(calls[1]).toMatchObject({
       name: "blender.render",
       input: { cardId: "card1", urls: [], text: null, files: [{ path: "scene.blend", size: 1, text: null }] },
     });
     expect(await ids(loose(file("a.txt")), ctx({ machines }))).toEqual(["files:file"]);
+  });
+
+  it("keeps two different accepts of the same plugin on two machines apart", async () => {
+    const accepts = (spec: Record<string, unknown>): DropMachine["accepts"] => [
+      { plugin: "blender", spec: { label: "Render", op: "blender.render", ...spec } },
+    ];
+    const machines = [
+      { ...machine("m1"), accepts: accepts({ extensions: [".blend"] }) },
+      { ...machine("m2"), accepts: accepts({ extensions: [".blend"], description: "On the GPU box." }) },
+      { ...machine("m3"), accepts: accepts({ extensions: [".blend"] }) },
+    ];
+    const choices = (await matchDropPayload(loose(file("scene.blend")), ctx({ machines }))).filter(
+      (each) => each.plugin === "blender",
+    );
+    expect(choices.map((each) => [each.id, each.machines?.map((one) => one.id)])).toEqual([
+      ["blender:blender.render:Render", ["m1", "m3"]],
+      ["blender:blender.render:Render:2", ["m2"]],
+    ]);
   });
 
   it("registerDropHandler adds a handler and takes it away again", async () => {
@@ -629,6 +808,11 @@ describe("tar", () => {
         ["ünï.txt", "x"],
       ]),
     );
+  });
+
+  it("refuses a path that would leave the bundle", () => {
+    for (const path of ["/etc/passwd", "../up.txt", "a/../../b", "a//b", ""])
+      expect(() => tarBlob([{ path, data: "x" }])).toThrow("cannot be a path in a bundle");
   });
 
   it("refuses files over the cap before it builds anything", async () => {

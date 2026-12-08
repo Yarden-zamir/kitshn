@@ -22,6 +22,7 @@ import {
   type Wire,
 } from "@kitshn/core";
 import { Schema } from "effect";
+import { acceptProblem } from "../shared/attest.ts";
 import {
   AskSummary,
   CardStatusView,
@@ -86,6 +87,10 @@ export const servableOps = <Op extends { readonly mode: string }>(ops: readonly 
     (op): op is Op & { readonly mode: "call" | "session" } => op.mode === "call" || op.mode === "session",
   );
 
+/** The drop accepts of a reported plugin that are its own (`acceptProblem`); a forged one goes, the rest stay. */
+export const ownAccepts = (plugin: MachineReport["plugins"][number]) =>
+  (plugin.accepts ?? []).filter((accept) => acceptProblem(plugin.plugin, plugin.ops, accept) === null);
+
 function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type {
   return {
     placeId: card.id,
@@ -98,7 +103,7 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
       version: plugin.version,
       scope: plugin.external ? "external" : "builtin",
       ops: servableOps(plugin.ops).map(({ name, level, mode }) => ({ name, level, mode })),
-      ...(plugin.accepts === undefined ? {} : { accepts: plugin.accepts }),
+      ...(plugin.accepts === undefined ? {} : { accepts: ownAccepts(plugin) }),
     })),
   };
 }

@@ -287,6 +287,20 @@ describe("local plugin socket", () => {
     });
     await stray.closed;
     expect(second.host.report()).toEqual([]);
+
+    // A card kind of another plugin, such as `compose-app`, is refused too.
+    const third = await setup();
+    const forged = pluginClient(third.path);
+    forged.send({
+      ...t3,
+      accepts: [{ label: "App", extensions: [".x"], op: "t3code.logs", cardKind: "compose-app" }],
+    });
+    expect(await forged.reply("1")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("compose-app is no card kind of t3code"),
+    });
+    await forged.closed;
+    expect(third.host.report()).toEqual([]);
   });
 
   it("knows a machine visitor as its place and says why a check fails", async () => {

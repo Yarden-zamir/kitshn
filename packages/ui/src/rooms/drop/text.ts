@@ -6,25 +6,33 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 export interface EnvParse {
   readonly entries: readonly (readonly [string, string])[];
-  /** Lines that are neither blank, a comment, nor `KEY=VALUE`. */
+  /** Lines that are neither blank, a comment, nor `KEY=VALUE`, such as a quote that does not close on its line. */
   readonly invalid: number;
 }
 
-function unquote(raw: string): string {
+/** The escapes of a double-quoted value, as dotenv reads them. Any other `\x` is `x`, so `\\` is `\` and `\"` is `"`. */
+const ESCAPES: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t" };
+
+/**
+ * The value of `KEY=<raw>`, or null when it is not one. A quoted value must close on its line: a multi-line value,
+ * such as a PEM key, counts as invalid rather than keeping its first line only.
+ */
+function valueOf(raw: string): string | null {
   const value = raw.trim();
   const quote = value[0];
-  if ((quote === '"' || quote === "'") && value.length >= 2) {
-    const end = value.indexOf(quote, 1);
-    if (end > 0) {
-      const inner = value.slice(1, end);
-      return quote === '"'
-        ? inner.replaceAll("\\n", "\n").replaceAll('\\"', '"').replaceAll("\\\\", "\\")
-        : inner;
-    }
+  if (quote !== '"' && quote !== "'") {
+    // An unquoted value ends at ` #`, as dotenv reads it.
+    const comment = value.indexOf(" #");
+    return (comment === -1 ? value : value.slice(0, comment)).trim();
   }
-  // An unquoted value ends at ` #`, as dotenv reads it.
-  const comment = value.indexOf(" #");
-  return (comment === -1 ? value : value.slice(0, comment)).trim();
+  let end = 1;
+  while (end < value.length && value[end] !== quote) end += quote === '"' && value[end] === "\\" ? 2 : 1;
+  if (end >= value.length) return null;
+  const rest = value.slice(end + 1).trim();
+  if (rest !== "" && !rest.startsWith("#")) return null;
+  const inner = value.slice(1, end);
+  // One pass, so `\\n` stays a backslash and an `n`.
+  return quote === "'" ? inner : inner.replace(/\\(.)/g, (_, char: string) => ESCAPES[char] ?? char);
 }
 
 /** The `KEY=VALUE` lines of `.env` text. `export KEY=…` counts; a later key wins over an earlier one. */
@@ -37,11 +45,9 @@ export function parseEnv(text: string): EnvParse {
     const body = line.startsWith("export ") ? line.slice("export ".length).trimStart() : line;
     const equals = body.indexOf("=");
     const key = equals > 0 ? body.slice(0, equals).trim() : "";
-    if (!ENV_KEY.test(key)) {
-      invalid += 1;
-      continue;
-    }
-    entries.set(key, unquote(body.slice(equals + 1)));
+    const value = ENV_KEY.test(key) ? valueOf(body.slice(equals + 1)) : null;
+    if (value === null) invalid += 1;
+    else entries.set(key, value);
   }
   return { entries: [...entries], invalid };
 }
@@ -189,13 +195,19 @@ export function parseWrangler(name: string, text: string): WranglerEntry {
   }
 }
 
-/** The host port of the first `ports:` entry of a Compose file (`"8080:80"`, `127.0.0.1:8080:80`), or null. */
-export function composePort(text: string): number | null {
+/**
+ * The host port of each `ports:` block of a Compose file (`"8080:80"`, `127.0.0.1:8080:80`): the first one of each
+ * block, so one entry per service that publishes ports. Two or more mean that the drop cannot tell the web one.
+ */
+export function composePorts(text: string): number[] {
+  const ports: number[] = [];
   let inPorts = false;
+  let found = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("ports:")) {
       inPorts = true;
+      found = false;
       continue;
     }
     if (!inPorts) continue;
@@ -206,9 +218,12 @@ export function composePort(text: string): number | null {
     const spec = line.slice(1).trim().replaceAll('"', "").replaceAll("'", "");
     const parts = spec.split("/")[0]?.split(":") ?? [];
     const host = parts.length >= 2 ? Number(parts[parts.length - 2]) : Number.NaN;
-    if (Number.isInteger(host) && host > 0 && host < 65536) return host;
+    if (!found && Number.isInteger(host) && host > 0 && host < 65536) {
+      ports.push(host);
+      found = true;
+    }
   }
-  return null;
+  return ports;
 }
 
 /** Whether a Compose file builds from local files (`build:`), which needs the folder. */

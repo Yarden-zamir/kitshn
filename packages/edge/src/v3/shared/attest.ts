@@ -101,6 +101,23 @@ export const BARE_PLUGIN_OPS = ["card.create", "card.set_data", "card.delete"] a
 export const pluginOwnsKind = (plugin: string, kind: string) =>
   kind === plugin || kind.startsWith(`${plugin}-`);
 
+/**
+ * Why a drop accept of a plugin is not its own, or null: its `op` must be a `call` op of the plugin, and its
+ * `cardKind`, when it names one, a kind that the plugin owns. The daemon refuses such an accept; the Worker and the
+ * map drop it, so a forged report cannot make the map create another plugin's card or call another plugin's op.
+ */
+export function acceptProblem(
+  plugin: string,
+  ops: readonly { readonly name: string; readonly mode: string }[],
+  accept: { readonly op: string; readonly cardKind?: string },
+): string | null {
+  if (!ops.some((op) => op.mode === "call" && op.name === accept.op))
+    return `${accept.op} is no call op of ${plugin}`;
+  if (accept.cardKind !== undefined && !pluginOwnsKind(plugin, accept.cardKind))
+    return `${accept.cardKind} is no card kind of ${plugin}`;
+  return null;
+}
+
 /** Why a group name is not valid, or null. A group name has the form of a plugin name. */
 export const groupProblem = (group: string): string | null =>
   PLUGIN_NAME.test(group) ? null : "a group name has the form of a plugin name, such as agents";

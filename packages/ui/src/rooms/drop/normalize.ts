@@ -15,6 +15,12 @@ export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
 
 const DEFAULT_HEAD = 8192;
 
+/**
+ * A drop reads at most this many files of a folder, so a huge folder (a home folder, a photo library) cannot hang the
+ * tab. The matchers say so on every choice; such a folder needs `kitshn deploy` or a smaller drop.
+ */
+export const MAX_DROP_FILES = 2000;
+
 /** A `DroppedFile` whose text head is read lazily, once per size. */
 export function droppedFile(path: string, file: File): DroppedFile {
   const heads = new Map<number, Promise<string>>();
@@ -42,10 +48,10 @@ export function payloadOf(parts: {
   readonly text?: string | null;
 }): DroppedPayload {
   const folderName = parts.folderName ?? null;
+  const files = (parts.files ?? []).filter(({ path }) => !skipped(path));
   return {
-    files: (parts.files ?? [])
-      .filter(({ path }) => !skipped(path))
-      .map(({ path, file }) => droppedFile(path, file)),
+    files: files.slice(0, MAX_DROP_FILES).map(({ path, file }) => droppedFile(path, file)),
+    truncated: files.length > MAX_DROP_FILES,
     isFolder: folderName !== null,
     folderName,
     urls: parts.urls ?? [],
@@ -107,8 +113,9 @@ async function entriesOf(folder: FileSystemDirectoryEntry): Promise<FileSystemEn
 const isFolderEntry = (entry: FileSystemEntry): entry is FileSystemDirectoryEntry => entry.isDirectory;
 const isFileEntry = (entry: FileSystemEntry): entry is FileSystemFileEntry => entry.isFile;
 
+/** Walks a folder into `out`, and stops once it holds one file more than `MAX_DROP_FILES` (the sign of too many). */
 async function walk(entry: FileSystemEntry, prefix: string, out: { path: string; file: File }[]) {
-  if (SKIPPED_NAMES.has(entry.name)) return;
+  if (SKIPPED_NAMES.has(entry.name) || out.length > MAX_DROP_FILES) return;
   const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
   if (isFileEntry(entry)) out.push({ path, file: await fileOf(entry) });
   else if (isFolderEntry(entry)) for (const child of await entriesOf(entry)) await walk(child, path, out);

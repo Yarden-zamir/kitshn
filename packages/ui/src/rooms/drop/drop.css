@@ -25,11 +25,11 @@
     transform 150ms var(--spring),
     box-shadow 150ms var(--spring);
 }
-.drop-choice:hover:not(:disabled) {
+.drop-choice:hover:not(:disabled, [aria-disabled="true"]) {
   transform: translate(-1px, -1px);
   box-shadow: var(--shadow);
 }
-.drop-choice:active:not(:disabled) {
+.drop-choice:active:not(:disabled, [aria-disabled="true"]) {
   transform: translate(2px, 2px);
   box-shadow: none;
 }
@@ -41,7 +41,8 @@
   color: var(--accent-fg);
   background: var(--accent);
 }
-.drop-choice:disabled {
+.drop-choice:disabled,
+.drop-choice[aria-disabled="true"] {
   color: var(--muted);
   background: var(--raised);
   box-shadow: none;

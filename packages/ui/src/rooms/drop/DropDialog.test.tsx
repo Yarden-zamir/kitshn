@@ -2,6 +2,7 @@ import type { CardId, RoomId } from "@kitshn/core/client";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { DropFailed } from "./deploy.ts";
 import { DropDialog } from "./DropDialog.tsx";
 import type { DropCandidate, DropMachine, DropOps } from "./types.ts";
 
@@ -64,14 +65,24 @@ describe("DropDialog", () => {
     expect(screen.getByText("Publish the folder as a site.")).toBeTruthy();
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("blog");
     expect(screen.getByLabelText("Address (optional)")).toBeTruthy();
-    expect((screen.getByRole("button", { name: /^Worker/ }) as HTMLButtonElement).disabled).toBe(true);
+    // Focusable with its reason, but a click does not pick it.
+    const worker = screen.getByRole("button", { name: /^Worker/ });
+    expect(worker.getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByText("Needs a build first.")).toBeTruthy();
+    await user.click(worker);
+    expect(worker.getAttribute("aria-pressed")).toBe("false");
 
     await user.click(screen.getByRole("button", { name: /^Cloudflare static site/ }));
     expect(screen.getByText("Deploy as Workers static assets.")).toBeTruthy();
     expect(screen.getByText("Note for Cloudflare.")).toBeTruthy();
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("blog-cf");
     expect(screen.queryByLabelText("Address (optional)")).toBeNull();
+
+    // A name the person typed stays when they switch.
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "my blog");
+    await user.click(screen.getByRole("button", { name: /^Static site/ }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("my blog");
   });
 
   it("asks for the machine and the address, then runs the choice with them and closes", async () => {
@@ -119,6 +130,20 @@ describe("DropDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("does not deploy again after a failed drop left a card that it could not take back", async () => {
+    const run = vi.fn(async () => {
+      throw new DropFailed("Upload failed. The drop could not take back c7: delete it on the map.", [
+        "c7" as CardId,
+      ]);
+    });
+    const { user } = setup([choice({ run })]);
+    const deploy = screen.getByRole("button", { name: "Deploy File" }) as HTMLButtonElement;
+    await user.click(deploy);
+    expect((await screen.findByRole("alert")).textContent).toContain("c7");
+    expect(deploy.disabled).toBe(true);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses a bad address and an out-of-range port", async () => {
     const run = vi.fn(async () => ({ cardIds: [] }));
     const { user } = setup([
@@ -127,6 +152,10 @@ describe("DropDialog", () => {
     await user.click(screen.getByRole("button", { name: "Deploy File" }));
     expect(screen.getByText("Use a lower-case name such as app.example.com.")).toBeTruthy();
     expect(screen.getByText("A port is a number from 1 to 65535.")).toBeTruthy();
+    // A top label of digits is no domain.
+    await user.clear(screen.getByLabelText("Address"));
+    await user.type(screen.getByLabelText("Address"), "app.example.123");
+    expect(screen.getByText("Use a lower-case name such as app.example.com.")).toBeTruthy();
     expect(run).not.toHaveBeenCalled();
   });
 });

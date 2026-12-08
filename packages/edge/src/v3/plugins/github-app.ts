@@ -199,12 +199,15 @@ export async function repoToken(
 
 /** `owner/name` of a GitHub repo: the characters that GitHub allows in a login and in a repo name. */
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** GitHub caps an owner at 39 and a repo name at 100 characters; 200 for both bounds the lookup with room to spare. */
+const MAX_REPO_NAME = 200;
 
 /** The parts of an `owner/name`, or null when it is not one. */
 export function parseRepoName(repo: string): { readonly owner: string; readonly name: string } | null {
-  if (!REPO_NAME.test(repo)) return null;
+  if (repo.length > MAX_REPO_NAME || !REPO_NAME.test(repo)) return null;
   const [owner, name] = repo.split("/");
-  if (!owner || !name || name === "." || name === "..") return null;
+  const dots = (part: string) => part === "." || part === "..";
+  if (!owner || !name || dots(owner) || dots(name)) return null;
   return { owner, name };
 }
 

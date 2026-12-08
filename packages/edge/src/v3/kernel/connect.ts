@@ -324,6 +324,21 @@ export interface MachineReport {
   readonly plugins: readonly PluginReport[];
 }
 
+/** What the plugins of a status may take of the 16 KiB that a Durable Object keeps per socket (`serializeAttachment`). */
+const PLUGINS_ATTACHMENT_BYTES = 12 * 1024;
+
+/**
+ * The plugins of a status as the socket attachment keeps them. Drop accepts are capped per plugin (protocol.ts), but
+ * many external plugins together can still pass the budget; then they go, so the map offers no drop choice of that
+ * machine's plugins, and the rest of the report still lands.
+ */
+export function fitAttachment(plugins: readonly PluginReport[]): readonly PluginReport[] {
+  if (new TextEncoder().encode(JSON.stringify(plugins)).length <= PLUGINS_ATTACHMENT_BYTES) return plugins;
+  if (!plugins.some((plugin) => plugin.accepts !== undefined)) return plugins;
+  console.warn("the drop accepts of a machine pass the socket attachment budget; the map gets none of them");
+  return plugins.map(({ accepts: _accepts, ...plugin }) => plugin);
+}
+
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, plugins: [] };
 
 /** What a daemon socket keeps across hibernation. */
@@ -705,7 +720,7 @@ export class ConnectBridge {
           version: message.version,
           os: message.os,
           user: message.user ?? null,
-          plugins: message.plugins,
+          plugins: fitAttachment(message.plugins),
         });
         this.booted(attachment.placeId, message.bootId);
         return this.updateV3(socket);

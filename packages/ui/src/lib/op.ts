@@ -181,6 +181,16 @@ export type PluginOpResult =
 /** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
 export const INPUT_HEADER = "x-kitshn-input";
 
+/**
+ * JSON for `INPUT_HEADER`. A header value is a ByteString, so every code unit from U+007F up goes as `\uXXXX`, as
+ * `asciiJson` of the CLI sends it; `日本語.html` would throw a TypeError in `fetch` otherwise.
+ */
+export const headerJson = (input: unknown) =>
+  JSON.stringify(input).replace(
+    /[\u007f-\uffff]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
 /** The headers of a call: those of `init`, plus the intent when there is one. */
 function headersOf(init: RequestInit, intent: string | undefined): Headers {
   const headers = new Headers(init.headers);
@@ -242,7 +252,7 @@ export function callPluginOp(
   opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
-    bytes === null ? json(input) : { headers: { [INPUT_HEADER]: JSON.stringify(input) }, body: bytes };
+    bytes === null ? json(input) : { headers: { [INPUT_HEADER]: headerJson(input) }, body: bytes };
   return post(name, init, opts);
 }
 

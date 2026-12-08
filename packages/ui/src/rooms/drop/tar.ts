@@ -24,6 +24,8 @@ const octal = (value: number, length: number) => `${value.toString(8).padStart(l
 function header(name: string, size: number, type: "0" | "x", mtime: number): Uint8Array<ArrayBuffer> {
   const block = new Uint8Array(BLOCK);
   writeText(block, 0, 100, name);
+  // Known limit: the browser File API has no POSIX mode, so every file is 0644. A script that needs `+x` runs only
+  // after a `RUN chmod +x` in its Dockerfile; revisit if the File API ever exposes the execute bit.
   writeText(block, 100, 8, octal(0o644, 8));
   writeText(block, 108, 8, octal(0, 8));
   writeText(block, 116, 8, octal(0, 8));
@@ -53,8 +55,19 @@ const padding = (size: number) => new Uint8Array((BLOCK - (size % BLOCK)) % BLOC
 const isPlainName = (path: string) =>
   encoder.encode(path).length <= 100 && [...path].every((c) => c < "\u0080");
 
-/** The tar of `entries`. Throws `BundleTooLarge` before it reads a byte when the files pass `limit`. */
+/** A path that stays inside the bundle: relative, with no empty, `.` or `..` segment. */
+const isInside = (path: string) =>
+  path !== "" &&
+  !path.startsWith("/") &&
+  !path.split("/").some((part) => part === "" || part === "." || part === "..");
+
+/**
+ * The tar of `entries`. Throws `BundleTooLarge` before it reads a byte when the files pass `limit`, and refuses a path
+ * that would leave the bundle (the machine checks again when it unpacks).
+ */
 export function tarBlob(entries: readonly TarEntry[], limit = MAX_BUNDLE_BYTES, now = Date.now()): Blob {
+  const outside = entries.find((entry) => !isInside(entry.path));
+  if (outside !== undefined) throw new Error(`${JSON.stringify(outside.path)} cannot be a path in a bundle.`);
   const blobs = entries.map((entry) => ({
     path: entry.path,
     blob: typeof entry.data === "string" ? new Blob([entry.data]) : entry.data,
@@ -84,7 +97,7 @@ export async function tarGzip(entries: readonly TarEntry[], limit = MAX_BUNDLE_B
   const gzip = await new Response(tar.stream().pipeThrough(new CompressionStream("gzip"))).blob();
   if (gzip.size > limit)
     throw new BundleTooLarge(
-      `The bundle is ${Math.ceil(gzip.size / 1024 / 1024)} MB gzipped; the cap is 95 MB.`,
+      `The bundle is ${Math.ceil(gzip.size / 1024 / 1024)} MB gzipped; the cap is ${Math.floor(limit / 1024 / 1024)} MB.`,
     );
   return new Blob([gzip], { type: "application/gzip" });
 }
@@ -105,7 +118,8 @@ export function extractExposePort(dockerfileText: string): number | null {
 /**
  * A minimal `compose.yml` for a folder with only a `Dockerfile`. With a port, the app listens there on loopback and
  * kitshn forwards to it; without one, it must serve HTTP on `$KITSHN_DEFAULT_SOCKET` (K-607), so the socket folder is
- * mounted.
+ * mounted. Known limit: the host port is the container port, so two dropped apps on one machine that listen on the
+ * same port collide; the person changes the port in the dialog. Revisit when the machine hands out free host ports.
  */
 export function synthesizeComposeYml(port: number | null): string {
   const wiring =

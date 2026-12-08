@@ -2,6 +2,7 @@
 // the highest-priority one first. `registerDropHandler` adds or replaces a handler, and the drop accepts of external
 // plugins (`PluginReport.accepts`) become choices too.
 import type { CardId, RoomId } from "@kitshn/core/client";
+import { acceptProblem } from "@kitshn/edge/attest";
 import { SECRET_STORE, VALUE_STORE } from "@kitshn/edge/kinds";
 import type { PluginsList } from "@kitshn/edge/reads";
 import {
@@ -15,13 +16,15 @@ import {
   deploySite,
   deployStore,
   deployWorker,
+  MAX_SITE_FILES,
   sitePages,
 } from "./deploy.ts";
+import { MAX_DROP_FILES } from "./normalize.ts";
 import { extractExposePort, synthesizeComposeYml, type TarEntry } from "./tar.ts";
 import {
   composeBuilds,
   composeHasServices,
-  composePort,
+  composePorts,
   isEnvText,
   markdownPage,
   parseEnv,
@@ -33,6 +36,7 @@ import type {
   DropHandler,
   DropMachine,
   DroppedFile,
+  DropInput,
   DroppedPayload,
   MatchContext,
 } from "./types.ts";
@@ -191,6 +195,11 @@ const filesHandler: DropHandler = {
       : atRoot(payload, ["dist/index.html"])
         ? "dist/"
         : null;
+    const pages = sitePages(payload.files, index ?? "");
+    const tooBig =
+      pages.length > MAX_SITE_FILES
+        ? `A site drop publishes at most ${MAX_SITE_FILES} files; this one has ${pages.length}. Run kitshn deploy.`
+        : undefined;
     out.push({
       plugin: "files",
       id: "files:site",
@@ -204,7 +213,8 @@ const filesHandler: DropHandler = {
       needsInput: [],
       optionalInput: ["hostname"],
       defaultTitle: name,
-      run: (input, ops) => deploySite(sitePages(payload.files, index ?? ""), input, ops),
+      ...(tooBig === undefined ? {} : { unavailable: tooBig }),
+      run: (input, ops) => deploySite(pages, input, ops),
     });
     out.push({
       plugin: "files",
@@ -237,8 +247,12 @@ const storesHandler: DropHandler = {
     } else if (payload.files.length === 0 && payload.text !== null && isEnvText(payload.text))
       text = payload.text;
     if (text === null) return [];
-    const { entries } = parseEnv(text);
+    const { entries, invalid } = parseEnv(text);
     if (entries.length === 0) return [];
+    const skipped =
+      invalid === 0
+        ? undefined
+        : `${invalid} line${invalid === 1 ? " is" : "s are"} not KEY=VALUE and stay${invalid === 1 ? "s" : ""} out, such as a quoted value over several lines. Set those keys by hand.`;
     const keys = `${entries.length} key${entries.length === 1 ? "" : "s"}`;
     const store = (kind: typeof SECRET_STORE | typeof VALUE_STORE): DropCandidate => ({
       plugin: "stores",
@@ -252,6 +266,7 @@ const storesHandler: DropHandler = {
       priority: kind === SECRET_STORE ? 90 : 85,
       needsInput: [],
       defaultTitle: title,
+      ...(skipped === undefined ? {} : { note: skipped }),
       run: (input, ops) => deployStore(entries, kind, input, ops),
     });
     return [store(SECRET_STORE), store(VALUE_STORE)];
@@ -272,7 +287,8 @@ function composeChoice(
     readonly unavailable?: string;
     readonly port: number | null;
   },
-  bundle: () => Promise<{ readonly entries: readonly TarEntry[]; readonly file: string }>,
+  /** The files to send, for the input that the person settled (a synthesized compose.yml takes its port). */
+  bundle: (input: DropInput) => Promise<{ readonly entries: readonly TarEntry[]; readonly file: string }>,
 ): DropCandidate {
   const machine = onMachine(ctx, "compose", ["hostname"]);
   const defaultHostname = hostnameFor(base.defaultTitle, ctx);
@@ -293,7 +309,7 @@ function composeChoice(
     ...(base.note === undefined ? {} : { note: base.note }),
     ...(unavailable === undefined ? {} : { unavailable }),
     run: async (input, ops) => {
-      const { entries, file } = await bundle();
+      const { entries, file } = await bundle(input);
       return deployCompose(entries, file, input, ops);
     },
   };
@@ -301,6 +317,15 @@ function composeChoice(
 
 const SOCKET_NOTE =
   "No published port found: the app must serve HTTP on $KITSHN_DEFAULT_SOCKET, or set the port it listens on.";
+const MANY_PORTS_NOTE =
+  "Several services publish ports: set the port of the web one, or leave it empty to serve on $KITSHN_DEFAULT_SOCKET.";
+
+/** The port and the note of a Compose file: its one published port, or advice when it has none or several. */
+function composePortOf(text: string): { readonly port: number | null; readonly note?: string } {
+  const ports = composePorts(text);
+  if (ports.length === 1) return { port: ports[0] ?? null };
+  return { port: null, note: ports.length === 0 ? SOCKET_NOTE : MANY_PORTS_NOTE };
+}
 
 const composeHandler: DropHandler = {
   plugin: "compose",
@@ -311,7 +336,7 @@ const composeHandler: DropHandler = {
       const name = payload.folderName ?? "app";
       const composeFile = atRoot(payload, COMPOSE_FILES);
       if (composeFile !== undefined) {
-        const port = composePort(await asText(composeFile));
+        const published = composePortOf(await asText(composeFile));
         return [
           composeChoice(
             ctx,
@@ -321,8 +346,7 @@ const composeHandler: DropHandler = {
               description: `Build and run ${composeFile.path} on a machine, with the folder as its source.`,
               priority: 110,
               defaultTitle: name,
-              port,
-              ...(port === null ? { note: SOCKET_NOTE } : {}),
+              ...published,
             },
             async () => ({ entries: entriesOf(payload.files), file: composeFile.path }),
           ),
@@ -343,8 +367,11 @@ const composeHandler: DropHandler = {
             port,
             ...(port === null ? { note: SOCKET_NOTE } : {}),
           },
-          async () => ({
-            entries: [...entriesOf(payload.files), { path: "compose.yml", data: synthesizeComposeYml(port) }],
+          async (input) => ({
+            entries: [
+              ...entriesOf(payload.files),
+              { path: "compose.yml", data: synthesizeComposeYml(input.port) },
+            ],
             file: "compose.yml",
           }),
         ),
@@ -355,7 +382,7 @@ const composeHandler: DropHandler = {
     if (COMPOSE_FILES.includes(name.toLowerCase())) {
       const text = await asText(one);
       if (!composeHasServices(text)) return [];
-      const port = composePort(text);
+      const published = composePortOf(text);
       const builds = composeBuilds(text);
       return [
         composeChoice(
@@ -366,12 +393,12 @@ const composeHandler: DropHandler = {
             description: `Run ${name} on a machine. It pulls its images; nothing builds.`,
             priority: 90,
             defaultTitle: "app",
-            port,
+            port: published.port,
             ...(builds
               ? { unavailable: "This Compose file builds from local files: drop its whole folder instead." }
-              : port === null
-                ? { note: SOCKET_NOTE }
-                : {}),
+              : published.note === undefined
+                ? {}
+                : { note: published.note }),
           },
           async () => ({ entries: [{ path: name, data: one.file }], file: name }),
         ),
@@ -401,10 +428,10 @@ const composeHandler: DropHandler = {
               ? { note: SOCKET_NOTE }
               : {}),
         },
-        async () => ({
+        async (input) => ({
           entries: [
             { path: "Dockerfile", data: one.file },
-            { path: "compose.yml", data: synthesizeComposeYml(port) },
+            { path: "compose.yml", data: synthesizeComposeYml(input.port) },
           ],
           file: "compose.yml",
         }),
@@ -586,6 +613,22 @@ const portsHandler: DropHandler = {
 
 // ── github ─────────────────────────────────────────────────────────────────
 
+/** The first path segments of github.com that are pages of GitHub, not an owner. */
+const GITHUB_PAGES = new Set([
+  "settings",
+  "orgs",
+  "topics",
+  "explore",
+  "marketplace",
+  "notifications",
+  "pulls",
+  "issues",
+  "new",
+  "login",
+  "signup",
+  "sponsors",
+]);
+
 /** `owner/name` of a GitHub repo URL (`.git` and a trailing path dropped), or null. */
 export function githubRepoOf(url: string): string | null {
   if (!URL.canParse(url)) return null;
@@ -597,7 +640,8 @@ export function githubRepoOf(url: string): string | null {
     return null;
   const [owner, rawName] = parsed.pathname.split("/").filter((part) => part !== "");
   const name = rawName?.endsWith(".git") ? rawName.slice(0, -4) : rawName;
-  if (owner === undefined || name === undefined || name === "") return null;
+  if (owner === undefined || name === undefined || name === "" || GITHUB_PAGES.has(owner.toLowerCase()))
+    return null;
   return `${owner}/${name}`;
 }
 
@@ -615,7 +659,8 @@ const githubHandler: DropHandler = {
         label: "GitHub repo",
         description: `Add ${repo} as a repo card, so its workflows can deploy and get tokens. The kitshn GitHub App must be installed on it.`,
         priority: 100,
-        needsInput: [],
+        // A repo card lets its workflows deploy, so the person confirms it in the dialog, never on the drop alone.
+        needsInput: ["title"],
         defaultTitle: repo.slice(repo.indexOf("/") + 1),
         run: (input, ops) => deployRepo(repo, input, ops),
       },
@@ -653,7 +698,8 @@ function externalChoices(payload: DroppedPayload, ctx: MatchContext): DropCandid
     if (!machine.online) continue;
     for (const { plugin, spec } of machine.accepts) {
       if (!acceptsPayload(payload, spec)) continue;
-      const key = `${plugin}|${spec.op}|${spec.label}`;
+      // Two machines with the same plugin share a choice only when they declare the very same accept.
+      const key = `${plugin}|${JSON.stringify(spec)}`;
       const entry = byAccept.get(key) ?? { plugin, spec, machines: [] };
       entry.machines.push(machine);
       byAccept.set(key, entry);
@@ -664,19 +710,25 @@ function externalChoices(payload: DroppedPayload, ctx: MatchContext): DropCandid
     (payload.files.length === 1 ? stem(payload.files[0]?.path ?? "") : null) ??
     payload.urls[0] ??
     "drop";
-  return [...byAccept.values()].map(({ plugin, spec, machines }) => ({
-    plugin,
-    id: `${plugin}:${spec.op}:${spec.label}`,
-    cardKind: spec.cardKind ?? plugin,
-    label: spec.label,
-    description: spec.description ?? `Hand the drop to the ${plugin} plugin (${spec.op}).`,
-    priority: 70,
-    needsInput: machines.length > 1 ? ["machine"] : [],
-    machines,
-    defaultTitle: title.slice(0, 80),
-    run: (input, ops) =>
-      deployExternal(spec.cardKind ?? plugin, spec.op as `${string}.${string}`, payload, input, ops),
-  }));
+  const seen = new Map<string, number>();
+  return [...byAccept.values()].map(({ plugin, spec, machines }): DropCandidate => {
+    const base = `${plugin}:${spec.op}:${spec.label}`;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return {
+      plugin,
+      id: count === 1 ? base : `${base}:${count}`,
+      cardKind: spec.cardKind ?? plugin,
+      label: spec.label,
+      description: spec.description ?? `Hand the drop to the ${plugin} plugin (${spec.op}).`,
+      priority: 70,
+      needsInput: machines.length > 1 ? ["machine"] : [],
+      machines,
+      defaultTitle: title.slice(0, 80),
+      run: (input, ops) =>
+        deployExternal(spec.cardKind ?? plugin, spec.op as `${string}.${string}`, payload, input, ops),
+    };
+  });
 }
 
 // ── registry ───────────────────────────────────────────────────────────────
@@ -708,6 +760,7 @@ for (const handler of [
 const RECIPE_NOTE =
   "This folder has a kitshn.recipe.ts. The drop deploys the plain folder; run kitshn deploy for its env, stores, previews and the rest of the recipe.";
 const RECIPE_TARGETS = new Set(["compose", "files", "cf-app"]);
+const TRUNCATED = `The folder has more than ${MAX_DROP_FILES} files, more than a drop reads. Drop a smaller folder, such as its build output, or run kitshn deploy.`;
 
 /** Every choice for a drop: the available ones first, each group by priority. */
 export async function matchDropPayload(payload: DroppedPayload, ctx: MatchContext): Promise<DropCandidate[]> {
@@ -717,9 +770,11 @@ export async function matchDropPayload(payload: DroppedPayload, ctx: MatchContex
   const all = [...matched, ...externalChoices(payload, ctx)];
   const recipe = payload.isFolder && atRoot(payload, [RECIPE_FILE]) !== undefined;
   const noted = all.map((choice) =>
-    recipe && RECIPE_TARGETS.has(choice.plugin) && choice.id !== "files:folder"
-      ? { ...choice, note: choice.note === undefined ? RECIPE_NOTE : `${choice.note} ${RECIPE_NOTE}` }
-      : choice,
+    payload.truncated
+      ? { ...choice, unavailable: TRUNCATED }
+      : recipe && RECIPE_TARGETS.has(choice.plugin) && choice.id !== "files:folder"
+        ? { ...choice, note: choice.note === undefined ? RECIPE_NOTE : `${choice.note} ${RECIPE_NOTE}` }
+        : choice,
   );
   return noted.toSorted(
     (a, b) =>
@@ -749,9 +804,12 @@ export function dropMachinesOf(
     name: machine.name,
     online: machine.connected,
     plugins: machine.plugins.map((plugin) => plugin.name),
+    // The Worker drops a forged accept already (`ownAccepts`); the map checks again before it acts on one.
     accepts: machine.plugins.flatMap((plugin) =>
       plugin.scope === "external"
-        ? (plugin.accepts ?? []).map((spec) => ({ plugin: plugin.name, spec }))
+        ? (plugin.accepts ?? [])
+            .filter((spec) => acceptProblem(plugin.name, plugin.ops, spec) === null)
+            .map((spec) => ({ plugin: plugin.name, spec }))
         : [],
     ),
   }));

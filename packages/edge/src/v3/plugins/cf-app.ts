@@ -37,6 +37,14 @@ const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
 
 export const CfAppData = Schema.Struct({ script: Script, hostnames: Schema.Array(Hostname) });
+/**
+ * A `cf-app` card body as `card.create` may hold it before its first deploy, such as a drop on the map: no `script`
+ * yet (it defaults to `defaultScriptName`, and `onDeploy` writes it back) and maybe no `hostnames`.
+ */
+const CfAppBody = Schema.Struct({
+  script: Schema.optionalKey(Script),
+  hostnames: Schema.optionalKey(Schema.Array(Hostname)),
+});
 
 /** The Cloudflare API. Each call is one subrequest. Tests pass a fake. */
 export interface CloudflareApi {
@@ -216,10 +224,11 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     if (card.kind === LEGACY_STATIC_KIND)
       return { script: defaultScriptName(cardId), hostnames: cardHostnames(card.body) };
     // Let readCard surface the exact schema error for a malformed cf-app card.
-    const { data } = readCard(config.cards, cardId, [CF_APP_KIND], CfAppData);
+    const { data } = readCard(config.cards, cardId, [CF_APP_KIND], CfAppBody);
+    const hostnames = data.hostnames ?? [];
     return {
-      script: data.script,
-      hostnames: data.hostnames.length > 0 ? data.hostnames : cardHostnames(card.body),
+      script: data.script ?? defaultScriptName(cardId),
+      hostnames: hostnames.length > 0 ? hostnames : cardHostnames(card.body),
     };
   }
 
@@ -231,12 +240,12 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         title: "Worker",
         icon: "cloud",
         summarize(body) {
-          const data = Schema.decodeUnknownSync(CfAppData)(body);
+          const data = Schema.decodeUnknownSync(CfAppBody)(body);
           return {
             status: "unknown",
             facts: [
-              { label: "Script", value: data.script },
-              ...data.hostnames.map((hostname) => ({ label: "Address", value: hostname })),
+              ...(data.script === undefined ? [] : [{ label: "Script", value: data.script }]),
+              ...(data.hostnames ?? []).map((hostname) => ({ label: "Address", value: hostname })),
             ],
           };
         },
@@ -246,10 +255,11 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       kinds: ["worker"],
       desired(card) {
         if (card.kind !== CF_APP_KIND) return [];
-        const data = Schema.decodeUnknownSync(CfAppData)(card.body);
-        return data.hostnames.map((hostname) => ({
+        const data = Schema.decodeUnknownSync(CfAppBody)(card.body);
+        const script = data.script ?? defaultScriptName(card.id);
+        return (data.hostnames ?? []).map((hostname) => ({
           hostname,
-          target: { kind: "worker", script: data.script },
+          target: { kind: "worker", script },
           offlineFallback: false,
         }));
       },
@@ -331,13 +341,23 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
           scriptOf(input.cardId);
           if (context.body === null)
             throw new PluginError("invalid", "An assets upload needs the multipart bucket as its body.");
-          const jwt = await config.api.uploadAssets(
-            `${account}/workers/assets/upload?base64=true`,
-            input.jwt,
-            input.contentType,
-            context.body,
-          );
-          return { jwt };
+          try {
+            const jwt = await config.api.uploadAssets(
+              `${account}/workers/assets/upload?base64=true`,
+              input.jwt,
+              input.contentType,
+              context.body,
+            );
+            return { jwt };
+          } catch (error) {
+            if (!(error instanceof CloudflareError)) throw error;
+            // The body is a stream that is gone now, so the caller retries: `offline` says that a retry may pass.
+            const transient = error.status === 429 || error.status >= 500;
+            throw new PluginError(
+              transient ? "offline" : "invalid",
+              `Cloudflare ${transient ? "is busy" : "refused the upload"} (HTTP ${error.status}).`,
+            );
+          }
         },
       }),
       deploy: callOp({

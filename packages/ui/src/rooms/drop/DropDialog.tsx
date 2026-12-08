@@ -6,11 +6,12 @@ import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
 import { Tag } from "../../primitives/Tag.tsx";
+import { DropFailed } from "./deploy.ts";
 import type { DropCandidate, DropField, DropInput, DropOps, DropResult } from "./types.ts";
 import "./drop.css";
 
-/** A hostname that a card can claim: lower-case DNS labels with at least one dot. */
-const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+/** A hostname that a card can claim: lower-case DNS labels with at least one dot, and a top label that starts with a letter. */
+const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const MAX_TITLE = 80;
 const FORM_ID = "drop-form";
 
@@ -71,17 +72,21 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
   const [alert, setAlert] = useState<string | null>(null);
   /** Shows the problems only after a first Deploy, so a fresh dialog is not all red. */
   const [tried, setTried] = useState(false);
+  /** The person typed a name, so another choice keeps it instead of its own default. */
+  const [titleEdited, setTitleEdited] = useState(false);
+  /** A failed drop left cards that it could not take back: another Deploy would make them again. */
+  const [stuck, setStuck] = useState(false);
 
   const choice = candidates.find((each) => each.id === chosenId) ?? first;
   if (choice === undefined) return null;
   const problems = problemsOf(choice, draft);
-  const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending;
+  const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !stuck;
   const shown = (field: DropField) => (tried ? (problems[field] ?? null) : null);
 
   const choose = (next: DropCandidate) => {
-    if (sending || next.unavailable !== undefined) return;
+    if (sending || stuck || next.unavailable !== undefined) return;
     setChosenId(next.id);
-    setDraft(draftOf(next));
+    setDraft({ ...draftOf(next), ...(titleEdited ? { title: draft.title } : {}) });
     setAlert(null);
     setTried(false);
   };
@@ -106,6 +111,7 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
       onClose();
     } catch (error) {
       setAlert(error instanceof Error ? error.message : String(error));
+      if (error instanceof DropFailed) setStuck(true);
       setProgress(null);
     } finally {
       setSending(false);
@@ -129,7 +135,7 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
             type="submit"
             form={FORM_ID}
             variant="primary"
-            disabled={sending || choice.unavailable !== undefined}
+            disabled={sending || stuck || choice.unavailable !== undefined}
           >
             {sending ? "Deploying…" : `Deploy ${choice.label}`}
           </Button>
@@ -154,7 +160,9 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
                   type="button"
                   className="drop-choice"
                   aria-pressed={each.id === choice.id}
-                  disabled={sending || each.unavailable !== undefined}
+                  // Focusable with its reason, so a keyboard or a screen reader still learns why it cannot run.
+                  aria-disabled={each.unavailable !== undefined || stuck ? true : undefined}
+                  disabled={sending}
                   onClick={() => choose(each)}
                 >
                   <span className="drop-choice-head">
@@ -182,7 +190,10 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
           maxLength={MAX_TITLE}
           disabled={sending}
           autoFocus
-          onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+          onChange={(event) => {
+            setTitleEdited(true);
+            setDraft({ ...draft, title: event.target.value });
+          }}
           error={shown("title")}
         />
         {shows(choice, "machine") && (choice.machines?.length ?? 0) > 0 && (

@@ -7,7 +7,8 @@ import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
-import { FilesData, cardPrefix, isRelativePath } from "../plugins/files.ts";
+import { FilesData, cardPrefix } from "../plugins/files.ts";
+import { isRelativePath } from "../shared/paths.ts";
 import { loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 

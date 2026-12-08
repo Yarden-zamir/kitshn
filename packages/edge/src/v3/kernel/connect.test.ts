@@ -1,7 +1,7 @@
 import type { CardId, Graph, JobId } from "@kitshn/core";
 import { describe, expect, it, vi } from "vitest";
 import { SESSION_EXPOSURE_PLUGIN, type Exposure } from "../../../../daemon/src/v3/protocol.ts";
-import { ConnectBridge, acceptExposures, type ConnectConfig } from "./connect.ts";
+import { ConnectBridge, acceptExposures, fitAttachment, type ConnectConfig } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 
 const id = (text: string) => text as CardId;
@@ -174,5 +174,24 @@ describe("ConnectBridge requests", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("fitAttachment", () => {
+  it("keeps drop accepts that fit the socket attachment, and drops them all when they do not", () => {
+    const accept = { label: "Open", urlPatterns: ["u".repeat(128)], op: "t3.open" };
+    const plugin = (name: string, count: number) => ({
+      plugin: name,
+      version: "1",
+      external: true,
+      ops: [{ name: `${name}.open`, mode: "call" as const, level: "use" as const }],
+      accepts: Array.from({ length: count }, () => accept),
+    });
+    const small = [plugin("t3", 2)];
+    expect(fitAttachment(small)).toBe(small);
+    const many = Array.from({ length: 30 }, (_, index) => plugin(`p${index}`, 5));
+    const fitted = fitAttachment(many);
+    expect(fitted.every((each) => each.accepts === undefined)).toBe(true);
+    expect(fitted.map((each) => each.plugin)).toEqual(many.map((each) => each.plugin));
   });
 });

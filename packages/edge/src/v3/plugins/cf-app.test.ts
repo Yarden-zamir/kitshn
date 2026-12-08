@@ -139,6 +139,29 @@ describe("cf-app", () => {
     ).rejects.toThrow();
   });
 
+  it("assets_upload answers offline when Cloudflare is busy, so the map retries, and invalid on a refusal", async () => {
+    for (const [status, code] of [
+      [503, "offline"],
+      [429, "offline"],
+      [401, "invalid"],
+    ] as const) {
+      const api: CloudflareApi = {
+        ...fakeApi().api,
+        uploadAssets: async () => {
+          throw new CloudflareError(status, "POST failed");
+        },
+      };
+      await expect(
+        callPlugin(
+          plugin(api),
+          "cf-app.assets_upload",
+          { cardId: "app1", jwt: "j", contentType: "multipart/form-data; boundary=x" },
+          { body: new Response("--x--").body! },
+        ),
+      ).rejects.toMatchObject({ code, message: expect.stringContaining(`HTTP ${status}`) });
+    }
+  });
+
   it("creates KV namespaces via storage and skips crons on preview deploys", async () => {
     const kvMap = new Map<string, string>();
     const { api, calls } = fakeApi({
