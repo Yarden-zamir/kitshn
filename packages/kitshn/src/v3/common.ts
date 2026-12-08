@@ -61,6 +61,8 @@ export interface CliIo {
   readonly writeErr?: Sink;
   /** All of stdin as UTF-8 text, for `op --input -`. */
   readonly stdin?: () => Promise<string>;
+  /** Whether stdin is a terminal, so `vault set` refuses to wait for a value that nobody pipes. */
+  readonly stdinTTY?: boolean;
   /** The bytes of stdin, for the stdin of a remote command. */
   readonly input?: () => AsyncIterable<Uint8Array>;
   /** Calls `handler` on each local signal until the returned function runs; the process does not exit on them then. */

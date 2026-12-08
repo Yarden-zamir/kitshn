@@ -1,0 +1,227 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT, runCli } from "./cli.ts";
+import type { CliIo, LocalSignal } from "./common.ts";
+import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
+
+const STATE = {
+  rooms: [
+    { id: "r-home", name: "Home" },
+    { id: "r-work", name: "Work" },
+  ],
+  cards: [
+    { id: "s-personal", kind: "secret-store", title: "Personal", roomId: "r-home", placeId: null, body: {} },
+    {
+      id: "s-shared",
+      kind: "secret-store",
+      title: "Shared Tokens",
+      roomId: "r-work",
+      placeId: null,
+      body: {},
+    },
+    { id: "v-flags", kind: "value-store", title: "Flags", roomId: "r-work", placeId: null, body: {} },
+    { id: "web", kind: "compose-app", title: "Personal", roomId: "r-home", placeId: null, body: {} },
+  ],
+  places: [],
+};
+
+let server: FakeKitshn | undefined;
+let state: Reply;
+let dir: string;
+let out: string[];
+let err: string[];
+let bytes: Buffer[];
+beforeEach(() => {
+  state = run(STATE);
+  dir = mkdtempSync(join(tmpdir(), "kitshn-vault-"));
+  out = [];
+  err = [];
+  bytes = [];
+});
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function cli(argv: readonly string[], answer: (call: Recorded) => Reply, extra: Partial<CliIo> = {}) {
+  server = await fakeKitshn((call) => (call.path === "/op/state.read" ? state : answer(call)));
+  const { env, ...rest } = extra;
+  return runCli(argv, {
+    env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", ...env },
+    cwd: dir,
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+    write: (chunk) => void bytes.push(Buffer.from(chunk)),
+    ...rest,
+  });
+}
+
+const ops = () => (server?.calls ?? []).filter((call) => call.path !== "/op/state.read");
+const stdin = (text: string): Partial<CliIo> => ({ stdin: async () => text, stdinTTY: false });
+
+describe("kitshn vault list", () => {
+  it("lists the store cards that the caller sees, with their kind and Room", async () => {
+    expect(await cli(["vault", "list"], () => run(null))).toBe(EXIT.ok);
+    expect(out).toEqual([
+      "s-personal\tPersonal\tsecret-store\tHome",
+      "s-shared\tShared Tokens\tsecret-store\tWork",
+      "v-flags\tFlags\tvalue-store\tWork",
+    ]);
+  });
+
+  it("prints the key names of one store, found by title or slug in any case, and never a value", async () => {
+    const answer = run({
+      kind: "value-store",
+      keys: [{ key: "BETA", allowInPreviews: true, previewOverride: false }],
+      values: { BETA: "on-and-secret" },
+      previewValues: {},
+    });
+    for (const name of ["flags", "FLAGS", "v-flags"]) {
+      out = [];
+      expect(await cli(["vault", "list", name], () => answer)).toBe(EXIT.ok);
+      expect(ops()[0]?.input).toEqual({ cardId: "v-flags" });
+      expect(out).toEqual(["BETA"]);
+      await server?.close();
+    }
+    expect(await cli(["vault", "list", "shared-tokens"], () => run({ kind: "secret-store", keys: [] }))).toBe(
+      EXIT.ok,
+    );
+    expect(ops()[0]?.input).toEqual({ cardId: "s-shared" });
+  });
+
+  it("fails on a name that two stores match, naming each card and Room, and calls no store op", async () => {
+    state = run({
+      ...STATE,
+      cards: [
+        ...STATE.cards,
+        {
+          id: "s-personal-2",
+          kind: "value-store",
+          title: "personal",
+          roomId: "r-work",
+          placeId: null,
+          body: {},
+        },
+      ],
+    });
+    expect(await cli(["vault", "get", "Personal", "TOKEN"], () => run({ value: "x" }))).toBe(EXIT.usage);
+    expect(err.at(-1)).toContain("s-personal in Home, s-personal-2 in Work");
+    expect(ops()).toEqual([]);
+  });
+
+  it("uses the name as the card id when the caller cannot read the map, such as a service token", async () => {
+    state = refuse("The map is for people.", "forbidden");
+    expect(await cli(["vault", "get", "s-ci", "TOKEN"], () => run({ value: "x" }))).toBe(EXIT.ok);
+    expect(ops()[0]?.input).toEqual({ cardId: "s-ci", key: "TOKEN" });
+  });
+});
+
+describe("kitshn vault run", () => {
+  const dumpEnv = `require("fs").writeFileSync("env.json", JSON.stringify({ A: process.env.A, B: process.env.B, C: process.env.C, KEEP: process.env.KEEP }))`;
+
+  it("runs the command with the keys of each store in its env, the later store winning, and writes no file", async () => {
+    const values: Record<string, Record<string, string>> = {
+      "s-personal": { A: "from-personal", B: "personal-only" },
+      "v-flags": { A: "from-flags", C: "flags-only" },
+    };
+    const code = await cli(
+      ["vault", "run", "personal,flags", "--", process.execPath, "-e", dumpEnv],
+      (call) => run({ values: values[String((call.input as { cardId: string }).cardId)] }),
+      { env: { KEEP: "kept" } },
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(ops().map((call) => call.input)).toEqual([
+      { cardId: "s-personal", keys: null },
+      { cardId: "v-flags", keys: null },
+    ]);
+    expect(JSON.parse(readFileSync(join(dir, "env.json"), "utf8"))).toEqual({
+      A: "from-flags",
+      B: "personal-only",
+      C: "flags-only",
+      KEEP: "kept",
+    });
+    // Only the file of the command itself: kitshn wrote no env file.
+    expect(readdirSync(dir)).toEqual(["env.json"]);
+  });
+
+  it("exits with the exit code of the command, and with 128 + the signal that it forwards", async () => {
+    const values = () => run({ values: {} });
+    expect(
+      await cli(["vault", "run", "personal", "--", process.execPath, "-e", "process.exit(7)"], values),
+    ).toBe(7);
+    let handler: ((name: LocalSignal) => void) | null = null;
+    const running = cli(
+      ["vault", "run", "personal", "--", process.execPath, "-e", "setInterval(() => {}, 1000)"],
+      values,
+      {
+        onSignal: (next) => {
+          handler = next;
+          return () => {};
+        },
+      },
+    );
+    for (let tries = 0; handler === null && tries < 400; tries++)
+      await new Promise((done) => setTimeout(done, 5));
+    handler!("TERM");
+    expect(await running).toBe(128 + 15);
+  });
+
+  it("needs a command, and prints the /ask link and exits 3 when a store waits for approval", async () => {
+    expect(await cli(["vault", "run", "personal"], () => run({ values: {} }))).toBe(EXIT.usage);
+    expect(await cli(["vault", "run", "personal", "--", "true"], () => ask("a1"))).toBe(EXIT.asked);
+    expect(err.at(-1)).toContain("/ask/a1");
+  });
+});
+
+describe("kitshn vault get, set and delete", () => {
+  it("get writes the exact value with no newline", async () => {
+    expect(await cli(["vault", "get", "personal", "TOKEN"], () => run({ value: "abc\n  " }))).toBe(EXIT.ok);
+    expect(ops()[0]?.input).toEqual({ cardId: "s-personal", key: "TOKEN" });
+    expect(Buffer.concat(bytes).toString()).toBe("abc\n  ");
+    expect(out).toEqual([]);
+  });
+
+  it("set reads the value from stdin, cutting one trailing line break unless --raw", async () => {
+    expect(await cli(["vault", "set", "personal", "TOKEN"], () => run({}), stdin("s3cret\r\n"))).toBe(
+      EXIT.ok,
+    );
+    expect(ops()[0]?.input).toEqual({ cardId: "s-personal", key: "TOKEN", value: "s3cret", preview: false });
+    await server?.close();
+    expect(await cli(["vault", "set", "personal", "TOKEN", "--raw"], () => run({}), stdin("two\n\n"))).toBe(
+      EXIT.ok,
+    );
+    expect(ops()[0]?.input).toMatchObject({ value: "two\n\n" });
+  });
+
+  it("set refuses a value argument, a terminal stdin and an empty stdin, before any store op", async () => {
+    const refused: Array<[string[], Partial<CliIo>, string]> = [
+      [["vault", "set", "personal", "TOKEN", "s3cret"], stdin("x"), "takes no value argument"],
+      [
+        ["vault", "set", "personal", "TOKEN"],
+        { stdin: async () => "x", stdinTTY: true },
+        "pipe the value on stdin",
+      ],
+      [["vault", "set", "personal", "TOKEN"], stdin("\n"), "stdin is empty"],
+    ];
+    for (const [argv, io, message] of refused) {
+      expect(await cli(argv, () => run({}), io)).toBe(EXIT.usage);
+      expect(err.at(-1)).toContain(message);
+      expect(ops()).toEqual([]);
+      await server?.close();
+    }
+  });
+
+  it("delete deletes the key with its preview value", async () => {
+    expect(await cli(["vault", "delete", "personal", "TOKEN"], () => run({}))).toBe(EXIT.ok);
+    expect(ops()[0]?.path).toBe("/op/stores.delete");
+    expect(ops()[0]?.input).toEqual({ cardId: "s-personal", key: "TOKEN", preview: false });
+  });
+
+  it("an Ask on set exits 3 with its link", async () => {
+    expect(await cli(["vault", "set", "personal", "TOKEN"], () => ask("a2"), stdin("v"))).toBe(EXIT.asked);
+    expect(err.at(-1)).toContain("/ask/a2");
+  });
+});

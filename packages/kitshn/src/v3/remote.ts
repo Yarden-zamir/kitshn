@@ -47,17 +47,24 @@ export interface Remote {
 
 // ── Machines and cards ──────────────────────────────────────────────────────
 
-interface Place {
+export interface Place {
   readonly placeId: string;
   readonly name: string;
   readonly connected: boolean;
   readonly protocol: string;
 }
-interface CardRef {
+export interface CardRef {
   readonly id: string;
   readonly kind: string;
+  /** The title that the map shows: the `title` or `name` of the body, else the id. */
+  readonly title: string;
+  readonly roomId: string;
   readonly placeId: string | null;
   readonly body: unknown;
+}
+export interface RoomRef {
+  readonly id: string;
+  readonly name: string;
 }
 interface AskRef {
   readonly id: string;
@@ -70,8 +77,8 @@ interface AskRef {
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const list = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
-/** The parts of `state.read` that the remote commands read. The Worker owns its schema, so this reads loosely. */
-async function readState(client: OpClient) {
+/** The parts of `state.read` that the CLI reads. The Worker owns its schema, so this reads loosely. */
+export async function readState(client: OpClient) {
   const state = await callData(client, "state.read", {});
   if (!isRecord(state)) return fail("state.read answered with no state.");
   const asks = (value: unknown): AskRef[] =>
@@ -89,9 +96,12 @@ async function readState(client: OpClient) {
       connected: place["connected"] === true,
       protocol: text(place["protocol"]),
     })),
+    rooms: list(state["rooms"]).map((room): RoomRef => ({ id: text(room["id"]), name: text(room["name"]) })),
     cards: list(state["cards"]).map((card): CardRef => ({
       id: text(card["id"]),
       kind: text(card["kind"]),
+      title: text(card["title"]) || text(card["id"]),
+      roomId: text(card["roomId"]),
       placeId: typeof card["placeId"] === "string" ? card["placeId"] : null,
       body: card["body"],
     })),
@@ -103,7 +113,7 @@ async function readState(client: OpClient) {
 }
 
 /** The place card of `target`: its id, or the name of the machine (exact, then in any case). */
-function findPlace(places: readonly Place[], target: string): Place | null {
+export function findPlace(places: readonly Place[], target: string): Place | null {
   const byId = places.find((place) => place.placeId === target);
   if (byId !== undefined) return byId;
   for (const same of [

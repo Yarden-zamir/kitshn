@@ -12,6 +12,12 @@
     "./cli-error": "./src/cli-error.ts",
     "./v3": "./src/v3/index.ts"
   },
+  "imports": {
+    "#recipe-runtime": {
+      "bun": "./src/v3/recipe-runtime.bun.ts",
+      "default": "./src/v3/recipe-runtime.ts"
+    }
+  },
   "publishConfig": {
     "exports": {
       ".": {
