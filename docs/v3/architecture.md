@@ -22,7 +22,7 @@ A **Place** is a host that runs workloads: either a **machine** (daemon) or the 
 | **One audience engine** | Pure `effectiveAudience(card, now)` in `packages/core` feeding the `/op` rule middleware, Cloudflare Access compiler, daemon grant tables (K-706), game-port doors (K-2005), and K-105 — verified by a property test so they never disagree. |
 | **Cloudflare reconciler** | Sole writer of Cloudflare DNS, Tunnels, Access apps/policies, and offline fallback routes (K-1108) from declared **exposures**. |
 | **Trust & peer links** | Visitor `check`, `grants-changed` push, attested labels, and peer-to-peer `link` proxy. |
-| **Storage & lifecycle** | Encrypted/plain `values` table, PR previews, R2 artifact transport, R2 restic backup proxy + 03:00 UTC schedule + 8 GB guard, R2 SQLite state export (excluding `values`), and `jobs` tracking. |
+| **Storage & lifecycle** | Encrypted/plain `values` table, PR previews, R2 artifact transport, R2 restic backup route (`/connect/backups/<repository>`) + 03:00 UTC schedule + 8 GB guard, and `jobs` tracking. The Durable Object state relies on its 30-day point-in-time recovery; v3 writes no state export to R2. |
 | **Live push** | One Hibernatable WebSocket per open browser tab to the DO for instant Ask toasts, Job progress, and card/machine state diffs. |
 
 ### 1.2 The 8-capability plugin contract
@@ -200,7 +200,7 @@ changes       -- id, at, member, summary, patch, undoes (K-1503: 90d / 5,000 rev
 jobs          -- id, place_id, card_id, kind, caller, state, progress, summary (rolling 30d prune)
 asks          -- id, caller, shape, target, spec, args_hash, approver, state, expires_at
 cf_objects    -- kind, key, desired, applied, error, retry_at (single Cloudflare reconciler)
-values        -- encrypted/plain stores (excluded from state export; master key outside DO)
+values        -- encrypted/plain stores (master key outside DO)
 plugin_kv     -- plugin_kind, scope_key, blob (opaque provider desired state)
 blobs         -- small icons / thumbnails
 ```
