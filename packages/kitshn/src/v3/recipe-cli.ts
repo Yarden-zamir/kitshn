@@ -13,7 +13,7 @@ import type { Inputs } from "../index.ts";
 import type { OpClient } from "./client.ts";
 import { callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
-import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, repoOf } from "./evaluate.ts";
+import { RECIPE_FILE, evaluateRecipe, inputsFor, isBunVirtual, leakedSecrets, repoOf } from "./evaluate.ts";
 import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
 
 /** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
@@ -236,6 +236,12 @@ export function snapshotOf(
 /** The declarations of the `kitshn` module: from the release, else built from the source with tsc. */
 function recipeDeclarations(): string {
   if (typeof KITSHN_RECIPE_DTS === "string") return KITSHN_RECIPE_DTS;
+  // Known limit: a compiled Bun binary (the daemon) carries no tsc and no declarations, only the module source for
+  // `check`. Revisit when packages/daemon/scripts/build.ts defines KITSHN_RECIPE_DTS, as the build of this package does.
+  if (isBunVirtual(import.meta.url))
+    return fail(
+      `this kitshn binary cannot write ${TYPES_FILE}. Run kitshn types with kitshn.mjs or kitshn.tgz of the edge release.`,
+    );
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const out = mkdtempSync(join(tmpdir(), "kitshn-dts-"));
   try {

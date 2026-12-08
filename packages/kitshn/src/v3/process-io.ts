@@ -35,6 +35,7 @@ export function processIo(): CliIo & { readonly close: () => void } {
     write: writeTo(process.stdout),
     writeErr: writeTo(process.stderr),
     stdin: () => text(process.stdin),
+    stdinTTY: process.stdin.isTTY === true,
     input: () => {
       readsStdin = true;
       return process.stdin;

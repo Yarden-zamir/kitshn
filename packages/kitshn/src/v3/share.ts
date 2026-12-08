@@ -1,0 +1,199 @@
+// `kitshn share <port>` with no --card: shares a local port for as long as the command runs. It makes a `local-port`
+// card on the machine, starts its exposure (`localhost.share`), and deletes the card on Ctrl-C, SIGTERM or at the end
+// of --ttl. With --public, a Wire of `everyone` that ends at the same time lets anyone open it.
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { errorText, fail } from "../cli-error.ts";
+import { EXIT, callData, isRecord, usage, type CliIo } from "./common.ts";
+import { expiresInMs } from "./recipe.ts";
+import { findPlace, readState, type Place, type Remote } from "./remote.ts";
+
+/** The kind of card that the `localhost` plugin of the daemon serves. */
+const LOCAL_PORT_KIND = "local-port";
+/** The longest --ttl: a timer cannot wait longer than about 24 days, and a share is meant to be short. */
+const MAX_TTL_MS = 7 * 86_400_000;
+const DEFAULT_TTL = "1h";
+
+export interface EphemeralShare {
+  readonly port: number;
+  readonly ttl: string | undefined;
+  readonly room: string | undefined;
+  readonly machine: string | undefined;
+  readonly hostname: string | undefined;
+  readonly public: boolean;
+}
+
+/** The port of `5173` or `localhost:5173`, or null for anything else (a file). */
+export function portOf(target: string): number | null {
+  const text = target.startsWith("localhost:") ? target.slice("localhost:".length) : target;
+  if (text === "" || ![...text].every((char) => char >= "0" && char <= "9")) return null;
+  const port = Number(text);
+  return port >= 1 && port <= 65535 ? port : usage(`${target} names no port from 1 to 65535.`);
+}
+
+/** Where the daemon of this user keeps machine.json: the same paths as `pathsFor` of the daemon. */
+export function machineConfigPath(
+  env: Readonly<Record<string, string | undefined>>,
+  platform = process.platform,
+) {
+  const home = env["HOME"] || homedir();
+  if (platform === "win32")
+    return join(env["LOCALAPPDATA"] || join(home, "AppData", "Local"), "kitshn", "machine.json");
+  if (platform === "darwin") return join(home, "Library", "Application Support", "kitshn", "machine.json");
+  return join(env["XDG_CONFIG_HOME"] || join(home, ".config"), "kitshn", "machine.json");
+}
+
+/** The place card id of this machine, when this user can read the machine.json of its daemon. */
+function localMachineId(env: Readonly<Record<string, string | undefined>>): string | null {
+  const file = machineConfigPath(env);
+  try {
+    if (!existsSync(file)) return null;
+    const config: unknown = JSON.parse(readFileSync(file, "utf8"));
+    return isRecord(config) && typeof config["machineId"] === "string" ? config["machineId"] : null;
+  } catch {
+    // A machine.json of another user (mode 0600) is no answer: the sole online machine may still be.
+    return null;
+  }
+}
+
+/** The machine of the share: --machine, else this machine when it joined, else the only connected machine. */
+function machineOf(places: readonly Place[], wanted: string | undefined, env: CliIo["env"]): Place {
+  const names = places.map((place) => `${place.name} (${place.placeId})`).join(", ") || "none";
+  if (wanted !== undefined)
+    return (
+      findPlace(places, wanted) ??
+      usage(`No machine is named ${wanted}. The machines that you reach: ${names}.`)
+    );
+  const local = localMachineId(env);
+  const here = places.find((place) => place.placeId === local);
+  if (here !== undefined) return here;
+  const online = places.filter((place) => place.connected);
+  if (online.length === 1) return online[0]!;
+  return usage(`name the machine that runs the port with --machine. The machines that you reach: ${names}.`);
+}
+
+/** A machine name as one DNS label: `My Box` → `my-box`. */
+const labelOf = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((part) => part !== "")
+    .join("-");
+
+/** Waits for the end of `ms`, or for a local signal; answers which came first. */
+async function waitForStop(io: CliIo, ms: number): Promise<"ttl" | "signal"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stop = () => {};
+  try {
+    return await Promise.race([
+      (io.sleep?.(ms) ?? new Promise<void>((done) => (timer = setTimeout(done, ms)))).then(
+        () => "ttl" as const,
+      ),
+      new Promise<"signal">((done) => (stop = io.onSignal?.(() => done("signal")) ?? stop)),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    stop();
+  }
+}
+
+export async function shareEphemeral(remote: Remote, share: EphemeralShare): Promise<number> {
+  const { client, io } = remote;
+  const ttlText = share.ttl ?? DEFAULT_TTL;
+  let ttl: number;
+  try {
+    ttl = expiresInMs(ttlText);
+  } catch (error) {
+    return usage(`--ttl: ${errorText(error)}`);
+  }
+  if (ttl > MAX_TTL_MS) return usage("--ttl takes at most 7d.");
+  const state = await readState(client);
+  const machine = machineOf(state.places, share.machine, io.env);
+  const roomId =
+    share.room === undefined
+      ? (state.cards.find((card) => card.id === machine.placeId)?.roomId ??
+        usage(`kitshn does not show the Room of ${machine.name}: name one with --room.`))
+      : roomOf(state.rooms, share.room);
+  const zone =
+    state.cards.flatMap((card) =>
+      card.kind === "zone" && isRecord(card.body) && typeof card.body["name"] === "string"
+        ? [card.body["name"]]
+        : [],
+    )[0] ?? state.zone;
+  const hostname =
+    share.hostname ??
+    (zone === null
+      ? usage("kitshn shows no zone for the address: name one with --hostname.")
+      : `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`);
+  const created = await callData(client, "card.create", {
+    kind: LOCAL_PORT_KIND,
+    roomId,
+    placeId: machine.placeId,
+    body: { title: `localhost:${share.port} on ${machine.name}`, hostname },
+  });
+  const cardId = isRecord(created) && typeof created["cardId"] === "string" ? created["cardId"] : null;
+  if (cardId === null) return fail("card.create answered with no cardId.");
+  let exposed = false;
+  try {
+    const shared = await callData(client, "localhost.share", { cardId, hostname, port: share.port });
+    exposed = true;
+    if (share.public)
+      await callData(client, "wire.set", {
+        wireId: null,
+        targetKind: "card",
+        targetId: cardId,
+        who: "everyone",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        // The card goes when the command ends; the end of the Wire also holds if the command dies first.
+        endsAt: Date.now() + ttl,
+      });
+    io.out(`https://${hostname}`);
+    if (isRecord(shared) && shared["online"] === false)
+      io.err(
+        `kitshn: nothing listens on port ${share.port} yet; the address shows the offline page until it does.`,
+      );
+    io.err(`kitshn: Ctrl-C to stop; expires in ${ttlText}.`);
+    const reason = await waitForStop(io, ttl);
+    io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${cardId}.`);
+  } catch (error) {
+    await removeCard(remote, cardId, exposed);
+    throw error;
+  }
+  return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+}
+
+/** The Room id of --room: its id, else its name in any case. */
+function roomOf(rooms: readonly { readonly id: string; readonly name: string }[], wanted: string): string {
+  const byId = rooms.find((room) => room.id === wanted);
+  if (byId !== undefined) return byId.id;
+  const named = rooms.filter((room) => room.name.toLowerCase() === wanted.toLowerCase());
+  if (named.length > 1)
+    return usage(
+      `${named.length} Rooms are named ${wanted}: name one by id (${named.map((room) => room.id).join(", ")}).`,
+    );
+  return named[0]?.id ?? usage(`No Room is named ${wanted}.`);
+}
+
+/** Stops the exposure and deletes the card. A failure names the card, so the caller can delete it by hand. */
+async function removeCard(remote: Remote, cardId: string, exposed: boolean): Promise<boolean> {
+  const { client, io } = remote;
+  try {
+    // Stopping first leaves the daemon no tunnel route for a card that is gone.
+    if (exposed) await callData(client, "localhost.stop", { cardId });
+  } catch (error) {
+    io.err(`kitshn: localhost.stop failed (${errorText(error)}); deleting the card anyway.`);
+  }
+  try {
+    await callData(client, "card.delete", { cardId });
+    return true;
+  } catch (error) {
+    io.err(
+      `kitshn: could not delete ${cardId} (${errorText(error)}). Delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
+    );
+    return false;
+  }
+}

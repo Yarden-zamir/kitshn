@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { RECIPE_RUNTIME_SOURCE } from "#recipe-runtime";
 import { fail } from "../cli-error.ts";
 import { repoSlug, type Inputs } from "../index.ts";
 
@@ -82,13 +83,24 @@ const apps = compile(JSON.parse(inputsJson), { exists: (path) => existsSync(join
 writeFileSync(outputFile, JSON.stringify(apps));
 `;
 
-/** The source and module format of the `kitshn` module: the bundle in a release, else the TypeScript source. */
-function runtimeModule(): { readonly source: string; readonly format: "module" | "module-typescript" } {
-  if (typeof KITSHN_RECIPE_RUNTIME === "string") return { source: KITSHN_RECIPE_RUNTIME, format: "module" };
-  return {
-    source: readFileSync(new URL("../index.ts", import.meta.url), "utf8"),
-    format: "module-typescript",
-  };
+/** Whether a module URL is inside a compiled Bun binary (`/$bunfs/`, or `B:/~BUN/` on Windows), with no file on disk. */
+export const isBunVirtual = (moduleUrl: string) =>
+  moduleUrl.includes("/$bunfs/") || moduleUrl.includes("/~BUN/");
+
+/**
+ * The source and module format of the `kitshn` module: the bundle in a release, the TypeScript source that a Bun
+ * binary carries, else the TypeScript source beside this file.
+ */
+export function runtimeModule(
+  bundled: string | null = typeof KITSHN_RECIPE_RUNTIME === "string" ? KITSHN_RECIPE_RUNTIME : null,
+  embedded: string | null = RECIPE_RUNTIME_SOURCE,
+  moduleUrl: string = import.meta.url,
+): { readonly source: string; readonly format: "module" | "module-typescript" } {
+  if (bundled !== null) return { source: bundled, format: "module" };
+  if (embedded !== null) return { source: embedded, format: "module-typescript" };
+  if (isBunVirtual(moduleUrl))
+    return fail("this kitshn binary carries no kitshn module for recipes. Update kitshn on this machine.");
+  return { source: readFileSync(new URL("../index.ts", moduleUrl), "utf8"), format: "module-typescript" };
 }
 
 /** The Node binary for the child: this one, unless the CLI runs on Bun, which has no `registerHooks`. */

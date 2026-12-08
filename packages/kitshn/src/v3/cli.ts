@@ -1,4 +1,4 @@
-// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `login` and the remote commands of
+// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `vault`, `git-cred`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { execFileSync } from "node:child_process";
@@ -57,7 +57,10 @@ import {
   type App,
 } from "./recipe.ts";
 import { StoredRecipe } from "./context.ts";
+import { portOf, shareEphemeral } from "./share.ts";
 import { nodeTryDeps, tryApp } from "./try.ts";
+import { gitCred } from "./git-cred.ts";
+import { vault } from "./vault.ts";
 
 export { EXIT, type CliIo };
 
@@ -76,6 +79,9 @@ kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]
                                                the logs of a card: <plugin>.logs, or <plugin>.logs_live
 kitshn share <file|localhost:<port>> --card <id> --hostname <name>
                                                publish a file, or share a local port, and print its address
+kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]
+                                               share a local port until Ctrl-C or --ttl (default 1h) on a
+                                               temporary card, then delete it; --public lets anyone open it
 kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--server <url>]
                                                run one compose, cf-app or site app on 127.0.0.1, with env
                                                values from .env.local and --env; --check stops after the route check
@@ -103,6 +109,17 @@ kitshn jobs logs|attach|stop <card> <jobId> [--follow] [--stdin]
                                                read the output of a Job, attach to it, or stop it
 kitshn asks [--json]                           your pending Asks and the Asks that you answer
 kitshn asks wait <askId|link> [--timeout <s>]  wait for an Ask: exit 0 approved, 1 denied, 3 still waiting
+kitshn vault list [<store>]                    the stores that you see, or the key names of one store
+kitshn vault run <store>[,<store>...] -- <command...>
+                                               run a command with the keys of the stores in its env (a later
+                                               store wins a key); writes nothing to disk
+kitshn vault get <store> <KEY>                 print one value as it is, with no newline
+kitshn vault set <store> <KEY> [--raw]         set a key from stdin only (one trailing newline is cut
+                                               unless --raw); vault delete <store> <KEY> deletes one
+kitshn git-cred [--write] get                  a git credential helper: a short-lived token of the repo card of
+                                               a GitHub repo (read, or write with --write). Set it up with
+                                               git config --global credential.https://github.com.helper '!kitshn git-cred'
+                                               and git config --global credential.https://github.com.useHttpPath true
 kitshn login [--passkey]                       log in as a person in the browser (needs cloudflared)
 Every command but check, types and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret>, a GitHub
 Actions OIDC token or kitshn login. Each --intent tells the approver why. An op that waits for approval prints its
@@ -1096,6 +1113,12 @@ const OPTIONS = {
   service: { type: "string" },
   release: { type: "string" },
   rebuild: { type: "boolean" },
+  ttl: { type: "string" },
+  room: { type: "string" },
+  machine: { type: "string" },
+  public: { type: "boolean" },
+  raw: { type: "boolean" },
+  write: { type: "boolean" },
 } as const;
 
 /** The commands that call kitshn, so they need a server and credentials. `check`, `types` and `try` call one only with --server. */
@@ -1116,6 +1139,8 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "jobs",
   "stats",
   "asks",
+  "vault",
+  "git-cred",
   "login",
 ]);
 /** Every command of `runCli`. */
@@ -1253,14 +1278,23 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
-      case "share":
-        return await share(
-          client,
-          io,
-          rest[0] ?? usage("share needs a file or localhost:<port>."),
-          required("card"),
-          required("hostname"),
-        );
+      case "share": {
+        const what = rest[0] ?? usage("share needs a file, a port or localhost:<port>.");
+        const port = values.card === undefined ? portOf(what) : null;
+        if (port === null) return await share(client, io, what, required("card"), required("hostname"));
+        return await shareEphemeral(target, {
+          port,
+          ttl: values.ttl,
+          room: values.room,
+          machine: values.machine,
+          hostname: values.hostname,
+          public: values.public ?? false,
+        });
+      }
+      case "vault":
+        return await vault(target, rest, tail, values.raw ?? false);
+      case "git-cred":
+        return await gitCred(target, rest[0], values.write ?? false);
       case "run":
         return await remote.run(
           target,
