@@ -254,7 +254,8 @@ async function hook(
   if (!can(site.caller.level, need)) return refuse(site, need);
   const hop = parseHop(request.headers.get(HOP_HEADER));
   if (hop === "invalid") return fail(400, "invalid", `${HOP_HEADER} is a whole number.`);
-  if (hop >= MAX_HOPS) return fail(508, "loop", `This call already passed ${hop} hooks; the limit is ${MAX_HOPS}.`);
+  if (hop >= MAX_HOPS)
+    return fail(508, "loop", `This call already passed ${hop} hooks; the limit is ${MAX_HOPS}.`);
   const limit = rateLimitOf(config, site.everyoneUses);
   const queued = config.delivery === "queue";
   const backend = limit !== null || queued ? runtime.backend() : null;
@@ -278,7 +279,8 @@ async function hook(
   const resolution = await runtime.resolveHook(name, turnstile);
   if (!resolution.ok) return fail(resolution.status, resolution.code, resolution.message);
   if (turnstile) {
-    if (token === null) return fail(403, "turnstile", `This hook needs a Turnstile token (${TURNSTILE_HEADER}).`);
+    if (token === null)
+      return fail(403, "turnstile", `This hook needs a Turnstile token (${TURNSTILE_HEADER}).`);
     const secret = resolution.turnstileSecret;
     if (secret === null || !(await verifyTurnstile(secret, token, ip, runtime.fetch)))
       return fail(403, "turnstile", "Turnstile did not accept the token.");

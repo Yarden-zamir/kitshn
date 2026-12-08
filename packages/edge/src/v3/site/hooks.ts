@@ -15,7 +15,8 @@ export const ANSWER_MAX_CHARS = 2048;
 const ERROR_MAX_CHARS = 300;
 
 /** A retry can help with these answers: a timeout, a rate limit, or a server error. */
-const retryableStatus = (status: number) => status === 408 || status === 425 || status === 429 || status >= 500;
+const retryableStatus = (status: number) =>
+  status === 408 || status === 425 || status === 429 || status >= 500;
 
 /** The start of a body as text, read no further than needed. */
 async function answerText(response: Response): Promise<string> {

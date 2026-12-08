@@ -260,7 +260,8 @@ export class SiteDO extends DurableObject {
       return true;
     }
     if (seen === undefined && this.windows.size >= MAX_RATE_WINDOWS) {
-      for (const [each, window] of this.windows) if (now - window.start >= window.ms) this.windows.delete(each);
+      for (const [each, window] of this.windows)
+        if (now - window.start >= window.ms) this.windows.delete(each);
       // Every window is current: the oldest goes, so memory stays bounded and a flood forgets its oldest senders.
       for (const each of this.windows.keys()) {
         if (this.windows.size < MAX_RATE_WINDOWS) break;
@@ -408,7 +409,10 @@ export class SiteDO extends DurableObject {
       )
       .toArray()
       .filter((row) => !this.inflight.has(row.id) && row.next_retry_at !== null)
-      .reduce<number | null>((min, row) => (min === null || row.next_retry_at! < min ? row.next_retry_at : min), null);
+      .reduce<number | null>(
+        (min, row) => (min === null || row.next_retry_at! < min ? row.next_retry_at : min),
+        null,
+      );
     const current = await this.ctx.storage.getAlarm();
     if (next === null) {
       if (current !== null) await this.ctx.storage.deleteAlarm();
@@ -436,7 +440,8 @@ export class SiteDO extends DurableObject {
     try {
       // The row may have gone (pruned) or changed while the attempt ran.
       const current = this.row(row.id);
-      if (current === null || current.attempts !== row.attempts || current.updated_at !== row.updated_at) return;
+      if (current === null || current.attempts !== row.attempts || current.updated_at !== row.updated_at)
+        return;
       const now = Date.now();
       const attempts = row.attempts + 1;
       const status: DeliveryStatus = outcome.ok

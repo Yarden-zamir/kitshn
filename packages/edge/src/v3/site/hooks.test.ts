@@ -57,12 +57,16 @@ describe("verifyTurnstile", () => {
     expect(await verifyTurnstile("sk", "tok", "203.0.113.9", fetcher)).toBe(true);
     expect(seen[0]?.url).toBe(TURNSTILE_VERIFY_URL);
     const form = await seen[0]!.formData();
-    expect([form.get("secret"), form.get("response"), form.get("remoteip")]).toEqual(["sk", "tok", "203.0.113.9"]);
-    expect(await verifyTurnstile("sk", "tok", null, answering(() => Response.json({ success: false })).fetcher)).toBe(
-      false,
-    );
-    expect(await verifyTurnstile("sk", "tok", null, answering(() => new Response("x", { status: 500 })).fetcher)).toBe(
-      false,
-    );
+    expect([form.get("secret"), form.get("response"), form.get("remoteip")]).toEqual([
+      "sk",
+      "tok",
+      "203.0.113.9",
+    ]);
+    expect(
+      await verifyTurnstile("sk", "tok", null, answering(() => Response.json({ success: false })).fetcher),
+    ).toBe(false);
+    expect(
+      await verifyTurnstile("sk", "tok", null, answering(() => new Response("x", { status: 500 })).fetcher),
+    ).toBe(false);
   });
 });

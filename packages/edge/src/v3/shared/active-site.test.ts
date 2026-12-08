@@ -113,7 +113,10 @@ describe("Active Site hooks", () => {
     expect(rateLimitOf(hook, true)).toEqual(DEFAULT_PUBLIC_RATE_LIMIT);
     expect(rateLimitOf(hook, false)).toBeNull();
     expect(rateLimitOf({ ...hook, rateLimit: false }, true)).toBeNull();
-    expect(rateLimitOf({ ...hook, rateLimit: { max: 2, windowSec: 5 } }, false)).toEqual({ max: 2, windowSec: 5 });
+    expect(rateLimitOf({ ...hook, rateLimit: { max: 2, windowSec: 5 } }, false)).toEqual({
+      max: 2,
+      windowSec: 5,
+    });
   });
 
   it("wraps the payload in the kitshn envelope, or sends it raw, and takes the Turnstile field out", () => {

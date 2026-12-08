@@ -47,7 +47,8 @@ export type SecretRef = typeof SecretRef.Type;
 export function hookPathProblem(path: string): string | null {
   if (!path.startsWith("/") || path.startsWith("//")) return "A hook path starts with one '/'.";
   if (path.length > MAX_HOOK_PATH_CHARS) return `A hook path has at most ${MAX_HOOK_PATH_CHARS} characters.`;
-  if (path.includes("..") || path.includes("\\") || path.includes("#")) return "A hook path has no '..', '\\' or '#'.";
+  if (path.includes("..") || path.includes("\\") || path.includes("#"))
+    return "A hook path has no '..', '\\' or '#'.";
   if (/[\p{Cc}\s]/u.test(path)) return "A hook path has no spaces or control characters.";
   return null;
 }
@@ -87,10 +88,7 @@ export const HookConfigSchema = Schema.Struct({
   maxAttempts: Schema.optionalKey(Count(MAX_MAX_ATTEMPTS)),
   /** Calls per visitor in a window. Missing: `DEFAULT_PUBLIC_RATE_LIMIT` when `everyone` holds `use`, else none. */
   rateLimit: Schema.optionalKey(
-    Schema.Union([
-      Schema.Literal(false),
-      Schema.Struct({ max: Count(10_000), windowSec: Count(86_400) }),
-    ]),
+    Schema.Union([Schema.Literal(false), Schema.Struct({ max: Count(10_000), windowSec: Count(86_400) })]),
   ),
   maxBodyBytes: Schema.optionalKey(Count(MAX_HOOK_BODY_BYTES)),
   /** Cloudflare Turnstile: the secret key lives in a `secret-store` key. */
@@ -447,7 +445,10 @@ export type LiveMessage =
   | {
       /** A queued hook call changed. Every viewer gets it, without who sent it or its error text. */
       readonly type: "hook";
-      readonly delivery: Pick<HookDelivery, "id" | "hook" | "status" | "attempts" | "lastStatus" | "updatedAt">;
+      readonly delivery: Pick<
+        HookDelivery,
+        "id" | "hook" | "status" | "attempts" | "lastStatus" | "updatedAt"
+      >;
     };
 
 /** Who receives a `kv` event of `scope`: everyone for the shared scope, else only that principal. */

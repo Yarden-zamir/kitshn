@@ -76,7 +76,9 @@ export const MAX_DELIVERIES_LIST = 200;
 function configureNeeds(input: { readonly cardId: CardId; readonly active: ActiveConfig }): Need[] {
   const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
   const seen = new Set<string>([input.cardId]);
-  const stores = Object.values(input.active.hooks ?? {}).flatMap((hook) => hookStores(hook).map((ref) => ref.storeId));
+  const stores = Object.values(input.active.hooks ?? {}).flatMap((hook) =>
+    hookStores(hook).map((ref) => ref.storeId),
+  );
   for (const cardId of [...hookTargetCards(input.active), ...stores]) {
     if (seen.has(cardId)) continue;
     seen.add(cardId);
@@ -98,11 +100,17 @@ export function sitePlugin(config: SiteConfig): Plugin {
         if (hook.target.cardId === cardId)
           throw new PluginError("invalid", `The hook ${name} calls the site itself.`);
         if (config.cards.get(hook.target.cardId as CardId) === null)
-          throw new PluginError("not-found", `The hook ${name} calls ${hook.target.cardId}, which does not exist.`);
+          throw new PluginError(
+            "not-found",
+            `The hook ${name} calls ${hook.target.cardId}, which does not exist.`,
+          );
       }
       for (const ref of hookStores(hook))
         if (config.cards.get(ref.storeId as CardId)?.kind !== SECRET_STORE)
-          throw new PluginError("invalid", `The hook ${name} reads ${ref.storeId}, which is no secret-store card.`);
+          throw new PluginError(
+            "invalid",
+            `The hook ${name} reads ${ref.storeId}, which is no secret-store card.`,
+          );
       hooks[name] = { ...hook, grantedBy: memberId };
     }
     return { ...active, hooks };
@@ -189,7 +197,10 @@ export function sitePlugin(config: SiteConfig): Plugin {
           hook: Schema.optionalKey(Schema.String.check(Schema.isPattern(HOOK_NAME_PATTERN))),
           status: Schema.optionalKey(DeliveryStatus),
           limit: Schema.optionalKey(
-            Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MAX_DELIVERIES_LIST)),
+            Schema.Int.check(
+              Schema.isGreaterThanOrEqualTo(1),
+              Schema.isLessThanOrEqualTo(MAX_DELIVERIES_LIST),
+            ),
           ),
         }),
         output: Schema.Struct({ deliveries: Schema.Array(Delivery) }),
@@ -209,7 +220,10 @@ export function sitePlugin(config: SiteConfig): Plugin {
       replay: callOp({
         description:
           "Queue a delivered or failed hook call of an Active Site again with fresh attempts; it goes at once. Open pages see it live.",
-        input: Schema.Struct({ cardId: CardIdSchema, deliveryId: Schema.String.check(Schema.isMaxLength(64)) }),
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          deliveryId: Schema.String.check(Schema.isMaxLength(64)),
+        }),
         output: Delivery,
         ...onCard("control"),
         ask: { text: "replay the hook call {deliveryId} of {card}" },

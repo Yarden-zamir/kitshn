@@ -75,10 +75,10 @@ export interface PlanInput {
   /** The admin host (`KITSHN_HOST`), lowercase: its `/public/op` path gets a Bypass for `everyone`. null: none. */
   readonly adminHost?: string | null;
   /**
-   * The Access service token of the Worker's relay. The app of each card that an Active Site hook calls admits it,
-   * so the Worker delivers hooks there; `site.configure` checked that the configurer uses that card. null: none.
+   * The Access service token of Active Site hooks (`HOOK_TOKEN_NAME`). The app of each card that a hook calls admits
+   * it, so the Worker delivers hooks there; `site.configure` checked that the configurer uses that card. null: none.
    */
-  readonly relayTokenId?: string | null;
+  readonly hookTokenId?: string | null;
 }
 
 /**
@@ -394,7 +394,7 @@ function policiesOf(
   missingTokens: Set<string>,
   /** A role prefix for a second app of the card (`login-`), so its policies never share a key with the host app. */
   scope = "",
-  /** Service token ids that no Member gives, such as the relay token of a hook target. */
+  /** Service token ids that no Member gives, such as the hook token of a hook target. */
   extraTokens: readonly string[] = [],
 ): Array<Extract<DesiredCfObject, { kind: "access_policy" }>> {
   const policy = (
@@ -573,7 +573,7 @@ export function planDesired({
   tunnels,
   sessions = null,
   adminHost = null,
-  relayTokenId = null,
+  hookTokenId = null,
 }: PlanInput): Plan {
   const objects: DesiredCfObject[] = [
     ...(sessions === null ? [] : sessionsObjects(sessions)),
@@ -582,7 +582,7 @@ export function planDesired({
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const missingTokens = new Set<string>();
   const hookTargets = new Set<CardId>(
-    relayTokenId === null
+    hookTokenId === null
       ? []
       : [...graph.cards.values()].flatMap((card) =>
           card.kind === SITE_KIND ? hookTargetCards(activeConfigOf(card.body)) : [],
@@ -599,8 +599,8 @@ export function planDesired({
     let compiled = accessOf.get(cardId);
     if (compiled === undefined) {
       const access = compileAccess(graph, cardId, now, pauseMode);
-      const relay = relayTokenId !== null && hookTargets.has(cardId) ? [relayTokenId] : [];
-      const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, "", relay);
+      const hookToken = hookTokenId !== null && hookTargets.has(cardId) ? [hookTokenId] : [];
+      const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, "", hookToken);
       objects.push(...policies);
       compiled = { access, policyKeys: policies.map((policy) => policy.key) };
       accessOf.set(cardId, compiled);

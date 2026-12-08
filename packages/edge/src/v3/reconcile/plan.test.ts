@@ -617,13 +617,16 @@ describe("Active Site hook targets", () => {
   const tokensOf = (objects: readonly DesiredCfObject[], key: string) =>
     ofKind(objects, "access_policy").find((policy) => policy.key === key)?.body.include;
 
-  it("admits the relay token on the app of a card that a hook calls, and on no other card", () => {
+  it("admits the hook token on the app of a card that a hook calls, and on no other card", () => {
     const graph = world([wire("w", { card: "site" }, "alice", { level: "use" })], { cards: [board] });
-    const exposures = [exposure(), { ...exposure({ kind: "r2" }, "board.example.com"), cardId: "board" as CardId }];
-    const { objects } = plan(graph, exposures, T0, "off", { relayTokenId: "token-relay" });
-    expect(tokensOf(objects, "site:tokens")).toEqual([{ service_token: { token_id: "token-relay" } }]);
+    const exposures = [
+      exposure(),
+      { ...exposure({ kind: "r2" }, "board.example.com"), cardId: "board" as CardId },
+    ];
+    const { objects } = plan(graph, exposures, T0, "off", { hookTokenId: "token-hooks" });
+    expect(tokensOf(objects, "site:tokens")).toEqual([{ service_token: { token_id: "token-hooks" } }]);
     expect(tokensOf(objects, "board:tokens")).toBeUndefined();
-    // Without a relay token, the target app keeps only its Members.
+    // Without a hook token, the target app keeps only its Members.
     const without = plan(graph, exposures).objects;
     expect(tokensOf(without, "site:tokens")).toBeUndefined();
   });

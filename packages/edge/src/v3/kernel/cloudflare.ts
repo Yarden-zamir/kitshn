@@ -454,6 +454,11 @@ export interface AccountApi {
 
 /** The name of the Access service token of the session relay. */
 export const RELAY_TOKEN_NAME = "kitshn sessions proxy";
+/**
+ * The name of the Access service token that the Worker sends to the card targets of Active Site hooks. It is not the
+ * relay token: a target app may see the token, so it admits only other hook targets, never the sessions app.
+ */
+export const HOOK_TOKEN_NAME = "kitshn hooks";
 const ServiceTokenAnswer = Schema.Struct({
   id: Schema.String,
   client_id: Schema.String,
@@ -463,18 +468,19 @@ const RotatedToken = Schema.Struct({ client_id: Schema.String, client_secret: Sc
 const ListedTokens = Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }));
 
 /**
- * A new secret for the service token of the session relay. A token of that name whose secret kitshn lost, such as
- * after a write that failed once the token was made, gets a new secret in place, so its id, which the `kitshn
- * sessions` app admits, stays. Else kitshn makes the token.
+ * A new secret for the kitshn service token `name` (the session relay's by default). A token of that name whose secret
+ * kitshn lost, such as after a write that failed once the token was made, gets a new secret in place, so its id, which
+ * Access apps admit, stays. Else kitshn makes the token.
  */
 export async function relayServiceToken(
   account: AccountApi,
+  name: typeof RELAY_TOKEN_NAME | typeof HOOK_TOKEN_NAME = RELAY_TOKEN_NAME,
 ): Promise<{ readonly id: string; readonly clientId: string; readonly clientSecret: string }> {
   const base = `/accounts/${account.accountId}/access/service_tokens`;
   const listed = Schema.decodeUnknownSync(ListedTokens)(
-    await account.call("GET", `${base}?name=${encodeURIComponent(RELAY_TOKEN_NAME)}`),
+    await account.call("GET", `${base}?name=${encodeURIComponent(name)}`),
   );
-  const existing = listed.find((token) => token.name === RELAY_TOKEN_NAME);
+  const existing = listed.find((token) => token.name === name);
   if (existing !== undefined) {
     const rotated = Schema.decodeUnknownSync(RotatedToken)(
       await account.call("POST", `${base}/${existing.id}/rotate`),
@@ -482,7 +488,7 @@ export async function relayServiceToken(
     return { id: existing.id, clientId: rotated.client_id, clientSecret: rotated.client_secret };
   }
   const made = Schema.decodeUnknownSync(ServiceTokenAnswer)(
-    await account.call("POST", base, { name: RELAY_TOKEN_NAME, duration: "forever" }),
+    await account.call("POST", base, { name, duration: "forever" }),
   );
   return { id: made.id, clientId: made.client_id, clientSecret: made.client_secret };
 }
@@ -564,6 +570,8 @@ export async function reconcileCloudflare(input: {
   readonly expired: readonly store.Wire[];
   /** The Access service token id of the Worker's session relay; null while it has none. */
   readonly relayTokenId?: string | null;
+  /** The Access service token id that hook target cards admit (`HOOK_TOKEN_NAME`); null while it has none. */
+  readonly hookTokenId?: string | null;
 }): Promise<ReconcileResult> {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
@@ -589,7 +597,7 @@ export async function reconcileCloudflare(input: {
     accessApps,
     tunnels,
     adminHost: config.adminHost ?? null,
-    relayTokenId: input.relayTokenId ?? null,
+    hookTokenId: input.hookTokenId ?? null,
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);

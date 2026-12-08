@@ -5,7 +5,7 @@ import { T0, wire, world } from "../reconcile/testkit.ts";
 import type { HookConfig, HookResolution, SecretRef } from "../shared/active-site.ts";
 import { queueSitesOnPlace, resolveHook, type HookResolveDeps } from "./hooks.ts";
 
-const RELAY = { clientId: "relay.access", clientSecret: "relay-secret" };
+const HOOK_TOKEN = { clientId: "hooks.access", clientSecret: "hooks-secret" };
 
 /** Card `app` (on place `mac`) answers at app.example.com; `board` is the site; `vault` a secret store. */
 function deps(
@@ -34,7 +34,7 @@ function deps(
     pauseMode: more.pauseMode ?? "off",
     now: T0,
     reservedHosts: ["kit.example.com"],
-    relayToken: async () => RELAY,
+    hookToken: async () => HOOK_TOKEN,
     readStore: async (memberId, ref) => {
       expect(memberId).toBe("alice");
       if (more.store === undefined) throw new PluginError("not-found", "no key");
@@ -58,13 +58,13 @@ const failure = (resolution: HookResolution) => {
 };
 
 describe("resolveHook", () => {
-  it("resolves a card target from the map, with the relay token and the place of the card", async () => {
+  it("resolves a card target from the map, with the hook token and the place of the card", async () => {
     expect(await resolveHook(deps({ submit: toCard }), "board", "submit", false)).toEqual({
       ok: true,
       dispatch: {
         url: "https://app.example.com/api/hooks/in?x=1",
         method: "POST",
-        headers: { "cf-access-client-id": "relay.access", "cf-access-client-secret": "relay-secret" },
+        headers: { "cf-access-client-id": "hooks.access", "cf-access-client-secret": "hooks-secret" },
       },
       targetCard: "app",
       targetPlace: "mac",
@@ -86,7 +86,11 @@ describe("resolveHook", () => {
         "submit",
         { status: 404, code: "not-found", permanent: true },
       ],
-      [deps({ submit: toCard }, { pauseMode: "pause" }), "submit", { status: 503, code: "paused", permanent: false }],
+      [
+        deps({ submit: toCard }, { pauseMode: "pause" }),
+        "submit",
+        { status: 503, code: "paused", permanent: false },
+      ],
     ];
     for (const [input, name, expected] of cases)
       expect(failure(await resolveHook(input, "board", name, false))).toEqual(expected);
@@ -130,7 +134,10 @@ describe("resolveHook", () => {
     });
     expect(await resolveHook(withStore, "board", "submit", false)).toMatchObject({ turnstileSecret: null });
     // A grant that lost the store fails for good.
-    const noStore = deps({ submit: guarded as HookConfig }, { wires: [wire("app", { card: "app" }, "alice", { level: "use" })] });
+    const noStore = deps(
+      { submit: guarded as HookConfig },
+      { wires: [wire("app", { card: "app" }, "alice", { level: "use" })] },
+    );
     expect(failure(await resolveHook(noStore, "board", "submit", true))).toMatchObject({ permanent: true });
   });
 });

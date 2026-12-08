@@ -1,7 +1,14 @@
 // Where an outgoing hook of an Active Site goes, read fresh from the map at each delivery: the address of its target
-// card (never a stored hostname) or the URL in its secret store, and the Access service token for a card. The Member
+// card (never a stored hostname) or the URL in its secret store, and the hook service token for a card. The Member
 // that configured the hook (`grantedBy`) must still use the target card and the stores, so a revoked Wire stops it.
-import { cardTarget, evaluateRule, type CardId, type Graph, type MemberId, type PauseMode } from "@kitshn/core";
+import {
+  cardTarget,
+  evaluateRule,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type PauseMode,
+} from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
 import {
   activeConfigOf,
@@ -23,8 +30,8 @@ export interface HookResolveDeps {
   readonly now: number;
   /** The hosts of kitshn itself (admin host): no hook calls them. */
   readonly reservedHosts: readonly string[];
-  /** The Access service token that the Worker sends to a card target; null while kitshn has none. */
-  readonly relayToken: () => Promise<{ readonly clientId: string; readonly clientSecret: string } | null>;
+  /** The Access service token that the Worker sends to a card target (`HOOK_TOKEN_NAME`); null while none. */
+  readonly hookToken: () => Promise<{ readonly clientId: string; readonly clientSecret: string } | null>;
   /** One value of a store as `memberId` reads it (`stores.read`). Throws a `PluginError` when it cannot. */
   readonly readStore: (memberId: MemberId, ref: SecretRef) => Promise<string>;
 }
@@ -51,7 +58,9 @@ export function hookUrlProblem(url: URL, forbiddenHosts: readonly string[]): str
   if (ssrf !== null) return ssrf;
   const raw = url.hostname.toLowerCase();
   const host = raw.endsWith(".") ? raw.slice(0, -1) : raw;
-  return forbiddenHosts.includes(host) ? `A hook does not call ${host}, a host of kitshn or of the site.` : null;
+  return forbiddenHosts.includes(host)
+    ? `A hook does not call ${host}, a host of kitshn or of the site.`
+    : null;
 }
 
 /**
@@ -70,21 +79,36 @@ export async function resolveHook(
     site?.kind === SITE_KIND ? activeConfigOf(site.body)?.hooks?.[hookName] : undefined;
   if (site === undefined || hook === undefined)
     return problem(404, "not-found", `The site ${siteId} has no hook ${hookName}.`, true);
-  if (deps.pauseMode !== "off") return problem(503, "paused", "kitshn is paused, so no hook delivers.", false);
+  if (deps.pauseMode !== "off")
+    return problem(503, "paused", "kitshn is paused, so no hook delivers.", false);
   const grantor = hook.grantedBy as MemberId | undefined;
   if (grantor === undefined || graph.members.get(grantor)?.kind !== "leaf")
     return problem(403, "refused", `The hook ${hookName} has no grant; run site.configure again.`, true);
   const uses = (cardId: string, op: string) =>
     evaluateRule(
       graph,
-      { caller: grantor, passkey: false, requirements: [{ ...cardTarget(cardId as CardId), level: "use", op }] },
+      {
+        caller: grantor,
+        passkey: false,
+        requirements: [{ ...cardTarget(cardId as CardId), level: "use", op }],
+      },
       now,
     ).verdict === "run";
   for (const ref of hookStores(hook)) {
     if (graph.cards.get(ref.storeId as CardId)?.kind !== SECRET_STORE)
-      return problem(404, "not-found", `The hook ${hookName} reads ${ref.storeId}, which is no secret-store.`, true);
+      return problem(
+        404,
+        "not-found",
+        `The hook ${hookName} reads ${ref.storeId}, which is no secret-store.`,
+        true,
+      );
     if (!uses(ref.storeId, HOOK_STORE_OP))
-      return problem(403, "refused", `The grant of the hook ${hookName} no longer uses ${ref.storeId}.`, true);
+      return problem(
+        403,
+        "refused",
+        `The grant of the hook ${hookName} no longer uses ${ref.storeId}.`,
+        true,
+      );
   }
   const read = async (ref: SecretRef): Promise<string | HookResolution> => {
     try {
@@ -96,7 +120,10 @@ export async function resolveHook(
     }
   };
   const siteHost = hostOf(graph, site.id);
-  const forbidden = [...deps.reservedHosts.map((host) => host.toLowerCase()), ...(siteHost === null ? [] : [siteHost])];
+  const forbidden = [
+    ...deps.reservedHosts.map((host) => host.toLowerCase()),
+    ...(siteHost === null ? [] : [siteHost]),
+  ];
   const method = hook.target.method ?? "POST";
   let url: URL;
   let headers: Record<string, string> = {};
@@ -113,8 +140,8 @@ export async function resolveHook(
     url = new URL(`${address.url.origin}${hook.target.path}`);
     if (url.origin !== address.url.origin)
       return problem(400, "invalid", `The path of the hook ${hookName} leaves ${card.id}.`, true);
-    // The target card's Access app admits this token (reconcile/plan.ts `hookTargets`); a public card needs none.
-    const token = await deps.relayToken();
+    // K-414: the target card's Access app admits this token (reconcile/plan.ts `hookTargets`); a public card needs none.
+    const token = await deps.hookToken();
     if (token !== null)
       headers = { "cf-access-client-id": token.clientId, "cf-access-client-secret": token.clientSecret };
     targetCard = card.id;
@@ -128,7 +155,8 @@ export async function resolveHook(
   }
   // The card address passed `urlProblem` as an explicit address may be http; a hook still calls https only.
   const unsafe = hookUrlProblem(url, forbidden);
-  if (unsafe !== null) return problem(400, "unsafe", `The hook ${hookName} does not call ${url.host}: ${unsafe}`, true);
+  if (unsafe !== null)
+    return problem(400, "unsafe", `The hook ${hookName} does not call ${url.host}: ${unsafe}`, true);
   let turnstileSecret: string | null = null;
   if (withTurnstile && hook.turnstile !== undefined && hook.turnstile !== false) {
     const secret = await read(hook.turnstile.secretStore);

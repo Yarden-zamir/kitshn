@@ -424,17 +424,17 @@ describe("an Active Site", () => {
 // ── Slice 3: outgoing hooks ──────────────────────────────────────────────────
 
 const kernel = () => v3Env.KITSHN.getByName("kitshn");
-const RELAY = { id: "st-relay", clientId: "relay.access", clientSecret: "relay-secret" };
+const HOOK_TOKEN = { id: "st-hooks", clientId: "hooks.access", clientSecret: "hooks-secret" };
 const MACHINE_CLIENT_ID = "vps-1.access";
 
-/** The Worker's relay token, as the reconciler would have made it. */
-const relayToken = () =>
+/** The hook service token, as the reconciler would have made it. */
+const hookToken = () =>
   runInDurableObject(kernel(), async (_, state) =>
     writeSecret(
       state.storage.sql,
       await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
-      "session-relay-token",
-      JSON.stringify(RELAY),
+      "site-hook-token",
+      JSON.stringify(HOOK_TOKEN),
     ),
   );
 
@@ -490,8 +490,8 @@ const toApp = (cardId: string, more: Record<string, unknown> = {}) => ({
 });
 
 describe("an Active Site hook", () => {
-  it("delivers a sync hook to a card at its current address with the relay token, and writes nothing", async () => {
-    await relayToken();
+  it("delivers a sync hook to a card at its current address with the hook token, and writes nothing", async () => {
+    await hookToken();
     await appCard("app-sync");
     const seen = targets(() => new Response("ok"));
     const { host, cardId, emails, identity } = await board("hook-sync", {
@@ -503,9 +503,13 @@ describe("an Active Site hook", () => {
     });
     const [sent] = seen;
     expect(sent?.url).toBe("https://app-sync.example.com/api/hooks/in");
-    expect([sent?.method, sent?.redirect, sent?.headers.get("x-kitshn-hop")]).toEqual(["POST", "manual", "1"]);
-    expect(sent?.headers.get("cf-access-client-id")).toBe(RELAY.clientId);
-    expect(sent?.headers.get("cf-access-client-secret")).toBe(RELAY.clientSecret);
+    expect([sent?.method, sent?.redirect, sent?.headers.get("x-kitshn-hop")]).toEqual([
+      "POST",
+      "manual",
+      "1",
+    ]);
+    expect(sent?.headers.get("cf-access-client-id")).toBe(HOOK_TOKEN.clientId);
+    expect(sent?.headers.get("cf-access-client-secret")).toBe(HOOK_TOKEN.clientSecret);
     expect(await sent?.json()).toMatchObject({
       actor: { principalId: identity, name: "Ana", kind: "identity", sets: [] },
       cardId,
@@ -556,7 +560,10 @@ describe("an Active Site hook", () => {
     const store = await vault({ HOOK_URL: "https://hooks.example.org/in" });
     const { host, emails } = await board("hook-external", {
       hooks: {
-        notify: { target: { kind: "external", urlStore: { storeId: store, key: "HOOK_URL" } }, envelope: "raw" },
+        notify: {
+          target: { kind: "external", urlStore: { storeId: store, key: "HOOK_URL" } },
+          envelope: "raw",
+        },
       } as never,
     });
     expect((await call(host, "notify", emails.ana, { text: "hi" })).status).toBe(200);
@@ -574,7 +581,10 @@ describe("an Active Site hook", () => {
     ]) {
       await setSecret(store, "HOOK_URL", url);
       const refused = await json(await call(host, "notify", emails.ana));
-      expect([refused.status, (refused.body["error"] as { code: string }).code], url).toEqual([400, "unsafe"]);
+      expect([refused.status, (refused.body["error"] as { code: string }).code], url).toEqual([
+        400,
+        "unsafe",
+      ]);
     }
     expect(seen).toHaveLength(1);
     await setSecret(store, "HOOK_URL", "https://hooks.example.org/in");
@@ -585,7 +595,7 @@ describe("an Active Site hook", () => {
   });
 
   it("queues a call, streams it live, flushes it when the machine reconnects, retries by alarm and replays", async () => {
-    await relayToken();
+    await hookToken();
     await appCard("app-queue");
     let up = false;
     const seen = targets(() => (up ? new Response("ok") : new Response("down", { status: 503 })));
@@ -618,9 +628,16 @@ describe("an Active Site hook", () => {
     expect(statusOf(first)[0]).toBe("queued");
     const listed = await op("site.deliveries", { cardId, hook: "submit" });
     expect(listed.data?.["deliveries"]).toMatchObject([
-      { id: first, status: "retrying", attempts: 1, lastStatus: 503, targetCard: "app-queue", targetPlace: "vps-1" },
+      {
+        id: first,
+        status: "retrying",
+        attempts: 1,
+        lastStatus: 503,
+        targetCard: "app-queue",
+        targetPlace: "vps-1",
+      },
     ]);
-    expect(JSON.stringify(listed)).not.toContain(RELAY.clientSecret);
+    expect(JSON.stringify(listed)).not.toContain(HOOK_TOKEN.clientSecret);
 
     // The machine of the target connects again: the call goes now, long before its retry is due.
     up = true;
@@ -658,7 +675,7 @@ describe("an Active Site hook", () => {
     const signature = await signText(key, connectText("kit.example.com", "vps-1", await challenge));
     machine.send(JSON.stringify({ type: "answer", signature, protocol: V3_PROTOCOL }));
     await until(() => statusOf(first).includes("delivered"), "delivered on reconnect");
-    expect(seen.at(-1)?.headers.get("cf-access-client-id")).toBe(RELAY.clientId);
+    expect(seen.at(-1)?.headers.get("cf-access-client-id")).toBe(HOOK_TOKEN.clientId);
     machine.close();
 
     // A retry that comes due goes by alarm.
@@ -683,9 +700,8 @@ describe("an Active Site hook", () => {
     await runDurableObjectAlarm(site);
     await until(() => statusOf(third).includes("delivered"), "replayed");
     expect((await op("site.replay", { cardId, deliveryId: "nope" })).error?.code).toBe("not-found");
-    expect(
-      ((await op("site.deliveries", { cardId, status: "delivered" })).data?.["deliveries"] as unknown[]).length,
-    ).toBeGreaterThanOrEqual(2);
+    const delivered = (await op("site.deliveries", { cardId, status: "delivered" })).data;
+    expect(delivered?.["deliveries"]).toHaveLength(3);
     socket.close();
   });
 
@@ -696,22 +712,29 @@ describe("an Active Site hook", () => {
       hooks: { submit: toApp("app-rate"), free: toApp("app-rate", { rateLimit: false }) } as never,
     });
     await wire(open.cardId, "everyone", "use");
-    const anonymous = (hook: string, ip: string) => call(open.host, hook, null, {}, { "cf-connecting-ip": ip });
+    const anonymous = (hook: string, ip: string) =>
+      call(open.host, hook, null, {}, { "cf-connecting-ip": ip });
     for (let i = 0; i < 30; i++) expect((await anonymous("submit", "203.0.113.1")).status).toBe(200);
     const limited = await anonymous("submit", "203.0.113.1");
     expect([limited.status, limited.headers.get("retry-after")]).toEqual([429, "60"]);
     expect((await anonymous("submit", "203.0.113.2")).status).toBe(200);
     for (let i = 0; i < 35; i++) expect((await anonymous("free", "203.0.113.1")).status).toBe(200);
 
-    const own = await board("hook-own", { hooks: { submit: toApp("app-rate", { rateLimit: { max: 2, windowSec: 60 } }) } as never });
-    expect([(await call(own.host, "submit", own.emails.ana)).status, (await call(own.host, "submit", own.emails.ana)).status]).toEqual([200, 200]);
+    const own = await board("hook-own", {
+      hooks: { submit: toApp("app-rate", { rateLimit: { max: 2, windowSec: 60 } }) } as never,
+    });
+    expect([
+      (await call(own.host, "submit", own.emails.ana)).status,
+      (await call(own.host, "submit", own.emails.ana)).status,
+    ]).toEqual([200, 200]);
     expect((await call(own.host, "submit", own.emails.ana)).status).toBe(429);
     // The other leaf of the same identity shares the limit; another person has their own.
     expect((await call(own.host, "submit", own.emails.anaPhone)).status).toBe(429);
     expect((await call(own.host, "submit", own.emails.bob)).status).toBe(200);
 
     const closed = await board("hook-closed", { hooks: { submit: toApp("app-rate") } as never });
-    for (let i = 0; i < 3; i++) expect((await call(closed.host, "submit", closed.emails.ana)).status).toBe(200);
+    for (let i = 0; i < 3; i++)
+      expect((await call(closed.host, "submit", closed.emails.ana)).status).toBe(200);
     expect(await siteObjectExists(closed.cardId)).toBe(false);
   });
 
@@ -746,13 +769,14 @@ describe("an Active Site hook", () => {
     expect((await configure({ x: toApp(cardId) })).error?.code).toBe("invalid");
     expect((await configure({ "Bad Name": toApp("app-config") })).error?.code).toBe("invalid");
     expect(
-      (await configure({ x: { target: { kind: "external", urlStore: { storeId: "groceries", key: "URL" } } } }))
-        .error?.code,
+      (
+        await configure({
+          x: { target: { kind: "external", urlStore: { storeId: "groceries", key: "URL" } } },
+        })
+      ).error?.code,
     ).toBe("invalid");
     expect((await configure({ x: { ...toApp("app-config"), grantedBy: "someone-else" } })).ok).toBe(true);
     const stored = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId));
-    expect((stored?.body as { active: { hooks: { x: { grantedBy: string } } } }).active.hooks.x.grantedBy).toBe(
-      "owner",
-    );
+    expect(stored?.body).toMatchObject({ active: { hooks: { x: { grantedBy: "owner" } } } });
   });
 });

@@ -1,6 +1,6 @@
 import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { RELAY_TOKEN_NAME, relayServiceToken, sessionsAccess } from "./cloudflare.ts";
+import { HOOK_TOKEN_NAME, RELAY_TOKEN_NAME, relayServiceToken, sessionsAccess } from "./cloudflare.ts";
 
 const place = (id: string, body: unknown) => ({
   id: id as CardId,
@@ -113,5 +113,11 @@ describe("relayServiceToken", () => {
       clientSecret: "made",
     });
     expect(calls.at(-1)).toBe("POST /accounts/acct/access/service_tokens");
+  });
+
+  it("keeps the hook token apart from the relay token: a relay token of the same account is not reused", async () => {
+    const { calls, api } = account([{ id: "st-old", name: RELAY_TOKEN_NAME }]);
+    expect((await relayServiceToken(api, HOOK_TOKEN_NAME)).id).toBe("st-new");
+    expect(calls[0]).toBe("GET /accounts/acct/access/service_tokens?name=kitshn%20hooks");
   });
 });
