@@ -178,6 +178,13 @@ section[id] {
   margin: 0;
   padding-right: 5rem;
 }
+/* On a phone a command runs wider than its box and scrolls, so the code starts below the Copy button, not under it. */
+@media (max-width: 720px) {
+  .code pre {
+    padding-top: 2.5rem;
+    padding-right: 16px;
+  }
+}
 .copy {
   position: absolute;
   z-index: 1;

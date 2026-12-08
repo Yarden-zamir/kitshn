@@ -16,11 +16,11 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261205" />
-    <link rel="stylesheet" href="/try.css?v=20261205" />
-    <link rel="stylesheet" href="/enterprise/ent.css?v=20261205" />
-    <script src="/try.js?v=20261205" defer></script>
-    <script src="/enterprise/ent.js?v=20261205" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261208" />
+    <link rel="stylesheet" href="/try.css?v=20261208" />
+    <link rel="stylesheet" href="/enterprise/ent.css?v=20261208" />
+    <script src="/try.js?v=20261208" defer></script>
+    <script src="/enterprise/ent.js?v=20261208" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -171,6 +171,16 @@
               <h3>Machine identity</h3>
               <p>A join code works once, for 1 hour. Each connection starts with an Ed25519 challenge, and a key rotates in one click.</p>
             </div>
+            <div class="card lift tile">
+              <span class="tile-icon" aria-hidden="true">🛑</span>
+              <h3>Emergency stop</h3>
+              <p>Pause stops every change and new Ask, while ops that only take access away still run. Lockdown also puts every public card behind an Access login.</p>
+            </div>
+            <div class="card lift tile">
+              <span class="tile-icon" aria-hidden="true">👤</span>
+              <h3>One account per person</h3>
+              <p>Join a person's email, phone and laptop sign-ins into one account. A Wire to the account reaches each of them, and the map names the person behind every sign-in.</p>
+            </div>
           </div>
         </section>
       </div>
@@ -277,7 +287,7 @@
                   <tr>
                     <th scope="row">Rooms, cards, Wires, members, history</th>
                     <td>Durable Object SQLite, in your account</td>
-                    <td>Exportable at any time. The export holds no secret.</td>
+                    <td>Readable at any time through the <code>state.read</code> op. Secret values sit encrypted in their own table.</td>
                   </tr>
                   <tr>
                     <th scope="row">App secrets</th>
@@ -325,7 +335,7 @@
           <li class="card"><span class="pipe-n">2</span><h3>Authorize</h3><p>The repo needs a <code>control</code> Wire on its card. The first deploy of a new app opens an Ask, and its approval makes the card, wires the repo and reruns the workflow.</p></li>
           <li class="card"><span class="pipe-n">3</span><h3>Compile</h3><p>The recipe names no card ids, domains or stores. The CLI runs it with no credentials, refuses output that holds a secret, and the Worker checks the JSON against the schema.</p></li>
           <li class="card"><span class="pipe-n">4</span><h3>Place</h3><p>A container lands only on a machine with every <code>runsOn</code> label. The approver picks that machine on the Ask.</p></li>
-          <li class="card"><span class="pipe-n">5</span><h3>Preview</h3><p>Each pull request gets its own card on the same machine, in the same Room as its app. Closing the pull request removes it.</p></li>
+          <li class="card"><span class="pipe-n">5</span><h3>Preview</h3><p>Each pull request gets its own card on the same machine as its app, in <code>Private</code> or the Room that the recipe suggests for previews. A preview never gives anyone more than its app does. Closing the pull request removes it.</p></li>
           <li class="card"><span class="pipe-n">6</span><h3>Release</h3><p>The card starts in the Room that the recipe suggests and the approver confirms, or in Private. After that, the map decides who reaches it.</p></li>
         </ol>
         <figure class="card ent-code">

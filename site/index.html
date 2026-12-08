@@ -16,10 +16,10 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261205" />
-    <link rel="stylesheet" href="/try.css?v=20261205" />
-    <script src="/try.js?v=20261205" defer></script>
-    <script src="/projects.js?v=20261205" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261208" />
+    <link rel="stylesheet" href="/try.css?v=20261208" />
+    <script src="/try.js?v=20261208" defer></script>
+    <script src="/projects.js?v=20261208" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -120,6 +120,39 @@
         </ol>
       </section>
 
+      <section class="wrap">
+        <div class="head center">
+          <h2>One map for everything you run</h2>
+          <p class="lede">The map is where you add things, share them and see who can open what.</p>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <h3>Drop anything on it</h3>
+            <p>A file, a folder, a Markdown note, a Compose or Worker project, or a GitHub link. The map asks what to make of it, and it becomes a card.</p>
+          </div>
+          <div class="card">
+            <h3>Rooms and Folders</h3>
+            <p>A Room's Wires say who gets in. A Folder inside a Room groups cards and keeps the Room's Wires.</p>
+          </div>
+          <div class="card">
+            <h3>Lenses</h3>
+            <p>Switch the view to see the links between cards, who has access, or which machine runs what.</p>
+          </div>
+          <div class="card">
+            <h3>Accounts</h3>
+            <p>One person can sign in with an email, a phone and a laptop. Group them in one account, and a Wire to the account reaches each one.</p>
+          </div>
+          <div class="card">
+            <h3>Approve from your phone</h3>
+            <p>When something waits for you, a push opens a small page. Approve once or for a while, with a passkey when the Wire asks for one.</p>
+          </div>
+          <div class="card">
+            <h3>Undo</h3>
+            <p>Every change goes into History, and you can undo it.</p>
+          </div>
+        </div>
+      </section>
+
       <div class="band">
         <section class="wrap">
           <div class="head">
@@ -135,18 +168,22 @@
               <div class="fm-file-name"><img src="/favicon.svg" alt="" /><b>Your recipe, compiled</b><span>kitshn.recipe.ts</span></div>
               <pre class="fm-open"><code><span class="c-kw">import</span> { cfApp, compose, defineApps } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
 
-<span class="c-kw">const</span> storage = compose({ file: <span class="c-str">"storage.yaml"</span>, hostname: <span class="c-str">"storage.you.dev"</span>, runsOn: [<span class="c-str">"home"</span>] });
+<span class="c-kw">const</span> storage = compose({ file: <span class="c-str">"storage.yaml"</span>,
+  hostname: <span class="c-str">"storage"</span>, runsOn: [<span class="c-str">"home"</span>] });
 
 <span class="c-kw">export default</span> defineApps({</code></pre>
               <ul>
-                <li data-part="website"><pre><code>  <span class="c-key">website</span>: <span class="c-kind k-cf-app">cfApp</span>({ assets: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"trips.you.dev"</span>, previews: <span class="c-kw">true</span> }),</code></pre></li>
-                <li data-part="plans"><pre><code>  <span class="c-key">plans</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"plans.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
-                hostname: <span class="c-str">"plans.you.dev"</span> }),</code></pre></li>
-                <li data-part="reminders"><pre><code>  <span class="c-key">reminders</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"remind.ts"</span>, compatibilityDate: <span class="c-str">"2026-10-01"</span>,
-                    crons: [<span class="c-str">"0 7 * * *"</span>] }),</code></pre></li>
+                <li data-part="website"><pre><code>  <span class="c-key">website</span>: <span class="c-kind k-cf-app">cfApp</span>({ assets: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"trips"</span>,
+    previews: <span class="c-kw">true</span> }),</code></pre></li>
+                <li data-part="plans"><pre><code>  <span class="c-key">plans</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"plans.ts"</span>, hostname: <span class="c-str">"plans"</span>,
+    compatibilityDate: <span class="c-str">"2026-10-01"</span> }),</code></pre></li>
+                <li data-part="reminders"><pre><code>  <span class="c-key">reminders</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"remind.ts"</span>,
+    compatibilityDate: <span class="c-str">"2026-10-01"</span>,
+    crons: [<span class="c-str">"0 7 * * *"</span>] }),</code></pre></li>
                 <li data-part="storage" class="home"><pre><code>  <span class="c-key">storage</span>,</code></pre></li>
-                <li data-part="photos" class="home"><pre><code>  <span class="c-key">photos</span>: <span class="c-kind k-compose">compose</span>({ file: <span class="c-str">"photos.yaml"</span>, hostname: <span class="c-str">"photos.you.dev"</span>,
-                    runsOn: [<span class="c-str">"home"</span>], needs: [storage] }),</code></pre></li>
+                <li data-part="photos" class="home"><pre><code>  <span class="c-key">photos</span>: <span class="c-kind k-compose">compose</span>({ file: <span class="c-str">"photos.yaml"</span>,
+    hostname: <span class="c-str">"photos"</span>, runsOn: [<span class="c-str">"home"</span>],
+    needs: [storage] }),</code></pre></li>
               </ul>
               <pre class="fm-close"><code>});</code></pre>
             </figure>
@@ -238,11 +275,12 @@
           <div>
             <ul class="ticks hs-facts">
               <li>No port forwarding, and no public IP needed</li>
-              <li>Docker Compose apps run in rootless Docker</li>
+              <li>Docker Compose apps run in Docker, rootless works too</li>
               <li>Volumes can get encrypted backups every night</li>
               <li>Share a dev server with <code>kitshn share 5173</code></li>
+              <li>Open a shell or copy files with <code>kitshn ssh</code> and <code>kitshn cp</code></li>
               <li>Linux and macOS run containers; Windows shares dev servers</li>
-              <li>When a machine is off, visitors get a friendly page</li>
+              <li>The map shows each machine join live, step by step</li>
             </ul>
           </div>
         </div>
@@ -270,7 +308,7 @@
               <li>git gets a short-lived GitHub token for each pull and push</li>
               <li>A shared dev server deletes itself when time is up</li>
               <li>Builds run on a copy of your folder, and the results come back</li>
-              <li>Your AI tools call kitshn through <code>kitshn mcp</code></li>
+              <li>Your AI tools call kitshn through <code>kitshn mcp</code> or <code>kitshn tool</code></li>
               <li>Local tools open your cards at <code>&lt;card&gt;.kitshn.localhost</code></li>
             </ul>
             <p><a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md">Read the terminal guide</a></p>
@@ -354,9 +392,9 @@
             <p class="lede">The same map, for the apps your company runs.</p>
           </div>
           <ul>
-            <li>Team access by person, group, machine or service token, with timed wires and passkeys</li>
+            <li>Team access by person, account, group, machine or service token, with timed Wires and passkeys</li>
             <li>One deployment pipeline for sites, apps and containers</li>
-            <li>Full audit history, with an emergency stop</li>
+            <li>Full history, and an emergency stop that pauses every change</li>
           </ul>
           <a class="btn primary big" href="/enterprise/">kitshn for enterprise</a>
         </div>

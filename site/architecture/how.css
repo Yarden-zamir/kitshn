@@ -78,10 +78,6 @@
   transform: translate(-1px, -1px);
   box-shadow: 2px 2px 0 0 var(--shadow-ink);
 }
-section[id] {
-  scroll-margin-top: 5rem;
-}
-
 /* Things fade up as they scroll into view. Without the script they are simply there. */
 .js .reveal {
   opacity: 0;
@@ -446,7 +442,7 @@ section[id] {
   }
   /* The narrow left column wraps this label to two lines, so its zone starts higher. */
   .zone.z-more {
-    margin-top: -2rem;
+    margin-top: -2.35rem;
     padding-top: 0.3rem;
   }
   .zone > span {
@@ -1010,8 +1006,18 @@ section[id] {
 .fact p {
   color: var(--muted);
 }
+/* The four nouns sit in one row on a wide screen, two by two on a narrow one. */
+.facts.nouns {
+  grid-template-columns: repeat(4, 1fr);
+}
+@media (max-width: 1100px) {
+  .facts.nouns {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
 @media (max-width: 860px) {
-  .facts {
+  .facts,
+  .facts.nouns {
     grid-template-columns: 1fr;
   }
 }
