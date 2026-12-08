@@ -128,6 +128,8 @@ describe("the invite countdown", () => {
           name: "tab",
           memberSetId: "family" as never,
           memberSetName: "family",
+          identityId: null,
+          identityName: null,
           expiresAt,
         }}
       />,

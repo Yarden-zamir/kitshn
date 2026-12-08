@@ -18,6 +18,7 @@ import {
   memberDeleteImpact,
   memberGroupsOf,
   memberSummaries,
+  signInCandidates,
 } from "./who-model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -113,6 +114,89 @@ describe("memberGroupsOf", () => {
     expect(groups.indirect.map(({ set, via }) => `${set.name} via ${via.name}`)).toEqual([
       "household via family",
     ]);
+  });
+});
+
+describe("accounts", () => {
+  /** The demo plus a Wire of the account Dana on the Room games, and an account Sam that holds sam. */
+  const withAccounts = () => {
+    const { input } = demo();
+    const more: GraphInput = {
+      ...input,
+      members: [
+        ...input.members,
+        { kind: "identity", id: M("sam-account"), name: "Sam", leafIds: [M("sam")] },
+      ],
+      wires: [
+        ...input.wires,
+        {
+          id: "w-media-account" as never,
+          targetKind: "room",
+          targetId: "games" as never,
+          who: M("dana-account"),
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    };
+    return { input: more, graph: buildGraph(more) };
+  };
+
+  it("files an account under Accounts, finds it by its sign-ins, and names it on each sign-in", () => {
+    const { graph } = withAccounts();
+    const rows = memberSummaries(graph, [], NOW);
+    const account = rows.find((row) => row.member.id === "dana-account");
+    expect([account?.kind, account?.sub]).toEqual(["identity", "dana, Dana's Pixel"]);
+    expect(filterMembers(rows, "pixel", "identity").map((row) => row.member.id)).toEqual(["dana-account"]);
+    expect(memberGroupsOf(graph, M("dana-phone")).account?.id).toBe("dana-account");
+    expect(memberGroupsOf(graph, M("sam")).account?.id).toBe("sam-account");
+  });
+
+  it("gives each sign-in the Wires of its account, through the account", () => {
+    const { graph } = withAccounts();
+    const games = memberAccessView(graph, M("dana-phone"), NOW).rooms.find(
+      (room) => room.room.id === "games",
+    );
+    expect(games?.wires.map(({ wire, via }) => `${wire.id} via ${via?.name}`)).toEqual([
+      "w-media-account via Dana",
+    ]);
+  });
+
+  it("offers every leaf but everyone as a sign-in, and marks the leaves of another account", () => {
+    const { graph } = withAccounts();
+    const candidates = signInCandidates(graph, M("dana-account"));
+    expect(candidates.some(({ leaf }) => leaf.id === EVERYONE_MEMBER_ID || leaf.kind !== "leaf")).toBe(false);
+    const byId = new Map(candidates.map(({ leaf, takenBy }) => [leaf.id, takenBy?.id ?? null]));
+    expect([byId.get(M("dana")), byId.get(M("sam")), byId.get(M("you"))]).toEqual([
+      null,
+      "sam-account",
+      null,
+    ]);
+  });
+
+  it("previews a sign-in edit as member.set of the account, with what a new sign-in gains", () => {
+    const { input, graph } = withAccounts();
+    const account = graph.members.get(M("dana-account"));
+    if (account?.kind !== "identity") throw new Error("no account");
+    const impact = groupEditImpact(graph, snapshotOf(input), account, [...account.leafIds, M("you")], NOW);
+    expect(impact.calls).toEqual([
+      {
+        name: "member.set",
+        input: {
+          memberId: "dana-account",
+          name: "Dana",
+          kind: "identity",
+          leafIds: ["dana", "dana-phone", "you"],
+        },
+      },
+    ]);
+    expect(impact.refusal).toBeNull();
+    // Taking a leaf of another account is refused locally, as the kernel refuses it.
+    const taken = groupEditImpact(graph, snapshotOf(input), account, [...account.leafIds, M("sam")], NOW);
+    expect(taken.refusal).not.toBeNull();
   });
 });
 

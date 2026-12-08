@@ -8,6 +8,7 @@ import {
   PRIVATE_ROOM_ID,
   buildGraph,
   canUsePasskey,
+  childrenOf,
   getLeaf,
   leavesOf,
   roomTarget,
@@ -41,11 +42,11 @@ import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { LEVEL_MARK, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
-import { reachedTargets } from "./who-model.ts";
+import { reachedTargets, signInCandidates } from "./who-model.ts";
 import { AsksPicker, EXPIRY_PRESETS, OpsField, passkeyHelps } from "./WireEditor.tsx";
 import "./new-member-wizard.css";
 
-export type WizardKind = "person" | "set" | "device" | "repo" | "token" | "place";
+export type WizardKind = "person" | "identity" | "set" | "device" | "repo" | "token" | "place";
 type Expiry = (typeof EXPIRY_PRESETS)[number]["value"];
 
 export interface DraftWire {
@@ -115,6 +116,13 @@ const KINDS: readonly {
     text: "Someone who signs in with email.",
     auth: "Access login",
   },
+  {
+    kind: "identity",
+    icon: "key",
+    title: "Account",
+    text: "One person behind several sign-ins.",
+    auth: "Links sign-ins",
+  },
   { kind: "set", icon: "people", title: "Group", text: "A reusable set of Members.", auth: "Reusable set" },
   {
     kind: "device",
@@ -141,6 +149,7 @@ const KINDS: readonly {
 
 const KIND_TITLE: Record<WizardKind, string> = {
   person: "Person",
+  identity: "Account",
   set: "Group",
   device: "Device",
   repo: "GitHub repo",
@@ -341,6 +350,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     if (kind === null) return null;
     if (isDevice) return existing ? null : { memberId, name: deviceGroupName, kind: "set", memberIds: [] };
     if (kind === "set") return { memberId, name: shownName, kind: "set", memberIds: [...picked] };
+    if (kind === "identity") return { memberId, name: shownName, kind: "identity", leafIds: [...picked] };
     const tokenId = serviceTokenId.trim();
     return {
       memberId,
@@ -385,7 +395,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
     shownName !== "" &&
     joinRefusal === null &&
     Object.values(errors).every((error) => error === null) &&
-    (kind === "set" || isDevice || identity !== "") &&
+    (kind === "set" || kind === "identity" || isDevice || identity !== "") &&
     (!isDevice || (existing ? existingSet !== null : deviceGroupName !== ""));
 
   /** Who the Wires of step 3 go to: the made Member, the existing group of a device, or the preview placeholder. */
@@ -394,7 +404,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   /** Guardrail 1: only a person proves a passkey, so a passkey Wire needs a person among the leaves. */
   const passkeyOk = (() => {
     if (kind === "person") return true;
-    if (kind === "set")
+    if (kind === "set" || kind === "identity")
       return [...leavesOfAll(graph, picked)].some((leaf) => canUsePasskey(getLeaf(graph, leaf).verifier));
     if (existingSet) return passkeyHelps(graph, existingSet.id);
     return false;
@@ -895,12 +905,12 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
                 )}
               </>
             )}
-            {kind === "set" && (
+            {(kind === "set" || kind === "identity") && (
               <>
                 <NameField
                   value={nameValue}
                   max={MAX_NAME}
-                  placeholder="family"
+                  placeholder={kind === "identity" ? "Dana" : "family"}
                   error={errors.name}
                   autoFocus
                   onChange={(value) => {
@@ -908,11 +918,12 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
                     setNameEdited(true);
                   }}
                 />
-                {createdId === null && sets.some((set) => set.name === shownName) && (
+                {kind === "set" && createdId === null && sets.some((set) => set.name === shownName) && (
                   <p className="matrix-note">Another group has this name already.</p>
                 )}
                 <GroupPicker
                   graph={graph}
+                  account={kind === "identity"}
                   picked={picked}
                   onPicked={setPicked}
                   search={pickSearch}
@@ -1140,9 +1151,13 @@ export function TargetChip({ graph, target }: { readonly graph: Graph; readonly 
   );
 }
 
-/** The members of a new group: a filtered checklist, and the leaves that the picks resolve to. */
+/**
+ * The members of a new group, or the sign-ins of a new account: a filtered checklist, and the leaves that the picks
+ * resolve to. An account takes only leaves, each from no other account.
+ */
 function GroupPicker(props: {
   readonly graph: Graph;
+  readonly account: boolean;
   readonly picked: ReadonlySet<MemberId>;
   readonly onPicked: (next: ReadonlySet<MemberId>) => void;
   readonly search: string;
@@ -1150,23 +1165,28 @@ function GroupPicker(props: {
 }) {
   const { graph, picked } = props;
   const needle = props.search.trim().toLowerCase();
-  const members = [...graph.members.values()]
-    .filter((member) =>
-      `${member.name} ${member.kind === "leaf" ? member.externalId : ""}`.toLowerCase().includes(needle),
-    )
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const choices = props.account
+    ? signInCandidates(graph, null).map(({ leaf, takenBy }) => ({ member: leaf, takenBy }))
+    : [...graph.members.values()]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((member) => ({ member, takenBy: null }));
+  const members = choices.filter(({ member }) =>
+    `${member.name} ${member.kind === "leaf" ? member.externalId : ""}`.toLowerCase().includes(needle),
+  );
   const leaves = [...leavesOfAll(graph, picked)]
     .map((id) => graph.members.get(id))
     .filter((member): member is Member => member !== undefined)
     .sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
-      <span className="label">Members</span>
+      <span className="label">{props.account ? "Sign-ins" : "Members"}</span>
       <input
         className="field"
         type="search"
         aria-label="Filter members"
-        placeholder="Filter people, tokens, repos, groups…"
+        placeholder={
+          props.account ? "Filter people, devices, tokens…" : "Filter people, tokens, repos, groups…"
+        }
         value={props.search}
         onChange={(event) => props.onSearch(event.target.value)}
         onKeyDown={(event) => {
@@ -1174,9 +1194,13 @@ function GroupPicker(props: {
           if (event.key === "Enter") event.preventDefault();
         }}
       />
-      <div className="nmw-picks" role="group" aria-label="Members of this group">
+      <div
+        className="nmw-picks"
+        role="group"
+        aria-label={props.account ? "Sign-ins of this account" : "Members of this group"}
+      >
         {members.length === 0 && <span className="muted">No Member matches.</span>}
-        {members.map((member) => (
+        {members.map(({ member, takenBy }) => (
           <Checkbox
             key={member.id}
             className="nmw-pick"
@@ -1185,16 +1209,18 @@ function GroupPicker(props: {
                 <Icon name={memberIcon(member)} />
                 <span>{member.name}</span>
                 <span className="muted mono">
-                  {member.kind === "set"
-                    ? `(${plural(member.memberIds.length, "member")})`
-                    : member.externalId}
+                  {member.kind === "leaf"
+                    ? member.externalId
+                    : `(${plural(childrenOf(member).length, member.kind === "identity" ? "sign-in" : "member")})`}
                 </span>
+                {takenBy !== null && <span className="muted">{`· in ${takenBy.name}`}</span>}
                 {member.id === EVERYONE_MEMBER_ID && picked.has(member.id) && (
                   <Tag tone="coral">Public · anyone on the internet</Tag>
                 )}
               </>
             }
             checked={picked.has(member.id)}
+            disabled={takenBy !== null}
             onChange={(event) => {
               const next = new Set(picked);
               if (event.target.checked) next.add(member.id);
@@ -1206,7 +1232,11 @@ function GroupPicker(props: {
       </div>
       <div className="nmw-resolve" role="status">
         {picked.size === 0 ? (
-          <span className="muted">Empty group — you can add members now or later.</span>
+          <span className="muted">
+            {props.account
+              ? "No sign-ins yet — you can link them now or later."
+              : "Empty group — you can add members now or later."}
+          </span>
         ) : leaves.length === 0 ? (
           <span className="muted">Selected groups currently have no members.</span>
         ) : (

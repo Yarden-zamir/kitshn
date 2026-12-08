@@ -145,7 +145,12 @@ function filters(graph: Graph, lens: BaseLens, onLens: (lens: BaseLens) => void)
             { id: "overview", label: "Overview", onSelect: () => pick(null) },
             ...members.map((member) => ({
               id: member.id,
-              label: member.kind === "set" ? `${member.name} (set)` : member.name,
+              label:
+                member.kind === "set"
+                  ? `${member.name} (set)`
+                  : member.kind === "identity"
+                    ? `${member.name} (account)`
+                    : member.name,
               onSelect: () => pick(member.id),
             })),
           ]}

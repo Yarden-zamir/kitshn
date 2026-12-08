@@ -1,7 +1,10 @@
 // Test fixture: bodies as the KitshnV3 Durable Object sends them (kernel/state.ts `readState`, kernel/asks.ts
 // `askView`), for a viewer who is not an admin.
 
-/** `GET /api/state`. The set `family` names `bo`, whom this viewer does not see, so `memberEdges` leaves `bo` out. */
+/**
+ * `GET /api/state`. The set `family` and the account `ana-account` name `bo`, whom this viewer does not see, so
+ * `memberEdges` leaves `bo` out.
+ */
 export const stateBody = () => ({
   rooms: [{ id: "home-lab", parentRoomId: null, name: "Home lab" }],
   cards: [
@@ -16,9 +19,13 @@ export const stateBody = () => ({
   members: [
     { kind: "leaf", id: "ana", name: "Ana", verifier: "person", externalId: "ana@example.com" },
     { kind: "set", id: "family", name: "Family", memberIds: ["ana", "bo"] },
+    { kind: "identity", id: "ana-account", name: "Ana", leafIds: ["ana", "bo"] },
     { kind: "leaf", id: "claude", name: "claude-laptop", verifier: "token", externalId: "client-1" },
   ],
-  memberEdges: [{ setId: "family", memberId: "ana" }],
+  memberEdges: [
+    { setId: "family", memberId: "ana" },
+    { setId: "ana-account", memberId: "ana" },
+  ],
   wires: [
     {
       id: "w-home",

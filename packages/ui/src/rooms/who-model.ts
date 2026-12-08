@@ -9,6 +9,7 @@ import {
   buildGraph,
   cardTarget,
   checkK105,
+  childrenOf,
   effectiveAudience,
   higherLevel,
   isActive,
@@ -17,6 +18,7 @@ import {
   targetKey,
   type Card,
   type Graph,
+  type IdentityMember,
   type Level,
   type Member,
   type MemberId,
@@ -32,10 +34,17 @@ import { wireTargetDiff, type TierDiff } from "./impact.ts";
 import { cardsInside, memberRoomCounts } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
-/** The kinds of the directory. `everyone` is the built-in leaf; a token covers paired devices too. */
-export type WhoKind = "everyone" | "set" | "person" | "token" | "place" | "repo";
+/**
+ * The kinds of the directory. `everyone` is the built-in leaf; `identity` is an account (one person behind several
+ * sign-ins); a token covers paired devices too.
+ */
+export type WhoKind = "everyone" | "identity" | "set" | "person" | "token" | "place" | "repo";
 
-export const whoKindOf = (member: Member): WhoKind => (member.kind === "set" ? "set" : member.verifier);
+export const whoKindOf = (member: Member): WhoKind =>
+  member.kind === "leaf" ? member.verifier : member.kind;
+
+/** A Member that holds others: an account (its sign-ins) or a group (its members). */
+export type HolderMember = IdentityMember | SetMember;
 
 /** The directory sections, in their order, with the label of their filter chip. */
 export const WHO_KINDS: readonly {
@@ -44,6 +53,7 @@ export const WHO_KINDS: readonly {
   readonly section: string;
 }[] = [
   { kind: "everyone", label: "Everyone", section: "Public" },
+  { kind: "identity", label: "Accounts", section: "Accounts" },
   { kind: "set", label: "Groups", section: "Groups" },
   { kind: "person", label: "People", section: "People" },
   { kind: "token", label: "Devices & Tokens", section: "Devices & Tokens" },
@@ -53,22 +63,23 @@ export const WHO_KINDS: readonly {
 
 export type WhoFilter = WhoKind | "all";
 
-/** Whether set `from` holds `target`, directly or through other sets. */
+/** Whether the account or set `from` holds `target`, directly or through accounts and other sets. */
 export function holds(graph: Graph, from: MemberId, target: MemberId, seen = new Set<MemberId>()): boolean {
   const member = graph.members.get(from);
-  if (member?.kind !== "set" || seen.has(from)) return false;
+  if (member === undefined || seen.has(from)) return false;
   seen.add(from);
-  return member.memberIds.some((id) => id === target || holds(graph, id, target, seen));
+  return childrenOf(member).some((id) => id === target || holds(graph, id, target, seen));
 }
 
-/** Whether a Wire of `who` reaches `memberId`: it is the Member, or a set that holds it. */
+/** Whether a Wire of `who` reaches `memberId`: it is the Member, or an account or set that holds it. */
 export const wireReaches = (graph: Graph, who: MemberId, memberId: MemberId) =>
   who === memberId || holds(graph, who, memberId);
 
-/** `dana, sam` or `dana, sam +2`: the first members of a set. */
-export function setPreview(graph: Graph, set: SetMember): string {
-  if (set.memberIds.length === 0) return "Empty group";
-  const names = set.memberIds.map((id) => graph.members.get(id)?.name ?? id);
+/** `dana, sam` or `dana, sam +2`: the first members of a set, or the first sign-ins of an account. */
+export function setPreview(graph: Graph, set: HolderMember): string {
+  const children = childrenOf(set);
+  if (children.length === 0) return set.kind === "identity" ? "No sign-ins yet" : "Empty group";
+  const names = children.map((id) => graph.members.get(id)?.name ?? id);
   const shown = names.slice(0, 2).join(", ");
   return names.length > 2 ? `${shown} +${names.length - 2}` : shown;
 }
@@ -125,7 +136,7 @@ function reachedRoomNames(graph: Graph, member: Member, now: number): string[] {
 }
 
 function subOf(graph: Graph, member: Member): string {
-  if (member.kind === "set") return setPreview(graph, member);
+  if (member.kind !== "leaf") return setPreview(graph, member);
   switch (member.verifier) {
     case "everyone":
       return "Anyone, signed in or not";
@@ -152,8 +163,7 @@ export function memberSummaries(graph: Graph, asks: readonly AskView[], now: num
     .map((member) => {
       const leaves = leavesOf(graph, member.id);
       const global = topGrants.some((grant) => leaves.has(grant.leafId));
-      const childNames =
-        member.kind === "set" ? member.memberIds.map((id) => graph.members.get(id)?.name ?? id) : [];
+      const childNames = childrenOf(member).map((id) => graph.members.get(id)?.name ?? id);
       return {
         member,
         kind: whoKindOf(member),
@@ -179,7 +189,11 @@ export function filterMembers(
     const { member } = summary;
     const text = [
       member.name,
-      member.kind === "leaf" ? member.externalId : "group set",
+      member.kind === "leaf"
+        ? member.externalId
+        : member.kind === "identity"
+          ? "account identity"
+          : "group set",
       member.kind === "leaf" ? member.verifier : "",
       member.id === EVERYONE_MEMBER_ID ? "public" : "",
       summary.words,
@@ -193,7 +207,7 @@ export function filterMembers(
 /** One active Wire that gives a Member access, as the Inspector shows it. */
 export interface ReachWire {
   readonly wire: Wire;
-  /** The set that the Wire names, when the Member gets it through that set. null: a Wire of the Member itself. */
+  /** The account or set that the Wire names, when the Member gets it through it. null: a Wire of the Member itself. */
   readonly via: Member | null;
   /** For `everyone`: a full-level `view` compiles to an Access Bypass; anything narrower is scoped. */
   readonly bypass: boolean;
@@ -272,26 +286,62 @@ export function memberAccessView(graph: Graph, memberId: MemberId, now: number):
   return { global, rooms };
 }
 
-/** The sets that hold a Member: directly, and through other sets (`via` names the set in between). */
+/**
+ * The account of a Member and the sets that hold it: directly, and through its account or other sets (`via` names the
+ * account or set in between).
+ */
 export function memberGroupsOf(
   graph: Graph,
   memberId: MemberId,
 ): {
+  readonly account: IdentityMember | null;
   readonly direct: SetMember[];
-  readonly indirect: { readonly set: SetMember; readonly via: SetMember }[];
+  readonly indirect: { readonly set: SetMember; readonly via: HolderMember }[];
 } {
+  const accountId = graph.identityOf.get(memberId);
+  const found = accountId === undefined ? undefined : graph.members.get(accountId);
+  const account = found?.kind === "identity" ? found : null;
   const sets = [...graph.members.values()].filter((member): member is SetMember => member.kind === "set");
   const direct = sets.filter((set) => set.memberIds.includes(memberId));
+  const holders: HolderMember[] = [...(account === null ? [] : [account]), ...direct];
   const indirect = sets.flatMap((set) => {
     if (direct.includes(set)) return [];
-    const via = direct.find((each) => holds(graph, set.id, each.id));
+    const via = holders.find((each) => set.memberIds.includes(each.id) || holds(graph, set.id, each.id));
     return via === undefined ? [] : [{ set, via }];
   });
   return {
+    account,
     direct: direct.sort((a, b) => a.name.localeCompare(b.name)),
     indirect: indirect.sort((a, b) => a.set.name.localeCompare(b.set.name)),
   };
 }
+
+/** A leaf that an account may take, and the other account that holds it now (a leaf sits in one account at most). */
+export interface SignInCandidate {
+  readonly leaf: Member;
+  readonly takenBy: IdentityMember | null;
+}
+
+/** Every leaf but `everyone` that the account `identityId` may hold, by name. */
+export function signInCandidates(graph: Graph, identityId: MemberId | null): SignInCandidate[] {
+  return [...graph.members.values()]
+    .filter((member) => member.kind === "leaf" && member.id !== EVERYONE_MEMBER_ID)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((leaf) => {
+      const holder = graph.identityOf.get(leaf.id);
+      const other = holder === undefined || holder === identityId ? undefined : graph.members.get(holder);
+      return { leaf, takenBy: other?.kind === "identity" ? other : null };
+    });
+}
+
+/** The `member.set` of an account or set with new children, keeping its kind. */
+export const holderSetCall = (holder: HolderMember, children: readonly MemberId[]): Call => ({
+  name: "member.set",
+  input:
+    holder.kind === "identity"
+      ? { memberId: holder.id, name: holder.name, kind: "identity", leafIds: [...children] }
+      : { memberId: holder.id, name: holder.name, kind: "set", memberIds: [...children] },
+});
 
 /** The matrix diff of one target, for a preview block. */
 export interface TargetDiff {
@@ -350,18 +400,17 @@ export function callImpact(
   return { calls, refusal: null, after, diffs };
 }
 
-/** The `member.set` of a set with new members, and its impact on every target that a Wire of the set reaches. */
+/**
+ * The `member.set` of an account or set with new children, and its impact on every target that a Wire of it reaches.
+ */
 export function groupEditImpact(
   graph: Graph,
   snapshot: RoomsSnapshot,
-  group: SetMember,
+  group: HolderMember,
   nextMemberIds: readonly MemberId[],
   now: number,
 ): CallImpact {
-  const call: Call = {
-    name: "member.set",
-    input: { memberId: group.id, name: group.name, kind: "set", memberIds: [...nextMemberIds] },
-  };
+  const call = holderSetCall(group, nextMemberIds);
   return callImpact(graph, snapshot, [call], reachedTargets(graph, group.id, now), now, true);
 }
 
@@ -383,7 +432,7 @@ export function deleteBlock(graph: Graph, member: Member): DeleteBlock | null {
 }
 
 /**
- * The impact of deleting a Member: its Wires go, and every set drops it. `device.revoke` of a token does the same to
+ * The impact of deleting a Member: its Wires go, and every account and set drops it. `device.revoke` of a token does the same to
  * the graph, so its preview is this one too.
  */
 export function memberDeleteImpact(

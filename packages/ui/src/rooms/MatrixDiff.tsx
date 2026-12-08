@@ -19,9 +19,11 @@ export const TIER_ICON: Record<Level, IconName> = { control: "admin", use: "bolt
 export const memberIcon = (member: Member): IconName =>
   member.kind === "set"
     ? "people"
-    : ({ person: "person", token: "token", repo: "branch", place: "machine", everyone: "globe" } as const)[
-        member.verifier
-      ];
+    : member.kind === "identity"
+      ? "key"
+      : ({ person: "person", token: "token", repo: "branch", place: "machine", everyone: "globe" } as const)[
+          member.verifier
+        ];
 
 /** `44m`, `2h 5m`, `3d`: the time left on a timed Wire. */
 export function timeLeft(endsAt: number, now: number): string {

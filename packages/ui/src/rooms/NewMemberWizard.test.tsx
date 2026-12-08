@@ -43,6 +43,8 @@ function setup(
       name,
       memberSetId: memberSetId ?? ("owners" as MemberId),
       memberSetName: memberSetId ?? "owners",
+      identityId: null,
+      identityName: null,
       expiresAt: Date.now() + 60_000,
     })),
     revoke: vi.fn(),
@@ -401,7 +403,7 @@ describe("NewMemberWizard", () => {
     const { dialog } = setup();
     const kinds = within(within(dialog).getByRole("group", { name: "Kind" })).getAllByRole("button");
     expect(kinds.map((each) => each.textContent)).not.toContain(expect.stringMatching(/everyone/i));
-    expect(kinds).toHaveLength(5);
+    expect(kinds).toHaveLength(6);
     expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });

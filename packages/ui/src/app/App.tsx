@@ -625,7 +625,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       group: "Member",
       label: member.name,
       icon: <Icon name={memberIcon(member)} />,
-      hint: member.kind === "set" ? "set" : member.verifier,
+      hint: member.kind === "leaf" ? member.verifier : member.kind === "identity" ? "account" : "set",
       run: () => map.current?.highlight(member.id),
     })),
   ];

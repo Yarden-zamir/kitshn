@@ -122,7 +122,9 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       const member: Member =
         fields.kind === "leaf"
           ? { kind: "leaf", id, name: fields.name, verifier: fields.verifier, externalId: fields.externalId }
-          : { kind: "set", id, name: fields.name, memberIds: fields.memberIds };
+          : fields.kind === "identity"
+            ? { kind: "identity", id, name: fields.name, leafIds: fields.leafIds }
+            : { kind: "set", id, name: fields.name, memberIds: fields.memberIds };
       const known = graph.members.some((each) => each.id === id);
       return withGraph({
         members: known
@@ -131,15 +133,17 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       });
     }
     case "member.delete": {
-      // Same cascade as the kernel: the Member's Wires go, and every set drops it.
+      // Same cascade as the kernel: the Member's Wires go, and every account and set drops it.
       const { memberId } = call.input;
       return withGraph({
         members: graph.members
           .filter((each) => each.id !== memberId)
-          .map((each) =>
+          .map((each): Member =>
             each.kind === "set" && each.memberIds.includes(memberId)
               ? { ...each, memberIds: each.memberIds.filter((id) => id !== memberId) }
-              : each,
+              : each.kind === "identity" && each.leafIds.includes(memberId)
+                ? { ...each, leafIds: each.leafIds.filter((id) => id !== memberId) }
+                : each,
           ),
         wires: graph.wires.filter((wire) => wire.who !== memberId),
       });

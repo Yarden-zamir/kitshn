@@ -145,6 +145,9 @@
 .nmw-kind-icon.k-person {
   background: color-mix(in srgb, var(--accent) 55%, var(--surface));
 }
+.nmw-kind-icon.k-identity {
+  background: color-mix(in srgb, var(--warning) 50%, var(--surface));
+}
 .nmw-kind-icon.k-set {
   background: color-mix(in srgb, var(--violet) 52%, var(--surface));
 }

@@ -66,7 +66,8 @@ const CARDS = [
   "example.com",
 ];
 const PANELS = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
-const MEMBERS = ["you", "sam", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
+// `Dana` is the account of the demo; the Accounts section comes before the token `Dana's Pixel`.
+const MEMBERS = ["you", "sam", "Dana", "family", "agents", "Everyone", "claude-laptop", "kitshn test agent"];
 const ASKS = [
   "ask-deploy",
   "ask-prune",
@@ -385,6 +386,18 @@ const CHECKS: readonly Check[] = [
       .click();
     const inspector = panel.getByRole("region", { name: "Member Inspector" });
     await inspector.getByRole("button", { name: "+ Add a member" }).click();
+    await inspector.getByRole("group", { name: "Add member" }).getByRole("button", { name: /^you/ }).click();
+    await inspector.getByRole("group", { name: "Staged change" }).waitFor();
+  }),
+  map("who-account-edit", async (page) => {
+    const panel = await openWho(page);
+    await panel
+      .getByRole("listbox", { name: "Members" })
+      .getByRole("option", { name: /^Dana/ })
+      .first()
+      .click();
+    const inspector = panel.getByRole("region", { name: "Member Inspector" });
+    await inspector.getByRole("button", { name: "+ Link a sign-in" }).click();
     await inspector.getByRole("group", { name: "Add member" }).getByRole("button", { name: /^you/ }).click();
     await inspector.getByRole("group", { name: "Staged change" }).waitFor();
   }),

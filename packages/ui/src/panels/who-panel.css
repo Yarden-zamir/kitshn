@@ -227,6 +227,10 @@
 .who-tile.k-everyone {
   background: color-mix(in srgb, var(--green) 55%, var(--surface));
 }
+/* An account: one person behind several sign-ins. */
+.who-tile.k-identity {
+  background: color-mix(in srgb, var(--warning) 50%, var(--surface));
+}
 .who-tile.k-set {
   background: color-mix(in srgb, var(--violet) 52%, var(--surface));
 }
