@@ -3,7 +3,7 @@
 // back, copies each `--out` path back into the folder, and always deletes the scratch folder. Each step is one
 // `exec.run` under the one rule.
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -50,27 +50,42 @@ const SKIPPED_FOLDERS: ReadonlySet<string> = new Set([".git", "node_modules"]);
 /** The exit code of a step of kitshn itself on the machine, as ssh exits on its own failure. */
 const SETUP_FAILED = EXIT.remote;
 
-/** The scratch folder of sync `$1` on the machine, as a POSIX shell expands it. */
-const SCRATCH = '"${TMPDIR:-/tmp}/kitshn-sync-$1"';
+/** The per-user base folder for a deterministic `--out` sync id `$1`. */
+const SCRATCH_BASE = '"${TMPDIR:-/tmp}/kitshn-sync-$(id -u)"';
 
-/** Makes the scratch folder (mode 700, never one that exists), unpacks stdin into it and runs the command in `$2`. */
-export const UNPACK_AND_RUN = `d=${SCRATCH}; c=$2; shift 2
-mkdir -m 700 -- "$d" || exit ${SETUP_FAILED}
+/**
+ * Single-call sync when `--out` is empty: creates a fresh private scratch folder with `mktemp -d`, removes it on any
+ * exit/signal via `trap`, unpacks stdin, and runs the command. Deterministic argv (no random UUID) so "Approve once"
+ * succeeds on retry and cleanup runs on the machine even if the CLI drops.
+ */
+export const UNPACK_AND_RUN_CLEAN = `c=$1; shift
+d=$(mktemp -d "\${TMPDIR:-/tmp}/kitshn-sync-XXXXXX") || exit ${SETUP_FAILED}
+trap 'rm -rf -- "$d"' EXIT INT TERM HUP
+tar -xf - -C "$d" || { echo "kitshn: could not unpack the files into $d." >&2; exit ${SETUP_FAILED}; }
+cd -- "$d/$c" || exit ${SETUP_FAILED}
+"$@"`;
+
+/** Makes a user-owned scratch folder for `--out`, unpacks stdin into it and runs the command in `$2`. */
+export const UNPACK_AND_RUN = `base=${SCRATCH_BASE}
+mkdir -m 700 -p -- "$base" && [ -O "$base" ] && [ ! -L "$base" ] || exit ${SETUP_FAILED}
+d="$base/$1"; c=$2; shift 2
+rm -rf -- "$d" && mkdir -m 700 -- "$d" || exit ${SETUP_FAILED}
 tar -xf - -C "$d" || { echo "kitshn: could not unpack the files into $d." >&2; exit ${SETUP_FAILED}; }
 cd -- "$d/$c" || exit ${SETUP_FAILED}
 exec "$@"`;
 
-/** Writes the paths after `$1` that exist as a tar stream on stdout; it names each missing one on stderr. */
-export const PACK_OUT = `cd -- ${SCRATCH} || exit ${SETUP_FAILED}
+/** Writes the paths after `$1` that exist as a tar stream on stdout and removes the scratch folder on exit. */
+export const PACK_OUT = `base=${SCRATCH_BASE}; d="$base/$1"
+trap 'rm -rf -- "$d"; rmdir -- "$base" 2>/dev/null || true' EXIT
+cd -- "$d" || exit ${SETUP_FAILED}
 shift; n=$#
 for p do
-  if [ -e "$p" ] || [ -h "$p" ]; then set -- "$@" "$p"; else echo "kitshn: --out $p does not exist after the command." >&2; fi
+  if [ -e "$p" ] || [ -h "$p" ]; then set -- "$@" "./$p"; else echo "kitshn: --out $p does not exist after the command." >&2; fi
 done
 shift "$n"
-if [ $# -eq 0 ]; then exec tar -cf - -T /dev/null; fi
-exec tar -cf - -- "$@"`;
+if [ $# -eq 0 ]; then tar -cf - -T /dev/null; else tar -cf - -- "$@"; fi`;
 
-export const REMOVE_SCRATCH = `rm -rf -- ${SCRATCH}`;
+export const REMOVE_SCRATCH = `base=${SCRATCH_BASE}; rm -rf -- "$base/$1"; rmdir -- "$base" 2>/dev/null || true`;
 
 const shell = (script: string, ...args: readonly string[]) => ["sh", "-c", script, "kitshn-sync", ...args];
 
@@ -99,16 +114,26 @@ function walk(dir: string, prefix = ""): string[] {
 }
 
 /** The paths that git shows in `dir` (tracked and untracked, without the ignored ones), or null outside a repo. */
-function gitFiles(dir: string): string[] | null {
+function gitFiles(dir: string, warn: (line: string) => void): string[] | null {
   try {
     const listed = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], {
       cwd: dir,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
       maxBuffer: 1024 * 1024 * 1024,
     });
     return listed.split("\0").filter((path) => path !== "");
-  } catch {
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { status?: number | null; stderr?: string | Buffer };
+    const stderr = typeof err.stderr === "string" ? err.stderr : (err.stderr?.toString("utf8") ?? "");
+    if (
+      err.code === "ENOENT" ||
+      (err.status === 128 && stderr.toLowerCase().includes("not a git repository"))
+    )
+      return null;
+    warn(
+      `kitshn: git ls-files failed (${stderr.trim() || errorText(error)}); falling back to scanning ${dir} without .gitignore.`,
+    );
     return null;
   }
 }
@@ -119,7 +144,7 @@ function gitFiles(dir: string): string[] | null {
  */
 export function syncFiles(dir: string, warn: (line: string) => void): string[] {
   const root = realpathSync(dir);
-  const candidates = gitFiles(dir) ?? walk(dir);
+  const candidates = gitFiles(dir, warn) ?? walk(dir);
   return candidates.filter((rel) => {
     if (rel.split("/").includes(".git")) return false;
     const full = join(dir, rel);
@@ -256,7 +281,7 @@ async function copyBack(
     const root = realpathSync(dir);
     for (const rel of out) {
       const from = join(staging, rel);
-      if (existsSync(from) || isLink(from)) place(root, from, join(dir, rel), rel, io.err);
+      if (existsSync(from) || isLink(from)) place(root, from, join(root, rel), rel, io.err);
     }
     return EXIT.ok;
   } finally {
@@ -306,9 +331,15 @@ export async function syncRun(
   if (!existsSync(sync.dir) || !statSync(sync.dir).isDirectory())
     return usage(`--dir ${sync.dir} is no folder.`);
   const files = syncFiles(sync.dir, io.err);
+  const root = realpathSync(sync.dir);
   const cardId = await placeOf(client, target);
   const route = await sessionRoute(remote);
-  const id = randomUUID();
+  // Deterministic per (machine, dir, cwd, out, argv) so an Ask approved "once" matches on retry.
+  const id = createHash("sha256")
+    .update(JSON.stringify([cardId, root, subdir, out, argv]))
+    .digest("hex")
+    .slice(0, 16);
+  const keepScratch = out.length > 0;
 
   let signalled = false;
   let closeCopy: (() => void) | null = null;
@@ -317,20 +348,28 @@ export async function syncRun(
       signalled = true;
       closeCopy?.();
     }) ?? (() => {});
-  let started = false;
+  let needsCleanup = false;
   try {
     const key = await sessionKey();
+    const runArgv = keepScratch
+      ? shell(UNPACK_AND_RUN, id, subdir, ...argv)
+      : shell(UNPACK_AND_RUN_CLEAN, subdir, ...argv);
     const data = await callData(client, "exec.run", {
       cardId,
-      argv: shell(UNPACK_AND_RUN, id, subdir, ...argv),
+      argv: runArgv,
       ...(Object.keys(flags.env).length === 0 ? {} : { env: flags.env }),
       ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
       ...(flags.notify ? { notify: true } : {}),
       stdin: true,
       key: key.thumbprint,
     });
-    started = true;
+    needsCleanup = keepScratch;
+    if (signalled) return 130;
     const session = await openSession(remote, grantOf("exec.run", data), key, route);
+    if (signalled) {
+      session.close();
+      return 130;
+    }
     io.err(`kitshn: sending ${files.length} files of ${sync.dir} to ${target}.`);
     const tar = packLocal(sync.dir, files);
     const packed = exitOf(tar, "kitshn run --sync needs tar on this machine.");
@@ -346,7 +385,7 @@ export async function syncRun(
       io.err(`kitshn: the local tar failed (exit ${packCode}).`);
       code = EXIT.remote;
     }
-    if (out.length === 0) return code;
+    if (!keepScratch) return code;
     if (signalled) {
       io.err("kitshn: stopped, so --out is not copied back.");
       return code;
@@ -363,6 +402,8 @@ export async function syncRun(
         () => signalled,
         (close) => (closeCopy = close),
       );
+      // PACK_OUT removes the scratch folder via its EXIT trap once it starts.
+      needsCleanup = false;
     } catch (error) {
       if (!signalled) throw error;
       io.err("kitshn: stopped while copying --out back.");
@@ -370,7 +411,7 @@ export async function syncRun(
     }
     return code === 0 && copied !== 0 ? EXIT.remote : code;
   } finally {
-    if (started) await removeScratch(remote, target, cardId, id);
+    if (needsCleanup) await removeScratch(remote, target, cardId, id);
     stopSignal();
   }
 }

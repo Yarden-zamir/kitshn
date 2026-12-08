@@ -203,8 +203,56 @@ describe("kitshn run --sync", () => {
     expect(lines.join("\n")).toContain("--out missing does not exist");
     expect(lines.join("\n")).toContain("points outside");
     expect(execRuns()[0]?.input).toMatchObject({ cardId: "place-1", stdin: true, env: { A: "1" } });
-    expect(execRuns().at(-1)?.input).toMatchObject({ wait: true });
+    expect(execRuns()).toHaveLength(2);
     expect(scratchLeft()).toEqual([]);
+  });
+
+  it("uses one deterministic exec.run call without --out so Approve-once retries match, and cleans up on the machine", async () => {
+    writeFileSync(join(dir, "a.txt"), "a");
+    const machine = processMachine();
+    expect(await cli(["run", "box", "--sync", "--", "cat", "a.txt"], answers(machine), machine)).toBe(
+      EXIT.ok,
+    );
+    const firstArgv = (execRuns()[0]!.input as { argv: string[] }).argv;
+    expect(execRuns()).toHaveLength(1);
+    expect(scratchLeft()).toEqual([]);
+    await server?.close();
+    const machine2 = processMachine();
+    expect(await cli(["run", "box", "--sync", "--", "cat", "a.txt"], answers(machine2), machine2)).toBe(
+      EXIT.ok,
+    );
+    expect((execRuns()[0]!.input as { argv: string[] }).argv).toEqual(firstArgv);
+    expect(scratchLeft()).toEqual([]);
+  });
+
+  it("copies back an inside symlink even when --dir passes through a symlink", async () => {
+    const linkDir = join(tmpdir(), `kitshn-sync-link-${Date.now()}`);
+    symlinkSync(dir, linkDir);
+    try {
+      const machine = processMachine();
+      const code = await cli(
+        [
+          "run",
+          "box",
+          "--sync",
+          "--dir",
+          linkDir,
+          "--out",
+          "dist",
+          "--",
+          "sh",
+          "-c",
+          "mkdir -p dist && printf ok > dist/f && ln -s f dist/link",
+        ],
+        answers(machine),
+        machine,
+      );
+      expect(code).toBe(EXIT.ok);
+      expect(lstatSync(join(dir, "dist/link")).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(dir, "dist/link"), "utf8")).toBe("ok");
+    } finally {
+      rmSync(linkDir, { force: true });
+    }
   });
 
   it("exits with the code of the command and deletes the scratch folder when it fails", async () => {
@@ -217,7 +265,7 @@ describe("kitshn run --sync", () => {
     );
     expect(code).toBe(4);
     expect(scratchLeft()).toEqual([]);
-    expect(execRuns()).toHaveLength(3);
+    expect(execRuns()).toHaveLength(2);
   });
 
   it("exits 3 at an Ask, with no Session and no scratch folder to delete", async () => {

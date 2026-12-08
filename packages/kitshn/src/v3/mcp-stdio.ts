@@ -14,9 +14,13 @@ export const SERVER_ERROR = -32000;
 const failure = (id: Id, code: number, message: string) =>
   JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } });
 
-/** The id of a request; undefined for a notification, which gets no answer. */
-function idOf(message: unknown): Id | undefined {
-  if (!isRecord(message) || !("id" in message)) return undefined;
+/** True only for a JSON-RPC notification (an object with a method and no id), which gets no answer. */
+const isNotification = (message: unknown): boolean =>
+  isRecord(message) && typeof message["method"] === "string" && !("id" in message);
+
+/** The id of a request, or null for invalid/non-object messages that still need an error response. */
+function idOf(message: unknown): Id {
+  if (!isRecord(message) || !("id" in message)) return null;
   const id = message["id"];
   return typeof id === "string" || typeof id === "number" ? id : null;
 }
@@ -49,14 +53,15 @@ async function forward(target: McpTarget, io: CliIo, line: string, signal: Abort
     io.out(failure(null, PARSE_ERROR, "Parse error: the line is not JSON."));
     return;
   }
+  const notification = isNotification(message);
   const id = idOf(message);
   try {
     const answer = await postMcp(target, message, signal);
-    if (answer !== null && id !== undefined) io.out(JSON.stringify(answer));
+    if (answer !== null && !notification) io.out(JSON.stringify(answer));
   } catch (error) {
     if (signal.aborted) return;
     const text = errorText(error);
-    if (id === undefined) io.err(`kitshn mcp: a notification failed: ${text}`);
+    if (notification) io.err(`kitshn mcp: a notification failed: ${text}`);
     else io.out(failure(id, SERVER_ERROR, `kitshn: ${text}`));
   }
 }

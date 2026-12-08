@@ -92,6 +92,39 @@ describe("kitshn mcp", () => {
     expect(err.join("\n")).toContain("notification failed");
   });
 
+  it("wraps non-JSON-RPC HTTP error bodies as -32000 and answers non-object JSON messages instead of dropping them", async () => {
+    const fetch = async (_url: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "null"));
+      if (body === 42)
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      return new Response(JSON.stringify({ ok: false, error: { code: "refused", message: "forbidden" } }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const { code, out } = await bridge(
+      () => chunks(`${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list" })}\n`, "42\n"),
+      { fetch },
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(out).toHaveLength(2);
+    expect(out).toContainEqual(
+      expect.objectContaining({
+        jsonrpc: "2.0",
+        id: 9,
+        error: expect.objectContaining({ code: SERVER_ERROR }),
+      }),
+    );
+    expect(out).toContainEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+  });
+
   it("exits 0 at a local signal while stdin stays open", async () => {
     let handler: ((name: LocalSignal) => void) | null = null;
     let release = () => {};

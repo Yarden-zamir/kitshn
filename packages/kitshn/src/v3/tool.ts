@@ -13,6 +13,10 @@ export interface McpTarget {
   readonly fetch: Fetch;
 }
 
+const isJsonRpc = (value: unknown): boolean =>
+  (isRecord(value) && value["jsonrpc"] === "2.0") ||
+  (Array.isArray(value) && value.every((item) => isRecord(item) && item["jsonrpc"] === "2.0"));
+
 /** The JSON-RPC answer of one MCP message, or null for a notification (HTTP 202 with no body). */
 export async function postMcp(target: McpTarget, message: unknown, signal?: AbortSignal): Promise<unknown> {
   const auth = await target.credentials();
@@ -31,11 +35,18 @@ export async function postMcp(target: McpTarget, message: unknown, signal?: Abor
   const text = await response.text().catch(() => "");
   if (!type.startsWith("application/json"))
     return fail(`/mcp answered HTTP ${response.status} with no JSON-RPC answer. ${text.slice(0, 200)}`);
+  let parsed: unknown;
   try {
-    return JSON.parse(text) as unknown;
+    parsed = JSON.parse(text) as unknown;
   } catch {
     return fail(`/mcp answered HTTP ${response.status} with JSON that does not parse.`);
   }
+  if (!isJsonRpc(parsed)) {
+    const error = isRecord(parsed) && isRecord(parsed["error"]) ? parsed["error"] : null;
+    const reason = typeof error?.["message"] === "string" ? error["message"] : text.slice(0, 200);
+    return fail(`/mcp answered HTTP ${response.status}: ${reason}`);
+  }
+  return parsed;
 }
 
 /** The `result` of a JSON-RPC answer, or a failure with its `error`. */
@@ -94,11 +105,16 @@ export function toolArguments(json: string | undefined, args: readonly string[])
     }
   }
   if (!isRecord(input)) return usage('The tool input is a JSON object, such as {"cardId": "web"}.');
-  const merged: Record<string, unknown> = { ...input };
+  const merged = Object.assign(Object.create(null) as Record<string, unknown>, input);
   for (const pair of args) {
     const equals = pair.indexOf("=");
     if (equals < 1) return usage(`--arg takes key=value, not ${pair}.`);
-    merged[pair.slice(0, equals)] = argValue(pair.slice(equals + 1));
+    Object.defineProperty(merged, pair.slice(0, equals), {
+      value: argValue(pair.slice(equals + 1)),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return merged;
 }
@@ -115,7 +131,9 @@ export async function toolCall(
   options: { readonly json: boolean; readonly intent: string | undefined },
 ): Promise<number> {
   const withIntent =
-    options.intent === undefined || INTENT_ARG in args ? args : { ...args, [INTENT_ARG]: options.intent };
+    options.intent === undefined || Object.hasOwn(args, INTENT_ARG)
+      ? args
+      : { ...args, [INTENT_ARG]: options.intent };
   const result = await request(target, "tools/call", { name, arguments: withIntent });
   const structured = structuredOf(result);
   if (isRecord(structured) && typeof structured["askId"] === "string") {
