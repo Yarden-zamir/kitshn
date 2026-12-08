@@ -1,0 +1,728 @@
+// @vitest-environment node
+import type { CardId, RoomId } from "@kitshn/core/client";
+import { describe, expect, it } from "vitest";
+import {
+  canRunImmediately,
+  defaultInput,
+  dropMachinesOf,
+  matchDropPayload,
+  registerDropHandler,
+} from "./matchers.ts";
+import { normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
+import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
+import { composePort, parseEnv } from "./text.ts";
+import type {
+  DropCandidate,
+  DropInput,
+  DropMachine,
+  DropOps,
+  DroppedPayload,
+  MatchContext,
+} from "./types.ts";
+
+const ROOM = "team" as RoomId;
+const machine = (
+  id: string,
+  plugins: readonly string[] | null = ["compose", "localhost", "ports"],
+): DropMachine => ({
+  id: id as CardId,
+  name: id,
+  online: true,
+  plugins,
+  accepts: [],
+});
+const ctx = (extra: Partial<MatchContext> = {}): MatchContext => ({
+  roomId: ROOM,
+  machines: [machine("m1")],
+  zones: ["example.com"],
+  edgePlugins: null,
+  ...extra,
+});
+const file = (path: string, content: string | Uint8Array<ArrayBuffer> = "", type = "") => ({
+  path,
+  file: new File([content], path.slice(path.lastIndexOf("/") + 1), { type }),
+});
+const loose = (...files: ReturnType<typeof file>[]) => payloadOf({ files });
+const folder = (name: string, ...files: ReturnType<typeof file>[]) => payloadOf({ files, folderName: name });
+const ids = async (payload: DroppedPayload, context = ctx()) =>
+  (await matchDropPayload(payload, context)).map((choice) => choice.id);
+const pick = async (payload: DroppedPayload, id: string, context = ctx()) => {
+  const choice = (await matchDropPayload(payload, context)).find((each) => each.id === id);
+  if (choice === undefined) throw new Error(`no choice ${id}`);
+  return choice;
+};
+
+interface Call {
+  readonly name: string;
+  readonly input: unknown;
+  readonly bytes?: Blob | null;
+}
+
+/** Fake ops: each card gets the next id, every call lands in `calls`. */
+function fakeOps(answers: Record<string, unknown> = {}) {
+  const calls: Call[] = [];
+  const bundles: Blob[] = [];
+  let next = 0;
+  const ops: DropOps = {
+    kernel: (async (name: string, input: unknown) => {
+      calls.push({ name, input });
+      next += 1;
+      return name === "room.create"
+        ? { ok: true, data: { roomId: `folder${next}`, changeId: "x" } }
+        : { ok: true, data: { cardId: `card${next}`, changeId: "x" } };
+    }) as DropOps["kernel"],
+    plugin: async (name, input, bytes) => {
+      calls.push({ name, input, bytes: bytes ?? null });
+      const answer = answers[name] ?? {};
+      return {
+        ok: true,
+        data: typeof answer === "function" ? (answer as (input: unknown) => unknown)(input) : answer,
+      };
+    },
+    uploadBundle: async (cardId, bundle) => {
+      calls.push({ name: "bundle", input: { cardId } });
+      bundles.push(bundle);
+      return "bundle1";
+    },
+  };
+  return { ops, calls, bundles };
+}
+
+const input = (choice: DropCandidate, extra: Partial<DropInput> = {}): DropInput => ({
+  ...defaultInput(choice, ROOM),
+  ...extra,
+});
+
+/** The files of a tar: each header's name (or PAX path) and its text. */
+async function untar(blob: Blob): Promise<Map<string, string>> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const text = (from: number, length: number) =>
+    new TextDecoder().decode(bytes.subarray(from, from + length)).replace(/\0.*$/s, "");
+  const out = new Map<string, string>();
+  let offset = 0;
+  let paxPath: string | null = null;
+  while (offset + 512 <= bytes.length && bytes[offset] !== 0) {
+    const name = text(offset, 100);
+    const size = Number.parseInt(text(offset + 124, 12), 8);
+    const type = text(offset + 156, 1);
+    const body = new TextDecoder().decode(bytes.subarray(offset + 512, offset + 512 + size));
+    if (type === "x") paxPath = body.slice(body.indexOf("path=") + 5, -1);
+    else {
+      out.set(paxPath ?? name, body);
+      paxPath = null;
+    }
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return out;
+}
+const gunzip = async (blob: Blob) =>
+  new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).blob();
+
+describe("files", () => {
+  it("a lone PDF or PNG is a file card that runs at once and uploads its bytes", async () => {
+    for (const [name, type] of [
+      ["report.pdf", "application/pdf"],
+      ["photo.png", "image/png"],
+    ] as const) {
+      const payload = loose(file(name, new Uint8Array([1, 2, 3]), type));
+      const choices = await matchDropPayload(payload, ctx());
+      expect(choices.map((each) => each.id)).toEqual(["files:file"]);
+      const now = canRunImmediately(choices);
+      expect(now?.id).toBe("files:file");
+      const { ops, calls } = fakeOps();
+      await now!.run(input(now!), ops);
+      expect(calls[0]).toEqual({
+        name: "card.create",
+        input: { kind: "file", roomId: ROOM, placeId: null, body: { hostname: null, title: name, name } },
+      });
+      expect(calls[1]).toMatchObject({
+        name: "files.publish",
+        input: { cardId: "card1", path: null, contentType: type },
+      });
+      expect(calls[1]?.bytes?.size).toBe(3);
+    }
+  });
+
+  it("an .html file is a site first, published as index.html", async () => {
+    const payload = loose(file("landing.html", "<h1>Hi</h1>", "text/html"));
+    expect(await ids(payload)).toEqual(["files:site", "files:file"]);
+    const site = await pick(payload, "files:site");
+    expect(site.defaultTitle).toBe("landing");
+    const { ops, calls } = fakeOps();
+    await site.run(input(site), ops);
+    expect(calls.map((each) => each.name)).toEqual(["card.create", "files.publish"]);
+    expect(calls[0]?.input).toMatchObject({ kind: "site" });
+    expect(calls[1]?.input).toMatchObject({ path: "index.html", contentType: "text/html; charset=utf-8" });
+  });
+
+  it("a .md file is a file first, and a styled site from markdown second", async () => {
+    const payload = loose(file("notes.md", "# Title\n\n- one\n- **two**\n"));
+    expect(await ids(payload)).toEqual(["files:file", "files:site"]);
+    const site = await pick(payload, "files:site");
+    const { ops, calls } = fakeOps();
+    await site.run(input(site), ops);
+    const html = await calls[1]!.bytes!.text();
+    expect(html).toContain("<h1>Title</h1>");
+    expect(html).toContain("<li><strong>two</strong></li>");
+  });
+
+  it("several loose files are one file card each; more than the cap cannot run", async () => {
+    const payload = loose(file("a.txt", "a"), file("b.txt", "b"));
+    expect(await ids(payload)).toEqual(["files:files"]);
+    const choice = await pick(payload, "files:files");
+    expect(canRunImmediately([choice])?.id).toBe("files:files");
+    const { ops, calls } = fakeOps();
+    expect(await choice.run(input(choice), ops)).toEqual({ cardIds: ["card1", "card2"] });
+    expect(calls.filter((each) => each.name === "files.publish")).toHaveLength(2);
+    const many = loose(...Array.from({ length: 51 }, (_, index) => file(`f${index}.txt`)));
+    const capped = await pick(many, "files:files");
+    expect(capped.unavailable).toContain("at most 50");
+    expect(canRunImmediately([capped])).toBeNull();
+  });
+
+  it("a plain folder is a shared site and a Folder of file cards", async () => {
+    const payload = folder("photos", file("a.jpg"), file("trip/b.jpg"));
+    expect(await ids(payload)).toEqual(["files:site", "files:folder"]);
+    const site = await pick(payload, "files:site");
+    expect(site.label).toBe("Shared folder site");
+    const cards = await pick(payload, "files:folder");
+    const { ops, calls } = fakeOps();
+    expect(await cards.run(input(cards), ops)).toEqual({ cardIds: ["card2", "card3"], folderId: "folder1" });
+    expect(calls[0]).toEqual({ name: "room.create", input: { name: "photos", parentRoomId: ROOM } });
+    expect(calls[1]?.input).toMatchObject({ roomId: "folder1", body: { title: "a.jpg", name: "a.jpg" } });
+    expect(calls[3]?.input).toMatchObject({ body: { title: "trip/b.jpg", name: "b.jpg" } });
+  });
+
+  it("skips VCS data, dependencies and OS litter of a folder", () => {
+    const payload = folder(
+      "app",
+      file("index.html"),
+      file(".git/HEAD"),
+      file("node_modules/x/i.js"),
+      file(".DS_Store"),
+    );
+    expect(payload.files.map((each) => each.path)).toEqual(["index.html"]);
+  });
+});
+
+describe("stores", () => {
+  const env = "# comment\nexport API_KEY=\"a b\"\nTOKEN=xyz # trailing\n\nEMPTY=\nQUOTED='x#y'\n";
+
+  it("parses KEY=VALUE lines with comments, export and quotes", () => {
+    expect(parseEnv(env)).toEqual({
+      entries: [
+        ["API_KEY", "a b"],
+        ["TOKEN", "xyz"],
+        ["EMPTY", ""],
+        ["QUOTED", "x#y"],
+      ],
+      invalid: 0,
+    });
+    expect(parseEnv("not env\nA=1").invalid).toBe(1);
+  });
+
+  it("an .env file is a secret store, a value store and a file", async () => {
+    const payload = loose(file(".env.production", env));
+    expect(await ids(payload)).toEqual(["stores:secret-store", "stores:value-store", "files:file"]);
+    const secret = await pick(payload, "stores:secret-store");
+    const { ops, calls } = fakeOps();
+    await secret.run(input(secret), ops);
+    expect(calls[0]?.input).toMatchObject({ kind: "secret-store", body: { title: ".env.production" } });
+    expect(calls.slice(1).map((each) => each.input)).toEqual([
+      { cardId: "card1", key: "API_KEY", value: "a b", preview: false },
+      { cardId: "card1", key: "TOKEN", value: "xyz", preview: false },
+      { cardId: "card1", key: "EMPTY", value: "", preview: false },
+      { cardId: "card1", key: "QUOTED", value: "x#y", preview: false },
+    ]);
+  });
+
+  it("dragged text with two or more KEY=VALUE lines is a store; other text is not", async () => {
+    expect(await ids(payloadOf(splitText("A=1\nB=http://localhost:3000")))).toEqual([
+      "stores:secret-store",
+      "stores:value-store",
+    ]);
+    expect(await ids(payloadOf(splitText("A=1")))).toEqual([]);
+    expect(await ids(payloadOf(splitText("hello there\nA=1")))).toEqual([]);
+  });
+});
+
+describe("compose", () => {
+  const composeText = 'services:\n  web:\n    build: .\n    ports:\n      - "8080:80"\n';
+
+  it("a folder with a compose file deploys its source bundle on the one machine", async () => {
+    const payload = folder(
+      "shop",
+      file("compose.yml", composeText),
+      file("src/app.py", "print(1)"),
+      file(".env.local", "X=1"),
+    );
+    const choices = await matchDropPayload(payload, ctx());
+    expect(choices[0]?.id).toBe("compose:folder");
+    const compose = choices[0]!;
+    expect(compose.needsInput).toEqual(["hostname"]);
+    expect([compose.defaultHostname, compose.defaultPort]).toEqual(["shop.example.com", 8080]);
+    expect(canRunImmediately(choices)).toBeNull();
+    const { ops, calls, bundles } = fakeOps();
+    await compose.run(input(compose), ops);
+    expect(calls.map((each) => each.name)).toEqual(["card.create", "bundle", "deploy.compose_start"]);
+    expect(calls[0]?.input).toEqual({
+      kind: "compose-app",
+      roomId: ROOM,
+      placeId: "m1",
+      body: { title: "shop" },
+    });
+    expect(calls[2]?.input).toEqual({
+      cardId: "card1",
+      bundleId: "bundle1",
+      file: "compose.yml",
+      hostnames: ["shop.example.com"],
+      port: 8080,
+      environment: "production",
+      recipeKey: "app",
+      env: {},
+      dump: null,
+    });
+    const tar = await untar(await gunzip(bundles[0]!));
+    expect([...tar.keys()]).toEqual(["compose.yml", "src/app.py"]);
+  });
+
+  it("asks for a machine when more than one runs compose, and cannot run with none", async () => {
+    const payload = folder("shop", file("docker-compose.yaml", composeText));
+    const two = await pick(
+      payload,
+      "compose:folder",
+      ctx({ machines: [machine("m1"), machine("m2"), machine("m3", ["exec"])] }),
+    );
+    expect(two.needsInput).toEqual(["machine", "hostname"]);
+    expect(two.machines?.map((each) => each.id)).toEqual(["m1", "m2"]);
+    const none = await pick(payload, "compose:folder", ctx({ machines: [] }));
+    expect(none.unavailable).toContain("No online machine runs compose");
+  });
+
+  it("a compose file, Dockerfile or wrangler config wins over index.html in the same folder", async () => {
+    const compose = folder("app", file("index.html"), file("compose.yml", "services:\n  a:\n    image: x\n"));
+    expect((await ids(compose))[0]).toBe("compose:folder");
+    const docker = folder("app", file("index.html"), file("Dockerfile", "FROM nginx\n"));
+    expect((await ids(docker))[0]).toBe("compose:dockerfile");
+    const wrangler = folder(
+      "app",
+      file("index.html"),
+      file("wrangler.toml", 'main = "w.js"\n'),
+      file("w.js"),
+    );
+    expect((await ids(wrangler))[0]).toBe("cf-app:worker");
+  });
+
+  it("a lone compose file with services and no build runs first; one that builds cannot run", async () => {
+    const pulls = loose(
+      file(
+        "compose.yml",
+        'services:\n  db:\n    image: postgres\n    ports:\n      - "127.0.0.1:5432:5432"\n',
+      ),
+    );
+    expect(await ids(pulls)).toEqual(["compose:file", "files:file"]);
+    expect((await pick(pulls, "compose:file")).defaultPort).toBe(5432);
+    const builds = loose(file("compose.yml", composeText));
+    expect(await ids(builds)).toEqual(["files:file", "compose:file"]);
+    expect((await pick(builds, "compose:file")).unavailable).toContain("drop its whole folder");
+  });
+
+  it("a folder with only a Dockerfile gets a compose.yml for its EXPOSE port", async () => {
+    const payload = folder(
+      "api",
+      file("Dockerfile", "FROM node\nCOPY . .\nEXPOSE 8080/tcp\n"),
+      file("server.js"),
+    );
+    const choice = await pick(payload, "compose:dockerfile");
+    expect(choice.priority).toBe(105);
+    expect(choice.defaultPort).toBe(8080);
+    const { ops, bundles, calls } = fakeOps();
+    await choice.run(input(choice), ops);
+    const tar = await untar(await gunzip(bundles[0]!));
+    expect(tar.get("compose.yml")).toBe(synthesizeComposeYml(8080));
+    expect(tar.get("compose.yml")).toContain('"127.0.0.1:8080:8080"');
+    expect(calls.at(-1)?.input).toMatchObject({ file: "compose.yml", port: 8080 });
+  });
+
+  it("a lone Dockerfile that copies files warns to drop the folder", async () => {
+    const payload = loose(file("Dockerfile", "FROM nginx\nCOPY site /usr/share/nginx/html\n"));
+    expect(await ids(payload)).toEqual(["compose:dockerfile", "files:file"]);
+    expect((await pick(payload, "compose:dockerfile")).note).toContain("COPY or ADD");
+  });
+
+  it("reads EXPOSE, the published port of a Compose file, and writes a socket compose.yml with no port", () => {
+    expect(extractExposePort("FROM x\nexpose 3000 4000\n")).toBe(3000);
+    expect(extractExposePort("FROM x\n")).toBeNull();
+    expect(composePort("services:\n  a:\n    ports:\n      - 9000:80/tcp\n")).toBe(9000);
+    expect(synthesizeComposeYml(null)).toContain("${KITSHN_SOCKET_DIR}:${KITSHN_SOCKET_DIR}");
+  });
+});
+
+describe("cf-app", () => {
+  it("a folder with index.html is a static site first and a Cloudflare static site second", async () => {
+    const payload = folder(
+      "blog",
+      file("index.html", "<p>hi</p>"),
+      file("_headers", "/*\n  X-A: b"),
+      file("css/a.css", "a{}"),
+    );
+    expect(await ids(payload)).toEqual(["files:site", "cf-app:assets", "files:folder"]);
+    const assets = await pick(payload, "cf-app:assets");
+    const { ops, calls } = fakeOps({
+      "cf-app.assets_session": (session: { manifest: Record<string, { hash: string }> }) => ({
+        jwt: "session",
+        buckets: [Object.values(session.manifest).map((each) => each.hash)],
+      }),
+      "cf-app.assets_upload": { jwt: "done" },
+    });
+    await assets.run(input(assets), ops);
+    expect(calls.map((each) => each.name)).toEqual([
+      "card.create",
+      "cf-app.assets_session",
+      "cf-app.assets_upload",
+      "cf-app.deploy",
+    ]);
+    const manifest = (calls[1]!.input as { manifest: Record<string, { hash: string; size: number }> })
+      .manifest;
+    expect(Object.keys(manifest)).toEqual(["/index.html", "/css/a.css"]);
+    expect(manifest["/index.html"]?.hash).toMatch(/^[0-9a-f]{32}$/);
+    expect((calls[2]!.input as { contentType: string }).contentType).toMatch(
+      /^multipart\/form-data; boundary=/,
+    );
+    expect(calls[3]?.input).toEqual({
+      cardId: "card1",
+      assets: { jwt: "done", headers: "/*\n  X-A: b" },
+      hostnames: [],
+    });
+  });
+
+  it("a site in dist/ publishes dist/ at the root", async () => {
+    const payload = folder("app", file("package.json"), file("dist/index.html"), file("dist/a.js"));
+    const site = await pick(payload, "files:site");
+    const { ops, calls } = fakeOps();
+    await site.run(input(site), ops);
+    expect(
+      calls
+        .filter((each) => each.name === "files.publish")
+        .map((each) => (each.input as { path: string }).path),
+    ).toEqual(["index.html", "a.js"]);
+  });
+
+  it("a Worker script is a Cloudflare Worker first; other JavaScript is a file", async () => {
+    const worker = loose(
+      file("worker.mjs", "export default {\n  async fetch(request) { return new Response('hi') }\n}"),
+    );
+    expect(await ids(worker)).toEqual(["cf-app:worker", "files:file"]);
+    const choice = await pick(worker, "cf-app:worker");
+    const { ops, calls } = fakeOps();
+    await choice.run(input(choice, { hostname: "w.example.com" }), ops);
+    expect(calls[0]?.input).toMatchObject({
+      kind: "cf-app",
+      body: { title: "worker", hostnames: ["w.example.com"] },
+    });
+    expect(calls[1]?.input).toMatchObject({ cardId: "card1", hostnames: ["w.example.com"] });
+    expect((calls[1]!.input as { module: string }).module).toContain("async fetch");
+    expect(await ids(loose(file("util.js", "export function add(a, b) { return a + b }")))).toEqual([
+      "files:file",
+    ]);
+  });
+
+  it("a wrangler folder with a built main is a Worker; an unbuilt one cannot run", async () => {
+    const built = folder(
+      "w",
+      file("wrangler.toml", 'name = "w"\nmain = "./dist/worker.js"\n'),
+      file("dist/worker.js", "export default { fetch() {} }"),
+    );
+    const choice = await pick(built, "cf-app:worker");
+    expect(choice.priority).toBe(105);
+    expect(choice.note).toContain("kitshn deploy");
+    const unbuilt = folder(
+      "w",
+      file("wrangler.jsonc", '// config\n{ "main": "src/index.ts" }'),
+      file("src/index.ts"),
+    );
+    expect((await pick(unbuilt, "cf-app:build")).unavailable).toContain("needs a build");
+    const assets = folder(
+      "w",
+      file("wrangler.toml", '[assets]\ndirectory = "./public"\n'),
+      file("public/index.html"),
+    );
+    expect((await pick(assets, "cf-app:assets")).priority).toBe(105);
+  });
+
+  it("a folder with kitshn.recipe.ts matches its target and says that the recipe needs kitshn deploy", async () => {
+    const payload = folder(
+      "app",
+      file("kitshn.recipe.ts"),
+      file("compose.yml", "services:\n  a:\n    image: x\n"),
+    );
+    const compose = await pick(payload, "compose:folder");
+    expect(compose.note).toContain("kitshn.recipe.ts");
+    expect((await pick(payload, "files:folder")).note).toBeUndefined();
+  });
+});
+
+describe("urls", () => {
+  it("http://localhost:3000 shares the local server first and opens a TCP port second", async () => {
+    const payload = payloadOf(splitText("http://localhost:3000"));
+    expect(await ids(payload)).toEqual(["localhost:share", "ports:set"]);
+    const share = await pick(payload, "localhost:share");
+    expect([share.needsInput, share.defaultPort, share.defaultHostname]).toEqual([
+      ["hostname"],
+      3000,
+      "app-3000.example.com",
+    ]);
+    const { ops, calls } = fakeOps();
+    await share.run(input(share), ops);
+    expect(calls).toEqual([
+      {
+        name: "card.create",
+        input: {
+          kind: "local-port",
+          roomId: ROOM,
+          placeId: "m1",
+          body: { title: "localhost:3000", hostname: "app-3000.example.com" },
+        },
+      },
+      {
+        name: "localhost.share",
+        input: { cardId: "card1", hostname: "app-3000.example.com", port: 3000 },
+        bytes: null,
+      },
+    ]);
+    expect(await ids(payloadOf(splitText("127.0.0.1:8080")))).toEqual(["localhost:share", "ports:set"]);
+  });
+
+  it("tcp://localhost:25565 opens a port", async () => {
+    const payload = payloadOf(splitText("tcp://localhost:25565"));
+    expect(await ids(payload)).toEqual(["ports:set"]);
+    const choice = await pick(payload, "ports:set");
+    const { ops, calls } = fakeOps();
+    await choice.run(input(choice), ops);
+    expect(calls[1]?.input).toEqual({
+      cardId: "card1",
+      hostname: "port-25565.example.com",
+      port: 25565,
+      protocol: "tcp",
+      srv: null,
+      backup: null,
+    });
+  });
+
+  it("a GitHub repo URL resolves the repo and makes a repo card", async () => {
+    for (const url of [
+      "https://github.com/ann/site",
+      "https://github.com/ann/site.git",
+      "https://github.com/ann/site/",
+    ]) {
+      const payload = payloadOf({ urls: uriList(`# dragged\n${url}`) });
+      expect(await ids(payload)).toEqual(["github:repo"]);
+    }
+    const choice = await pick(payloadOf({ urls: ["https://github.com/ann/site.git"] }), "github:repo");
+    expect(canRunImmediately([choice])?.id).toBe("github:repo");
+    const { ops, calls } = fakeOps({
+      "github.resolve_repo": { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "main" },
+    });
+    await choice.run(input(choice), ops);
+    expect(calls).toEqual([
+      { name: "github.resolve_repo", input: { repo: "ann/site" }, bytes: null },
+      {
+        name: "card.create",
+        input: {
+          kind: "repo",
+          roomId: ROOM,
+          placeId: null,
+          body: { title: "site", repo: "Ann/Site", repoId: "42" },
+        },
+      },
+    ]);
+    expect(
+      await ids(
+        payloadOf({ urls: ["https://github.com/ann/site"] }),
+        ctx({ edgePlugins: new Set(["files"]) }),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("external plugins", () => {
+  it("turns the drop accepts of online machines into choices that call the plugin op", async () => {
+    const list = {
+      machines: [
+        {
+          placeId: "m1",
+          name: "m1",
+          connected: true,
+          protocol: "v3" as const,
+          version: "3",
+          plugins: [
+            {
+              name: "blender",
+              version: "1",
+              scope: "external" as const,
+              ops: [],
+              accepts: [
+                { label: "Render", extensions: [".blend"], op: "blender.render", cardKind: "render" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const machines = dropMachinesOf(list);
+    expect(machines[0]?.accepts).toEqual([
+      { plugin: "blender", spec: list.machines[0]!.plugins[0]!.accepts[0] },
+    ]);
+    const payload = loose(file("scene.blend", "x"));
+    expect(await ids(payload, ctx({ machines }))).toEqual(["blender:blender.render:Render", "files:file"]);
+    const choice = await pick(payload, "blender:blender.render:Render", ctx({ machines }));
+    const { ops, calls } = fakeOps();
+    await choice.run(input(choice), ops);
+    expect(calls[0]?.input).toMatchObject({ kind: "render", placeId: "m1", body: { title: "scene" } });
+    expect(calls[1]).toMatchObject({
+      name: "blender.render",
+      input: { cardId: "card1", urls: [], text: null, files: [{ path: "scene.blend", size: 1, text: null }] },
+    });
+    expect(await ids(loose(file("a.txt")), ctx({ machines }))).toEqual(["files:file"]);
+  });
+
+  it("registerDropHandler adds a handler and takes it away again", async () => {
+    const remove = registerDropHandler({
+      plugin: "demo",
+      match: (payload) =>
+        payload.text === null
+          ? []
+          : [
+              {
+                plugin: "demo",
+                id: "demo:note",
+                cardKind: "note",
+                label: "Note",
+                description: "A note.",
+                priority: 10,
+                needsInput: [],
+                defaultTitle: "note",
+                run: async () => ({ cardIds: [] }),
+              },
+            ],
+    });
+    expect(await ids(payloadOf({ text: "just text" }))).toEqual(["demo:note"]);
+    remove();
+    expect(await ids(payloadOf({ text: "just text" }))).toEqual([]);
+  });
+});
+
+describe("tar", () => {
+  it("round-trips through gzip, with a PAX header for a long path", async () => {
+    const long = `${"deep/".repeat(30)}file.txt`;
+    const gz = await tarGzip([
+      { path: "a.txt", data: "hello" },
+      { path: long, data: new Blob(["world"]) },
+      { path: "ünï.txt", data: "x" },
+    ]);
+    expect(gz.type).toBe("application/gzip");
+    const files = await untar(await gunzip(gz));
+    expect(files).toEqual(
+      new Map([
+        ["a.txt", "hello"],
+        [long, "world"],
+        ["ünï.txt", "x"],
+      ]),
+    );
+  });
+
+  it("refuses files over the cap before it builds anything", async () => {
+    expect(() => tarBlob([{ path: "big", data: new Blob([new Uint8Array(11)]) }], 10)).toThrow(
+      BundleTooLarge,
+    );
+    await expect(tarGzip([{ path: "big", data: "x".repeat(20) }], 10)).rejects.toThrow(/at most/);
+  });
+});
+
+describe("canRunImmediately", () => {
+  const choice = (extra: Partial<DropCandidate> = {}): DropCandidate => ({
+    plugin: "files",
+    id: "x",
+    cardKind: "file",
+    label: "File",
+    description: "",
+    priority: 1,
+    needsInput: [],
+    defaultTitle: "x",
+    run: async () => ({ cardIds: [] }),
+    ...extra,
+  });
+  it("runs only a sole available choice with nothing to settle", () => {
+    expect(canRunImmediately([choice()])?.id).toBe("x");
+    expect(canRunImmediately([])).toBeNull();
+    expect(canRunImmediately([choice(), choice({ id: "y" })])).toBeNull();
+    expect(canRunImmediately([choice({ needsInput: ["hostname"] })])).toBeNull();
+    expect(canRunImmediately([choice({ unavailable: "no" })])).toBeNull();
+  });
+});
+
+describe("normalize", () => {
+  it("reads URL lists, bare local addresses and leaves other text as text", () => {
+    expect(uriList("# comment\nhttps://a.example.com\n\nnot a url\n")).toEqual(["https://a.example.com"]);
+    expect(splitText("localhost:5173\nhttps://x.io")).toEqual({
+      urls: ["http://localhost:5173", "https://x.io"],
+      text: null,
+    });
+    expect(splitText("API=http://localhost:3000\nB=1")).toEqual({
+      urls: [],
+      text: "API=http://localhost:3000\nB=1",
+    });
+    expect(splitText("  \n")).toEqual({ urls: [], text: null });
+  });
+
+  it("walks a dropped folder through its entries and reads text heads lazily", async () => {
+    const entry = (name: string, children?: readonly unknown[], content = "") =>
+      children === undefined
+        ? {
+            name,
+            isFile: true,
+            isDirectory: false,
+            file: (done: (file: File) => void) => done(new File([content], name)),
+          }
+        : {
+            name,
+            isFile: false,
+            isDirectory: true,
+            createReader: () => {
+              let read = false;
+              return {
+                readEntries: (done: (entries: readonly unknown[]) => void) => {
+                  done(read ? [] : children);
+                  read = true;
+                },
+              };
+            },
+          };
+    const root = entry("site", [
+      entry("index.html", undefined, "<p>long page</p>"),
+      entry("node_modules", [entry("x.js")]),
+      entry("css", [entry("a.css")]),
+    ]);
+    const transfer = {
+      items: [{ kind: "file", webkitGetAsEntry: () => root, getAsFile: () => null }],
+      files: [],
+      getData: () => "",
+    } as unknown as DataTransfer;
+    const payload = await normalizeDataTransfer(transfer);
+    expect([payload.isFolder, payload.folderName, payload.files.map((each) => each.path)]).toEqual([
+      true,
+      "site",
+      ["index.html", "css/a.css"],
+    ]);
+    expect(await payload.files[0]!.readTextHead(3)).toBe("<p>");
+
+    const text = {
+      items: [],
+      files: [],
+      getData: (type: string) => (type === "text/plain" ? "tcp://localhost:7777" : ""),
+    };
+    expect((await normalizeDataTransfer(text as unknown as DataTransfer)).urls).toEqual([
+      "tcp://localhost:7777",
+    ]);
+  });
+});

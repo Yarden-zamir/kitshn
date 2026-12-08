@@ -1,0 +1,117 @@
+// The shapes of a drop on the map: what the browser handed over, the choices that the plugins offer for it, and what a
+// choice needs to run. Pure types, so matchers, executors and the dialog share them with no runtime import.
+import type { CardId, OpInput, OpResult, RoomId } from "@kitshn/core/client";
+import type { PluginsList } from "@kitshn/edge/reads";
+import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
+
+/** One dropped file, at its path inside the dropped folder (or its name for a loose file). */
+export interface DroppedFile {
+  /** `/`-separated and relative: `src/index.html`, never `./` or a leading `/`. */
+  readonly path: string;
+  readonly file: File;
+  /** The first `maxBytes` bytes (default 8192) as UTF-8 text, read once and cached. Binary files are never read whole. */
+  readonly readTextHead: (maxBytes?: number) => Promise<string>;
+}
+
+export interface DroppedPayload {
+  readonly files: readonly DroppedFile[];
+  /** One folder was dropped: `files` hold its contents, relative to it. */
+  readonly isFolder: boolean;
+  /** The name of the dropped folder, or null. */
+  readonly folderName: string | null;
+  readonly urls: readonly string[];
+  /** Dragged text that is no URL list, such as an `.env` snippet; null when there is none. */
+  readonly text: string | null;
+}
+
+/** What a choice asks of the person before it runs. */
+export type DropField = "title" | "machine" | "hostname" | "port" | "room";
+
+/** What a drop declares in `PluginReport.accepts` (packages/daemon/src/v3/protocol.ts). */
+export type DropAcceptSpec = NonNullable<
+  PluginsList["machines"][number]["plugins"][number]["accepts"]
+>[number];
+
+/** A machine that a drop can deploy to. */
+export interface DropMachine {
+  readonly id: CardId;
+  readonly name: string;
+  readonly online: boolean;
+  /** The plugins that its daemon reports; null when the viewer cannot list them (`plugins.list` is for owners). */
+  readonly plugins: readonly string[] | null;
+  /** The drop accepts of its external plugins. */
+  readonly accepts: readonly { readonly plugin: string; readonly spec: DropAcceptSpec }[];
+}
+
+export interface MatchContext {
+  /** The Room under the drop. */
+  readonly roomId: RoomId;
+  readonly machines: readonly DropMachine[];
+  /** The DNS zones of kitshn, for a default hostname. */
+  readonly zones: readonly string[];
+  /** The edge plugins that are on; null when unknown, which offers every built-in. */
+  readonly edgePlugins: ReadonlySet<string> | null;
+}
+
+/** What the person settled in the dialog, or the defaults of a choice that runs at once. */
+export interface DropInput {
+  readonly title: string;
+  readonly roomId: RoomId;
+  readonly machineId: CardId | null;
+  readonly hostname: string | null;
+  readonly port: number | null;
+}
+
+/** The calls an executor makes. `httpDropOps` (deploy.ts) talks to the Worker; tests pass fakes. */
+export interface DropOps {
+  readonly kernel: <K extends "card.create" | "room.create">(
+    name: K,
+    input: OpInput<K>,
+  ) => Promise<OpResult<K>>;
+  readonly plugin: (name: PluginOpName, input: unknown, bytes?: Blob | null) => Promise<PluginOpResult>;
+  /** `POST /op/bundle`: a Compose source tar.gz for a card. Answers its bundle id. */
+  readonly uploadBundle: (cardId: CardId, bundle: Blob) => Promise<string>;
+  /** One line of progress for the dialog, such as `Uploading 3 of 12`. */
+  readonly progress?: (text: string) => void;
+}
+
+export interface DropResult {
+  /** The cards that the drop made, the main one first. */
+  readonly cardIds: readonly CardId[];
+  /** The Folder that the drop made, if any. */
+  readonly folderId?: RoomId;
+}
+
+export interface DropCandidate {
+  /** The plugin that runs it, such as `files` or `compose`. */
+  readonly plugin: string;
+  /** Unique in one match, such as `files:site`. */
+  readonly id: string;
+  readonly cardKind: string;
+  readonly label: string;
+  readonly description: string;
+  /** Higher first. */
+  readonly priority: number;
+  /** The fields that the person must settle; empty: the choice can run with its defaults. */
+  readonly needsInput: readonly DropField[];
+  /** Fields the dialog also shows, that may stay empty. */
+  readonly optionalInput?: readonly DropField[];
+  readonly defaultTitle: string;
+  readonly defaultHostname?: string;
+  readonly defaultPort?: number;
+  /** The machines that can run it, for the machine picker; empty for an edge choice. */
+  readonly machines?: readonly DropMachine[];
+  /** Advice that the dialog shows with the choice, such as a `Dockerfile` that copies files the drop lacks. */
+  readonly note?: string;
+  /** Why it cannot run from the browser; the dialog shows it disabled. */
+  readonly unavailable?: string;
+  readonly run: (input: DropInput, ops: DropOps) => Promise<DropResult>;
+}
+
+export interface DropHandler {
+  readonly plugin: string;
+  readonly match: (
+    payload: DroppedPayload,
+    ctx: MatchContext,
+  ) => Promise<readonly DropCandidate[]> | readonly DropCandidate[];
+}
