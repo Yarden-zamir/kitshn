@@ -16,6 +16,10 @@
     "#recipe-runtime": {
       "bun": "./src/v3/recipe-runtime.bun.ts",
       "default": "./src/v3/recipe-runtime.ts"
+    },
+    "#recipe-dts": {
+      "bun": "./src/v3/recipe-dts.bun.ts",
+      "default": "./src/v3/recipe-dts.ts"
     }
   },
   "publishConfig": {

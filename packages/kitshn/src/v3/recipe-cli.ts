@@ -1,11 +1,9 @@
 // The recipe commands of the CLI: loading `kitshn.recipe.ts` (K-803), `kitshn check`, `kitshn types` and the warning
 // before the CLI runs the code of a repo whose owner this kitshn does not trust (K-811).
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { RECIPE_DTS } from "#recipe-dts";
 import { jsonSchemaProblem, jsonSchemaToTs, validateJsonSchema, type JsonSchema } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { fail } from "../cli-error.ts";
@@ -13,8 +11,9 @@ import type { Inputs } from "../index.ts";
 import type { OpClient } from "./client.ts";
 import { callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
-import { RECIPE_FILE, evaluateRecipe, inputsFor, isBunVirtual, leakedSecrets, repoOf } from "./evaluate.ts";
+import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, repoOf } from "./evaluate.ts";
 import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
+import { buildRecipeDeclarations } from "./recipe-dts.macro.ts";
 
 /** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
 declare const KITSHN_RECIPE_DTS: string;
@@ -233,31 +232,9 @@ export function snapshotOf(
 
 // ── types ────────────────────────────────────────────────────────────────────
 
-/** The declarations of the `kitshn` module: from the release, else built from the source with tsc. */
-function recipeDeclarations(): string {
-  if (typeof KITSHN_RECIPE_DTS === "string") return KITSHN_RECIPE_DTS;
-  // Known limit: a compiled Bun binary (the daemon) carries no tsc and no declarations, only the module source for
-  // `check`. Revisit when packages/daemon/scripts/build.ts defines KITSHN_RECIPE_DTS, as the build of this package does.
-  if (isBunVirtual(import.meta.url))
-    return fail(
-      `this kitshn binary cannot write ${TYPES_FILE}. Run kitshn types with kitshn.mjs or kitshn.tgz of the edge release.`,
-    );
-  const root = fileURLToPath(new URL("../..", import.meta.url));
-  const out = mkdtempSync(join(tmpdir(), "kitshn-dts-"));
-  try {
-    execFileSync(
-      join(root, "node_modules/.bin/tsc"),
-      ["-p", "tsconfig.build.json", "--outDir", out, "--emitDeclarationOnly"],
-      {
-        cwd: root,
-        stdio: "pipe",
-      },
-    );
-    return readFileSync(join(out, "index.d.ts"), "utf8");
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
-}
+/** The declarations of the `kitshn` module: from the release or the daemon binary, else built from the source. */
+const recipeDeclarations = (): string =>
+  typeof KITSHN_RECIPE_DTS === "string" ? KITSHN_RECIPE_DTS : (RECIPE_DTS ?? buildRecipeDeclarations());
 
 /**
  * The services of a Compose file, by its top-level `services:` block. Known limit: it reads the block style only, not
