@@ -46,7 +46,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, kindLabel } from "../rooms/face.ts";
-import { effectiveStatus } from "../rooms/health.ts";
+import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
@@ -84,6 +84,7 @@ import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
+import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 
@@ -502,6 +503,15 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       icon: <Icon name="fit" />,
       run: () => map.current?.fit(),
     },
+    ...BASE_LENS_IDS.map((id, index): PaletteEntry => ({
+      id: `lens:${id}`,
+      group: "Action",
+      label: `Lens: ${LENS_LABEL[id]}`,
+      icon: <Icon name="eye" />,
+      hint: String(index + 1),
+      keywords: "lens view overlay links access placement",
+      run: () => map.current?.setLens(baseLens(id)),
+    })),
     {
       id: "theme",
       group: "Action",
@@ -1054,7 +1064,7 @@ function CardPanel({
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
-  const health = snapshot.cardHealth?.[card.id];
+  const health = healthOf(snapshot.cardHealth ?? {}, card.id);
   const status = effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({

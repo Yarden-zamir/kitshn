@@ -36,6 +36,8 @@ interface View {
  * studio in its card panel.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
  * "Out of date" banner of riffle after Redeploy.
+ * `lens-links`: the Links lens with notes-api under the pointer. `lens-access`: the Access overview.
+ * `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to studio.
  */
 type Shot =
   | "fit"
@@ -66,6 +68,10 @@ type Shot =
   | "join"
   | "zone"
   | "new-room"
+  | "lens-links"
+  | "lens-access"
+  | "lens-access-member"
+  | "lens-placement"
   | "stats"
   | "machine-stats"
   | "deployments"
@@ -96,6 +102,12 @@ const EXEC_SHOTS = [
   "rollback",
   "drift",
 ] as const satisfies readonly Shot[];
+const LENS_SHOTS = [
+  "lens-links",
+  "lens-access",
+  "lens-access-member",
+  "lens-placement",
+] as const satisfies readonly Shot[];
 
 const VIEWS: readonly View[] = [
   {
@@ -118,6 +130,7 @@ const VIEWS: readonly View[] = [
       "who-group",
       "wizard",
       ...UI_SHOTS,
+      ...LENS_SHOTS,
     ],
   },
   {
@@ -126,7 +139,17 @@ const VIEWS: readonly View[] = [
     height: 844,
     themes: ["light", "dark"],
     // `who-lens` on a phone: Focus on map closes the panel, and the highlight pill holds the Member.
-    shots: ["fit", ...EXEC_SHOTS, "history", "who", "who-lens", "who-group", "wizard", ...UI_SHOTS],
+    shots: [
+      "fit",
+      ...EXEC_SHOTS,
+      "history",
+      "who",
+      "who-lens",
+      "who-group",
+      "wizard",
+      ...UI_SHOTS,
+      ...LENS_SHOTS,
+    ],
   },
 ];
 
@@ -343,7 +366,37 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
   }
 }
 
+async function shootLens(page: Page, shot: (typeof LENS_SHOTS)[number]) {
+  // The demo's New Ask toast sits over the lens sheet of a phone: wait for it and close it.
+  const dismiss = page.getByRole("button", { name: "Dismiss" });
+  await dismiss.waitFor({ timeout: 4000 }).then(
+    () => dismiss.click(),
+    () => undefined,
+  );
+  await page.getByRole("button", { name: "Fit", exact: true }).click();
+  await page.waitForTimeout(350);
+  // A phone opens the lens dock as a sheet from the pager.
+  const pagerLens = page.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Lens:/ });
+  if (await pagerLens.isVisible()) await pagerLens.click();
+  const dock = page.getByRole("toolbar", { name: "Lenses" });
+  const lens = shot === "lens-links" ? "Links" : shot === "lens-placement" ? "Placement" : "Access";
+  await dock.getByRole("button", { name: new RegExp(`^${lens} lens`) }).click();
+  if (shot === "lens-access-member") {
+    await dock.getByRole("button", { name: /^Who/ }).click();
+    await page.getByRole("menuitem", { name: "sam", exact: true }).click();
+  } else if (shot === "lens-placement") {
+    await dock.getByRole("button", { name: /^Where/ }).click();
+    await page.getByRole("menuitem", { name: "@studio" }).click();
+  } else if (shot === "lens-links" && !(await pagerLens.isVisible())) {
+    await page.locator('[data-card="notes-api"]').dispatchEvent("pointerover", { bubbles: true });
+  }
+}
+
 async function shoot(page: Page, shot: Shot) {
+  if ((LENS_SHOTS as readonly Shot[]).includes(shot)) {
+    await shootLens(page, shot as (typeof LENS_SHOTS)[number]);
+    return page.waitForTimeout(400);
+  }
   if ((UI_SHOTS as readonly Shot[]).includes(shot)) {
     await shootUi(page, shot as (typeof UI_SHOTS)[number]);
     return page.waitForTimeout(400);

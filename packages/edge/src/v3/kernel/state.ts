@@ -24,6 +24,7 @@ import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
+import { recipeNeedsMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { cardHealthOf } from "./stats.ts";
 
@@ -50,6 +51,8 @@ export interface V3State {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata for cards in `cards`, keyed by card id. Cold cards still load through `/meta`. */
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
+  /** The recipe `needs` between cards in `cards` (app card → the cards that it needs), for the Links lens. */
+  readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
   /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
 }
@@ -175,6 +178,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
+    recipeNeeds: recipeNeedsMap(sql, cards),
     cardHealth: cardHealthOf(sql, graph, cards),
   };
 }

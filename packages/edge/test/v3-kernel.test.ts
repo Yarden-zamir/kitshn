@@ -1435,6 +1435,7 @@ describe("demo seed and /api/state", () => {
         "paused",
         "pauseMode",
         "pendingAsksCount",
+        "recipeNeeds",
         "rooms",
         "siteMeta",
         "uiLayout",

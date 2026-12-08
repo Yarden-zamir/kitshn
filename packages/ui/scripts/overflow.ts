@@ -102,10 +102,98 @@ async function openWho(page: Page) {
   return panel;
 }
 
+type Box = NonNullable<Awaited<ReturnType<ReturnType<Page["locator"]>["boundingBox"]>>>;
+const overlaps = (a: Box, b: Box) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+/** Fails when two shown map controls cover each other. A control that does not show is fine. */
+async function apart(page: Page, a: string, b: string) {
+  // `boundingBox` waits for a missing element, so a control that is not on the page counts as apart.
+  const box = async (selector: string) =>
+    (await page.locator(selector).isVisible()) ? page.locator(selector).boundingBox() : null;
+  const [boxA, boxB] = await Promise.all([box(a), box(b)]);
+  if (boxA && boxB && overlaps(boxA, boxB)) throw new Error(`${a} overlaps ${b}`);
+}
+
+/** Opens the lens dock (on a phone, the sheet from the pager) on a base lens. */
+async function openLens(page: Page, lens: "Links" | "Access" | "Placement") {
+  const pagerLens = page.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Lens:/ });
+  if (await pagerLens.isVisible()) await pagerLens.click();
+  const dock = page.getByRole("toolbar", { name: "Lenses" });
+  await dock.getByRole("button", { name: new RegExp(`^${lens} lens`) }).click();
+  return dock;
+}
+
+/** Highlights dana from the Who panel and leaves the pill alone on the map. */
+async function focusDana(page: Page) {
+  const panel = await openWho(page);
+  await panel.getByRole("listbox", { name: "Members" }).getByRole("option", { name: /^dana/ }).click();
+  await panel.getByRole("button", { name: "Focus on map" }).click();
+  // A phone closes the panel by itself; a desktop keeps it in Lens mode over the tools.
+  if (await panel.isVisible()) await panel.getByRole("button", { name: "Close" }).click();
+}
+
+/**
+ * Runs in the page. The parts of every one-row tile (`1×1`, `2×1`, `3×1`) that cover each other or pass the tile's
+ * border: its icon, its text, its tags and the marks of a lens. A part counts only where it shows, inside every box
+ * above it that clips.
+ */
+function tileOverlaps(): string[] {
+  const PARTS =
+    ".tile-icon, .tile-name, .tile-sub, .tile-drift, .tile-job, .health-badge, .tier-mark, .wire-pill, .lens-public, .lens-pips, .lens-host, .pending-sticker, .dot";
+  const shown = (el: Element, tile: Element) => {
+    let { left, top, right, bottom } = el.getBoundingClientRect();
+    for (let up = el.parentElement; up !== null && up !== tile.parentElement; up = up.parentElement) {
+      if (getComputedStyle(up).overflow === "visible") continue;
+      const clip = up.getBoundingClientRect();
+      left = Math.max(left, clip.left);
+      top = Math.max(top, clip.top);
+      right = Math.min(right, clip.right);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    return right - left > 0.5 && bottom - top > 0.5 ? { left, top, right, bottom } : null;
+  };
+  const name = (el: Element) =>
+    `.${[...el.classList].join(".")} "${(el.textContent ?? "").trim().slice(0, 16)}"`;
+  const found: string[] = [];
+  for (const tile of document.querySelectorAll(".world .tile.s1x1, .world .tile.s2x1, .world .tile.s3x1")) {
+    const edge = tile.getBoundingClientRect();
+    const inner = {
+      top: edge.top + tile.clientTop,
+      bottom: edge.top + tile.clientTop + tile.clientHeight,
+    };
+    for (const el of tile.querySelectorAll(PARTS)) {
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
+        found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
+    }
+    const parts = [...tile.querySelectorAll(PARTS)].flatMap((el) => {
+      const box = shown(el, tile);
+      return box === null ? [] : [{ el, box }];
+    });
+    for (const [i, a] of parts.entries())
+      for (const b of parts.slice(i + 1)) {
+        if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+        const w = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+        const h = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+        if (w > 0.5 && h > 0.5)
+          found.push(
+            `${tile.getAttribute("data-card")} (${[...tile.classList].find((c) => /^s\dx\d$/.test(c))}): ${name(a.el)} covers ${name(b.el)} by ${Math.round(w)}×${Math.round(h)}px`,
+          );
+      }
+  }
+  return found;
+}
+
+/** Fails when a part of a one-row tile covers another (`tileOverlaps`). */
+async function tilesApart(page: Page) {
+  const found = await page.evaluate(tileOverlaps);
+  if (found.length > 0) throw new Error(`tile parts overlap: ${found.join("; ")}`);
+}
+
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
-  map("map", async () => {}),
+  map("map", tilesApart),
   map("palette", (page) => page.getByRole("button", { name: "Find" }).click()),
   map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
   map("pause", (page) =>
@@ -203,11 +291,9 @@ const CHECKS: readonly Check[] = [
   ),
   // The highlight pill, alone on the map: clear of the zoom tools and pager, and with a readable Member name.
   map("who-pill", async (page) => {
-    const panel = await openWho(page);
-    await panel.getByRole("listbox", { name: "Members" }).getByRole("option", { name: /^dana/ }).click();
-    await panel.getByRole("button", { name: "Focus on map" }).click();
-    // A phone closes the panel by itself; a desktop keeps it in Lens mode over the tools.
-    if (await panel.isVisible()) await panel.getByRole("button", { name: "Close" }).click();
+    await focusDana(page);
+    await apart(page, ".who-dock", ".pager");
+    await apart(page, ".who-dock", ".lens-dock");
     const pill = await page.locator(".who-dock").boundingBox();
     const tools = await page.locator(".map-tools").boundingBox();
     const name = await page.locator(".who-pill-main .clip").boundingBox();
@@ -218,6 +304,56 @@ const CHECKS: readonly Check[] = [
       );
     if (name.width < 28)
       throw new Error(`the highlight pill name was crushed to ${Math.round(name.width)}px`);
+  }),
+  // Each lens with its dock, which on a phone is a sheet above the pager.
+  map("lens-links", async (page) => {
+    await openLens(page, "Links");
+    await apart(page, ".lens-dock", ".pager");
+  }),
+  // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
+  map("lens-marks-placement", async (page) => {
+    await openLens(page, "Placement");
+    await tilesApart(page);
+  }),
+  map("lens-marks-access", async (page) => {
+    await openLens(page, "Access");
+    await tilesApart(page);
+  }),
+  map("lens-marks-access-member", async (page) => {
+    const dock = await openLens(page, "Access");
+    await dock.getByRole("button", { name: /^Who/ }).click();
+    await page.getByRole("menuitem", { name: /^dana/ }).click();
+    await tilesApart(page);
+  }),
+  map("lens-placement", async (page) => {
+    const dock = await openLens(page, "Placement");
+    await dock.getByRole("button", { name: /^Where/ }).click();
+    await page.getByRole("menuitem", { name: "@studio" }).click();
+    await apart(page, ".lens-dock", ".pager");
+  }),
+  // A Member picked in the Access lens shows the pill too: on a phone the open sheet hides it, so the pill, the sheet
+  // and the pager never cover each other.
+  map("lens-access-member", async (page) => {
+    const dock = await openLens(page, "Access");
+    await dock.getByRole("button", { name: /^Who/ }).click();
+    await page.getByRole("menuitem", { name: /^dana/ }).click();
+    await apart(page, ".lens-dock", ".pager");
+    await apart(page, ".who-dock", ".lens-dock");
+    await apart(page, ".who-dock", ".pager");
+    await apart(page, ".who-dock", ".map-tools");
+    const sheet = await page.locator(".lens-dock.sheet").isVisible();
+    if (sheet && (await page.locator(".who-dock").isVisible()))
+      throw new Error("the highlight pill shows under the open lens sheet");
+  }),
+  map("who-pill-lens-sheet", async (page) => {
+    await focusDana(page);
+    const pagerLens = page.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Lens:/ });
+    if (!(await pagerLens.isVisible())) return;
+    await pagerLens.click();
+    await page.getByRole("toolbar", { name: "Lenses" }).waitFor();
+    if (await page.locator(".who-dock").isVisible())
+      throw new Error("the highlight pill shows under the open lens sheet");
+    await apart(page, ".lens-dock", ".pager");
   }),
   map("who-group-edit", async (page) => {
     const panel = await openWho(page);
@@ -288,7 +424,7 @@ const CHECKS: readonly Check[] = [
  */
 function measure(): string[] {
   const BOXES =
-    ".panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar";
+    ".panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar, .pager, .lens-dock, .who-dock";
   const ALLOWED_SCROLL = ".history-cats, .stream-lines, pre";
   const describe = (el: Element) => {
     const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);

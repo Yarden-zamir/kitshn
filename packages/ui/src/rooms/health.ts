@@ -51,6 +51,12 @@ export const healthText = (health: CardHealth): string => {
   return health.service === null ? name : `${name} in ${health.service}`;
 };
 
+/** The health of one card. Card ids are user data (`constructor` is one), so the record is read through `Object.hasOwn`. */
+export const healthOf = (
+  cardHealth: Readonly<Record<string, CardHealth>>,
+  cardId: string,
+): CardHealth | undefined => (Object.hasOwn(cardHealth, cardId) ? cardHealth[cardId] : undefined);
+
 /**
  * The status LED of a card once its health is known: a stopped app is stopped, an app that the kernel killed or that
  * keeps crashing is offline, and an app that fails a health check or is restarting has an unknown status. The plugin

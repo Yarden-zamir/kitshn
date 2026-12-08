@@ -29,6 +29,7 @@ import {
 import { configDriftOf, driftText } from "./deployments.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
 import { HEALTH_BADGES, effectiveStatus, healthText } from "./health.ts";
+import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
@@ -170,6 +171,62 @@ type OpenMove = (askId: PendingMove["ask"]["id"]) => void;
 const reachMark = (reach: Level | null | undefined) =>
   reach && <span className={cx("tier-mark", `tier-${reach}`)}>{LEVEL_MARK[reach]}</span>;
 
+/** The words of a lens on a tile, for its accessible name. */
+const lensWords = (lens: TileLens | undefined): string[] =>
+  lens === undefined
+    ? []
+    : [
+        ...(lens.public === null ? [] : [lens.public === "danger" ? "public above view" : "public"]),
+        ...lens.pips.map((pip) => PIP_TEXT[pip]),
+        ...(lens.host === null ? [] : [`runs on ${lens.host.label}`]),
+        ...(lens.outline === null ? [] : [lens.outline === "problem" ? "has a problem" : "needs a look"]),
+      ];
+
+/** Whether a lens puts a mark of its own on the tile (`lensMarks`). */
+const hasLensMarks = (lens: TileLens | undefined): boolean =>
+  lens !== undefined && (lens.public !== null || lens.pips.length > 0 || lens.host !== null);
+
+/**
+ * The marks of a lens on a tile: the PUBLIC pill, the gate pips and the host pill. `compact` (a 1×1 tile, whose badge
+ * row has no room for a name) draws the host as a swatch of its machine color, named by its tooltip and label.
+ */
+const lensMarks = (lens: TileLens | undefined, tips: boolean, compact: boolean) =>
+  lens !== undefined && (
+    <>
+      {lens.public !== null &&
+        tip(
+          tips,
+          lens.public === "danger"
+            ? "Everyone holds more than view here: anyone on the internet can change it."
+            : "Everyone reaches this card: anyone with the link can view it.",
+          <span className={cx("lens-public", lens.public === "danger" && "danger")}>PUBLIC</span>,
+        )}
+      {lens.pips.length > 0 &&
+        tip(
+          tips,
+          `A Wire here ${lens.pips.map((pip) => PIP_TEXT[pip]).join(", ")}.`,
+          <span className="lens-pips">{lens.pips.map((pip) => PIP_GLYPH[pip]).join("")}</span>,
+        )}
+      {lens.host !== null &&
+        tip(
+          tips,
+          lens.host.slot < 0 ? "Runs on the edge: no machine." : `Runs on ${lens.host.label.slice(1)}.`,
+          compact ? (
+            <span
+              className="lens-host compact"
+              data-slot={lens.host.slot < 0 ? undefined : lens.host.slot}
+              role="img"
+              aria-label={`Runs on ${lens.host.label}`}
+            />
+          ) : (
+            <span className="lens-host" data-slot={lens.host.slot < 0 ? undefined : lens.host.slot}>
+              {lens.host.label}
+            </span>
+          ),
+        )}
+    </>
+  );
+
 /** The mini browser chrome of a wide card: three dots and its address, like a launcher widget. */
 const chromeBar = (host: string) => (
   <span className="tile-bar" aria-hidden="true">
@@ -228,6 +285,8 @@ export interface TileFaceProps {
   readonly site?: TileSite;
   /** The health problem of a Compose card; undefined when it is healthy. */
   readonly health?: CardHealth | undefined;
+  /** A lens mark is in `marks`: a 1×1 tile then leaves the health to its status LED, so its badge row stays short. */
+  readonly lensMarked?: boolean;
 }
 
 export interface TileSite {
@@ -261,7 +320,7 @@ export function TileFace(props: TileFaceProps) {
       <>
         <span className="tile-badges">
           {/* Not top left: the `⋯` menu button of a hovered or selected tile sits there. */}
-          {healthBadge(props.health, tips, true)}
+          {!props.lensMarked && healthBadge(props.health, tips, true)}
           {marks}
           {status}
         </span>
@@ -374,6 +433,10 @@ export interface RoomCardProps extends TileProps {
   readonly siteMeta: SiteMetaStore;
   /** False when the map zoom is below the live-preview threshold, unmounting tile iframes cleanly. */
   readonly liveZoom?: boolean;
+  /** What the active lens shows on this tile (lenses.ts), beyond `dim` and `reach`. */
+  readonly lens?: TileLens | undefined;
+  /** K-808: a Private store that an app reads shows its color. */
+  readonly bloom?: boolean;
   /** The health problem of a Compose card (`cardHealth` of the snapshot); undefined when it is healthy. */
   readonly health?: CardHealth | undefined;
 }
@@ -468,6 +531,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           ...(props.directPublic ? ["public"] : []),
           ...(activity ? [activityLabel(activity)] : []),
           ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
+          ...lensWords(props.lens),
         ].join(", ")}
         aria-pressed={props.selected}
         data-card={card.id}
@@ -479,6 +543,9 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           (dot === "offline" || dot === "stopped") && "down",
           props.selected && "selected",
           props.dim && "dim",
+          props.lens?.tone === "dim-soft" && "lens-soft",
+          props.lens?.outline != null && `lens-${props.lens.outline}`,
+          props.bloom && "lens-bloom",
           props.pushedTo && "pushed",
           props.target && "folder-target",
           props.lifted && "lifted",
@@ -508,9 +575,11 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           tips={tips}
           site={site}
           health={props.health}
+          lensMarked={hasLensMarks(props.lens)}
           marks={
             <>
               {reachMark(props.reach)}
+              {lensMarks(props.lens, tips, rect.w === 1)}
               {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>

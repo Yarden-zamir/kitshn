@@ -1,7 +1,7 @@
 // The compiled recipes that production deploys store (docs/internals/deploys.md K-803): `{ current, previous }` per
 // GitHub repo id in `plugin_kv`, with an index from each app card to its repo. The map, MCP, agents and
 // `kitshn check --server` read them, so nobody runs repo code to see what an app declares.
-import type { CardId } from "@kitshn/core";
+import type { Card, CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   StoredRecipe,
@@ -10,6 +10,7 @@ import {
 } from "../../../../kitshn/src/v3/context.ts";
 import { EnvSchema, type EnvSchema as EnvSchemaType } from "../../../../kitshn/src/v3/env.ts";
 import * as store from "../db/store.ts";
+import { recipeNeedsOf } from "../shared/store-env.ts";
 
 const PreviewStores = Schema.Record(Schema.String, Schema.NullOr(Schema.String));
 
@@ -116,4 +117,17 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
       ? fields["stores"].filter((each): each is string => typeof each === "string")
       : [],
   };
+}
+
+/** The `needs` of every stored recipe as card pairs, kept to the cards in `cards` (what the viewer sees). */
+export function recipeNeedsMap(sql: SqlStorage, cards: readonly Card[]): Record<string, string[]> {
+  const visible = new Set<string>(cards.map((card) => card.id));
+  const currents = sql
+    .exec<{ blob: ArrayBuffer }>("SELECT blob FROM plugin_kv WHERE plugin_kind = ?", RECIPE_KIND)
+    .toArray()
+    .flatMap((row) => {
+      const decoded = decodeStored(new TextDecoder().decode(row.blob));
+      return decoded._tag === "Some" ? [decoded.value.current] : [];
+    });
+  return recipeNeedsOf(currents, (id) => visible.has(id));
 }

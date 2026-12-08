@@ -455,6 +455,21 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
   });
 });
 
+/** The `recipeNeeds` of `GET /api/state` for `who`; fails the test when the route does not answer 200. */
+async function stateNeeds(object: string, who: Identity): Promise<unknown> {
+  const response = await worker.fetch(
+    new Request("https://kit.example.com/api/state", {
+      headers: {
+        [TEST_OBJECT_HEADER]: object,
+        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
+      },
+    }),
+    testEnv,
+  );
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { recipeNeeds: unknown }).recipeNeeds;
+}
+
 describe("stored compiled recipes (K-803)", () => {
   const snapshot = (commit: string) => ({
     source: { commit, sha256: "a".repeat(64) },
@@ -542,6 +557,48 @@ describe("stored compiled recipes (K-803)", () => {
     expect((await publicOp(object, "deploy.recipe_list", {})).body.data).toEqual({ recipes: [] });
     const invalid = await op(object, shop, "deploy.recipe_save", { ...snapshot("x"), apps: { Bad: {} } });
     expect(invalid.body.error?.code).toBe("invalid");
+  });
+  it("hands the needs between cards to /api/state, only where the viewer sees both cards", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const id of ["docs", "api"]) {
+        putCard(sql, { id, kind: "compose-app", placeId: null, roomId: "team", body: {} });
+        putWire(sql, wire(`w-shop-${id}`, { targetKind: "card", targetId: id, who: "repo:acme/shop" }));
+      }
+    });
+    const app = snapshot("one").apps.app;
+    await data(object, shop, "deploy.recipe_save", {
+      ...snapshot("one"),
+      apps: { app: { ...app, needs: { apps: ["docs", "api", "later"] } }, docs: app, api: app, later: app },
+      cards: { app: "web", docs: "docs", api: "api" },
+    });
+    const needsOf = (who: Identity) => stateNeeds(object, who);
+    // `later` has no card yet, so it draws no pair.
+    expect(await needsOf(ana)).toEqual({ web: ["docs", "api"] });
+    // bob views web only: a pair with a card that bob does not see stays out.
+    expect(await needsOf(bob)).toEqual({});
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-docs", { targetKind: "card", targetId: "docs", who: "bob", level: "view" })),
+    );
+    expect(await needsOf(bob)).toEqual({ web: ["docs"] });
+  });
+  it("reads card ids that name Object.prototype keys as plain ids in the needs of /api/state", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, { id: "constructor", kind: "compose-app", placeId: null, roomId: "team", body: {} });
+      putWire(
+        sql,
+        wire("w-shop-ctor", { targetKind: "card", targetId: "constructor", who: "repo:acme/shop" }),
+      );
+    });
+    const app = snapshot("one").apps.app;
+    await data(object, shop, "deploy.recipe_save", {
+      ...snapshot("one"),
+      // A lookup on a plain object finds Object.prototype.constructor before the card id `constructor` is stored.
+      apps: { app, constructor: { ...app, needs: { apps: ["app"] } } },
+      cards: { app: "web", constructor: "constructor" },
+    });
+    expect(await stateNeeds(object, ana)).toEqual({ constructor: ["web"] });
   });
 });
 

@@ -42,6 +42,7 @@ import {
   DEMO_ENV_VALUES,
   DEMO_ENV_WIRES,
   demoEnvOps,
+  demoRecipeNeeds,
   demoRecipes,
 } from "./demo-env.ts";
 import type { DevicesSource } from "./devices.ts";
@@ -87,12 +88,18 @@ const person = (id: string, name: string): Member => ({
   verifier: "person",
   externalId: `${id}@example.com`,
 });
-const leaf = (id: string, name: string, verifier: "token" | "repo" | "place"): Member => ({
+/** A place leaf names its place card in `externalId` (K-107), so the map derives the machine's peer links. */
+const leaf = (
+  id: string,
+  name: string,
+  verifier: "token" | "repo" | "place",
+  externalId: string = id,
+): Member => ({
   kind: "leaf",
   id: id as MemberId,
   name,
   verifier,
-  externalId: id,
+  externalId,
 });
 const set = (id: string, name: string, memberIds: readonly string[]): Member => ({
   kind: "set",
@@ -237,7 +244,7 @@ export function demoGraph(now: number): GraphInput {
       person("dana", "dana"),
       person("sam", "sam"),
       leaf("claude-laptop", "claude-laptop", "token"),
-      leaf("t3-studio", "t3 on studio", "place"),
+      leaf("t3-studio", "t3 on studio", "place", "studio"),
       leaf("riffle-repo", "example/riffle", "repo"),
       leaf("ops-bot", "ops bot", "token"),
       set("family", "family", ["dana", "sam"]),
@@ -268,6 +275,8 @@ export function demoGraph(now: number): GraphInput {
         endsAt: now + 50 * MINUTE,
       }),
       wire("w-video-dana", "card:trip-video", "dana", "view", { endsAt: now + 24 * 60 * MINUTE }),
+      // The machine studio uses photos on pi: a peer link that the Links lens draws.
+      wire("w-photos-studio", "card:photos", "t3-studio", "use"),
       // A public site: anyone, signed in or not, views it.
       wire("w-trek-everyone", "card:trek-site", EVERYONE_MEMBER_ID, "view"),
       // The top Room: the ops bot runs every op on every card and opens no site.
@@ -569,12 +578,14 @@ export function demoRoomsSource({
   moves: withMoves = live,
 }: DemoOptions = {}): RoomsSource {
   // The layout stays outside `snapshot`, so Undo of a graph change never moves the arrangement back.
+  const graph0 = demoGraph(Date.now());
   let snapshot: RoomsSnapshot = {
-    graph: demoGraph(Date.now()),
+    graph: graph0,
     pauseMode: "off",
     viewer: DEMO_VIEWER,
     admin: true,
     layout: EMPTY_LAYOUT,
+    recipeNeeds: demoRecipeNeeds(graph0),
     cardHealth: demoHealth(Date.now()),
   };
   const paused = () => snapshot.pauseMode !== "off";
@@ -794,7 +805,7 @@ export function demoRoomsSource({
   };
 
   return {
-    load: async () => ({ ...snapshot, layout }),
+    load: async () => ({ ...snapshot, layout, recipeNeeds: demoRecipeNeeds(snapshot.graph) }),
     async saveLayout(next) {
       layout = next;
       try {

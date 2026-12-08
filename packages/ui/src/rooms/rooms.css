@@ -639,6 +639,32 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
+/* A 1×1 tile whose badge row holds more than the status LED: the face starts below the row with a smaller icon, so no
+   badge or mark covers the icon. A job or drift tag takes the room of the second name line. */
+.tile.s1x1:has(
+    .tile-badges
+      :is(.health-badge, .tier-mark, .wire-pill, .pending-sticker, .lens-public, .lens-pips, .lens-host)
+  ) {
+  gap: 3px;
+  padding-top: 23px;
+  padding-bottom: 3px;
+}
+.tile.s1x1:has(
+    .tile-badges
+      :is(.health-badge, .tier-mark, .wire-pill, .pending-sticker, .lens-public, .lens-pips, .lens-host)
+  )
+  .tile-icon {
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+}
+.tile.s1x1:has(
+    .tile-badges
+      :is(.health-badge, .tier-mark, .wire-pill, .pending-sticker, .lens-public, .lens-pips, .lens-host)
+  ):has(.tile-job, .tile-drift)
+  .tile-name {
+  -webkit-line-clamp: 1;
+}
 
 /* 2×1: chrome bar, then icon, title and address or kind. */
 .tile-body {
@@ -649,12 +675,26 @@
   gap: 8px;
   padding: 5px 9px;
 }
+/* The text clips at its own edge, so a long drift or job tag ends in an ellipsis before the marks of the row. */
 .tile-text {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
   display: grid;
   justify-items: start;
   gap: 2px;
+}
+/* Every row of the text, and the tooltip anchor around a tag, stays inside the text column. */
+.tile-text > *,
+.tile-text .tile-drift {
+  max-width: 100%;
+  min-width: 0;
+}
+.tile-text .tile-drift .tag {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tile-text .tile-name {
   max-width: 100%;

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { CELL_H, CELL_W, GAP } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
@@ -360,7 +361,7 @@ describe("Access Matrix", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
     const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
     expect(within(matrix).getByTestId("rollup").textContent).toBe(
-      "+1 direct Wire on 1 card or Folder inside",
+      "+2 direct Wires on 2 cards and Folders inside",
     );
     const use = within(matrix).getByText("USE").closest(".tier") as HTMLElement;
     expect(within(use).getByText("family")).toBeTruthy();
@@ -788,5 +789,140 @@ describe("Folders", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Folder Previews" })).toBeNull());
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
     expect(await screen.findByText(/Folder Previews was empty, so it is gone/)).toBeTruthy();
+  });
+});
+
+describe("canvas lenses", () => {
+  const lensButton = (name: string) =>
+    within(screen.getByRole("toolbar", { name: "Lenses" })).getByRole("button", {
+      name: new RegExp(`^${name} lens`),
+    });
+
+  it("switches lenses by key, keeps the Who pick in step with Access, and steps back with Escape", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.keyboard("2");
+    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector(".lens-edges")).not.toBeNull();
+    // A Who panel pick from Links shows Access on that Member, with the pill; clearing it goes back to Links.
+    const who = await openWho();
+    await focusOnMap(who, "sam");
+    expect(lensButton("Access").getAttribute("aria-pressed")).toBe("true");
+    expect(mapTile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
+    expect(pill()?.getAttribute("aria-label")).toMatch(/^sam, /);
+    await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    expect(pill()).toBeNull();
+    expect(who.classList.contains("lens")).toBe(false);
+    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    // Escape on the map clears a pick the same way, then steps back from Links to Clean.
+    await focusOnMap(who, "sam");
+    await userEvent.click(within(who).getByRole("button", { name: "Close" }));
+    await userEvent.keyboard("{Escape}");
+    expect(pill()).toBeNull();
+    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    await userEvent.keyboard("{Escape}");
+    expect(lensButton("Clean").getAttribute("aria-pressed")).toBe("true");
+    expect(sessionStorage.getItem("kitshn.ui.lens.v1")).toBe(JSON.stringify({ id: "clean" }));
+  });
+
+  it("shows the pill for a Member picked in the Access lens, and its clear goes back to the Access overview", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.keyboard("3");
+    const dock = screen.getByRole("toolbar", { name: "Lenses" });
+    await userEvent.click(within(dock).getByRole("button", { name: /^Who/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "sam" }));
+    expect(pill()?.getAttribute("aria-label")).toMatch(/^sam, /);
+    expect(mapTile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
+    await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+    expect(pill()).toBeNull();
+    expect(lensButton("Access").getAttribute("aria-pressed")).toBe("true");
+    expect(within(dock).getByRole("button", { name: /^Who/ }).textContent).toContain("Overview");
+  });
+
+  it("starts no marquee and no fit from a press or double-click on the lens dock", async () => {
+    renderApp();
+    await room("Games");
+    const mapEl = screen.getByRole("application", { name: "Rooms map" });
+    const worldEl = document.querySelector(".world") as HTMLElement;
+    fireEvent.wheel(mapEl, { deltaX: -60, deltaY: -20 });
+    const before = worldEl.style.transform;
+    const dock = screen.getByRole("toolbar", { name: "Lenses" });
+    fireEvent.doubleClick(dock);
+    expect(worldEl.style.transform).toBe(before);
+    fireEvent.pointerDown(dock, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 300, clientY: 300 });
+    expect(document.querySelector(".marquee")).toBeNull();
+    fireEvent.pointerUp(window, { clientX: 300, clientY: 300 });
+  });
+
+  it("runs stores.check once per map, not again each time a lens that needs it comes back", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "check");
+    renderApp(source);
+    await room("Games");
+    // Env alerts start on, so the checks run at once.
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.allSettled(check.mock.results.map((result) => result.value));
+    });
+    const calls = check.mock.calls.length;
+    // With Env alerts off, Links needs the checks and Clean does not.
+    await userEvent.keyboard("{Shift>}E{/Shift}");
+    await userEvent.keyboard("2");
+    await userEvent.keyboard("1");
+    await userEvent.keyboard("2");
+    expect(check).toHaveBeenCalledTimes(calls);
+  });
+
+  it("lets a stores.check that a hover started finish, so quick hovers with Env alerts off fetch once", async () => {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ envAlerts: false }));
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const answer = source.stores.check.bind(source.stores);
+    const held: (() => void)[] = [];
+    const check = vi
+      .spyOn(source.stores, "check")
+      .mockImplementation((ref) => new Promise((done) => held.push(() => done(answer(ref)))));
+    renderApp(source);
+    await room("Web apps");
+    // Clean with Env alerts off needs no check until an app or store has the focus.
+    expect(check).not.toHaveBeenCalled();
+    const notes = mapTile(/^notes, /);
+    fireEvent.pointerOver(notes);
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    const burst = check.mock.calls.length;
+    for (let pass = 0; pass < 3; pass += 1) {
+      fireEvent.pointerOver(document.body);
+      fireEvent.pointerOver(notes);
+    }
+    expect(check).toHaveBeenCalledTimes(burst);
+    // The checks that the first hover started still land, and the focused links show their key counts.
+    await act(async () => {
+      for (const release of held) release();
+      await Promise.allSettled(check.mock.results.map((result) => result.value));
+    });
+    await waitFor(() => expect(document.querySelector(".lens-label")?.textContent).toMatch(/\d+ keys?$/));
+    expect(check).toHaveBeenCalledTimes(burst);
+  });
+
+  it("counts the pill's rooms from the Member's reach while a search takes over the highlight", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.keyboard("3");
+    const dock = screen.getByRole("toolbar", { name: "Lenses" });
+    await userEvent.click(within(dock).getByRole("button", { name: /^Who/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "sam" }));
+    const before = pill()?.getAttribute("aria-label");
+    expect(before).toMatch(/^sam, \d+ rooms?: open in Who$/);
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "trek");
+    expect(pill()?.getAttribute("aria-label")).toBe(before);
+    expect(mapTile(/^minecraft/).querySelector(".lens-pips")).toBeNull();
+  });
+
+  it("ignores lens keys typed into a field", async () => {
+    renderApp();
+    await room("Games");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "3");
+    expect(lensButton("Clean").getAttribute("aria-pressed")).toBe("true");
   });
 });

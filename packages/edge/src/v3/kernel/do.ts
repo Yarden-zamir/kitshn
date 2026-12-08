@@ -1061,7 +1061,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * What the env ops of the `stores` plugin read and write of app cards (K-808): the `envBindings` of a card body and
-   * the env of its stored recipe. A write publishes the change, so the map redraws its store connectors.
+   * the env of its stored recipe. A write publishes the change, so the map redraws its store links.
    */
   protected storeApps(sql: SqlStorage): StoreApps {
     const bodyOf = (cardId: CardId) => {
