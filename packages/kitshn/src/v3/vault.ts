@@ -33,8 +33,10 @@ export function findStore(stores: readonly Store[], name: string): Store | null 
   const byId = stores.find((store) => store.id === name);
   if (byId !== undefined) return byId;
   const wanted = name.toLowerCase();
+  const wantedSlug = slugOf(name);
   const named = stores.filter(
-    (store) => store.title.toLowerCase() === wanted || slugOf(store.title) === slugOf(name),
+    (store) =>
+      store.title.toLowerCase() === wanted || (wantedSlug !== "" && slugOf(store.title) === wantedSlug),
   );
   if (named.length > 1)
     return usage(
@@ -101,7 +103,14 @@ async function runWith(remote: Remote, stores: string, argv: readonly string[]):
   if (command === undefined) return usage("vault run needs a command after --.");
   const env = { ...io.env, ...(await injected(remote, names)) };
   const child = spawn(command, args, { cwd: io.cwd, env, stdio: "inherit" });
-  const stop = io.onSignal?.((name: LocalSignal) => child.kill(`SIG${name}`)) ?? (() => {});
+  // On a TTY, the foreground process group already delivers SIGINT to the child on Ctrl-C; forwarding a second
+  // SIGINT would trigger force-quit in tools like docker compose or vitest. Still catch INT so this wrapper stays alive
+  // to return the child's exit code, and always forward TERM (or INT when not on a TTY).
+  const stop =
+    io.onSignal?.((name: LocalSignal) => {
+      if (name === "INT" && io.stdinTTY === true) return;
+      child.kill(`SIG${name}`);
+    }) ?? (() => {});
   try {
     return await new Promise<number>((done, failed) => {
       child.once("error", (error) => failed(new CliError(`cannot run ${command}: ${errorText(error)}`)));

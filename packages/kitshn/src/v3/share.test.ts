@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
 import { machineConfigPath, portOf } from "./share.ts";
-import { fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
+import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 const STATE = {
   rooms: [
@@ -122,7 +122,7 @@ describe("kitshn share <port> with no --card", () => {
         },
       },
     );
-    for (let tries = 0; signal === null && tries < 400; tries++)
+    for (let tries = 0; (signal === null || out.length === 0) && tries < 400; tries++)
       await new Promise((done) => setTimeout(done, 5));
     expect(out).toEqual(["https://demo.example.com"]);
     signal!("INT");
@@ -136,6 +136,13 @@ describe("kitshn share <port> with no --card", () => {
     expect(code).toBe(EXIT.failed);
     expect(paths()).toEqual(["card.create", "localhost.share", "card.delete"]);
     expect(err.join("\n")).toContain("no such plugin");
+  });
+
+  it("keeps the card when localhost.share asks for approval", async () => {
+    const code = await cli(["share", "5173"], answers({ "localhost.share": ask("a-share") }));
+    expect(code).toBe(EXIT.asked);
+    expect(paths()).toEqual(["card.create", "localhost.share"]);
+    expect(err.join("\n")).toContain("keeping temporary card lp-1");
   });
 
   it("names the card to delete by hand when its delete fails", async () => {

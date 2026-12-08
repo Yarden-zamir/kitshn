@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { errorText, fail } from "../cli-error.ts";
-import { EXIT, callData, isRecord, usage, type CliIo } from "./common.ts";
+import { AskedError, EXIT, callData, isRecord, usage, type CliIo } from "./common.ts";
 import { expiresInMs } from "./recipe.ts";
 import { findPlace, readState, type Place, type Remote } from "./remote.ts";
 
@@ -82,19 +82,17 @@ const labelOf = (text: string) =>
     .join("-");
 
 /** Waits for the end of `ms`, or for a local signal; answers which came first. */
-async function waitForStop(io: CliIo, ms: number): Promise<"ttl" | "signal"> {
+async function waitForStop(io: CliIo, ms: number, signal: Promise<"signal">): Promise<"ttl" | "signal"> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let stop = () => {};
   try {
     return await Promise.race([
       (io.sleep?.(ms) ?? new Promise<void>((done) => (timer = setTimeout(done, ms)))).then(
         () => "ttl" as const,
       ),
-      new Promise<"signal">((done) => (stop = io.onSignal?.(() => done("signal")) ?? stop)),
+      signal,
     ]);
   } finally {
     clearTimeout(timer);
-    stop();
   }
 }
 
@@ -126,18 +124,38 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
     (zone === null
       ? usage("kitshn shows no zone for the address: name one with --hostname.")
       : `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`);
-  const created = await callData(client, "card.create", {
-    kind: LOCAL_PORT_KIND,
-    roomId,
-    placeId: machine.placeId,
-    body: { title: `localhost:${share.port} on ${machine.name}`, hostname },
+  // Catch signals before creating the card and keep catching through cleanup so Ctrl-C never leaks the card.
+  let signalled = false;
+  let resolveSignal = () => {};
+  const signalPromise = new Promise<"signal">((done) => {
+    resolveSignal = () => done("signal");
   });
-  const cardId = isRecord(created) && typeof created["cardId"] === "string" ? created["cardId"] : null;
-  if (cardId === null) return fail("card.create answered with no cardId.");
+  const stopSignal =
+    io.onSignal?.(() => {
+      signalled = true;
+      resolveSignal();
+    }) ?? (() => {});
+  let cardId: string | null = null;
   let exposed = false;
   try {
+    const created = await callData(client, "card.create", {
+      kind: LOCAL_PORT_KIND,
+      roomId,
+      placeId: machine.placeId,
+      body: { title: `localhost:${share.port} on ${machine.name}`, hostname },
+    });
+    cardId = isRecord(created) && typeof created["cardId"] === "string" ? created["cardId"] : null;
+    if (cardId === null) return fail("card.create answered with no cardId.");
+    if (signalled) {
+      io.err(`kitshn: stopping; removing ${cardId}.`);
+      return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+    }
     const shared = await callData(client, "localhost.share", { cardId, hostname, port: share.port });
     exposed = true;
+    if (signalled) {
+      io.err(`kitshn: stopping; removing ${cardId}.`);
+      return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+    }
     if (share.public)
       await callData(client, "wire.set", {
         wireId: null,
@@ -151,19 +169,33 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
         // The card goes when the command ends; the end of the Wire also holds if the command dies first.
         endsAt: Date.now() + ttl,
       });
+    if (signalled) {
+      io.err(`kitshn: stopping; removing ${cardId}.`);
+      return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+    }
     io.out(`https://${hostname}`);
     if (isRecord(shared) && shared["online"] === false)
       io.err(
         `kitshn: nothing listens on port ${share.port} yet; the address shows the offline page until it does.`,
       );
     io.err(`kitshn: Ctrl-C to stop; expires in ${ttlText}.`);
-    const reason = await waitForStop(io, ttl);
+    const reason = await waitForStop(io, ttl, signalPromise);
     io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${cardId}.`);
+    return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
   } catch (error) {
-    await removeCard(remote, cardId, exposed);
+    if (cardId !== null) {
+      if (error instanceof AskedError) {
+        io.err(
+          `kitshn: keeping temporary card ${cardId} for approval; delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
+        );
+      } else {
+        await removeCard(remote, cardId, exposed);
+      }
+    }
     throw error;
+  } finally {
+    stopSignal();
   }
-  return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
 }
 
 /** The Room id of --room: its id, else its name in any case. */

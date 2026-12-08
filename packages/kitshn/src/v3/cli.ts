@@ -1281,7 +1281,16 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "share": {
         const what = rest[0] ?? usage("share needs a file, a port or localhost:<port>.");
         const port = values.card === undefined ? portOf(what) : null;
-        if (port === null) return await share(client, io, what, required("card"), required("hostname"));
+        if (port === null) {
+          if (
+            values.ttl !== undefined ||
+            values.public === true ||
+            values.room !== undefined ||
+            values.machine !== undefined
+          )
+            return usage("--ttl, --public, --room and --machine only work without --card.");
+          return await share(client, io, what, required("card"), required("hostname"));
+        }
         return await shareEphemeral(target, {
           port,
           ttl: values.ttl,

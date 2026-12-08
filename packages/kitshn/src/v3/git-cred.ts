@@ -1,6 +1,7 @@
 // `kitshn git-cred`: a git credential helper that answers a short-lived token of a `repo` card
 // (`github.mint_token`). git sends `key=value` lines on stdin; a request that is no GitHub repo of a `repo` card ends
 // with no answer, so git asks its next helper.
+import { fail } from "../cli-error.ts";
 import { EXIT, callData, isRecord } from "./common.ts";
 import { readState, type Remote } from "./remote.ts";
 
@@ -58,8 +59,9 @@ export async function gitCred(remote: Remote, action: string | undefined, write:
     permission: write ? "write" : "read",
   });
   const token = isRecord(data) ? data["token"] : undefined;
-  if (typeof token !== "string" || token === "") return EXIT.ok;
-  const lines = ["protocol=https", "host=github.com", "username=x-access-token", `password=${token}`];
+  if (typeof token !== "string" || token === "") return fail("github.mint_token answered with no token.");
+  const host = (request["host"] ?? "github.com").toLowerCase();
+  const lines = ["protocol=https", `host=${host}`, "username=x-access-token", `password=${token}`];
   const expires =
     isRecord(data) && typeof data["expiresAt"] === "string" ? Date.parse(data["expiresAt"]) : NaN;
   if (Number.isFinite(expires)) lines.push(`password_expiry_utc=${Math.floor(expires / 1000)}`);
