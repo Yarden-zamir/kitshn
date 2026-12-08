@@ -67,7 +67,13 @@ import {
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../shared/attest.ts";
 import * as store from "../db/store.ts";
-import { PluginError, checksCallerItself, type OpContext, type PluginOp } from "../plugins/contract.ts";
+import {
+  PluginError,
+  checksCallerItself,
+  type OpContext,
+  type PluginOff,
+  type PluginOp,
+} from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
@@ -248,6 +254,8 @@ export interface PluginRun {
   /** K-1714: the key of `askBinding`, from a Worker secret (secrets.ts). */
   readonly askKey: Uint8Array<ArrayBuffer>;
   readonly registry: Registry;
+  /** The built-in plugins that stay off, so a call of one of their ops says why instead of only "No op". */
+  readonly off?: readonly PluginOff[];
   /** The raw body of a `body: "bytes"` op, else null. */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Pushes `job.updated` events while the op still runs. */
@@ -337,6 +345,9 @@ export async function runOp(
       );
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
     if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
+    const off = isOpName(name) ? undefined : plugins.off?.find((slot) => name.startsWith(`${slot.kind}.`));
+    if (off !== undefined && !plugins.registry.ops.has(name))
+      throw new OpFailure("not-found", `No op ${name}: the ${off.kind} plugin is off. ${off.off}`);
     if (!isOpName(name) && plugins.registry.ops.has(name))
       return await runPlugin(storage, caller, name, rawInput, now, plugins);
     return await run(storage, caller, name, rawInput, now, plugins);

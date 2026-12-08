@@ -324,4 +324,55 @@ describe("per-job proxy (K-1813)", () => {
     proxy.stop();
     expect(existsSync(proxy.socket)).toBe(false);
   });
+  it("passes the restic REST calls of the Worker route on as restic sends them (K-1813)", async () => {
+    const seen: string[] = [];
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        const url = new URL(request.url);
+        seen.push(
+          // Bun's fetch asks for `*/*` by default; only the restic v2 list type counts.
+          `${request.method} ${url.pathname}${url.search} v2=${request.headers.get("accept")?.includes("restic") === true} range=${request.headers.get("range")}`,
+        );
+        if (request.method === "HEAD") return new Response(null, { headers: { "content-length": "12" } });
+        if (url.pathname.endsWith("/data/"))
+          return Response.json([{ name: "b".repeat(64), size: 5 }], {
+            headers: { "content-type": "application/vnd.x.restic.rest.v2" },
+          });
+        return new Response("bytes", { status: 206, headers: { "content-range": "bytes 7-11/12" } });
+      },
+    });
+    onTestFinished(() => void upstream.stop(true));
+    const proxy = startProxy(
+      { server: `http://127.0.0.1:${upstream.port}`, clientId: "machine", clientSecret: "s" },
+      "groceries",
+      tempFolder(),
+    );
+    onTestFinished(() => proxy.stop());
+    const secret = proxy.repository.split(":/").at(-1)!.replaceAll("/", "");
+    const call = (method: string, path: string, headers: Record<string, string> = {}) =>
+      fetch(`http://proxy/${secret}${path}`, { unix: proxy.socket, method, headers });
+
+    expect((await call("POST", "/?create=true")).status).toBe(206);
+    // restic reads the size of a file from the Content-Length of a HEAD answer.
+    expect((await call("HEAD", "/config")).headers.get("content-length")).toBe("12");
+    const list = await call("GET", "/data/", { accept: "application/vnd.x.restic.rest.v2" });
+    expect(list.headers.get("content-type")).toBe("application/vnd.x.restic.rest.v2");
+    expect(await list.json()).toEqual([{ name: "b".repeat(64), size: 5 }]);
+    const part = await call("GET", "/config", { range: "bytes=7-11" });
+    expect([part.status, part.headers.get("content-range"), await part.text()]).toEqual([
+      206,
+      "bytes 7-11/12",
+      "bytes",
+    ]);
+    await call("DELETE", `/locks/${"e".repeat(64)}`);
+    expect(seen).toEqual([
+      "POST /connect/backups/groceries/?create=true v2=false range=null",
+      "HEAD /connect/backups/groceries/config v2=false range=null",
+      "GET /connect/backups/groceries/data/ v2=true range=null",
+      "GET /connect/backups/groceries/config v2=false range=bytes=7-11",
+      `DELETE /connect/backups/groceries/locks/${"e".repeat(64)} v2=false range=null`,
+    ]);
+  });
 });

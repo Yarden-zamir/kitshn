@@ -2888,7 +2888,13 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "diagnostics",
       "deploy",
       "device",
+      "backup",
     ]);
+    // Backups are off here, so their ops are unknown, and a call says how to turn them on (K-1815).
+    expect(byName.get("backup")).toMatchObject({ enabled: false, ops: [] });
+    const backup = await op(object, "ana", "backup.run", { cardId: "vps" });
+    expect(backup.body).toMatchObject({ ok: false, error: { code: "not-found" } });
+    expect(JSON.stringify(backup.body)).toContain("the backup plugin is off. Set KITSHN_V3_BACKUP=1");
     expect(byName.get("kernel")?.ops).toContainEqual({ name: "card.move", level: "control", mode: "call" });
     expect(byName.get("kernel")?.ops).toContainEqual({ name: "ask.answer", level: null, mode: "call" });
     expect(byName.get("stores")).toMatchObject({

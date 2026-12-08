@@ -15,6 +15,9 @@ import { ACCESS_KIND } from "./migrate/import.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { INPUT_HEADER, KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";
+import { serveRestic } from "./kernel/restic.ts";
+import { CardIdSchema } from "./plugins/contract.ts";
+import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
@@ -675,6 +678,33 @@ async function handleMachineBundleDownload(
   });
 }
 
+const isCardId = Schema.is(CardIdSchema);
+const BACKUPS_ROUTE = "/connect/backups/";
+
+/**
+ * K-1813, K-1814: restic of a machine, through the per-job proxy of its daemon, reaches the repository of a card in R2
+ * only while that machine runs a backup or restore job of the card. `rest` is `<repository>/<restic path>`.
+ */
+async function handleMachineBackups(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+  rest: string,
+): Promise<Response> {
+  const slash = rest.indexOf("/");
+  const repository = slash < 0 ? rest : rest.slice(0, slash);
+  // A card id has no `/`, `.` or `%`, so the repository cannot leave its prefix `backups/<repository>/`.
+  if (!isCardId(repository)) return text("Not a backup repository.", 400);
+  const identity = await verify(request);
+  if (identity === null) return text("Sign in with the machine's service token.", 401);
+  if (identity.verifier !== "token") return text("Only a machine's service token reaches backups.", 403);
+  const access = await stub.authorizeBackup(identity.externalId, repository);
+  if (!access.ok) return text(access.message, access.status);
+  if (env.BUCKET === undefined) return text("R2 BUCKET is not configured.", 503);
+  return serveRestic(env.BUCKET, repository, slash < 0 ? "" : rest.slice(slash), request);
+}
+
 /** The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind, the Access cookie too. */
 const UPGRADE_HEADERS = [
   "upgrade",
@@ -753,6 +783,8 @@ export default {
         verify,
         url.pathname.slice("/connect/bundle/".length),
       );
+    if (url.pathname.startsWith(BACKUPS_ROUTE))
+      return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
     // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);

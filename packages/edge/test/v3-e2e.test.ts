@@ -5,6 +5,8 @@ import { signAttestation, signPluginCall } from "../src/v3/shared/attest.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
 import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import {
+  deleteCard,
+  deleteMember,
   getCard,
   getJob,
   getMember,
@@ -61,7 +63,7 @@ import { TAB_TAG } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { DAILY_BACKUP_DAY_KEY } from "../src/v3/kernel/backup.ts";
+import { BACKUP_ACCESS_MS, DAILY_BACKUP_DAY_KEY, backupAccess } from "../src/v3/kernel/backup.ts";
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { adminHosts, serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/v3/migrate/v2/migrations.ts";
@@ -1158,6 +1160,165 @@ describe("backup.run and backup.restore", () => {
         putMeta(durable.storage.sql, DAILY_BACKUP_DAY_KEY, new Date().toISOString().slice(0, 10));
       });
       await v3Env.BUCKET!.delete("test/daily-size.bin");
+      daemon.socket.close();
+    }
+  });
+});
+
+describe("/connect/backups: restic REST over R2 (K-1813, K-1814)", () => {
+  const ID = (char: string) => char.repeat(64);
+  const repo = (path: string) => `/connect/backups/groceries${path}`;
+  const restic = (who: Who, method: string, path: string, init: RequestInit = {}) =>
+    send(who, repo(path), { method, ...init });
+  const upload = (who: Who, path: string, body: string) =>
+    restic(who, "POST", path, {
+      body,
+      headers: { "content-type": "application/octet-stream", "content-length": String(body.length) },
+    });
+  /** The body as text; `.text()` warns on the restic content types. */
+  const bodyOf = async (response: Response) => new TextDecoder().decode(await response.arrayBuffer());
+  const clearRepository = async () => {
+    const listed = await v3Env.BUCKET!.list({ prefix: "backups/groceries/" });
+    await Promise.all(listed.objects.map((object) => v3Env.BUCKET!.delete(object.key)));
+  };
+
+  /** The store is shared across tests, so jobs that earlier tests left running end first. */
+  const endRunningJobs = () =>
+    runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+      durable.storage.sql.exec("UPDATE jobs SET state = 'failed' WHERE state = 'running'");
+    });
+
+  /** A connected daemon of `vps-1` with one running `backup.run` job of `groceries`. */
+  async function runningBackup() {
+    const key = await seedWithMachine();
+    await endRunningJobs();
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    await daemon.next("grants");
+    const seen = daemon.messages.length;
+    expect((await op("owner", "backup.run", { cardId: "groceries" })).status).toBe(200);
+    const job = await daemon.next("job", seen);
+    return { daemon, job };
+  }
+
+  it("serves a restic repository to the machine that runs a backup of the card, and only while it runs", async () => {
+    await seedWithMachine();
+    await endRunningJobs();
+    // No job runs yet.
+    expect((await restic("machine", "HEAD", "/config")).status).toBe(403);
+    const { daemon, job } = await runningBackup();
+    try {
+      // restic init: the config does not exist, then the repository and its config are made.
+      expect((await restic("machine", "HEAD", "/config")).status).toBe(404);
+      expect((await restic("machine", "POST", "/?create=true")).status).toBe(200);
+      expect((await upload("machine", "/config", "config-bytes")).status).toBe(200);
+      const head = await restic("machine", "HEAD", "/config");
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe("12");
+
+      // restic reads with a range: `bytes=0-` for a whole file, `bytes=<start>-<end>` for a part of a pack.
+      const whole = await restic("machine", "GET", "/config", { headers: { range: "bytes=0-" } });
+      expect(whole.status).toBe(206);
+      expect(whole.headers.get("content-length")).toBe("12");
+      expect(await bodyOf(whole)).toBe("config-bytes");
+      const part = await restic("machine", "GET", "/config", { headers: { range: "bytes=7-11" } });
+      expect(part.status).toBe(206);
+      expect(part.headers.get("content-range")).toBe("bytes 7-11/12");
+      expect(await bodyOf(part)).toBe("bytes");
+      expect((await restic("machine", "GET", "/config", { headers: { range: "bytes=12-" } })).status).toBe(
+        416,
+      );
+      expect(await bodyOf(await restic("machine", "GET", "/config"))).toBe("config-bytes");
+
+      for (const [type, char] of [
+        ["keys", "a"],
+        ["data", "b"],
+        ["index", "c"],
+        ["snapshots", "d"],
+        ["locks", "e"],
+      ] as const)
+        expect((await upload("machine", `/${type}/${ID(char)}`, `${type}!`)).status, type).toBe(200);
+      const v2 = await restic("machine", "GET", "/data/", {
+        headers: { accept: "application/vnd.x.restic.rest.v2" },
+      });
+      expect(v2.headers.get("content-type")).toBe("application/vnd.x.restic.rest.v2");
+      expect(JSON.parse(await bodyOf(v2))).toEqual([{ name: ID("b"), size: 5 }]);
+      expect(JSON.parse(await bodyOf(await restic("machine", "GET", "/snapshots/")))).toEqual([ID("d")]);
+      expect(await bodyOf(await restic("machine", "GET", `/keys/${ID("a")}`))).toBe("keys!");
+      expect((await restic("machine", "DELETE", `/locks/${ID("e")}`)).status).toBe(200);
+      expect(JSON.parse(await bodyOf(await restic("machine", "GET", "/locks")))).toEqual([]);
+      expect((await restic("machine", "GET", `/index/${ID("f")}`)).status).toBe(404);
+      // The files land below the repository's own prefix, in the key layout of kitshn 2.
+      expect((await v3Env.BUCKET!.head(`backups/groceries/index/${ID("c")}`))?.size).toBe(6);
+
+      // Paths outside the protocol.
+      for (const path of ["/data/not-hex", `/data/${ID("b")}/more`, "/config/x", "/other", "//config"])
+        expect((await restic("machine", "GET", path)).status, path).toBe(404);
+      expect((await restic("machine", "PUT", "/config", { body: "x" })).status).toBe(405);
+
+      // The job ends: the repository closes at once.
+      daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "done" } });
+      for (let tries = 0; tries < 100; tries++) {
+        if ((await restic("machine", "HEAD", "/config")).status === 403) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect((await restic("machine", "HEAD", "/config")).status).toBe(403);
+    } finally {
+      daemon.socket.close();
+      await clearRepository();
+    }
+  });
+
+  it("refuses a caller with no token, a person, another machine, and a path that leaves the repository", async () => {
+    await addSecondMachine();
+    const { daemon, job } = await runningBackup();
+    try {
+      expect((await worker.fetch(new Request(`https://${HOST}${repo("/config")}`), v3Env)).status).toBe(401);
+      expect((await restic("owner", "GET", "/config")).status).toBe(403);
+      // vps-2 runs no job of groceries, which runs on vps-1, so it neither reads nor wipes its repository.
+      expect((await restic("machine2", "GET", "/keys/")).status).toBe(403);
+      expect((await restic("machine2", "DELETE", "/config")).status).toBe(403);
+      // vps-1 reaches only the repository of the card whose job it runs.
+      expect((await send("machine", "/connect/backups/photos/config")).status).toBe(403);
+      for (const path of [
+        "/connect/backups/groceries%2F..%2Fphotos/config",
+        "/connect/backups/..%2Fdeploys/config",
+        "/connect/backups/grocer.ies/config",
+        "/connect/backups/",
+      ])
+        expect((await send("machine", path)).status, path).toBe(400);
+    } finally {
+      daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "done" } });
+      daemon.socket.close();
+      await clearRepository();
+      // Later tests of the shared store expect vps-1 as the only machine.
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+        deleteMember(durable.storage.sql, "vps-2");
+        deleteCard(durable.storage.sql, "vps-2");
+      });
+    }
+  });
+
+  it("answers 503 while backups are off, even to the machine of a running job (K-1815)", async () => {
+    const { daemon, job } = await runningBackup();
+    try {
+      const access = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+        const sql = durable.storage.sql;
+        return backupAccess(sql, loadGraph(sql), false, MACHINE_CLIENT_ID, "groceries", Date.now());
+      });
+      expect(access).toMatchObject({ ok: false, status: 503 });
+      // The same check with backups on lets the machine in; a job older than its window does not.
+      const later = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+        const sql = durable.storage.sql;
+        const graph = loadGraph(sql);
+        return [
+          backupAccess(sql, graph, true, MACHINE_CLIENT_ID, "groceries", Date.now()).ok,
+          backupAccess(sql, graph, true, MACHINE_CLIENT_ID, "groceries", Date.now() + BACKUP_ACCESS_MS).ok,
+        ];
+      });
+      expect(later).toEqual([true, false]);
+    } finally {
+      daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "done" } });
       daemon.socket.close();
     }
   });
