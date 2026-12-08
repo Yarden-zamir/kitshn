@@ -11,6 +11,7 @@ import {
   sshProblem,
   sshdConfigChange,
   trustedCaOf,
+  sshInstallCommand,
 } from "./ssh.ts";
 import { tempFolder } from "./testkit.ts";
 
@@ -38,7 +39,7 @@ describe("kitshn ssh install", () => {
   });
 
   /** An sshd in a temp folder: `-T` answers `effective`, `-t` answers `checks`. */
-  function machine(options: { main: string; effective?: string; checks?: boolean }) {
+  function machine(options: { main: string; effective?: string; checks?: boolean; hostKeys?: boolean }) {
     const folder = tempFolder();
     const paths = {
       config: join(folder, "sshd_config"),
@@ -47,16 +48,25 @@ describe("kitshn ssh install", () => {
     };
     writeFileSync(paths.config, options.main.split("DROPINS").join(paths.dropIns));
     const owned: string[] = [];
+    let hostKeys = options.hostKeys ?? true;
+    const keygens: number[] = [];
     const io: SshTrustIo = {
       platform: "linux",
       paths,
       sshd: (args) =>
-        args[0] === "-T"
-          ? { ok: true, output: options.effective ?? "port 22\n" }
-          : { ok: options.checks ?? true, output: "line 1: Bad configuration option" },
+        !hostKeys
+          ? { ok: false, output: "sshd: no hostkeys available -- exiting." }
+          : args[0] === "-T"
+            ? { ok: true, output: options.effective ?? "port 22\n" }
+            : { ok: options.checks ?? true, output: "line 1: Bad configuration option" },
       own: (file) => owned.push(file),
     };
-    return { paths, io, owned, dropIn: join(paths.dropIns, "00-kitshn.conf") };
+    const keygen = () => {
+      keygens.push(1);
+      hostKeys = true;
+      return { ok: true, output: "" };
+    };
+    return { paths, io, owned, keygen, keygens, dropIn: join(paths.dropIns, "00-kitshn.conf") };
   }
 
   it("trusts the CA through a drop-in, in a drop-in folder that it makes, with files of root", () => {
@@ -110,6 +120,26 @@ describe("kitshn ssh install", () => {
     expect(readFileSync(linked.paths.config, "utf8")).toBe("Port 22\n");
   });
 
+  it("makes the host keys of a fresh Mac (ssh-keygen -A) when sshd -T has none, then trusts the CA", () => {
+    const fresh = machine({ main: "Port 22\n", hostKeys: false });
+    // Without the keygen step (Linux), the missing keys fail as before.
+    expect(() => installSshTrust(CA, fresh.io)).toThrow("no hostkeys available");
+    installSshTrust(CA, { ...fresh.io, platform: "darwin", keygen: fresh.keygen });
+    expect(fresh.keygens).toHaveLength(1);
+    expect(readFileSync(fresh.paths.ca, "utf8")).toBe(`${CA}\n`);
+  });
+
+  it("names kitshn by its full path for sudo when it lives outside the system folders", () => {
+    expect(sshInstallCommand("darwin", "/Users/ya/.local/bin/kitshn")).toBe(
+      "sudo /Users/ya/.local/bin/kitshn ssh install",
+    );
+    expect(sshInstallCommand("linux", "/home/ya/my bin/kitshn")).toBe(
+      'sudo "/home/ya/my bin/kitshn" ssh install',
+    );
+    expect(sshInstallCommand("darwin", "/opt/homebrew/bin/kitshn")).toBe("sudo kitshn ssh install");
+    expect(sshInstallCommand("win32", "C:\\k\\kitshn.exe")).toContain("administrator PowerShell");
+  });
+
   it("knows its own CA file in sshd -T: on Windows with any case and either slash", () => {
     const ca = "C:\\ProgramData\\ssh\\kitshn_user_ca.pub";
     expect(sameCaPath("c:/programdata/ssh/kitshn_user_ca.pub", ca, "win32")).toBe(true);
@@ -128,21 +158,25 @@ describe("kitshn ssh install", () => {
     const data = tempFolder();
     const installed = join(data, "installed.pub");
     const up = async () => true;
-    expect(await sshProblem(data, "linux", up, installed)).toBe("kitshn sent no SSH CA yet");
+    expect(await sshProblem(data, "linux", up, installed, "/usr/local/bin/kitshn")).toBe(
+      "kitshn sent no SSH CA yet",
+    );
     expect(keepCaKey(data, "not a key")).toBe(false);
     expect(keepCaKey(data, CA)).toBe(true);
     expect(keepCaKey(data, CA)).toBe(false);
     expect(readFileSync(caFileOf(data), "utf8")).toBe(`${CA}\n`);
-    expect(await sshProblem(data, "linux", up, installed)).toContain("run sudo kitshn ssh install once");
+    expect(await sshProblem(data, "linux", up, installed, "/usr/local/bin/kitshn")).toContain(
+      "run sudo kitshn ssh install once",
+    );
     writeFileSync(installed, "ssh-ed25519 AAAAold\n");
-    expect(await sshProblem(data, "linux", up, installed)).toContain(
+    expect(await sshProblem(data, "linux", up, installed, "/usr/local/bin/kitshn")).toContain(
       "changed: run sudo kitshn ssh install again",
     );
     writeFileSync(installed, `${CA}\n`);
-    expect(await sshProblem(data, "linux", async () => false, installed)).toBe(
+    expect(await sshProblem(data, "linux", async () => false, installed, "/usr/local/bin/kitshn")).toBe(
       "no sshd listens on 127.0.0.1:22",
     );
-    expect(await sshProblem(data, "linux", up, installed)).toBeNull();
+    expect(await sshProblem(data, "linux", up, installed, "/usr/local/bin/kitshn")).toBeNull();
   });
 });
 

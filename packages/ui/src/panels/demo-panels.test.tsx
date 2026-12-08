@@ -260,7 +260,7 @@ describe("Machines", () => {
     await userEvent.click(within(os).getByRole("button", { name: "Linux / macOS" }));
     expect(command.textContent).toMatch(/^curl -fsSL /);
 
-    await userEvent.click(within(join).getByRole("button", { name: "Done" }));
+    await userEvent.click(within(join).getByRole("button", { name: "Close" }));
     expect(screen.queryByLabelText("Join command")).toBeNull();
   });
 

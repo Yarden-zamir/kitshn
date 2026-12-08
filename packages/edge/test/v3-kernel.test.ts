@@ -48,6 +48,7 @@ import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { NO_ASK_HINT, machineZoneRefusal, type Caller } from "../src/v3/kernel/op.ts";
+import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
 import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
 import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
@@ -2434,9 +2435,12 @@ describe("parity routes", () => {
 
   it("POST /join/exchange trades a join code once for the secrets of a new machine (K-602)", async () => {
     const object = await seed();
-    const code = String(
-      (await send(object, "ana", "POST", "/api/machines/join-token", { name: "vps-1" })).body.data?.token,
-    );
+    const minted = await send(object, "ana", "POST", "/api/machines/join-token", { name: "vps-1" });
+    const code = String(minted.body.data?.token);
+    // The service token is made with the code, so Access has it before the machine trades the code.
+    expect(await account(object, (fake) => fake.calls)).toEqual([
+      "POST /accounts/acct/access/service_tokens",
+    ]);
     const { x: publicKey } = await newMachineKey();
     const exchange = (key: unknown = publicKey, sent = code) =>
       publicJoin(object, "/join/exchange", { code: sent, publicKey: key });
@@ -2444,13 +2448,13 @@ describe("parity routes", () => {
     expect((await exchange("short")).status).toBe(400);
     expect((await publicJoin(object, "/join/exchange", null, "GET")).status).toBe(405);
 
-    // A refusal of Cloudflare undoes what it made and keeps the code.
+    // A refusal of Cloudflare undoes what the trade made and keeps the code with its token.
     await account(object, (fake) => (fake.fail = "/cfd_tunnel"));
     const refused = await exchange();
     expect(refused.status).toBe(502);
-    expect(await account(object, (fake) => fake.calls.filter((call) => call.startsWith("DELETE")))).toEqual([
-      "DELETE /accounts/acct/access/service_tokens/st-1",
-    ]);
+    expect(await account(object, (fake) => fake.calls.filter((call) => call.startsWith("DELETE")))).toEqual(
+      [],
+    );
     await account(object, (fake) => (fake.fail = null));
 
     const joined = await exchange();
@@ -2458,20 +2462,22 @@ describe("parity routes", () => {
     const secrets = await openJoin(code, joined.body as { iv: string; sealed: string });
     expect(secrets).toMatchObject({
       server: "https://kit.example.com",
-      clientId: "client-2.access",
-      clientSecret: "secret-2",
+      clientId: "client-1.access",
+      clientSecret: "secret-1",
       tunnelToken: "tunnel-token",
     });
     const placeId = secrets.machineId;
+    // The place card takes the id that `machine.join` named.
+    expect(placeId).toBe(minted.body.data?.placeId);
     expect(await inDb(object, (sql) => getCard(sql, placeId))).toMatchObject({
       kind: "place",
       roomId: "private",
       body: {
         name: "vps-1",
         machine: {
-          clientId: "client-2.access",
-          serviceTokenId: "st-2",
-          tunnelId: "tun-3",
+          clientId: "client-1.access",
+          serviceTokenId: "st-1",
+          tunnelId: "tun-2",
           key: { kind: "public", publicKey, fingerprint: await fingerprintOf(publicKey) },
         },
       },
@@ -2486,6 +2492,86 @@ describe("parity routes", () => {
     const expired = await exchange(publicKey, late);
     expect(expired.status).toBe(410);
     expect(String(expired.body.error)).toContain("expired");
+    // The token of the expired code goes from Access with the next alarm.
+    await until(async () =>
+      (await account(object, (fake) => fake.calls)).includes(
+        "DELETE /accounts/acct/access/service_tokens/st-3",
+      ),
+    );
+  });
+
+  it("deletes the service token of a join code that ends unused, and retries a refused delete", async () => {
+    const object = await seed();
+    const minted = await send(object, "ana", "POST", "/api/machines/join-token", {});
+    expect(minted.status).toBe(201);
+    const expiresAt = Number(minted.body.data?.expiresAt);
+    // The alarm wakes when the code ends, at the latest.
+    expect(await alarmAt(object)).toBeLessThanOrEqual(expiresAt);
+    await expireRecords(object, "join");
+    const clean = (now: number) =>
+      runInDurableObject(stub(object), (instance, state) =>
+        cleanJoins(state.storage.sql, { accountId: "acct", call: instance.account.call }, now),
+      );
+    const orphans = () =>
+      inDb(object, (sql) => [
+        ...sql.exec<{ scope_key: string }>(
+          "SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?",
+          "join-orphan",
+        ),
+      ]);
+    await account(object, (fake) => (fake.fail = "/service_tokens/st-1"));
+    const now = Date.now();
+    await clean(now);
+    expect(
+      await inDb(object, (sql) => [...sql.exec("SELECT 1 FROM plugin_kv WHERE plugin_kind = 'join'")]),
+    ).toEqual([]);
+    expect((await orphans()).map((row) => row.scope_key)).toEqual(["st-1"]);
+    // A refused delete waits before it tries again.
+    await clean(now + 1);
+    expect(
+      (await account(object, (fake) => fake.calls)).filter((call) => call.startsWith("DELETE")),
+    ).toHaveLength(1);
+    await account(object, (fake) => (fake.fail = null));
+    await clean(now + 120_000);
+    expect(await orphans()).toEqual([]);
+    expect((await account(object, (fake) => fake.calls)).filter((call) => call.startsWith("DELETE"))).toEqual(
+      [
+        "DELETE /accounts/acct/access/service_tokens/st-1",
+        "DELETE /accounts/acct/access/service_tokens/st-1",
+      ],
+    );
+  });
+
+  it("trades a code that has no pre-made token or place id, as a code from before them", async () => {
+    const object = await seed();
+    // Cloudflare refuses the token at mint: the code still works and the trade makes the token.
+    await account(object, (fake) => (fake.fail = "/access/service_tokens"));
+    const code = String((await send(object, "ana", "POST", "/api/machines/join-token", {})).body.data?.token);
+    await account(object, (fake) => (fake.fail = null));
+    // An older record: drop the place id too.
+    await inDb(object, (sql) => {
+      for (const row of sql.exec<{ scope_key: string; blob: ArrayBuffer }>(
+        "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = 'join'",
+      )) {
+        const { placeId: _, ...record } = JSON.parse(new TextDecoder().decode(row.blob)) as Record<
+          string,
+          unknown
+        >;
+        expect(record["token"]).toBeUndefined();
+        putPluginKv(
+          sql,
+          "join",
+          row.scope_key,
+          new TextEncoder().encode(JSON.stringify(record)).buffer as ArrayBuffer,
+        );
+      }
+    });
+    const { x: publicKey } = await newMachineKey();
+    const joined = await publicJoin(object, "/join/exchange", { code, publicKey });
+    expect(joined.status).toBe(200);
+    const secrets = await openJoin(code, joined.body as { iv: string; sealed: string });
+    expect(secrets).toMatchObject({ clientId: "client-1.access", clientSecret: "secret-1" });
+    expect(await inDb(object, (sql) => getCard(sql, secrets.machineId))).toMatchObject({ kind: "place" });
   });
 
   it("Reset key makes a rekey code that POST /join/rekey trades once for a new key (K-1706)", async () => {
@@ -4181,7 +4267,17 @@ describe("machine.join (an op on the Room of the new machine)", () => {
     const { x: publicKey } = await newMachineKey();
     const refused = await publicJoin(object, "/join/exchange", { code: minted.body.data?.token, publicKey });
     expect(refused.status).toBe(403);
-    expect(await account(object, (fake) => fake.calls)).toEqual([]);
+    // No tunnel; the token made with the code goes with the next alarm.
+    await until(async () =>
+      (await account(object, (fake) => fake.calls)).includes(
+        "DELETE /accounts/acct/access/service_tokens/st-1",
+      ),
+    );
+    // The alarm also looks up the session relay token (a GET); only the join calls count here.
+    expect(await account(object, (fake) => fake.calls.filter((call) => !call.startsWith("GET")))).toEqual([
+      "POST /accounts/acct/access/service_tokens",
+      "DELETE /accounts/acct/access/service_tokens/st-1",
+    ]);
   });
 });
 

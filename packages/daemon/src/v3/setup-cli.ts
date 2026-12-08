@@ -28,6 +28,8 @@ import {
   pathsFor,
   serviceCommands,
   serviceFile,
+  serviceLogs,
+  serviceRestart,
   tunnelCommands,
   tunnelServiceFile,
   tunnelStateOf,
@@ -249,7 +251,45 @@ function removeTunnel() {
   rmSync(join(paths.data, "tunnel-token"), { force: true });
 }
 
-async function serviceCommand(action: string | undefined) {
+/** `kitshn service restart [--tunnel]`: restarts the daemon (or the tunnel) service. */
+function restartService(tunnelToo: boolean) {
+  if (tunnelToo) {
+    for (const step of tunnel.restart) run(step.argv, step.mayFail);
+    return void console.log("Restarted the kitshn tunnel.");
+  }
+  const { steps, fallback } = serviceRestart(platform, paths.service, ownUid());
+  if (!existsSync(paths.service))
+    fail("the daemon is not installed as a service. Run: kitshn service install");
+  const [first, ...rest] = steps;
+  // macOS: `kickstart` fails for an agent that is not loaded, which `bootstrap` loads and starts.
+  if (first !== undefined && fallback.length > 0) {
+    const [program = "", ...args] = first.argv;
+    if (spawnSync(program, args, { stdio: "ignore" }).status !== 0)
+      for (const step of fallback) run(step.argv, step.mayFail);
+  } else if (first !== undefined) run(first.argv, first.mayFail);
+  for (const step of rest) run(step.argv, step.mayFail);
+  console.log("Restarted the kitshn daemon.");
+}
+
+/** `kitshn service logs [--tunnel] [--follow] [--lines N]`: shows the log of the daemon or the tunnel. */
+function showLogs(args: ReadonlyArray<string>, lines: string | undefined) {
+  const count = lines === undefined ? 100 : Number(lines);
+  if (!Number.isInteger(count) || count <= 0) usage("--lines takes a positive whole number.");
+  const command = serviceLogs(platform, paths, {
+    tunnel: args.includes("--tunnel"),
+    follow: args.includes("--follow") || args.includes("-f"),
+    lines: count,
+  });
+  if ("reason" in command) fail(command.reason);
+  const file = command.argv.at(-1) ?? "";
+  if (platform === "darwin" && !existsSync(file))
+    fail(`${file} does not exist yet. Run kitshn service install once to turn the log on.`);
+  const [program = "", ...rest] = command.argv;
+  const result = spawnSync(program, rest, { stdio: "inherit", windowsHide: true });
+  process.exit(result.status ?? 1);
+}
+
+async function serviceCommand(action: string | undefined, args: ReadonlyArray<string> = [], lines?: string) {
   const file = paths.service;
   const commands = serviceCommands(platform, file, ownUid());
   if (action === "install") {
@@ -282,7 +322,9 @@ async function serviceCommand(action: string | undefined) {
         ` (${paths.config} and machine.key hold the machine token and key; the data folder holds cloudflared,` +
         ` the apps and the sample history). Delete them with: rm -r ${folders.map((folder) => `"${folder}"`).join(" ")}`,
     );
-  } else fail("usage: kitshn service install|uninstall");
+  } else if (action === "restart") restartService(args.includes("--tunnel"));
+  else if (action === "logs") showLogs(args, lines);
+  else fail("usage: kitshn service install|uninstall|restart|logs");
 }
 
 /** K-603: the cloudflared of the tunnel service, downloaded once. `fresh` says that this call downloaded it. */
@@ -373,7 +415,10 @@ const SETUP_HELP: Readonly<Record<SetupCommand, string>> = {
   rekey:
     "kitshn rekey <code>                     make a new machine key with the key code of its panel (K-1706, K-1708)",
   service: `kitshn service install                  run the daemon as a user service (K-601)
-kitshn service uninstall                stop and remove the user service`,
+kitshn service uninstall                stop and remove the user service
+kitshn service restart [--tunnel]       restart the daemon (or the tunnel) service
+kitshn service logs [--tunnel] [--follow] [--lines N]
+                                        show the last N lines (default 100) of the daemon or tunnel log`,
   skill: `kitshn skill install [--repo]           the skill for coding agents, global or in this repo (K-618)
 kitshn skill check                      exit 1 when a copy of the skill is from another release`,
   servers: "kitshn servers [--json]                 the servers that listen on this machine (K-619)",
@@ -394,7 +439,7 @@ export async function runSetupCommand(command: SetupCommand, args: ReadonlyArray
     case "rekey":
       return rekeyCommand(args[0]);
     case "service":
-      return serviceCommand(args[0]);
+      return serviceCommand(args[0], args.slice(1), flag("--lines"));
     case "skill":
       return skillCommand(args[0], args.includes("--repo"));
     case "servers":

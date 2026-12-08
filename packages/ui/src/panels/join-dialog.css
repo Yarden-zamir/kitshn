@@ -1,0 +1,137 @@
+/* The live join steps of JoinDialog.tsx. Map-only: never in styles/primitives.css, so /ask stays in its budget. */
+.join-live {
+  display: grid;
+  gap: 10px;
+}
+
+.join-live > p {
+  margin: 0;
+}
+
+.join-bar {
+  position: relative;
+  height: 14px;
+  overflow: hidden;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+
+.join-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-right: var(--bw) solid var(--border);
+}
+
+/* The creep moves once a second; a real step jumps briskly; online sweeps faster toward its end. */
+.join-bar-fill.creep {
+  transition: width 1000ms linear;
+}
+
+.join-bar-fill.jump {
+  transition: width 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.join-bar-fill.finish {
+  transition: width 400ms cubic-bezier(0.55, 0, 1, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .join-bar-fill.creep,
+  .join-bar-fill.jump,
+  .join-bar-fill.finish {
+    transition: none;
+  }
+}
+
+.join-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (max-width: 640px) {
+  .join-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.join-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.join-step.todo {
+  color: var(--muted);
+}
+
+.join-step-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+
+.join-step.done .join-step-mark,
+.join-ssh.ready .join-step-mark {
+  color: #19191b;
+  background: var(--green);
+}
+
+.join-step.current .join-step-mark {
+  color: var(--accent-fg);
+  background: var(--accent);
+}
+
+.join-command {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.join-command > :not(.btn) {
+  justify-self: stretch;
+}
+
+.join-online {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+
+.join-ssh {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.join-ssh p {
+  margin: 0;
+}
+
+.join-ssh.ready {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}

@@ -674,6 +674,8 @@ export const DaemonV3Message = Schema.Union([
      * they can. `kitshn status` and the map show it.
      */
     sessionProblem: Schema.optionalKey(Schema.NullOr(Text)),
+    /** K-638: why `exec.ssh` does not work yet (sshd does not trust the CA of kitshn); null when it is ready. */
+    sshProblem: Schema.optionalKey(Schema.NullOr(Text)),
     /** K-638: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
     user: Schema.optionalKey(Text),
     /**

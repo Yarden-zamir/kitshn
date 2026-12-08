@@ -42,3 +42,15 @@ export const STATS_DEFAULT_POINTS = 120;
 /** How the daemon enforces the shared cap of the previews of one app (K-906). */
 export const PREVIEW_LIMIT_MODES = ["systemd", "cgroupfs", "compose-divided"] as const;
 export type PreviewLimitMode = (typeof PREVIEW_LIMIT_MODES)[number];
+
+/**
+ * The live state of a joined machine that a map tab hears through `place.status` while its daemon is connected: the
+ * daemon version and OS, the plugins it runs, and whether sshd trusts the SSH CA of kitshn (`exec.ssh`). `sshReady`
+ * is null when the daemon tells nothing of SSH (an older daemon). Not part of `/api/state`.
+ */
+export interface PlaceLive {
+  readonly version: string;
+  readonly os: string;
+  readonly plugins: readonly string[];
+  readonly sshReady: boolean | null;
+}

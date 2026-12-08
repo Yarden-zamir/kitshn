@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { connect } from "node:net";
-import { join, posix, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { type Platform, pathsFor, windowsElevated } from "../service.ts";
 
 /** The CA public key of kitshn as the daemon last heard it, in its data folder. */
@@ -75,18 +75,32 @@ export const probeSshd = (port = 22, timeoutMs = 2000) =>
     socket.once("error", () => done(false));
   });
 
+/** The folders where `sudo` (its `secure_path`) and a fresh shell find `kitshn` by name. */
+const SYSTEM_BIN = new Set(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"]);
+
+/**
+ * The command that runs `kitshn ssh install` as root. The join script puts the binary in `~/.local/bin`, which `sudo`
+ * does not search (and a fresh Mac has no such folder on its path), so a binary outside the system folders goes by its
+ * full path.
+ */
+export function sshInstallCommand(platform: Platform, binary = process.execPath): string {
+  if (platform === "win32") return "kitshn ssh install in an administrator PowerShell";
+  const program = SYSTEM_BIN.has(dirname(binary)) ? "kitshn" : binary.includes(" ") ? `"${binary}"` : binary;
+  return `sudo ${program} ssh install`;
+}
+
 /** Why `exec.ssh` does not work on this machine, or null when it does. */
 export async function sshProblem(
   data: string,
   platform: Platform,
   probe: () => Promise<boolean> = probeSshd,
   installedCa = sshdPaths(platform).ca,
+  binary = process.execPath,
 ): Promise<string | null> {
   const ca = readText(caFileOf(data))?.trim() ?? null;
   if (ca === null) return "kitshn sent no SSH CA yet";
   const installed = readText(installedCa)?.trim() ?? null;
-  const install =
-    platform === "win32" ? "kitshn ssh install in an administrator PowerShell" : "sudo kitshn ssh install";
+  const install = sshInstallCommand(platform, binary);
   if (installed === null) return `sshd does not trust kitshn yet: run ${install} once`;
   if (installed !== ca) return `the SSH CA of kitshn changed: run ${install} again`;
   if (!(await probe())) return "no sshd listens on 127.0.0.1:22";
@@ -159,7 +173,12 @@ export interface SshTrustIo {
   readonly sshd: (args: readonly string[]) => { readonly ok: boolean; readonly output: string };
   /** Makes a file that kitshn wrote belong to root (`chown 0:0`), so no other user can change what sshd trusts. */
   readonly own: (file: string) => void;
+  /** Makes the missing host keys of sshd (`ssh-keygen -A`). Only macOS gets it: a fresh Mac has none until Remote Login. */
+  readonly keygen?: () => { readonly ok: boolean; readonly output: string };
 }
+
+/** `sshd -T` on a Mac that never turned on Remote Login: it has no host keys yet. */
+const NO_HOST_KEYS = "no hostkeys available";
 
 /**
  * Makes sshd trust `ca`, the CA key line of kitshn: the CA file (root, 0644), then the config line (`sshdConfigChange`),
@@ -169,7 +188,13 @@ export interface SshTrustIo {
  */
 export function installSshTrust(ca: string, io: SshTrustIo): void {
   const { paths, platform } = io;
-  const effective = io.sshd(["-T"]);
+  let effective = io.sshd(["-T"]);
+  if (!effective.ok && effective.output.includes(NO_HOST_KEYS) && io.keygen !== undefined) {
+    const made = io.keygen();
+    if (!made.ok)
+      throw new Error(`ssh-keygen -A could not make the host keys of sshd: ${made.output.slice(-500)}`);
+    effective = io.sshd(["-T"]);
+  }
   if (!effective.ok) throw new Error(`sshd -T failed: ${effective.output.slice(-500)}`);
   const trusted = trustedCaOf(effective.output);
   if (trusted !== null && !sameCaPath(trusted, paths.ca, platform))
@@ -252,11 +277,11 @@ const run = (argv: readonly string[]) => {
  * the daemon of the user who ran sudo keeps, copies it to a file of root, and makes sshd trust it. It refuses a
  * machine whose sshd trusts another CA file, because sshd takes one `TrustedUserCAKeys`.
  */
-export function sshInstall(platform: Platform, args: readonly string[], env = process.env) {
+export async function sshInstall(platform: Platform, args: readonly string[], env = process.env) {
   if (platform === "win32") {
     const groups = spawnSync("whoami", ["/groups"], { encoding: "utf8", windowsHide: true }).stdout ?? "";
     if (!windowsElevated(groups)) fail("run kitshn ssh install in an administrator PowerShell.");
-  } else if (process.getuid?.() !== 0) fail("run it as root: sudo kitshn ssh install");
+  } else if (process.getuid?.() !== 0) fail(`run it as root: ${sshInstallCommand(platform)}`);
   const index = args.indexOf("--data");
   const user = env["SUDO_USER"];
   const data =
@@ -280,6 +305,7 @@ export function sshInstall(platform: Platform, args: readonly string[], env = pr
       // Known limit: Windows has no chown, so the files take the ACL of the sshd folder, which OpenSSH keeps for
       // administrators and SYSTEM. Revisit if sshd on Windows refuses the CA file for its permissions.
       own: platform === "win32" ? () => {} : (file) => chownSync(file, 0, 0),
+      ...(platform === "darwin" ? { keygen: () => run(["/usr/bin/ssh-keygen", "-A"]) } : {}),
     });
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
@@ -291,11 +317,19 @@ export function sshInstall(platform: Platform, args: readonly string[], env = pr
       : platform === "win32"
         ? run(["powershell", "-NoProfile", "-Command", "Restart-Service sshd"]).ok
         : run(["systemctl", "reload", "ssh"]).ok || run(["systemctl", "reload", "sshd"]).ok;
+  // launchd answers on port 22 only while Remote Login is on, so the probe tells whether it is.
+  const listening = await probeSshd();
   console.log(
     [
       `sshd trusts the SSH user CA of kitshn (${paths.ca}). exec.ssh logs in as the user that a certificate names.`,
       ...(reloaded ? [] : ["Reload sshd so it reads the new config."]),
-      ...(platform === "darwin" ? ["Turn on Remote Login in System Settings if it is off."] : []),
+      ...(listening
+        ? []
+        : platform === "darwin"
+          ? [
+              "Remote Login is off, so nothing listens on 127.0.0.1:22. Turn it on in System Settings > General > Sharing > Remote Login, or run: sudo systemsetup -setremotelogin on",
+            ]
+          : ["No sshd listens on 127.0.0.1:22 yet. Start the OpenSSH server."]),
       "Run this again when kitshn status says that the SSH CA of kitshn changed.",
     ].join("\n"),
   );

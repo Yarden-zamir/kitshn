@@ -7,7 +7,14 @@ import { OpTransportError, resultNotice } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall } from "./apply.ts";
 import { emptiedFolders } from "./model.ts";
-import { withCardHealth, type Call, type LiveEvent, type RoomsSnapshot, type RoomsSource } from "./source.ts";
+import {
+  withCardHealth,
+  withPlaceStatus,
+  type Call,
+  type LiveEvent,
+  type RoomsSnapshot,
+  type RoomsSource,
+} from "./source.ts";
 
 export type Load =
   | { readonly status: "loading" }
@@ -16,6 +23,10 @@ export type Load =
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A reloaded snapshot keeps the live machine states: `/api/state` does not carry them (`liveMachines`). */
+const keepLive = (next: RoomsSnapshot) => (current: RoomsSnapshot | null) =>
+  current?.liveMachines === undefined ? next : { ...next, liveMachines: current.liveMachines };
 
 const changeIdOf = (data: unknown): ChangeId | null =>
   isRecord(data) && typeof data.changeId === "string" ? (data.changeId as ChangeId) : null;
@@ -184,7 +195,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       return;
     }
     startTransition(() => {
-      setSnapshot(result.snapshot);
+      setSnapshot(keepLive(result.snapshot));
       setLoad({ status: "ready" });
     });
   };
@@ -193,6 +204,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (event.type === "card.health") {
       setSnapshot((current) =>
         current === null ? null : withCardHealth(current, event.cardId, event.health),
+      );
+      onEvent(event);
+      return;
+    }
+    if (event.type === "place.status") {
+      setSnapshot((current) =>
+        current === null ? null : withPlaceStatus(current, event.placeId, event.status),
       );
       onEvent(event);
       return;
@@ -307,7 +325,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
                 ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
                 : { next: null, failure: null };
           const commit = () => {
-            if (reloaded.next !== null) setSnapshot(reloaded.next);
+            if (reloaded.next !== null) setSnapshot(keepLive(reloaded.next));
             clearFlights();
             const lastResult = results.at(-1);
             setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));

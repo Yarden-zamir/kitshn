@@ -240,15 +240,18 @@ const CHECKS: readonly Check[] = [
       await page.getByRole("dialog", { name: item }).waitFor();
     }),
   ),
-  ...([false, true] as const).map((minted) =>
-    map(minted ? "add-machine-command" : "add-machine", async (page) => {
+  // The demo join goes on by itself: the place card lands after 6 s, the daemon reports after 14 s (demo.ts).
+  ...(["form", "command", "online"] as const).map((step) =>
+    map(step === "form" ? "add-machine" : `add-machine-${step}`, async (page) => {
       await page.getByRole("button", { name: "New" }).click();
       await page.getByRole("menuitem", { name: "Add machine" }).click();
       const join = page.getByRole("dialog", { name: "Add a machine" });
       await join.getByRole("group", { name: "Room" }).waitFor();
-      if (!minted) return;
+      if (step === "form") return;
       await join.getByRole("button", { name: "Make join command" }).click();
       await join.getByLabel("Join command", { exact: true }).waitFor();
+      if (step === "online")
+        await join.getByLabel("SSH install command", { exact: true }).waitFor({ timeout: 30_000 });
     }),
   ),
   map("room-matrix", async (page) => {

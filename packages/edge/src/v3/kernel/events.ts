@@ -1,7 +1,7 @@
 // The live events that the Durable Object pushes to open tabs over the Hibernatable WebSocket.
 // Events carry ids only: a tab reads the details through `/op`, `/api/state` or the Ask API, which check access.
 // `job.updated` also carries the job kind and its progress line, so a tab can draw the badge of a card it shows.
-import type { AskId, CardHealth, ChangeId, MemberId } from "@kitshn/core";
+import type { AskId, CardHealth, ChangeId, MemberId, PlaceLive } from "@kitshn/core";
 import type { JobKind, JobState } from "../db/schema.ts";
 
 export type LiveEvent =
@@ -22,7 +22,9 @@ export type LiveEvent =
       readonly progress: string | null;
     }
   /** The health of a Compose card changed (stats.ts); null when it is healthy again. */
-  | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null };
+  | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
+  /** A daemon reported its status, or its machine went offline (null). Only to the tabs that see the place card. */
+  | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
 /**
  * An event and the leaves whose tabs get it. Ask events go only to the caller and the approvers. `{ card }`: the

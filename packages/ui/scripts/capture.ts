@@ -70,6 +70,9 @@ type Shot =
   | "public-full"
   | "public-overview"
   | "join"
+  | "join-command"
+  | "join-live"
+  | "join-online"
   | "zone"
   | "new-room"
   | "lens-links"
@@ -94,6 +97,9 @@ const UI_SHOTS = [
   "hoist",
   "flight",
   "join",
+  "join-command",
+  "join-live",
+  "join-online",
   "zone",
   "new-room",
   "panels-menu",
@@ -339,6 +345,21 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     await page.getByRole("button", { name: "New" }).click();
     await page.getByRole("menuitem", { name: "Add machine" }).click();
     await page.getByRole("dialog", { name: "Add a machine" }).getByLabel("Name (optional)").fill("garage");
+  } else if (shot === "join-command" || shot === "join-live" || shot === "join-online") {
+    // The demo join goes on by itself: the place card lands after 6 s, the daemon reports after 14 s (demo.ts).
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "Add machine" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a machine" });
+    await dialog.getByLabel("Name (optional)").fill("garage");
+    await dialog.getByRole("button", { name: "Make join command" }).click();
+    await dialog.getByLabel("Join command", { exact: true }).waitFor();
+    if (shot === "join-live") {
+      await dialog.getByRole("button", { name: "Show command" }).waitFor({ timeout: 15_000 });
+      // A few seconds of creep, so the bar shows the connecting stage.
+      await page.waitForTimeout(4000);
+    }
+    if (shot === "join-online")
+      await dialog.getByLabel("SSH install command", { exact: true }).waitFor({ timeout: 30_000 });
   } else if (shot === "new-room") {
     await page.getByRole("button", { name: "New" }).click();
     await page.getByRole("menuitem", { name: "New Room" }).click();

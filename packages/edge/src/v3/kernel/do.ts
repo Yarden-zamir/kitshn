@@ -127,7 +127,10 @@ import {
   DEVICE_JOIN_PATH,
   JOIN_EXCHANGE_PATH,
   JOIN_REKEY_PATH,
+  cleanJoins,
   exchangeJoin,
+  nextJoinDue,
+  prewarmJoin,
   exchangeRekey,
   machineAdminRoute,
   resetKey,
@@ -1638,7 +1641,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   async publicJoin(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const context = this.joinContext(loadGraph(this.ctx.storage.sql), Date.now());
-    if (path === JOIN_EXCHANGE_PATH) return this.settle(await exchangeJoin(request, context));
+    if (path === JOIN_EXCHANGE_PATH) {
+      const response = await this.settle(await exchangeJoin(request, context));
+      // A trade can leave the pre-made token of a refused code for the alarm to delete.
+      await this.scheduleAlarm(null);
+      return response;
+    }
     if (path === JOIN_REKEY_PATH) return this.settle(await exchangeRekey(request, context));
     if (path === DEVICE_JOIN_PATH)
       return this.settle(
@@ -1971,6 +1979,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
     });
+    if (name === "machine.join" && outcome.result.ok) {
+      // The Access service token propagates while the user copies and runs the join command.
+      const { token } = outcome.result.data as { readonly token: string };
+      await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
+    }
     this.publish(outcome.events);
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
@@ -2069,6 +2082,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A5: an expired Pass that no daemon redeemed ends its Job, so the Job never stays queued.
     const pass = store.nextPassExpiry(sql);
     const passkeyCli = nextPasskeyCliExpiry(sql);
+    // Skip join-orphan wakeups when no Cloudflare account API is configured, so missing credentials never spin alarms.
+    const join = this.accountApi() !== null ? nextJoinDue(sql) : null;
     const times = [
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
@@ -2076,6 +2091,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
       pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
       passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
+      join,
     ].filter((time): time is number => time !== null);
     if (times.length === 0) return;
     const next = Math.min(...times);
@@ -2172,6 +2188,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.pushOfflineMachines(now);
       } catch (offlineError) {
         console.error("v3 offline pushes failed", offlineError);
+      }
+      try {
+        await cleanJoins(this.ctx.storage.sql, this.accountApi(), now);
+      } catch (joinError) {
+        console.error("v3 unused join codes not cleaned", joinError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);
