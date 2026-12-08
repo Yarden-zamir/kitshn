@@ -355,6 +355,25 @@ describe("over the Worker", () => {
     ).toBeTruthy();
   });
 
+  it("Backups says that backups are off and holds Back up now and Restore while the Worker has them off", async () => {
+    const http = worker({
+      "GET /api/plugins": pluginsBody,
+      "GET /api/jobs": {
+        jobs: [job("j1", "backup", "succeeded", "snapshot 1 GB", { runId: "run-1", paths: ["data"] })],
+      },
+    });
+    render(<BackupsPanel source={source} graph={graph} onClose={noop} />);
+    expect(await screen.findByText(/Backups are off on this kitshn/)).toBeTruthy();
+    const riffle = screen.getByRole("region", { name: "Backups of riffle" });
+    expect((within(riffle).getByRole("button", { name: "Back up now" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((within(riffle).getByRole("button", { name: "Restore…" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(http.sent.some((each) => each.route.startsWith("POST"))).toBe(false);
+  });
+
   it("Machines reads /api/machines, and + Add machine opens the join dialog", async () => {
     worker({
       "GET /api/machines": {

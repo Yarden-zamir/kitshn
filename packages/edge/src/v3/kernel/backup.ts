@@ -2,14 +2,14 @@
 // `backup.restore` record a `jobs` row and send the job to the daemon of the card's place over `/connect`. The daemon
 // runs the backup hook of the card's plugin (capability 7) and answers with `jobResult`, which ends the row
 // (connect.ts). `backup.list` reads those rows back. The alarm of the Durable Object starts the daily run (K-1817).
-import type { CardId } from "@kitshn/core";
+import type { CardId, Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import { COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
-import type { ConnectBridge } from "./connect.ts";
+import { placeOfClient, type ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { pauseModeOf } from "./op.ts";
 
@@ -24,6 +24,55 @@ export const DAILY_BACKUP_DAY_KEY = "backup_last_daily_date";
 export const BUCKET_BYTES_KEY = "backup_bucket_bytes";
 /** The caller of the jobs of the daily run; History and diagnostics show it as is. */
 export const DAILY_BACKUP_CALLER = "kitshn";
+
+/**
+ * K-1814: a backup or restore job lets its machine reach the repository for at most this long, so a row that stays
+ * `running` (a lost `jobResult` without a daemon restart) does not keep the repository open.
+ */
+export const BACKUP_ACCESS_MS = 24 * 60 * 60 * 1000;
+
+export type BackupAccess =
+  { readonly ok: true } | { readonly ok: false; readonly status: 403 | 503; readonly message: string };
+
+/**
+ * K-1814: whether the machine of the Access service token `clientId` may reach the restic repository `repository`
+ * now: backups are on, the repository is a card that runs on that machine, and that machine runs a backup or restore
+ * job of the card. Read on each request, so a move or an ended job closes the repository at once.
+ */
+export function backupAccess(
+  sql: SqlStorage,
+  graph: Graph,
+  enabled: boolean,
+  clientId: string,
+  repository: string,
+  now: number,
+): BackupAccess {
+  if (!enabled)
+    return {
+      ok: false,
+      status: 503,
+      message: "Backups are off on this kitshn: set KITSHN_V3_BACKUP=1 and KITSHN_BACKUP_KEY (K-1815).",
+    };
+  const place = placeOfClient(graph, clientId);
+  if (place === null || place.key === null)
+    return { ok: false, status: 403, message: "This service token is no machine of kitshn." };
+  const refused = {
+    ok: false,
+    status: 403,
+    message: `The machine ${place.placeId} runs no backup or restore of ${repository} now (K-1814).`,
+  } as const;
+  if (graph.cards.get(repository as CardId)?.placeId !== place.placeId) return refused;
+  const running = sql
+    .exec(
+      `SELECT 1 FROM jobs WHERE card_id = ? AND place_id = ? AND kind IN ('backup', 'restore')
+         AND state = 'running' AND created_at > ? LIMIT 1`,
+      repository,
+      place.placeId,
+      now - BACKUP_ACCESS_MS,
+    )
+    .toArray();
+  return running.length > 0 ? { ok: true } : refused;
+}
 
 /** The part of an R2 bucket that the size guard reads. */
 export interface BucketLister {

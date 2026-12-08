@@ -64,7 +64,16 @@ import {
   type ContentAnswer,
   type ContentRequest,
 } from "./content.ts";
-import { backups, dailyBackupCards, nextDailyBackupAt, type Backups, type BucketLister } from "./backup.ts";
+import {
+  BACKUP_PLUGIN,
+  backupAccess,
+  backups,
+  dailyBackupCards,
+  nextDailyBackupAt,
+  type BackupAccess,
+  type Backups,
+  type BucketLister,
+} from "./backup.ts";
 import { deployPlugin, getBundleRecord, putBundleRecord, sweepExpiredBundles } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import {
@@ -715,7 +724,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registry(): Registry {
     if (this.registryOnce === undefined) {
       const slots = this.createPlugins(this.ctx.storage.sql);
-      this.offOnce = slots.filter(isPluginOff);
+      this.offOnce = [
+        ...slots.filter(isPluginOff),
+        ...(this.backupKey() === null
+          ? [
+              {
+                kind: BACKUP_PLUGIN,
+                off: "Set KITSHN_V3_BACKUP=1 and KITSHN_BACKUP_KEY on the Worker (K-1815).",
+              },
+            ]
+          : []),
+      ];
       this.registryOnce = createRegistry([
         ...slots.filter((slot): slot is Plugin => !isPluginOff(slot)),
         ...this.kernelPlugins(),
@@ -1390,6 +1409,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return place !== null && place.key !== null && place.placeId === bundle.placeId;
   }
 
+  /** RPC of the Worker (K-1814): whether the machine of `clientId` may reach the restic repository `repository` now. */
+  authorizeBackup(clientId: string, repository: string): BackupAccess {
+    const sql = this.ctx.storage.sql;
+    return backupAccess(sql, loadGraph(sql), this.backupKey() !== null, clientId, repository, Date.now());
+  }
+
   /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
   contentAudiences(): string[] {
     return accessAudiences(this.ctx.storage.sql);
@@ -1932,6 +1957,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       registry: this.registryFor(name, input),
+      off: this.offOnce,
       body,
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
