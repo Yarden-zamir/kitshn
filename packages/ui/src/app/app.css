@@ -238,30 +238,30 @@ body,
     animation: none;
   }
 }
-/* Inbox and its map toggle as one split control: the toggle (in its tooltip anchor) shares the Inbox border. */
-.btn-pair {
-  display: inline-flex;
+/* The hamburger stays at the right end of its row, also when a phone wraps the topbar. */
+.topbar > .tip-anchor:has(> .top-menu) {
+  margin-left: auto;
 }
-.btn-pair > .btn:has(+ .tip-anchor) {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
+/* The menu at the right end of the topbar grows from its right corner. */
+.menu.end {
+  transform-origin: top right;
 }
-.btn-pair > .tip-anchor {
-  margin-left: calc(-1 * var(--bw));
+/* The map renders its lens menu here (RoomsMap `lensHost`): the slot itself takes no box in the topbar row. */
+.lens-slot {
+  display: contents;
 }
-.btn-pair > .tip-anchor > .btn {
+/* The Inbox icon carries its count on its corner, so the button keeps its square. */
+.top-inbox {
   position: relative;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
 }
-/* Off: a strike through the eye, so the state does not rest on the color alone. */
-.btn-pair > .tip-anchor > .btn[aria-pressed="false"]::after {
-  content: "";
+.top-inbox .badge {
   position: absolute;
-  width: 1rem;
-  height: var(--bw);
-  background: currentColor;
-  rotate: -45deg;
+  top: -7px;
+  right: -8px;
+  min-width: 1.1rem;
+  line-height: 1.1rem;
+  text-align: center;
+  border: var(--bw) solid var(--surface);
 }
 
 /* The items of the topbar `+` menu: an icon before each label. */

@@ -88,7 +88,7 @@ async function openCard(page: Page, title: string) {
 }
 
 async function openPanel(page: Page, name: string) {
-  await page.getByRole("button", { name: "Panels ▾" }).click();
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.getByRole("menuitem", { name }).click();
   const panel = page.getByRole("dialog", { name: new RegExp(`^${name}`) });
   await panel.waitFor();
@@ -114,13 +114,37 @@ async function apart(page: Page, a: string, b: string) {
   if (boxA && boxB && overlaps(boxA, boxB)) throw new Error(`${a} overlaps ${b}`);
 }
 
-/** Opens the lens dock (on a phone, the sheet from the pager) on a base lens. */
+/** Fails when a shown element passes any edge of the window. */
+async function inWindow(page: Page, selector: string) {
+  const box = await page.locator(selector).boundingBox();
+  const size = page.viewportSize();
+  if (!box || !size) throw new Error(`no ${selector}`);
+  if (
+    box.x < 0 ||
+    box.y < 0 ||
+    box.x + box.width > size.width + 0.5 ||
+    box.y + box.height > size.height + 0.5
+  )
+    throw new Error(`${selector} passes the window: ${JSON.stringify(box)}`);
+}
+
+/** Opens the lens popover from the Eye button of the topbar on a base lens. */
 async function openLens(page: Page, lens: "Links" | "Access" | "Placement") {
-  const pagerLens = page.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Lens:/ });
-  if (await pagerLens.isVisible()) await pagerLens.click();
-  const dock = page.getByRole("toolbar", { name: "Lenses" });
-  await dock.getByRole("button", { name: new RegExp(`^${lens} lens`) }).click();
-  return dock;
+  await page
+    .locator(".topbar")
+    .getByRole("button", { name: /^Lens: / })
+    .click();
+  const menu = page.getByRole("dialog", { name: "Lenses" });
+  await menu.getByRole("button", { name: new RegExp(`^${lens} lens`) }).click();
+  return menu;
+}
+
+/** The open lens popover sits inside the window, below the topbar, clear of the pager and the highlight pill. */
+async function lensMenuClear(page: Page) {
+  await inWindow(page, ".lens-pop");
+  await apart(page, ".lens-pop", ".topbar");
+  await apart(page, ".lens-pop", ".pager");
+  await apart(page, ".lens-pop", ".who-dock");
 }
 
 /** Highlights dana from the Who panel and leaves the pill alone on the map. */
@@ -293,7 +317,6 @@ const CHECKS: readonly Check[] = [
   map("who-pill", async (page) => {
     await focusDana(page);
     await apart(page, ".who-dock", ".pager");
-    await apart(page, ".who-dock", ".lens-dock");
     const pill = await page.locator(".who-dock").boundingBox();
     const tools = await page.locator(".map-tools").boundingBox();
     const name = await page.locator(".who-pill-main .clip").boundingBox();
@@ -305,10 +328,16 @@ const CHECKS: readonly Check[] = [
     if (name.width < 28)
       throw new Error(`the highlight pill name was crushed to ${Math.round(name.width)}px`);
   }),
-  // Each lens with its dock, which on a phone is a sheet above the pager.
+  // The topbar keeps every control inside the window, and the hamburger menu opens from its right end inside it.
+  map("topbar-menu", async (page) => {
+    await inWindow(page, ".topbar");
+    await page.locator(".topbar").getByRole("button", { name: "Menu", exact: true }).click();
+    await inWindow(page, ".menu");
+  }),
+  // Each lens with its popover open below the topbar Eye button.
   map("lens-links", async (page) => {
     await openLens(page, "Links");
-    await apart(page, ".lens-dock", ".pager");
+    await lensMenuClear(page);
   }),
   // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
   map("lens-marks-placement", async (page) => {
@@ -320,40 +349,33 @@ const CHECKS: readonly Check[] = [
     await tilesApart(page);
   }),
   map("lens-marks-access-member", async (page) => {
-    const dock = await openLens(page, "Access");
-    await dock.getByRole("button", { name: /^Who/ }).click();
+    const menu = await openLens(page, "Access");
+    await menu.getByRole("button", { name: /^Who/ }).click();
     await page.getByRole("menuitem", { name: /^dana/ }).click();
     await tilesApart(page);
   }),
   map("lens-placement", async (page) => {
-    const dock = await openLens(page, "Placement");
-    await dock.getByRole("button", { name: /^Where/ }).click();
+    const menu = await openLens(page, "Placement");
+    await menu.getByRole("button", { name: /^Machine/ }).click();
     await page.getByRole("menuitem", { name: "@studio" }).click();
-    await apart(page, ".lens-dock", ".pager");
+    await lensMenuClear(page);
   }),
-  // A Member picked in the Access lens shows the pill too: on a phone the open sheet hides it, so the pill, the sheet
-  // and the pager never cover each other.
+  // A Member picked in the Access lens shows the pill too: the popover, the pill and the pager never cover each other.
   map("lens-access-member", async (page) => {
-    const dock = await openLens(page, "Access");
-    await dock.getByRole("button", { name: /^Who/ }).click();
+    const menu = await openLens(page, "Access");
+    await menu.getByRole("button", { name: /^Who/ }).click();
     await page.getByRole("menuitem", { name: /^dana/ }).click();
-    await apart(page, ".lens-dock", ".pager");
-    await apart(page, ".who-dock", ".lens-dock");
+    await lensMenuClear(page);
     await apart(page, ".who-dock", ".pager");
     await apart(page, ".who-dock", ".map-tools");
-    const sheet = await page.locator(".lens-dock.sheet").isVisible();
-    if (sheet && (await page.locator(".who-dock").isVisible()))
-      throw new Error("the highlight pill shows under the open lens sheet");
   }),
-  map("who-pill-lens-sheet", async (page) => {
+  map("who-pill-lens-menu", async (page) => {
     await focusDana(page);
-    const pagerLens = page.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Lens:/ });
-    if (!(await pagerLens.isVisible())) return;
-    await pagerLens.click();
-    await page.getByRole("toolbar", { name: "Lenses" }).waitFor();
-    if (await page.locator(".who-dock").isVisible())
-      throw new Error("the highlight pill shows under the open lens sheet");
-    await apart(page, ".lens-dock", ".pager");
+    await page
+      .locator(".topbar")
+      .getByRole("button", { name: /^Lens: / })
+      .click();
+    await lensMenuClear(page);
   }),
   map("who-group-edit", async (page) => {
     const panel = await openWho(page);
@@ -424,7 +446,7 @@ const CHECKS: readonly Check[] = [
  */
 function measure(): string[] {
   const BOXES =
-    ".panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar, .pager, .lens-dock, .who-dock";
+    ".panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar, .pager, .lens-pop, .who-dock";
   const ALLOWED_SCROLL = ".history-cats, .stream-lines, pre";
   const describe = (el: Element) => {
     const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);

@@ -68,7 +68,7 @@ describe("memberSummaries", () => {
       filterMembers(rows, query, filter).map((row) => row.member.name);
     expect(names("", "set")).toEqual(["agents", "family", "owners"]);
     expect(names("", "everyone")).toEqual(["Everyone"]);
-    expect(names("", "place")).toEqual(["t3 on studio"]);
+    expect(names("", "place")).toEqual(["agent on pi", "t3 on studio"]);
     expect(names("example/riffle", "repo")).toEqual(["example/riffle"]);
     // `family` holds sam.
     expect(names("sam", "set")).toEqual(["family"]);

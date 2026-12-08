@@ -161,29 +161,36 @@ describe("pending moves on the map", () => {
     expect(previews.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("hides the moves on the map from the toggle next to Inbox, and keeps the Inbox", async () => {
+  const openLenses = async () => {
+    await userEvent.click(screen.getByRole("button", { name: /^Lens: / }));
+    return screen.getByRole("dialog", { name: "Lenses" });
+  };
+
+  it("hides the moves on the map from the Pending moves switch of the lens menu, and keeps the Inbox", async () => {
     renderApp(true);
     await screen.findByRole("button", { name: /^docs waits to move/ });
     const inbox = screen.getByRole("button", { name: /^Inbox/ });
-    const inboxCount = inbox.textContent;
-    const toggle = screen.getByRole("button", { name: "Pending moves on map" });
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    const inboxName = inbox.getAttribute("aria-label");
+    const toggle = within(await openLenses()).getByRole("switch", {
+      name: /^Pending moves/,
+    }) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
 
     await userEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.checked).toBe(false);
     expect(screen.queryByRole("button", { name: /waits to move/ })).toBeNull();
     expect(document.querySelectorAll(".pending-line, .pending-sticker, .pending-out")).toHaveLength(0);
-    expect(inbox.textContent).toBe(inboxCount);
+    expect(inbox.getAttribute("aria-label")).toBe(inboxName);
 
     await userEvent.click(toggle);
     expect(await screen.findByRole("button", { name: /^docs waits to move/ })).toBeTruthy();
   });
 
-  it("shows no map toggle while no move waits", async () => {
+  it("shows no Pending moves switch while no move waits", async () => {
     renderApp();
     await room("Home lab");
     expect(screen.getByRole("button", { name: /^Inbox/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Pending moves on map" })).toBeNull();
+    expect(within(await openLenses()).queryByRole("switch", { name: /^Pending moves/ })).toBeNull();
   });
 });
 

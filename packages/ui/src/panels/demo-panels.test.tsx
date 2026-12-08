@@ -17,7 +17,7 @@ function renderApp(patch: (source: RoomsSource) => RoomsSource = (source) => sou
 
 async function openPanel(label: string) {
   await screen.findByRole("region", { name: "Room Games" });
-  await userEvent.click(screen.getByRole("button", { name: "Panels ▾" }));
+  await userEvent.click(screen.getByRole("button", { name: "Menu" }));
   await userEvent.click(
     within(screen.getByRole("menu", { name: "Panels" })).getByRole("menuitem", { name: label }),
   );
@@ -483,7 +483,7 @@ describe("Settings", () => {
 
     await userEvent.click(within(display).getByRole("button", { name: "Dark" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(screen.getByRole("button", { name: "Theme: Dark" })).toBeTruthy();
+    expect(within(display).getByRole("button", { name: "Dark" }).getAttribute("aria-pressed")).toBe("true");
 
     await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
     const again = await openPanel("Settings");
@@ -530,7 +530,7 @@ describe("panel menu", () => {
       load: async () => ({ ...(await source.load()), admin: false }),
     }));
     await screen.findByRole("region", { name: "Room Games" });
-    await userEvent.click(screen.getByRole("button", { name: "Panels ▾" }));
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
     const items = within(screen.getByRole("menu", { name: "Panels" })).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       // History stays: a viewer reads the jobs and Asks that they reach.

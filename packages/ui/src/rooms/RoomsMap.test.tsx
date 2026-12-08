@@ -793,35 +793,37 @@ describe("Folders", () => {
 });
 
 describe("canvas lenses", () => {
-  const lensButton = (name: string) =>
-    within(screen.getByRole("toolbar", { name: "Lenses" })).getByRole("button", {
-      name: new RegExp(`^${name} lens`),
-    });
+  const eye = () => screen.getByRole("button", { name: /^Lens: / });
+  const currentLens = () => eye().getAttribute("aria-label")?.slice("Lens: ".length);
+  const openLenses = async () => {
+    await userEvent.click(eye());
+    return screen.getByRole("dialog", { name: "Lenses" });
+  };
 
   it("switches lenses by key, keeps the Who pick in step with Access, and steps back with Escape", async () => {
     renderApp();
     await room("Games");
     await userEvent.keyboard("2");
-    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    expect(currentLens()).toBe("Links");
     expect(document.querySelector(".lens-edges")).not.toBeNull();
     // A Who panel pick from Links shows Access on that Member, with the pill; clearing it goes back to Links.
     const who = await openWho();
     await focusOnMap(who, "sam");
-    expect(lensButton("Access").getAttribute("aria-pressed")).toBe("true");
+    expect(currentLens()).toBe("Access");
     expect(mapTile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
     expect(pill()?.getAttribute("aria-label")).toMatch(/^sam, /);
     await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
     expect(pill()).toBeNull();
     expect(who.classList.contains("lens")).toBe(false);
-    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    expect(currentLens()).toBe("Links");
     // Escape on the map clears a pick the same way, then steps back from Links to Clean.
     await focusOnMap(who, "sam");
     await userEvent.click(within(who).getByRole("button", { name: "Close" }));
     await userEvent.keyboard("{Escape}");
     expect(pill()).toBeNull();
-    expect(lensButton("Links").getAttribute("aria-pressed")).toBe("true");
+    expect(currentLens()).toBe("Links");
     await userEvent.keyboard("{Escape}");
-    expect(lensButton("Clean").getAttribute("aria-pressed")).toBe("true");
+    expect(currentLens()).toBe("Clean");
     expect(sessionStorage.getItem("kitshn.ui.lens.v1")).toBe(JSON.stringify({ id: "clean" }));
   });
 
@@ -829,25 +831,31 @@ describe("canvas lenses", () => {
     renderApp();
     await room("Games");
     await userEvent.keyboard("3");
-    const dock = screen.getByRole("toolbar", { name: "Lenses" });
-    await userEvent.click(within(dock).getByRole("button", { name: /^Who/ }));
+    const lenses = await openLenses();
+    await userEvent.click(within(lenses).getByRole("button", { name: /^Who/ }));
     await userEvent.click(screen.getByRole("menuitem", { name: "sam" }));
+    // A pick in the menu of the popover keeps the popover open.
+    expect(screen.getByRole("dialog", { name: "Lenses" })).toBe(lenses);
     expect(pill()?.getAttribute("aria-label")).toMatch(/^sam, /);
     expect(mapTile(/^minecraft/).querySelector(".tier-mark")?.textContent).toBe("CTRL");
     await userEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
     expect(pill()).toBeNull();
-    expect(lensButton("Access").getAttribute("aria-pressed")).toBe("true");
-    expect(within(dock).getByRole("button", { name: /^Who/ }).textContent).toContain("Overview");
+    expect(currentLens()).toBe("Access");
+    // The press on the pill closed the popover, though the pill keeps its presses from the map.
+    expect(screen.queryByRole("dialog", { name: "Lenses" })).toBeNull();
+    expect(within(await openLenses()).getByRole("button", { name: /^Who/ }).textContent).toContain(
+      "Overview",
+    );
   });
 
-  it("starts no marquee and no fit from a press or double-click on the lens dock", async () => {
+  it("starts no marquee and no fit from a press or double-click on the lens popover", async () => {
     renderApp();
     await room("Games");
     const mapEl = screen.getByRole("application", { name: "Rooms map" });
     const worldEl = document.querySelector(".world") as HTMLElement;
     fireEvent.wheel(mapEl, { deltaX: -60, deltaY: -20 });
     const before = worldEl.style.transform;
-    const dock = screen.getByRole("toolbar", { name: "Lenses" });
+    const dock = await openLenses();
     fireEvent.doubleClick(dock);
     expect(worldEl.style.transform).toBe(before);
     fireEvent.pointerDown(dock, { button: 0, clientX: 10, clientY: 10 });
@@ -909,8 +917,7 @@ describe("canvas lenses", () => {
     renderApp();
     await room("Games");
     await userEvent.keyboard("3");
-    const dock = screen.getByRole("toolbar", { name: "Lenses" });
-    await userEvent.click(within(dock).getByRole("button", { name: /^Who/ }));
+    await userEvent.click(within(await openLenses()).getByRole("button", { name: /^Who/ }));
     await userEvent.click(screen.getByRole("menuitem", { name: "sam" }));
     const before = pill()?.getAttribute("aria-label");
     expect(before).toMatch(/^sam, \d+ rooms?: open in Who$/);
@@ -919,10 +926,55 @@ describe("canvas lenses", () => {
     expect(mapTile(/^minecraft/).querySelector(".lens-pips")).toBeNull();
   });
 
+  it("picks a lens from the Eye popover, takes the lens keys inside it, and closes it on Escape before the lens steps back", async () => {
+    renderApp();
+    await room("Games");
+    const lenses = await openLenses();
+    expect(eye().getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(within(lenses).getByRole("button", { name: /^Links lens/ }));
+    expect(currentLens()).toBe("Links");
+    expect(within(lenses).getByRole("region", { name: "Show" })).toBeTruthy();
+    await userEvent.keyboard("4");
+    expect(currentLens()).toBe("Placement");
+    expect(within(lenses).getByRole("switch", { name: "Problems only" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Lenses" })).toBeNull();
+    expect(currentLens()).toBe("Placement");
+    expect(document.activeElement).toBe(eye());
+    // The `×` beside the Eye goes back to Clean in one click.
+    await userEvent.click(screen.getByRole("button", { name: "Back to Clean lens" }));
+    expect(currentLens()).toBe("Clean");
+    expect(screen.queryByRole("button", { name: "Back to Clean lens" })).toBeNull();
+  });
+
+  it("takes the overlay keys and the lens keys from a focused switch, and closes when the focus leaves or ⌘K opens", async () => {
+    renderApp();
+    await room("Games");
+    let lenses = await openLenses();
+    await userEvent.keyboard("4");
+    const problems = within(lenses).getByRole("switch", { name: "Problems only" });
+    act(() => problems.focus());
+    // A switch takes no typed text, so the lens keys still work; the pressed lens takes the focus of the gone switch.
+    await userEvent.keyboard("2");
+    expect(currentLens()).toBe("Links");
+    expect(lenses.contains(document.activeElement)).toBe(true);
+    const env = () => within(lenses).getByRole<HTMLInputElement>("switch", { name: /^Env alerts/ });
+    const envOn = env().checked;
+    await userEvent.keyboard("{Shift>}E{/Shift}");
+    expect(env().checked).toBe(!envOn);
+    // Focus that leaves the popover closes it, so its Escape can never reach the map behind it.
+    act(() => screen.getByRole("searchbox", { name: "Search cards" }).focus());
+    expect(screen.queryByRole("dialog", { name: "Lenses" })).toBeNull();
+    lenses = await openLenses();
+    await userEvent.keyboard("{Meta>}k{/Meta}");
+    expect(screen.queryByRole("dialog", { name: "Lenses" })).toBeNull();
+    expect(currentLens()).toBe("Links");
+  });
+
   it("ignores lens keys typed into a field", async () => {
     renderApp();
     await room("Games");
     await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "3");
-    expect(lensButton("Clean").getAttribute("aria-pressed")).toBe("true");
+    expect(currentLens()).toBe("Clean");
   });
 });

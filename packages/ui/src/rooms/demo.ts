@@ -245,6 +245,7 @@ export function demoGraph(now: number): GraphInput {
       person("sam", "sam"),
       leaf("claude-laptop", "claude-laptop", "token"),
       leaf("t3-studio", "t3 on studio", "place", "studio"),
+      leaf("pi-agent", "agent on pi", "place", "pi"),
       leaf("riffle-repo", "example/riffle", "repo"),
       leaf("ops-bot", "ops bot", "token"),
       set("family", "family", ["dana", "sam"]),
@@ -277,6 +278,8 @@ export function demoGraph(now: number): GraphInput {
       wire("w-video-dana", "card:trip-video", "dana", "view", { endsAt: now + 24 * 60 * MINUTE }),
       // The machine studio uses photos on pi: a peer link that the Links lens draws.
       wire("w-photos-studio", "card:photos", "t3-studio", "use"),
+      // The machine pi uses the apps of Home lab on studio through one Room Wire: one peer link to the Room.
+      wire("w-home-pi", "room:home-lab", "pi-agent", "use"),
       // A public site: anyone, signed in or not, views it.
       wire("w-trek-everyone", "card:trek-site", EVERYONE_MEMBER_ID, "view"),
       // The top Room: the ops bot runs every op on every card and opens no site.

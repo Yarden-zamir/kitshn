@@ -202,6 +202,7 @@ describe("rooms view model", () => {
       "claude-laptop:use",
       "dana:view",
       "family:use",
+      "pi-agent:use",
       "you:control",
     ]);
   });

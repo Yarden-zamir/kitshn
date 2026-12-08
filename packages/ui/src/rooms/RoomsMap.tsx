@@ -34,6 +34,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { createPortal } from "react-dom";
 import { readUiPrefs, useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -52,11 +53,11 @@ import type { AppEnvCheck } from "@kitshn/edge/store-env";
 import { canCheckEnv, type StoresSource } from "../viewers/stores.ts";
 import {
   BASE_LENS_IDS,
-  LENS_LABEL,
   baseLens,
-  cardAnchors,
+  cardEnd,
+  edgeAnchors,
+  endCard,
   escapeLens,
-  focusLens,
   lensFilterSet,
   liveLens,
   needsEnvChecks,
@@ -64,10 +65,11 @@ import {
   readLens,
   writeLens,
   type BaseLens,
+  type EdgeEnd,
   type TileLens,
 } from "./lenses.ts";
-import { LensDock } from "./LensDock.tsx";
-import { LensOverlay, useHoverCard } from "./LensOverlay.tsx";
+import { LensMenu } from "./LensMenu.tsx";
+import { LensOverlay, useFocusLens, useHoverEnd } from "./LensOverlay.tsx";
 import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
@@ -321,6 +323,7 @@ const MODES = [
 ] as const;
 type Mode = (typeof MODES)[number]["value"];
 const NO_CARDS: ReadonlySet<CardId> = new Set();
+const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
 const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
 const NO_NEEDS: Readonly<Record<string, readonly CardId[]>> = {};
@@ -514,6 +517,8 @@ export interface RoomsMapProps {
   /** Opens the New Member wizard from the Wire editor of the Access Matrix, with its target and level. */
   readonly onNewMember?: (target: Target, level: Level) => void;
   readonly ref?: Ref<RoomsMapHandle>;
+  /** The topbar slot of the lens menu (its Eye button); the map renders the menu there through a portal. */
+  readonly lensHost?: HTMLElement | null;
 }
 
 const NO_ASKS: readonly AskView[] = [];
@@ -526,7 +531,7 @@ export interface RoomsMapHandle {
   readonly focusRoom: (roomId: RoomId) => void;
   /** Highlights where a Member reaches. null clears it. */
   readonly highlight: (memberId: MemberId | null) => void;
-  /** Switches the canvas lens (lenses.ts), as the lens dock does. */
+  /** Switches the canvas lens (lenses.ts), as the lens menu of the topbar does. */
   readonly setLens: (lens: BaseLens) => void;
   /**
    * A pointer press on a Member outside the map (a row of the Who panel). Past the drag slop it becomes a drag that
@@ -579,6 +584,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onInspectMember,
     onNewMember,
     ref,
+    lensHost,
   } = props;
   const viewport = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
@@ -627,7 +633,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const lens = useMemo(() => liveLens(lensSlot.lens, graph), [lensSlot.lens, graph]);
   useEffect(() => writeLens(lensSlot.lens), [lensSlot.lens]);
   const setLens = useCallback((next: BaseLens) => setLensSlot({ lens: next, beforeWho: null }), []);
-  /** The Member of the Access lens is the Who highlight: the Who panel, its pill and the lens dock set one state. */
+  /** The Member of the Access lens is the Who highlight: the Who panel, its pill and the lens menu set one state. */
   const who = lens.id === "access" ? lens.memberId : null;
   const setWho = useCallback(
     (next: MemberId | null | ((current: MemberId | null) => MemberId | null)) =>
@@ -645,7 +651,6 @@ export function RoomsMap(props: RoomsMapProps) {
     [],
   );
   useEffect(() => onHighlightChange?.(who), [who]);
-  const [lensSheet, setLensSheet] = useState(false);
   const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
@@ -678,8 +683,6 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The pan speed of the last moves, in px per ms, and when the last move came. */
   const velocity = useRef({ x: 0, y: 0, at: 0 });
   const phone = usePhone();
-  // The phone lens sheet yields to the pick bar of a touch selection, and is shut on a wider screen.
-  const lensSheetOpen = phone && lensSheet && picking === null;
   /** Where a press outside the open Folder window started: a click there (no drag) closes the window. */
   const outsidePress = useRef<Point | null>(null);
 
@@ -698,7 +701,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const asksToAnswer = asksGiven ?? NO_ASKS;
   const myAsks = myAsksGiven ?? NO_ASKS;
-  /** The Pending overlay (the lens dock, or the topbar toggle next to Inbox) hides the moves on the map; the Inbox keeps them. */
+  /** The Pending overlay (a switch of the lens menu, or `⇧P`) hides the moves on the map; the Inbox keeps them. */
   const { pendingOnMap, envAlerts } = uiPrefs;
   const overlays = useMemo(() => ({ pendingMoves: pendingOnMap, envAlerts }), [pendingOnMap, envAlerts]);
   const everyPending = useMemo(
@@ -770,18 +773,23 @@ export function RoomsMap(props: RoomsMapProps) {
     () => prepareLens({ graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity }),
     [graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity],
   );
-  /** The cards whose hover changes the lens: the ends of its edges, or the machines of Placement. */
-  const hoverable = useMemo<ReadonlySet<CardId>>(() => {
-    if (lens.id === "access") return NO_CARDS;
+  /** What a hover changes the lens on: the ends of its edges and the cards they light, or the machines of Placement. */
+  const hoverable = useMemo<ReadonlySet<EdgeEnd>>(() => {
+    if (lens.id === "access") return NO_ENDS;
     if (lens.id === "placement")
       return new Set(
-        [...graph.cards.values()].filter((card) => card.kind === "place").map((card) => card.id),
+        [...graph.cards.values()].filter((card) => card.kind === "place").map((card) => cardEnd(card.id)),
       );
-    return new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to]));
+    const ends = new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to, ...edge.cards.map(cardEnd)]));
+    // A Folder whose card has an edge: the edge ends on its tile, so pointing at the tile focuses it.
+    for (const [folder, cards] of prepared.folderCards)
+      if (cards.some((cardId) => ends.has(cardEnd(cardId)))) ends.add(folder);
+    return ends;
   }, [lens.id, graph, prepared]);
-  const hover = useHoverCard(hoverable);
-  const focus = hover ?? (selection.size === 1 ? [...selection][0]! : null);
-  const resolved = useMemo(() => focusLens(prepared, focus), [prepared, focus]);
+  const hover = useHoverEnd(hoverable);
+  const focus = hover ?? (selection.size === 1 ? cardEnd([...selection][0]!) : null);
+  const focusCard = focus === null ? null : endCard(focus);
+  const resolved = useFocusLens(prepared, focus);
   const highlight = resolved.highlight;
   const tileOf = (cardId: CardId): TileLens | undefined => resolved.tiles.get(cardId);
   /** A Folder dims when the highlight misses it and all its cards, or when the lens dims every card in it. */
@@ -811,7 +819,7 @@ export function RoomsMap(props: RoomsMapProps) {
   );
   const wantChecks =
     envCheck !== undefined &&
-    needsEnvChecks(lens, overlays, focus === null ? undefined : graph.cards.get(focus));
+    needsEnvChecks(lens, overlays, focusCard === null ? undefined : graph.cards.get(focusCard));
   /** The map that the last started checks are for. A started fetch finishes even when the lens stops wanting it (the
    * pointer left the card), so a quick hover never fetches again; only a newer map or unmount drops its answer. */
   const checkedFor = useRef<{ readonly graph: Graph; readonly key: string } | null>(null);
@@ -877,7 +885,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const anchors = useMemo(
     () =>
-      cardAnchors(
+      edgeAnchors(
         boxes,
         folder && windowPlace && folderPack
           ? { roomId: folder.id, place: windowPlace, items: folderPack.items }
@@ -916,12 +924,6 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [matrixHome, boxes, graph, windowPlace, folder]);
 
   // --- view ------------------------------------------------------------------------------------------------
-
-  /** The height of the floating lens dock at the bottom, so Fit keeps every room above it. */
-  const dockReserve = () => {
-    const dock = viewport.current?.querySelector<HTMLElement>(".lens-dock:not(.sheet)");
-    return dock ? dock.offsetHeight + 14 : 0;
-  };
 
   const measureViewport = useCallback((): CachedRect | null => {
     const element = viewport.current;
@@ -1015,7 +1017,7 @@ export function RoomsMap(props: RoomsMapProps) {
         applyView(
           phoneRef.current
             ? mobileSnapView(first, rect.width, PHONE_TOP)
-            : fitView(boxesRef.current, rect.width, rect.height - dockReserve()),
+            : fitView(boxesRef.current, rect.width, rect.height),
         );
       }
     };
@@ -1063,7 +1065,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const fit = () => {
     const rect = measureViewport();
-    if (rect) glideTo(fitView(boxes, rect.width, rect.height - dockReserve()));
+    if (rect) glideTo(fitView(boxes, rect.width, rect.height));
   };
   /** Shows one room: on a phone at full width with its title at the top, on a desktop whole. */
   const focusRoom = (box: RoomBox) => {
@@ -1094,9 +1096,7 @@ export function RoomsMap(props: RoomsMapProps) {
         fitted.current = true;
         // A phone opens on the first room at a readable size; a desktop opens on every room.
         applyView(
-          phone
-            ? mobileSnapView(first, rect.width, PHONE_TOP)
-            : fitView(boxes, rect.width, rect.height - dockReserve()),
+          phone ? mobileSnapView(first, rect.width, PHONE_TOP) : fitView(boxes, rect.width, rect.height),
         );
         return;
       }
@@ -2197,8 +2197,6 @@ export function RoomsMap(props: RoomsMapProps) {
     if (event.key !== "Escape") return;
     if (matrix !== null) setMatrix(null);
     else if (openFolder !== null) setOpenFolder(null);
-    // The phone lens sheet hides the highlight pill, so it closes before the pick that it hides clears.
-    else if (lensSheetOpen) setLensSheet(false);
     // Clearing a Who pick goes back to the lens before it, or to the Access overview when it was picked in Access.
     else if (who !== null) setWho(null);
     else if (picking !== null) setPicking(null);
@@ -2834,647 +2832,648 @@ export function RoomsMap(props: RoomsMapProps) {
     drag?.kind === "room" ? new Set([drag.roomId, ...drag.group.map((each) => each.roomId)]) : NO_ROOMS;
 
   return (
-    <div
-      ref={viewport}
-      className={cx(
-        "map dots",
-        mode === "hand" && !phone && "hand",
-        space && "space",
-        // A Member dragged out of the Who panel: who-panel.css lets the drop through a Split view panel.
-        drag?.kind === "who" && drag.moved && "who-drag",
-      )}
-      aria-label="Rooms map"
-      role="application"
-      onPointerDownCapture={(event) => {
-        const start = { x: event.clientX, y: event.clientY };
-        if (event.pointerType === "touch") {
-          touches.current.set(event.pointerId, start);
-          if (touches.current.size === 2) {
+    <>
+      <div
+        ref={viewport}
+        className={cx(
+          "map dots",
+          mode === "hand" && !phone && "hand",
+          space && "space",
+          // A Member dragged out of the Who panel: who-panel.css lets the drop through a Split view panel.
+          drag?.kind === "who" && drag.moved && "who-drag",
+        )}
+        aria-label="Rooms map"
+        role="application"
+        onPointerDownCapture={(event) => {
+          const start = { x: event.clientX, y: event.clientY };
+          if (event.pointerType === "touch") {
+            touches.current.set(event.pointerId, start);
+            if (touches.current.size === 2) {
+              event.stopPropagation();
+              startPinch();
+              return;
+            }
+          }
+          // The middle button, or Space and the left button, pans from anywhere, also over a card.
+          if (event.button === 1 || (event.button === 0 && space)) {
+            event.preventDefault();
             event.stopPropagation();
-            startPinch();
+            stopMotion();
+            velocity.current = { x: 0, y: 0, at: event.timeStamp };
+            beginDrag({
+              kind: "pan",
+              origin: viewRef.current,
+              touch: false,
+              start,
+              pointer: start,
+              moved: false,
+              slop: SLOP,
+            });
+          }
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          const target = event.target as Element;
+          if (
+            target.closest(
+              "[data-card], [data-folder], button, input, a, .knob, .matrix, .who-dock, .pick-bar",
+            )
+          )
+            return;
+          stopMotion();
+          const start = { x: event.clientX, y: event.clientY };
+          const touch = event.pointerType === "touch";
+          const held = { start, pointer: start, moved: false, slop: touch ? TOUCH_SLOP : SLOP };
+          // A finger pans; so does a mouse in Hand mode. In Select mode a mouse drag draws a marquee.
+          if (touch || mode === "hand") {
+            velocity.current = { x: 0, y: 0, at: event.timeStamp };
+            beginDrag({ kind: "pan", origin: viewRef.current, touch, ...held });
             return;
           }
-        }
-        // The middle button, or Space and the left button, pans from anywhere, also over a card.
-        if (event.button === 1 || (event.button === 0 && space)) {
-          event.preventDefault();
-          event.stopPropagation();
-          stopMotion();
-          velocity.current = { x: 0, y: 0, at: event.timeStamp };
+          const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+          const base = additive ? selection : NO_CARDS;
+          const baseRooms = additive ? selectedRooms : NO_ROOMS;
+          const rect = measureViewport();
+          const frame = { x: rect?.left ?? 0, y: rect?.top ?? 0 };
           beginDrag({
-            kind: "pan",
-            origin: viewRef.current,
-            touch: false,
-            start,
-            pointer: start,
-            moved: false,
-            slop: SLOP,
+            kind: "marquee",
+            base,
+            baseRooms,
+            additive,
+            hits: base,
+            rooms: baseRooms,
+            frame,
+            ...held,
           });
-        }
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        const target = event.target as Element;
-        if (
-          target.closest(
-            "[data-card], [data-folder], button, input, a, .knob, .matrix, .who-dock, .pick-bar, .lens-dock",
-          )
-        )
-          return;
-        stopMotion();
-        const start = { x: event.clientX, y: event.clientY };
-        const touch = event.pointerType === "touch";
-        const held = { start, pointer: start, moved: false, slop: touch ? TOUCH_SLOP : SLOP };
-        // A finger pans; so does a mouse in Hand mode. In Select mode a mouse drag draws a marquee.
-        if (touch || mode === "hand") {
-          velocity.current = { x: 0, y: 0, at: event.timeStamp };
-          beginDrag({ kind: "pan", origin: viewRef.current, touch, ...held });
-          return;
-        }
-        const additive = event.shiftKey || event.metaKey || event.ctrlKey;
-        const base = additive ? selection : NO_CARDS;
-        const baseRooms = additive ? selectedRooms : NO_ROOMS;
-        const rect = measureViewport();
-        const frame = { x: rect?.left ?? 0, y: rect?.top ?? 0 };
-        beginDrag({
-          kind: "marquee",
-          base,
-          baseRooms,
-          additive,
-          hits: base,
-          rooms: baseRooms,
-          frame,
-          ...held,
-        });
-      }}
-      onDragOver={(event) => {
-        if (!hasFiles(event)) return;
-        const roomId = roomAt({ x: event.clientX, y: event.clientY });
-        // Only a Room takes files: the drop elsewhere is not allowed, so the browser shows that.
-        if (roomId !== null) event.preventDefault();
-        setFileOver(roomId);
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileOver(null);
-      }}
-      onDrop={(event) => {
-        if (!hasFiles(event)) return;
-        event.preventDefault();
-        setFileOver(null);
-        const roomId = roomAt({ x: event.clientX, y: event.clientY });
-        const files = [...event.dataTransfer.files];
-        if (roomId !== null && files.length > 0) onDropFiles(roomId, files);
-      }}
-      onContextMenu={onMapContextMenu}
-      onDoubleClick={(event) => {
-        const target = event.target as Element;
-        if (
-          target.closest("[data-card], [data-folder], button, input, .matrix, .who-dock, .window, .lens-dock")
-        )
-          return;
-        const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
-        const index = roomElement
-          ? boxes.findIndex((each) => roomDrop(each.room.id) === roomElement.dataset.drop)
-          : -1;
-        const box = boxes[index];
-        if (box) focusRoom(box);
-        else fit();
-      }}
-    >
-      <div ref={worldRef} className="world">
-        {boxes.map((box) => {
-          const preview = previewIn(box.room.id);
-          // The room grows while a drop previews below its last row, so no slot shows outside its frame.
-          const rows = Math.max(box.rows + (pendingPlan.extraRows.get(box.room.id) ?? 0), preview?.rows ?? 0);
-          const lit = highlight !== null && roomInHighlight(highlight, box);
-          const direct = directWires(graph, roomTarget(box.room.id));
-          const isPublic = publicRooms.has(box.room.id);
-          const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
-          const isRenaming = renaming?.roomId === box.room.id;
-          const items = roomItems(box);
-          return (
-            <section
-              key={box.room.id}
-              ref={(el) => {
-                if (el) roomElsRef.current.set(box.room.id, el);
-                else roomElsRef.current.delete(box.room.id);
-              }}
-              className={cx(
-                "room",
-                box.isPrivate && "private",
-                bornRooms.has(box.room.id) && "born",
-                landedRooms.has(box.room.id) && drag?.kind !== "room" && "landed",
-                overRoom(box.room.id) && "over",
-                summing(box.room.id) && "sum",
-                highlight !== null ? (lit ? "lit" : "dim") : placementMiss(box) && "dim",
-                matrixRoomId === box.room.id && "open",
-                chosenRooms.has(box.room.id) && "selected",
-                fileOver === box.room.id && "over",
-                movingRooms.has(box.room.id) && "moving",
-                nesting === box.room.id && "over-combine",
-              )}
-              style={
-                {
-                  left: box.x,
-                  top: box.y,
-                  width: box.width,
-                  height: roomHeight(rows),
-                  ...accentStyle(box.room.id),
-                  ...(drag?.kind === "room" &&
-                    movingRooms.has(box.room.id) && { "--tilt": `${(drag.tilt * ROOM_TILT).toFixed(2)}deg` }),
-                } as CSSProperties
-              }
-              data-drop={roomDrop(box.room.id)}
-              aria-label={`Room ${box.room.name}`}
-            >
-              <header className="room-head">
-                {isRenaming ? (
-                  <input
-                    className="field room-rename"
-                    aria-label={`Rename ${box.room.name}`}
-                    value={renaming.value}
-                    maxLength={80}
-                    autoFocus
-                    onChange={(event) => setRenaming({ roomId: box.room.id, value: event.target.value })}
-                    onBlur={commitRename}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") commitRename();
-                      if (event.key === "Escape") setRenaming(null);
-                    }}
-                  />
-                ) : (
-                  <span className="room-tab-wrap">
-                    <button
-                      type="button"
-                      className="room-tab"
-                      aria-expanded={box.isPrivate ? undefined : matrixRoomId === box.room.id}
-                      onPointerDown={(event) =>
-                        press(event, {
-                          kind: "room",
-                          roomId: box.room.id,
-                          origin: { x: box.x, y: box.y },
-                          tilt: 0,
-                          nest: false,
-                          over: null,
-                          toggle: event.shiftKey || event.metaKey || event.ctrlKey,
-                          group: roomGroupOf(box.room.id),
-                        })
-                      }
-                      onClick={() => {
-                        if (justDragged.current) {
-                          justDragged.current = false;
-                          return;
-                        }
-                        if (!box.isPrivate) toggleMatrix(box.room.id);
-                      }}
-                      onDoubleClick={(event) => {
-                        event.stopPropagation();
-                        if (!box.isPrivate) startRename(box.room.id);
-                      }}
-                    >
-                      <span className="clip">{box.room.name}</span>
-                      <span className="count">{box.cardCount}</span>
-                      {box.isPrivate && <span className="room-note">· 0 Wires</span>}
-                    </button>
-                    {isPublic && (
-                      <Tooltip content={PUBLIC_ROOM_TIP}>
-                        <span className="room-public" role="img" aria-label="Public">
-                          <Icon name="globe" />
-                        </span>
-                      </Tooltip>
-                    )}
-                    {recommendedHoistCount > 0 && (
-                      <Tooltip
-                        content={
-                          recommendedHoistCount === 1
-                            ? `Every card in ${box.room.name} shares a direct Wire. Open Access to hoist it to the Room.`
-                            : `Every card in ${box.room.name} shares ${recommendedHoistCount} direct Wires. Open Access to hoist them to the Room.`
-                        }
-                      >
-                        <button
-                          type="button"
-                          className="room-hoist-star"
-                          aria-label={`Open Access for ${box.room.name}, hoist recommended`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setMatrix(roomTarget(box.room.id));
-                          }}
-                        >
-                          *
-                        </button>
-                      </Tooltip>
-                    )}
-                  </span>
+        }}
+        onDragOver={(event) => {
+          if (!hasFiles(event)) return;
+          const roomId = roomAt({ x: event.clientX, y: event.clientY });
+          // Only a Room takes files: the drop elsewhere is not allowed, so the browser shows that.
+          if (roomId !== null) event.preventDefault();
+          setFileOver(roomId);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileOver(null);
+        }}
+        onDrop={(event) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          setFileOver(null);
+          const roomId = roomAt({ x: event.clientX, y: event.clientY });
+          const files = [...event.dataTransfer.files];
+          if (roomId !== null && files.length > 0) onDropFiles(roomId, files);
+        }}
+        onContextMenu={onMapContextMenu}
+        onDoubleClick={(event) => {
+          const target = event.target as Element;
+          if (target.closest("[data-card], [data-folder], button, input, .matrix, .who-dock, .window"))
+            return;
+          const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
+          const index = roomElement
+            ? boxes.findIndex((each) => roomDrop(each.room.id) === roomElement.dataset.drop)
+            : -1;
+          const box = boxes[index];
+          if (box) focusRoom(box);
+          else fit();
+        }}
+      >
+        <div ref={worldRef} className="world">
+          {boxes.map((box) => {
+            const preview = previewIn(box.room.id);
+            // The room grows while a drop previews below its last row, so no slot shows outside its frame.
+            const rows = Math.max(
+              box.rows + (pendingPlan.extraRows.get(box.room.id) ?? 0),
+              preview?.rows ?? 0,
+            );
+            const lit = highlight !== null && roomInHighlight(highlight, box);
+            const direct = directWires(graph, roomTarget(box.room.id));
+            const isPublic = publicRooms.has(box.room.id);
+            const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
+            const isRenaming = renaming?.roomId === box.room.id;
+            const items = roomItems(box);
+            return (
+              <section
+                key={box.room.id}
+                ref={(el) => {
+                  if (el) roomElsRef.current.set(box.room.id, el);
+                  else roomElsRef.current.delete(box.room.id);
+                }}
+                className={cx(
+                  "room",
+                  box.isPrivate && "private",
+                  bornRooms.has(box.room.id) && "born",
+                  landedRooms.has(box.room.id) && drag?.kind !== "room" && "landed",
+                  overRoom(box.room.id) && "over",
+                  summing(box.room.id) && "sum",
+                  highlight !== null ? (lit ? "lit" : "dim") : placementMiss(box) && "dim",
+                  matrixRoomId === box.room.id && "open",
+                  chosenRooms.has(box.room.id) && "selected",
+                  fileOver === box.room.id && "over",
+                  movingRooms.has(box.room.id) && "moving",
+                  nesting === box.room.id && "over-combine",
                 )}
-                <div className="room-actions">
-                  {!box.isPrivate &&
-                    (isPublic ? (
-                      <Tooltip content={PUBLIC_ROOM_TIP}>
+                style={
+                  {
+                    left: box.x,
+                    top: box.y,
+                    width: box.width,
+                    height: roomHeight(rows),
+                    ...accentStyle(box.room.id),
+                    ...(drag?.kind === "room" &&
+                      movingRooms.has(box.room.id) && {
+                        "--tilt": `${(drag.tilt * ROOM_TILT).toFixed(2)}deg`,
+                      }),
+                  } as CSSProperties
+                }
+                data-drop={roomDrop(box.room.id)}
+                aria-label={`Room ${box.room.name}`}
+              >
+                <header className="room-head">
+                  {isRenaming ? (
+                    <input
+                      className="field room-rename"
+                      aria-label={`Rename ${box.room.name}`}
+                      value={renaming.value}
+                      maxLength={80}
+                      autoFocus
+                      onChange={(event) => setRenaming({ roomId: box.room.id, value: event.target.value })}
+                      onBlur={commitRename}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") commitRename();
+                        if (event.key === "Escape") setRenaming(null);
+                      }}
+                    />
+                  ) : (
+                    <span className="room-tab-wrap">
+                      <button
+                        type="button"
+                        className="room-tab"
+                        aria-expanded={box.isPrivate ? undefined : matrixRoomId === box.room.id}
+                        onPointerDown={(event) =>
+                          press(event, {
+                            kind: "room",
+                            roomId: box.room.id,
+                            origin: { x: box.x, y: box.y },
+                            tilt: 0,
+                            nest: false,
+                            over: null,
+                            toggle: event.shiftKey || event.metaKey || event.ctrlKey,
+                            group: roomGroupOf(box.room.id),
+                          })
+                        }
+                        onClick={() => {
+                          if (justDragged.current) {
+                            justDragged.current = false;
+                            return;
+                          }
+                          if (!box.isPrivate) toggleMatrix(box.room.id);
+                        }}
+                        onDoubleClick={(event) => {
+                          event.stopPropagation();
+                          if (!box.isPrivate) startRename(box.room.id);
+                        }}
+                      >
+                        <span className="clip">{box.room.name}</span>
+                        <span className="count">{box.cardCount}</span>
+                        {box.isPrivate && <span className="room-note">· 0 Wires</span>}
+                      </button>
+                      {isPublic && (
+                        <Tooltip content={PUBLIC_ROOM_TIP}>
+                          <span className="room-public" role="img" aria-label="Public">
+                            <Icon name="globe" />
+                          </span>
+                        </Tooltip>
+                      )}
+                      {recommendedHoistCount > 0 && (
+                        <Tooltip
+                          content={
+                            recommendedHoistCount === 1
+                              ? `Every card in ${box.room.name} shares a direct Wire. Open Access to hoist it to the Room.`
+                              : `Every card in ${box.room.name} shares ${recommendedHoistCount} direct Wires. Open Access to hoist them to the Room.`
+                          }
+                        >
+                          <button
+                            type="button"
+                            className="room-hoist-star"
+                            aria-label={`Open Access for ${box.room.name}, hoist recommended`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setMatrix(roomTarget(box.room.id));
+                            }}
+                          >
+                            *
+                          </button>
+                        </Tooltip>
+                      )}
+                    </span>
+                  )}
+                  <div className="room-actions">
+                    {!box.isPrivate &&
+                      (isPublic ? (
+                        <Tooltip content={PUBLIC_ROOM_TIP}>
+                          <Button
+                            size="sm"
+                            className="public"
+                            pressed={matrixRoomId === box.room.id}
+                            aria-label={`${tierCounts(direct)}, public`}
+                            onClick={() => toggleMatrix(box.room.id)}
+                          >
+                            <Icon name="globe" />
+                            {tierCounts(direct)}
+                          </Button>
+                        </Tooltip>
+                      ) : (
                         <Button
                           size="sm"
-                          className="public"
                           pressed={matrixRoomId === box.room.id}
-                          aria-label={`${tierCounts(direct)}, public`}
                           onClick={() => toggleMatrix(box.room.id)}
                         >
-                          <Icon name="globe" />
                           {tierCounts(direct)}
                         </Button>
-                      </Tooltip>
-                    ) : (
-                      <Button
-                        size="sm"
-                        pressed={matrixRoomId === box.room.id}
-                        onClick={() => toggleMatrix(box.room.id)}
-                      >
-                        {tierCounts(direct)}
-                      </Button>
-                    ))}
-                  <Button size="sm" icon aria-label={`Focus ${box.room.name}`} onClick={() => focusRoom(box)}>
-                    <Icon name="search" />
-                  </Button>
-                  <Menu label={`Room ${box.room.name} actions`} items={items} />
+                      ))}
+                    <Button
+                      size="sm"
+                      icon
+                      aria-label={`Focus ${box.room.name}`}
+                      onClick={() => focusRoom(box)}
+                    >
+                      <Icon name="search" />
+                    </Button>
+                    <Menu label={`Room ${box.room.name} actions`} items={items} />
+                  </div>
+                </header>
+                <div
+                  className="room-grid"
+                  data-grid={box.room.id}
+                  style={{
+                    top: HEAD + PAD,
+                    left: PAD,
+                    width: gridWidth(box.cols),
+                    height: gridHeight(rows),
+                  }}
+                >
+                  {box.items.length === 0 && (
+                    <p className="room-empty">
+                      {box.isPrivate ? "Drop here to remove Room Wires" : "Drop cards here"}
+                    </p>
+                  )}
+                  {box.items.map((item) => renderItem(item, box.room.id, preview))}
+                  {slotGhost(preview)}
                 </div>
-              </header>
-              <div
-                className="room-grid"
-                data-grid={box.room.id}
-                style={{
-                  top: HEAD + PAD,
-                  left: PAD,
-                  width: gridWidth(box.cols),
-                  height: gridHeight(rows),
-                }}
+                <span
+                  className="knob room-knob"
+                  aria-hidden="true"
+                  onPointerDown={(event) =>
+                    press(event, { kind: "room-size", roomId: box.room.id, cols: box.cols })
+                  }
+                />
+              </section>
+            );
+          })}
+
+          <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
+          <FlightMoveLayer places={pendingPlan.flights} />
+          <LensOverlay prepared={prepared} resolved={resolved} anchors={anchors} graph={graph} />
+
+          {folder && folderParent && windowPlace && folderPack && (
+            <FolderWindow
+              folder={folder}
+              accent={accentStyle(folder.id)}
+              parentName={folderParent.room.name}
+              place={windowPlace}
+              rows={Math.max(folderPack.rows, folderPreview?.rows ?? 0)}
+              cardCount={folderPack.cardCount}
+              directWires={directWires(graph, roomTarget(folder.id)).length}
+              directPublic={directPublic.has(targetKey(roomTarget(folder.id)))}
+              hoistRecommended={(recommendedHoistCounts.get(folder.id) ?? 0) > 0}
+              over={overRoom(folder.id) || fileOver === folder.id}
+              moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
+              landed={landedRooms.has(folder.id)}
+              dim={folderDim(
+                folder.id,
+                folderPack.items.flatMap((item) => (item.kind === "card" ? [item.card] : [])),
+              )}
+              onHeadDown={(event) => press(event, { kind: "window", roomId: folder.id, origin: windowPlace })}
+              onResizeStart={(event) =>
+                press(event, { kind: "window-size", roomId: folder.id, origin: windowPlace })
+              }
+              onAccess={() => setMatrix(roomTarget(folder.id))}
+              onTurnIntoRoom={() => {
+                setOpenFolder(null);
+                void store.run("room.turn_into_room", { roomId: folder.id });
+              }}
+              onClose={() => setOpenFolder(null)}
+            >
+              {folderPack.items.map((item) => renderItem(item, folder.id, folderPreview))}
+              {slotGhost(folderPreview)}
+            </FolderWindow>
+          )}
+        </div>
+        <div className="map-shield" aria-hidden="true" />
+
+        {activeMember && picking === null && (
+          <div className="who-dock" onPointerDown={(event) => event.stopPropagation()}>
+            <span className="who-pill">
+              <Button
+                size="sm"
+                variant="primary"
+                className="who-pill-main"
+                aria-label={`${activeMember.name}, ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}: open in Who`}
+                onClick={() => onInspectMember?.(activeMember.id)}
               >
-                {box.items.length === 0 && (
-                  <p className="room-empty">
-                    {box.isPrivate ? "Drop here to remove Room Wires" : "Drop cards here"}
-                  </p>
-                )}
-                {box.items.map((item) => renderItem(item, box.room.id, preview))}
-                {slotGhost(preview)}
-              </div>
-              <span
-                className="knob room-knob"
-                aria-hidden="true"
-                onPointerDown={(event) =>
-                  press(event, { kind: "room-size", roomId: box.room.id, cols: box.cols })
-                }
-              />
-            </section>
-          );
-        })}
-
-        <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
-        <FlightMoveLayer places={pendingPlan.flights} />
-        <LensOverlay resolved={resolved} anchors={anchors} graph={graph} />
-
-        {folder && folderParent && windowPlace && folderPack && (
-          <FolderWindow
-            folder={folder}
-            accent={accentStyle(folder.id)}
-            parentName={folderParent.room.name}
-            place={windowPlace}
-            rows={Math.max(folderPack.rows, folderPreview?.rows ?? 0)}
-            cardCount={folderPack.cardCount}
-            directWires={directWires(graph, roomTarget(folder.id)).length}
-            directPublic={directPublic.has(targetKey(roomTarget(folder.id)))}
-            hoistRecommended={(recommendedHoistCounts.get(folder.id) ?? 0) > 0}
-            over={overRoom(folder.id) || fileOver === folder.id}
-            moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
-            landed={landedRooms.has(folder.id)}
-            dim={folderDim(
-              folder.id,
-              folderPack.items.flatMap((item) => (item.kind === "card" ? [item.card] : [])),
-            )}
-            onHeadDown={(event) => press(event, { kind: "window", roomId: folder.id, origin: windowPlace })}
-            onResizeStart={(event) =>
-              press(event, { kind: "window-size", roomId: folder.id, origin: windowPlace })
-            }
-            onAccess={() => setMatrix(roomTarget(folder.id))}
-            onTurnIntoRoom={() => {
-              setOpenFolder(null);
-              void store.run("room.turn_into_room", { roomId: folder.id });
-            }}
-            onClose={() => setOpenFolder(null)}
-          >
-            {folderPack.items.map((item) => renderItem(item, folder.id, folderPreview))}
-            {slotGhost(folderPreview)}
-          </FolderWindow>
+                <Icon name={memberIcon(activeMember)} />
+                <span className="clip">{activeMember.name}</span>
+                <span className="who-pill-count">{`· ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}`}</span>
+              </Button>
+              <Button size="sm" icon aria-label="Clear highlight" onClick={() => setWho(null)}>
+                ×
+              </Button>
+            </span>
+          </div>
         )}
-      </div>
-      <div className="map-shield" aria-hidden="true" />
 
-      {activeMember && picking === null && !lensSheetOpen && (
-        <div className="who-dock" onPointerDown={(event) => event.stopPropagation()}>
-          <span className="who-pill">
+        {matrix !== null && matrixValid && (
+          <AccessMatrix
+            ref={matrixElRef}
+            key={targetKey(matrix)}
+            graph={graph}
+            snapshot={snapshot}
+            target={matrix}
+            now={now}
+            runCall={store.runCall}
+            runBatch={store.runBatch}
+            store={store}
+            dropTier={dropTier(matrix)}
+            highlight={who}
+            nav={matrixNav}
+            onNewMember={onNewMember}
+            onClose={closeMatrix}
+          />
+        )}
+
+        <div className="map-tools" role="group" aria-label="Zoom">
+          {/* A finger always pans, so the mode is for a mouse or a trackpad only. */}
+          {!phone && <Segmented label="Canvas mode" options={MODES} value={mode} onChange={setMode} />}
+          <span ref={zoomRef} className="zoom mono" />
+          <Button size="sm" icon aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
+            −
+          </Button>
+          <Button size="sm" icon aria-label="Zoom in" onClick={() => zoomBy(1.2)}>
+            +
+          </Button>
+          <Button size="sm" onClick={fit}>
+            Fit
+          </Button>
+        </div>
+
+        <p className="lens-sr" aria-live="polite">
+          {resolved.announce}
+        </p>
+        {drag?.kind === "marquee" && drag.moved && (
+          <div ref={marqueeRef} className="marquee" aria-hidden="true" style={marqueeStyle(drag)} />
+        )}
+
+        {picking === null && selectedRooms.size > 1 && (
+          <div className="pick-bar" role="toolbar" aria-label="Room selection">
+            <strong>{`${selectedRooms.size} Rooms selected`}</strong>
+            <span className="muted">Drag one Room tab to move them all</span>
+            <Button size="sm" onClick={clearSelection}>
+              Clear
+            </Button>
+          </div>
+        )}
+
+        {picking !== null && (
+          <div className="pick-bar" role="toolbar" aria-label="Selection">
+            <strong>{picking.size === 1 ? "1 card selected" : `${picking.size} cards selected`}</strong>
+            <span className="muted">Tap cards to add or remove</span>
+            <Button size="sm" onClick={() => setPicking(null)}>
+              Cancel
+            </Button>
             <Button
               size="sm"
               variant="primary"
-              className="who-pill-main"
-              aria-label={`${activeMember.name}, ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}: open in Who`}
-              onClick={() => onInspectMember?.(activeMember.id)}
+              onClick={() => {
+                onSelect(picking);
+                setPicking(null);
+              }}
             >
-              <Icon name={memberIcon(activeMember)} />
-              <span className="clip">{activeMember.name}</span>
-              <span className="who-pill-count">{`· ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}`}</span>
+              Done
             </Button>
-            <Button size="sm" icon aria-label="Clear highlight" onClick={() => setWho(null)}>
-              ×
-            </Button>
-          </span>
-        </div>
-      )}
-
-      {matrix !== null && matrixValid && (
-        <AccessMatrix
-          ref={matrixElRef}
-          key={targetKey(matrix)}
-          graph={graph}
-          snapshot={snapshot}
-          target={matrix}
-          now={now}
-          runCall={store.runCall}
-          runBatch={store.runBatch}
-          store={store}
-          dropTier={dropTier(matrix)}
-          highlight={who}
-          nav={matrixNav}
-          onNewMember={onNewMember}
-          onClose={closeMatrix}
-        />
-      )}
-
-      <div className="map-tools" role="group" aria-label="Zoom">
-        {/* A finger always pans, so the mode is for a mouse or a trackpad only. */}
-        {!phone && <Segmented label="Canvas mode" options={MODES} value={mode} onChange={setMode} />}
-        <span ref={zoomRef} className="zoom mono" />
-        <Button size="sm" icon aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
-          −
-        </Button>
-        <Button size="sm" icon aria-label="Zoom in" onClick={() => zoomBy(1.2)}>
-          +
-        </Button>
-        <Button size="sm" onClick={fit}>
-          Fit
-        </Button>
-      </div>
-
-      <p className="lens-sr" aria-live="polite">
-        {resolved.announce}
-      </p>
-      {(phone
-        ? lensSheetOpen
-        : picking === null && selectedRooms.size <= 1 && !(drag?.moved && drag.kind !== "pan")) && (
-        <LensDock
-          graph={graph}
-          lens={lens}
-          onLens={setLens}
-          overlays={overlays}
-          onOverlays={(patch) =>
-            writeUiPrefs({
-              ...(patch.pendingMoves === undefined ? {} : { pendingOnMap: patch.pendingMoves }),
-              ...(patch.envAlerts === undefined ? {} : { envAlerts: patch.envAlerts }),
-            })
-          }
-          pendingCount={everyPending.length}
-          envCount={envCount}
-          hasApps={hasApps}
-          sheet={phone}
-        />
-      )}
-
-      {drag?.kind === "marquee" && drag.moved && (
-        <div ref={marqueeRef} className="marquee" aria-hidden="true" style={marqueeStyle(drag)} />
-      )}
-
-      {picking === null && selectedRooms.size > 1 && (
-        <div className="pick-bar" role="toolbar" aria-label="Room selection">
-          <strong>{`${selectedRooms.size} Rooms selected`}</strong>
-          <span className="muted">Drag one Room tab to move them all</span>
-          <Button size="sm" onClick={clearSelection}>
-            Clear
-          </Button>
-        </div>
-      )}
-
-      {picking !== null && (
-        <div className="pick-bar" role="toolbar" aria-label="Selection">
-          <strong>{picking.size === 1 ? "1 card selected" : `${picking.size} cards selected`}</strong>
-          <span className="muted">Tap cards to add or remove</span>
-          <Button size="sm" onClick={() => setPicking(null)}>
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => {
-              onSelect(picking);
-              setPicking(null);
-            }}
-          >
-            Done
-          </Button>
-        </div>
-      )}
-
-      {phone && jumpBox && (
-        <nav className="pager" aria-label="Rooms">
-          <Button icon aria-label="Previous room" onClick={() => step(-1)}>
-            ‹
-          </Button>
-          <span className="pager-title">
-            <strong className="clip">{jumpBox.room.name}</strong>
-            <span className="count">
-              {Math.min(jump, boxes.length - 1) + 1} / {boxes.length}
-            </span>
-          </span>
-          <Button icon aria-label="Next room" onClick={() => step(1)}>
-            ›
-          </Button>
-          <Button
-            size="sm"
-            pressed={lensSheetOpen}
-            aria-label={`Lens: ${LENS_LABEL[lens.id]}`}
-            onClick={() => setLensSheet(!lensSheetOpen)}
-          >
-            {LENS_LABEL[lens.id]}
-          </Button>
-        </nav>
-      )}
-
-      {ghost && drag && (
-        <div
-          ref={ghostRef}
-          className={cx(
-            "ghost",
-            // The live bloom: grayscale over Private (which clears direct Wires), full color over a Room.
-            ghost.roomId === PRIVATE_ROOM_ID && "priv",
-            ghost.tone,
-          )}
-          style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px`, ...accentStyle(ghost.roomId) }}
-          aria-hidden="true"
-        >
-          <div
-            ref={ghostStackRef}
-            className="ghost-stack"
-            style={
-              {
-                "--tilt": `${ghost.tilt.toFixed(1)}deg`,
-                "--fit": Math.min(1, GHOST_MAX_W / spanPx(ghost.span.w, CELL_W)),
-              } as CSSProperties
-            }
-          >
-            {/* The farthest card first, so each nearer card and the lead paint over it. Keys by card: no remount
-                on a pointer move, so the gather plays once and the favicons never reload. */}
-            {ghost.behind
-              .map((card, index) => (
-                <GhostTile
-                  key={card.id}
-                  card={card}
-                  span={ghost.span}
-                  display={displayOf(layout, card)}
-                  siteMeta={store.siteMeta}
-                  className={`behind behind-${index + 1}`}
-                />
-              ))
-              .reverse()}
-            {ghost.lead}
           </div>
-          {impact === null && <span className="ghost-pill">{ghost.text}</span>}
-        </div>
-      )}
-      {impact && <ImpactBar graph={graph} now={now} partial={!snapshot.admin} {...impact} />}
-      {roomPill !== null && drag && (
-        <div
-          ref={roomPillRef}
-          className={cx("ghost", nestingText !== null && nesting === null && "blocked")}
-          style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px` }}
-          aria-hidden="true"
-        >
-          <span className="ghost-pill">{roomPill}</span>
-        </div>
-      )}
-      {drag?.kind === "who" && drag.moved && (
-        <div
-          ref={whoGhostRef}
-          className="ghost"
-          style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px` }}
-          aria-hidden="true"
-        >
-          {(() => {
-            const member = graph.members.get(drag.who);
-            return (
-              <span className="ghost-pill">
-                {member && <Icon name={memberIcon(member)} />}
-                {member ? `${member.name}: drop on a Room, card or tier` : drag.who}
+        )}
+
+        {phone && jumpBox && (
+          <nav className="pager" aria-label="Rooms">
+            <Button icon aria-label="Previous room" onClick={() => step(-1)}>
+              ‹
+            </Button>
+            <span className="pager-title">
+              <strong className="clip">{jumpBox.room.name}</strong>
+              <span className="count">
+                {Math.min(jump, boxes.length - 1) + 1} / {boxes.length}
               </span>
-            );
-          })()}
-        </div>
-      )}
-      {cardMenu && menuCard && (
-        <MenuPopover
-          label={`${cardFace(menuCard).title} actions`}
-          items={cardItems(menuCard)}
-          anchor={cardMenu.anchor}
-          onClose={(refocus) => {
-            setCardMenu(null);
-            if (refocus)
-              viewport.current
-                ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(menuCard.id)}"]`)
-                ?.focus();
-          }}
-        />
-      )}
-      {renamingFolder && renaming && (
-        <Dialog
-          open
-          onClose={() => setRenaming(null)}
-          heading={`Rename ${renamingFolder.name}`}
-          footer={
-            <>
-              <Button onClick={() => setRenaming(null)}>Cancel</Button>
-              <Button variant="primary" disabled={renaming.value.trim() === ""} onClick={commitRename}>
-                Rename
-              </Button>
-            </>
-          }
-        >
-          <form
-            className="form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              commitRename();
-            }}
+            </span>
+            <Button icon aria-label="Next room" onClick={() => step(1)}>
+              ›
+            </Button>
+          </nav>
+        )}
+
+        {ghost && drag && (
+          <div
+            ref={ghostRef}
+            className={cx(
+              "ghost",
+              // The live bloom: grayscale over Private (which clears direct Wires), full color over a Room.
+              ghost.roomId === PRIVATE_ROOM_ID && "priv",
+              ghost.tone,
+            )}
+            style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px`, ...accentStyle(ghost.roomId) }}
+            aria-hidden="true"
           >
-            <Field
-              label="Name"
-              value={renaming.value}
-              maxLength={80}
-              autoFocus
-              onChange={(event) => setRenaming({ roomId: renamingFolder.id, value: event.target.value })}
-            />
-          </form>
-        </Dialog>
-      )}
-      {mapMenu && (
-        <MenuPopover
-          label={mapMenu.label}
-          items={mapMenu.items}
-          anchor={mapMenu.anchor}
-          onClose={() => setMapMenu(null)}
-        />
-      )}
-      {openMove && (
-        <PendingMoveDialog
-          move={openMove}
-          graph={graph}
-          complete={snapshot.admin}
-          viewer={snapshot.viewer}
-          now={now}
-          onApprove={(move) => answerMove(move, true)}
-          onDeny={(move) => answerMove(move, false)}
-          onCancel={cancelMove}
-          canAnswer={askSource !== undefined}
-          onOpenInbox={() => {
-            setOpenMoveId(null);
-            onOpenInbox?.();
-          }}
-          onClose={() => setOpenMoveId(null)}
-        />
-      )}
-      {movingCard && (
-        <Dialog open onClose={() => setMoving(null)} heading={`Move ${cardFace(movingCard).title} to…`}>
-          <MoveTo
-            graph={graph}
-            cards={[movingCard]}
-            viewer={snapshot.viewer}
-            now={now}
-            admin={snapshot.admin}
-            pauseMode={snapshot.pauseMode}
-            always
-            foot="Read only here. Open the card to edit Wires."
-            onMove={(toRoomId, intent) => {
-              setMoving(null);
-              land(cardTarget(movingCard.id));
-              void moveAll([movingCard], toRoomId, intent);
+            <div
+              ref={ghostStackRef}
+              className="ghost-stack"
+              style={
+                {
+                  "--tilt": `${ghost.tilt.toFixed(1)}deg`,
+                  "--fit": Math.min(1, GHOST_MAX_W / spanPx(ghost.span.w, CELL_W)),
+                } as CSSProperties
+              }
+            >
+              {/* The farthest card first, so each nearer card and the lead paint over it. Keys by card: no remount
+                on a pointer move, so the gather plays once and the favicons never reload. */}
+              {ghost.behind
+                .map((card, index) => (
+                  <GhostTile
+                    key={card.id}
+                    card={card}
+                    span={ghost.span}
+                    display={displayOf(layout, card)}
+                    siteMeta={store.siteMeta}
+                    className={`behind behind-${index + 1}`}
+                  />
+                ))
+                .reverse()}
+              {ghost.lead}
+            </div>
+            {impact === null && <span className="ghost-pill">{ghost.text}</span>}
+          </div>
+        )}
+        {impact && <ImpactBar graph={graph} now={now} partial={!snapshot.admin} {...impact} />}
+        {roomPill !== null && drag && (
+          <div
+            ref={roomPillRef}
+            className={cx("ghost", nestingText !== null && nesting === null && "blocked")}
+            style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px` }}
+            aria-hidden="true"
+          >
+            <span className="ghost-pill">{roomPill}</span>
+          </div>
+        )}
+        {drag?.kind === "who" && drag.moved && (
+          <div
+            ref={whoGhostRef}
+            className="ghost"
+            style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px` }}
+            aria-hidden="true"
+          >
+            {(() => {
+              const member = graph.members.get(drag.who);
+              return (
+                <span className="ghost-pill">
+                  {member && <Icon name={memberIcon(member)} />}
+                  {member ? `${member.name}: drop on a Room, card or tier` : drag.who}
+                </span>
+              );
+            })()}
+          </div>
+        )}
+        {cardMenu && menuCard && (
+          <MenuPopover
+            label={`${cardFace(menuCard).title} actions`}
+            items={cardItems(menuCard)}
+            anchor={cardMenu.anchor}
+            onClose={(refocus) => {
+              setCardMenu(null);
+              if (refocus)
+                viewport.current
+                  ?.querySelector<HTMLElement>(`[data-card="${CSS.escape(menuCard.id)}"]`)
+                  ?.focus();
             }}
           />
-        </Dialog>
-      )}
-      {deletingCard && deletingApp !== null && (
-        <AppDeleteDialog
-          card={deletingCard}
-          app={deletingApp}
-          onOpenCard={() => {
-            setDeleting(null);
-            onOpenCard(deletingCard.id);
-          }}
-          onDelete={() => void deleteCard(deletingCard)}
-          onClose={() => setDeleting(null)}
-        />
-      )}
-    </div>
+        )}
+        {renamingFolder && renaming && (
+          <Dialog
+            open
+            onClose={() => setRenaming(null)}
+            heading={`Rename ${renamingFolder.name}`}
+            footer={
+              <>
+                <Button onClick={() => setRenaming(null)}>Cancel</Button>
+                <Button variant="primary" disabled={renaming.value.trim() === ""} onClick={commitRename}>
+                  Rename
+                </Button>
+              </>
+            }
+          >
+            <form
+              className="form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                commitRename();
+              }}
+            >
+              <Field
+                label="Name"
+                value={renaming.value}
+                maxLength={80}
+                autoFocus
+                onChange={(event) => setRenaming({ roomId: renamingFolder.id, value: event.target.value })}
+              />
+            </form>
+          </Dialog>
+        )}
+        {mapMenu && (
+          <MenuPopover
+            label={mapMenu.label}
+            items={mapMenu.items}
+            anchor={mapMenu.anchor}
+            onClose={() => setMapMenu(null)}
+          />
+        )}
+        {openMove && (
+          <PendingMoveDialog
+            move={openMove}
+            graph={graph}
+            complete={snapshot.admin}
+            viewer={snapshot.viewer}
+            now={now}
+            onApprove={(move) => answerMove(move, true)}
+            onDeny={(move) => answerMove(move, false)}
+            onCancel={cancelMove}
+            canAnswer={askSource !== undefined}
+            onOpenInbox={() => {
+              setOpenMoveId(null);
+              onOpenInbox?.();
+            }}
+            onClose={() => setOpenMoveId(null)}
+          />
+        )}
+        {movingCard && (
+          <Dialog open onClose={() => setMoving(null)} heading={`Move ${cardFace(movingCard).title} to…`}>
+            <MoveTo
+              graph={graph}
+              cards={[movingCard]}
+              viewer={snapshot.viewer}
+              now={now}
+              admin={snapshot.admin}
+              pauseMode={snapshot.pauseMode}
+              always
+              foot="Read only here. Open the card to edit Wires."
+              onMove={(toRoomId, intent) => {
+                setMoving(null);
+                land(cardTarget(movingCard.id));
+                void moveAll([movingCard], toRoomId, intent);
+              }}
+            />
+          </Dialog>
+        )}
+        {deletingCard && deletingApp !== null && (
+          <AppDeleteDialog
+            card={deletingCard}
+            app={deletingApp}
+            onOpenCard={() => {
+              setDeleting(null);
+              onOpenCard(deletingCard.id);
+            }}
+            onDelete={() => void deleteCard(deletingCard)}
+            onClose={() => setDeleting(null)}
+          />
+        )}
+      </div>
+      {/* Outside the map element, so no event of the menu (in the topbar or its popover) bubbles to the map handlers. */}
+      {lensHost &&
+        createPortal(
+          <LensMenu
+            graph={graph}
+            lens={lens}
+            onLens={setLens}
+            overlays={overlays}
+            onOverlays={(patch) =>
+              writeUiPrefs({
+                ...(patch.pendingMoves === undefined ? {} : { pendingOnMap: patch.pendingMoves }),
+                ...(patch.envAlerts === undefined ? {} : { envAlerts: patch.envAlerts }),
+              })
+            }
+            pendingCount={everyPending.length}
+            envCount={envCount}
+            hasApps={hasApps}
+          />,
+          lensHost,
+        )}
+    </>
   );
 }

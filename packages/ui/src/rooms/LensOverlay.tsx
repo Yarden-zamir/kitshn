@@ -1,24 +1,46 @@
 // The world-space layer of a lens (lenses.ts): its edges, the pills of the focused edges, and the env tags of app
 // tiles. It sits inside `.world`, so pan and zoom move it on the compositor with no render. It never takes a pointer.
-import type { CardId, Graph } from "@kitshn/core/client";
-import { useEffect, useId, useMemo, useState } from "react";
+import type { CardId, Graph, RoomId } from "@kitshn/core/client";
+import { useEffect, useMemo, useState } from "react";
 import { cx } from "../primitives/cx.ts";
 import { cardFace } from "./face.ts";
 import type { Box } from "./grid.ts";
-import { layoutEdges, type Anchor, type ResolvedLens } from "./lenses.ts";
+import {
+  DOT_R,
+  cardEnd,
+  focusLens,
+  layoutEdges,
+  roomEnd,
+  type Anchor,
+  type EdgeEnd,
+  type EdgeState,
+  type PreparedLens,
+  type ResolvedLens,
+} from "./lenses.ts";
 import "./lenses.css";
 
 /**
- * The card under the pointer, when it is one of `relevant`; else null. It renders again only when the pointer enters
- * or leaves such a card, so a pointer over the rest of the map costs nothing.
+ * The card, Folder or Room under the pointer, when it is one of `relevant`; else null. A card wins over its Folder and
+ * a Folder over its Room. It renders again only when the pointer enters or leaves such an end, so a pointer over the
+ * rest of the map costs nothing.
  */
-export function useHoverCard(relevant: ReadonlySet<CardId>): CardId | null {
-  const [hover, setHover] = useState<CardId | null>(null);
+export function useHoverEnd(relevant: ReadonlySet<EdgeEnd>): EdgeEnd | null {
+  const [hover, setHover] = useState<EdgeEnd | null>(null);
   useEffect(() => {
     const onOver = (event: PointerEvent) => {
-      const tile = (event.target as Element | null)?.closest?.("[data-card]");
-      const id = (tile?.getAttribute("data-card") ?? null) as CardId | null;
-      setHover(id !== null && relevant.has(id) ? id : null);
+      const target = event.target as Element | null;
+      const card = target?.closest?.("[data-card]")?.getAttribute("data-card");
+      const folder = target?.closest?.("[data-folder]")?.getAttribute("data-folder");
+      const room = target
+        ?.closest?.("[data-drop^='room|']")
+        ?.getAttribute("data-drop")
+        ?.slice("room|".length);
+      const ends = [
+        card ? cardEnd(card as CardId) : null,
+        folder ? roomEnd(folder as RoomId) : null,
+        room ? roomEnd(room as RoomId) : null,
+      ];
+      setHover(ends.find((end) => end !== null && relevant.has(end)) ?? null);
     };
     document.addEventListener("pointerover", onOver);
     return () => document.removeEventListener("pointerover", onOver);
@@ -26,9 +48,21 @@ export function useHoverCard(relevant: ReadonlySet<CardId>): CardId | null {
   return hover !== null && relevant.has(hover) ? hover : null;
 }
 
+/**
+ * The lens around the focus, memoized here: a hover that changes nothing else costs one `focusLens`. A hook of its own,
+ * because a manual memo inside RoomsMap made the React Compiler skip that component.
+ */
+export function useFocusLens(prepared: PreparedLens, focus: EdgeEnd | null): ResolvedLens {
+  return useMemo(() => focusLens(prepared, focus), [prepared, focus]);
+}
+
+/** The paint order of the edges: the focused ones last, so they cross over the rest. */
+const LAYER: Record<EdgeState, number> = { dim: 0, rest: 1, focus: 2 };
+
 export interface LensOverlayProps {
+  readonly prepared?: PreparedLens;
   readonly resolved: ResolvedLens;
-  readonly anchors: ReadonlyMap<CardId, Anchor>;
+  readonly anchors: ReadonlyMap<EdgeEnd, Anchor>;
   readonly graph: Graph;
 }
 
@@ -40,10 +74,10 @@ interface EnvTag {
 }
 
 /** One env tag per anchor: the apps of one closed Folder share its tile, so their keys add up on one tag there. */
-function envTagsOf(resolved: ResolvedLens, anchors: ReadonlyMap<CardId, Anchor>, graph: Graph): EnvTag[] {
+function envTagsOf(resolved: ResolvedLens, anchors: ReadonlyMap<EdgeEnd, Anchor>, graph: Graph): EnvTag[] {
   const tags = new Map<string, EnvTag>();
   for (const [appId, count] of resolved.envTags) {
-    const anchor = anchors.get(appId);
+    const anchor = anchors.get(cardEnd(appId));
     const card = graph.cards.get(appId);
     if (anchor === undefined || card === undefined) continue;
     const seen = tags.get(anchor.key);
@@ -62,55 +96,57 @@ const envLabel = ({ titles, count }: EnvTag) =>
     ? `${titles[0]}: ${count} env ${count === 1 ? "key blocks" : "keys block"} the next deploy`
     : `${titles.join(", ")}: ${count} env keys block their next deploys`;
 
-export function LensOverlay({ resolved, anchors, graph }: LensOverlayProps) {
-  const id = useId();
-  const drawn = useMemo(() => layoutEdges(resolved.edges, anchors), [resolved.edges, anchors]);
+export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayProps) {
+  // When every prepared edge stays drawn regardless of focus (e.g. Links), compute cable geometry once per map/lens
+  // change so hover focus updates only re-attach edge state and paint order.
+  const stablePrepared = prepared !== undefined && !prepared.edges.some((edge) => edge.incident);
+  const baseGeometry = useMemo(
+    () =>
+      stablePrepared
+        ? layoutEdges(
+            prepared.edges.map(({ incident: _incident, ...edge }) => ({ ...edge, state: "rest" as const })),
+            anchors,
+          )
+        : null,
+    [stablePrepared, prepared, anchors],
+  );
+  const drawn = useMemo(() => {
+    if (baseGeometry !== null) {
+      const byKey = new Map(resolved.edges.map((edge) => [edge.key, edge]));
+      return baseGeometry
+        .flatMap((item) => {
+          const edge = byKey.get(item.edge.key);
+          return edge === undefined ? [] : [{ ...item, edge }];
+        })
+        .sort((a, b) => LAYER[a.edge.state] - LAYER[b.edge.state]);
+    }
+    return layoutEdges(resolved.edges, anchors).sort((a, b) => LAYER[a.edge.state] - LAYER[b.edge.state]);
+  }, [baseGeometry, resolved.edges, anchors]);
   const tags = envTagsOf(resolved, anchors, graph);
-  const arrow = (kind: "needs" | "peer") => `${id}-arrow-${kind}`;
   return (
     <>
       {drawn.length > 0 && (
         <svg className="lens-edges" aria-hidden="true">
-          <defs>
-            {(["needs", "peer"] as const).map((kind) => (
-              <marker
-                key={kind}
-                id={arrow(kind)}
-                className={cx("lens-arrow", kind)}
-                viewBox="0 0 10 10"
-                refX="7"
-                refY="5"
-                markerWidth="7"
-                markerHeight="7"
-                orient="auto-start-reverse"
-                markerUnits="userSpaceOnUse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" />
-              </marker>
-            ))}
-          </defs>
-          {drawn.map(({ edge, path }) => (
+          {/* Each edge is one cable: a canvas halo, an ink casing and the colored core, from an origin dot on its source
+              to a dart on its target. One group per edge, so a cable that crosses another cuts a clean gap in it. */}
+          {drawn.map(({ edge, path, start, head }) => (
             <g key={edge.key} className={cx("lens-edge", edge.kind, edge.tone, edge.state)}>
+              <path d={path} className="lens-edge-halo" />
               <path d={path} className="lens-edge-case" />
-              <path
-                d={path}
-                className="lens-edge-line"
-                markerEnd={
-                  edge.arrow && (edge.kind === "needs" || edge.kind === "peer")
-                    ? `url(#${arrow(edge.kind)})`
-                    : undefined
-                }
-              />
+              <path d={path} className="lens-edge-line" />
+              {edge.state === "focus" && <path d={path} className="lens-edge-flow" />}
+              <circle cx={start.x} cy={start.y} r={DOT_R} className="lens-edge-dot" />
+              {head !== null && <path d={head} className="lens-edge-head" />}
             </g>
           ))}
         </svg>
       )}
-      {drawn.map(({ edge, mid }) =>
+      {drawn.map(({ edge, label }) =>
         edge.state !== "focus" || edge.label === null ? null : (
           <span
             key={`label ${edge.key}`}
             className={cx("lens-label", edge.kind, edge.tone)}
-            style={{ left: mid.x, top: mid.y }}
+            style={{ left: label.x, top: label.y }}
             aria-hidden="true"
           >
             {edge.label}
