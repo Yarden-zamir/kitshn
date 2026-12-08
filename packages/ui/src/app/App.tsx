@@ -633,7 +633,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           >
             <Icon name="people" /> <span className="top-label">Who</span>
           </Button>
-          <Tooltip content="Inbox">
+          <Tooltip content="Asks that wait for you.">
             <Button
               size="sm"
               icon

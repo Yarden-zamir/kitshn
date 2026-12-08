@@ -1,11 +1,22 @@
 // The world-space layer of a lens (lenses.ts): its edges, the pills of the focused edges, and the env tags of app
 // tiles. It sits inside `.world`, so pan and zoom move it on the compositor with no render. It never takes a pointer.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cx } from "../primitives/cx.ts";
 import { cardFace } from "./face.ts";
 import type { Box } from "./grid.ts";
-import { cardEnd, layoutEdges, roomEnd, type Anchor, type EdgeEnd, type ResolvedLens } from "./lenses.ts";
+import {
+  DOT_R,
+  cardEnd,
+  focusLens,
+  layoutEdges,
+  roomEnd,
+  type Anchor,
+  type EdgeEnd,
+  type EdgeState,
+  type PreparedLens,
+  type ResolvedLens,
+} from "./lenses.ts";
 import "./lenses.css";
 
 /**
@@ -36,6 +47,17 @@ export function useHoverEnd(relevant: ReadonlySet<EdgeEnd>): EdgeEnd | null {
   }, [relevant]);
   return hover !== null && relevant.has(hover) ? hover : null;
 }
+
+/**
+ * The lens around the focus, memoized here: a hover that changes nothing else costs one `focusLens`. A hook of its own,
+ * because a manual memo inside RoomsMap made the React Compiler skip that component.
+ */
+export function useFocusLens(prepared: PreparedLens, focus: EdgeEnd | null): ResolvedLens {
+  return useMemo(() => focusLens(prepared, focus), [prepared, focus]);
+}
+
+/** The paint order of the edges: the focused ones last, so they cross over the rest. */
+const LAYER: Record<EdgeState, number> = { dim: 0, rest: 1, focus: 2 };
 
 export interface LensOverlayProps {
   readonly resolved: ResolvedLens;
@@ -74,54 +96,35 @@ const envLabel = ({ titles, count }: EnvTag) =>
     : `${titles.join(", ")}: ${count} env keys block their next deploys`;
 
 export function LensOverlay({ resolved, anchors, graph }: LensOverlayProps) {
-  const id = useId();
-  const drawn = useMemo(() => layoutEdges(resolved.edges, anchors), [resolved.edges, anchors]);
+  const drawn = useMemo(
+    () => layoutEdges(resolved.edges, anchors).sort((a, b) => LAYER[a.edge.state] - LAYER[b.edge.state]),
+    [resolved.edges, anchors],
+  );
   const tags = envTagsOf(resolved, anchors, graph);
-  const arrow = (kind: "needs" | "peer") => `${id}-arrow-${kind}`;
   return (
     <>
       {drawn.length > 0 && (
         <svg className="lens-edges" aria-hidden="true">
-          <defs>
-            {(["needs", "peer"] as const).map((kind) => (
-              <marker
-                key={kind}
-                id={arrow(kind)}
-                className={cx("lens-arrow", kind)}
-                viewBox="0 0 10 10"
-                refX="7"
-                refY="5"
-                markerWidth={kind === "peer" ? 9 : 7}
-                markerHeight={kind === "peer" ? 9 : 7}
-                orient="auto-start-reverse"
-                markerUnits="userSpaceOnUse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" />
-              </marker>
-            ))}
-          </defs>
-          {drawn.map(({ edge, path }) => (
+          {/* Each edge is one cable: a canvas halo, an ink casing and the colored core, from an origin dot on its source
+              to a dart on its target. One group per edge, so a cable that crosses another cuts a clean gap in it. */}
+          {drawn.map(({ edge, path, start, head }) => (
             <g key={edge.key} className={cx("lens-edge", edge.kind, edge.tone, edge.state)}>
+              <path d={path} className="lens-edge-halo" />
               <path d={path} className="lens-edge-case" />
-              <path
-                d={path}
-                className="lens-edge-line"
-                markerEnd={
-                  edge.arrow && (edge.kind === "needs" || edge.kind === "peer")
-                    ? `url(#${arrow(edge.kind)})`
-                    : undefined
-                }
-              />
+              <path d={path} className="lens-edge-line" />
+              {edge.state === "focus" && <path d={path} className="lens-edge-flow" />}
+              <circle cx={start.x} cy={start.y} r={DOT_R} className="lens-edge-dot" />
+              {head !== null && <path d={head} className="lens-edge-head" />}
             </g>
           ))}
         </svg>
       )}
-      {drawn.map(({ edge, mid }) =>
+      {drawn.map(({ edge, label }) =>
         edge.state !== "focus" || edge.label === null ? null : (
           <span
             key={`label ${edge.key}`}
             className={cx("lens-label", edge.kind, edge.tone)}
-            style={{ left: mid.x, top: mid.y }}
+            style={{ left: label.x, top: label.y }}
             aria-hidden="true"
           >
             {edge.label}

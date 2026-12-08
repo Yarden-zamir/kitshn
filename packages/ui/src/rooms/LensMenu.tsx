@@ -50,6 +50,11 @@ const LENS_OPTIONS = BASE_LENS_IDS.map((id, index) => ({
 /** The gap between the popover and the window edge. */
 const EDGE = 8;
 
+/** A field that takes typed text: the lens keys stay out of it. A Switch or a Checkbox is no such field. */
+const takesText = (target: EventTarget) =>
+  target instanceof Element &&
+  target.closest("textarea, [contenteditable='true'], input:not([type='checkbox'], [type='radio'])") !== null;
+
 export interface LensMenuProps {
   readonly graph: Graph;
   readonly lens: BaseLens;
@@ -67,7 +72,8 @@ export interface LensMenuProps {
 /** A small line sample of an edge kind, for the legend. */
 const swatch = (kind: string) => (
   <svg className={cx("lens-swatch", kind)} viewBox="0 0 22 8" aria-hidden="true">
-    <line x1="2" y1="4" x2="20" y2="4" />
+    <line className="lens-swatch-case" x1="3" y1="4" x2="19" y2="4" />
+    <line className="lens-swatch-line" x1="3" y1="4" x2="19" y2="4" />
   </svg>
 );
 
@@ -257,23 +263,68 @@ function LensPopover(props: PopoverProps) {
   const box = useRef<HTMLDivElement>(null);
 
   // Below the Eye button, its right edge on the button's, inside the window. CSS gives the width (the whole screen on a
-  // phone), so the popover never jumps when the lens changes.
+  // phone), so the popover never jumps when the lens changes. It follows the topbar when the window or the topbar
+  // changes size, and it ends above the bottom of the window, where it scrolls.
   useLayoutEffect(() => {
+    const topbar = opener.current?.closest(".topbar") ?? null;
     const place = () => {
       const element = box.current;
       const rect = opener.current?.getBoundingClientRect();
       if (!element || !rect) return;
       const width = element.offsetWidth;
       // Below the whole topbar: on a phone it wraps, and a second row may sit under the Eye button.
-      const below = opener.current?.closest(".topbar")?.getBoundingClientRect().bottom ?? rect.bottom;
-      element.style.top = `${below + 6}px`;
+      const top = (topbar?.getBoundingClientRect().bottom ?? rect.bottom) + 6;
+      element.style.top = `${top}px`;
+      element.style.maxHeight = `${Math.max(120, window.innerHeight - top - EDGE)}px`;
       element.style.left = `${Math.max(EDGE, Math.min(rect.right - width, window.innerWidth - width - EDGE))}px`;
     };
     place();
-    box.current?.querySelector<HTMLButtonElement>(".lens-seg [aria-pressed='true']")?.focus();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
+    const observer =
+      topbar === null || typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    if (topbar !== null) observer?.observe(topbar);
+    return () => {
+      window.removeEventListener("resize", place);
+      observer?.disconnect();
+    };
   }, [opener]);
+
+  // The pressed lens takes the focus when the popover opens, and again when a lens key took away the control that had
+  // it (a filter of the lens before), so the keys keep working.
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null || element.contains(document.activeElement)) return;
+    element.querySelector<HTMLButtonElement>(".lens-seg [aria-pressed='true']")?.focus();
+  }, [lens.id]);
+
+  // Focus that leaves the popover, its Eye button and its picker menus closes it, so Tab never leaves it open behind the
+  // focus with its Escape going to the map. Focus that drops to the page (a picker menu closed on Tab) closes it too; a
+  // window that loses the focus does not.
+  useEffect(() => {
+    const inside = (node: EventTarget | null) =>
+      node instanceof Node &&
+      (box.current?.contains(node) === true ||
+        opener.current?.contains(node) === true ||
+        (node instanceof Element && node.closest("[role='menu']") !== null));
+    let dropped: ReturnType<typeof setTimeout> | undefined;
+    const onFocusIn = (event: FocusEvent) => {
+      if (!inside(event.target)) onClose(false);
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (event.relatedTarget !== null || !inside(event.target)) return;
+      clearTimeout(dropped);
+      dropped = setTimeout(() => {
+        if (document.hasFocus() && !inside(document.activeElement)) onClose(false);
+      });
+    };
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      clearTimeout(dropped);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+    };
+  }, [onClose, opener]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
@@ -292,7 +343,8 @@ function LensPopover(props: PopoverProps) {
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [onClose, opener]);
 
-  // The map ignores keys inside a dialog, so the popover takes the lens keys itself, and its Escape closes only it.
+  // The map ignores keys inside a dialog, so the popover takes the lens and overlay keys itself, and its Escape closes
+  // only it. `⌘K` closes it and goes on to the palette, so the popover never stays open under the palette's scrim.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -300,9 +352,20 @@ function LensPopover(props: PopoverProps) {
       onClose(true);
       return;
     }
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      onClose(false);
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey || takesText(event.target)) return;
+    if (event.shiftKey) {
+      const key = event.key.toLowerCase();
+      if (key !== "p" && key !== "e") return;
+      event.preventDefault();
+      onOverlays(key === "p" ? { pendingMoves: !overlays.pendingMoves } : { envAlerts: !overlays.envAlerts });
+      return;
+    }
     const id = BASE_LENS_IDS[["1", "2", "3", "4"].indexOf(event.key)];
-    if (id === undefined || (event.target as Element).closest("input")) return;
+    if (id === undefined) return;
     event.preventDefault();
     if (id !== lens.id) onLens(baseLens(id));
   };
@@ -310,7 +373,7 @@ function LensPopover(props: PopoverProps) {
   const row2 = filters(graph, lens, onLens);
   const title = FILTER_TITLE[lens.id];
   return (
-    <div ref={box} className="lens-pop" role="dialog" aria-label="Lenses" onKeyDown={onKeyDown}>
+    <div ref={box} className="lens-pop" role="dialog" aria-label="Lenses" tabIndex={-1} onKeyDown={onKeyDown}>
       <section className="lens-section">
         <span className="lens-title">Lens</span>
         <Segmented<BaseLensId>

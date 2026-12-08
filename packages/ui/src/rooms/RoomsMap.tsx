@@ -58,7 +58,6 @@ import {
   edgeAnchors,
   endCard,
   escapeLens,
-  focusLens,
   lensFilterSet,
   liveLens,
   needsEnvChecks,
@@ -70,7 +69,7 @@ import {
   type TileLens,
 } from "./lenses.ts";
 import { LensMenu } from "./LensMenu.tsx";
-import { LensOverlay, useHoverEnd } from "./LensOverlay.tsx";
+import { LensOverlay, useFocusLens, useHoverEnd } from "./LensOverlay.tsx";
 import { useArrivals } from "./arrivals.ts";
 import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid } from "./batch.ts";
 import {
@@ -532,7 +531,7 @@ export interface RoomsMapHandle {
   readonly focusRoom: (roomId: RoomId) => void;
   /** Highlights where a Member reaches. null clears it. */
   readonly highlight: (memberId: MemberId | null) => void;
-  /** Switches the canvas lens (lenses.ts), as the lens dock does. */
+  /** Switches the canvas lens (lenses.ts), as the lens menu of the topbar does. */
   readonly setLens: (lens: BaseLens) => void;
   /**
    * A pointer press on a Member outside the map (a row of the Who panel). Past the drag slop it becomes a drag that
@@ -634,7 +633,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const lens = useMemo(() => liveLens(lensSlot.lens, graph), [lensSlot.lens, graph]);
   useEffect(() => writeLens(lensSlot.lens), [lensSlot.lens]);
   const setLens = useCallback((next: BaseLens) => setLensSlot({ lens: next, beforeWho: null }), []);
-  /** The Member of the Access lens is the Who highlight: the Who panel, its pill and the lens dock set one state. */
+  /** The Member of the Access lens is the Who highlight: the Who panel, its pill and the lens menu set one state. */
   const who = lens.id === "access" ? lens.memberId : null;
   const setWho = useCallback(
     (next: MemberId | null | ((current: MemberId | null) => MemberId | null)) =>
@@ -702,7 +701,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const asksToAnswer = asksGiven ?? NO_ASKS;
   const myAsks = myAsksGiven ?? NO_ASKS;
-  /** The Pending overlay (the lens dock, or the topbar toggle next to Inbox) hides the moves on the map; the Inbox keeps them. */
+  /** The Pending overlay (a switch of the lens menu, or `⇧P`) hides the moves on the map; the Inbox keeps them. */
   const { pendingOnMap, envAlerts } = uiPrefs;
   const overlays = useMemo(() => ({ pendingMoves: pendingOnMap, envAlerts }), [pendingOnMap, envAlerts]);
   const everyPending = useMemo(
@@ -781,13 +780,16 @@ export function RoomsMap(props: RoomsMapProps) {
       return new Set(
         [...graph.cards.values()].filter((card) => card.kind === "place").map((card) => cardEnd(card.id)),
       );
-    return new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to, ...edge.cards.map(cardEnd)]));
+    const ends = new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to, ...edge.cards.map(cardEnd)]));
+    // A Folder whose card has an edge: the edge ends on its tile, so pointing at the tile focuses it.
+    for (const [folder, cards] of prepared.folderCards)
+      if (cards.some((cardId) => ends.has(cardEnd(cardId)))) ends.add(folder);
+    return ends;
   }, [lens.id, graph, prepared]);
   const hover = useHoverEnd(hoverable);
   const focus = hover ?? (selection.size === 1 ? cardEnd([...selection][0]!) : null);
   const focusCard = focus === null ? null : endCard(focus);
-  // No manual memo: the compiler memoizes it, and a manual one could not keep `focus` safe from `endCard`.
-  const resolved = focusLens(prepared, focus);
+  const resolved = useFocusLens(prepared, focus);
   const highlight = resolved.highlight;
   const tileOf = (cardId: CardId): TileLens | undefined => resolved.tiles.get(cardId);
   /** A Folder dims when the highlight misses it and all its cards, or when the lens dims every card in it. */

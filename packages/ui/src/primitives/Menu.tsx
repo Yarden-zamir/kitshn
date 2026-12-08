@@ -92,6 +92,8 @@ export function MenuPopover({ label, items, anchor, align, onClose, opener }: Me
   };
 
   return createPortal(
+    // The pop-in of `.menu` and the right-corner `transform-origin` of `.menu.end` live in app/app.css, not in
+    // primitives.css: the Approval page shows no menu, so the `/ask` bundle stays in its budget.
     <div
       ref={menu}
       role="menu"

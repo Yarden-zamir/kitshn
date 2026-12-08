@@ -86,7 +86,7 @@ export interface SettingsPanelProps {
   /** Only an admin may sign everyone out and read the runtime status. */
   readonly admin: boolean;
   readonly now: number;
-  /** The same theme as the topbar theme button. */
+  /** The theme of the app; `⌘K` Toggle theme changes it too. */
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
   readonly pauseMode: PauseMode;

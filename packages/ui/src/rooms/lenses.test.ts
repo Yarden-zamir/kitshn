@@ -17,12 +17,13 @@ import { DEMO_VIEWER } from "../ask/demo.ts";
 import { canCheckEnv } from "../viewers/stores.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { demoRecipeNeeds } from "./demo-env.ts";
-import { EMPTY_LAYOUT, HEAD } from "./grid.ts";
+import { EMPTY_LAYOUT } from "./grid.ts";
 import {
   LENS_STORAGE_KEY,
-  PARALLEL_GAP,
+  PORT_GAP,
   baseLens,
   cardEnd,
+  cubicAt,
   decodeLens,
   edgeAnchors,
   escapeLens,
@@ -192,14 +193,14 @@ describe("canvas lenses", () => {
 
   describe("peer links", () => {
     // A third machine `vps`, with a place leaf that holds Wires on the top Room, a Room, and one card.
-    const withVps = (wires: readonly { id: string; target: Target; level: Level }[]) => {
+    const withVps = (
+      wires: readonly { id: string; target: Target; level: Level }[],
+      roomId = "machines" as RoomId,
+    ) => {
       const base = demoGraph(NOW);
       return buildGraph({
         ...base,
-        cards: [
-          ...base.cards,
-          { id: C("vps"), kind: "place", placeId: null, roomId: "machines" as RoomId, body: {} },
-        ],
+        cards: [...base.cards, { id: C("vps"), kind: "place", placeId: null, roomId, body: {} }],
         members: [
           ...base.members,
           { kind: "leaf", id: "vps-agent" as MemberId, name: "vps", verifier: "place", externalId: "vps" },
@@ -247,6 +248,34 @@ describe("canvas lenses", () => {
       expect(focused.edges.find((edge) => edge.key === "peer vps>room:home-lab")?.state).toBe("focus");
       expect(focused.tiles.get(C("vps"))?.tone).toBe("hit");
       expect(focused.tiles.get(C("trek-site"))?.tone).toBe("dim");
+    });
+
+    it("draws a card edge to each reached card when the machine sits in the Room of its Wire, not one to that Room", () => {
+      const graph = withVps(
+        [{ id: "w-home-vps", target: roomTarget("home-lab" as RoomId), level: "use" }],
+        "home-lab" as RoomId,
+      );
+      const edges = resolveLens(input(baseLens("links"), {}, graph), null).edges.filter(
+        (edge) => edge.from === E("vps"),
+      );
+      expect(edges.some((edge) => edge.to === roomEnd("home-lab" as RoomId))).toBe(false);
+      expect(edges.map((edge) => edge.to).sort()).toEqual([E("jellyfin"), E("photos"), E("riffle")]);
+      expect(edges.every((edge) => edge.label === "peer · use" && edge.arrow)).toBe(true);
+      // Each card edge lights only the machine and its card.
+      expect(edges.find((edge) => edge.to === E("riffle"))?.cards).toEqual([C("vps"), C("riffle")]);
+    });
+
+    it("focuses both the Folder Wire and the card Wires of a closed Folder's cards when the Folder is hovered", () => {
+      const graph = withVps([
+        { id: "w-media-vps", target: roomTarget("media" as RoomId), level: "view" },
+        { id: "w-photos-vps", target: cardTarget(C("photos")), level: "use" },
+        { id: "w-mc-vps", target: cardTarget(C("minecraft")), level: "view" },
+      ]);
+      const folder = resolveLens(input(baseLens("links"), {}, graph), roomEnd("media" as RoomId));
+      const states = new Map(folder.edges.map((edge) => [edge.key, edge.state]));
+      expect(states.get("peer vps>room:media")).toBe("focus");
+      expect(states.get("peer vps>card:photos")).toBe("focus");
+      expect(states.get("peer vps>card:minecraft")).toBe("dim");
     });
 
     it("draws an edge to the card of a card Wire, and focuses only the edges of the hovered Room", () => {
@@ -466,9 +495,15 @@ describe("canvas lenses", () => {
     const closed = edgeAnchors(boxes, null);
     expect(closed.get(E("photos"))?.key).toBe("folder:media");
     expect(closed.get(E("jellyfin"))?.key).toBe("folder:media");
-    // A closed Folder ends at its tile too, and a top-level Room at its head strip.
+    // A closed Folder ends at its tile too, and a top-level Room at its outer frame.
     expect(closed.get(roomEnd("media" as RoomId))?.key).toBe("folder:media");
-    expect(closed.get(roomEnd("home-lab" as RoomId))?.box.height).toBe(HEAD);
+    const home = boxes.find((box) => box.room.id === "home-lab")!;
+    expect(closed.get(roomEnd("home-lab" as RoomId))?.box).toEqual({
+      x: home.x,
+      y: home.y,
+      width: home.width,
+      height: home.height,
+    });
     const media = graph.rooms.get("media" as RoomId)!;
     const pack = packRoomSlots(graph, media, EMPTY_LAYOUT.slots, 3);
     const open = edgeAnchors(boxes, {
@@ -497,7 +532,7 @@ describe("canvas lenses", () => {
     expect(layoutEdges([inside], open)).toHaveLength(1);
   });
 
-  it("sets edges between the same two tiles side by side across the chord", () => {
+  it("fans the edges between the same two tiles along their facing sides, the same order at both ends", () => {
     const box = (x: number) => ({ x, y: 0, width: 100, height: 100 });
     const anchors = new Map([
       [E("a"), { key: "card:a", box: box(0) }],
@@ -515,8 +550,68 @@ describe("canvas lenses", () => {
       state: "rest",
     });
     const [one, two] = layoutEdges([edge("1", "a", "b"), edge("2", "b", "a")], anchors);
-    expect(Math.abs(one!.mid.y - two!.mid.y)).toBeCloseTo(PARALLEL_GAP);
+    // a's right side and b's left side, PORT_GAP apart, with edge 1 above edge 2 at both ends: the cables never cross.
+    expect(one!.start).toEqual({ x: 101, y: 50 - PORT_GAP / 2 });
+    expect(two!.start).toEqual({ x: 399, y: 50 + PORT_GAP / 2 });
+    expect(Math.abs(one!.mid.y - two!.mid.y)).toBeCloseTo(PORT_GAP);
     expect(one!.mid.x).toBeCloseTo(250);
+  });
+
+  it("ends a Room arrow on the Room's outer frame with a dart, and sets its pill on the curve at t = 0.5", () => {
+    const anchors = new Map([
+      [E("pi"), { key: "card:pi", box: { x: 0, y: 300, width: 112, height: 88 } }],
+      [roomEnd("home" as RoomId), { key: "room:home", box: { x: 400, y: 0, width: 500, height: 200 } }],
+    ]);
+    const edge: LensEdge = {
+      key: "peer",
+      kind: "peer",
+      from: E("pi"),
+      to: roomEnd("home" as RoomId),
+      cards: [C("pi")],
+      tone: null,
+      label: "peer · use",
+      arrow: true,
+      state: "focus",
+    };
+    const [drawn] = layoutEdges([edge], anchors);
+    // The dart's tip stops 3px left of the Room's left border, as low on it as its corner inset allows: a Room's port
+    // leans toward the other end.
+    expect(drawn!.head).toMatch(/^M 397\.0 186\.0 L /);
+    // pi's port leans from the middle of its side toward the Room.
+    expect(drawn!.start).toEqual({ x: 113, y: 326 });
+    const n = drawn!.path.match(/-?\d+(\.\d+)?/g)!.map(Number);
+    const point = (i: number) => ({ x: n[i * 2]!, y: n[i * 2 + 1]! });
+    const mid = cubicAt(point(0), point(1), point(2), point(3), 0.5);
+    expect(drawn!.mid.x).toBeCloseTo(mid.x, 0);
+    expect(drawn!.mid.y).toBeCloseTo(mid.y, 0);
+    // A box inside the Room draws no edge to it.
+    anchors.set(E("pi"), { key: "card:pi", box: { x: 420, y: 40, width: 112, height: 88 } });
+    expect(layoutEdges([edge], anchors)).toEqual([]);
+  });
+
+  it("arches an arrow over neighbours too close for a dart between them", () => {
+    const anchors = new Map([
+      [E("a"), { key: "card:a", box: { x: 0, y: 100, width: 112, height: 88 } }],
+      [E("b"), { key: "card:b", box: { x: 122, y: 100, width: 112, height: 88 } }],
+    ]);
+    const edge: LensEdge = {
+      key: "needs",
+      kind: "needs",
+      from: E("a"),
+      to: E("b"),
+      cards: [C("a"), C("b")],
+      tone: null,
+      label: "needs",
+      arrow: true,
+      state: "rest",
+    };
+    const [drawn] = layoutEdges([edge], anchors);
+    // Out of a's top, into b's top from above, with the pill on the arch above both tiles.
+    expect(drawn!.start).toEqual({ x: 81.2, y: 99 });
+    expect(drawn!.head).toMatch(/^M 152\.8 97\.0 L /);
+    expect(drawn!.mid.y).toBeLessThan(80);
+    expect(drawn!.mid.x).toBeGreaterThan(112);
+    expect(drawn!.mid.x).toBeLessThan(122);
   });
 
   it("reads the lens of the tab back safely, and drops ids that left the graph", () => {

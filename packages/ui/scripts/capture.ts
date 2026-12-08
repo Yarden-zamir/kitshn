@@ -405,7 +405,9 @@ async function shootLens(page: Page, shot: (typeof LENS_SHOTS)[number]) {
     await menu.getByRole("button", { name: "Stores", exact: true }).click();
     await menu.getByRole("button", { name: "Needs", exact: true }).click();
     await page.keyboard.press("Escape");
-    await page.locator('[data-card="pi"]').dispatchEvent("pointerover", { bubbles: true });
+    // A real pointer: once the popover closes, Chromium hovers again what lies under the mouse, so a synthetic
+    // pointerover would be undone.
+    await page.locator('[data-card="pi"]').hover();
   }
 }
 

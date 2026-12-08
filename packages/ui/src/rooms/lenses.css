@@ -2,11 +2,13 @@
    lens menu (LensMenu.tsx). Map-only CSS: it stays out of primitives.css, so the /ask budget never pays for it. */
 
 /* --- edges ------------------------------------------------------------------------------------------------ */
-/* The line colors of the link kinds. The pastel tokens fade into the dot grid and the Room tints, so the lines take a
-   deep tone in light mode and a bright one in dark mode (`color-scheme` follows the theme). */
+/* Each edge is a cable: a halo of canvas that cuts it out of the dots, a Room tint or a card title, an ink casing one
+   border wide on each side, and a colored core. The pastel tokens fade into the dot grid, so the cores take a deep
+   tone in light mode and a bright one in dark mode (`color-scheme` follows the theme). */
 :root {
   --link-peer: light-dark(#1d4ed8, #60a5fa);
   --link-needs: light-dark(#7c3aed, #b79eff);
+  --link-store: light-dark(#ffffff, #f4f4ef);
 }
 .lens-edges {
   position: absolute;
@@ -18,80 +20,110 @@
   overflow: visible;
   pointer-events: none;
 }
-/* A halo of canvas under each line, so it reads over the dots, a Room tint or a card title. */
-.lens-edge-case {
-  fill: none;
-  stroke: var(--canvas);
-  stroke-width: 7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.lens-edge-line {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 2;
-  stroke-linecap: round;
-}
 .lens-edge {
+  --core: var(--link-store);
+  --w: 2px;
+  --grow: 0px;
   transition: opacity 150ms ease;
 }
+.lens-edge-halo,
+.lens-edge-case,
+.lens-edge-line,
+.lens-edge-flow {
+  fill: none;
+  stroke-linecap: round;
+}
+.lens-edge-halo {
+  stroke: var(--canvas);
+  stroke-width: calc(var(--w) + var(--grow) + 6px);
+}
+.lens-edge-case {
+  stroke: var(--shadow-ink);
+  stroke-width: calc(var(--w) + var(--grow) + 3px);
+}
+.lens-edge-line {
+  stroke: var(--core);
+  stroke-width: calc(var(--w) + var(--grow));
+}
+/* The origin dot and the dart: the core color in an ink ring. */
+.lens-edge-dot,
+.lens-edge-head {
+  fill: var(--core);
+  stroke: var(--shadow-ink);
+  stroke-width: 1.5px;
+  stroke-linejoin: round;
+}
 .lens-edge.dim {
-  opacity: 0.12;
+  opacity: 0.14;
+}
+.lens-edge.focus {
+  --grow: 1px;
+}
+/* The focused cable flows from its source to its target: small beads of canvas that run along the core. */
+.lens-edge-flow {
+  stroke: var(--canvas);
+  stroke-width: calc((var(--w) + var(--grow)) * 0.45);
+  stroke-dasharray: 0.1 11;
+  opacity: 0.85;
+  animation: lens-flow 700ms linear infinite;
+}
+@keyframes lens-flow {
+  to {
+    stroke-dashoffset: -11.1;
+  }
 }
 .lens-edge.store.by-name .lens-edge-line {
   stroke-dasharray: 6 5;
+  stroke-linecap: butt;
 }
-.lens-edge.store.bad .lens-edge-line {
-  stroke: var(--coral);
-  stroke-width: 2.5;
+.lens-edge.store.bad {
+  --core: var(--coral);
+  --w: 2.5px;
 }
-.lens-edge.store.amb .lens-edge-line {
-  stroke: var(--warning);
-  stroke-width: 2.5;
+.lens-edge.store.amb {
+  --core: var(--warning);
+  --w: 2.5px;
 }
-.lens-edge.needs .lens-edge-line {
-  stroke: var(--link-needs);
-  stroke-width: 2.5;
+.lens-edge.needs {
+  --core: var(--link-needs);
+  --w: 2.5px;
 }
-.lens-edge.peer .lens-edge-case {
-  stroke-width: 8;
+.lens-edge.peer {
+  --core: var(--link-peer);
+  --w: 3px;
 }
-.lens-edge.peer .lens-edge-line {
-  stroke: var(--link-peer);
-  stroke-width: 3;
+.lens-edge.tether {
+  --core: var(--info);
 }
 .lens-edge.tether .lens-edge-line {
-  stroke: var(--info);
   stroke-dasharray: 5 4;
-}
-.lens-arrow path {
-  stroke: var(--canvas);
-  stroke-width: 1.5;
-  stroke-linejoin: round;
-  paint-order: stroke;
-}
-.lens-arrow.needs path {
-  fill: var(--link-needs);
-}
-.lens-arrow.peer path {
-  fill: var(--link-peer);
+  stroke-linecap: butt;
 }
 
+/* The pill of a focused edge sits on the curve at t = 0.5 and pops in once. */
 .lens-label {
   position: absolute;
   z-index: 5;
   translate: -50% -50%;
   /* The world is 0 wide, so a shrink-to-fit pill would wrap to its narrowest word. */
   width: max-content;
-  padding: 0 5px;
-  font: 600 0.68rem var(--mono);
+  padding: 1px 6px;
+  font: 700 0.66rem/1.35 var(--mono);
+  letter-spacing: 0.01em;
   color: var(--ink);
   background: var(--surface);
-  border: var(--bw) solid var(--border);
+  border: var(--bw) solid var(--shadow-ink);
   border-radius: var(--r-tag);
-  box-shadow: var(--shadow-sm);
+  box-shadow: 2px 2px 0 0 var(--shadow-ink);
   pointer-events: none;
   white-space: nowrap;
+  animation: lens-pill-in 140ms var(--spring);
+}
+@keyframes lens-pill-in {
+  from {
+    opacity: 0;
+    scale: 0.85;
+  }
 }
 .lens-label.bad {
   color: #19191b;
@@ -258,6 +290,10 @@
   transform-origin: top right;
   animation: menu-in 120ms ease-out;
 }
+/* A press on its text focuses the popover itself (tabIndex -1), so the focus stays inside; it shows no ring. */
+.lens-pop:focus {
+  outline: none;
+}
 .lens-section {
   display: flex;
   flex-direction: column;
@@ -337,32 +373,43 @@
   gap: 5px;
   white-space: nowrap;
 }
+/* A short cable of each edge kind, drawn as the map draws it. */
 .lens-swatch {
+  --core: var(--link-store);
+  --w: 2px;
   width: 22px;
   height: 8px;
   overflow: visible;
 }
 .lens-swatch line {
-  stroke-width: 2.5;
   stroke-linecap: round;
 }
-.lens-swatch.store line {
-  stroke: var(--ink);
+.lens-swatch-case {
+  stroke: var(--shadow-ink);
+  stroke-width: calc(var(--w) + 3px);
 }
-.lens-swatch.by-name line {
-  stroke: var(--ink);
-  stroke-dasharray: 5 4;
+.lens-swatch-line {
+  stroke: var(--core);
+  stroke-width: var(--w);
 }
-.lens-swatch.needs line {
-  stroke: var(--link-needs);
-}
-.lens-swatch.peer line {
-  stroke: var(--link-peer);
-  stroke-width: 3;
-}
-.lens-swatch.tether line {
-  stroke: var(--info);
+.lens-swatch.by-name .lens-swatch-line {
   stroke-dasharray: 4 3;
+  stroke-linecap: butt;
+}
+.lens-swatch.needs {
+  --core: var(--link-needs);
+  --w: 2.5px;
+}
+.lens-swatch.peer {
+  --core: var(--link-peer);
+  --w: 3px;
+}
+.lens-swatch.tether {
+  --core: var(--info);
+}
+.lens-swatch.tether .lens-swatch-line {
+  stroke-dasharray: 4 3;
+  stroke-linecap: butt;
 }
 .lens-outline-swatch {
   width: 12px;
@@ -385,8 +432,29 @@
   .lens-edge {
     transition: none;
   }
-  .lens-pop {
+  .lens-edge-flow {
+    display: none;
+  }
+  .lens-pop,
+  .lens-label {
     animation: none;
+  }
+}
+/* Below this width the lens name on the Eye button could wrap the topbar, and the map would jump each time the lens
+   turns Clean or back: the button shows its icon, and its aria-label and the accent keep the lens. */
+@media (max-width: 919px) {
+  .lens-trigger .top-label {
+    display: none;
+  }
+}
+/* The `×` beside an active lens takes the width that the search gives up, so a lens never wraps the topbar: 27px is
+   the `×` (27.7px) less the border it shares with the Eye, rounded up so a sub-pixel layout never wraps. */
+.topbar:has(.lens-clear) .top-search {
+  min-width: calc(8rem - 27px);
+}
+@media (max-width: 720px) {
+  .topbar:has(.lens-clear) .top-search {
+    min-width: calc(6rem - 27px);
   }
 }
 /* Phone: the popover spans the screen below the topbar. */
@@ -402,8 +470,4 @@
 }
 .lens-picker .clip {
   min-width: 4ch;
-}
-/* The canvas stroke of an arrow head runs past its viewBox. */
-.lens-arrow {
-  overflow: visible;
 }

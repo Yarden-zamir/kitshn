@@ -947,6 +947,30 @@ describe("canvas lenses", () => {
     expect(screen.queryByRole("button", { name: "Back to Clean lens" })).toBeNull();
   });
 
+  it("takes the overlay keys and the lens keys from a focused switch, and closes when the focus leaves or ⌘K opens", async () => {
+    renderApp();
+    await room("Games");
+    let lenses = await openLenses();
+    await userEvent.keyboard("4");
+    const problems = within(lenses).getByRole("switch", { name: "Problems only" });
+    act(() => problems.focus());
+    // A switch takes no typed text, so the lens keys still work; the pressed lens takes the focus of the gone switch.
+    await userEvent.keyboard("2");
+    expect(currentLens()).toBe("Links");
+    expect(lenses.contains(document.activeElement)).toBe(true);
+    const env = () => within(lenses).getByRole<HTMLInputElement>("switch", { name: /^Env alerts/ });
+    const envOn = env().checked;
+    await userEvent.keyboard("{Shift>}E{/Shift}");
+    expect(env().checked).toBe(!envOn);
+    // Focus that leaves the popover closes it, so its Escape can never reach the map behind it.
+    act(() => screen.getByRole("searchbox", { name: "Search cards" }).focus());
+    expect(screen.queryByRole("dialog", { name: "Lenses" })).toBeNull();
+    lenses = await openLenses();
+    await userEvent.keyboard("{Meta>}k{/Meta}");
+    expect(screen.queryByRole("dialog", { name: "Lenses" })).toBeNull();
+    expect(currentLens()).toBe("Links");
+  });
+
   it("ignores lens keys typed into a field", async () => {
     renderApp();
     await room("Games");
