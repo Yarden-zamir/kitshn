@@ -189,7 +189,7 @@ export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
 }
 
 /** The Pass of an answer, or a failure that names the op. */
-function grantOf(name: string, data: unknown): SessionGrant {
+export function grantOf(name: string, data: unknown): SessionGrant {
   if (
     isRecord(data) &&
     data["kind"] === "session" &&
@@ -217,7 +217,7 @@ export function openSession(
 const decoder = () => new TextDecoder();
 
 /** Where the stderr of a remote command goes: its bytes, or their text when the io takes no bytes. */
-function stderrOf(io: CliIo): Sink {
+export function stderrOf(io: CliIo): Sink {
   if (io.writeErr !== undefined) return io.writeErr;
   const text = decoder();
   return (bytes) => {
@@ -242,10 +242,14 @@ const NOT_STARTED = 127;
 const INTERRUPTED = 130;
 
 /**
- * Streams a Job Session to this process: stdout, stderr, stdin when `stdin`, and the local signals. The first INT goes
- * to the Job; a second one closes the Session, which stops the Job.
+ * Streams a Job Session to this process: stdout, stderr, stdin (this process's when `true`, or the given bytes), and
+ * the local signals. The first INT goes to the Job; a second one closes the Session, which stops the Job.
  */
-export async function runJobSession(io: CliIo, session: Session, stdin: boolean): Promise<number> {
+export async function runJobSession(
+  io: CliIo,
+  session: Session,
+  stdin: boolean | AsyncIterable<Uint8Array>,
+): Promise<number> {
   let interrupts = 0;
   const stop =
     io.onSignal?.((name: LocalSignal) => {
@@ -258,7 +262,7 @@ export async function runJobSession(io: CliIo, session: Session, stdin: boolean)
     const exit = await pumpJob(session, {
       stdout: io.write,
       stderr: stderrOf(io),
-      stdin: stdin ? (io.input?.() ?? null) : null,
+      stdin: stdin === true ? (io.input?.() ?? null) : stdin === false ? null : stdin,
     });
     if (exit.error === undefined) return exitCodeOf(exit);
     io.err(`kitshn: the command did not start: ${exit.error}`);
@@ -483,7 +487,7 @@ const tool = (command: string, args: readonly string[]) =>
   );
 
 /** Waits for a child process and answers its exit code; a missing program fails with `missing`. */
-function exitOf(child: ChildProcess, missing: string): Promise<number> {
+export function exitOf(child: ChildProcess, missing: string): Promise<number> {
   return new Promise((done, reject) => {
     child.on("error", (error: NodeJS.ErrnoException) =>
       reject(new CliError(error.code === "ENOENT" ? missing : errorText(error))),
