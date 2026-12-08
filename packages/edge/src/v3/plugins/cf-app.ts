@@ -44,6 +44,16 @@ export interface CloudflareApi {
   readonly call: <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
   /** A multipart upload, such as a Worker script. */
   readonly upload: (path: string, form: FormData) => Promise<void>;
+  /**
+   * K-805: one bucket of a static assets upload, a multipart body as is, with the session `jwt` of `assets_session`.
+   * Answers the completion token that the last bucket gets, or null.
+   */
+  readonly uploadAssets: (
+    path: string,
+    jwt: string,
+    contentType: string,
+    body: ReadableStream<Uint8Array>,
+  ) => Promise<string | null>;
 }
 
 export const cloudflareApi = (token: string): CloudflareApi => ({
@@ -63,6 +73,24 @@ export const cloudflareApi = (token: string): CloudflareApi => ({
         response.status,
         `PUT ${path} failed: ${JSON.stringify(answer?.errors ?? null)}`,
       );
+  },
+  async uploadAssets(path, jwt, contentType, body) {
+    const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${jwt}`, "content-type": contentType },
+      body,
+    });
+    const answer = (await response.json().catch(() => null)) as {
+      success?: boolean;
+      result?: { jwt?: string };
+      errors?: unknown;
+    } | null;
+    if (!response.ok || answer?.success !== true)
+      throw new CloudflareError(
+        response.status,
+        `POST ${path} failed: ${JSON.stringify(answer?.errors ?? null)}`,
+      );
+    return answer.result?.jwt ?? null;
   },
 });
 
@@ -279,6 +307,37 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             buckets: session.buckets ?? [],
             uploadUrl: `https://api.cloudflare.com/client/v4${account}/workers/assets/upload?base64=true`,
           };
+        },
+      }),
+      /**
+       * One bucket of `assets_session` through the Worker, for the map: api.cloudflare.com answers no CORS preflight, so
+       * a browser cannot post to `uploadUrl` itself. The CLI posts there directly.
+       */
+      assets_upload: callOp({
+        description:
+          "Upload one bucket of a static assets session (a multipart body of base64 files keyed by hash) through kitshn. Answers the completion token after the last bucket.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          jwt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192)),
+          contentType: Schema.String.check(
+            Schema.isStartingWith("multipart/form-data; boundary="),
+            Schema.isMaxLength(200),
+          ),
+        }),
+        output: Schema.Struct({ jwt: Schema.NullOr(Schema.String) }),
+        ...onCard("control"),
+        body: "bytes",
+        async run(context, input) {
+          scriptOf(input.cardId);
+          if (context.body === null)
+            throw new PluginError("invalid", "An assets upload needs the multipart bucket as its body.");
+          const jwt = await config.api.uploadAssets(
+            `${account}/workers/assets/upload?base64=true`,
+            input.jwt,
+            input.contentType,
+            context.body,
+          );
+          return { jwt };
         },
       }),
       deploy: callOp({

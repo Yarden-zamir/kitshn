@@ -98,6 +98,7 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
       version: plugin.version,
       scope: plugin.external ? "external" : "builtin",
       ops: servableOps(plugin.ops).map(({ name, level, mode }) => ({ name, level, mode })),
+      ...(plugin.accepts === undefined ? {} : { accepts: plugin.accepts }),
     })),
   };
 }

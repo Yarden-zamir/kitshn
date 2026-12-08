@@ -1,11 +1,19 @@
 // The `github` edge plugin: capability 8 for `repo` leaves from GitHub Actions OIDC tokens with the preview `actor`
-// gate (docs/v3/architecture.md section 2.4), the `repo` card, and the ops `github.mint_token` and
-// `github.rerun_on_allow`.
+// gate (docs/v3/architecture.md section 2.4), the `repo` card, and the ops `github.mint_token`,
+// `github.rerun_on_allow` and `github.resolve_repo`.
 import { REPO_KIND } from "../shared/kinds.ts";
-import { cardTarget } from "@kitshn/core";
+import { KITSHN_ROOM_ID, cardTarget, roomTarget } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
-import { repoToken, rerunWorkflowRun, type GitHubApp } from "./github-app.ts";
+import {
+  NotInstalled,
+  parseRepoName,
+  repoToken,
+  rerunWorkflowRun,
+  resolveRepo,
+  type GitHubApp,
+  type ResolvedRepo,
+} from "./github-app.ts";
 import {
   CardIdSchema,
   PluginError,
@@ -310,6 +318,8 @@ export interface GitHubAppClient {
     permission: "read" | "write",
   ): Promise<{ readonly token: string; readonly expiresAt: string }>;
   rerun(repo: RepoData, runId: string): Promise<void>;
+  /** The repo `owner/name` as GitHub names it now. Throws `NotInstalled` when the App does not hold it. */
+  resolveRepo(repo: string): Promise<ResolvedRepo>;
 }
 
 /** The App client over the GitHub calls of kitshn 2. Known limit: it moves here when the kitshn 2 Worker goes. */
@@ -321,6 +331,7 @@ export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
   async rerun(repo, runId) {
     await rerunWorkflowRun(app, repo.repoId, runId);
   },
+  resolveRepo: (repo) => resolveRepo(app, repo),
 });
 
 /** Runs that an owner allowed through the preview gate. */
@@ -372,6 +383,33 @@ export function githubPlugin(config: GithubConfig): Plugin {
           config.runs.allow(repo.repo, input.runId);
           await config.app.rerun(repo, input.runId);
           return {};
+        },
+      }),
+      resolve_repo: callOp({
+        description:
+          "Look up a GitHub repo owner/name that the kitshn GitHub App is installed on: its id, full name, visibility and default branch, for a new repo card.",
+        input: Schema.Struct({ repo: Schema.String }),
+        output: Schema.Struct({
+          repo: Schema.String,
+          repoId: Schema.String,
+          private: Schema.Boolean,
+          defaultBranch: Schema.String,
+        }),
+        // Metadata only, and only of repos that an owner installed the App on. Those repo names belong to the owners,
+        // so the lookup needs `use` on the top Room, which only owners hold by default.
+        level: "use",
+        read: "rule",
+        requires: () => [{ ...roomTarget(KITSHN_ROOM_ID), level: "use" }],
+        async run(_context, input) {
+          const repo = input.repo.trim();
+          if (parseRepoName(repo) === null)
+            throw new PluginError("invalid", `${JSON.stringify(input.repo)} is not a GitHub owner/name.`);
+          try {
+            return await config.app.resolveRepo(repo);
+          } catch (error) {
+            if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
+            throw error;
+          }
         },
       }),
     },

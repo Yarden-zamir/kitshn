@@ -79,7 +79,11 @@ describe("createRegistry", () => {
       githubPlugin({
         verify: { audiences: ["https://kit.example.com"], ownerIds: ["1"], keys },
         cards,
-        app: { mintToken: async () => ({ token: "", expiresAt: "" }), rerun: async () => {} },
+        app: {
+          mintToken: async () => ({ token: "", expiresAt: "" }),
+          rerun: async () => {},
+          resolveRepo: async () => ({ repo: "", repoId: "", private: false, defaultBranch: "" }),
+        },
         runs: { allow: () => {} },
       }),
       storesPlugin({
@@ -90,7 +94,7 @@ describe("createRegistry", () => {
       cfAppPlugin({
         accountId: "acct",
         cards,
-        api: { call: async () => undefined as never, upload: async () => {} },
+        api: { call: async () => undefined as never, upload: async () => {}, uploadAssets: async () => null },
       }),
       filesPlugin({
         cards,

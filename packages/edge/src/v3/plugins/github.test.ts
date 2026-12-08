@@ -1,5 +1,7 @@
-import type { JWTPayload } from "jose";
-import { describe, expect, it } from "vitest";
+import { KITSHN_ROOM_ID, roomTarget } from "@kitshn/core";
+import { exportPKCS8, generateKeyPair, type JWTPayload } from "jose";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NotInstalled, resolveRepo } from "./github-app.ts";
 import {
   GITHUB_ISSUER,
   githubPlugin,
@@ -231,6 +233,12 @@ describe("github ops", () => {
           return { token: "ghs_x", expiresAt: "2026-12-01T01:00:00Z" };
         },
         rerun: async (repo, runId) => void calls.push(`rerun ${repo.repoId} ${runId}`),
+        resolveRepo: async (repo) => {
+          calls.push(`resolve ${repo}`);
+          if (repo === "ann/missing")
+            throw new NotInstalled("The kitshn GitHub App is not installed on ann/missing.");
+          return { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "main" };
+        },
       },
       runs: { allow: (repo, runId) => void allowed.push(`${repo} ${runId}`) },
     });
@@ -254,5 +262,95 @@ describe("github ops", () => {
     await callPlugin(github, "github.rerun_on_allow", { cardId: "repo1", runId: "1001" });
     expect(allowed).toEqual(["ann/site 1001"]);
     expect(calls).toEqual(["rerun 42 1001"]);
+  });
+
+  it("resolve_repo answers the repo of the App and needs use on the top Room", async () => {
+    const { github, calls } = await plugin();
+    expect(await callPlugin(github, "github.resolve_repo", { repo: " ann/site " })).toEqual({
+      repo: "Ann/Site",
+      repoId: "42",
+      private: true,
+      defaultBranch: "main",
+    });
+    expect(calls).toEqual(["resolve ann/site"]);
+    expect(github.ops?.["resolve_repo"]?.requires({ repo: "ann/site" })).toEqual([
+      { ...roomTarget(KITSHN_ROOM_ID), level: "use" },
+    ]);
+  });
+
+  it("resolve_repo refuses a name that is not owner/name, and says not-found when the App lacks the repo", async () => {
+    const { github, calls } = await plugin();
+    for (const repo of ["site", "ann/site/x", "https://github.com/ann/site", "ann/..", "ann/ site"])
+      await expect(callPlugin(github, "github.resolve_repo", { repo })).rejects.toMatchObject({
+        code: "invalid",
+      });
+    await expect(callPlugin(github, "github.resolve_repo", { repo: "ann/missing" })).rejects.toMatchObject({
+      code: "not-found",
+    });
+    expect(calls).toEqual(["resolve ann/missing"]);
+  });
+});
+
+describe("resolveRepo", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function app() {
+    const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+    return { id: "99", key: await exportPKCS8(privateKey) };
+  }
+
+  /** A fake GitHub API: each `METHOD path` answers its status and JSON; the calls land in `seen`. */
+  function github(answers: Record<string, readonly [number, unknown]>) {
+    const seen: { method: string; path: string; auth: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      const method = init.method ?? "GET";
+      seen.push({
+        method,
+        path,
+        auth: new Headers(init.headers).get("authorization") ?? "",
+        body: typeof init.body === "string" ? JSON.parse(init.body) : null,
+      });
+      const [status, body] = answers[`${method} ${path}`] ?? [500, { message: "unexpected" }];
+      return new Response(JSON.stringify(body), { status });
+    });
+    return seen;
+  }
+
+  it("reads the repo with a metadata-only token of its installation", async () => {
+    const seen = github({
+      "GET /repos/ann/site/installation": [200, { id: 5 }],
+      "POST /app/installations/5/access_tokens": [201, { token: "ghs_meta", expires_at: "x" }],
+      "GET /repos/ann/site": [
+        200,
+        { full_name: "Ann/Site", id: 42, private: false, default_branch: "trunk" },
+      ],
+    });
+    expect(await resolveRepo(await app(), "ann/site")).toEqual({
+      repo: "Ann/Site",
+      repoId: "42",
+      private: false,
+      defaultBranch: "trunk",
+    });
+    expect(seen[1]?.body).toEqual({ repositories: ["site"], permissions: { metadata: "read" } });
+    expect(seen[2]?.auth).toBe("Bearer ghs_meta");
+  });
+
+  it("throws NotInstalled when no installation holds the repo", async () => {
+    github({ "GET /repos/ann/site/installation": [404, { message: "Not Found" }] });
+    await expect(resolveRepo(await app(), "ann/site")).rejects.toBeInstanceOf(NotInstalled);
+    github({
+      "GET /repos/ann/site/installation": [200, { id: 5 }],
+      "POST /app/installations/5/access_tokens": [422, { message: "no repo" }],
+    });
+    await expect(resolveRepo(await app(), "ann/site")).rejects.toBeInstanceOf(NotInstalled);
+  });
+
+  it("passes a GitHub fault through and refuses a bad name before any call", async () => {
+    github({ "GET /repos/ann/site/installation": [500, { message: "down" }] });
+    await expect(resolveRepo(await app(), "ann/site")).rejects.toThrow(/GitHub answered 500/);
+    const seen = github({});
+    await expect(resolveRepo(await app(), "not a repo")).rejects.toThrow(/owner\/name/);
+    expect(seen).toEqual([]);
   });
 });

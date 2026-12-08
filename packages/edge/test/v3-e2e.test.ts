@@ -512,6 +512,9 @@ describe("/connect", () => {
   });
 });
 describe("plugins.list and state.read on the production Worker", () => {
+  /** A drop accept of an external plugin, which `/api/plugins` forwards for the map. */
+  const T3_ACCEPTS = [{ label: "Open in t3", extensions: [".t3"], op: "t3.open" }];
+
   it("names the plugins that are off and why, the connected daemon with its plugins, and the runtime", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
@@ -527,7 +530,7 @@ describe("plugins.list and state.read on the production Worker", () => {
           external: false,
           ops: [{ name: "compose.logs", mode: "call", level: "use" }],
         },
-        { plugin: "t3", version: "1.2.0", external: true, ops: [] },
+        { plugin: "t3", version: "1.2.0", external: true, ops: [], accepts: T3_ACCEPTS },
       ],
     });
     await daemon.next("grants");
@@ -559,7 +562,7 @@ describe("plugins.list and state.read on the production Worker", () => {
           scope: "builtin",
           ops: [{ name: "compose.logs", level: "use", mode: "call" }],
         },
-        { name: "t3", version: "1.2.0", scope: "external", ops: [] },
+        { name: "t3", version: "1.2.0", scope: "external", ops: [], accepts: T3_ACCEPTS },
       ],
     });
     expect(list.runtime).toMatchObject({

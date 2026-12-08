@@ -369,11 +369,18 @@ class PluginSession {
     const schemaProblem = schema === undefined ? null : jsonSchemaProblem(schema);
     if (schemaProblem !== null)
       return refuse(`the recipe schema of ${message.plugin} is not valid: ${schemaProblem}.`);
+    const callOps = new Set(message.ops.filter((op) => op.mode === "call").map((op) => op.name));
+    const strayAccept = message.accepts?.find((accept) => !callOps.has(accept.op));
+    if (strayAccept !== undefined)
+      return refuse(
+        `the drop accept ${strayAccept.label} names ${strayAccept.op}, which is no call op of ${message.plugin}.`,
+      );
     const external: ExternalPlugin = {
       name: message.plugin,
       version: message.version,
       ops: message.ops,
       ...(message.recipe === undefined ? {} : { recipe: message.recipe }),
+      ...(message.accepts === undefined ? {} : { accepts: message.accepts }),
       call: (op, context) => this.#callPlugin(op, context),
       openSession: (op, context, peer) => this.#openSession(op, context, peer),
     };
