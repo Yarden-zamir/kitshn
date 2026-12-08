@@ -1241,7 +1241,11 @@ function GroupPicker(props: {
           <span className="muted">Selected groups currently have no members.</span>
         ) : (
           <>
-            <span>{`Resolves to ${leaves.length} ${leaves.length === 1 ? "identity" : "identities"}:`}</span>
+            <span>
+              {props.account
+                ? `Resolves to ${leaves.length} ${leaves.length === 1 ? "sign-in" : "sign-ins"}:`
+                : `Resolves to ${leaves.length} ${leaves.length === 1 ? "identity" : "identities"}:`}
+            </span>
             {leaves.slice(0, 8).map((leaf) => (
               <span key={leaf.id} className="chip">
                 <Icon name={memberIcon(leaf)} />

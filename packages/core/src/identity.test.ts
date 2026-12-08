@@ -7,15 +7,13 @@ import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, MissingError, leavesOf, principalOf
 import { evaluateRule } from "./rule.ts";
 import { C, M, identity, leaf, onCard, onRoom, set, wire, world } from "./testkit.ts";
 
-// `yarden` is one person behind an email (alice) and a phone token (phone).
+// `dana` is one person behind an email (alice) and a phone token (phone).
 const phone = leaf("phone", "token");
-const yarden = identity("yarden", "alice", "phone");
+const dana = identity("dana", "alice", "phone");
 
 describe("identity invariants", () => {
   it("accepts an identity of leaves, and an identity inside a set", () => {
-    expect(validateGraph(world([], { members: [phone, yarden, set("family", "yarden", "bob")] }))).toEqual(
-      [],
-    );
+    expect(validateGraph(world([], { members: [phone, dana, set("family", "dana", "bob")] }))).toEqual([]);
   });
 
   it("refuses a set, another identity or everyone inside an identity, and a missing leaf", () => {
@@ -40,25 +38,25 @@ describe("identity invariants", () => {
 
   it("keeps a leaf in at most one identity", () => {
     expect(
-      validateGraph(world([], { members: [phone, yarden, identity("other", "phone", "bob")] })),
-    ).toContainEqual({ issue: "leaf-in-two-identities", leafId: "phone", identityIds: ["yarden", "other"] });
+      validateGraph(world([], { members: [phone, dana, identity("other", "phone", "bob")] })),
+    ).toContainEqual({ issue: "leaf-in-two-identities", leafId: "phone", identityIds: ["dana", "other"] });
   });
 
   it("expands an identity to its leaves, also through a set", () => {
-    const graph = buildGraph(world([], { members: [phone, yarden, set("family", "yarden", "bob")] }));
-    expect([...leavesOf(graph, M("yarden"))].sort()).toEqual(["alice", "phone"]);
+    const graph = buildGraph(world([], { members: [phone, dana, set("family", "dana", "bob")] }));
+    expect([...leavesOf(graph, M("dana"))].sort()).toEqual(["alice", "phone"]);
     expect([...leavesOf(graph, M("family"))].sort()).toEqual(["alice", "bob", "phone"]);
   });
 });
 
 describe("principalOf", () => {
-  const graph = buildGraph(world([], { members: [phone, yarden] }));
+  const graph = buildGraph(world([], { members: [phone, dana] }));
 
   it("names the identity of a leaf that sits in one, and the identity itself", () => {
-    const named = { id: "yarden", name: "yarden", kind: "identity" };
+    const named = { id: "dana", name: "dana", kind: "identity" };
     expect(principalOf(graph, M("phone"))).toEqual(named);
     expect(principalOf(graph, M("alice"))).toEqual(named);
-    expect(principalOf(graph, M("yarden"))).toEqual(named);
+    expect(principalOf(graph, M("dana"))).toEqual(named);
   });
 
   it("names a leaf with no identity as itself, and refuses a set or an unknown id", () => {
@@ -69,10 +67,10 @@ describe("principalOf", () => {
 });
 
 describe("Wires on an identity", () => {
-  const members = [phone, yarden, set("family", "yarden")];
+  const members = [phone, dana, set("family", "dana")];
 
   it("reach every leaf of the identity in the audience and in Access", () => {
-    const graph = buildGraph(world([wire("w", onCard("app"), "yarden", { level: "use" })], { members }));
+    const graph = buildGraph(world([wire("w", onCard("app"), "dana", { level: "use" })], { members }));
     expect(
       effectiveAudience(graph, onCard("app"), 0)
         .grants.map((grant) => grant.leafId)
@@ -83,7 +81,7 @@ describe("Wires on an identity", () => {
 
   it("let a leaf run through a Wire on itself, on its identity, or on a set that holds the identity", () => {
     const need = [{ ...onCard("doc"), level: "use" as const, op: null }];
-    for (const who of ["phone", "yarden", "family"]) {
+    for (const who of ["phone", "dana", "family"]) {
       const graph = buildGraph(world([wire("w", onCard("doc"), who, { level: "use" })], { members }));
       expect(evaluateRule(graph, { caller: M("phone"), passkey: false, requirements: need }, 0)).toEqual({
         verdict: "run",
@@ -95,10 +93,10 @@ describe("Wires on an identity", () => {
   });
 
   it("count a person leaf of an owner identity for K-105, and never its token", () => {
-    const owner = wire("owner", onRoom(KITSHN_ROOM_ID), "yarden", { level: "control" });
+    const owner = wire("owner", onRoom(KITSHN_ROOM_ID), "dana", { level: "control" });
     expect(checkK105(buildGraph(world([owner], { members })), 0)).toEqual({ ok: true, owners: ["alice"] });
     // The identity holds only the phone token now: nobody owns the top Room.
-    const tokenOnly = [phone, identity("yarden", "phone")];
+    const tokenOnly = [phone, identity("dana", "phone")];
     expect(checkK105(buildGraph(world([owner], { members: tokenOnly })), 0)).toEqual({
       ok: false,
       reason: "no-permanent-owner",

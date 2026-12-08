@@ -33,10 +33,15 @@ export function InviteShown({ invite }: { readonly invite: DeviceInvite }) {
     <div className="device-invite">
       <div className="device-invite-meta">
         <Tag tone="accent">One use</Tag>
-        {[invite.identityName, invite.memberSetName].map(
-          (home) =>
+        {(
+          [
+            ["identity", invite.identityName],
+            ["set", invite.memberSetName],
+          ] as const
+        ).map(
+          ([kind, home]) =>
             home !== null && (
-              <Tag key={home} tone="plain">
+              <Tag key={`${kind}:${home}`} tone="plain">
                 {home}
               </Tag>
             ),

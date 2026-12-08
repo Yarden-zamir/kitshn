@@ -380,7 +380,11 @@ export function WhoInspector(props: WhoInspectorProps) {
         ))}
         {view.global.length === 0 && view.rooms.length === 0 && open?.kind !== "grant" && (
           <div className="panel-note">
-            <p>No active access yet. Grant access on a Room or Card, or add this member to a group.</p>
+            <p>
+              {member.kind === "identity"
+                ? "No wires on this account yet. Grant access on a Room or Card, or add this account to a group (linked sign-ins below may still hold their own wires)."
+                : "No active access yet. Grant access on a Room or Card, or add this member to a group."}
+            </p>
             {grantButton}
           </div>
         )}
