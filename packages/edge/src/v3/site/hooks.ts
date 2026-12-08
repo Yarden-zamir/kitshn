@@ -1,0 +1,104 @@
+// One attempt of an outgoing hook, and the Turnstile check of a call. The Worker runs `deliver` for a `sync` hook and the
+// `SiteDO` runs it for each attempt of a `queue` hook. Both take `fetch` as an argument, so tests pass their own.
+import {
+  HOP_HEADER,
+  TURNSTILE_VERIFY_URL,
+  type DeliveryOutcome,
+  type HookDispatch,
+} from "../shared/active-site.ts";
+
+export type Fetch = typeof fetch;
+
+export const DELIVERY_TIMEOUT_MS = 10_000;
+/** The answer of a target that a caller or the delivery log sees: its first characters only. */
+export const ANSWER_MAX_CHARS = 2048;
+const ERROR_MAX_CHARS = 300;
+
+/** A retry can help with these answers: a timeout, a rate limit, or a server error. */
+const retryableStatus = (status: number) => status === 408 || status === 425 || status === 429 || status >= 500;
+
+/** The start of a body as text, read no further than needed. */
+async function answerText(response: Response): Promise<string> {
+  const body = response.body;
+  if (body === null) return "";
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length < ANSWER_MAX_CHARS) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return text.slice(0, ANSWER_MAX_CHARS);
+}
+
+/**
+ * One attempt. Redirects are not followed (`redirect: "manual"`), so a target cannot send kitshn to an address that
+ * the SSRF check never saw; a 3xx counts as a failure that a retry cannot fix.
+ */
+export async function deliver(
+  dispatch: HookDispatch,
+  body: string,
+  hop: number,
+  fetcher: Fetch,
+): Promise<DeliveryOutcome> {
+  let response: Response;
+  try {
+    response = await fetcher(dispatch.url, {
+      method: dispatch.method,
+      headers: { ...dispatch.headers, "content-type": "application/json", [HOP_HEADER]: String(hop + 1) },
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, retryable: true, status: null, error: message.slice(0, ERROR_MAX_CHARS), body: "" };
+  }
+  const text = await answerText(response);
+  if (response.status >= 300 && response.status < 400)
+    return {
+      ok: false,
+      retryable: false,
+      status: response.status,
+      error: "The target answered with a redirect, which kitshn does not follow.",
+      body: "",
+    };
+  if (response.ok) return { ok: true, retryable: false, status: response.status, error: null, body: text };
+  return {
+    ok: false,
+    retryable: retryableStatus(response.status),
+    status: response.status,
+    error: `The target answered ${response.status}.`,
+    body: text,
+  };
+}
+
+/** Whether Cloudflare Turnstile accepts the token of a call. Any failure to ask counts as no. */
+export async function verifyTurnstile(
+  secret: string,
+  token: string,
+  remoteIp: string | null,
+  fetcher: Fetch,
+): Promise<boolean> {
+  const form = new FormData();
+  form.set("secret", secret);
+  form.set("response", token);
+  if (remoteIp !== null) form.set("remoteip", remoteIp);
+  try {
+    const response = await fetcher(TURNSTILE_VERIFY_URL, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+    });
+    if (!response.ok) return false;
+    const answer = (await response.json()) as { success?: unknown };
+    return answer.success === true;
+  } catch {
+    return false;
+  }
+}

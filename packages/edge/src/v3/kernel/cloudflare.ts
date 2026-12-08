@@ -589,6 +589,7 @@ export async function reconcileCloudflare(input: {
     accessApps,
     tunnels,
     adminHost: config.adminHost ?? null,
+    relayTokenId: input.relayTokenId ?? null,
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);

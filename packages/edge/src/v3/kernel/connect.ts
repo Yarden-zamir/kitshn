@@ -511,6 +511,8 @@ export class ConnectBridge {
       cardId: CardId,
       caller: { readonly memberId: MemberId; readonly passkey: boolean },
     ) => Promise<Record<string, string>> = async () => ({}),
+    /** A daemon of the place passed its challenge (or connected keyless): the machine is online again. */
+    private readonly cameOnline: (placeId: CardId) => void = () => {},
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -592,6 +594,8 @@ export class ConnectBridge {
     };
     server.serializeAttachment(attachment);
     send(server, { type: "challenge", challenge, fingerprint: place.key?.fingerprint ?? null });
+    // K-1708: a keyless machine has no challenge to pass, so it counts as online once its socket opens.
+    if (attachment.phase === "keyless") this.cameOnline(place.placeId);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -653,6 +657,7 @@ export class ConnectBridge {
       protocol,
     };
     socket.serializeAttachment(accepted);
+    this.cameOnline(attachment.placeId);
     const handshake = { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL } as const;
     if (accepted.phase !== "v3") return send(socket, handshake);
     const sshCaPublicKey = await this.sessions.sshCaPublicKey().catch((caError: unknown) => {

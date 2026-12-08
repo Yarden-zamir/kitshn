@@ -8,8 +8,14 @@ import {
   meets,
   mergePatch,
   receives,
+  retryDelayMs,
   viewOf,
   type ActiveSiteBackend,
+  type DeliveryOutcome,
+  type DeliveryStatus,
+  type HookDelivery,
+  type HookEnqueue,
+  type HookResolution,
   type Json,
   type KvEntry,
   type KvWrite,
@@ -17,6 +23,7 @@ import {
   type LiveMessage,
   type LiveViewer,
 } from "../shared/active-site.ts";
+import { deliver, type Fetch } from "./hooks.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
 export const VIEWER_HEADER = "x-kitshn-site-viewer";
@@ -31,7 +38,79 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   PRIMARY KEY (scope, key)
 )`;
 
+/**
+ * The queued calls of `queue` hooks. The table is capped (`MAX_PENDING`, `KEEP_FINISHED`), so a scan stays small and
+ * no index is needed.
+ */
+const HOOK_SCHEMA = `CREATE TABLE IF NOT EXISTS hook_deliveries (
+  id            TEXT PRIMARY KEY,
+  site_id       TEXT NOT NULL,
+  hook          TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  max_attempts  INTEGER NOT NULL,
+  next_retry_at INTEGER,
+  hop           INTEGER NOT NULL DEFAULT 0,
+  target_card   TEXT,
+  target_place  TEXT,
+  payload_json  TEXT NOT NULL,
+  last_status   INTEGER,
+  last_error    TEXT,
+  created_by    TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+)`;
+
 type KvRow = { value_json: string; version: number; updated_at: number; updated_by: string | null };
+
+type DeliveryRow = {
+  id: string;
+  site_id: string;
+  hook: string;
+  status: DeliveryStatus;
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: number | null;
+  hop: number;
+  target_card: string | null;
+  target_place: string | null;
+  payload_json: string;
+  last_status: number | null;
+  last_error: string | null;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+const PENDING = "status IN ('queued', 'retrying')";
+/** A site holds at most this many calls that wait, and keeps this many finished ones for the log and Replay. */
+export const MAX_PENDING = 200;
+export const KEEP_FINISHED = 200;
+/** One alarm or flush tries at most this many calls, so one run stays inside the subrequest limit. */
+const ATTEMPTS_PER_RUN = 20;
+/** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
+const MAX_RATE_WINDOWS = 10_000;
+
+const deliveryOf = (row: DeliveryRow): HookDelivery => ({
+  id: row.id,
+  hook: row.hook,
+  status: row.status,
+  attempts: row.attempts,
+  maxAttempts: row.max_attempts,
+  nextRetryAt: row.next_retry_at,
+  targetCard: row.target_card,
+  targetPlace: row.target_place,
+  lastStatus: row.last_status,
+  lastError: row.last_error,
+  createdBy: row.created_by,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+/** The kernel call that a queued attempt makes: where the hook goes now, read fresh from the map. */
+interface HookResolver {
+  resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
+}
 
 /** A socket attachment stays far below the 16 KiB limit: V8 may keep a string at 2 bytes per UTF-16 unit. */
 const ATTACHMENT_MAX_BYTES = 8 * 1024;
@@ -72,9 +151,15 @@ function parseViewer(header: string | null): LiveViewer | null {
 }
 
 export class SiteDO extends DurableObject {
+  /** Calls of a rate-limited hook per visitor key; memory only, so a limit costs no write. */
+  private readonly windows = new Map<string, { start: number; ms: number; count: number }>();
+  /** Queued calls with an attempt under way, so an alarm and a flush never send one twice at the same time. */
+  private readonly inflight = new Set<string>();
+
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     ctx.storage.sql.exec(SCHEMA);
+    ctx.storage.sql.exec(HOOK_SCHEMA);
     // Plain `"ping"` keepalives answer `"pong"` without waking a hibernated DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -148,6 +233,253 @@ export class SiteDO extends DurableObject {
     );
     this.broadcast({ type: "kv", scope, key, ...entry });
     return { ok: true, entry };
+  }
+
+  // ── Hooks ──────────────────────────────────────────────────────────────────
+
+  /** How the object reaches the kernel; tests replace it. */
+  protected resolver(): HookResolver {
+    const kernel = (this.env as { KITSHN?: DurableObjectNamespace }).KITSHN;
+    if (kernel === undefined) throw new Error("SiteDO has no KITSHN binding.");
+    return kernel.getByName("kitshn") as unknown as HookResolver;
+  }
+
+  /** The `fetch` of an attempt, looked up at each call so a test spy applies. */
+  protected fetcher(): Fetch {
+    return (input, init) => fetch(input, init);
+  }
+
+  /** RPC: one call of `key` in its fixed window; false when it is over `max`. A new object starts with no windows. */
+  async rateLimit(key: string, max: number, windowSec: number): Promise<boolean> {
+    const now = Date.now();
+    const ms = windowSec * 1000;
+    const seen = this.windows.get(key);
+    if (seen !== undefined && now - seen.start < seen.ms) {
+      if (seen.count >= max) return false;
+      seen.count++;
+      return true;
+    }
+    if (seen === undefined && this.windows.size >= MAX_RATE_WINDOWS) {
+      for (const [each, window] of this.windows) if (now - window.start >= window.ms) this.windows.delete(each);
+      // Every window is current: the oldest goes, so memory stays bounded and a flood forgets its oldest senders.
+      for (const each of this.windows.keys()) {
+        if (this.windows.size < MAX_RATE_WINDOWS) break;
+        this.windows.delete(each);
+      }
+    }
+    this.windows.set(key, { start: now, ms, count: 1 });
+    return true;
+  }
+
+  private row(id: string): DeliveryRow | null {
+    const [row] = this.ctx.storage.sql
+      .exec<DeliveryRow>("SELECT * FROM hook_deliveries WHERE id = ?", id)
+      .toArray();
+    return row ?? null;
+  }
+
+  /** RPC: stores a queued call, due now, so the alarm tries it at once. Null when the queue is full. */
+  async enqueue(call: HookEnqueue): Promise<HookDelivery | null> {
+    const sql = this.ctx.storage.sql;
+    const [pending] = sql
+      .exec<{ count: number }>(`SELECT COUNT(*) AS count FROM hook_deliveries WHERE ${PENDING}`)
+      .toArray();
+    if ((pending?.count ?? 0) >= MAX_PENDING) return null;
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    sql.exec(
+      `INSERT INTO hook_deliveries (id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
+         target_place, payload_json, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      call.siteId,
+      call.hook,
+      call.maxAttempts,
+      now,
+      call.hop,
+      call.targetCard,
+      call.targetPlace,
+      call.body,
+      call.createdBy,
+      now,
+      now,
+    );
+    sql.exec(
+      `DELETE FROM hook_deliveries WHERE status IN ('delivered', 'failed') AND id NOT IN (
+         SELECT id FROM hook_deliveries WHERE status IN ('delivered', 'failed') ORDER BY updated_at DESC LIMIT ?)`,
+      KEEP_FINISHED,
+    );
+    const row = this.row(id) as DeliveryRow;
+    this.broadcastHook(row);
+    await this.schedule();
+    return deliveryOf(row);
+  }
+
+  /** RPC: the newest queued calls first. */
+  async deliveries(filter: {
+    readonly hook?: string;
+    readonly status?: DeliveryStatus;
+    readonly limit: number;
+  }): Promise<readonly HookDelivery[]> {
+    const where: string[] = [];
+    const bindings: (string | number)[] = [];
+    if (filter.hook !== undefined) {
+      where.push("hook = ?");
+      bindings.push(filter.hook);
+    }
+    if (filter.status !== undefined) {
+      where.push("status = ?");
+      bindings.push(filter.status);
+    }
+    const clause = where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`;
+    return this.ctx.storage.sql
+      .exec<DeliveryRow>(
+        `SELECT * FROM hook_deliveries ${clause} ORDER BY created_at DESC, id LIMIT ?`,
+        ...bindings,
+        filter.limit,
+      )
+      .toArray()
+      .map(deliveryOf);
+  }
+
+  /** RPC: a delivered or failed call goes back in the queue with fresh attempts, due now. */
+  async replay(id: string): Promise<HookDelivery | null> {
+    const row = this.row(id);
+    if (row === null || this.inflight.has(id) || (row.status !== "delivered" && row.status !== "failed"))
+      return null;
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE hook_deliveries SET status = 'queued', attempts = 0, next_retry_at = ?, last_status = NULL,
+         last_error = NULL, updated_at = ? WHERE id = ?`,
+      now,
+      now,
+      id,
+    );
+    const queued = this.row(id) as DeliveryRow;
+    this.broadcastHook(queued);
+    await this.schedule();
+    return deliveryOf(queued);
+  }
+
+  /**
+   * RPC of the kernel: the machine of `placeId` connected again, so every waiting call to one of its cards goes now
+   * instead of at its next retry. Returns how many it tried.
+   */
+  async flushTargetPlace(placeId: string): Promise<number> {
+    const rows = this.ctx.storage.sql
+      .exec<DeliveryRow>(
+        `SELECT * FROM hook_deliveries WHERE ${PENDING} AND target_place = ? ORDER BY created_at LIMIT ?`,
+        placeId,
+        ATTEMPTS_PER_RUN + this.inflight.size,
+      )
+      .toArray()
+      .filter((row) => !this.inflight.has(row.id))
+      .slice(0, ATTEMPTS_PER_RUN);
+    if (rows.length === 0) return 0;
+    await Promise.all(rows.map((row) => this.attempt(row)));
+    await this.schedule();
+    return rows.length;
+  }
+
+  /** The alarm tries every due call (at most `ATTEMPTS_PER_RUN`), then plans the next one. */
+  override async alarm(): Promise<void> {
+    const now = Date.now();
+    const due = this.ctx.storage.sql
+      .exec<DeliveryRow>(
+        `SELECT * FROM hook_deliveries WHERE ${PENDING} AND next_retry_at <= ? ORDER BY next_retry_at LIMIT ?`,
+        now,
+        ATTEMPTS_PER_RUN + this.inflight.size,
+      )
+      .toArray()
+      .filter((row) => !this.inflight.has(row.id))
+      .slice(0, ATTEMPTS_PER_RUN);
+    await Promise.all(due.map((row) => this.attempt(row)));
+    await this.schedule();
+  }
+
+  /**
+   * K-1302: one alarm, for the next due call that no attempt holds. A call under way keeps its due time, so a restart
+   * in the middle of an attempt tries it again (at least once, never lost).
+   */
+  private async schedule(): Promise<void> {
+    const next = this.ctx.storage.sql
+      .exec<{ id: string; next_retry_at: number | null }>(
+        `SELECT id, next_retry_at FROM hook_deliveries WHERE ${PENDING}`,
+      )
+      .toArray()
+      .filter((row) => !this.inflight.has(row.id) && row.next_retry_at !== null)
+      .reduce<number | null>((min, row) => (min === null || row.next_retry_at! < min ? row.next_retry_at : min), null);
+    const current = await this.ctx.storage.getAlarm();
+    if (next === null) {
+      if (current !== null) await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** One attempt of a waiting call: resolve where it goes now, send it, and write the result. Never throws. */
+  private async attempt(row: DeliveryRow): Promise<void> {
+    this.inflight.add(row.id);
+    let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error">;
+    let target = { card: row.target_card, place: row.target_place };
+    try {
+      const resolution = await this.resolver().resolveHook(row.site_id, row.hook, false);
+      if (resolution.ok) {
+        target = { card: resolution.targetCard, place: resolution.targetPlace };
+        outcome = await deliver(resolution.dispatch, row.payload_json, row.hop, this.fetcher());
+      } else
+        outcome = { ok: false, retryable: !resolution.permanent, status: null, error: resolution.message };
+    } catch (error) {
+      console.error(`v3 site hook ${row.hook} attempt failed`, error);
+      outcome = { ok: false, retryable: true, status: null, error: "kitshn could not resolve the hook." };
+    }
+    try {
+      // The row may have gone (pruned) or changed while the attempt ran.
+      const current = this.row(row.id);
+      if (current === null || current.attempts !== row.attempts || current.updated_at !== row.updated_at) return;
+      const now = Date.now();
+      const attempts = row.attempts + 1;
+      const status: DeliveryStatus = outcome.ok
+        ? "delivered"
+        : !outcome.retryable || attempts >= row.max_attempts
+          ? "failed"
+          : "retrying";
+      this.ctx.storage.sql.exec(
+        `UPDATE hook_deliveries SET status = ?, attempts = ?, next_retry_at = ?, last_status = ?, last_error = ?,
+           target_card = ?, target_place = ?, updated_at = ? WHERE id = ?`,
+        status,
+        attempts,
+        status === "retrying" ? now + retryDelayMs(attempts) : null,
+        outcome.status,
+        outcome.error,
+        target.card,
+        target.place,
+        now,
+        row.id,
+      );
+      this.broadcastHook(this.row(row.id) as DeliveryRow);
+    } finally {
+      this.inflight.delete(row.id);
+    }
+  }
+
+  /** A `hook` event goes to every socket, without who sent the call or its error text. */
+  private broadcastHook(row: DeliveryRow): void {
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0) return;
+    const message: LiveMessage = {
+      type: "hook",
+      delivery: {
+        id: row.id,
+        hook: row.hook,
+        status: row.status,
+        attempts: row.attempts,
+        lastStatus: row.last_status,
+        updatedAt: row.updated_at,
+      },
+    };
+    const text = JSON.stringify(message);
+    for (const socket of sockets) send(socket, text);
   }
 
   /** RPC: disconnect open live sockets when Lockdown or a grant change revokes access. */
@@ -273,10 +605,17 @@ export function cloudflareSiteBackend(
   cardId: string,
 ): ActiveSiteBackend {
   // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the methods of `SiteDO` are the contract.
-  const stub = namespace.getByName(cardId) as unknown as Pick<SiteDO, "read" | "write" | "fetch">;
+  const stub = namespace.getByName(cardId) as unknown as Pick<
+    SiteDO,
+    "read" | "write" | "fetch" | "rateLimit" | "enqueue" | "deliveries" | "replay"
+  >;
   return {
     read: (scope, key) => stub.read(scope, key),
     write: (write) => stub.write(write),
+    rateLimit: (key, max, windowSec) => stub.rateLimit(key, max, windowSec),
+    enqueue: (call) => stub.enqueue(call),
+    deliveries: (filter) => stub.deliveries(filter),
+    replay: (id) => stub.replay(id),
     live: (request, viewer) => {
       // Only the upgrade headers pass: the object trusts the viewer header, so the client's headers stay behind.
       const headers = new Headers({ [VIEWER_HEADER]: JSON.stringify(viewer) });

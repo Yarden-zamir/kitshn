@@ -382,6 +382,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return sites.getByName(cardId).closeSockets(onlyAnonymous);
   }
 
+  protected override async flushSiteHooks(siteId: CardId, placeId: CardId): Promise<void> {
+    const sites = this.env.SITE_DO;
+    if (sites !== undefined) await sites.getByName(siteId).flushTargetPlace(placeId);
+  }
+
   protected override deviceApp(): boolean {
     return audTags(this.env.ACCESS_DEVICE_AUD).length > 0;
   }
@@ -560,9 +565,11 @@ export async function serveHost(
     }
     if (site.kind === "site") {
       const sites = env.SITE_DO;
-      return routeActiveSite(request, site, () =>
-        sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId),
-      );
+      return routeActiveSite(request, site, {
+        backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
+        resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
+        fetch: (input, init) => fetch(input, init),
+      });
     }
   }
   const answer = await stub.content(

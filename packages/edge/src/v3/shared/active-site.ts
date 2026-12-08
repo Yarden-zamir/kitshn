@@ -1,6 +1,7 @@
 // The Active Site runtime contract (`/_kitshn/*` on the host of a `site` card): its config, the storage and live
 // primitives that a backend implements, and the pure checks that every backend shares. No Cloudflare type appears
 // here, so a machine backend (`bun:sqlite`, local disk, native WebSocket) can implement the same contract.
+import { kernelOps, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 
 /** Every runtime route lives below this prefix. Static uploads may not start with it (`files.publish`). */
@@ -10,14 +11,114 @@ export const RESERVED_UPLOAD_PREFIX = "_kitshn/";
 /** The path that the Active Site login app of Access guards (`siteLoginAccess`). */
 export const LOGIN_PATH = `${ACTIVE_PREFIX}login`;
 
+// ── Outgoing hooks ───────────────────────────────────────────────────────────
+
+/** The path of a hook below the prefix: `/_kitshn/hook/<name>`. */
+export const HOOK_ROUTE = "hook/";
+export const HOOK_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const MAX_HOOKS = 32;
+/** `X-Kitshn-Hop`: how many hooks a call already passed. kitshn refuses a call at `MAX_HOPS`, so hooks cannot loop. */
+export const HOP_HEADER = "x-kitshn-hop";
+export const MAX_HOPS = 3;
+export const DEFAULT_HOOK_BODY_BYTES = 262_144;
+export const MAX_HOOK_BODY_BYTES = 1_048_576;
+export const DEFAULT_MAX_ATTEMPTS = 10;
+export const MAX_MAX_ATTEMPTS = 50;
+/** The rate limit of a hook that sets none, on a site where `everyone` holds `use`. A private site has none. */
+export const DEFAULT_PUBLIC_RATE_LIMIT = { max: 30, windowSec: 60 } as const;
+/** The Turnstile token: this header, or this field of a JSON object body (kitshn removes it before delivery). */
+export const TURNSTILE_HEADER = "cf-turnstile-response";
+export const TURNSTILE_FIELD = "_turnstile";
+export const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+export const MAX_HOOK_PATH_CHARS = 1024;
+
+const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
+const HookMethod = Schema.Literals(["POST", "PUT", "PATCH"]);
+export type HookMethod = typeof HookMethod.Type;
+
+/** A key of a `secret-store` card. kitshn reads the value at delivery time, so the config never holds it. */
+const SecretRef = Schema.Struct({
+  storeId: CardIdSchema,
+  key: Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)),
+});
+export type SecretRef = typeof SecretRef.Type;
+
+/** Why a path of a card target is not valid, or null. It stays on the card's own origin. */
+export function hookPathProblem(path: string): string | null {
+  if (!path.startsWith("/") || path.startsWith("//")) return "A hook path starts with one '/'.";
+  if (path.length > MAX_HOOK_PATH_CHARS) return `A hook path has at most ${MAX_HOOK_PATH_CHARS} characters.`;
+  if (path.includes("..") || path.includes("\\") || path.includes("#")) return "A hook path has no '..', '\\' or '#'.";
+  if (/[\p{Cc}\s]/u.test(path)) return "A hook path has no spaces or control characters.";
+  return null;
+}
+
+const HookPath = Schema.String.check(
+  Schema.makeFilter((path: string) => hookPathProblem(path) ?? undefined, { expected: "a hook path" }),
+);
+
+const Count = (max: number) =>
+  Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(max));
+
+/**
+ * Where a hook delivers. `card`: a kitshn card, whose address kitshn reads from the map at each delivery and which it
+ * calls with its own Access service token. `external`: an https URL kept in a `secret-store` key.
+ */
+export const HookTargetSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("card"),
+    cardId: CardIdSchema,
+    path: HookPath,
+    method: Schema.optionalKey(HookMethod),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("external"),
+    urlStore: SecretRef,
+    method: Schema.optionalKey(HookMethod),
+  }),
+]);
+export type HookTarget = typeof HookTargetSchema.Type;
+
+export const HookConfigSchema = Schema.Struct({
+  target: HookTargetSchema,
+  /** `kitshn` (default) wraps the body with who sent it; `raw` sends the JSON body as it came. */
+  envelope: Schema.optionalKey(Schema.Literals(["kitshn", "raw"])),
+  /** `sync` (default) answers with the target's answer and writes nothing; `queue` stores the call and retries it. */
+  delivery: Schema.optionalKey(Schema.Literals(["sync", "queue"])),
+  maxAttempts: Schema.optionalKey(Count(MAX_MAX_ATTEMPTS)),
+  /** Calls per visitor in a window. Missing: `DEFAULT_PUBLIC_RATE_LIMIT` when `everyone` holds `use`, else none. */
+  rateLimit: Schema.optionalKey(
+    Schema.Union([
+      Schema.Literal(false),
+      Schema.Struct({ max: Count(10_000), windowSec: Count(86_400) }),
+    ]),
+  ),
+  maxBodyBytes: Schema.optionalKey(Count(MAX_HOOK_BODY_BYTES)),
+  /** Cloudflare Turnstile: the secret key lives in a `secret-store` key. */
+  turnstile: Schema.optionalKey(
+    Schema.Union([Schema.Literal(false), Schema.Struct({ secretStore: SecretRef })]),
+  ),
+  /** The level on the site that a caller needs. Default `use`. */
+  level: Schema.optionalKey(Schema.Literals(["use", "control"])),
+  /**
+   * The Member whose access the hook borrows: `site.configure` writes the caller here and ignores any input value.
+   * Each delivery checks that this Member still uses the target card and the stores, so a revoked Wire stops the hook.
+   */
+  grantedBy: Schema.optionalKey(Schema.String),
+});
+export type HookConfig = typeof HookConfigSchema.Type;
+
+const HookName = Schema.String.check(Schema.isPattern(HOOK_NAME_PATTERN));
+
 /** The optional `active` key of a `site` card body. A missing key, or every feature off, is a plain static site. */
 export const ActiveConfigSchema = Schema.Struct({
   /** One shared JSON document at `/_kitshn/state`. */
   state: Schema.optionalKey(Schema.Boolean),
   /** Named shared keys at `/_kitshn/kv/<key>` and per-person keys at `/_kitshn/kv/me/<key>`. */
   kv: Schema.optionalKey(Schema.Boolean),
-  /** The WebSocket at `/_kitshn/live`: KV changes and presence. */
+  /** The WebSocket at `/_kitshn/live`: KV changes, presence and hook deliveries. */
   live: Schema.optionalKey(Schema.Boolean),
+  /** Outgoing hooks at `/_kitshn/hook/<name>`. */
+  hooks: Schema.optionalKey(Schema.Record(HookName, HookConfigSchema).check(Schema.isMaxProperties(MAX_HOOKS))),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
@@ -26,7 +127,146 @@ export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
 /** Whether a config turns on any runtime feature. Only then does the site get a backend and the split login app. */
 export const hasActiveFeatures = (config: ActiveConfig | null | undefined): config is ActiveConfig =>
-  config != null && ACTIVE_FEATURES.some((feature) => config[feature] === true);
+  config != null &&
+  (ACTIVE_FEATURES.some((feature) => config[feature] === true) || Object.keys(config.hooks ?? {}).length > 0);
+
+/** The cards that the hooks of a config call. */
+export const hookTargetCards = (config: ActiveConfig | null | undefined): CardId[] =>
+  Object.values(config?.hooks ?? {}).flatMap((hook) =>
+    hook.target.kind === "card" ? [hook.target.cardId as CardId] : [],
+  );
+
+/** The stores that a hook reads at delivery: its URL store and its Turnstile store. */
+export const hookStores = (hook: HookConfig): SecretRef[] => [
+  ...(hook.target.kind === "external" ? [hook.target.urlStore] : []),
+  ...(hook.turnstile === undefined || hook.turnstile === false ? [] : [hook.turnstile.secretStore]),
+];
+
+/** The rate limit that a hook enforces, or null for none. */
+export function rateLimitOf(
+  hook: HookConfig,
+  everyoneUses: boolean,
+): { readonly max: number; readonly windowSec: number } | null {
+  if (hook.rateLimit === false) return null;
+  return hook.rateLimit ?? (everyoneUses ? DEFAULT_PUBLIC_RATE_LIMIT : null);
+}
+
+/** The hop count of an incoming call: 0 with no header, or `invalid`. */
+export function parseHop(header: string | null): number | "invalid" {
+  if (header === null) return 0;
+  const text = header.trim();
+  const hop = Number(text);
+  return text !== "" && Number.isSafeInteger(hop) && hop >= 0 && String(hop) === text ? hop : "invalid";
+}
+
+export const RETRY_BASE_MS = 10_000;
+export const RETRY_MAX_MS = 60 * 60 * 1000;
+/** The wait before the next attempt after `attempts` failed ones: 10 s, 20 s, 40 s … at most an hour. */
+export const retryDelayMs = (attempts: number) =>
+  Math.min(RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1), RETRY_MAX_MS);
+
+/** Who sent a hook call, as the `kitshn` envelope names them. */
+export interface HookActor {
+  readonly principalId: string | null;
+  readonly name: string | null;
+  readonly kind: string;
+  readonly sets: readonly string[];
+}
+
+/** The body that a hook delivers: the `kitshn` envelope, or the payload itself for `raw`. */
+export function hookBody(
+  envelope: HookConfig["envelope"],
+  call: {
+    readonly actor: HookActor;
+    readonly cardId: string;
+    readonly hook: string;
+    readonly at: number;
+    readonly payload: Json;
+  },
+): Json {
+  if (envelope === "raw") return call.payload;
+  const { actor } = call;
+  return {
+    actor: { principalId: actor.principalId, name: actor.name, kind: actor.kind, sets: [...actor.sets] },
+    cardId: call.cardId,
+    hook: call.hook,
+    at: new Date(call.at).toISOString(),
+    payload: call.payload,
+  };
+}
+
+/** The Turnstile token of a call, and the payload without its `_turnstile` field. */
+export function takeTurnstile(header: string | null, payload: Json): { token: string | null; payload: Json } {
+  if (!isObject(payload)) return { token: header, payload };
+  const { [TURNSTILE_FIELD]: field, ...rest } = payload;
+  return { token: header ?? (typeof field === "string" ? field : null), payload: rest };
+}
+
+export type DeliveryStatus = "queued" | "retrying" | "delivered" | "failed";
+
+/** One queued call, as `site.deliveries` lists it. It never holds a URL or a token: those are read at each attempt. */
+export interface HookDelivery {
+  readonly id: string;
+  readonly hook: string;
+  readonly status: DeliveryStatus;
+  readonly attempts: number;
+  readonly maxAttempts: number;
+  readonly nextRetryAt: number | null;
+  readonly targetCard: string | null;
+  readonly targetPlace: string | null;
+  readonly lastStatus: number | null;
+  readonly lastError: string | null;
+  readonly createdBy: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+/** A new queued call. `body` is the JSON that each attempt sends. */
+export interface HookEnqueue {
+  readonly siteId: string;
+  readonly hook: string;
+  readonly body: string;
+  readonly hop: number;
+  readonly maxAttempts: number;
+  readonly targetCard: string | null;
+  readonly targetPlace: string | null;
+  readonly createdBy: string | null;
+}
+
+/** Where an attempt goes, read fresh from the map each time. `headers` may hold the Access service token. */
+export interface HookDispatch {
+  readonly url: string;
+  readonly method: HookMethod;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export type HookResolution =
+  | {
+      readonly ok: true;
+      readonly dispatch: HookDispatch;
+      readonly targetCard: string | null;
+      readonly targetPlace: string | null;
+      /** The Turnstile secret key, only when the caller asked for it and the hook turns Turnstile on. */
+      readonly turnstileSecret: string | null;
+    }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly code: string;
+      readonly message: string;
+      /** A retry cannot help (the hook or its target went, or its grant did): a queued call fails at once. */
+      readonly permanent: boolean;
+    };
+
+/** The result of one attempt. `body` is the start of the answer, as text. */
+export interface DeliveryOutcome {
+  readonly ok: boolean;
+  /** Retrying may help: a network error, a timeout, 408, 425, 429 or a 5xx. */
+  readonly retryable: boolean;
+  readonly status: number | null;
+  readonly error: string | null;
+  readonly body: string;
+}
 
 /** The `active` config of a card body, or null when it has none or it does not decode (a plain static site). */
 export function activeConfigOf(body: unknown): ActiveConfig | null {
@@ -196,6 +436,11 @@ export type LiveMessage =
         readonly sockets: number;
       }[];
       readonly anonymous: number;
+    }
+  | {
+      /** A queued hook call changed. Every viewer gets it, without who sent it or its error text. */
+      readonly type: "hook";
+      readonly delivery: Pick<HookDelivery, "id" | "hook" | "status" | "attempts" | "lastStatus" | "updatedAt">;
     };
 
 /** Who receives a `kv` event of `scope`: everyone for the shared scope, else only that principal. */
@@ -214,4 +459,16 @@ export interface ActiveSiteBackend {
   write(write: KvWrite): Promise<KvWriteResult>;
   /** Takes a WebSocket upgrade of a proven viewer and answers 101. */
   live(request: Request, viewer: LiveViewer): Promise<Response>;
+  /** Counts one call of `key` in a fixed window, in memory; false when the call is over the limit. */
+  rateLimit(key: string, max: number, windowSec: number): Promise<boolean>;
+  /** Stores a queued call and tries it at once; null when the queue is full. */
+  enqueue(call: HookEnqueue): Promise<HookDelivery | null>;
+  /** The newest queued calls first. */
+  deliveries(filter: {
+    readonly hook?: string;
+    readonly status?: DeliveryStatus;
+    readonly limit: number;
+  }): Promise<readonly HookDelivery[]>;
+  /** Queues a delivered or failed call again with fresh attempts; null when no such call, or it is still pending. */
+  replay(id: string): Promise<HookDelivery | null>;
 }

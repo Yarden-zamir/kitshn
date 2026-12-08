@@ -3,6 +3,7 @@
 // published link breaks at the cutover.
 import {
   EVERYONE_MEMBER_ID,
+  atLeast,
   cardTarget,
   effectiveAudience,
   everyoneViews,
@@ -241,6 +242,8 @@ export type ActiveSiteAnswer =
       readonly config: ActiveConfig;
       /** K-1504: any Pause refuses every runtime write; reads keep working. */
       readonly paused: boolean;
+      /** `everyone` holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
+      readonly everyoneUses: boolean;
       readonly caller: SiteCaller;
     };
 
@@ -320,5 +323,6 @@ export function resolveActiveSite(
               : siteLevel(graph, cardId, leafId, login?.passkey === true, lockdown, viewer.now),
           };
         })();
-  return { kind: "site", cardId, config, paused: pauseMode !== "off", caller };
+  const everyoneUses = publicLevel !== null && atLeast(publicLevel, "use");
+  return { kind: "site", cardId, config, paused: pauseMode !== "off", everyoneUses, caller };
 }

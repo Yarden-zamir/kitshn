@@ -96,7 +96,8 @@ import {
   type CloudflareConfig,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
-import { activeConfigOf, type ActiveConfig } from "../shared/active-site.ts";
+import { activeConfigOf, type ActiveConfig, type HookResolution, type SecretRef } from "../shared/active-site.ts";
+import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -1279,6 +1280,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               },
               (job) => void this.jobDone(job),
               (cardId, caller) => this.appEnvFor(cardId, caller),
+              (placeId) => this.machineCameOnline(placeId),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -1352,6 +1354,65 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     await this.reconcileSoon();
     return changeId;
+  }
+
+  /**
+   * RPC of the Worker and of `SiteDO`: where a hook of an Active Site goes now (kernel/hooks.ts). `withTurnstile` also
+   * reads its Turnstile secret.
+   */
+  async resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
+    const sql = this.ctx.storage.sql;
+    const host = this.deployment()?.host ?? null;
+    return resolveHook(
+      {
+        graph: loadGraph(sql),
+        pauseMode: pauseModeOf(sql),
+        now: Date.now(),
+        reservedHosts: host === null ? [] : [host],
+        relayToken: () => this.relayToken(),
+        readStore: (memberId, ref) => this.readHookStore(memberId, ref),
+      },
+      siteId,
+      hook,
+      withTurnstile,
+    );
+  }
+
+  /** One store value through `stores.read` as the Member that granted a hook; the hook resolver checked the rule. */
+  private async readHookStore(memberId: MemberId, ref: SecretRef): Promise<string> {
+    const registry = this.registry();
+    if (!registry.ops.has("stores.read"))
+      throw new PluginError("refused", "The stores plugin is off (KITSHN_STORES_KEY), so hooks read no store.");
+    const call = registry.prepare("stores.read", { cardId: ref.storeId, key: ref.key });
+    const output = (await registry.run(call, {
+      caller: { memberId, preview: false },
+      now: Date.now(),
+      body: null,
+    })) as { readonly value: string };
+    return output.value;
+  }
+
+  /** Subclasses with a `SITE_DO` binding override this to send the waiting hook calls of a site to a machine now. */
+  protected flushSiteHooks(_siteId: CardId, _placeId: CardId): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /**
+   * A machine connected again: each site with a `queue` hook to one of its cards sends its waiting calls now instead
+   * of at their next retry. No other site wakes.
+   */
+  private machineCameOnline(placeId: CardId): void {
+    const sites = queueSitesOnPlace(loadGraph(this.ctx.storage.sql), placeId);
+    if (sites.length === 0) return;
+    this.ctx.waitUntil(
+      Promise.all(
+        sites.map((siteId) =>
+          this.flushSiteHooks(siteId, placeId).catch((error: unknown) => {
+            console.error(`v3 site ${siteId} hook flush for ${placeId} failed`, error);
+          }),
+        ),
+      ),
+    );
   }
 
   /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */

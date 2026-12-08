@@ -1,24 +1,37 @@
 // The `/_kitshn/*` routes of an Active Site host. The kernel resolved the site and its caller (`resolveActiveSite`);
-// this module applies the guards (CSRF, Pause, level) and hands storage and live calls to the backend.
+// this module applies the guards (CSRF, Pause, level, and for hooks the hop count, rate limit, body cap and
+// Turnstile) and hands storage, live and queued calls to the backend.
 import { atLeast, type Level } from "@kitshn/core/client";
 import type { ActiveSiteAnswer } from "../kernel/content.ts";
 import {
   ACTIVE_PREFIX,
+  DEFAULT_HOOK_BODY_BYTES,
+  DEFAULT_MAX_ATTEMPTS,
+  HOOK_ROUTE,
+  HOP_HEADER,
   LOGIN_PATH,
+  MAX_HOPS,
   MAX_VALUE_BYTES,
   SHARED_SCOPE,
   STATE_KEY,
+  TURNSTILE_HEADER,
   etagOf,
+  hookBody,
   keyProblem,
+  parseHop,
   parseIfMatch,
   personalScope,
+  rateLimitOf,
+  takeTurnstile,
   viewOf,
   type ActiveFeature,
   type ActiveSiteBackend,
   type EntryView,
+  type HookResolution,
   type Json,
   type KvChange,
 } from "../shared/active-site.ts";
+import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
 
 type Site = Extract<ActiveSiteAnswer, { kind: "site" }>;
 
@@ -95,10 +108,10 @@ function me(site: Site): Response {
 
 const entryResponse = (entry: EntryView) => json(entry, 200, { etag: etagOf(entry.version) });
 
-async function readBody(request: Request): Promise<{ value: Json } | Response> {
+async function readBody(request: Request, maxBytes = MAX_BODY_BYTES): Promise<{ value: Json } | Response> {
   const length = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(length) && length > MAX_BODY_BYTES)
-    return fail(413, "too-large", `A body holds at most ${MAX_BODY_BYTES} bytes.`);
+  if (Number.isFinite(length) && length > maxBytes)
+    return fail(413, "too-large", `A body holds at most ${maxBytes} bytes.`);
   const body = request.body;
   if (body === null) return fail(400, "invalid", "The body is not JSON.");
   const reader = body.getReader();
@@ -109,9 +122,9 @@ async function readBody(request: Request): Promise<{ value: Json } | Response> {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        return fail(413, "too-large", `A body holds at most ${MAX_BODY_BYTES} bytes.`);
+        return fail(413, "too-large", `A body holds at most ${maxBytes} bytes.`);
       }
       chunks.push(value);
     }
@@ -205,19 +218,113 @@ function live(
   if (request.headers.get("origin") !== url.origin)
     return fail(403, "csrf", "Only a page of this site opens its live socket.");
   if (!can(site.caller.level, "view")) return refuse(site, "view");
-  if (backend === null) return fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
+  if (backend === null) return noBackend();
   return backend.live(request, { principalId: site.caller.principalId, name: site.caller.name });
+}
+
+/** What the routes need besides the request and the site. */
+export interface SiteRuntime {
+  /** The storage of the site, or null when no backend is bound. Calling it creates nothing. */
+  readonly backend: () => ActiveSiteBackend | null;
+  /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
+  readonly resolveHook: (hook: string, withTurnstile: boolean) => Promise<HookResolution>;
+  readonly fetch: Fetch;
+}
+
+const noBackend = () => fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
+
+/**
+ * `POST /_kitshn/hook/<name>`: the guards in order of cost (CSRF, Pause, level, hops, rate limit, body), then the
+ * kernel resolves the target and the Turnstile secret, and the call goes now (`sync`) or into the queue (`queue`).
+ */
+async function hook(
+  request: Request,
+  url: URL,
+  site: Site,
+  name: string,
+  runtime: SiteRuntime,
+): Promise<Response> {
+  const config = site.config.hooks?.[name];
+  if (config === undefined) return fail(404, "not-found", `This site has no hook ${name} (site.configure).`);
+  if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
+  if (!sameSiteWrite(request, url))
+    return fail(403, "csrf", `A hook call comes from the site itself and sends ${REQUESTED_HEADER}: 1.`);
+  if (site.paused) return fail(503, "paused", "kitshn is paused, so the site takes no hook calls.");
+  const need: Level = config.level ?? "use";
+  if (!can(site.caller.level, need)) return refuse(site, need);
+  const hop = parseHop(request.headers.get(HOP_HEADER));
+  if (hop === "invalid") return fail(400, "invalid", `${HOP_HEADER} is a whole number.`);
+  if (hop >= MAX_HOPS) return fail(508, "loop", `This call already passed ${hop} hooks; the limit is ${MAX_HOPS}.`);
+  const limit = rateLimitOf(config, site.everyoneUses);
+  const queued = config.delivery === "queue";
+  const backend = limit !== null || queued ? runtime.backend() : null;
+  if ((limit !== null || queued) && backend === null) return noBackend();
+  const ip = request.headers.get("cf-connecting-ip");
+  if (limit !== null) {
+    const visitor = site.caller.principalId ?? `ip:${ip ?? "unknown"}`;
+    if (!(await backend!.rateLimit(`${name}\n${visitor}`, limit.max, limit.windowSec)))
+      return json(
+        { error: { code: "rate-limited", message: `At most ${limit.max} calls in ${limit.windowSec} s.` } },
+        429,
+        { "retry-after": String(limit.windowSec) },
+      );
+  }
+  const body = await readBody(request, config.maxBodyBytes ?? DEFAULT_HOOK_BODY_BYTES);
+  if (body instanceof Response) return body;
+  const turnstile = config.turnstile !== undefined && config.turnstile !== false;
+  const { token, payload } = turnstile
+    ? takeTurnstile(request.headers.get(TURNSTILE_HEADER), body.value)
+    : { token: null, payload: body.value };
+  const resolution = await runtime.resolveHook(name, turnstile);
+  if (!resolution.ok) return fail(resolution.status, resolution.code, resolution.message);
+  if (turnstile) {
+    if (token === null) return fail(403, "turnstile", `This hook needs a Turnstile token (${TURNSTILE_HEADER}).`);
+    const secret = resolution.turnstileSecret;
+    if (secret === null || !(await verifyTurnstile(secret, token, ip, runtime.fetch)))
+      return fail(403, "turnstile", "Turnstile did not accept the token.");
+  }
+  const { caller } = site;
+  const text = JSON.stringify(
+    hookBody(config.envelope, {
+      actor: { principalId: caller.principalId, name: caller.name, kind: caller.kind, sets: caller.sets },
+      cardId: site.cardId,
+      hook: name,
+      at: Date.now(),
+      payload,
+    }),
+  );
+  if (queued) {
+    const delivery = await backend!.enqueue({
+      siteId: site.cardId,
+      hook: name,
+      body: text,
+      hop,
+      maxAttempts: config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+      targetCard: resolution.targetCard,
+      targetPlace: resolution.targetPlace,
+      createdBy: caller.principalId,
+    });
+    if (delivery === null) return fail(429, "queue-full", "This site has too many calls waiting; try later.");
+    return json({ deliveryId: delivery.id, status: delivery.status }, 202);
+  }
+  const outcome = await deliver(resolution.dispatch, text, hop, runtime.fetch);
+  return json(
+    {
+      status: outcome.ok ? "delivered" : "failed",
+      upstreamStatus: outcome.status,
+      body: outcome.body,
+      ...(outcome.error === null ? {} : { error: outcome.error }),
+    },
+    outcome.ok ? 200 : 502,
+  );
 }
 
 const featureOff = (feature: ActiveFeature) =>
   fail(404, "not-found", `This site does not turn on ${feature} (site.configure).`);
 
-/** The route of a `/_kitshn/*` request on an Active Site. `backend` is null when no backend is bound. */
-export async function routeActiveSite(
-  request: Request,
-  site: Site,
-  backend: () => ActiveSiteBackend | null,
-): Promise<Response> {
+/** The route of a `/_kitshn/*` request on an Active Site. */
+export async function routeActiveSite(request: Request, site: Site, runtime: SiteRuntime): Promise<Response> {
+  const { backend } = runtime;
   const url = new URL(request.url);
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
   const { config } = site;
@@ -229,6 +336,7 @@ export async function routeActiveSite(
     if (next === null) return fail(400, "invalid", "next is a path of this site.");
     return new Response(null, { status: 302, headers: { ...HEADERS, location: next } });
   }
+  if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
   if (path === "live") return config.live === true ? live(request, url, site, backend()) : featureOff("live");
   if (path === "state")
     return config.state === true
