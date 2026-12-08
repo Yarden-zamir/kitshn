@@ -1,0 +1,225 @@
+import { createServer } from "node:net";
+import { request } from "node:http";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { ReachTable } from "./link.ts";
+import { meshPortOf, meshRoutes, resolveMeshHost, serveMesh } from "./mesh.ts";
+import type { Peer } from "./protocol.ts";
+import { C } from "./testkit.ts";
+
+const peer = (cardId: string, address: string): Peer => ({ cardId: C(cardId), machineId: "m2", address });
+const reachOf = (...peers: Peer[]) => {
+  const reach = new ReachTable();
+  reach.replace(peers);
+  return reach;
+};
+
+describe("meshPortOf", () => {
+  it("reads KITSHN_MESH_PORT, and 0 or off turns the mesh off", () => {
+    expect(meshPortOf({})).toBe(4783);
+    expect(meshPortOf({ KITSHN_MESH_PORT: "9000" })).toBe(9000);
+    expect(meshPortOf({ KITSHN_MESH_PORT: "0" })).toBeNull();
+    expect(meshPortOf({ KITSHN_MESH_PORT: "OFF" })).toBeNull();
+    for (const bad of ["70000", "-1", "x", "1.5"])
+      expect(() => meshPortOf({ KITSHN_MESH_PORT: bad })).toThrow();
+  });
+});
+
+describe("meshRoutes and resolveMeshHost", () => {
+  it("reaches a peer by the first label of its address, any case, any port", () => {
+    const reach = reachOf(peer("grocer", "groceries.example.com"));
+    expect(meshRoutes(reach.list(), 4783)).toEqual([
+      {
+        slug: "groceries",
+        cardId: "grocer",
+        url: "http://groceries.kitshn.localhost:4783",
+        address: "groceries.example.com",
+        kind: "unknown",
+      },
+    ]);
+    for (const host of [
+      "groceries.kitshn.localhost:4783",
+      "Groceries.Kitshn.Localhost",
+      "grocer.kitshn.localhost",
+    ])
+      expect(resolveMeshHost(reach, host, 4783), host).toEqual({ peer: reach.get(C("grocer")) });
+  });
+
+  it("refuses an ambiguous slug with 409 and both card URLs, and a card id always wins", () => {
+    const reach = reachOf(
+      peer("a1", "app.one.com"),
+      peer("b2", "app.two.com"),
+      peer("Docs", "notes.example.com"),
+      peer("c3", "docs.example.com"),
+    );
+    const found = resolveMeshHost(reach, "app.kitshn.localhost:4783", 4783);
+    expect(found).toMatchObject({ status: 409 });
+    expect((found as { error: string }).error).toContain(
+      "a1.kitshn.localhost:4783 or b2.kitshn.localhost:4783",
+    );
+    expect(resolveMeshHost(reach, "a1.kitshn.localhost", 4783)).toEqual({ peer: reach.get(C("a1")) });
+    expect(resolveMeshHost(reach, "docs.kitshn.localhost", 4783)).toEqual({ peer: reach.get(C("Docs")) });
+    const routes = meshRoutes(reach.list(), 1);
+    expect(routes.map((route) => [route.url, route.ambiguous ?? false])).toEqual([
+      ["http://a1.kitshn.localhost:1", true],
+      ["http://b2.kitshn.localhost:1", true],
+      ["http://notes.kitshn.localhost:1", false],
+      ["http://c3.kitshn.localhost:1", true],
+    ]);
+  });
+
+  it("refuses every Host outside *.kitshn.localhost, and a card that the reach list lacks, with 403", () => {
+    const reach = reachOf(peer("grocer", "groceries.example.com"));
+    for (const host of [
+      undefined,
+      "",
+      "127.0.0.1:4783",
+      "localhost",
+      "evil.example.com",
+      "groceries.kitshn.localhost.evil.com",
+      "a.groceries.kitshn.localhost",
+      "xkitshn.localhost",
+      "stranger.kitshn.localhost",
+    ])
+      expect(resolveMeshHost(reach, host, 4783), String(host)).toMatchObject({ status: 403 });
+    expect(resolveMeshHost(reach, "kitshn.localhost:4783", 4783)).toEqual({ index: true });
+  });
+
+  it("follows the reach list live", () => {
+    const reach = reachOf(peer("grocer", "groceries.example.com"));
+    reach.replace([]);
+    expect(resolveMeshHost(reach, "groceries.kitshn.localhost", 4783)).toMatchObject({ status: 403 });
+    reach.replace([peer("grocer", "groceries.example.com")]);
+    expect(resolveMeshHost(reach, "groceries.kitshn.localhost", 4783)).toHaveProperty("peer");
+  });
+});
+
+/** A raw HTTP request, so the test sets any Host (fetch does not). */
+function send(
+  port: number,
+  host: string,
+  path: string,
+  init: { method?: string; body?: string; headers?: Record<string, string> } = {},
+) {
+  return new Promise<{
+    status: number;
+    body: string;
+    headers: Record<string, string | string[] | undefined>;
+  }>((done, failed) => {
+    const req = request(
+      { host: "127.0.0.1", port, path, method: init.method ?? "GET", headers: { host, ...init.headers } },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => (body += chunk));
+        res.on("end", () => done({ status: res.statusCode ?? 0, body, headers: res.headers }));
+      },
+    );
+    req.on("error", failed);
+    req.end(init.body);
+  });
+}
+
+describe("serveMesh on loopback", () => {
+  it("forwards path, query, body and WebSocket with the machine token, and drops a removed Wire at once", async () => {
+    const seen: Array<{ path: string; body: string; headers: Headers }> = [];
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req, server) {
+        if (server.upgrade(req, { data: undefined })) return undefined;
+        const url = new URL(req.url);
+        seen.push({ path: `${url.pathname}${url.search}`, body: await req.text(), headers: req.headers });
+        return new Response("from peer", {
+          status: 201,
+          headers: [
+            ["set-cookie", "CF_Authorization=x"],
+            ["set-cookie", "app=1"],
+          ],
+        });
+      },
+      websocket: { message: (ws, message) => void ws.send(`echo ${String(message)}`) },
+    });
+    onTestFinished(() => void upstream.stop(true));
+    const reach = reachOf(peer("grocer", `127.0.0.1:${upstream.port}`));
+    const audits: unknown[] = [];
+    const mesh = await serveMesh(0, {
+      reach,
+      token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
+      log: () => {},
+      audit: (cardId, name, status) => audits.push({ cardId, name, status }),
+      scheme: "http",
+    });
+    onTestFinished(() => mesh.stop());
+    const port = mesh.port!;
+    const host = `grocer.kitshn.localhost:${port}`;
+
+    const answer = await send(port, host, "/api/items?x=1", {
+      method: "POST",
+      body: "payload",
+      headers: {
+        "CF-Access-Client-Id": "caller",
+        "CF-Access-Client-Secret": "caller-secret",
+        cookie: "CF_Authorization=caller; theme=dark",
+        origin: `http://${host}`,
+      },
+    });
+    expect(answer).toMatchObject({ status: 201, body: "from peer" });
+    expect(answer.headers["set-cookie"]).toEqual(["app=1"]);
+    expect(seen[0]).toMatchObject({ path: "/api/items?x=1", body: "payload" });
+    expect(seen[0]!.headers.get("cf-access-client-id")).toBe("machine-id");
+    expect(seen[0]!.headers.get("cf-access-client-secret")).toBe("machine-secret");
+    expect(seen[0]!.headers.get("cookie")).toBe("theme=dark");
+    expect(seen[0]!.headers.get("origin")).toBe(`http://127.0.0.1:${upstream.port}`);
+    expect(audits).toEqual([{ cardId: "grocer", name: "POST:/api/items", status: 201 }]);
+
+    // A page of another site never gets the machine's token, nor does a Host that rebinds to loopback.
+    expect(
+      (await send(port, host, "/", { method: "POST", headers: { origin: "https://evil.example.com" } }))
+        .status,
+    ).toBe(403);
+    expect(
+      (
+        await send(port, host, "/", {
+          headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors" },
+        })
+      ).status,
+    ).toBe(403);
+    expect((await send(port, `evil.example.com:${port}`, "/")).status).toBe(403);
+    // Sessions stay on link.sock: a place id is no peer here.
+    expect((await send(port, `m1.kitshn.localhost:${port}`, "/session?pass=p")).status).toBe(403);
+    const index = await send(port, `kitshn.localhost:${port}`, "/");
+    expect(JSON.parse(index.body)).toMatchObject({
+      routes: [{ cardId: "grocer", url: `http://grocer.kitshn.localhost:${port}` }],
+    });
+    expect((await send(port, `kitshn.localhost:${port}`, "/", { method: "POST" })).status).toBe(404);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/live`, { headers: { host } } as unknown as string[]);
+    const echoed = new Promise<string>((done, failed) => {
+      ws.onmessage = (event) => done(String(event.data));
+      ws.onerror = () => failed(new Error("the WebSocket failed"));
+    });
+    ws.onopen = () => ws.send("hi");
+    expect(await echoed).toBe("echo hi");
+    ws.close();
+
+    reach.replace([]);
+    expect((await send(port, host, "/api/items")).status).toBe(403);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("keeps running with the mesh off when the port is in use", async () => {
+    const holder = createServer();
+    await new Promise<void>((done) => holder.listen(0, "127.0.0.1", done));
+    onTestFinished(() => void holder.close());
+    const port = (holder.address() as { port: number }).port;
+    const logs: string[] = [];
+    const mesh = await serveMesh(port, {
+      reach: new ReachTable(),
+      token: () => null,
+      log: (line) => logs.push(line),
+    });
+    expect(mesh.port).toBeNull();
+    expect(logs.join("\n")).toContain(`the port ${port} is in use`);
+    mesh.stop();
+  });
+});

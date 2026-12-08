@@ -2,7 +2,8 @@
 // machine through this daemon, which adds the machine's Access service token. The plugin holds no credential.
 // A request to `/<cardId>/<path>` goes to `https://<address of the card>/<path>`, only for a card in the reach list
 // that the Worker pushed. HTTP streams both ways; a WebSocket upgrade becomes a byte tunnel. Ported from the K-1609
-// proxy of kitshn 2, with the card id in place of `<provider>/<machine id>`.
+// proxy of kitshn 2, with the card id in place of `<provider>/<machine id>`. The loopback mesh (mesh.ts) forwards with
+// the same listener, by the Host `<slug>.kitshn.localhost` in place of the first path segment.
 // A Session (section 3) goes through it too: `/<placeId>/session?pass=<id>` reaches the session host of that machine,
 // so an agent with no machine token opens Sessions. Access sees this machine; the Pass decides.
 import type { CardId } from "@kitshn/core/client";
@@ -10,7 +11,12 @@ import { SESSION_PATH, sessionHostname } from "@kitshn/core/client";
 import { once } from "node:events";
 import { chmodSync, chownSync, rmSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
-import { type Socket, connect as connectTcp, createServer as createListener } from "node:net";
+import {
+  type Server as NetServer,
+  type Socket,
+  connect as connectTcp,
+  createServer as createListener,
+} from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
 import { HOSTNAME, type Peer } from "./protocol.ts";
@@ -64,21 +70,31 @@ const HOP_HEADERS: ReadonlySet<string> = new Set([
   "transfer-encoding",
 ]);
 
+/** Where a link request goes: the card (null for a Session, which History does not list) and the URL. */
+export interface LinkFound {
+  readonly cardId: CardId | null;
+  readonly target: URL;
+  /** The `Origin` that the target gets in place of the caller's, when the caller sent one (the loopback mesh). */
+  readonly origin?: string;
+}
+
+/** Why a link request goes nowhere: the HTTP status and the error text of the answer. */
+export interface LinkRefusal {
+  readonly error: string;
+  readonly status: number;
+}
+
 /**
- * Where a link request goes, or why it cannot. The address of a peer must be a bare hostname (no scheme, path, port,
- * user or space), so a reach list can never send the machine's credentials anywhere else. A first segment with the
+ * Where a request to `/<cardId>/<path>` goes, or why it cannot (`peerTarget`). A first segment with the
  * session path after a place id that is no peer goes to the session host of that place (`sessionHostname` in the zone).
- * Never throws: both the HTTP and the WebSocket path answer a refusal. `cardId` is null for a Session, which History
- * does not list.
+ * Never throws: both the HTTP and the WebSocket path answer a refusal.
  */
 export function linkTarget(
   reach: ReachTable,
   url: URL,
   scheme: "https" | "http",
   zone: string | null = null,
-):
-  | { readonly cardId: CardId | null; readonly target: URL }
-  | { readonly error: string; readonly status: number } {
+): LinkFound | LinkRefusal {
   const [, cardId = "", ...rest] = url.pathname.split("/");
   const peer = reach.get(cardId as CardId);
   if (peer === null && `/${rest.join("/")}` === SESSION_PATH) {
@@ -87,6 +103,18 @@ export function linkTarget(
     return { cardId: null, target: new URL(`${scheme}://${host}${SESSION_PATH}${url.search}`) };
   }
   if (peer === null) return { error: `this machine reaches no card ${cardId}.`, status: 403 };
+  return peerTarget(peer, `/${rest.join("/")}${url.search}`, scheme);
+}
+
+/**
+ * The URL of `pathAndSearch` on the address of `peer`. The address must be a bare hostname (no scheme, path, port,
+ * user or space) and the path cannot change the host, so the machine's credentials reach only the card's own address.
+ */
+export function peerTarget(
+  peer: Peer,
+  pathAndSearch: string,
+  scheme: "https" | "http",
+): LinkFound | LinkRefusal {
   // `http` is for tests only (`LinkOptions.scheme`): their peers listen on a loopback port.
   const testPeer = scheme === "http" && peer.address.startsWith("127.0.0.1:");
   if (!HOSTNAME.test(peer.address) && !testPeer)
@@ -96,12 +124,11 @@ export function linkTarget(
     };
   let target: URL;
   try {
-    target = new URL(`${scheme}://${peer.address}/${rest.join("/")}${url.search}`);
+    target = new URL(`${scheme}://${peer.address}${pathAndSearch}`);
   } catch {
-    return { error: `${url.pathname} makes no URL.`, status: 400 };
+    return { error: `${pathAndSearch} makes no URL.`, status: 400 };
   }
-  // A path cannot change the host: the proxy reaches only the card's own address.
-  if (target.host !== peer.address) return { error: `${url.pathname} leaves ${peer.address}.`, status: 400 };
+  if (target.host !== peer.address) return { error: `${pathAndSearch} leaves ${peer.address}.`, status: 400 };
   return { cardId: peer.cardId, target };
 }
 
@@ -130,7 +157,11 @@ export function withoutAccessCookie(cookie: string): string | null {
  * The headers that go on: never the caller's own Access headers or session cookie, nor the headers of one hop. The
  * machine token goes last, so the peer sees this machine and nothing else.
  */
-export function linkHeaders(rawHeaders: readonly string[], token: LinkToken): Array<[string, string]> {
+export function linkHeaders(
+  rawHeaders: readonly string[],
+  token: LinkToken,
+  origin?: string,
+): Array<[string, string]> {
   const headers: Array<[string, string]> = [];
   for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
     const name = rawHeaders[index]!;
@@ -142,7 +173,7 @@ export function linkHeaders(rawHeaders: readonly string[], token: LinkToken): Ar
       if (kept) headers.push([name, kept]);
       continue;
     }
-    headers.push([name, value]);
+    headers.push([name, lower === "origin" && origin !== undefined ? origin : value]);
   }
   headers.push(["CF-Access-Client-Id", token.clientId], ["CF-Access-Client-Secret", token.clientSecret]);
   return headers;
@@ -170,9 +201,8 @@ const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
 /**
  * Serves the link proxy on a Unix socket (mode 0600 in the daemon's private folder by default, or mode 0660 in the
  * group socket folder when `access` enables group plugins) or a Windows named pipe (which gives access only to its
- * owner, SYSTEM and Administrators). A `node:net` listener takes each connection and gives it to the HTTP server,
- * which never listens itself, so the same code serves a pipe. Known limit: in 0660 mode, file mode and group
- * membership are the gate (no K-701 peer uid check).
+ * owner, SYSTEM and Administrators), with the forwarding of `linkListener`. Known limit: in 0660 mode, file mode and
+ * group membership are the gate (no K-701 peer uid check).
  */
 export function serveLinks(
   path: string,
@@ -180,20 +210,72 @@ export function serveLinks(
   access: SocketAccess = OWNER_ONLY,
 ): Promise<{ readonly stop: () => void }> {
   const scheme = options.scheme ?? "https";
+  const listener = linkListener(
+    (request) => linkTarget(options.reach, requestUrl(request), scheme, options.zone?.() ?? null),
+    options,
+  );
+  if (!isPipe(path)) rmSync(path, { force: true });
+  return new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
+    const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
+    try {
+      listener.listen(path, () => {
+        if (!isPipe(path)) {
+          try {
+            chmodSync(path, 0o600);
+            if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
+            if (access.mode !== 0o600) chmodSync(path, access.mode);
+          } catch (error) {
+            listener.close();
+            rmSync(path, { force: true });
+            reject(error);
+            return;
+          }
+        }
+        resolve({ stop: () => listener.close() });
+      });
+    } finally {
+      if (prevUmask !== null) process.umask(prevUmask);
+    }
+  });
+}
+
+/** The URL of a request on a link listener; only its path and query count. */
+export const requestUrl = (request: IncomingMessage) => new URL(request.url ?? "/", "http://link");
+
+/**
+ * Where one request goes: a target to forward to, a refusal, or a `reply` that the listener answers itself with
+ * HTTP 200 and JSON (a WebSocket upgrade gets a refusal in its place).
+ */
+export type LinkResolve = (request: IncomingMessage) => LinkFound | LinkRefusal | { readonly reply: unknown };
+
+/**
+ * The listener of the link proxy: `serveLinks` and the loopback mesh (mesh.ts) differ only in where they listen and
+ * how `resolve` finds the target. It forwards HTTP as streams both ways and a WebSocket upgrade as a byte tunnel,
+ * with the machine token of `options` (`linkHeaders`), K-621 limits on connections and on a quiet connection, and
+ * K-1610 audit of each forwarded call. A `node:net` listener takes each connection and gives it to the HTTP server,
+ * which never listens itself, so the same code serves a pipe, a Unix socket and a TCP port. `close` stops both.
+ */
+export function linkListener(resolve: LinkResolve, options: LinkOptions): NetServer {
   const refuse = (response: ServerResponse, status: number, error: string) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
   };
   const forward = async (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? "/", "http://link");
-    const found = linkTarget(options.reach, url, scheme, options.zone?.() ?? null);
+    const found = resolve(request);
+    if ("reply" in found) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(found.reply));
+      return;
+    }
     if ("error" in found) return refuse(response, found.status, found.error);
     const token = options.token();
     if (!token) return refuse(response, 503, "the daemon has no machine token.");
     const method = request.method ?? "GET";
     // A call without a valid tool name goes to History under its method and path, never its query.
-    const rest = url.pathname.split("/").slice(2).join("/");
-    const name = auditName(request.headers[AUDIT_HEADER]) ?? `${method}:/${rest}`.slice(0, 100);
+    const name =
+      auditName(request.headers[AUDIT_HEADER]) ?? `${method}:${found.target.pathname}`.slice(0, 100);
     const audit = (status: number) => {
       if (found.cardId !== null) options.audit?.(found.cardId, name, status);
     };
@@ -205,7 +287,7 @@ export function serveLinks(
     try {
       const answer = await fetch(found.target, {
         method,
-        headers: linkHeaders(request.rawHeaders, token),
+        headers: linkHeaders(request.rawHeaders, token, found.origin),
         redirect: "manual",
         signal: controller.signal,
         // The bytes go on as the peer sends them, so a compressed answer keeps its own encoding header.
@@ -236,30 +318,27 @@ export function serveLinks(
   };
   const server = createServer((request, response) => void forward(request, response));
   server.on("upgrade", (request: IncomingMessage, client: Socket, head: Buffer) => {
-    const found = linkTarget(
-      options.reach,
-      new URL(request.url ?? "/", "http://link"),
-      scheme,
-      options.zone?.() ?? null,
-    );
+    const resolved = resolve(request);
+    const found = "reply" in resolved ? { error: "no WebSocket here.", status: 400 } : resolved;
     const token = options.token();
     if ("error" in found || !token) {
       client.end(`HTTP/1.1 ${"error" in found ? found.status : 503} Refused\r\nConnection: close\r\n\r\n`);
       return;
     }
     const { target } = found;
-    const port = Number(target.port || (scheme === "https" ? 443 : 80));
-    const upstream =
-      scheme === "https"
-        ? connectTls({ host: target.hostname, port, servername: target.hostname })
-        : connectTcp({ host: target.hostname, port });
-    upstream.once(scheme === "https" ? "secureConnect" : "connect", () => {
+    const tls = target.protocol === "https:";
+    const port = Number(target.port || (tls ? 443 : 80));
+    const upstream = tls
+      ? connectTls({ host: target.hostname, port, servername: target.hostname })
+      : connectTcp({ host: target.hostname, port });
+    upstream.once(tls ? "secureConnect" : "connect", () => {
       const lines = [
         `GET ${target.pathname}${target.search} HTTP/1.1`,
         `Host: ${target.host}`,
         "Connection: Upgrade",
       ];
-      for (const [header, value] of linkHeaders(request.rawHeaders, token)) lines.push(`${header}: ${value}`);
+      for (const [header, value] of linkHeaders(request.rawHeaders, token, found.origin))
+        lines.push(`${header}: ${value}`);
       upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
       if (head.length > 0) upstream.write(head);
       tunnelAnswer(upstream, client);
@@ -286,37 +365,8 @@ export function serveLinks(
     server.emit("connection", socket);
   });
   listener.maxConnections = LINK_CONNECTIONS;
-  if (!isPipe(path)) rmSync(path, { force: true });
-  return new Promise((resolve, reject) => {
-    listener.once("error", reject);
-    // Bind synchronously under umask 0077 and restore immediately so umask never spans async work.
-    const prevUmask = !isPipe(path) && process.platform !== "win32" ? process.umask(0o077) : null;
-    try {
-      listener.listen(path, () => {
-        if (!isPipe(path)) {
-          try {
-            chmodSync(path, 0o600);
-            if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
-            if (access.mode !== 0o600) chmodSync(path, access.mode);
-          } catch (error) {
-            listener.close();
-            server.close();
-            rmSync(path, { force: true });
-            reject(error);
-            return;
-          }
-        }
-        resolve({
-          stop: () => {
-            listener.close();
-            server.close();
-          },
-        });
-      });
-    } finally {
-      if (prevUmask !== null) process.umask(prevUmask);
-    }
-  });
+  listener.on("close", () => server.close());
+  return listener;
 }
 
 /** The answer head of an upgrade goes back without an Access session cookie; the bytes after it go on as they come. */

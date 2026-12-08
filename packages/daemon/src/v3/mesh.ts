@@ -1,0 +1,150 @@
+// The loopback mesh: a browser, CLI or script on this machine reaches a peer card (the reach list of link.ts) at
+// `http://<slug>.kitshn.localhost:<port>`. Every `*.localhost` name resolves to loopback with no setup (RFC 6761), so
+// this needs no root, no hosts file and no mDNS. The daemon adds the machine's Access token, as link.sock does, with
+// the same forwarding (`linkListener`). Sessions stay on link.sock only: the mesh reaches peers of the reach list and
+// nothing else.
+import type { IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  type LinkOptions,
+  type LinkRefusal,
+  type ReachTable,
+  linkListener,
+  peerTarget,
+  requestUrl,
+} from "./link.ts";
+import { HOSTNAME, type MeshRoute, type Peer } from "./protocol.ts";
+import { errorText } from "./run.ts";
+
+/** The port of the mesh when `KITSHN_MESH_PORT` does not name one. */
+export const MESH_PORT = 4783;
+export const MESH_DOMAIN = "kitshn.localhost";
+
+/** The port from `KITSHN_MESH_PORT`: missing means `MESH_PORT`; `0` or `off` turns the mesh off (null). */
+export function meshPortOf(env: Record<string, string | undefined>): number | null {
+  const value = env["KITSHN_MESH_PORT"]?.trim() ?? "";
+  if (value === "") return MESH_PORT;
+  if (value === "0" || value.toLowerCase() === "off") return null;
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535)
+    throw new Error(
+      `KITSHN_MESH_PORT is ${value}: give a port from 1 to 65535, or 0 or off to turn the mesh off.`,
+    );
+  return port;
+}
+
+const firstLabel = (address: string): string | null =>
+  HOSTNAME.test(address) ? address.slice(0, address.indexOf(".")) : null;
+const cardLabel = (peer: Peer) => peer.cardId.toLowerCase();
+const meshUrl = (label: string, port: number) => `http://${label}.${MESH_DOMAIN}:${port}`;
+
+/** The peers that `label` names: by card id first, which always wins, then by first label. */
+function peersOf(peers: readonly Peer[], label: string): readonly Peer[] {
+  const byCard = peers.filter((peer) => cardLabel(peer) === label);
+  return byCard.length > 0 ? byCard : peers.filter((peer) => firstLabel(peer.address) === label);
+}
+
+/** The route of each peer. A slug that names more than one peer, or another peer's card id, is ambiguous. */
+export function meshRoutes(peers: readonly Peer[], port: number): readonly MeshRoute[] {
+  return peers.map((peer) => {
+    const label = firstLabel(peer.address);
+    const named = label === null ? [] : peersOf(peers, label);
+    const unique = named.length === 1 && named[0] === peer;
+    return {
+      slug: label ?? cardLabel(peer),
+      cardId: peer.cardId,
+      url: meshUrl(unique && label !== null ? label : cardLabel(peer), port),
+      address: peer.address,
+      kind: peer.kind ?? "unknown",
+      ...(label !== null && !unique ? { ambiguous: true as const } : {}),
+    };
+  });
+}
+
+/**
+ * The peer that a `Host` header names, `index` for the bare `kitshn.localhost`, or why none. A Host outside
+ * `*.kitshn.localhost` is refused, so a DNS name that rebinds to 127.0.0.1 reaches nothing. The reach list is read on
+ * each request, so a Wire deleted on the map reaches nothing from its next request on.
+ */
+export function resolveMeshHost(
+  reach: ReachTable,
+  hostHeader: string | undefined,
+  port: number,
+): { readonly peer: Peer } | { readonly index: true } | LinkRefusal {
+  const host = (hostHeader ?? "").toLowerCase();
+  // The port of the Host does not matter: the listener has one port.
+  const colon = host.lastIndexOf(":");
+  const name = colon >= 0 ? host.slice(0, colon) : host;
+  if (name === MESH_DOMAIN) return { index: true };
+  const label = name.endsWith(`.${MESH_DOMAIN}`) ? name.slice(0, -MESH_DOMAIN.length - 1) : "";
+  if (label === "" || label.includes("."))
+    return {
+      error: `the loopback mesh serves only <card>.${MESH_DOMAIN}, not ${hostHeader ?? "no Host"}.`,
+      status: 403,
+    };
+  const found = peersOf(reach.list(), label);
+  if (found.length === 0) return { error: `this machine reaches no card ${label}.`, status: 403 };
+  if (found.length > 1)
+    return {
+      error: `${label} names more than one card: use ${found.map((peer) => `${cardLabel(peer)}.${MESH_DOMAIN}:${port}`).join(" or ")}.`,
+      status: 409,
+    };
+  return { peer: found[0]! };
+}
+
+/**
+ * Whether a browser sent this request from another site. A page of the mesh calls only its own origin: an `Origin`
+ * of any other page, or a cross-site fetch that is no navigation, would otherwise send the machine's token for it.
+ */
+function fromOtherSite(request: IncomingMessage): boolean {
+  const origin = request.headers.origin;
+  if (origin !== undefined && origin.toLowerCase() !== `http://${(request.headers.host ?? "").toLowerCase()}`)
+    return true;
+  const site = request.headers["sec-fetch-site"];
+  return (site === "cross-site" || site === "same-site") && request.headers["sec-fetch-mode"] !== "navigate";
+}
+
+export interface MeshServer {
+  /** The port that the mesh listens on, or null when it could not listen. */
+  readonly port: number | null;
+  readonly routes: () => readonly MeshRoute[];
+  readonly stop: () => void;
+}
+
+/**
+ * Serves the mesh on `127.0.0.1:<port>` (0 picks a free port). It never stops the daemon: a port in use, or any
+ * other listen error, logs why and gives a mesh with `port: null`.
+ */
+export function serveMesh(port: number, options: LinkOptions): Promise<MeshServer> {
+  const scheme = options.scheme ?? "https";
+  let bound = port;
+  const routes = () => meshRoutes(options.reach.list(), bound);
+  const listener = linkListener((request) => {
+    const found = resolveMeshHost(options.reach, request.headers.host, bound);
+    if ("error" in found) return found;
+    if (fromOtherSite(request))
+      return { error: "the loopback mesh answers only its own pages.", status: 403 };
+    const url = requestUrl(request);
+    if ("index" in found)
+      return (request.method === "GET" || request.method === "HEAD") && url.pathname === "/"
+        ? { reply: { routes: routes() } }
+        : { error: `${MESH_DOMAIN} lists the mesh at / and serves nothing else.`, status: 404 };
+    const target = peerTarget(found.peer, `${url.pathname}${url.search}`, scheme);
+    if ("error" in target) return target;
+    // The peer sees its own origin, as when a browser opens it directly; `fromOtherSite` checked the caller's.
+    return { ...target, origin: target.target.origin };
+  }, options);
+  return new Promise((resolve) => {
+    listener.once("error", (error: NodeJS.ErrnoException) => {
+      const why =
+        error.code === "EADDRINUSE" ? `the port ${port} is in use (set KITSHN_MESH_PORT)` : errorText(error);
+      options.log(`the loopback mesh is off: ${why}`);
+      listener.close();
+      resolve({ port: null, routes: () => [], stop: () => {} });
+    });
+    listener.listen(port, "127.0.0.1", () => {
+      bound = (listener.address() as AddressInfo).port;
+      resolve({ port: bound, routes, stop: () => listener.close() });
+    });
+  });
+}
